@@ -13,7 +13,9 @@
 //! tests/v8/leak2_fresh_result_wrap_failure_test.zig, its
 //! known_kept_child_leaks). Two classes:
 //!
-//! (A) the child outlives its owner: one object (an element's classList);
+//! (A) the child outlives its owner: one object (an element's
+//!     attributeStyleMap; its part and its classList until they had no
+//!     instance to wrap, GitHub #945);
 //! (B) the whole tree stays: a live collection (a node's childNodes) holds
 //!     its root by a counted reference (dom.node_holds.MemberHold), released
 //!     only by the collection's own destructor - which, for an unwrapped
@@ -197,26 +199,26 @@ fn failedRead(comptime attribute: []const u8) []const u8 {
     return "(() => { try { void fx." ++ attribute ++ "; return 'read'; } catch (e) { return 'threw'; } })()";
 }
 
-test "class A: an element's classList whose first wrap failed is freed with its element, not left owned by nothing" {
+test "class A: an element's attributeStyleMap whose first wrap failed is freed with its element, not left owned by nothing" {
     var leaked_heap_blocks: usize = 0;
     {
         const page = try Page.open(&leaked_heap_blocks);
         defer page.close();
-        try warmUp(page, "classList");
+        try warmUp(page, "attributeStyleMap");
         const before = page.live();
         try page.expect(make_owner, "made");
         const owner = try page.instance("fx");
-        try page.expectUnderFailure(failedRead("classList"), "threw");
+        try page.expectUnderFailure(failedRead("attributeStyleMap"), "threw");
         // The owner keeps no child that no wrapper reaches: a child its
         // getter could not hand to script is not the owner's to keep.
-        if (dom.same_object_cache.elementGet(owner, .class_list)) |kept| {
-            if (!protocol.hasWrapper(kept)) std.debug.print("classList: the element keeps a DOMTokenList no wrapper reaches after its first read's wrap failed\n", .{});
+        if (dom.same_object_cache.elementGet(owner, .attribute_style_map)) |kept| {
+            if (!protocol.hasWrapper(kept)) std.debug.print("attributeStyleMap: the element keeps a StylePropertyMap no wrapper reaches after its first read's wrap failed\n", .{});
             try testing.expect(protocol.hasWrapper(kept));
         }
         try page.expect("globalThis.fx = null; 'dropped'", "dropped");
         try page.collect();
         const after = page.live();
-        if (after != before) std.debug.print("classList: platform objects {d} -> {d} after a failed first read, its element dropped and collected\n", .{ before, after });
+        if (after != before) std.debug.print("attributeStyleMap: platform objects {d} -> {d} after a failed first read, its element dropped and collected\n", .{ before, after });
         try testing.expectEqual(before, after);
     }
     try testing.expectEqual(@as(usize, 0), leaked_heap_blocks);

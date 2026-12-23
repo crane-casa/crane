@@ -111,6 +111,28 @@ Switch to 0.17.1 when it ships.
   an `xcrun` shim on PATH: Zig asks `xcrun --sdk macosx --show-sdk-path`, and
   `/tmp/sdkshim` broke the build twice by answering it with the wrong SDK.
 
+### A lane's plain debug builds run on x86-64 Linux
+
+The compiler's fast back end is for x86-64 Linux; on arm64 Linux and on macOS a
+debug program goes through LLVM. The hosts' own records of 2026-12-23, for the
+one program `tests-html`:
+
+| Where | Time | Memory |
+|---|---|---|
+| x86-64 Linux | 77 seconds | 6 GB |
+| a Mac | 15 minutes | 18 GB |
+| arm64 Linux | 22 minutes | 24 GB |
+
+- `crane-remote.sh` refuses a lane's plain debug build (`zig build test`,
+  `test-launch`, `test-verify`, `crane-check`, `lints`) on macOS and arm64
+  Linux. `CRANE_OWN_OS=1` before the command is for what only that system can
+  show: its own code changed, or a failure was seen there.
+- A batch runs everything on macOS, and under the thread checks, once for all
+  its members. A lane needs neither for its hand-in.
+- Release programs, thread-checked builds and measurements cost LLVM's price
+  everywhere and go to whichever host has room; an arm64 Linux host makes the
+  x86-64 release programs byte for byte.
+
 ### The release crane runs before every merge
 
 (Moved here from AGENTS.md on 2026-11-27 so that file stays under the 24 KB cap some agent harnesses put on rules files; AGENTS.md keeps the one-line rule. Until 2026-12-16 this was "The release console runs before every merge", a smoke of the browser console.)

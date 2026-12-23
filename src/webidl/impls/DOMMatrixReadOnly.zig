@@ -37,7 +37,16 @@ pub const ImplError = error{
 };
 
 /// Implementation-specific data: none - the matrix is State's.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// runtime.VTable.ends_plainly: its numbers alone.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "m11", "m12", "m13", "m14", "m21", "m22", "m23", "m24", "m31", "m32", "m33", "m34", "m41", "m42", "m43", "m44", "is2D" });
+            runtime.endKnowsFields(InternalState, &.{});
+        }
+        return true;
+    }
+};
 
 /// The hooks this type owns (src/dom), installed once, at process start.
 pub fn installHooks() void {
@@ -117,35 +126,9 @@ fn create(ctx: runtime.Context, matrix: geometry.Matrix) !*runtime.Instance {
     return instance;
 }
 
-/// Geometry 6.3, the DOMMatrixReadOnly(init) and DOMMatrix(init)
-/// constructors, for `init` a (DOMString or sequence<unrestricted double>):
-/// the abstract matrix they make.
-fn matrixFromInit(ctx: runtime.Context, init_data: webidl.Opt(typedefs.DOMStringOrSequenceOfUnrestrictedDouble)) !geometry.Matrix {
-    // If init is omitted: a 2d matrix with the sequence [1, 0, 0, 1, 0, 0].
-    if (!init_data.was_passed) return geometry.Matrix.identity;
-    // `init` is (DOMString or sequence<unrestricted double>), converted by
-    // the binding (WebIDL 3.2.25: an object with @@iterator is the sequence).
-    const text = switch (init_data.value) {
-        // If init is a sequence with 6 elements: create a 2d matrix; with 16
-        // elements: create a 3d matrix. Otherwise throw a TypeError.
-        .double_sequence => |values| return geometry.Matrix.fromSequence(values),
-        .domstring => |string| string.asSlice(),
-    };
-
-    // 1. If current global object is not a Window object, then throw a
-    //    TypeError exception.
-    if (!ctx.isWindow()) return error.TypeError;
-    // 2. Parse init into an abstract matrix (6.2); failure is a
-    //    "SyntaxError" DOMException.
-    const parsed = (try geometry.parseTransformList(ctx.allocator, text)) orelse return error.SyntaxError;
-    // 3. 2dTransform true: a 2d matrix of m11, m12, m21, m22, m41 and m42;
-    //    otherwise a 3d matrix of all sixteen (parseTransformList's result).
-    return parsed;
-}
-
 /// Geometry 6.3, the DOMMatrixReadOnly(init) constructor.
 pub fn call_constructor(instance: *runtime.Instance, init_data: webidl.Opt(typedefs.DOMStringOrSequenceOfUnrestrictedDouble)) !void {
-    setMatrix(instance, try matrixFromInit(instance.ctx, init_data));
+    setMatrix(instance, try geometry_storage.matrixFromInit(instance.ctx, init_data));
 }
 
 /// Getter for a: an alias of m11 - the m11 element (Geometry 6.4).

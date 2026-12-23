@@ -367,10 +367,9 @@ pub fn installHooks() void {
     dom_module.observer_registrations.install(.{
         .node_released = &nodeReleasedHook,
         .transient_added = &transientAddedHook,
-        .remove_transients = &removeTransientsHook,
         .record_queue = &recordQueueOf,
         .creation_index = &creationIndexOf,
-        .invoke_callback = &invokeCallback,
+        .notify = &notify,
     });
 }
 
@@ -416,7 +415,20 @@ pub fn deinit(instance: *runtime.Instance) void {
 pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.MutationCallback) !void {
     // The generated constructor made `instance` (WebIDL 3.7.1 step 1.8)
     // and frees it whole when a step fails (lane ctor1).
+    start(instance, callback);
+}
 
+/// `new MutationObserver(callback)`, answered from the call's own words
+/// (engines/v8 direct_members.zig `tryConstruct`): what `call_constructor`
+/// makes for it.
+pub fn direct_constructor(realm: runtime.Context, callback: callbacks.MutationCallback) error{AskGeneric}!*runtime.Instance {
+    const instance = MutationObserver.init(realm.allocator, realm) catch return error.AskGeneric;
+    start(instance, callback);
+    return instance;
+}
+
+/// The constructor steps, for a new observer.
+fn start(instance: *runtime.Instance, callback: callbacks.MutationCallback) void {
     // "Set this's callback to callback": the binding hands the converted
     // function over, and the observer keeps it (OWNED) with its callback
     // context.
@@ -429,8 +441,6 @@ pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.Mutatio
     // mutation observer counter. Increase this's relevant agent's mutation
     // observer counter by 1."
     internal.creation.index = @intCast(dom_module.mutation_observer_algorithms.takeCreationIndex(instance.ctx));
-
-    std.log.debug("[MutationObserver] call_constructor returning instance={*}", .{instance});
 }
 
 /// DOM §7.1 - MutationObserver.observe(target, options)
@@ -446,7 +456,47 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
 
     // Get the options value, using defaults if not passed
     const opts = if (options.was_passed) options.value else dictionaries.MutationObserverInit{};
+    var reg_options = optionsOf(&opts) orelse return error.TypeError;
 
+    // Get the target node's NodeBase via instance_bridge for registering the
+    // observer. Not a node with a tree position: there is nothing to register
+    // on. (Every node made through the WebIDL layer has its Instance beside
+    // its NodeBase; a WeakRef has nothing else to compare.)
+    const nodebase = instance_bridge.getNodeBase(@ptrCast(target)) orelse return;
+    const weak_target = WeakNode.of(nodebase) orelse return;
+
+    const observing = try ensureObserving(instance, internal);
+    // An observe() that failed registered nothing.
+    errdefer endObservingIfIdle(instance, internal);
+
+    // The filter's strings belong to the binding and die with this call; the
+    // registration keeps the observer's own copy. The observer tracks every
+    // copy, so one a failed registration never used is still freed by
+    // disconnect() or the observer's teardown.
+    if (opts.attributeFilter) |filter| reg_options.attribute_filter = try observing.keepFilter(runtime.allocatorOf(instance), filter);
+    try register(instance, observing, weak_target, reg_options);
+}
+
+/// observe(target, options) whose options are plain data with no filter among
+/// them, answered from the call's own words (engines/v8 direct_members.zig
+/// `tryWriteNodeWith`): the TypeErrors of steps 3 to 6 are `call_observe`'s to
+/// throw.
+pub fn direct_observe(object: dom_module.ToWrite(State), target: *NodeBase, options: *const dictionaries.MutationObserverInit) error{AskGeneric}!void {
+    if (Registry.ofState(object.state) == null or options.attributeFilter != null) return error.AskGeneric;
+    const internal = &object.state._embedded;
+    const reg_options = optionsOf(options) orelse return error.AskGeneric;
+    const weak_target = WeakNode.of(target) orelse return error.AskGeneric;
+    const observing = ensureObserving(object.instance, internal) catch return error.AskGeneric;
+    register(object.instance, observing, weak_target, reg_options) catch {
+        // Nothing was registered.
+        endObservingIfIdle(object.instance, internal);
+        return error.AskGeneric;
+    };
+}
+
+/// Steps 1 to 6 of observe(): what a registration has of `opts`, but for the
+/// filter's names. Null for options that a step throws a TypeError for.
+fn optionsOf(opts: *const dictionaries.MutationObserverInit) ?RegisteredObserver.Options {
     // Step 1: If either options["attributeOldValue"] or options["attributeFilter"]
     // exists, and options["attributes"] does not exist, then set
     // options["attributes"] to true.
@@ -471,59 +521,37 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
     const attributes = normalized_attributes orelse false;
     const characterData = normalized_characterData orelse false;
 
-    if (!childList and !attributes and !characterData) {
-        return error.TypeError;
-    }
+    if (!childList and !attributes and !characterData) return null;
 
     // Step 4: If options["attributeOldValue"] is true and options["attributes"]
     // is false, then throw a TypeError.
-    if ((opts.attributeOldValue orelse false) and !attributes) {
-        return error.TypeError;
-    }
+    if ((opts.attributeOldValue orelse false) and !attributes) return null;
 
     // Step 5: If options["attributeFilter"] is present and options["attributes"]
     // is false, then throw a TypeError.
-    if (opts.attributeFilter != null and !attributes) {
-        return error.TypeError;
-    }
+    if (opts.attributeFilter != null and !attributes) return null;
 
     // Step 6: If options["characterDataOldValue"] is true and
     // options["characterData"] is false, then throw a TypeError.
-    if ((opts.characterDataOldValue orelse false) and !characterData) {
-        return error.TypeError;
-    }
+    if ((opts.characterDataOldValue orelse false) and !characterData) return null;
 
-    // Get the target node's NodeBase via instance_bridge for registering the
-    // observer. Not a node with a tree position: there is nothing to register
-    // on. (Every node made through the WebIDL layer has its Instance beside
-    // its NodeBase; a WeakRef has nothing else to compare.)
-    const nodebase = instance_bridge.getNodeBase(@ptrCast(target)) orelse return;
-    const weak_target = WeakNode.of(nodebase) orelse return;
-    const observer_handle = handles.anyopaqueToMutationObserver(@ptrCast(instance)) orelse return;
-
-    const allocator = runtime.allocatorOf(instance);
-    const observing = try ensureObserving(instance, internal);
-    // An observe() that failed registered nothing.
-    errdefer endObservingIfIdle(instance, internal);
-
-    // The filter's strings belong to the binding and die with this call; the
-    // registration keeps the observer's own copy. The observer tracks every
-    // copy, so one a failed registration never used is still freed by
-    // disconnect() or the observer's teardown.
-    const attribute_filter: ?[]const []const u8 = if (opts.attributeFilter) |filter|
-        try observing.keepFilter(allocator, filter)
-    else
-        null;
-
-    const reg_options = RegisteredObserver.Options{
+    return .{
         .child_list = childList,
         .attributes = attributes,
         .character_data = characterData,
         .subtree = opts.subtree orelse false,
         .attribute_old_value = opts.attributeOldValue orelse false,
         .character_data_old_value = opts.characterDataOldValue orelse false,
-        .attribute_filter = attribute_filter,
+        .attribute_filter = null,
     };
+}
+
+/// Steps 7 and 8 of observe(), of `target`, by the observer whose block is
+/// `observing`, which owns the filter of `reg_options`. An error registered
+/// nothing.
+fn register(instance: *runtime.Instance, observing: *Observing, target: WeakNode, reg_options: RegisteredObserver.Options) error{OutOfMemory}!void {
+    const nodebase = target.ptr;
+    const allocator = runtime.allocatorOf(instance);
 
     // Step 7: For each registered of target's registered observer list,
     // if registered's observer is this, update its options
@@ -561,26 +589,26 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
     // is not transient.
     try observing.node_list.ensureUnusedCapacity(allocator, 1);
     const registration: RegisteredObserver = .{
-        .observer = observer_handle,
+        .observer = handles.anyopaqueToMutationObserver(@ptrCast(instance)).?,
         .observer_generation = runtime.SlabAllocator.generationOf(instance),
         .options = reg_options,
     };
     if (observing.first_on == null) {
         observing.first = .{ .registered = registration };
         try nodebase.linkRegisteredObserver(&observing.first);
-        observing.first_on = weak_target;
+        observing.first_on = target;
     } else _ = try nodebase.appendRegisteredObserver(registration);
     // Checked where Crane is built in Debug (its tests, the bug-finding WPT
     // run), since observe() asks the node's registrations, not this list.
     if (comptime @import("builtin").mode == std.builtin.OptimizeMode.Debug) {
-        for (observing.node_list.items()) |listed| invariant.assert(!namesNode(listed, target), @src());
+        for (observing.node_list.items()) |listed| invariant.assert(!namesNode(listed, target.instance), @src());
     }
-    observing.node_list.appendAssumeCapacity(weak_target);
+    observing.node_list.appendAssumeCapacity(target);
     // Registered: the walk keeps this observer from the target
     // (dom.wrapper_tracing.traceNodeValues) in a full
     // collection, and its wrapper is kept by young ones from its
     // first registration (`wrapper_kept_in_young_collections`).
-    dom_module.wrapper_tracing.noteNodeHoldsValues(target, nodebase);
+    dom_module.wrapper_tracing.noteNodeHoldsValues(nodebase);
     setYoungKeep(instance, observing, true);
 }
 
@@ -648,6 +676,7 @@ fn unregisterFromNodes(instance: *runtime.Instance, observing: *Observing) void 
 /// is `source`, or all of them when it is null - off the nodes that list
 /// them.
 fn removeTransientsWhere(instance: *runtime.Instance, observing: *Observing, source: ?*const anyopaque) void {
+    if (observing.transient_nodes.items.len == 0) return;
     var kept: usize = 0;
     for (observing.transient_nodes.items) |weak| {
         const nodebase = liveNode(weak) orelse continue;
@@ -694,7 +723,7 @@ fn transientAddedHook(observer: *runtime.Instance, generation: u64, node: *runti
     };
     // The node keeps the observer it lists now (the walk's
     // traceNodeValues).
-    dom_module.wrapper_tracing.noteNodeHoldsValues(node, nodebase);
+    dom_module.wrapper_tracing.noteNodeHoldsValues(nodebase);
     setYoungKeep(observer, observing, true);
 }
 
@@ -740,17 +769,6 @@ fn namesNode(weak: WeakNode, instance: *const runtime.Instance) bool {
 fn liveNode(weak: WeakNode) ?*NodeBase {
     if (runtime.SlabAllocator.generationOf(weak.instance) != weak.generation) return null;
     return instance_bridge.getNodeBase(@ptrCast(@constCast(weak.instance)));
-}
-
-/// `dom.observer_registrations`: "notify mutation observers" step 6.3 - "for
-/// each node of mo's node list, remove all transient registered observers
-/// whose observer is mo from node's registered observer list."
-fn removeTransientsHook(observer: *runtime.Instance) void {
-    const internal = Registry.get(observer) orelse return;
-    // None: it was disconnected after it joined the pending observers.
-    const observing = internal.observing orelse return;
-    removeTransientsWhere(observer, observing, null);
-    settleRegistrations(observer, internal);
 }
 
 /// `dom.observer_registrations`: `node` is going away while this observer is
@@ -889,19 +907,36 @@ fn recordQueueOf(instance: *runtime.Instance) ?*RecordQueue {
     return &observing.record_queue;
 }
 
-/// Invoke the observer's callback with the given mutation records
+/// `dom.observer_registrations`: "notify mutation observers" steps 6.1 to 6.4
+/// for this observer. The algorithm keeps it until its callback has returned.
 ///
-/// This is called by the notify mutation observers algorithm to actually
-/// execute the JavaScript callback. Records ownership is transferred to this
-/// function which will clean them up after the callback returns.
-///
-/// Spec: https://dom.spec.whatwg.org/#notify-mutation-observers step 6.4
-///
-/// dom.observer_registrations: the notify algorithm reaches it there.
-fn invokeCallback(instance: *runtime.Instance, records: []const *runtime.Instance) !void {
-    std.log.debug("[MutationObserver.invokeCallback] Called with {} records", .{records.len});
-
+/// Spec: https://dom.spec.whatwg.org/#notify-mutation-observers
+fn notify(instance: *runtime.Instance) !void {
     const internal = getInternal(instance);
+    // None: it was disconnected after it joined the pending observers.
+    const observing = internal.observing orelse return;
+    // Step 6.1: "Let records be a clone of mo's record queue." Step 6.2:
+    // "Empty mo's record queue." Together a move: the queue's list is taken
+    // whole, which allocates nothing. (A clone appended `catch continue`: out
+    // of memory, a record left the queue without reaching the clone, and was
+    // neither delivered nor freed.)
+    var taken = observing.record_queue.take();
+    // Empty once its records are delivered: only the list's memory.
+    defer taken.records.deinit(taken.allocator);
+    // Step 6.3: "For each node of mo's node list, remove all transient
+    // registered observers whose observer is mo from node's registered
+    // observer list."
+    removeTransientsWhere(instance, observing, null);
+    settleRegistrations(instance, internal);
+    // Step 6.4: "If records is not empty, then invoke mo's callback with
+    // « records, mo » and "report", and with callback this value mo."
+    const records = taken.records.items();
+    if (records.len != 0) try invokeCallback(instance, internal, records);
+}
+
+/// Step 6.4 for `records`, which are taken: wrapped, they are the wrapper
+/// cache's; not, they are freed here, whatever the call came to.
+fn invokeCallback(instance: *runtime.Instance, internal: *InternalState, records: []const *runtime.Instance) !void {
     const realm = instance.ctx;
     const allocator = runtime.allocatorOf(instance);
 

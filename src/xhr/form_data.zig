@@ -147,11 +147,17 @@ pub const FormData = struct {
     }
 
     pub fn deinit(self: *FormData) void {
+        self.empty();
+        self.allocator.destroy(self);
+    }
+
+    /// Its entries go, and the memory of their list: a list as one that never had an entry.
+    pub fn empty(self: *FormData) void {
         for (self.entries.items) |*entry| {
             entry.deinit(self.allocator);
         }
         self.entries.deinit(self.allocator);
-        self.allocator.destroy(self);
+        self.entries = .empty;
     }
 
     /// Append a string entry

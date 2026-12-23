@@ -21,6 +21,9 @@ pub const ImplError = error{
 /// they change.
 pub const InternalState = struct {
     pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = dom.form_controls.optgroup_attribute_steps };
+
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
 };
 
 /// Constructor implementation

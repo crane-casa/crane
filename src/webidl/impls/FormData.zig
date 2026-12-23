@@ -19,7 +19,6 @@ const FormData = interfaces.FormData;
 
 // Import internal FormData implementation
 const xhr = @import("xhr");
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 const InternalFormData = xhr.form_data.FormData;
 
 pub const State = FormData.State;
@@ -37,66 +36,72 @@ pub const IterableEntry = struct {
     value: typedefs.FormDataEntryValue,
 };
 
+const Own = runtime.OwnState(State, InternalState);
+
 /// Internal state for FormData implementation
-///
-/// Holds the internal FormData pointer which stores the actual entries.
 pub const InternalState = struct {
-    /// The internal form data (ordered list of entries)
-    form_data: *InternalFormData,
-    /// Allocator for memory management
-    allocator: std.mem.Allocator,
+    /// In the object's own State (runtime.OwnState): a page that posts makes one for each request. It was a block, and the entry list
+    /// another, before anything was in it.
+    pub const embedded_in_state = true;
+
+    /// The entry list (ordered list of entries), and the allocator of all that is here.
+    form_data: InternalFormData,
     /// Cached iterable entries for iteration protocol
     iterable_cache: ?[]IterableEntry = null,
     files_traced: bool = false,
 
     pub fn deinit(self: *InternalState) void {
         // Free iterable cache
-        if (self.iterable_cache) |cache| {
-            self.allocator.free(cache);
+        if (self.iterable_cache) |cache| self.form_data.allocator.free(cache);
+        self.iterable_cache = null;
+        self.form_data.empty();
+    }
+
+    /// runtime.VTable.ends_plainly: the engine traces no array of its files. Its entries are `letGo`'s.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "form_data", "iterable_cache", "files_traced" });
+            runtime.endKnowsFields(InternalFormData, &.{ "entries", "allocator" });
         }
-        self.form_data.deinit();
-        // Don't destroy self here - let the caller handle it
+        return !(Own.ofState(state) orelse return false).files_traced;
+    }
+
+    pub fn letGo(state: anytype) void {
+        state._embedded.deinit();
     }
 };
 
-/// A FormData's entry list, given at construction when one exists already -
-/// a body's parsed entries (Fetch's "package data" for FormData), or the
-/// constructor's new empty list. Taken over on success; on error the caller
-/// still owns it.
+/// A FormData's entry list, given at construction when one exists already:
+/// a body's parsed entries (Fetch's "package data" for FormData). Taken over on
+/// success; on error the caller still owns it.
 pub const construction_args = .{"entry_list"};
 
-/// FormData's own construction steps: its state, over the given entry list.
-/// No wrapper is made before the final, infallible ownership transfer.
+/// FormData's own construction steps: its state, over the given entry list, or a
+/// new empty one. No wrapper is made before the final, infallible ownership
+/// transfer.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
-    if (!@hasField(@TypeOf(args), "entry_list")) return;
-    const internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(internal);
+    const internal = Own.createFor(StateType, instance);
+    errdefer Own.remove(instance);
+    internal.* = .{ .form_data = .{ .entries = .empty, .allocator = allocator } };
+    if (comptime !@hasField(@TypeOf(args), "entry_list")) return;
 
-    internal.* = .{
-        .form_data = args.entry_list,
-        .allocator = allocator,
-    };
-
-    const trace = try materializeParsedFiles(instance, internal);
+    const given: *InternalFormData = args.entry_list;
+    const trace = try materializeParsedFiles(instance, given);
     defer if (trace) |value| value.release();
-
     // The edge before the ownership transfer (lane traceerr1): a failure is
     // the errdefer's alone, and the caller still owns the entry list.
     try setFileTrace(instance, internal, trace);
-    const state = instance.getState(State);
-    state.own._internal = internal;
+    internal.form_data = given.*;
+    given.allocator.destroy(given);
 }
 
 /// FormData's own teardown.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        if (internal.files_traced) engine.forgetTracedChild(instance, .{ .name = "entryFiles" });
-        internal.deinit();
-        internal.allocator.destroy(internal);
-        state.own._internal = null;
-    }
+    const internal = Own.get(instance) orelse return;
+    if (internal.files_traced) engine.forgetTracedChild(instance, .{ .name = "entryFiles" });
+    internal.deinit();
+    Own.remove(instance);
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 
@@ -111,13 +116,8 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 /// is null, then throw an "InvalidStateError" DOMException. 4. Set this's
 /// entry list to list." Steps 1.1-1.4 are the form's (dom.form_submission).
 pub fn call_constructor(ctx: runtime.Context, form: webidl.Opt(*runtime.Instance), submitter: webidl.Opt(?*runtime.Instance)) !*runtime.Instance {
-    // An empty FormData, owned by its instance once made: the errdefer ends
-    // where the ownership moves.
-    const instance = blk: {
-        const form_data = try InternalFormData.init(ctx.allocator);
-        errdefer form_data.deinit();
-        break :blk try FormData.initWith(ctx.allocator, ctx, .{ .entry_list = form_data });
-    };
+    // Its entry list is empty until the steps fill it.
+    const instance = try FormData.init(ctx.allocator, ctx);
     if (form.was_passed) {
         const given_submitter: ?*runtime.Instance = if (submitter.was_passed) submitter.value else null;
         @import("dom").form_submission.constructEntryList(form.value, given_submitter, instance) catch |err| {
@@ -130,10 +130,10 @@ pub fn call_constructor(ctx: runtime.Context, form: webidl.Opt(*runtime.Instance
 
 /// Fetch formData(), multipart steps 1–3: construct actual Files before the
 /// parsed entry list becomes observable. Native byte records are not Instances.
-fn materializeParsedFiles(instance: *runtime.Instance, internal: *InternalState) !?engine.Owned {
-    internal.form_data.pruneGone();
+fn materializeParsedFiles(instance: *runtime.Instance, list: *InternalFormData) !?engine.Owned {
+    list.pruneGone();
     var count: usize = 0;
-    for (internal.form_data.entries.items) |entry| if (entry.value != .string) {
+    for (list.entries.items) |entry| if (entry.value != .string) {
         count += 1;
     };
     if (count == 0) return null;
@@ -143,14 +143,14 @@ fn materializeParsedFiles(instance: *runtime.Instance, internal: *InternalState)
         file: *runtime.Instance,
         keep: engine.Owned,
     };
-    const prepared = try internal.allocator.alloc(PreparedFile, count);
-    defer internal.allocator.free(prepared);
+    const prepared = try list.allocator.alloc(PreparedFile, count);
+    defer list.allocator.free(prepared);
     var prepared_len: usize = 0;
     defer for (prepared[0..prepared_len]) |item| item.keep.release();
-    const values = try internal.allocator.alloc(runtime.JSValue, count);
-    defer internal.allocator.free(values);
+    const values = try list.allocator.alloc(runtime.JSValue, count);
+    defer list.allocator.free(values);
 
-    for (internal.form_data.entries.items) |*entry| {
+    for (list.entries.items) |*entry| {
         const file = switch (entry.value) {
             .string => continue,
             .blob_instance => |blob| fileOf(blob),
@@ -177,17 +177,19 @@ fn materializeParsedFiles(instance: *runtime.Instance, internal: *InternalState)
     // unchanged on error, and each prepared File is rooted across allocations.
     const trace = try engine.createSequenceOfValues(instance.ctx, values);
     for (prepared) |item| {
-        if (item.entry.value == .file) item.entry.value.deinit(internal.form_data.allocator);
+        if (item.entry.value == .file) item.entry.value.deinit(list.allocator);
         item.entry.value = .{ .blob_instance = storedFile(item.file) };
     }
     return trace;
 }
 
-/// Get internal state from instance using shared accessor
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
-
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Accessor.get(instance);
+    return Own.get(instance);
+}
+
+/// The entry list of the FormData whose State a direct member is given. A look at it may drop entries whose File is gone.
+fn listOf(data: *const State) error{AskGeneric}!*InternalFormData {
+    return @constCast(&(Own.ofState(data) orelse return error.AskGeneric).form_data);
 }
 
 /// Operation: append (string overload)
@@ -265,15 +267,15 @@ fn prepareFileTrace(instance: *runtime.Instance, internal: *InternalState, exclu
     if (!instance.ctx.hasEngine()) return null;
     internal.form_data.pruneGone();
     var files: std.ArrayList(*runtime.Instance) = .empty;
-    defer files.deinit(internal.allocator);
+    defer files.deinit(internal.form_data.allocator);
     for (internal.form_data.entries.items) |entry| {
         if (excluding_name) |name| if (std.mem.eql(u8, entry.name, name)) continue;
         switch (entry.value) {
-            .blob_instance => |blob| try files.append(internal.allocator, fileOf(blob)),
+            .blob_instance => |blob| try files.append(internal.form_data.allocator, fileOf(blob)),
             else => {},
         }
     }
-    if (added) |file| try files.append(internal.allocator, file);
+    if (added) |file| try files.append(internal.form_data.allocator, file);
     if (files.items.len == 0) return null;
     return try engine.createSequenceOfPlatformObjects(instance.ctx, files.items);
 }
@@ -325,13 +327,12 @@ pub fn call_get(instance: *runtime.Instance, name: runtime.USVString) anyerror!?
 
 /// `get` where the first entry of the name is a string: BORROWED from it. A File is the operation's to hand out.
 pub fn direct_get(data: *const State, name: *dom.CallText) error{AskGeneric}!?[]const u8 {
-    const internal = data.own._internal orelse return error.AskGeneric;
-    const entry = internal.form_data.get(name.bytes()) orelse return null;
+    const entry = (try listOf(data)).get(name.bytes()) orelse return null;
     return if (entry == .string) entry.string else error.AskGeneric;
 }
 
 pub fn direct_has(data: *const State, name: *dom.CallText) error{AskGeneric}!bool {
-    return (data.own._internal orelse return error.AskGeneric).form_data.has(name.bytes());
+    return (try listOf(data)).has(name.bytes());
 }
 
 /// Operation: getAll
@@ -341,11 +342,11 @@ pub fn direct_has(data: *const State, name: *dom.CallText) error{AskGeneric}!boo
 pub fn call_getAll(instance: *runtime.Instance, name: runtime.USVString) anyerror!runtime.JSValue {
     const internal = getInternal(instance) orelse return error.InvalidState;
 
-    const values = try internal.form_data.getAll(internal.allocator, name);
-    defer internal.allocator.free(values);
+    const values = try internal.form_data.getAll(internal.form_data.allocator, name);
+    defer internal.form_data.allocator.free(values);
     // XHR getAll: preserve File values, including repeated references.
-    const js_values = try internal.allocator.alloc(runtime.JSValue, values.len);
-    defer internal.allocator.free(js_values);
+    const js_values = try internal.form_data.allocator.alloc(runtime.JSValue, values.len);
+    defer internal.form_data.allocator.free(js_values);
     for (values, js_values) |entry, *value| value.* = switch (entry) {
         .string => |text| runtime.JSValue.fromStringRef(text),
         .blob_instance => |blob| .{ .instance = fileOf(blob) },
@@ -403,11 +404,11 @@ pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const IterableEntry
     // Allocate space for iterable entries (cached in internal state)
     // Free previous cache if any
     if (internal.iterable_cache) |cache| {
-        internal.allocator.free(cache);
+        internal.form_data.allocator.free(cache);
         internal.iterable_cache = null;
     }
 
-    const iterable_entries = internal.allocator.alloc(IterableEntry, entries.len) catch return null;
+    const iterable_entries = internal.form_data.allocator.alloc(IterableEntry, entries.len) catch return null;
     for (iterable_entries, entries) |*pair, *entry| pair.* = pairOf(entry);
 
     // Cache for lifetime management

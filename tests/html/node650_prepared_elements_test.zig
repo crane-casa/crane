@@ -40,15 +40,21 @@ test "node650: the names a document prepares elements of are those whose State a
         if (comptime plainInterface(name) != null) prepared += 1 else std.debug.print("made by the steps each time: {s}\n", .{name});
     }
     // Every element with nothing of its own, and those with a [SameObject] child not made yet (an anchor's relList) or a
-    // state made on first use, in the State (a table's rows) or a block of its own (a button's validity).
+    // state made on first use, in the State (a table's rows) or a block of its own (a button's validity). Of a control, an
+    // image, a style element and a template that is what was done to it: none has a value, a load, a sheet or contents before
+    // (GitHub #963).
+    inline for (.{ "input", "textarea", "option", "optgroup", "form", "fieldset", "output", "meter", "progress", "img", "source", "canvas", "template", "style", "meta", "base", "details", "dialog", "area" }) |name| {
+        errdefer std.debug.print("not prepared: {s}\n", .{name});
+        try testing.expect(comptime plainInterface(name) != null);
+    }
     inline for (.{ "button", "select", "div", "span", "p", "a", "b", "i", "em", "strong", "ul", "ol", "li", "h1", "h6", "section", "article", "nav", "main", "header", "footer", "label", "pre", "code", "br", "hr", "table", "thead", "tbody", "tr", "td", "th", "dl", "dt", "dd", "time" }) |name| {
         try testing.expect(comptime plainInterface(name) != null);
     }
-    // And none with a value, contents, a load or a tree of its own, nor one a document has one of.
-    inline for (.{ "html", "head", "body", "title", "input", "textarea", "option", "form", "img", "iframe", "script", "style", "link", "template", "canvas", "video", "dialog", "object" }) |name| {
+    // And none with an arena, a navigable or a state of its own from the start, nor one a document has one of.
+    inline for (.{ "html", "head", "body", "title", "script", "link", "iframe", "video", "audio", "object", "embed", "track" }) |name| {
         try testing.expect(comptime plainInterface(name) == null);
     }
-    try testing.expect(prepared >= 80);
+    try testing.expect(prepared >= 100);
 }
 
 /// Everything an element counts in.
@@ -135,7 +141,7 @@ fn copiesAreTheSteps() !void {
     const page = try h.Page.open();
     defer page.close();
     const seen = try everyName((try page.node("document")).instance());
-    try testing.expect(seen > 85);
+    try testing.expect(seen > 105);
     // No browsing context, so no custom element registry: an element's place says none.
     try testing.expectEqual(seen, try everyName((try page.node("globalThis.inert = document.implementation.createHTMLDocument(''); inert")).instance()));
 }

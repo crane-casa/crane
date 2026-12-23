@@ -1777,6 +1777,7 @@ pub const HTMLElement = struct {
     pub const direct_offsetWidth = HTMLElementImpl.direct_offsetWidth;
     pub const direct_offsetHeight = HTMLElementImpl.direct_offsetHeight;
     pub const direct_tabIndex = mixins.HTMLOrSVGOrMathMLElement.direct_tabIndex;
+    pub const direct_click = HTMLElementImpl.direct_click;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
@@ -2247,8 +2248,10 @@ pub const HTMLElement = struct {
     /// [SameObject] attributes whose object has no native half and is kept
     /// by the engine for the node (codegen held_results.zig): the getter, the
     /// object's interface, the word of the node's rare data that keeps it,
-    /// and where the getter itself keeps the object it makes.
+    /// where the getter itself keeps the object it makes, and the number of
+    /// the object's kind.
     pub const kept_objects = .{
-        .{ "get_style", "CSSStyleProperties", "style_object", "style" },
+        .{ "get_style", "CSSStyleProperties", "style_object", "style", 1 },
+        .{ "get_dataset", "DOMStringMap", "dataset_object", "dataset", 4 },
     };
 };

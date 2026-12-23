@@ -369,26 +369,37 @@ test "node650: an edge drawn from a node before script saw it is on its wrapper"
     try testing.expect(!engine.hasWrapper(child));
 }
 
-test "node650: a node that keeps values for script before it has a wrapper gets one young collections keep" {
+test "node650: a node below another that keeps values for script before it has a wrapper gets one young collections keep" {
     var page = try Page.make();
     defer page.end();
     try ok(page.realm, "for (let i = 0; i < 3; i++) document.createElement('b'); 'ok'");
-    // A child removed under an observer of its subtree: a transient registered
-    // observer is on it, and script never saw it.
+    // Children removed under an observer of their subtree: a transient registered
+    // observer is on each, and script never saw one.
+    try ok(page.realm, "globalThis.root = document.createElement('div'); root.innerHTML = '<b></b><b></b>'; globalThis.other = document.createElement('p'); 'ok'");
+    const root = baseOf(try page_mod.platformObject(page.realm, "root"));
+    const alone = root.firstChild().?;
+    const below = alone.next_sibling.?;
+    for ([_]*dom.NodeBase{ alone, below }) |node| dom.refcount.holderRef(node);
+    defer for ([_]*dom.NodeBase{ alone, below }) |node| dom.refcount.holderDeref(node);
+    try ok(page.realm, "globalThis.mo = new MutationObserver(() => {}); mo.observe(root, { childList: true, subtree: true }); root.textContent = ''; 'ok'");
+    // The engine puts one of them below another node.
+    _ = try dom.mutation.append(below, baseOf(try page_mod.platformObject(page.realm, "other")));
+
     const before = try entries();
-    try ok(page.realm, "globalThis.root = document.createElement('div'); root.innerHTML = '<b></b>';" ++
-        "globalThis.mo = new MutationObserver(() => {}); mo.observe(root, { childList: true, subtree: true }); root.textContent = '';" ++
-        "globalThis.removed = mo.takeRecords()[0].removedNodes[0]; removed.localName === 'b' ? 'ok' : 'another node'");
-    const taken = try entries() - before;
-    // (`root` is a kind the page's first script made: one entry of its own,
-    // or its realm's first.)
-    try testing.expect(taken <= 1);
-    const node = try page_mod.platformObject(page.realm, "removed");
-    dom.refcount.holderRef(baseOf(node));
-    defer dom.refcount.holderDeref(baseOf(node));
-    try ok(page.realm, "delete globalThis.removed; 'ok'");
+    for ([_]*dom.NodeBase{ alone, below }, [_][]const u8{ "alone", "below" }) |node, name| {
+        try testing.expect(!engine.hasWrapper(node.instance()));
+        const held = try engine.retainValue(page.realm, .{ .instance = node.instance() });
+        defer held.release();
+        try page_mod.setGlobal(page.realm, name, @ptrCast(@alignCast(held.value.handle.ptr)));
+    }
+    // The one below another takes the long way.
+    try testing.expect(try entries() - before <= 1);
+    try ok(page.realm, "const right = alone.localName === 'b' && other.firstChild === below; delete globalThis.alone; delete globalThis.below; right ? 'ok' : 'other nodes'");
     try dropWrappers(&page);
-    try testing.expect(engine.hasWrapper(node));
+    // The walk of a tree begins at its root, whether that has a wrapper or not, and comes to what is below it by the
+    // wrappers there (dom.wrapper_tracing.stay; GitHub #947).
+    try testing.expect(!engine.hasWrapper(alone.instance()));
+    try testing.expect(engine.hasWrapper(below.instance()));
 }
 
 const BareWindow = struct {
