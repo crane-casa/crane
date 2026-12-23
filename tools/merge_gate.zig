@@ -45,8 +45,9 @@
 //! - one directory per perf_bench window out (`WINDOW`, `window.log`,
 //!   `cost-tip-vs-base.txt`);
 //! - `rulings.txt`: `<ruling id>\t<kind>\t<key>` per ruled finding - kinds
-//!   wpt-loss (a file path, or `<test id> :: <subtest>`), bug-gate (a CRASH
-//!   path, a NEW difference's `<test>\t<subtest>`, or `*`), cost (`<workload>
+//!   wpt-loss (a file path, or `<test id> :: <subtest>`), crash (`<path>\t
+//!   #<issue>`: below), bug-gate (a NEW difference's `<test>\t<subtest>`, or
+//!   `*`), cost (`<workload>
 //!   <measure>`, or `*`), cost-waived (`*`, or `only`), ab-waived (`*`,
 //!   a worklist file the A/B's list may lack: lane mgred1, or
 //!   `in:<tip>`, another A/B of the lane's in the evidence that ran every
@@ -228,9 +229,24 @@
 //! ruled at once as a chance failure (`rerunsPass`, lane rerun1, GitHub
 //! #786). So is a file only the bug-finding run failed, by that build's own
 //! re-runs (`bug-rerun<N>-tip/journal.jsonl`, each with every subtest passing,
-//! GitHub #810). The cost pair is never a train's: a cost row must be attributable
+//! GitHub #810). A crash is neither: below. The cost pair is never a train's: a cost row must be attributable
 //! to one lane's diff (`costRunProblem`). The red and the targeted runs are
 //! each lane's own.
+//!
+//! A crash is never chance (GitHub #853). A page often crashes for what the
+//! page before it left, so a file that crashed and then passed alone has shown
+//! nothing: css/selectors/invalidation/has-sibling.html crashed once in 17,732
+//! files, passed its three re-runs, and crashed every time in one process after
+//! has-css-nesting-shared.html. Each file that crashed the tip in an A/B or its
+//! bug-finding run - its re-runs, timers and verify too, and a process that
+//! ended between two files - needs main's `crash` ruling, `<path>\t#<issue>`,
+//! with that issue open: the issue that owns the crash (`tipCrashes`,
+//! `judgeCrashes`). Neither re-runs that pass, nor a newer A/B that passed the
+//! file, nor a member's own tree, nor a `wpt-loss`, `bug-gate` or `verify`
+//! ruling stands in for it. The results a crashed file is missing are the
+//! crash's and need no ruling of their own. wpt_ab names each crash in the
+//! CRASHES sections of ab-compare.txt with the files before it and in how many
+//! of the re-runs after them it came again (`parseCrashes`).
 //!
 //! The release smoke (lane norepl1, [ruling norepl1-1]: the repl is retired,
 //! and the binary that ships is what the smoke proves): a macOS job builds
@@ -2873,6 +2889,10 @@ pub const BugGate = struct {
     new_lines: []const []const u8 = &.{},
     /// Whether NEW line `i` is a subtest PASS in one build and FAIL in the other.
     new_flips: []const bool = &.{},
+    /// Whether NEW line `i` says that a file crashed in one of the two builds.
+    new_crash: []const bool = &.{},
+    /// The gate line's `panics N`: a runner that dies after its last file has the panic counted and no file blamed.
+    panics: u64 = 0,
     /// Whether NEW line `i` is a result the bug-finding build passed and the
     /// production build did not, or one the production run does not have:
     /// the production run's own failure.
@@ -2903,6 +2923,7 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
     var new_lines: std.ArrayList([]const u8) = .empty;
     var new_flips: std.ArrayList(bool) = .empty;
     var new_production: std.ArrayList(bool) = .empty;
+    var new_crash: std.ArrayList(bool) = .empty;
     var in_new = false;
     var n = first_line;
     var lines = mem.splitScalar(u8, text, '\n');
@@ -2911,6 +2932,7 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
         if (mem.indexOf(u8, l, "bug-finding gate: ")) |at| {
             g.gate = .{ .line_no = n, .line = l[at..] };
             g.passed = mem.startsWith(u8, l[at + "bug-finding gate: ".len ..], "PASS");
+            g.panics = numberAfter(l, ", panics ") orelse 0;
             in_new = false;
         } else if (mem.indexOf(u8, l, "differences: ")) |at| {
             if (at == 0 or l[at - 1] == ' ') {
@@ -2955,6 +2977,7 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
             const production = it.next() orelse "";
             const bug_finding = it.next() orelse "";
             try new_flips.append(arena, (mem.eql(u8, production, "PASS") and mem.eql(u8, bug_finding, "FAIL")) or (mem.eql(u8, production, "FAIL") and mem.eql(u8, bug_finding, "PASS")));
+            try new_crash.append(arena, mem.eql(u8, production, "CRASH") or mem.eql(u8, bug_finding, "CRASH"));
             // No result at all in the production run (its file timed out) is that run's failure, whatever the other says (GitHub #810).
             try new_production.append(arena, !passedStatus(production) and (passedStatus(bug_finding) or mem.eql(u8, production, "MISSING")));
         }
@@ -2963,7 +2986,45 @@ pub fn parseBugGate(arena: Allocator, text: []const u8, first_line: usize) !BugG
     g.new_lines = new_lines.items;
     g.new_flips = new_flips.items;
     g.new_production = new_production.items;
+    g.new_crash = new_crash.items;
     return g;
+}
+
+/// A CRASHED line of wpt_ab's CRASHES sections (tests/wpt_runner/ab.zig writeCrashes), or its ADDED-CRASH line.
+pub const CrashLine = struct {
+    tip: bool,
+    build: []const u8,
+    /// The run it crashed in: ab-tip, bug-tip, timers2-tip.
+    run: []const u8,
+    path: []const u8,
+    /// What the line says of its re-runs and the files before it.
+    text: []const u8,
+    line: Found,
+};
+
+/// `text`'s CRASHED and ADDED-CRASH lines: ab-compare.txt, or the log that printed it.
+pub fn parseCrashes(arena: Allocator, text: []const u8, first_line: usize) ![]const CrashLine {
+    var out: std.ArrayList(CrashLine) = .empty;
+    var n = first_line;
+    var lines = mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| : (n += 1) {
+        const l = mem.trimEnd(u8, raw, "\r");
+        const added = mem.startsWith(u8, l, "  ADDED-CRASH ");
+        if (!added and !mem.startsWith(u8, l, "  CRASHED ")) continue;
+        const colon = mem.indexOf(u8, l, ": ") orelse continue;
+        const rest = l[colon + 2 ..];
+        var it = mem.tokenizeScalar(u8, l[0..colon], ' ');
+        _ = it.next(); // CRASHED
+        if (added) {
+            try out.append(arena, .{ .tip = true, .build = "production", .run = "ab-tip", .path = it.next() orelse continue, .text = rest, .line = .{ .line_no = n, .line = l } });
+            continue;
+        }
+        const side = it.next() orelse continue;
+        const build = it.next() orelse continue;
+        const run = it.next() orelse continue;
+        try out.append(arena, .{ .tip = mem.eql(u8, side, "tip"), .build = build, .run = run, .path = it.next() orelse continue, .text = rest, .line = .{ .line_no = n, .line = l } });
+    }
+    return out.items;
 }
 
 pub const AbRun = struct {
@@ -2981,6 +3042,8 @@ pub const AbRun = struct {
     unstable_file: []const u8 = "",
     compare: Compare = .{},
     compare_file: []const u8 = "",
+    /// The crashes wpt_ab names in its CRASHES sections, of both sides (GitHub #853).
+    crashes: []const CrashLine = &.{},
     bug: BugGate = .{},
     bug_file: []const u8 = "",
     /// The A/B's list.txt beside its log (lane abfast1), its sha256 as read,
@@ -3073,6 +3136,22 @@ pub const UnstableEntry = struct {
     line: Found,
     /// A `subtest` entry's name; null for a file or harness entry.
     subtest: ?[]const u8 = null,
+
+    /// Whether the entry is the file's own status and a repetition crashed (tests/wpt_runner/repeat.zig: `file a.html:
+    /// OK 9, CRASH 1`).
+    fn crashed(e: UnstableEntry) bool {
+        const at = mem.indexOf(u8, e.line.line, ": ") orelse return false;
+        return e.subtest == null and mem.indexOf(u8, e.line.line[at..], " CRASH ") != null;
+    }
+
+    /// Whether every repetition that reported it said the same good thing: `PASS 9, (not reported) 1`, as a crash of its
+    /// file leaves it.
+    fn unreported(e: UnstableEntry) bool {
+        const at = mem.lastIndexOf(u8, e.line.line, ": ") orelse return false;
+        const said = e.line.line[at + 2 ..];
+        const rest = said[(mem.indexOf(u8, said, ", ") orelse return false) + 2 ..];
+        return (mem.startsWith(u8, said, "PASS ") or mem.startsWith(u8, said, "OK ")) and mem.startsWith(u8, rest, "(not reported) ");
+    }
 };
 
 pub const Unstable = struct {
@@ -3557,7 +3636,7 @@ pub fn parseCost(arena: Allocator, run: *CostRun, text: []const u8) !void {
 // ---------------------------------------------------------------------------
 // Rulings.
 
-pub const RulingKind = enum { @"wpt-loss", @"bug-gate", cost, @"cost-waived", @"ab-waived", exemption, @"build-difference", @"handle-baseline", @"handle-unsettled", @"worklist-removal", verify, @"evidence-stands", flaky, @"ab-base", @"cost-base", @"floor-moved", @"floor-removed", @"floor-retired", @"red-waived", placement, fences };
+pub const RulingKind = enum { @"wpt-loss", crash, @"bug-gate", cost, @"cost-waived", @"ab-waived", exemption, @"build-difference", @"handle-baseline", @"handle-unsettled", @"worklist-removal", verify, @"evidence-stands", flaky, @"ab-base", @"cost-base", @"floor-moved", @"floor-removed", @"floor-retired", @"red-waived", placement, fences };
 
 pub const Ruling = struct {
     id: []const u8,
@@ -3647,6 +3726,10 @@ pub fn parseRulings(arena: Allocator, text: []const u8, bad: *std.ArrayList([]co
         }
         if (kind == .@"floor-retired" and (try FloorRetired.parse(arena, key)) == null) {
             try bad.append(arena, try std.fmt.allocPrint(arena, "rulings.txt:{d}: floor-retired wants <id>\\tfloor-retired\\t<suite>\\t<file>[,<file>...] (the suite's name as the launcher prints it; each file repo-relative, named once)", .{n}));
+            continue;
+        }
+        if (kind == .crash and CrashKey.parse(key) == null) {
+            try bad.append(arena, try std.fmt.allocPrint(arena, "rulings.txt:{d}: crash wants <id>\\tcrash\\t<the file that crashed, as the A/B names it>\\t#<the issue that owns the crash>", .{n}));
             continue;
         }
         if (kind == .flaky and FlakyKey.parse(key) == null) {
@@ -4165,6 +4248,24 @@ pub const FlakyKey = struct {
     }
 };
 
+/// A `crash` ruling's key (GitHub #853): the file that crashed - or `-` for a
+/// process that ended with no file named, `panics` for the bug-finding gate's
+/// count of them - and the issue that owns the crash.
+pub const CrashKey = struct {
+    path: []const u8,
+    issue: u32,
+
+    pub fn parse(key: []const u8) ?CrashKey {
+        const tab = mem.indexOfScalar(u8, key, '\t') orelse return null;
+        const path = mem.trim(u8, key[0..tab], " ");
+        const issue_text = mem.trim(u8, key[tab + 1 ..], " ");
+        const digits = if (mem.startsWith(u8, issue_text, "#")) issue_text[1..] else issue_text;
+        const issue = std.fmt.parseInt(u32, digits, 10) catch return null;
+        if (path.len == 0 or issue == 0) return null;
+        return .{ .path = path, .issue = issue };
+    }
+};
+
 /// The files of a test (GitHub #210): every path of `tree` whose name is
 /// the file part of the test's name - Zig names a test `<module path>.test.
 /// <its description>`, and the last part of the module path is its file's
@@ -4598,7 +4699,7 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
         }
         // An A/B's re-runs are read with its log, below.
         const run_name = std.fs.path.basename(dir);
-        if (mem.eql(u8, base, "journal.jsonl") and (mem.startsWith(u8, run_name, "rerun") or mem.startsWith(u8, run_name, "bug-rerun"))) {
+        if (mem.eql(u8, base, "journal.jsonl") and (mem.startsWith(u8, run_name, "rerun") or mem.startsWith(u8, run_name, "bug-rerun") or mem.startsWith(u8, run_name, "crash"))) {
             if (dirs.contains(std.fs.path.dirname(dir) orelse ".")) continue;
         }
         if (dirs.contains(dir)) {
@@ -4613,9 +4714,11 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
                 const cmp_path = try j(arena, dir, "ab-compare.txt");
                 if (text_of(files, cmp_path)) |t| {
                     run.compare = try parseCompare(arena, t, 1);
+                    run.crashes = try parseCrashes(arena, t, 1);
                     run.compare_file = cmp_path;
                 } else {
                     run.compare = try parseCompare(arena, f.text, 1);
+                    run.crashes = try parseCrashes(arena, f.text, 1);
                     run.compare_file = f.path;
                 }
                 for ([_][]const u8{ "verify/repeat-tally.txt", "verify.log" }) |name| {
@@ -4673,6 +4776,7 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
             try parseAbLog(arena, &run, f.text);
             run.unstable = try parseUnstable(arena, f.text, 1);
             run.compare = try parseCompare(arena, f.text, 1);
+            run.crashes = try parseCrashes(arena, f.text, 1);
             run.bug = try parseBugGate(arena, f.text, 1);
             try window_abs.append(arena, run);
             continue;
@@ -6827,9 +6931,7 @@ fn runShows(run: *const AbRun, f: TrainFinding) bool {
         .subtest => for (run.compare.subs) |x| {
             if (mem.eql(u8, x.test_id, f.path) and mem.eql(u8, x.subtest, f.subtest) and x.lost()) return true;
         },
-        .crash => for (run.bug.crashes) |x| {
-            if (mem.eql(u8, x, f.key)) return true;
-        },
+        .crash => {}, // asked of every member (attributeTrainFinding)
         .new_difference => for (run.bug.new_lines) |x| {
             if (mem.eql(u8, x, f.key)) return true;
         },
@@ -6849,10 +6951,9 @@ fn recordOf(records: []const RerunRecord, body: []const u8) ?RerunRecord {
 /// - every one of the tip passes the finding's file on the production build, with the base's status and no fewer passes;
 /// - for a file whose record is the same on both sides, every one of the tip says what the base's beside it says;
 /// - for what the bug-finding run alone failed, that build's own re-runs each pass every subtest of the file (GitHub #810).
-/// Null when one does not, or when they cannot say: a crash, a file no re-run has, or one that also gained a subtest in
-/// the A/B (a record is counts, which would hide the swap).
+/// Null when one does not, or when they cannot say: a file that crashed, one no re-run has, or one that also gained a
+/// subtest in the A/B (a record is counts, which would hide the swap).
 fn rerunsPass(arena: Allocator, run: *const AbRun, f: TrainFinding) !?[]const u8 {
-    if (f.kind == .crash) return null;
     const body = try findingPath(arena, f.path);
     if (!f.production) {
         // Only the bug-finding run failed it: that build's own re-runs, each with every subtest of the file passing.
@@ -6878,6 +6979,7 @@ fn rerunsPass(arena: Allocator, run: *const AbRun, f: TrainFinding) !?[]const u8
         }
         return try std.fmt.allocPrint(arena, "does with its file what main does in all {d} re-runs of the A/B", .{run.reruns.len});
     };
+    if (mem.eql(u8, was.tip_status, "CRASH")) return null;
     for (run.compare.subs) |s| if (mem.eql(u8, s.tip, "PASS") and !mem.eql(u8, s.base, "PASS") and mem.eql(u8, try findingPath(arena, s.test_id), body)) return null;
     for (run.reruns) |records| {
         const r = recordOf(records, testPathBody(was.path)) orelse return null;
@@ -6913,6 +7015,9 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
         return .{ .other = try std.fmt.allocPrint(arena, "{s}, not {s}'s", .{ areas.items, lane }) };
     }
     const where = if (owners.items.len > 0) try std.fmt.allocPrint(arena, "several members' WPT areas ({s})", .{areas.items}) else "no member's WPT area";
+    // A crash: the file it is charged to is often not the one that caused it, so a run of that file at a member's tree clears
+    // no member, and three passes of it alone show nothing (GitHub #853). Each of them asks for its owner.
+    if (f.kind == .crash) return .{ .here = try std.fmt.allocPrint(arena, "in {s}", .{where}) };
     if (try rerunsPass(arena, train_run, f)) |n| return .{ .here = try std.fmt.allocPrint(arena, "in {s}; the train's own tree {s}: no member's change repeats it, a chance failure, ruled as any loss (GitHub #786)", .{ where, n }) };
     // Several members' areas, or none: each candidate's own tree decides.
     var cands: std.ArrayList(TrainMember) = .empty;
@@ -6995,8 +7100,81 @@ fn findingKey(line: []const u8) struct { test_id: []const u8, subtest: []const u
     return .{ .test_id = line[0..t], .subtest = line[t + 1 ..] };
 }
 
+/// A file that crashed the tip, and where the evidence says so.
+const TipCrash = struct { path: []const u8, where: []const u8 };
+
+/// Every crash of the tip that the A/B's evidence shows, each file once (GitHub #853): wpt_ab's own CRASHED lines first,
+/// which say what the re-runs after the files before it did; then the comparison's file lines, the bug-finding gate's CRASH
+/// lines and the crashes among its NEW differences, the re-runs' records and the verify's tally, which an A/B from before
+/// those lines has; and the bug-finding gate's panics when they are more than its crashes.
+fn tipCrashes(arena: Allocator, run: *const AbRun) ![]const TipCrash {
+    var out: std.StringArrayHashMapUnmanaged(TipCrash) = .empty;
+    const add = struct {
+        fn f(a: Allocator, to: *std.StringArrayHashMapUnmanaged(TipCrash), path: []const u8, where: []const u8) !void {
+            const gop = try to.getOrPut(a, try findingPath(a, path));
+            if (!gop.found_existing) gop.value_ptr.* = .{ .path = gop.key_ptr.*, .where = where };
+        }
+    }.f;
+    var bug_named: u64 = 0;
+    for (run.crashes) |c| if (c.tip) {
+        if (mem.eql(u8, c.build, "bug-finding")) bug_named += 1;
+        try add(arena, &out, c.path, try std.fmt.allocPrint(arena, "{s}:{d}: {s} build, {s}: {s}", .{ run.compare_file, c.line.line_no, c.build, c.run, c.text }));
+    };
+    for (run.compare.files) |f| if (mem.eql(u8, f.tip_status, "CRASH"))
+        try add(arena, &out, f.path, try std.fmt.allocPrint(arena, "{s}:{d}: {s}", .{ run.compare_file, f.line.line_no, mem.trim(u8, f.line.line, " ") }));
+    for (run.bug.crashes) |c| try add(arena, &out, c, try std.fmt.allocPrint(arena, "{s}: CRASH {s}", .{ run.bug_file, c }));
+    for (run.bug.new_lines, run.bug.new_crash) |l, crash| if (crash)
+        try add(arena, &out, l, try std.fmt.allocPrint(arena, "{s}: NEW difference {s}", .{ run.bug_file, l }));
+    for ([_][]const []const RerunRecord{ run.reruns, run.bug_reruns }, [_][]const u8{ "rerun", "bug-rerun" }) |reruns, name| for (reruns, 1..) |records, i| for (records) |r| if (mem.eql(u8, r.status, "CRASH"))
+        try add(arena, &out, r.path, try std.fmt.allocPrint(arena, "{s}: {s}{d}-tip", .{ run.file, name, i }));
+    for (run.unstable.entries) |e| if (e.crashed())
+        try add(arena, &out, e.path, try std.fmt.allocPrint(arena, "{s}:{d}: {s}", .{ run.unstable_file, e.line.line_no, mem.trim(u8, e.line.line, " ") }));
+    if (run.bug.panics > @max(bug_named, run.bug.crashes.len))
+        try add(arena, &out, "panics", try std.fmt.allocPrint(arena, "{s}:{d}: panics {d}, and {d} named: a runner died after its last file and no file is blamed", .{ run.bug_file, run.bug.gate.?.line_no, run.bug.panics, @max(bug_named, run.bug.crashes.len) }));
+    return out.values();
+}
+
+/// Asks for the owner of each crash of the tip: main's `crash` ruling, whose issue is open (GitHub #853). A crash of the
+/// base alone is main's own, and noted.
+fn judgeCrashes(ctx: *Context, crashes: []const TipCrash, run: *const AbRun, lane: []const u8, ev: Evidence, train_base: []const u8, ab_train: ?*const TrainStanding, need: *AttrNeed, report: *Report) !void {
+    const arena = ctx.arena;
+    crash: for (crashes) |c| {
+        if (ab_train) |t| switch (try attributeTrainFinding(arena, ctx.git, t, lane, train_base, ev.abs, run, .{ .kind = .crash, .path = c.path, .key = c.path }, need)) {
+            .other => |who| {
+                try report.note("crash of {s} in {s}: {s} (the train's A/B: that member's gate asks for its owner)", .{ c.path, who, c.where });
+                continue;
+            },
+            .here, .pending => {},
+        };
+        for (ctx.rulings) |*r| {
+            if (r.kind != .crash) continue;
+            const key = CrashKey.parse(r.key) orelse continue;
+            if (!mem.eql(u8, try findingPath(arena, key.path), c.path)) continue;
+            r.used = true;
+            const src = ctx.held.ruling(r.id) orelse {
+                try report.refused("ruling {s}: rulings.txt:{d} cites it, but held-files has no `[ruling {s}]` line from main or the user", .{ r.id, r.line_no, r.id });
+                continue :crash;
+            };
+            const state = if (ctx.issues) |is| try is.state(arena, key.issue) else null;
+            if (state == null) {
+                try report.refused("crash of {s}: [ruling {s}]: the state of issue #{d} cannot be read, and the ruling counts only while the issue is open", .{ c.path, r.id, key.issue });
+            } else if (state.? == .closed) {
+                try report.refused("crash of {s}: [ruling {s}]: issue #{d} is closed, so nobody owns the crash: {s}", .{ c.path, r.id, key.issue, c.where });
+            } else {
+                const t = mem.trim(u8, src, " ");
+                try report.ok("crash of {s}, owned by the open issue #{d} ([ruling {s}]): {s}; {s}", .{ c.path, key.issue, r.id, c.where, t[0..@min(t.len, 240)] });
+                try report.quote(try std.fmt.allocPrint(arena, "crash of {s}: owned by #{d} [ruling {s}]", .{ c.path, key.issue, r.id }));
+            }
+            continue :crash;
+        }
+        try report.refused("crash of {s} without an owner: {s}. A crash is never chance, whether or not a re-run repeats it: file the issue that owns it, and ask main for <id>\\tcrash\\t{s}\\t#<issue> (GitHub #853)", .{ c.path, c.where, c.path });
+    }
+    for (run.crashes) |c| if (!c.tip)
+        try report.note("the A/B's base crashed too, at {s}:{d}: {s}: {s}; main's own, which needs an issue", .{ run.compare_file, c.line.line_no, c.path, c.text });
+}
+
 /// One A/B's findings, each ruled or refused: its lost files and subtests,
-/// its bug-finding gate and its WPT verify. `ab_train`: the train it stands
+/// its crashes, its bug-finding gate and its WPT verify. `ab_train`: the train it stands
 /// from. A finding of a file one of `newer` ran is only printed.
 fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*const TrainStanding, newer: []const NewerAb, tb: *const TimingBound, report: *Report) !void {
     const arena = ctx.arena;
@@ -7009,8 +7187,12 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
     var pending: u32 = 0;
     var attr_need: AttrNeed = .empty;
     const train_base = if (ab_train != null) (try git.resolve(arena, run.compare.base)) orelse run.compare.base else "";
+    const crashes = try tipCrashes(arena, &run);
+    var crashed: std.StringHashMapUnmanaged(void) = .empty;
+    for (crashes) |c| try crashed.put(arena, c.path, {});
+    try judgeCrashes(ctx, crashes, &run, opts.lane, ev, train_base, ab_train, &attr_need, report);
     for (run.compare.files) |f| {
-        if (!(f.lost() or f.newly_blocking or f.newCrash())) continue;
+        if (!(f.lost() or f.newly_blocking) or mem.eql(u8, f.tip_status, "CRASH")) continue;
         if (try decidedBy(arena, newer, f.path)) |by| {
             try report.note("A/B loss decided by the newer {s}: {s}:{d}: {s}", .{ by, run.compare_file, f.line.line_no, f.line.line });
             continue;
@@ -7059,8 +7241,14 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
         if (!try ruled(ev.rulings, held, .@"wpt-loss", f.path, report))
             try report.refused("A/B loss without a ruling: {s}:{d}: {s}", .{ run.compare_file, f.line.line_no, f.line.line });
     }
+    var crash_subs: u32 = 0;
     for (run.compare.subs) |s| {
         if (!s.lost()) continue;
+        // No result at all of a file that crashed: the crash's, asked for above.
+        if (mem.eql(u8, s.tip, "MISSING") and crashed.contains(try findingPath(arena, s.test_id))) {
+            crash_subs += 1;
+            continue;
+        }
         if (try decidedBy(arena, newer, s.test_id)) |by| {
             try report.note("A/B subtest loss decided by the newer {s}: {s}:{d}: {s}", .{ by, run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") });
             continue;
@@ -7087,7 +7275,8 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
         if (!try ruled(ev.rulings, held, .@"wpt-loss", key, report))
             try report.refused("A/B subtest loss without a ruling: {s}:{d}: {s}", .{ run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") });
     }
-    try report.ok("A/B losses counted here: {d} file(s) lost, newly blocking or crashing; {d} subtest(s) PASS -> not PASS; {d} files and {d} subtests changed in all; {d} known timing-bound", .{ lost_files, lost_subs, run.compare.files.len, run.compare.subs.len, known });
+    try report.ok("A/B losses counted here: {d} file(s) lost or newly blocking; {d} subtest(s) PASS -> not PASS; {d} files and {d} subtests changed in all; {d} known timing-bound", .{ lost_files, lost_subs, run.compare.files.len, run.compare.subs.len, known });
+    if (crashes.len > 0) try report.note("crashes of the tip: {d} file(s), each asked for its owner above; {d} subtest(s) have no result for it", .{ crashes.len, crash_subs });
     if (ab_train != null) try report.ok("A/B losses another member's: {d}, each that member's to rule (the train's A/B; the user's ruling of 2026-12-21, \"share the comparisons\"; [ruling train2-5])", .{others});
     try report.quote(try std.fmt.allocPrint(arena, "A/B losses: {d} files, {d} subtests (PASS -> not PASS), each ruled or refused above", .{ lost_files, lost_subs }));
     // The bug-finding gate.
@@ -7100,28 +7289,14 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
     if (g.handle_problem) |h| try report.refused("bug-finding gate: {s}:{d}: {s}", .{ run.bug_file, h.line_no, h.line });
     if (!g.passed or !g.build_compare_pass or g.new_differences > 0 or g.stale_differences > 0) {
         var keyed: u32 = 0;
-        for (g.crashes) |cr| {
-            keyed += 1;
-            if (try decidedBy(arena, newer, cr)) |by| {
-                try report.note("bug-finding gate: CRASH {s} decided by the newer {s}", .{ cr, by });
-                continue;
-            }
-            if (ab_train) |t| switch (try attributeTrainFinding(arena, git, t, opts.lane, train_base, ev.abs, &run, .{ .kind = .crash, .path = cr, .key = cr }, &attr_need)) {
-                .other => |who| {
-                    try report.note("bug-finding gate: CRASH {s} is in {s} (the train's A/B: that member's gate rules it)", .{ cr, who });
-                    continue;
-                },
-                .pending => {
-                    pending += 1;
-                    continue;
-                },
-                .here => |why| if (why.len > 0) try report.note("bug-finding gate: CRASH {s}: {s}", .{ cr, why }),
-            };
-            if (!try ruled(ev.rulings, held, .@"bug-gate", cr, report)) try report.refused("bug-finding gate: CRASH {s} without a ruling", .{cr});
-        }
+        keyed += @intCast(g.crashes.len); // each asked for its owner above
         var known_new: u64 = 0;
         for (g.new_lines, 0..) |d, di| {
             keyed += 1;
+            if (g.new_crash[di]) {
+                known_new += 1;
+                continue;
+            }
             if (try differenceKnown(arena, tb, g, di)) |why| {
                 known_new += 1;
                 try report.ok("bug-finding gate: NEW difference {s}: {s}", .{ d, why });
@@ -8424,7 +8599,12 @@ fn checkUnstableVerify(arena: Allocator, run: AbRun, v: Found, rulings: []Ruling
     const covered = try arena.alloc(bool, u.entries.len);
     @memset(covered, false);
     var all_ruled = true;
-    for (u.entries, 0..) |e, i| if (try decidedBy(arena, newer, e.path)) |by| {
+    // What a crash left unstable is asked for with it (`judgeCrashes`).
+    var crashed: std.StringHashMapUnmanaged(void) = .empty;
+    for (u.entries) |e| if (e.crashed()) try crashed.put(arena, try findingPath(arena, e.path), {});
+    for (u.entries, 0..) |e, i| if (e.crashed() or (e.unreported() and crashed.contains(try findingPath(arena, e.path)))) {
+        covered[i] = true;
+    } else if (try decidedBy(arena, newer, e.path)) |by| {
         covered[i] = true;
         try report.note("WPT verify entry decided by the newer {s}: {s}:{d}: {s}", .{ by, run.unstable_file, e.line.line_no, mem.trim(u8, e.line.line, " ")[0..@min(mem.trim(u8, e.line.line, " ").len, 300)] });
     } else if (try tb.explain(arena, e.path, e.subtest)) |why| {
@@ -8457,7 +8637,7 @@ fn checkUnstableVerify(arena: Allocator, run: AbRun, v: Found, rulings: []Ruling
         all_ruled = false;
         try report.refused("WPT verify unstable entry without a `verify` ruling for its file: {s}:{d}: {s}", .{ run.unstable_file, e.line.line_no, mem.trim(u8, e.line.line, " ")[0..@min(mem.trim(u8, e.line.line, " ").len, 300)] });
     };
-    if (all_ruled) try report.quote(try std.fmt.allocPrint(arena, "WPT verify: {s}; its {d} unstable entries each known timing-bound or covered by a `verify` ruling for its file", .{ v.line, u.entries.len }));
+    if (all_ruled) try report.quote(try std.fmt.allocPrint(arena, "WPT verify: {s}; its {d} unstable entries each known timing-bound, a crash's or covered by a `verify` ruling for its file", .{ v.line, u.entries.len }));
 }
 
 /// A log at a tree that stands for the tip showing a red's test passing.

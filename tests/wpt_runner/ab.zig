@@ -663,9 +663,25 @@ fn lastClaim(queue: []const u8, runner: u32, spawn: u32) ?usize {
 pub fn crashesOf(arena: Allocator, records: []const journal.Record, runners: []const []const journal.Record, queue: []const u8, log: []const u8) ![]const Crash {
     var out: std.ArrayList(Crash) = .empty;
     for (records) |r| if (r.status == .crash) {
-        try out.append(arena, .{ .path = r.path });
+        const before: ?[]const []const u8 = found: for (runners) |ran| {
+            for (ran, 0..) |x, i| if (x.status == .crash and std.mem.eql(u8, x.path, r.path)) break :found try lastFiles(arena, ran[0..i], r.path);
+        } else null;
+        try out.append(arena, .{ .path = r.path, .before = before });
     };
-    _ = .{ runners, queue, log };
+    var lines = std.mem.splitScalar(u8, log, '\n');
+    while (lines.next()) |l| {
+        // work_queue.zig: "[runner 3] !!! child 2 ended between files (signal 6); no file blamed".
+        if (std.mem.indexOf(u8, l, " ended between files (") == null) continue;
+        const runner = numberAfter(l, "[runner ") orelse continue;
+        var crash: Crash = .{ .path = no_file, .ended_after = true };
+        if (lastClaim(queue, runner, numberAfter(l, "!!! child ") orelse continue)) |last| for (runners) |ran| {
+            for (ran, 0..) |x, i| if (x.index == last) {
+                crash.path = x.path;
+                crash.before = try lastFiles(arena, ran[0..i], x.path);
+            };
+        };
+        try out.append(arena, crash);
+    }
     return out.items;
 }
 
