@@ -416,10 +416,11 @@ fn onChurnPage(comptime name: []const u8, comptime steps: fn (page: h.Page) anye
 }
 
 /// THE DESIGN'S HOST-SIDE RED (tmp/plans/dom-memory-figure-design.md 6,
-/// batch A): a script makes and drops 400,000 divs in one task, in pairs, one
-/// in the other, and the figure never holds a queued tree. The divs' wrappers
+/// batch A): a script makes and drops 400,000 divs in one task, 200 in one
+/// more, and the figure never holds a queued tree. The divs' wrappers
 /// die in young collections; the agent's safe points release their references
-/// and the counts queue each pair (a div alone is freed at once, GitHub #650).
+/// and the counts queue each tree, or what is left of it (a div alone and a small
+/// tree are freed at once, GitHub #650 and #758).
 /// On main the figure was the counter: with P divs queued it read P x 224 B
 /// more than was alive (5.6, 14.3 and 26.8 MB at V8's three full collections
 /// of this script), nothing but the queue's own bound (100,000 queued nodes)
@@ -445,7 +446,7 @@ fn theFigureHoldsNoDroppedDivInOneTask(page: h.Page) !void {
     var most_over: usize = 0;
     for (0..8) |_| {
         // One chunk of the task: no event loop turn before or after it.
-        try page.run("for (let i = 0; i < 25000; i++) document.createElement('div').appendChild(document.createElement('div'));");
+        try page.run("for (let i = 0; i < 250; i++) { const tree = document.createElement('div'); for (let k = 0; k < 200; k++) tree.appendChild(document.createElement('div')); }");
         const queued = queue.pendingNodes();
         most_queued = @max(most_queued, queued);
         // Divs not freed yet, less those queued: the ones whose
@@ -459,10 +460,10 @@ fn theFigureHoldsNoDroppedDivInOneTask(page: h.Page) !void {
     }
     if (most_over > 4096) std.debug.print("400,000 dropped divs in one task: the figure read up to {d} B more than was alive, with up to {d} divs queued\n", .{ most_over, most_queued });
     try testing.expect(most_over <= 4096);
-    // The task did drop them: its own collections queued the pairs.
+    // The task did drop them: its own collections queued the trees.
     const queued_in_all = queue.queued_total - queued_before;
-    if (queued_in_all < 50_000) std.debug.print("400,000 dropped divs in one task: its collections queued {d} pairs of them\n", .{queued_in_all});
-    try testing.expect(queued_in_all >= 50_000);
+    if (queued_in_all < 500) std.debug.print("400,000 dropped divs in one task: its collections queued {d} trees of them\n", .{queued_in_all});
+    try testing.expect(queued_in_all >= 500);
 }
 
 test "a script that drops 400,000 divs in one task: the figure never holds a queued tree" {
