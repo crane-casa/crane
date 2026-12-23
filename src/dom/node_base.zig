@@ -978,10 +978,10 @@ pub const NodeBase = extern struct {
 
     /// The node's teardown, after its registered observers were released
     /// (dom.observer_registrations.releaseList): frees the rare block and
-    /// what its fields still own - the registered observer list's head, an
-    /// owned node name, a Text's slottable state (an element's own fields
-    /// went with Element's part of the teardown, before this). Nothing may
-    /// be registered on the node any more.
+    /// what its fields still own - an owned node name, a Text's slottable
+    /// state (an element's own fields went with Element's part of the
+    /// teardown, before this). Nothing may be registered on the node any
+    /// more.
     pub fn deinitRareData(self: *NodeBase) void {
         if (self.rare.isEmpty()) return;
         rare_data.destroy(self.rareContext(), &self.rare);
@@ -1100,21 +1100,17 @@ pub const NodeBase = extern struct {
     /// DOM 4.3: the node's registered observer list, in order - registration
     /// order, transient registered observers appended like any other.
     pub fn registeredObservers(self: *const NodeBase) RegisteredObserverIterator {
-        const list = rare_data.get(self.rare, .registered_observers) orelse return .{ .next_link = null };
-        return .{ .next_link = list.first };
+        return .{ .following = rare_data.get(self.rare, .registered_observers) };
     }
 
     /// Whether anything is registered on the node.
     pub fn hasRegisteredObservers(self: *const NodeBase) bool {
-        const list = rare_data.get(self.rare, .registered_observers) orelse return false;
-        return list.first != null;
+        return rare_data.get(self.rare, .registered_observers) != null;
     }
 
     /// Append `registered` to the node's registered observer list (observe()
     /// step 8, "remove" step 15): one record, allocated from the node's
-    /// allocator, that stays where it is until it is removed. The list's
-    /// head is a block of its own that the rare block points at, made with
-    /// the node's first registration and kept until its teardown.
+    /// allocator, that stays where it is until it is removed.
     pub fn appendRegisteredObserver(self: *NodeBase, registered: RegisteredObserverType) error{OutOfMemory}!*RegisteredObserverType {
         const record = try self.satelliteAllocator().create(ObserverRegistration);
         errdefer self.satelliteAllocator().destroy(record);
@@ -1135,17 +1131,33 @@ pub const NodeBase = extern struct {
         // tells its node document that observers may be asked for
         // (DocumentBits.mutation_observers_seen; never cleared).
         if (if (self.node_type == DOCUMENT_NODE) self else self.documentBase()) |document| document.documentBits().mutation_observers_seen = true;
-        const list = try rare_data.ensureOwn(self.rareContext(), &self.rare, .registered_observers);
-        list.append(&record.link);
+        if (rare_data.get(self.rare, .registered_observers)) |first| {
+            const last = first.previous;
+            last.next = record;
+            record.previous = last;
+            first.previous = record;
+        } else {
+            try rare_data.reserveIn(self.instance(), &self.rare, .registered_observers);
+            rare_data.putReserved(&self.rare, .registered_observers, record);
+            record.previous = record;
+        }
+        record.next = null;
         if (self.domMemory()) |memory| memory.add(@sizeOf(ObserverRegistration));
     }
 
     /// Take `registered` - one of this node's - out of its registered
     /// observer list; its record stays whose it is. Constant time.
     pub fn unlinkRegisteredObserver(self: *NodeBase, registered: *RegisteredObserverType) void {
-        const list = rare_data.get(self.rare, .registered_observers).?;
+        const first = rare_data.get(self.rare, .registered_observers).?;
         const record: *ObserverRegistration = @fieldParentPtr("registered", registered);
-        list.remove(&record.link);
+        if (record != first) {
+            record.previous.next = record.next;
+            (record.next orelse first).previous = record.previous;
+        } else {
+            // The next is the first, and names the last.
+            if (record.next) |next| next.previous = record.previous;
+            rare_data.putReserved(&self.rare, .registered_observers, record.next);
+        }
         if (self.domMemory()) |memory| memory.sub(@sizeOf(ObserverRegistration));
     }
 
@@ -1569,11 +1581,17 @@ comptime {
     std.debug.assert(@FieldType(interfaces.Node.State, "base") == void);
 }
 
-/// One entry of a node's registered observer list: its link and the
-/// registered observer (or transient registered observer). A separate
-/// allocation of the node's, so an entry never moves while the list grows.
+/// One entry of a node's registered observer list: the registered observer
+/// (or transient registered observer), and the entries beside it. It never
+/// moves while it is in the list: a block of the node's own, or in its
+/// observer's.
 pub const ObserverRegistration = struct {
-    link: std.DoublyLinkedList.Node = .{},
+    /// Null in the last.
+    next: ?*ObserverRegistration = null,
+    /// The one before; in the first, the last. The list needs nothing beside
+    /// its entries then, and a node that is observed is its rare data's word
+    /// (dom.node_rare_data.Holder): most have one entry and nothing else rare.
+    previous: *ObserverRegistration = undefined,
     registered: RegisteredObserverType,
 };
 
@@ -1581,12 +1599,11 @@ pub const ObserverRegistration = struct {
 /// entry's successor before handing the entry out, so the entry it handed out
 /// last may be removed (NodeBase.removeRegisteredObserver) during the walk.
 pub const RegisteredObserverIterator = struct {
-    next_link: ?*std.DoublyLinkedList.Node,
+    following: ?*ObserverRegistration,
 
     pub fn next(self: *RegisteredObserverIterator) ?*RegisteredObserverType {
-        const link = self.next_link orelse return null;
-        self.next_link = link.next;
-        const record: *ObserverRegistration = @fieldParentPtr("link", link);
+        const record = self.following orelse return null;
+        self.following = record.next;
         return &record.registered;
     }
 };

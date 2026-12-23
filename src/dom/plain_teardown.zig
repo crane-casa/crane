@@ -19,12 +19,12 @@
 //!     `slot`   - its slab slot's lifecycle flags. An engine object is bound to it in some realm
 //!                or world, or its teardown has begun. One that was bound and is gone left
 //!                nothing (below).
-//!     `rare`   - its rare block: registered and transient observers, an Attr node, a shadow
-//!                root, a custom element definition. Not its event listeners where it has nothing
-//!                rare beside them (dom.node_rare_data.hasListenersAlone), which are its content,
-//!                as its attributes are; nor the hold of an inline style object that the engine
-//!                alone kept and the collector took (dom.node_rare_data.isSpent): it ends with
-//!                the node.
+//!     `rare`   - its rare block: an Attr node, a shadow root, a custom element definition. Not
+//!                its event listeners, or its registered observers, where it has nothing rare
+//!                beside them (dom.node_rare_data.hasListAlone), which are its content, as its
+//!                attributes are; nor the hold of an inline style object that the engine alone
+//!                kept and the collector took (dom.node_rare_data.isSpent): it ends with the
+//!                node.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
 //!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a
@@ -488,7 +488,7 @@ fn nameOfNew(node: *const NodeBase, apart: u64) ?*const element_name.ElementName
 /// to or observed. So nobody can tell its removal from its never having been there (dom.mutation dropChildren). Null for
 /// any other.
 pub inline fn untouched(node: *const NodeBase, instance: *const runtime.Instance) ?*const Plain {
-    if (rare_data.hasListenersAlone(node.rare)) return null;
+    if (rare_data.hasListAlone(node.rare)) return null;
     return plainOf(node, instance, flags_mask);
 }
 
@@ -905,8 +905,9 @@ pub const Slice = struct {
 };
 
 /// Whether `root`, the root of a garbage tree whose children are still there, is a node `freeRoot` frees: what the frees of
-/// its tree cost, by one of its nodes. A node with an observer, or one that a wrapper still keeps, takes its whole destruction
-/// chain, and so does a shadow host from which, or from whose shadow root, more hangs than the one of the other.
+/// its tree cost, by one of its nodes. A node that has more beside its listeners or its observers, or that a wrapper still keeps,
+/// takes its whole destruction chain, and so does a shadow host from which, or from whose shadow root, more hangs than the one of
+/// the other.
 pub fn rootIsPlain(root: *NodeBase, instance: *const runtime.Instance) bool {
     if (!allowed() or Plain.of(instance) == null or !nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return false;
     if (!root.is_shadow_host) return rare_data.endsPlainly(root.rare);
@@ -938,11 +939,19 @@ fn documentCountsOf(node: *const NodeBase) ?*refcount.DocumentCounts {
     return refcount.documentCounts(document);
 }
 
+/// Release what listens to `node` or observes it, which is all that its rare data has: every registration goes, and the observer
+/// that observes nothing more lets its own go with it. No node ends by that, and no script runs: an observer whose records wait
+/// keeps them.
+fn releaseList(node: *NodeBase) void {
+    if (rare_data.hasListenersAlone(node.rare)) return @import("event_handlers.zig").releaseNodeListeners(node.instance());
+    @import("observer_registrations.zig").releaseList(node.instance(), node);
+}
+
 /// Release what a plain node holds beside its storage, as its levels' teardowns do. Answers what its Browser's DOM memory
 /// counts of it still: a text's block. The words that name what went go with the node's storage, so they are written for the
 /// audit alone.
 inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.BrowserScope) usize {
-    if (rare_data.hasListenersAlone(node.rare)) @import("event_handlers.zig").releaseNodeListeners(node.instance());
+    if (rare_data.hasListAlone(node.rare)) releaseList(node);
     var held: usize = 0;
     switch (plain.content) {
         .text => {
