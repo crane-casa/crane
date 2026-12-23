@@ -204,6 +204,22 @@ test "a reference written as its result is, is read off its text and the base's"
     try expectResolved("http://user:pass@h.test/x", "http://user:pass@h.test/a", "/x");
 }
 
+test "no text and a fragment leave a base of any kind what it is" {
+    for ([_][3][]const u8{
+        .{ "file:///home/a/page.html?q#top", "", "file:///home/a/page.html?q" }, .{ "file:///home/a/page.html", "#end", "file:///home/a/page.html#end" },
+        .{ "foo:/a/b", "", "foo:/a/b" },                                         .{ "about:blank", "#end", "about:blank#end" },
+        .{ "data:text/html,a?b#c", "#d", "data:text/html,a?b#d" },
+    }) |case| {
+        errdefer std.debug.print("{s} of {s}\n", .{ case[1], case[0] });
+        const made = resolve(case[0], case[1]) orelse return error.TestUnexpectedResult;
+        var buffer: [128]u8 = undefined;
+        try std.testing.expectEqualStrings(case[2], made.copy(&buffer));
+    }
+    // Against an opaque path no text is a failure, which the parser says.
+    try std.testing.expectEqual(null, resolve("about:blank", ""));
+    try std.testing.expectEqual(null, resolve("data:", ""));
+}
+
 test "any other reference is the parser's" {
     const base = "https://example.com/a/b.html";
     for ([_][]const u8{
