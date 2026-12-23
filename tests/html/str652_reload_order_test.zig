@@ -128,7 +128,7 @@ test "a reload that is asked for after a navigation is the one that comes" {
     }
 }
 
-test "two reloads load the page once, stop() ends a reload, and what goes to no other page leaves it alone" {
+test "two reloads load the page once, stop() and document.open() end a reload, and what goes to no other page leaves it alone" {
     for ([_]bool{ false, true }) |frame| {
         const place = try Place.start(&routes, frame);
         defer place.stop();
@@ -138,6 +138,7 @@ test "two reloads load the page once, stop() ends a reload, and what goes to no 
         for ([_]struct { []const []const u8, []const u8 }{
             .{ &.{ "location.reload()", "stop()" }, "at first" },
             .{ &.{ "location.reload()", "location.hash = 'x'" }, "first at first" },
+            .{ &.{ "location.reload()", "document.open(); document.write('<title>written</title>'); document.close()" }, "at written" },
             .{ &.{ "location.reload()", "location.href = 'javascript:void(0)'" }, "first at first" },
             .{ &.{ "location.href = 'javascript:void(0)'", "location.reload()" }, "first at first" },
             .{ &.{ "location.reload()", "location.href = `javascript:'<title>text</title>'`" }, "at text" },
