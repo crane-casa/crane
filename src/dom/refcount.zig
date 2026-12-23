@@ -1216,7 +1216,7 @@ inline fn unledgeredDerefIn(node: *NodeBase, comptime who: []const u8, document:
     // (its wrapper's, a holder's, its creator's; a Window holds its document
     // counted): its parser detaches and, unobserved, its lifecycle tasks drop
     // (refcount_teardown.documentDereffed, WebKit's removedLastRef).
-    if (node.node_type == NodeBase.DOCUMENT_NODE) refcount_teardown.documentDereffed(node);
+    if (node.node_type == NodeBase.DOCUMENT_NODE and refcount_teardown.mayHaveOwnWork(node)) refcount_teardown.documentDereffed(node);
     if (isHeld(node)) return;
     const tree_root = lower(null, node) orelse return;
     treeLetGoIn(tree_root, document);

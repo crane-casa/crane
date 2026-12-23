@@ -276,6 +276,7 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 /// createRange() reaches this; the constructor uses it directly.
 fn collapseLive(range: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void {
     const internal = getInternal(range) orelse return error.InvalidStateError;
+    if (internal.owner_document == null and internal.start_container == null) return startLive(internal, range, node, offset);
     const before = selectedBoundaries(internal);
     defer notifySelection(range, internal, before);
     defer keepContainers(range, internal);
@@ -291,6 +292,23 @@ fn collapseLive(range: *runtime.Instance, node: *runtime.Instance, offset: u32) 
     else
         (interfaces.Node.get_ownerDocument(node) catch null) orelse return;
     try joinDocument(internal, range, document);
+}
+
+/// `collapseLive` of a range that has just been made: it has no boundary point, no document and no selection.
+fn startLive(internal: *InternalState, range: *runtime.Instance, container: *runtime.Instance, offset: u32) anyerror!void {
+    const node = dom.instance_bridge.getNodeBase(@ptrCast(container)) orelse return error.InvalidStateError;
+    const document = if (node.node_type == dom.NodeBase.DOCUMENT_NODE)
+        container
+    else
+        (interfaces.Node.get_ownerDocument(container) catch null);
+    if (document) |of| try joinDocument(internal, range, of);
+    internal.start_container = container;
+    internal.start_offset = offset;
+    internal.end_container = container;
+    internal.end_offset = offset;
+    internal.start_hold.takeNode(range, node, start_slot);
+    internal.end_hold.takeNode(range, node, end_slot);
+    range_boundaries.noteContainer(container);
 }
 
 /// Blink's Range::UpdateOwnerDocumentIfNeeded. A live range is kept in the
