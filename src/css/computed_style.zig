@@ -1026,12 +1026,12 @@ pub const ComputedStyle = struct {
     /// (used_values.asksForBox) and it has one.
     pub fn serializeResolvedProperty(self: *const ComputedStyle, property: properties.Property, box: ?*const used_values.UsedBox, out: *std.ArrayList(u8), out_allocator: Allocator, allocator: Allocator) Allocator.Error!void {
         switch (property) {
-            .longhand => |l| return self.serializeResolvedLonghand(l, box, out, out_allocator),
+            .longhand => |l| return if (box == null) self.serializeResolved(l, out, out_allocator) else self.serializeResolvedLonghand(l, box, out, out_allocator),
             .shorthand => |s| return self.serializeResolvedLonghands(s, box, out, out_allocator, allocator),
         }
     }
 
-    fn serializeResolvedLonghand(self: *const ComputedStyle, l: Longhand, box: ?*const used_values.UsedBox, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+    noinline fn serializeResolvedLonghand(self: *const ComputedStyle, l: Longhand, box: ?*const used_values.UsedBox, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         if (box) |b| {
             if (used_values.valueOf(self, l, b)) |used| {
                 try values.appendNumber(used, out, allocator);

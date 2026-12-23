@@ -119,6 +119,14 @@ fn isFrame(element: *Instance) bool {
     return form_associated.isElementNamed(element, "iframe") or form_associated.isElementNamed(element, "frame") or form_associated.isElementNamed(element, "object");
 }
 
+/// Whether `point` of the page's viewport is outside the border box of `element`: false for one that has none.
+pub fn isOutside(element: *Instance, point: Point) bool {
+    if (platform.capabilities.layout == .unsupported) return false;
+    const box = borderBox(element) orelse return false;
+    const at = point.minus(viewportOrigin(ownerDocument(element) orelse return false));
+    return at.x < box.x or at.y < box.y or at.x >= box.x + box.width or at.y >= box.y + box.height;
+}
+
 /// A point of its document's viewport as `target` sees it.
 pub const Relative = struct {
     /// From the padding edge of the target's box (CSSOM View 10, offsetX and offsetY), of the outermost svg's for an element in one, as in

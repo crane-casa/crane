@@ -373,14 +373,14 @@ fn ratioWidth(style: *const LayoutStyle, cb_height: ?f64, extra_h: f64) ?f64 {
     // `height` is the box-sizing box's height; so is the width the ratio
     // gives, less its frame (extra_h, 0 for content-box).
     const height = style_mod.resolve(style.height, cb_height) orelse return null;
-    return @max(0, height * style.aspect_ratio - extra_h);
+    return @max(0, style_mod.bounded(height * style.aspect_ratio) - extra_h);
 }
 
 /// The content height an auto height takes from the content width through
 /// the preferred aspect ratio.
 fn ratioHeight(style: *const LayoutStyle, content_width: f64, extra_h: f64, extra_v: f64) ?f64 {
     if (style.aspect_ratio <= 0) return null;
-    return @max(0, (content_width + extra_h) / style.aspect_ratio - extra_v);
+    return @max(0, style_mod.bounded((content_width + extra_h) / style.aspect_ratio) - extra_v);
 }
 
 /// Whether `box` establishes a new block formatting context (CSS 2 9.4.1;
@@ -538,7 +538,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
         content_width = style_mod.clamp(w, style.min_width, style.max_width, cb_width, extra_h);
     } else if (placed_height != null and placing.?.width == null and style.aspect_ratio > 0) {
         // The same from a height that the insets make.
-        content_width = style_mod.clamp(@max(0, (placed_height.? + extra_v) * style.aspect_ratio - extra_h), style.min_width, style.max_width, cb_width, extra_h);
+        content_width = style_mod.clamp(@max(0, style_mod.bounded((placed_height.? + extra_v) * style.aspect_ratio) - extra_h), style.min_width, style.max_width, cb_width, extra_h);
     } else {
         const margin_sum = (margins[left] orelse 0) + (margins[right] orelse 0);
         const stretched = if (placing) |p| p.width else null;

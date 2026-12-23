@@ -451,8 +451,8 @@ fn computedValue(allocator: std.mem.Allocator, target: Target, out_allocator: st
         return;
     }
     const property = properties.lookup(name) orelse return;
-    const box = dom.style.used_values.boxFor(target.element, target.pseudo, style, property);
-    return style.serializeResolvedProperty(property, if (box) |*b| b else null, out, out_allocator, allocator);
+    if (css.used_values.mayAsk(property)) return dom.style.used_values.serialize(target.element, target.pseudo, style, property, out, out_allocator, allocator);
+    return style.serializeResolvedProperty(property, null, out, out_allocator, allocator);
 }
 
 /// getPropertyPriority(property): "important" or "".
