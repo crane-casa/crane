@@ -415,10 +415,7 @@ pub const Slice = struct {
         };
         if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() == 0, @src());
         const before = parent.unlinkDead(node);
-        if (audits) {
-            node.previous_or_last = null;
-            refcount.unlinkForTeardown(node);
-        }
+        if (audits) refcount.unlinkForTeardown(node);
         self.owe(node, plain.storage_bytes + releaseContent(node, plain, self.scope));
         self.freeNode(instance);
         return before orelse parent;
