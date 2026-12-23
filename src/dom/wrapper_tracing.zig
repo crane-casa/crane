@@ -206,7 +206,7 @@ pub fn noteWrapWaits(base: *NodeBase) void {
 }
 
 /// The node whose NodeBase is `base` keeps an object for script that the engine
-/// alone has, by a hold in its rare data (`kept_objects`): the walk traces it
+/// alone has, by a hold in its rare data (node_rare_data's `object_holds`): the walk traces it
 /// from the node from here (`traces_held.objects`, never cleared). Unlike a
 /// listener's callback it asks nothing for the node's wrapper: the object
 /// itself keeps that, so while one lives that script could tell from the next,
@@ -215,11 +215,8 @@ pub fn keepsObject(base: *NodeBase) void {
     base.traces_held.objects = true;
 }
 
-/// The fields of a node's rare data whose slot is the hold of such an object.
-const kept_objects = [_]rare_data.Field{.style_object};
-
 fn traceKeptObjects(node: *NodeBase, tracer: *engine.Tracer) void {
-    inline for (kept_objects) |field| if (rare_data.get(node.rare, field)) |hold| engine.traceHeld(tracer, .{ .handle = hold });
+    inline for (rare_data.object_holds) |field| if (rare_data.get(node.rare, field)) |hold| engine.traceHeld(tracer, .{ .handle = hold });
 }
 
 /// Refcount step 8 (decision D7; the trace-time design of 2026-11-23): what

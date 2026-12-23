@@ -67,6 +67,7 @@ pub const signedPlatformLink = reads.signedPlatformLink;
 pub const isolateOfProperty = reads.isolateOfProperty;
 pub const holderPlatformLink = reads.holderPlatformLink;
 pub const holderNodeSlot = reads.holderNodeSlot;
+pub const holderKeptSlot = reads.holderKeptSlot;
 pub const nameString = reads.nameString;
 pub const writtenObject = reads.writtenObject;
 pub const wrappedLocal = reads.wrappedLocal;
