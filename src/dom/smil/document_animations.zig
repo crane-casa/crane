@@ -247,8 +247,9 @@ pub const AnimatedValue = struct {
     /// applied to. "If a base value is modified while an animation element is
     /// animating the corresponding attribute or property, the animations are
     /// required to adjust dynamically to the new base value" (SVG Animations
-    /// 2 3): nobody tells the animations of it, so who reads the value asks.
-    /// Firefox adjusts at once, Chrome at the next frame.
+    /// 2 3): nobody tells the animations of it, so who reads the value asks,
+    /// and has the new one at once; Chrome's and Firefox's readers have it at
+    /// the next frame.
     fn isOfBase(self: *const AnimatedValue) bool {
         const data = element_data.of(self.target.instance) orelse return true;
         const now: ?attribute_values.ValueId = if (data.indexOfAttribute(self.namespace, self.local_name)) |index| data.valueIdAt(index) else null;

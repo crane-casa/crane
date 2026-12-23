@@ -80,7 +80,7 @@ test "an animated transform follows its attribute, its animation and its timelin
         \\  return go([
         \\    ['at first', () => {}, is('2, 0, 0, 2, 10, 20')], ['another base', () => one.setAttribute('transform', 'translate(7 8)'), is('2, 0, 0, 2, 7, 8')], ['a base by its list', () => one.transform.baseVal.getItem(0).setTranslate(3, 4), is('2, 0, 0, 2, 3, 4')],
         \\    ['another end', () => move.setAttribute('to', '5'), is('3, 0, 0, 3, 3, 4')], ['a second later', () => svg.setCurrentTime(3), is('4, 0, 0, 4, 3, 4')], ['after its end', () => svg.setCurrentTime(5), is('1, 0, 0, 1, 3, 4')],
-        \\    ['frozen', () => move.setAttribute('fill', 'freeze'), is('5, 0, 0, 5, 3, 4')], ['no base', () => one.removeAttribute('transform'), () => [['the computed transform', transformOf(one), '5, 0, 0, 5, 0, 0']]],
+        \\    ['frozen', () => { move.setAttribute('fill', 'freeze'); svg.setCurrentTime(5); }, is('5, 0, 0, 5, 3, 4')], ['no base', () => one.removeAttribute('transform'), () => [['the computed transform', transformOf(one), '5, 0, 0, 5, 0, 0']]],
         \\    ['on another', () => { other.id = 'target'; move.setAttribute('href', '#target'); svg.setCurrentTime(5); }, () => [['the first', transformOf(one), 'none'], ['the other', transformOf(other), '5, 0, 0, 5, 0, 0']]],
         \\    ['taken away', () => move.remove(), () => [['the other', transformOf(other), 'none']]],
         \\  ]);
