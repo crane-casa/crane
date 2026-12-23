@@ -483,9 +483,11 @@ pub const ActiveDispatch = struct {
     /// this_rooted, arguments_rooted). No trace of this root
     /// would do: an Event has an own property from birth (isTrusted), so its
     /// wrapper is held by a weak handle, which a young collection takes too.
-    /// `.no` for an event the user agent fires, and for one that an isolated
-    /// world's script dispatches: the engine's own hold keeps those from the
-    /// first listener on (V8: dom_algorithm.keepHandedOff). Script's
+    /// `.in_frame` for an event the user agent fires: the engine keeps it for
+    /// the algorithm that fired it, from the first listener on, and any target
+    /// that is no node with it (engine.keepInNativeFrame). `.no` where that says
+    /// no - one that an isolated world's script dispatches is so - and each call
+    /// keeps what it hands over (V8: dom_algorithm.keepHandedOff). Script's
     /// dispatchEvent leaves it `.unasked`, for inner invoke to answer before
     /// the dispatch's first listener: a dispatch no listener hears - most of a
     /// component library's own events - asks nothing.
@@ -511,7 +513,7 @@ pub const ActiveDispatch = struct {
     /// The queue the root is on, while it is: `begin` to `end`.
     queue: ?*runtime.gc.DeferredTeardown = null,
 
-    pub const EventKept = enum { no, unasked, yes };
+    pub const EventKept = enum { no, unasked, yes, in_frame };
 
     /// The dispatch at `target` begins: on its agent's stack roots. An
     /// agent with no queue (an engine-less test's) has no collector to ask.
@@ -550,16 +552,21 @@ pub const Phase = struct {
     pub const bubbling: u8 = 3;
 };
 
-/// The member an event keeps its target in when the target is no node - a
-/// Window, an XMLHttpRequest (engine.traceChild): the target dispatch left it
-/// with, which script reads after dispatch (`event.target`, `srcElement`). A
-/// node is kept by the event's counted hold on it, which the event's wrapper
-/// names to the collector (`EventState.traceHeldNodes`; GitHub #785). Blink:
-/// Event::Trace visits target_ (core/dom/events/event.cc); WebKit:
+/// The member an event keeps its target in when the target is no node - an
+/// application's own EventTarget, an XMLHttpRequest, another realm's Window
+/// (engine.traceChild): the target dispatch left it with, which script reads
+/// after dispatch (`event.target`, `srcElement`). A node is kept by the event's
+/// counted hold on it, which the event's wrapper names to the collector
+/// (`EventState.traceHeldNodes`; GitHub #785). Blink: Event::Trace visits
+/// target_ (core/dom/events/event.cc); WebKit:
 /// JSEvent::visitAdditionalChildrenInGCThread. It was a bare pointer here
 /// once, and a held event read a freed node when the target's tree had been
 /// collected (lane ownerdoc, crane/od-event-keeps-its-targets.html).
-pub const target_slot: engine.TracedSlot = .{ .name = "target" };
+///
+/// Every event's wrapper has a place for it (`EventState.traced_fields`): a
+/// page sends most events once, and as a property the edge was 3,400
+/// instructions of each at a target that is no node (GitHub #873).
+pub const target_slot: engine.TracedSlot = .{ .name = "target", .field = 0 };
 
 /// The member an event keeps its relatedTarget in when that is no node, as
 /// `target_slot` its target. The relatedTarget is DOM's (2.2), one per
@@ -625,6 +632,10 @@ pub const TimeKept = enum(u8) { milliseconds, nanoseconds, nanoseconds_isolated 
 pub const EventState = struct {
     /// runtime.FlattenedState's `_embedded`: the event's State holds it.
     pub const embedded_in_state = true;
+
+    /// Every event's wrapper has a place for its target's edge, one of an
+    /// heir's too (`target_slot`; runtime.lifetime.tracedFieldsOf).
+    pub const traced_fields: u8 = 1;
 
     /// A type attribute value of up to `inline_type_capacity` bytes that is
     /// not a listed type (dom.event_construction.ownedTypeIn): the event's
@@ -762,9 +773,11 @@ pub const EventState = struct {
     /// event wraps it, and the end of dispatch (`endDispatch`) draws the edge
     /// then.
     pub fn keepTarget(self: *EventState, event: *runtime.Instance) void {
+        // Dispatched where it was before: the edge it has is this one.
+        if (self.traced_target) |kept| if (kept == self.target and self.target_generation == runtime.SlabAllocator.generationOf(kept)) return;
         self.target_hold.set(self.target);
         self.target_generation = if (self.target) |t| runtime.SlabAllocator.generationOf(t) else 0;
-        const by_edge = if (self.target_hold.keepsForScript()) null else self.target;
+        const by_edge = if (self.target_hold.keepsForScript() or isOwnGlobal(event, self.target)) null else self.target;
         if (by_edge == self.traced_target) return;
         if (by_edge) |t| {
             if (!engine.hasWrapper(event)) return;
@@ -777,6 +790,14 @@ pub const EventState = struct {
             self.traced_target = null;
             engine.forgetTracedChild(event, target_slot);
         }
+    }
+
+    /// Whether `target` is the global of `event`'s own realm, which a page's
+    /// events are most often sent at of all that is no node. The event's
+    /// wrapper is an object of that realm, and keeps it as any other does.
+    fn isOwnGlobal(event: *const runtime.Instance, target: ?*const runtime.Instance) bool {
+        const realm = event.ctx.getRealm() orelse return false;
+        return target != null and realm.global_object == @as(?*const anyopaque, @ptrCast(target));
     }
 
     /// The target attribute's value as script reads it (`target`,
@@ -963,7 +984,8 @@ pub const EventState = struct {
             self.touch_target_list.clear();
         }
         self.keepTarget(event);
-        self.keepRelatedTarget(event);
+        // None now and none kept: most events.
+        if (self.related_target != null or self.related_keep != null) self.keepRelatedTarget(event);
         self.clearPath();
     }
 
@@ -1001,6 +1023,12 @@ pub fn install(impl: Implementation) void {
 pub fn of(event: *runtime.Instance) ?*EventState {
     const impl = implementation.get() orelse return null;
     return impl.state(event);
+}
+
+/// `of`, for the binding's direct member, which has the event's State already.
+pub inline fn ofState(event: *const interfaces.Event.State) ?*EventState {
+    const impl = implementation.get() orelse return null;
+    return @constCast(impl.of_state(event));
 }
 
 /// The relatedTarget (DOM 2.2) of the event whose State `event` is: what MouseEvent's and FocusEvent's attribute gives.

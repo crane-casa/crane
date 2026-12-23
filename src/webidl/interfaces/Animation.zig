@@ -481,6 +481,12 @@ pub const Animation = struct {
         return try AnimationImpl.call_cancel(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onfinish = event_handlers.directSetter("onfinish", @hasDecl(AnimationImpl, "set_onfinish"));
+    pub const direct_set_oncancel = event_handlers.directSetter("oncancel", @hasDecl(AnimationImpl, "set_oncancel"));
+    pub const direct_set_onremove = event_handlers.directSetter("onremove", @hasDecl(AnimationImpl, "set_onremove"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onfinish", "set_oncancel", "set_onremove" };
 

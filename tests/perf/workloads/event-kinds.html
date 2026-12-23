@@ -3,7 +3,8 @@
 <title>Event delivery, kind by kind</title>
 <!-- events.html has the loop most benchmarks time: twenty listeners, functions all, at a target ten deep. A page's events are
      mostly others (GitHub #873): heard by nobody, or by one listener that is an object, at a target that is no node, or once.
-     One op of each is one dispatchEvent(), of one event used again. -->
+     One op of each is one dispatchEvent(), of one event used again - or, in the rows named for it, of an event made for it, as
+     nearly all of a page's are. -->
 <script src="../harness.js"></script>
 <body>
 <script>
@@ -34,6 +35,36 @@ perf.add('events.target-listener', dispatches(() => heardBy(new EventTarget(), h
 perf.add('events.target-listener-object', dispatches(() => heardBy(new EventTarget(), part)));
 perf.add('events.window-listener', dispatches(() => heardBy(window, hear), { teardown() { removeEventListener('ping', hear); } }));
 perf.add('events.signal-handler', dispatches(() => { const { signal } = new AbortController(); signal.onabort = hear; return signal; }, { event: () => new Event('abort') }));
+/// ... and one of an event made for the one dispatch, with something to say.
+function announces(make, teardown) {
+  return {
+    ops: 50000,
+    setup() { this.target = heardBy(make(), hear); },
+    run(n) { const target = this.target; for (let i = 0; i < n; i++) target.dispatchEvent(new CustomEvent('ping', { detail: i })); },
+    teardown,
+  };
+}
+perf.add('events.target-new-event', announces(() => new EventTarget()));
+perf.add('events.window-new-event', announces(() => window, () => { removeEventListener('ping', hear); }));
+// An event that the browser makes: a button pressed by the page, with nobody to hear it and with one listener.
+function clicks(listener) {
+  return {
+    ops: 50000,
+    setup() {
+      this.target = document.body.appendChild(Object.assign(document.createElement('button'), { type: 'button' }));
+      if (listener) this.target.addEventListener('click', listener);
+    },
+    run(n) { const target = this.target; for (let i = 0; i < n; i++) target.click(); },
+    teardown() { this.target.remove(); },
+  };
+}
+perf.add('events.click', clicks());
+perf.add('events.click-heard', clicks(hear));
+perf.add('events.target-add-remove', {
+  ops: 100000,
+  setup() { this.target = new EventTarget(); },
+  run(n) { const target = this.target; for (let i = 0; i < n; i++) { target.addEventListener('ping', hear); target.removeEventListener('ping', hear); } },
+});
 // A listener that is there for one event, and one that goes unheard.
 perf.add('events.listener-once', {
   ops: 50000,

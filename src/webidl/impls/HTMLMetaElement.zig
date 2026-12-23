@@ -114,7 +114,7 @@ fn defaultStyleState(meta: *runtime.Instance) void {
     if (content.value.len == 0) return;
     const document = (interfaces.Node.get_ownerDocument(meta) catch null) orelse return;
     const engine = dom_module.style.engine.engineOf(document) orelse return;
-    engine.changePreferredStyleSheetSetName(content.value) catch |err| {
+    engine.changePreferredStyleSheetSetName(document, content.value) catch |err| {
         log.warn("the default-style pragma could not change the preferred style sheet set ({s})", .{@errorName(err)});
     };
 }

@@ -321,6 +321,7 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
         .new_window_proxy => {},
         .window_proxy_of => |old| {
             const old_context = contextOf(old) orelse return error.OperationFailed;
+            // realm-global: taken to be handed on to the realm that is being made
             reused_proxy = ffi.v8_Context_Global(old_context) orelse return error.OperationFailed;
             const old_state = realms.get(old);
             if (old_state == null or !old_state.?.window_proxy_handed_on) {
@@ -479,6 +480,7 @@ pub fn createWindowRealm(options: *const engine.WindowRealmOptions) Error!Contex
 
     // Ours until the Window's wrapper-cache entry adopts it (bindWindowToGlobal),
     // which releases it at the realm's end; the host BORROWS it until then.
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = ffi.v8_Context_Global(context) orelse return error.OperationFailed;
     // No Window is bound until the host has made one - and a reused proxy
     // still names the Window it had. Undoing the realm reads field 0
@@ -740,6 +742,7 @@ pub fn windowProxyOf(window: *engine.Instance) ?*ffi.Object {
     const state = stateOf(window.ctx) orelse return null;
     if (state.window != window or state.window_proxy_handed_on) return null;
     const context = contextOf(window.ctx) orelse return null;
+    // realm-global: not handed on (`window_proxy_handed_on`, asked above)
     return ffi.v8_Context_Global(context);
 }
 
@@ -1230,7 +1233,7 @@ fn detach(realm: Context, state: *WindowRealmState) void {
     // the retained store too: a listener a parent registered on a frame's
     // object, closing over the frame, would otherwise keep it forever. Blink
     // traces each listener from its target.
-    protocol_agents.weakenHandlesOf(state.isolate, global, key, retained_key);
+    protocol_agents.weakenHandlesOf(state.isolate, global, key, retained_key, .stay);
     // The context is disposed, in Blink's sense, now: V8 is told while it is
     // alive, before its handle goes weak.
     notifyContextDisposed(state.isolate, context, state);
@@ -1468,7 +1471,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     if (detached == null and isLive(context)) {
         if (realm_global.retainedStore(realm)) |global| {
             defer ffi.v8_Global_Dispose(global);
-            protocol_agents.weakenHandlesOf(isolate, global, key, retained_key);
+            protocol_agents.weakenHandlesOf(isolate, global, key, retained_key, .go);
         }
     }
     // Its module scripts' records go weak for the same reason (a detached

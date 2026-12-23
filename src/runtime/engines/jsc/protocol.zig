@@ -795,6 +795,7 @@ pub fn createDOMException(_: Context, _: []const u8, _: []const u8) Error!Owned 
 pub fn createPromise(_: Context) Error!engine.PromiseCapability {
     return error.NotSupported;
 }
+pub fn promiseAnswerComes(_: *engine.PromiseCapability) void {}
 pub fn resolvePromise(_: *engine.PromiseCapability, _: JSValue) Error!void {
     return error.NotSupported;
 }
@@ -962,6 +963,10 @@ pub fn beginNativeFrame(_: *Agent) usize {
     return 0;
 }
 pub fn endNativeFrame(_: *Agent, _: usize) void {}
+/// None is kept, so no caller may say that one is (engine.keepInNativeFrame).
+pub fn keepInNativeFrame(_: *Instance) bool {
+    return false;
+}
 /// Nothing is wrapped, so nothing is collected: there is no edge to draw.
 /// With JavaScriptCore linked this is the owner relation of a managed
 /// reference (`-[JSVirtualMachine addManagedReference:withOwner:]`, the public

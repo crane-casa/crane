@@ -7,26 +7,6 @@ const dom = @import("dom");
 const html = @import("html");
 const scripted_parser = html.scripted_parser;
 
-const Loader = struct {
-    references: usize = 1,
-    releases: usize = 0,
-
-    fn retain(data: ?*anyopaque) void {
-        const self: *Loader = @ptrCast(@alignCast(data.?));
-        self.references += 1;
-    }
-
-    fn release(data: ?*anyopaque) void {
-        const self: *Loader = @ptrCast(@alignCast(data.?));
-        self.references -= 1;
-        self.releases += 1;
-    }
-
-    fn load(_: ?*anyopaque, _: []const u8) ?[]const u8 {
-        return null;
-    }
-};
-
 /// The tree nodes the adapter has mapped to DOM nodes (TreeNode.dom_node).
 fn mappedCount(node: anytype) usize {
     var count: usize = if (node.dom_node != null) 1 else 0;
@@ -43,10 +23,7 @@ fn exercise() !void {
     defer context.deinit();
     const document = try interfaces.Document.initWith(std.testing.allocator, &context, .{ .ready_state = ._loading_ });
     defer interfaces.Document.deinit(document);
-    var loader = Loader{};
-    const parser = try scripted_parser.DocumentParser.createComplete(std.testing.allocator, &context, document, "<!doctype html><body><div>failed input", .{
-        .script_loader = .{ .context = &loader, .retain = Loader.retain, .release = Loader.release, .loadScript = Loader.load },
-    });
+    const parser = try scripted_parser.DocumentParser.createComplete(std.testing.allocator, &context, document, "<!doctype html><body><div>failed input", .{});
     var initiating_owner = true;
     defer if (initiating_owner) parser.release();
     try std.testing.expect(dom.document_lifecycle.associateParser(document, parser));
@@ -101,19 +78,18 @@ fn exercise() !void {
         try std.testing.expect(state.execution_root == null);
     }
     try std.testing.expectEqual(error.OutOfMemory, parser.trace_failure.?);
-    try std.testing.expectEqual(@as(usize, 2), loader.references);
-    try std.testing.expectEqual(@as(usize, 0), loader.releases);
+    // The Document let go of it, and the call under way has not.
+    try std.testing.expectEqual(@as(usize, 1), parser.references);
     const mapped_nodes = mappedCount(parser.tree_builder.document);
     parser.input_stream.processInserted();
     try std.testing.expectEqual(mapped_nodes, mappedCount(parser.tree_builder.document));
     try std.testing.expect(!parser.input_stream.eof_processed);
     try std.testing.expectEqual(error.OutOfMemory, parser.trace_failure.?);
-    // The final ActiveCall release drops the parser's acquired loader. Its
-    // allocator-owned stages must all be gone before runtime pool teardown.
+    try std.testing.expectEqual(@as(usize, 1), parser.references);
+    // The end of the call is the parser's: its allocator-owned stages must
+    // all be gone before runtime pool teardown.
     call.deinit();
     active_owner = false;
-    try std.testing.expectEqual(@as(usize, 1), loader.references);
-    try std.testing.expectEqual(@as(usize, 1), loader.releases);
 }
 
 test "a failed parser abort detaches without resuming and preserves active-call ownership" {

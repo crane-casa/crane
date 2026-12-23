@@ -23,6 +23,10 @@ pub const Counts = struct {
     clone_documents: u64 = 0,
     /// Nodes that the axes of an XPath expression's steps came to (xpath/evaluation.zig).
     xpath_nodes: u64 = 0,
+    /// XPath expressions compiled from their text (xpath/parser.zig).
+    xpath_compiles: u64 = 0,
+    /// Items that a NodeList or an HTMLCollection was asked for one by one (their `direct_item`).
+    list_items: u64 = 0,
 };
 
 const test_build = if (builtin.is_test) struct {

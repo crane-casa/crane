@@ -301,8 +301,8 @@ pub const DeferredTeardown = struct {
     /// What the queue owes the next safe point (see `algorithm_depth`). One
     /// byte, which the agent's adapter also writes (`owedWord`).
     owed: Owed = .{},
-    /// The scope `owed.reactions` is of.
-    reactions: @import("ce_reactions.zig").Scope = .{},
+    /// What `owed.reaction` is of.
+    reactions: Owing = undefined,
     /// THE FINALIZERS' PACING (lane finpace1): binding exits that let the
     /// finalizers owed pass without asking the adapter - a slice ran out of
     /// time and its pacing gap runs (FinalizerSteps.Ran.skip). A collection
@@ -333,6 +333,10 @@ pub const DeferredTeardown = struct {
     /// The storage the agent's dead objects that are no nodes left with their
     /// realms (dead_objects.zig).
     dead_objects: @import("dead_objects.zig").DeadObjects.Agent = .{},
+    /// The storages that its Browser's documents keep of dead nodes for their next ones (dom.prepared_elements, which says
+    /// which at the first safe point that frees a node here): each is asked once a collection whether anybody uses it. BORROWED
+    /// from the Browser's scope, which outlives the agent.
+    dead_nodes: ?*@import("dead_storage.zig").DeadStorage.Busy = null,
     /// The DOM's books of the trees its counts queued here (refcount step 7,
     /// dom.refcount_teardown): diagnostics and tests.
     books: Books = .{},
@@ -431,6 +435,9 @@ pub const DeferredTeardown = struct {
         /// same name as the one before them (dom.plain_teardown.Slice.
         /// freeAlike).
         freed_alike: u64 = 0,
+        /// Of `freed_lone`, those freed at a binding's return into the script
+        /// of the callback that made them.
+        freed_lone_in_callbacks: u64 = 0,
         /// Of `freed_nodes`, those freed without their destruction chain
         /// (dom.plain_teardown).
         freed_plain: u64 = 0,
@@ -511,11 +518,11 @@ pub const DeferredTeardown = struct {
         /// would have before it returned at depth zero. Never set by the
         /// adapter's collector callback.
         whole: bool = false,
-        /// A direct writer changed an attribute that a custom element's
-        /// definition observes: the [CEReactions] scope its reaction is in,
-        /// `reactions`, is popped at that same writer's exit
-        /// (`takeReactions`). So no other exit ever sees this bit.
-        reactions: bool = false,
+        /// A direct writer changed what a custom element hears of, an
+        /// attribute that its definition observes or its place in the tree:
+        /// what `reactions` has of that is invoked at that same writer's
+        /// exit (`takeReaction`). So no other exit ever sees this bit.
+        reaction: bool = false,
 
         /// `finalizers`, `fresh` and `batch`, as the bits of the queue's
         /// owed word an adapter's collector callback sets.
@@ -561,8 +568,9 @@ pub const DeferredTeardown = struct {
         /// zero. The same for the releases a collection recorded for node
         /// wrappers it found dead (lane mem1). Answers whether it could run
         /// here (as `run`) and the newest stamp it left waiting. `queue` is
-        /// the queue asking: its `freshSerialOf` judges each one.
-        run_fresh: *const fn (data: ?*anyopaque, queue: *const DeferredTeardown, innermost: u32, outermost: u32) Fresh,
+        /// the queue asking: its `freshSerialOf` judges each one, and it has
+        /// what they leave.
+        run_fresh: *const fn (data: ?*anyopaque, queue: *DeferredTeardown, innermost: u32, outermost: u32) Fresh,
         /// Run EVERY finalizer that waits, and the node wrappers' releases,
         /// under the rules of `run` - not beneath a running finalizer, not
         /// while the returning binding's exception is pending - with no slice
@@ -578,6 +586,9 @@ pub const DeferredTeardown = struct {
             /// As `Ran.skip`: the exits the queue lets pass before it asks
             /// again (a slice ran out of time, or its pacing gap runs).
             skip: u32 = 0,
+            /// Some that may run here are left: a step is bounded. The next
+            /// return into the callback asks again.
+            more: bool = false,
         };
 
         pub const Ran = struct {
@@ -909,29 +920,34 @@ pub const DeferredTeardown = struct {
         if (self.owed.any()) self.leaveOwing();
     }
 
-    /// A direct writer owes `scope`'s reactions (HTML [CEReactions] step 3):
-    /// its exit takes them.
-    pub fn oweReactions(self: *DeferredTeardown, scope: @import("ce_reactions.zig").Scope) void {
-        invariant.assert(!self.owed.reactions, @src());
-        self.reactions = scope;
-        self.owed.reactions = true;
+    /// What a direct writer owes the custom elements that it changed.
+    pub const Owing = union(enum) {
+        /// The reaction to the change of one attribute, which the stack of
+        /// these scopes has (dom.custom_elements.OwedChange).
+        change: *@import("infra").ReactionScopes,
+        /// The reactions in the queue of this scope, opened for the first of
+        /// them.
+        scope: @import("ce_reactions.zig").Scope,
+    };
+
+    /// A direct writer owes a reaction (HTML [CEReactions] step 3): its exit
+    /// takes it.
+    pub inline fn oweReaction(self: *DeferredTeardown, owing: Owing) void {
+        invariant.assert(!self.owed.reaction, @src());
+        self.reactions = owing;
+        self.owed.reaction = true;
     }
 
-    /// Whether the call under way opened a scope already (`oweReactions`): what else it owes is that one's.
-    pub fn owesReactions(self: *const DeferredTeardown) bool {
-        return self.owed.reactions;
-    }
-
-    /// What `oweReactions` left, once; null for nothing.
-    pub fn takeReactions(self: *DeferredTeardown) ?@import("ce_reactions.zig").Scope {
-        if (!self.owed.reactions) return null;
-        self.owed.reactions = false;
+    /// What `oweReaction` left, once; null for nothing.
+    pub inline fn takeReaction(self: *DeferredTeardown) ?Owing {
+        if (!self.owed.reaction) return null;
+        self.owed.reaction = false;
         return self.reactions;
     }
 
     /// `returnToScript` with something owed.
     noinline fn leaveOwing(self: *DeferredTeardown) void {
-        invariant.assert(!self.owed.reactions, @src());
+        invariant.assert(!self.owed.reaction, @src());
         if (self.algorithm_depth == 0) {
             self.runOwed();
         } else if (self.algorithm_depth == self.callback.depth) {
@@ -1060,6 +1076,21 @@ pub const DeferredTeardown = struct {
     /// agent's stack, no slice under way, and the agent not ending.
     pub fn freesHere(self: *const DeferredTeardown) bool {
         return self.algorithm_depth == 0 and !self.slicing and !self.closed;
+    }
+
+    /// `freesHere` for what was made inside the innermost callback on the stack (`madeInCallback`), alone: a binding returns into
+    /// that callback's own script, where the queue frees such trees (`runFreshTrees`).
+    pub fn freesInCallback(self: *const DeferredTeardown) bool {
+        return self.algorithm_depth != 0 and self.algorithm_depth == self.callback.depth and !self.slicing and !self.closed;
+    }
+
+    /// Whether `instance`, whose generation is `generation`, was made inside the innermost callback on the stack, after every
+    /// native frame below it was suspended: when `freshSerialOf` answers that callback's serial.
+    pub inline fn madeInCallback(self: *const DeferredTeardown, instance: *const Instance, generation: u64) bool {
+        const callback = &self.callback;
+        // The first question answers for an instance that was freed too: its generation is `dead_generation`, the least.
+        return generation >= callback.entry_generation and callback.entry_generation != 0 and callback.active != 0 and
+            callback.serial != std.math.maxInt(u32) and SlabAllocator.ownerOf(instance) == callback.entry_slab;
     }
 
     /// A full collection asked for while a DOM algorithm is on the agent's
@@ -1196,6 +1227,7 @@ pub const DeferredTeardown = struct {
         // Not here (as `runFinalizers`): nothing was looked at, and the next
         // exit of this callback looks again.
         if (result.done) self.callback.waiting = result.waiting else self.owed.fresh = true;
+        if (result.more) self.owed.fresh = true;
     }
 
     /// THE REPORT INSIDE A CALLBACK (lane mem1): a binding returned into the

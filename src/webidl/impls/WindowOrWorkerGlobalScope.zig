@@ -350,6 +350,7 @@ fn settleInTask(global: *runtime.Instance, bitmap: ?*dom.image_bitmaps.Bitmap) !
     // 4.
     var promise = try engine.createPromise(realm);
     errdefer engine.releasePromiseCapability(&promise);
+    engine.promiseAnswerComes(&promise);
     const result = try engine.retainValue(realm, promise.promiseValue().?);
     errdefer result.release();
     // 5. The ImageBitmap, made now: unwrapped until the task resolves the
@@ -365,10 +366,11 @@ fn settleInTask(global: *runtime.Instance, bitmap: ?*dom.image_bitmaps.Bitmap) !
         .image_bitmap = image_bitmap,
         .generation = if (image_bitmap) |made| runtime.SlabAllocator.generationOf(made) else 0,
     };
-    // "Queue a global task on the bitmap task source given this": a
-    // Window's runs only while its Document is fully active. No loop (a
-    // bare realm's): the steps run now.
-    runtime.global_tasks.queueGlobalTask(global, .bitmap, BitmapTask.run, task, BitmapTask.drop) catch BitmapTask.run(task);
+    // "Queue a global task on the bitmap task source given this" that
+    // settles: an answer, which a removed frame's window gets too, as in
+    // Firefox and Safari (GitHub #156). No loop (a bare realm's): the steps
+    // run now.
+    runtime.global_tasks.queueAnswer(realm, .bitmap, BitmapTask.run, task, BitmapTask.drop) catch BitmapTask.run(task);
     // 7.
     return result.take();
 }
@@ -385,7 +387,7 @@ const BitmapTask = struct {
     fn run(data: ?*anyopaque) void {
         const self: *BitmapTask = @ptrCast(@alignCast(data.?));
         defer self.deinit();
-        engine.runTaskInRealm(self.realm, steps, self) catch {};
+        _ = runtime.global_tasks.answerInRealm(self.realm, steps, self);
     }
 
     fn steps(data: ?*anyopaque) void {
@@ -1075,8 +1077,10 @@ const FetchCall = struct {
     /// `realm` (dom.document_fetches): "cancel any instances of the fetch
     /// algorithm in the context of document, discarding any tasks queued
     /// for them, and discarding any further data received from the
-    /// network for them". p never settles, and its capability - which
-    /// kept the realm - goes. Blink: FetchManager::ContextDestroyed.
+    /// network for them". By that p never settles. Here it rejects with a
+    /// TypeError, as in Chrome 160, Firefox 162 and Safari 27.3 when a frame
+    /// is removed under its fetch (GitHub #156, docs/deviations.md), and its
+    /// capability - which kept the realm - goes. Nothing else is told.
     fn abortIn(realm: runtime.Context) void {
         // Backwards: a cancel frees its call, which swapRemove replaces
         // with one already visited.
@@ -1091,7 +1095,7 @@ const FetchCall = struct {
             // meant to outlive its document (a beacon, a fetch made in
             // unload; fetch/api/redirect/redirect-keepalive.any.js).
             if (call.keepalive) continue;
-            call.cancelForDocument(false);
+            call.cancelForDocument(.destroyed);
         }
     }
 
@@ -1322,7 +1326,7 @@ const FetchCall = struct {
             call.canceling += 1;
             // A synchronous document.open switches realms without a task
             // checkpoint. Promise reactions cannot run until script returns.
-            engine.runInRealm(call.ctx, documentAbortSteps, call) catch call.cancelForDocument(false);
+            engine.runInRealm(call.ctx, documentAbortSteps, call) catch call.cancelForDocument(.destroyed);
             call.canceling -= 1;
             call.maybeRelease();
         }
@@ -1330,14 +1334,15 @@ const FetchCall = struct {
 
     fn documentAbortSteps(context: ?*anyopaque) void {
         const self: *Self = @ptrCast(@alignCast(context.?));
-        self.cancelForDocument(true);
+        self.cancelForDocument(.aborted);
     }
 
     /// A live document's abort (window.stop(), document.open(), a
     /// navigation's start) fails the fetch as a network error: p rejects
-    /// with a TypeError, and a body still arriving errors with one.
-    /// Destruction discards both silently. Detach signal callbacks and
-    /// network state before invoking stream cancellation.
+    /// with a TypeError, and a body still arriving errors with one. So it
+    /// does for whoever waits for p, or reads the body, of a document that was
+    /// destroyed (`abortIn`), whose own streams hear nothing. Detach signal
+    /// callbacks and network state before invoking stream cancellation.
     ///
     /// A TypeError, never an "AbortError" DOMException: the fetch was not
     /// aborted through its signal (Fetch's "abort the fetch() call") but
@@ -1371,7 +1376,7 @@ const FetchCall = struct {
     /// (ResourceFetcher::HandleLoaderError). The integrator's ruling
     /// beacon1-1. Before, it was terminated: the request reached the server
     /// only when the network thread had sent it first.
-    fn cancelForDocument(self: *Self, observable: bool) void {
+    fn cancelForDocument(self: *Self, document_was: enum { aborted, destroyed }) void {
         if (self.document_aborted) return;
         self.canceling += 1;
         defer {
@@ -1384,16 +1389,21 @@ const FetchCall = struct {
         self.locally_aborted = true;
         if (self.liveSignal()) |signal| abort_algorithms.remove(signal, self);
         self.signal = null;
-        const reason: ?engine.Owned = if (observable)
+        const failure: ?engine.Owned = if (document_was == .aborted or !self.settled)
             engine.createSimpleException(self.ctx, .TypeError, "Failed to fetch") catch null
         else
             null;
-        defer if (reason) |r| r.release();
+        defer if (failure) |f| f.release();
         // Fetch "abort a fetch() call" step 1 precedes upload cancellation.
         if (!self.settled) {
-            if (reason) |r| engine.rejectPromise(&self.capability, r.value) catch {};
+            if (failure) |f| {
+                // No browser tells a window that is gone of a rejection that nobody handles.
+                if (document_was == .destroyed) if (self.capability.promiseValue()) |p| engine.markPromiseAsHandled(self.ctx, p);
+                engine.rejectPromise(&self.capability, f.value) catch {};
+            }
             self.settleResolver();
         }
+        const reason = if (document_was == .aborted) failure else null;
         // The body being read to be sent: its stream is canceled.
         if (self.upload) |u| {
             self.upload = null;
@@ -1426,9 +1436,9 @@ const FetchCall = struct {
                 f.keep(@import("platform").monotonicMillis());
             } else {
                 // An already exposed response body fails as the network
-                // failing would (a TypeError on read); a destroyed
-                // document's body is only ended.
-                f.terminateWith(.{ .kind = if (observable) .network else .aborted });
+                // failing would: a TypeError on read, in all three browsers
+                // for a destroyed document's too.
+                f.terminateWith(.{ .kind = .network });
             }
             self.fetch_holds = false;
         }
@@ -1546,6 +1556,17 @@ pub fn call_fetch(instance: *runtime.Instance, input: typedefs.RequestInfo, init
         if (fetch_objects.requestBodyStream(request_object)) |stream| fetch_body.cancelStream(realm, stream, reason);
         return p.take();
     };
+
+    // A removed frame's window: no request is made, and p rejects as for a
+    // network error. Fetch has no such step: the fetch would start, and its
+    // task go with the document, so that p never settles. Chrome 160,
+    // Firefox 162 and Safari 27.3 reject with a TypeError at once, and a page
+    // that keeps the fetch() of a frame it removed lives on hearing it
+    // (GitHub #156, docs/deviations.md).
+    if (dom.document_activity.isGone(instance.ctx)) {
+        rejectWithTypeError(instance.ctx, &capability, "Failed to fetch");
+        return p.take();
+    }
 
     // Steps 5-6: no ServiceWorkerGlobalScope exists here.
     // Steps 9-11 are added to requestObject's signal below, once the fetch -

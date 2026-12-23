@@ -31,7 +31,7 @@ pub const MLConvTranspose2dOptions = struct {
     };
 
     /// [EnforceRange] members: converted with that branch of ConvertToInt.
-    pub const enforce_range_members = .{"groups"};
+    pub const enforce_range_members = .{ "padding", "strides", "dilations", "outputPadding", "outputSizes", "groups" };
 
     /// WebIDL interface types: the interface each interface-typed member
     /// converts to - a TypeError unless the value implements it.

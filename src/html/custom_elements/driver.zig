@@ -75,15 +75,9 @@ pub fn begin(instance: ?*runtime.Instance) runtime.CEReactions.Scope {
     return .{ .agent = agent, .scopes = &state.queues.scopes };
 }
 
-/// The state a scope was counted in: `scopes` is its stack's (`begin`, and
-/// ContextData.reaction_scopes, which the Window sets to the same field).
-fn stateOfScopes(scopes: *infra.ReactionScopes) *AgentState {
-    const queues: *@FieldType(AgentState, "queues") = @alignCast(@fieldParentPtr("scopes", scopes));
-    return @alignCast(@fieldParentPtr("queues", queues));
-}
-
 pub fn end(scope: runtime.CEReactions.Scope) void {
-    const state = stateOfScopes(scope.scopes orelse return);
+    // The state the scope was counted in (`begin`, and ContextData.reaction_scopes, which the Window sets to the same field).
+    const state = ce.stateOfScopes(scope.scopes orelse return);
     // [CEReactions] step 3 invokes even after abrupt completion. Empty queues
     // make no exception operation, which is the common no-definition path.
     if (!state.hasCurrentQueue()) {
@@ -110,6 +104,31 @@ pub fn end(scope: runtime.CEReactions.Scope) void {
         const schedule = state.deferCurrent() catch return;
         if (schedule) engine.queueMicrotask(agent, runBackup, state) catch state.cancelBackup();
     };
+}
+
+/// [CEReactions] for the attribute that a direct writer changed (dom.custom_elements.OwedChange), from the writer's exit: the
+/// element's one reaction is invoked as step 3 would, with nothing before it and the member's element queue the current one.
+/// What the callback enqueues outside of any [CEReactions] member of its own joins that queue, and is invoked after it, as it
+/// would be after a reaction of the queue's (reactions.zig `end`). The writer returned, so no exception is pending.
+pub fn settle(scopes: *infra.ReactionScopes) void {
+    const waiting = &ce.stateOfScopes(scopes).waiting;
+    const change = waiting.owed orelse invariant.fail(@src(), "a stack that is settled has a change that owes its reaction");
+    waiting.owed = null;
+    defer change.release();
+    const element = change.node.instance();
+    // A realm that ended runs no script (agent.zig's Dispatcher).
+    if (!element.ctx.hasEngine()) return;
+    const queue = dom.refcount_teardown.queueOf(element) orelse return;
+    var kept: ce.OwedChange.Kept = .{ .change = &change };
+    kept.begin(waiting, queue);
+    defer kept.end(waiting, queue);
+    const scope: runtime.CEReactions.Scope = .{ .agent = element.ctx.agent, .scopes = scopes };
+    scopes.depth += 1;
+    defer runtime.CEReactions.end(scope);
+    // Null: the registry the definition was in went with its functions.
+    const callback = asCalled(change.definition.lifecycleCallback(.attribute_changed) orelse return, change.definition, .attribute_changed, element);
+    const arguments = attributeArguments(change.local_name, change.oldValue(), change.newValue(), null);
+    invokeCallback(element, &callback, &arguments);
 }
 
 /// The current element queue, invoked and popped by the closure
@@ -174,6 +193,7 @@ fn releaseReturns(data: ?*anyopaque) void {
 
 pub fn clearRealm(realm: runtime.Context) void {
     const state = existingStateForRealm(realm) orelse return;
+    state.waiting.clearRealm(realm);
     state.clearRealm(realm);
 }
 
@@ -219,21 +239,32 @@ pub fn enqueueUpgrade(element: *runtime.Instance, definition: *Definition) !void
     try enqueue(state, element, reaction);
 }
 
-fn invokeReaction(_: void, element: *runtime.Instance, reaction: *Reaction) void {
-    const kind = reaction.callback orelse return invokeUpgrade(element, reaction.definition);
-    // Null: the registry the definition was in went with its functions.
-    var callback = reaction.callbackFunction() orelse return;
+/// `function`, `definition`'s callback for `kind`, as its call for `element` wants it.
+fn asCalled(function: engine.CallbackFunction, definition: *const Definition, kind: CallbackType, element: *runtime.Instance) engine.CallbackFunction {
+    var callback = function;
     // What the engine's one call asks first: the function is most often of the element's own realm, and nobody looks at what
     // a lifecycle callback returns. One that a script wrote is known to be of the realm that made it.
     callback.realm = element.ctx;
     callback.return_unread = true;
-    if (reaction.definition.script_functions.contains(kind)) if (callback.context) |own| {
+    if (definition.script_functions.contains(kind)) if (callback.context) |own| {
         callback.realm = own;
         callback.script_function = true;
     };
     // The element's record keeps its wrapper, through every collection, until no reaction of the agent runs or waits
-    // (agent.zig releaseRecords, dom.custom_elements.Waiting).
+    // (agent.zig releaseRecords, dom.custom_elements.Waiting), and `settle` that of a change that has none.
     callback.this_rooted = true;
+    return callback;
+}
+
+/// attributeChangedCallback's arguments.
+fn attributeArguments(local_name: []const u8, old_value: ?[]const u8, new_value: ?[]const u8, namespace: ?[]const u8) [4]runtime.JSValue {
+    return .{ runtime.JSValue.fromStringRef(local_name), stringOrNull(old_value), stringOrNull(new_value), stringOrNull(namespace) };
+}
+
+fn invokeReaction(_: void, element: *runtime.Instance, reaction: *Reaction) void {
+    const kind = reaction.callback orelse return invokeUpgrade(element, reaction.definition);
+    // Null: the registry the definition was in went with its functions.
+    const callback = asCalled(reaction.callbackFunction() orelse return, reaction.definition, kind, element);
     var arguments: [4]runtime.JSValue = undefined;
     const args = switch (kind) {
         .connected, .disconnected, .connected_move, .form_reset => arguments[0..0],
@@ -245,12 +276,7 @@ fn invokeReaction(_: void, element: *runtime.Instance, reaction: *Reaction) void
         },
         .attribute_changed => blk: {
             const attribute = reaction.attributeChange() orelse return;
-            arguments = .{
-                runtime.JSValue.fromStringRef(attribute.local_name),
-                stringOrNull(attribute.old_value),
-                stringOrNull(attribute.new_value),
-                stringOrNull(attribute.namespace),
-            };
+            arguments = attributeArguments(attribute.local_name, attribute.old_value, attribute.new_value, attribute.namespace);
             break :blk arguments[0..4];
         },
         .form_associated => blk: {
@@ -267,14 +293,18 @@ fn invokeReaction(_: void, element: *runtime.Instance, reaction: *Reaction) void
             break :blk arguments[0..2];
         },
     };
-    // Invoke reactions step 1.2.2: "Invoke callback with reaction's
-    // arguments and "report", and callback this value set to
-    // element" - a lifecycle callback is a Function, its arguments
-    // its `any...` (the generated invoker). WebIDL invocation reports
-    // a callback exception in its own realm and continues with the
-    // next reaction.
+    invokeCallback(element, &callback, args);
+}
+
+/// Invoke reactions step 1.2.2: "Invoke callback with reaction's
+/// arguments and "report", and callback this value set to
+/// element" - a lifecycle callback is a Function, its arguments
+/// its `any...` (the generated invoker). WebIDL invocation reports
+/// a callback exception in its own realm and continues with the
+/// next reaction.
+fn invokeCallback(element: *runtime.Instance, callback: *const engine.CallbackFunction, args: []const runtime.JSValue) void {
     const allocator = element.ctx.allocator;
-    const returned = callbacks.call.Function.invoke(element.ctx, &callback, .{ .value = .{ .instance = element } }, .{ .arguments = args }, .{
+    const returned = callbacks.call.Function.invoke(element.ctx, callback, .{ .value = .{ .instance = element } }, .{ .arguments = args }, .{
         .report = .{ .report = reportException, .host = element.ctx },
     }, allocator) catch return;
     switch (returned) {

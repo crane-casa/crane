@@ -142,7 +142,9 @@
 //! the cross links, the runners' build and the A/B stand as they are, but that
 //! a changed gate list voids what reads it. A verify stands for the files it
 //! names that did not change since, and so does one that FAILED by nothing but
-//! tests of files that did (GitHub #852). A whole test run and test-browser stand
+//! tests of files that did (GitHub #852), or in which nothing but the program of a
+//! directory did not compile, a test file of which changed since: it says nothing
+//! of that directory's files (GitHub #944). A whole test run and test-browser stand
 //! when each changed test file has its own run at the train's tree on that OS,
 //! a plain test-verify that passes. A Zig source whose tokens outside its
 //! top-level `test` blocks are the same is a changed test file too
@@ -1693,13 +1695,23 @@ pub fn verifyTally(text: []const u8, first_line: usize) VerifyTally {
     return t;
 }
 
-/// The tests a verify's section shows failing, when they are all that failed
-/// in it (GitHub #852): each has a line `VERIFY FAIL <name>: batched ...`,
-/// every other test its VERIFY PASS line, the suites' sums agree with the
+/// What failed in a verify that failed, when its section names all of it
+/// (`verifyFailures`). Both empty: the run says nothing of any file.
+pub const VerifyFailures = struct {
+    /// The tests with a line `VERIFY FAIL <name>: batched ...`.
+    tests: []const []const u8 = &.{},
+    /// `tests/<directory>/` of each program that did not compile (GitHub #944).
+    unbuilt: []const []const u8 = &.{},
+};
+
+/// What a verify's section shows failing, when that is all that failed in it
+/// (GitHub #852): each failing test has a line `VERIFY FAIL <name>: batched
+/// ...`, every other test its VERIFY PASS line, the suites' sums agree with the
 /// lines, and the Build Summary's failed steps are the suites with a failing
-/// test. Empty otherwise: the run then says nothing of any file.
-pub fn verifyFailures(arena: Allocator, sec: Section) ![]const []const u8 {
+/// test and the programs that did not compile, each a test directory's.
+pub fn verifyFailures(arena: Allocator, sec: Section) !VerifyFailures {
     var names: std.ArrayList([]const u8) = .empty;
+    var unbuilt: std.ArrayList([]const u8) = .empty;
     var passed: u32 = 0;
     var failed_suites: u32 = 0;
     var lines = mem.splitScalar(u8, sec.text, '\n');
@@ -1707,16 +1719,42 @@ pub fn verifyFailures(arena: Allocator, sec: Section) ![]const []const u8 {
         const l = mem.trimEnd(u8, raw, "\r");
         if (mem.startsWith(u8, l, "VERIFY PASS ")) passed += 1;
         if (mem.startsWith(u8, l, "VERIFY FAIL ")) {
-            const end = mem.lastIndexOf(u8, l, ": batched ") orelse return &.{};
+            const end = mem.lastIndexOf(u8, l, ": batched ") orelse return .{};
             try names.append(arena, l["VERIFY FAIL ".len..end]);
         }
         if (mem.startsWith(u8, l, "test_launcher: ") and mem.indexOf(u8, l, ": verify: ") != null and verifyTally(l, 1).fail > 0) failed_suites += 1;
+        if (uncompiledSuite(l)) |suite| {
+            // The files of any other program are not known by its name.
+            const dir = (try suiteDirectory(arena, suite)) orelse return .{};
+            const seen = for (unbuilt.items) |d| {
+                if (mem.eql(u8, d, dir)) break true;
+            } else false;
+            if (!seen) try unbuilt.append(arena, dir);
+        }
     }
     const t = verifyTally(sec.text, sec.first_line);
-    if (names.items.len == 0 or t.fail != names.items.len or t.pass != passed or t.pass + t.fail != t.total) return &.{};
-    const counted = summaryFailures(sec.summary.line) orelse return &.{};
-    if (counted.steps != failed_suites or counted.tests != 0) return &.{};
-    return names.items;
+    if (names.items.len + unbuilt.items.len == 0 or t.fail != names.items.len or t.pass != passed or t.pass + t.fail != t.total) return .{};
+    const counted = summaryFailures(sec.summary.line) orelse return .{};
+    if (counted.steps != failed_suites + unbuilt.items.len or counted.tests != 0) return .{};
+    return .{ .tests = names.items, .unbuilt = unbuilt.items };
+}
+
+/// The suite whose program a line of the build's failure tree says did not
+/// compile: `+- compile test <suite> debug native <N> errors`, or `... failure`.
+fn uncompiledSuite(line: []const u8) ?[]const u8 {
+    const l = mem.trimStart(u8, line, " ");
+    const prefix = "+- compile test ";
+    if (!mem.startsWith(u8, l, prefix)) return null;
+    if (!mem.endsWith(u8, l, " errors") and !mem.endsWith(u8, l, " failure")) return null;
+    const rest = l[prefix.len..];
+    return rest[0 .. mem.indexOfScalar(u8, rest, ' ') orelse return null];
+}
+
+/// `tests/<directory>/` for the program `tests-<directory>`: a test directory is
+/// one executable (tests/AGENTS.md). Null for any other program.
+fn suiteDirectory(arena: Allocator, suite: []const u8) !?[]const u8 {
+    if (!mem.startsWith(u8, suite, "tests-") or suite.len == "tests-".len) return null;
+    return try std.fmt.allocPrint(arena, "tests/{s}/", .{suite["tests-".len..]});
 }
 
 // ---------------------------------------------------------------------------
@@ -1735,11 +1773,11 @@ pub const Item = struct {
     shown: []const []const u8,
     /// verify: the files -Dverify-files names.
     verify_files: []const []const u8 = &.{},
-    /// verify: the tests with a VERIFY FAIL line, when they are all that failed
-    /// in it (`verifyFailures`). The item keeps its `problem`; whether those
-    /// tests' files were corrected since is `Context.correctedSince`'s to say
-    /// (GitHub #852).
-    verify_failed: []const []const u8 = &.{},
+    /// verify: the tests with a VERIFY FAIL line and the directories whose
+    /// program did not compile, when they are all that failed in it
+    /// (`verifyFailures`). The item keeps its `problem`; whether their files
+    /// were corrected since is `Context.correctedSince`'s to say (GitHub #852).
+    verify_failed: VerifyFailures = .{},
     /// check-cross-links: its -Dtarget, and every argument it was given.
     target: ?[]const u8 = null,
     args: []const []const u8 = &.{},
@@ -2359,10 +2397,10 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
             }
             // Read whatever the exit says: which of its files a failed verify
             // still answers for is the check's question (GitHub #852).
-            const verify_failed: []const []const u8 = if (verify_files.len > 0 and problem != null and log.clean and log.exit != null and !inv.piped and reconciled and invs.items.len == 1)
+            const verify_failed: VerifyFailures = if (verify_files.len > 0 and problem != null and log.clean and log.exit != null and !inv.piped and reconciled and invs.items.len == 1)
                 try verifyFailures(arena, cut.parts[part_index])
             else
-                &.{};
+                .{};
             const suites: []const SuiteCount = if (kind == .test_all and problem == null) try suiteCounts(arena, cut.parts[part_index].text) else &.{};
             try items.append(arena, .{ .kind = kind, .file = file, .tree = log.tree, .os = log.os, .problem = problem, .shown = shown.items, .verify_files = verify_files, .verify_failed = verify_failed, .target = inv.argPrefixed("-Dtarget="), .args = inv.args, .suites = suites, .flaky = if (problem == null) flaky else &.{}, .shape = try gateShape(arena, log, inv, kind, crane_runs), .stamp = log.stamp, .order = k });
         }
@@ -5030,18 +5068,49 @@ pub const Context = struct {
 
     /// What the verify `it`, at an earlier tree of a train, still says though
     /// it failed (GitHub #852): when every test that failed in it is of a file
-    /// corrected since (`Near.changed`), the files that did not change passed
-    /// there, and this is the line that says so. Null when it says nothing.
+    /// corrected since (`Near.changed`), or passes the newest run of its kind that
+    /// stands (what was wrong was no test's), the other files passed there, and
+    /// this is the line that says so. A program that did not
+    /// compile there leaves out the files of its directory, a test file of which
+    /// has changed since (GitHub #944). Null when it says nothing.
     fn correctedSince(c: *Context, n: *const Near, it: Item) !?[]const u8 {
-        if (it.verify_failed.len == 0) return null;
+        if (it.verify_failed.tests.len + it.verify_failed.unbuilt.len == 0) return null;
         var how: std.ArrayList(u8) = .empty;
-        for (it.verify_failed) |name| {
+        for (it.verify_failed.unbuilt) |dir| {
+            const corrected = for (n.tests) |p| {
+                if (mem.startsWith(u8, p, dir)) break true;
+            } else false;
+            if (!corrected) return null;
+            try how.print(c.arena, "; the program of {s} did not compile there, and says nothing of its files", .{dir});
+        }
+        for (it.verify_failed.tests) |name| {
             const files = try testFiles(c.arena, name, try c.filesAt(n.train.tree));
             if (files.len == 0) return null;
-            for (files) |p| if (!n.changed(p)) return null;
-            try how.print(c.arena, "; {s} failed there, of {s}, which changed since", .{ name, try mem.join(c.arena, ", ", files) });
+            const names = try mem.join(c.arena, ", ", files);
+            const changed = for (files) |p| {
+                if (!n.changed(p)) break false;
+            } else true;
+            if (changed) {
+                try how.print(c.arena, "; {s} failed there, of {s}, which changed since", .{ name, names });
+                continue;
+            }
+            var own: std.ArrayList(u8) = .empty;
+            for (files) |p| {
+                const later = (try c.newestVerify(n, p, it)) orelse return null;
+                if (later.problem != null) return null;
+                try own.print(c.arena, "{s}{s}", .{ if (own.items.len > 0) ", " else "", later.file });
+            }
+            try how.print(c.arena, "; {s} failed there, of {s}, which passes a later run ({s})", .{ name, names, own.items });
         }
         return how.items;
+    }
+
+    /// Whether the test file `path` did not pass in the verify `it`: the program
+    /// of its directory did not compile, or a test of it failed.
+    fn failedIn(c: *Context, it: Item, path: []const u8) !bool {
+        for (it.verify_failed.unbuilt) |dir| if (mem.startsWith(u8, path, dir)) return true;
+        for (it.verify_failed.tests) |name| for (try testFiles(c.arena, name, &.{path})) |_| return true;
+        return false;
     }
 
     /// Whether run `it`, at an earlier tree of the train `n` names, stands
@@ -5074,6 +5143,28 @@ pub const Context = struct {
             .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train, which differs from it only in {d} test file(s), {d} gate data file(s), {d} ruled file(s) and docs{s}{s}", .{ n.train.how, from, n.tests.len, n.data.len, n.product.len, own.items, product.how }),
             .near = n,
         };
+    }
+
+    /// The newest verify after `failed`, of its kind and on its OS, that names the
+    /// test file `path` and ran it as the train has it: at the train's tree, or at
+    /// an earlier one since which the file is the same. Null when there is none.
+    fn newestVerify(c: *Context, n: *const Near, path: []const u8, failed: Item) !?Item {
+        var newest: ?Item = null;
+        for (c.items) |it| {
+            if (it.kind != failed.kind or it.shape != null or it.os != failed.os or !runNewer(it, failed)) continue;
+            const names_it = for (it.verify_files) |v| {
+                if (mem.eql(u8, v, path)) break true;
+            } else false;
+            if (!names_it) continue;
+            const at_train = if (try c.trainAt(it.tree)) |t| t == n.train else false;
+            if (!at_train) {
+                const near = (try c.trainNear(it.tree)) orelse continue;
+                if (near.train != n.train or near.changed(path)) continue;
+            }
+            if (newest) |x| if (!runNewer(it, x)) continue;
+            newest = it;
+        }
+        return newest;
     }
 
     /// The plain test-verify that ran the test file `path` at the train
@@ -7071,7 +7162,10 @@ fn rerunsPass(arena: Allocator, run: *const AbRun, f: TrainFinding) !?[]const u8
 /// not repeat needs no member's (GitHub #786): the tree holds every member's
 /// change, so when it passes the finding's file in each of the A/B's re-runs
 /// (`rerunsPass`), no member's change is its cause; it is ruled here as a
-/// chance failure. With no A/B map at the merge base
+/// chance failure. A loss that a member takes on purpose is written down (golden
+/// rule 2): the members whose own diffs add a row to docs/deviations.md that
+/// names the finding's file rule it, and no tree is run for it (GitHub #944).
+/// With no A/B map at the merge base
 /// there are no areas: every finding is ruled here, as before trains.
 pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding, lane: []const u8, base: []const u8, ev_abs: []const AbRun, train_run: *const AbRun, f: TrainFinding, need: *AttrNeed) !TrainAttribution {
     if (t.plans.len == 0) return .{ .here = "" };
@@ -7091,6 +7185,16 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
     // no member, and three passes of it alone show nothing (GitHub #853). Each of them asks for its owner.
     if (f.kind == .crash) return .{ .here = try std.fmt.allocPrint(arena, "in {s}", .{where}) };
     if (try rerunsPass(arena, train_run, f)) |n| return .{ .here = try std.fmt.allocPrint(arena, "in {s}; the train's own tree {s}: no member's change repeats it, a chance failure, ruled as any loss (GitHub #786)", .{ where, n }) };
+    if (f.kind == .file or f.kind == .subtest) {
+        var writers: std.ArrayList(u8) = .empty;
+        var mine = false;
+        for (t.members) |m| if (try writesDown(arena, git, m.tip, base, body)) {
+            if (mem.eql(u8, m.lane, lane)) mine = true;
+            try writers.print(arena, "{s}{s}", .{ if (writers.items.len > 0) ", " else "", m.lane });
+        };
+        if (mine) return .{ .here = try std.fmt.allocPrint(arena, "in {s}; written down in docs/deviations.md by {s}", .{ where, writers.items }) };
+        if (writers.items.len > 0) return .{ .other = try std.fmt.allocPrint(arena, "{s}; written down in docs/deviations.md by {s}, not by {s}", .{ where, writers.items, lane }) };
+    }
     // Several members' areas, or none: each candidate's own tree decides.
     var cands: std.ArrayList(TrainMember) = .empty;
     for (t.members) |m| {
@@ -7124,6 +7228,50 @@ pub fn attributeTrainFinding(arena: Allocator, git: Git, t: *const TrainStanding
     if (mine_shows) return .{ .here = try std.fmt.allocPrint(arena, "in {s}; reproduced at {s}'s own tree (targeted runs: {s})", .{ where, lane, runs_text.items }) };
     if (shown_by.items.len > 0) return .{ .other = try std.fmt.allocPrint(arena, "{s}; reproduced at {s}'s own tree, not at {s}'s (targeted runs: {s})", .{ where, shown_by.items, lane, runs_text.items }) };
     return .{ .here = try std.fmt.allocPrint(arena, "in {s}; no member's own tree reproduces it (targeted runs: {s}): main's, ruled as any loss", .{ where, runs_text.items }) };
+}
+
+/// Whether the diff of a train's member adds a line to docs/deviations.md that
+/// names the WPT file `body` (`findingPath`), as the test or as the page it is
+/// served as. A line that main has, or that the member stands on, is not its own.
+fn writesDown(arena: Allocator, git: Git, tip: []const u8, base: []const u8, body: []const u8) !bool {
+    const path = "docs/deviations.md";
+    const now = (try git.show(arena, tip, path)) orelse return false;
+    const at_base = (try git.show(arena, base, path)) orelse return false;
+    const fork = (try git.mergeBase(arena, tip, base)) orelse base;
+    const at_fork = if (mem.eql(u8, fork, base)) at_base else (try git.show(arena, fork, path)) orelse return false;
+    var lines = mem.splitScalar(u8, now, '\n');
+    while (lines.next()) |l| {
+        if (!(try namesFile(arena, l, body)) or holdsLine(at_base, l) or holdsLine(at_fork, l)) continue;
+        return true;
+    }
+    return false;
+}
+
+fn holdsLine(text: []const u8, line: []const u8) bool {
+    var lines = mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |l| if (mem.eql(u8, l, line)) return true;
+    return false;
+}
+
+/// Whether one of the paths in `text` is the WPT file `body`.
+fn namesFile(arena: Allocator, text: []const u8, body: []const u8) !bool {
+    var i: usize = 0;
+    while (i < text.len) {
+        if (!isPathByte(text[i])) {
+            i += 1;
+            continue;
+        }
+        const from = i;
+        while (i < text.len and isPathByte(text[i])) i += 1;
+        // A sentence's full stop is no part of the name.
+        const word = mem.trimEnd(u8, text[from..i], ".");
+        if (mem.indexOfScalar(u8, word, '/') != null and mem.eql(u8, try findingPath(arena, word), body)) return true;
+    }
+    return false;
+}
+
+fn isPathByte(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or mem.indexOfScalar(u8, "/._-+%", c) != null;
 }
 
 /// An A/B whose tip descends from another's: it decides the files it ran.
@@ -7593,14 +7741,20 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
                 // The first changed test this verify says nothing of.
                 var lacks: ?[]const u8 = null;
                 const near = if (verifies) (try ctx.standingOf(cand)).near else null;
+                const corrected = if (near) |n| try ctx.correctedSince(n, cand) else null;
                 const covers = try arena.alloc(bool, by_file.len);
                 for (covers, 0..) |*c, i| {
                     const t = changed_tests[i];
                     const named = for (cand.verify_files) |v| {
                         if (mem.eql(u8, v, t)) break true;
                     } else false;
-                    c.* = named and !(if (near) |n| n.changed(t) else false);
-                    if (!c.* and lacks == null) lacks = if (named)
+                    // Its program did not compile there, or a test of it failed:
+                    // that run is not the one that answers for it.
+                    const failed_there = corrected != null and try ctx.failedIn(cand, t);
+                    c.* = named and !failed_there and !(if (near) |n| n.changed(t) else false);
+                    if (!c.* and lacks == null) lacks = if (failed_there and !near.?.changed(t))
+                        try std.fmt.allocPrint(arena, "at {s}, an earlier tree of the train {s}, where {s} did not pass", .{ cand.tree[0..@min(10, cand.tree.len)], near.?.train.tree[0..@min(10, near.?.train.tree.len)], t })
+                    else if (named)
                         try std.fmt.allocPrint(arena, "at {s}, an earlier tree of the train {s}, and {s} changed since", .{ cand.tree[0..@min(10, cand.tree.len)], near.?.train.tree[0..@min(10, near.?.train.tree.len)], t })
                     else
                         try std.fmt.allocPrint(arena, "its -Dverify-files does not name {s}", .{t});
@@ -7608,10 +7762,10 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
                 const st = try ctx.standingOf(cand);
                 if (st.problem) |p| break :blk lacks orelse p;
                 var this: Gate = .{ .it = cand, .how = st.how };
-                if (near) |n| if (try ctx.correctedSince(n, cand)) |corrected| {
+                if (corrected) |why| {
                     this.it.problem = null;
-                    this.how = try std.fmt.allocPrint(arena, "{s}{s}", .{ st.how, corrected });
-                };
+                    this.how = try std.fmt.allocPrint(arena, "{s}{s}", .{ st.how, why });
+                }
                 for (covers, by_file) |c, *slot| {
                     if (c and (slot.* == null or runNewer(cand, slot.*.?.it))) slot.* = this;
                 }
@@ -15153,6 +15307,61 @@ test "train2: a train A/B's findings go to the member whose WPT area alone reach
     try testing.expect(!reportHas(&r5, "MISSING A/B attribution", ""));
 }
 
+test "mg944: a loss that a member's own diff writes down in docs/deviations.md is that member's, with no run at any member's tree" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var policy = train_policy;
+    policy.ab_dirs = train2_map;
+    const files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, train2_attrib_compare, train2_attrib_bug));
+    const rows = "| DOM | step 1 | what Crane does | css/other.html |\n";
+    // The row names the page that the test's file is served as, among other words.
+    const row = "| HTML | step 6 | what Crane does | html/z.html, \"q\", fails, as in all three browsers |\n";
+    const Case = struct { base: []const u8, one: []const u8, two: []const u8 };
+    const repo = struct {
+        fn make(a: Allocator, c: Case) !*FakeGit {
+            const g = try a.create(FakeGit);
+            g.* = .{};
+            try trainRepo(a, g);
+            try train2Lane2(a, g);
+            try g.put(a, "show " ++ sha_n ++ ":docs/deviations.md", c.base);
+            try g.put(a, "show " ++ sha_b ++ ":docs/deviations.md", c.one);
+            try g.put(a, "show " ++ sha_c ++ ":docs/deviations.md", c.two);
+            return g;
+        }
+    }.make;
+    // lane2's diff adds the row: its gate asks for the ruling, lane1's says whose it is.
+    {
+        const g = try repo(ar, .{ .base = rows, .one = rows, .two = rows ++ row });
+        const theirs = try check(ar, g.git(), train_opts, try readEvidence(ar, files), held_text, policy);
+        try testing.expect(reportHas(&theirs, "NOTE A/B loss in no member's WPT area; written down in docs/deviations.md by lane2, not by lane1", "html/z.html: OK 3 -> OK 2"));
+        try testing.expect(!reportHas(&theirs, "REFUSED A/B loss without a ruling", "html/z.html"));
+        // The NEW difference of the checked build is no departure: it still asks for its runs.
+        try testing.expect(reportHas(&theirs, "MISSING A/B attribution: 1 finding(s)", "--files=<a list holding: html/k.html>"));
+        const own = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, files), held_text, policy);
+        try testing.expect(reportHas(&own, "NOTE A/B loss in no member's WPT area; written down in docs/deviations.md by lane2", "html/z.html: OK 3 -> OK 2"));
+        try testing.expect(reportHas(&own, "REFUSED A/B loss without a ruling: ", "html/z.html: OK 3 -> OK 2"));
+    }
+    // Both members' diffs hold it (one stands on the other): each rules it.
+    {
+        const g = try repo(ar, .{ .base = rows, .one = rows ++ row, .two = rows ++ row });
+        for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+            const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, policy);
+            try testing.expect(reportHas(&r, "REFUSED A/B loss without a ruling: ", "html/z.html: OK 3 -> OK 2"));
+        }
+    }
+    // A row that main has already, one that names another file, one whose name only begins with the file's.
+    for ([_]Case{
+        .{ .base = rows ++ row, .one = rows ++ row, .two = rows ++ row },
+        .{ .base = rows, .one = rows, .two = rows ++ "| HTML | step 6 | what Crane does | html/y.html |\n" },
+        .{ .base = rows, .one = rows, .two = rows ++ "| HTML | step 6 | what Crane does | html/z.html.headers and x/html/z.html |\n" },
+    }) |case| {
+        const g = try repo(ar, case);
+        const r = try check(ar, g.git(), train_opts, try readEvidence(ar, files), held_text, policy);
+        try testing.expect(reportHas(&r, "MISSING A/B attribution: 3 finding(s)", "html/z.html, html/k.html"));
+    }
+}
+
 /// One file's record in a re-run's journal.jsonl, as the production runner writes it.
 fn rerunRecord(comptime path: []const u8, comptime status: []const u8, comptime passed: []const u8, comptime failed: []const u8, comptime build: []const u8) []const u8 {
     return "{\"index\":0,\"path\":\"" ++ path ++ "\",\"context\":\"\",\"status\":\"" ++ status ++ "\",\"passed\":" ++ passed ++ ",\"failed\":" ++ failed ++ ",\"timed_out\":0,\"notrun\":0,\"duration_ms\":17,\"build\":\"" ++ build ++ "\",\"heap_rung\":\"full\"}\n";
@@ -17304,6 +17513,114 @@ test "mg852: a verify at the earlier tree that failed by tests of files correcte
     }, 0..) |log, i| {
         const red = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{log}))), held_text, train_policy);
         if (!reportHas(&red, "MISSING test-verify (plain) on macos", "train-earlier/verify-all.log")) {
+            reportPrint(&red);
+            std.debug.print("case {d}\n", .{i});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "mg944: a verify at the earlier tree in which a program did not compile stands for the files of the programs that ran" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const Log = struct {
+        /// A verify of both members' files at `tree` on macOS, newer than the gate's own.
+        fn of(comptime tree: []const u8, comptime out: []const u8) EvidenceFile {
+            return .{ .path = "train-earlier/verify-all.log", .text = remoteLogAt("20261222T210000", "tree " ++ tree ++ " clean", "macos", "zig build test-verify -Dverify-files=" ++ train2_tests ++ " --summary line", out, "1") };
+        }
+    };
+    const dom_pass = "VERIFY PASS a_test.test.x: batched 10/10 in one process, alone 5/5\ntest_launcher: tests-dom: verify: 1 of 1 tests PASS, 0 FAIL; 6 processes\n";
+    const dom_fail = "VERIFY FAIL a_test.test.x: batched 9/10 in one process, alone 5/5\ntest_launcher: tests-dom: verify: 0 of 1 tests PASS, 1 FAIL; 6 processes\ntest-verify\n+- test-verify tests-dom failure\n";
+    const css_unbuilt = "test-verify\n+- test-verify tests-css\n   +- compile test tests-css debug native 1 errors\ntests/css/c_test.zig:650:44: error: expected type 'c_test.plain', found '@TypeOf(null)'\nerror: 1 compilation errors\n";
+    const one = "Build Summary: 58/60 steps succeeded (1 failed)\n";
+    const two = "Build Summary: 57/60 steps succeeded (2 failed)\n";
+    // tests/css did not compile there; its one test file is another now, with a run of its own.
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, mg825_tests ++ "\x00", "");
+    const unbuilt = Log.of(sha_e, dom_pass ++ css_unbuilt ++ one);
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{unbuilt}))), held_text, train_policy);
+        if (r.problems != 0) {
+            reportPrint(&r);
+            return error.TestUnexpectedResult;
+        }
+    }
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{unbuilt}))), held_text, train_policy);
+    try testing.expect(reportHas(&r, "OK test-verify (plain) on macos: train-earlier/verify-all.log", "the program of tests/css/ did not compile there, and says nothing of its files"));
+    // The corrected file without a run of its own: missing for its member, as before.
+    const without = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, &.{unbuilt})), held_text, train_policy);
+    try testing.expect(reportHas(&without, "MISSING test-verify (plain) on macos", "tests/css/c_test.zig changed since"));
+    // A test that failed beside it, of a file that did not change; a failed step that is neither; a program that is no
+    // directory's; no test file of the directory changed since; at the train's own tree.
+    var same: FakeGit = .{};
+    try earlierRepo(ar, &same, "docs/lessons/l.md\x00", "");
+    for ([_]struct { git: *FakeGit, log: EvidenceFile }{
+        .{ .git = &g, .log = Log.of(sha_e, dom_fail ++ css_unbuilt ++ two) },
+        .{ .git = &g, .log = Log.of(sha_e, dom_pass ++ css_unbuilt ++ two) },
+        .{ .git = &g, .log = Log.of(sha_e, dom_pass ++ "test-verify\n+- test-verify tools-merge_gate\n   +- compile test tools-merge_gate debug native 1 errors\n" ++ one) },
+        .{ .git = &same, .log = unbuilt },
+        .{ .git = &g, .log = Log.of(sha_t, dom_pass ++ css_unbuilt ++ one) },
+    }, 0..) |case, i| {
+        const red = try check(ar, case.git.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{case.log}))), held_text, train_policy);
+        if (!reportHas(&red, "MISSING test-verify (plain) on macos", "train-earlier/verify-all.log")) {
+            reportPrint(&red);
+            std.debug.print("case {d}\n", .{i});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "mg944: a test that failed at the earlier tree, though its file is the same, is answered by a later run of its file" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const second = "tests/css/d_test.zig";
+    const paths = "src/css/c.zig\x00" ++ mg825_tests ++ "\x00" ++ second ++ "\x00";
+    var g: FakeGit = .{};
+    // What repaired the test is no test: documents alone differ here.
+    try earlierRepo(ar, &g, "docs/lessons/l.md\x00", "");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, paths);
+    try g.put(ar, "diff --name-only --no-renames -z --diff-filter=AMR " ++ sha_n ++ " " ++ sha_c, paths);
+    try g.put(ar, "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ second ++ "\x00");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_b ++ " " ++ sha_t, paths);
+    // The only run on macOS that names the second file is one in which a test of the first failed.
+    const out = "VERIFY PASS d_test.test.y: batched 10/10 in one process, alone 5/5\nVERIFY FAIL c_test.test.z: batched 0/10 in one process, alone 0/5\ntest_launcher: tests-css: verify: 1 of 2 tests PASS, 1 FAIL; 11 processes\ntest\n+- test-verify tests-css failure\nBuild Summary: 58/60 steps succeeded (1 failed)\n";
+    const command = "zig build test-verify -Dverify-files=" ++ mg825_tests ++ "," ++ second ++ " --summary line";
+    const failed: EvidenceFile = .{ .path = "train-earlier/verify-all.log", .text = remoteLogAt("20261222T210000", "tree " ++ sha_e ++ " clean", "macos", command, out, "1") };
+    const gate = struct {
+        fn of(a: Allocator, git: Git, files: []const EvidenceFile) !Report {
+            return check(a, git, train2_lane2_opts, try readEvidence(a, try earlierEvidence(a, files)), held_text, train_policy);
+        }
+    }.of;
+    const own: EvidenceFile = .{ .path = "train-earlier/verify-mac.log", .text = verifyOnly(sha_t, "macos", mg825_tests) };
+    const r = try gate(ar, g.git(), &.{ failed, own });
+    const answered = "c_test.test.z failed there, of tests/css/c_test.zig, which passes a later run (train-earlier/verify-mac.log)";
+    if (!reportHas(&r, "OK test-verify (plain) on macos: train-earlier/verify-all.log", answered)) {
+        reportPrint(&r);
+        return error.TestUnexpectedResult;
+    }
+    // A later run at an earlier tree of the train says as much, when the file is the same since.
+    const nearer: EvidenceFile = .{ .path = "train-earlier/verify-mac.log", .text = verifyOnly(sha_e, "macos", mg825_tests) };
+    const r3 = try gate(ar, g.git(), &.{ failed, nearer });
+    if (!reportHas(&r3, "OK test-verify (plain) on macos: train-earlier/verify-all.log", answered)) {
+        reportPrint(&r3);
+        return error.TestUnexpectedResult;
+    }
+    // Without that run, with one of another kind or another OS, with one that fails, or one that is older than the
+    // failure, the run in which it failed says nothing.
+    const late: EvidenceFile = .{ .path = "train-earlier/verify-all.log", .text = remoteLogAt("20261222T230000", "tree " ++ sha_e ++ " clean", "macos", command, out, "1") };
+    const tsan = remoteLogAt("20261222T220000", "tree " ++ sha_t ++ " clean", "macos", "zig build test-verify -Dverify-files=" ++ mg825_tests ++ " -Dsanitize-thread --summary line", "test_launcher: tests-css: verify: 4 of 4 tests PASS, 0 FAIL; 1 processes\nBuild Summary: 60/60 steps succeeded\n", "0");
+    const fails = remoteLogAt("20261222T220000", "tree " ++ sha_t ++ " clean", "macos", "zig build test-verify -Dverify-files=" ++ mg825_tests ++ " --summary line", "VERIFY FAIL c_test.test.z: batched 3/10 in one process, alone 5/5\ntest_launcher: tests-css: verify: 3 of 4 tests PASS, 1 FAIL; 21 processes\nBuild Summary: 59/60 steps succeeded (1 failed)\n", "1");
+    for ([_][]const EvidenceFile{
+        &.{failed},
+        &.{ failed, .{ .path = "train-earlier/verify-mac.log", .text = tsan } },
+        &.{ failed, .{ .path = "train-earlier/verify-linux.log", .text = verifyOnly(sha_t, "linux", mg825_tests) } },
+        &.{ failed, .{ .path = "train-earlier/verify-mac.log", .text = fails } },
+        &.{ late, own },
+    }, 0..) |files, i| {
+        const red = try gate(ar, g.git(), files);
+        if (!reportHas(&red, "MISSING test-verify (plain) on macos", "")) {
             reportPrint(&red);
             std.debug.print("case {d}\n", .{i});
             return error.TestUnexpectedResult;

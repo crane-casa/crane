@@ -292,6 +292,45 @@ test "Runtime.addBinding, the console and reported exceptions reach a session wi
     if (supported) try bindingsConsoleExceptions() else return error.SkipZigTest;
 }
 
+/// A frame goes on to another document: the next realm is made around the WindowProxy, and the host tells the inspector of
+/// it before it tells of the former realm's end. What the former realm's console is told until then is the former realm's.
+fn consoleOfTheRealmThatWasAsked() !void {
+    var page = try Page.make();
+    defer page.end();
+    var received: Received = .{};
+    defer received.deinit();
+    const session = try engine.inspectorConnect(page.agent, 1, received.channel());
+    defer engine.inspectorDisconnect(session);
+    const id = try registerMain(&page);
+    engine.inspectorDispatch(session, "{\"id\":1,\"method\":\"Runtime.enable\"}");
+    const next = try engine.createWindowRealm(&.{
+        .agent_cluster_cross_origin_isolated = true,
+        .agent = page.agent,
+        .allocator = testing.allocator,
+        .from_snapshot = false,
+        .timer = null,
+        .origin = "https://example.test",
+        .browser_scope = page.browser,
+        .global_this = .{ .window_proxy_of = page.realm },
+        .create_global_object = Host.window,
+    });
+    defer engine.destroyWindowRealm(next, .global_detached);
+    const next_id = try engine.inspectorContextCreated(&.{ .realm = next, .group = 1, .origin = "https://example.test", .aux_data = main_aux, .is_default = true });
+    try testing.expect(next_id != id);
+
+    for ([_]struct { runtime.Context, i64 }{ .{ page.realm, id }, .{ next, next_id } }) |asked| {
+        received.clear();
+        engine.inspectorConsoleMessage(asked[0], "log", &.{runtime.JSValue.fromNumber(7)});
+        var needle: [48]u8 = undefined;
+        try received.expectFound(&.{ "Runtime.consoleAPICalled", "\"value\":7", try std.fmt.bufPrint(&needle, "\"executionContextId\":{d},", .{asked[1]}) });
+        try testing.expectEqual(@as(usize, 1), received.messages.items.len);
+    }
+}
+
+test "a console message is told as the realm's whose console was asked, whatever its frame shows by then" {
+    if (supported) try consoleOfTheRealmThatWasAsked() else return error.SkipZigTest;
+}
+
 fn clientHooks() !void {
     var page = try Page.make();
     defer page.end();

@@ -28,6 +28,10 @@ pub const Origin = struct {
 
     /// Opaque origin (unique, never same-origin with anything)
     is_opaque: bool = false,
+    /// Which opaque origin it is (OriginRecord.opaqueNonce), when it is one
+    /// that a document has: a container's, or a popup's creator's. Null for a
+    /// new one, which is nobody's yet.
+    identity: ?u128 = null,
 
     /// Create a tuple origin
     pub fn init(scheme: []const u8, host: []const u8, port: ?u16) Origin {

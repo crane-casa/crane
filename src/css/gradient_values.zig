@@ -10,6 +10,8 @@ const tokens = @import("tokenizer.zig");
 const angles = @import("image_angle.zig");
 const positions = @import("position_values.zig");
 const spaces = @import("color_spaces.zig");
+const owned_room = @import("owned_room.zig");
+const plain_values = @import("plain_values.zig");
 const Scheme = @import("color_scheme.zig").Scheme;
 const Allocator = std.mem.Allocator;
 const Value = values.Value;
@@ -69,7 +71,7 @@ const Numeric = union(enum) {
     }
 };
 
-const Stop = struct {
+pub const Stop = struct {
     color: ?Color = null,
     offsets: [2]?Numeric = .{ null, null },
 
@@ -496,6 +498,100 @@ fn geometry(result: *Gradient, options: properties.ParseOptions, stream: *proper
     }
     return present;
 }
+
+/// Room on the stack for the stops of a gradient that `readPlain` reads.
+pub const PlainStops = struct {
+    of: [8]Stop,
+
+    pub fn init() PlainStops {
+        return owned_room.unfilled(PlainStops);
+    }
+};
+
+/// The gradient `text` is, when one look at it tells: `linear-gradient(` with an angle
+/// in degrees or a side, if any, and colors that one look tells too, each with up to
+/// two offsets that are lengths or percentages; its words in lower case. Its stops are
+/// `room`'s, and nothing in it is counted. Null: `parse`'s to read.
+pub fn readPlain(text: []const u8, room: *PlainStops) ?Gradient {
+    const name = "linear-gradient(";
+    if (!std.mem.startsWith(u8, text, name) or text[text.len - 1] != ')') return null;
+    var parts: Parts = .{ .text = text[name.len .. text.len - 1] };
+    var result = Gradient{ .function = .{ .kind = .linear, .repeating = false } };
+    var part = parts.next() orelse return null;
+    switch (part[0]) {
+        '0'...'9', '.', '-' => {
+            const decimal = tokens.Decimal.at(part) orelse return null;
+            if (!std.mem.eql(u8, part[decimal.len..], "deg") or parts.ends != .comma) return null;
+            result.numbers[0] = .{ .angle = .{ .number = decimal.value, .unit = .deg } };
+            part = parts.next() orelse return null;
+        },
+        't' => if (std.mem.eql(u8, part, "to")) {
+            var corner = Corner{};
+            while (parts.ends == .space) {
+                const side = parts.next() orelse return null;
+                if (std.mem.eql(u8, side, "left") or std.mem.eql(u8, side, "right")) {
+                    if (corner.horizontal != null) return null;
+                    corner.horizontal = if (side.len == 4) .left else .right;
+                } else if (std.mem.eql(u8, side, "top") or std.mem.eql(u8, side, "bottom")) {
+                    if (corner.vertical != null) return null;
+                    corner.vertical = if (side.len == 3) .top else .bottom;
+                } else return null;
+            }
+            if (parts.ends != .comma or (corner.horizontal == null and corner.vertical == null)) return null;
+            result.corner = corner;
+            part = parts.next() orelse return null;
+        },
+        else => {},
+    }
+    var count: usize = 0;
+    while (true) {
+        if (count == room.of.len) return null;
+        const color = plain_values.read(.color, part) orelse return null;
+        // Colors of a function of their own, and those that are words, are legacy ones.
+        room.of[count] = .{ .color = color.color };
+        var offsets: usize = 0;
+        while (parts.ends == .space) : (offsets += 1) {
+            if (offsets == 2) return null;
+            const offset = plain_values.read(.margin_left, parts.next() orelse return null) orelse return null;
+            if (offset != .length) return null;
+            room.of[count].offsets[offsets] = .{ .value = offset };
+        }
+        count += 1;
+        if (parts.ends == .last) break;
+        part = parts.next() orelse return null;
+    }
+    result.stops = room.of[0..count];
+    return result;
+}
+
+/// The parts of a text between spaces and commas that stand in no brackets.
+const Parts = struct {
+    text: []const u8,
+    at: usize = 0,
+    /// What stands behind the last part, spaces aside.
+    ends: enum { space, comma, last } = .last,
+
+    /// Null at the end, and where a comma has no part before it.
+    fn next(self: *Parts) ?[]const u8 {
+        const text = self.text;
+        var i = self.at;
+        while (i < text.len and text[i] == ' ') i += 1;
+        const start = i;
+        var depth: usize = 0;
+        while (i < text.len) : (i += 1) switch (text[i]) {
+            ' ', ',' => if (depth == 0) break,
+            '(' => depth += 1,
+            ')' => depth -|= 1,
+            else => {},
+        };
+        const part = text[start..i];
+        if (part.len == 0) return null;
+        while (i < text.len and text[i] == ' ') i += 1;
+        self.ends = if (i == text.len) .last else if (text[i] == ',') .comma else .space;
+        self.at = if (self.ends == .comma) i + 1 else i;
+        return part;
+    }
+};
 
 /// Images4 §3.5.1: one or more colors, optional interior nonadjacent hints,
 /// and at most two positions per color. EOF closes the function (Syntax3

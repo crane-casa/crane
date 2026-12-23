@@ -202,6 +202,65 @@ test "the rendering task runs behind the tasks queued before its refresh moment 
     try testing.expectEqualStrings("m raf n", log);
 }
 
+/// One task that queues 'm', runs past the refresh moment, and queues 'n': Chromium posts BeginMainFrame in the middle of it, at
+/// the vsync, behind the one and ahead of the other. The frame is asked for in that task, or before it.
+const WithinOneTask = struct {
+    scenario: Scenario,
+    asks: bool,
+
+    fn run(context: ?*anyopaque) void {
+        const self: *WithinOneTask = @ptrCast(@alignCast(context.?));
+        self.steps() catch |err| {
+            self.scenario.failed = err;
+        };
+    }
+
+    fn steps(self: *WithinOneTask) !void {
+        const page = self.scenario.browser.current_context orelse return error.NoPage;
+        if (self.asks) try page.runScript("requestAnimationFrame(() => log.push('raf'));");
+        try page.runScript("postMessage('m', '*');");
+        try self.scenario.passSteps();
+    }
+};
+
+fn momentWithinATask(asks: bool) !void {
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .platform = .{ .virtual_clock = true } });
+    defer browser.deinit();
+    try loadPage(browser,
+        \\<!doctype html><script>
+        \\globalThis.log = [];
+        \\globalThis.framed = false;
+        \\addEventListener('message', (e) => log.push(e.data));
+        \\</script>
+    );
+    const loop = browser.event_loop orelse return error.NoEventLoop;
+    // A frame first, so that the next is not starved.
+    _ = try browser.evaluateScript("requestAnimationFrame(() => { framed = true; });");
+    var turns: usize = 0;
+    while (!try truthy(browser, "framed")) : (turns += 1) {
+        if (turns == 2000) return error.TimedOut;
+        _ = loop.runOnceBlocking(1);
+    }
+    if (!asks) try (browser.current_context orelse return error.NoPage).runScript("requestAnimationFrame(() => log.push('raf'));");
+    var one: WithinOneTask = .{ .scenario = .{ .browser = browser, .loop = loop }, .asks = asks };
+    loop.eventLoop().queueTask(.{ .callback = WithinOneTask.run, .context = &one, .source = .internal });
+    try runUntil(browser, "log.length === 3");
+    if (one.scenario.failed) |err| return err;
+    const log = try logOf(browser);
+    defer testing.allocator.free(log);
+    try testing.expectEqualStrings("m raf n", log);
+}
+
+test "a frame asked for in the task that runs past its refresh moment has its place at the moment, among what that task queued (GitHub #157)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    try momentWithinATask(true);
+}
+
+test "so has one that was asked for before the task: what the task queued before the moment is ahead of it (GitHub #157)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    try momentWithinATask(false);
+}
+
 test "a rendering task 100 ms after the last frame runs ahead of the tasks queued before it" {
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
     defer browser.deinit();

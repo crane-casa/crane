@@ -18,7 +18,6 @@ pub const URLRecord = @import("url_record").URLRecord;
 /// A part of a url that script reads.
 pub const URLPart = @import("url_serializer").Part;
 const basic_parser = @import("basic_parser");
-const url_serializer = @import("url_serializer");
 
 /// Parse a URL string
 ///
@@ -112,12 +111,10 @@ pub fn encodingParseAndSerializeAgainstRecord(
         scalar = try allocator.dupe(u8, input);
         infra.string.replaceLoneSurrogatesWtf8(scalar.?);
     }
-    var record = basic_parser.parseWithEncoding(allocator, scalar orelse input, base, encoding) catch |err| switch (err) {
+    return basic_parser.parseToText(allocator, scalar orelse input, base, encoding) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };
-    defer record.deinit();
-    return url_serializer.serialize(allocator, &record, false) catch return error.OutOfMemory;
 }
 
 /// Preprocess URL input string per spec

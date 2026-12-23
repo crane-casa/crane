@@ -469,6 +469,30 @@ test "bst598 first write: a property set with a String or a Number takes the sho
     try page.expectText("s.top + s.opacity + '[' + s.left + ']' + s.backgroundColor", "1px0.5[]blue");
 }
 
+test "bst598 first write: a Number is written as its text is, and mostly with no text made" {
+    if (builtin.mode != .debug) return error.SkipZigTest;
+    const page = try Page.open(testing.allocator, markup);
+    defer page.close();
+    try page.run("globalThis.e = made(() => {}); globalThis.s = e.style; globalThis.t = made(() => {}).style;");
+    // Each as its String, whatever it is and whatever the property makes of it.
+    try page.expectText(
+        \\const names = ['opacity', 'zIndex', 'left', 'width', 'lineHeight', 'fontWeight', 'flexGrow', 'order', 'strokeDashoffset', 'strokeWidth', 'flex', 'margin', 'color', 'display', 'zoom', 'scale', 'transform', 'tabSize'];
+        \\const numbers = [0, -0, 1, 0.5, -0.5, 7, -7, 12.25, 400, 1000.5, 1e15, 1e21, 1e-6, 1e-7, 123456789.125, 0.1 + 0.2, 4294967296, NaN, Infinity, -Infinity];
+        \\const wrong = [];
+        \\for (const name of names) for (const n of numbers) {
+        \\  s.cssText = t.cssText = name === 'left' || name === 'width' ? 'left: 3px; width: 3px' : '';
+        \\  s[name] = n; t[name] = String(n);
+        \\  if (s.cssText !== t.cssText) wrong.push(name + ' ' + n + ': ' + s.cssText + ' / ' + t.cssText);
+        \\}
+        \\wrong.join('; ')
+    , "");
+    const before = try page.counter("kept_property_numbers");
+    try page.run("for (let i = 0; i < 10; i++) { s.opacity = i / 10; s.zIndex = i; s.lineHeight = 1.5; s.strokeDashoffset = i; s.flexGrow = i; }");
+    try testing.expectEqual(before + 50, try page.counter("kept_property_numbers"));
+    try page.run("s.opacity = 1e-7; s.color = 5; s.opacity = '0.5';");
+    try testing.expectEqual(before + 50, try page.counter("kept_property_numbers"));
+}
+
 /// An allocator that counts what it is asked for, over the C one.
 const Counting = struct {
     allocations: std.atomic.Value(usize) = .init(0),

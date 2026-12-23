@@ -195,6 +195,8 @@ pub const HTMLCollection = struct {
     /// object alone, which the binding answers a call with.
     pub const direct_length = HTMLCollectionImpl.direct_length;
     pub const direct_item = HTMLCollectionImpl.direct_item;
+    pub const direct_item_run = HTMLCollectionImpl.direct_item_run;
+    pub const direct_item_place = HTMLCollectionImpl.direct_item_place;
     pub const direct_namedItem = HTMLCollectionImpl.direct_namedItem;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether

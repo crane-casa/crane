@@ -48,7 +48,7 @@ const memory_limit = 48 * mb;
 
 const page_url = "data:text/html,<title>page</title><p>page";
 const other_url = "data:text/html,<title>other</title><p>other";
-const runaway_chain = "function step() { return Promise.resolve().then(step) } step(); 1";
+const runaway_chain = "function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step(); 1";
 /// The runaway as a command in flight at the crash: its evaluation awaits a
 /// promise that never settles, so its answer is still owed when the heap
 /// runs out - in Chrome and here alike.
@@ -59,7 +59,7 @@ const runaway_params = "{\"expression\":\"" ++ runaway_chain ++ "; new Promise((
 /// that answer goes nowhere - Chrome's renderer is gone by then.
 const plain_runaways = [_][]const u8{
     "{\"expression\":\"" ++ runaway_chain ++ "\"}",
-    "{\"expression\":\"const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });\"}",
+    "{\"expression\":\"const keep = []; for (;;) keep.push(new Array(8192).fill(0));\"}",
 };
 
 /// `method`'s answer, OWNED; a CDP error fails the test, printed.
@@ -667,7 +667,7 @@ test "the default context's one renderer on a profile directory (the console's -
 }
 
 /// A page whose script, run by the parser, fills the heap.
-const crashing_url = "data:text/html,<title>full</title><script>const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });</script><p>end";
+const crashing_url = "data:text/html,<title>full</title><script>const keep = []; for (;;) keep.push(new Array(8192).fill(0));</script><p>end";
 
 test "a page that runs out of memory as it loads is told as crashed, and not as loaded before (GitHub #848)" {
     // Chrome's renderer is gone when the heap runs out: it comes to no end of

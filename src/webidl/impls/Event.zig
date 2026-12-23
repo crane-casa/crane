@@ -503,6 +503,14 @@ pub fn call_initEvent(instance: *runtime.Instance, @"type": runtime.DOMString, b
     try initializeEvent(instance, @"type", bubbles_val, cancelable_val);
 }
 
+/// `call_initEvent`, a direct member (codegen direct_members.zig) and a writer, of an event with no target, as
+/// document.createEvent() makes it. (Letting go of one may free its tree. An event being dispatched has one.)
+pub fn direct_initEvent(event: @import("dom").ToWrite(State), @"type": *@import("dom").CallText, bubbles: ?bool, cancelable: ?bool) error{AskGeneric}!void {
+    const internal = Registry.ofState(event.state) orelse return error.AskGeneric;
+    if (internal.target != null or internal.traced_target != null) return error.AskGeneric;
+    initializeEvent(event.instance, .initInterned(@"type".bytes()), bubbles orelse false, cancelable orelse false) catch return error.AskGeneric;
+}
+
 /// Operation: composedPath
 /// Spec: https://dom.spec.whatwg.org/#dom-event-composedpath
 ///
@@ -512,30 +520,38 @@ pub fn call_initEvent(instance: *runtime.Instance, @"type": runtime.DOMString, b
 /// currentTarget.
 pub fn call_composedPath(instance: *runtime.Instance) anyerror!runtime.JSValue {
     const internal = getInternal(instance) orelse return error.NotImplemented;
-
-    // Step 1: Let composedPath be an empty list
     var composed_path = infra.List(*runtime.Instance).init(runtime.allocatorOf(instance));
+    defer composed_path.deinit();
+    try composePath(internal, &composed_path);
+    // Step 17: Return composedPath, as a sequence<EventTarget>. The array
+    // holds its own references to the targets' wrappers; the list is ours.
+    return sequenceOfEventTargets(instance, composed_path.toSlice());
+}
 
+/// `call_composedPath`, a direct member (codegen direct_members.zig): of an event that is not being dispatched, or whose path
+/// `list` has room for. The dispatch holds the path's targets.
+pub fn direct_composedPath(state: *const State, list: *@import("dom").CallObjects) error{AskGeneric}!void {
+    const internal = Registry.ofState(state) orelse return error.AskGeneric;
+    return composePath(internal, list) catch error.AskGeneric;
+}
+
+/// Steps 2 to 16 of composedPath(), for the event whose state is `internal`:
+/// `composed_path` is its list, empty (step 1).
+fn composePath(internal: *const InternalState, composed_path: anytype) !void {
     // Step 2: Let path be this's path - the dispatch's while the event is
     // dispatched, and the empty list at every other time
     // (dom.event_dispatch, "THE PATH IS THE DISPATCH'S").
     const path = internal.pathItems();
 
     // Step 3: If path is empty, then return composedPath (empty array)
-    if (path.len == 0) {
-        return sequenceOfEventTargets(instance, &.{});
-    }
+    if (path.len == 0) return;
 
     // Step 4: Let currentTarget be this's currentTarget attribute value
     const current_target = internal.currentTarget();
 
     // Step 5: Assert: currentTarget is an EventTarget object
-    if (current_target == null) {
-        // Path is not empty but currentTarget is null - shouldn't happen during dispatch
-        // Return the empty composedPath
-        defer composed_path.deinit();
-        return sequenceOfEventTargets(instance, composed_path.toSlice());
-    }
+    // (Path is not empty but currentTarget is null - shouldn't happen during dispatch.)
+    if (current_target == null) return;
 
     // Step 6: Append currentTarget to composedPath
     try composed_path.append(current_target.?);
@@ -644,11 +660,6 @@ pub fn call_composedPath(instance: *runtime.Instance) anyerror!runtime.JSValue {
             }
         }
     }
-
-    // Step 17: Return composedPath, as a sequence<EventTarget>. The array
-    // holds its own references to the targets' wrappers; the list is ours.
-    defer composed_path.deinit();
-    return sequenceOfEventTargets(instance, composed_path.toSlice());
 }
 
 /// `targets` converted to a JS value as composedPath's sequence<EventTarget>:

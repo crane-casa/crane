@@ -58,14 +58,26 @@ pub fn resolve(base: []const u8, reference: []const u8) ?JoinedText {
             return if (tailIsPlain(reference, .path)) .{ .first = base[0..parts.path], .second = reference } else null;
         },
         else => {
-            // A path from the base's last segment, `./` as often as not before it. One with a colon can have a scheme.
-            const path = if (std.mem.startsWith(u8, reference, "./")) reference[2..] else reference;
-            if (path.len == 0 or isDotted(path, 0)) return null;
+            // A path from the base's directory: from the one above it for each `../` it begins with, and `./` stays there. The root has none
+            // above it.
+            var directory = std.mem.lastIndexOfScalar(u8, base[0..parts.query], '/').?;
+            var path = reference;
+            while (path.len >= 2 and path[0] == '.') {
+                if (path[1] == '/') {
+                    path = path[2..];
+                } else if (path.len >= 3 and path[1] == '.' and path[2] == '/') {
+                    path = path[3..];
+                    if (directory > parts.path) directory = std.mem.lastIndexOfScalar(u8, base[0..directory], '/').?;
+                } else break;
+            }
+            const first = base[0 .. directory + 1];
+            // The directory itself, with a query or a fragment behind it or none.
+            if (path.len == 0) return .{ .first = first };
+            if (path[0] == '?' or path[0] == '#') return if (tailIsPlain(path, if (path[0] == '?') .query else .fragment)) .{ .first = first, .second = path } else null;
+            // One with a colon can have a scheme.
             const first_segment = std.mem.indexOfAny(u8, path, ":/?#") orelse path.len;
-            if (first_segment < path.len and path[first_segment] == ':') return null;
-            if (first_segment == 0 or !tailIsPlain(path, .path)) return null;
-            const directory = std.mem.lastIndexOfScalar(u8, base[0..parts.query], '/').?;
-            return .{ .first = base[0 .. directory + 1], .second = path };
+            if (first_segment == 0 or isDotted(path, 0) or first_segment < path.len and path[first_segment] == ':') return null;
+            return if (tailIsPlain(path, .path)) .{ .first = first, .second = path } else null;
         },
     }
 }
@@ -209,6 +221,25 @@ test "a reference written as its result is, is read off its text and the base's"
     try expectResolved("http://user:pass@h.test/x", "http://user:pass@h.test/a", "/x");
 }
 
+test "a reference that goes up is a first part of the base's directories and the rest" {
+    const cases = [_][3][]const u8{
+        .{ "https://example.com:8080/a/b/c.html?q=/1#/top", "../x.js", "https://example.com:8080/a/x.js" },
+        .{ "https://example.com:8080/a/b/c.html?q=/1#/top", "../../x/y?z=../w#../v", "https://example.com:8080/x/y?z=../w#../v" },
+        .{ "https://example.com:8080/a/b/c.html?q=/1#/top", "../", "https://example.com:8080/a/" },
+        .{ "https://example.com:8080/a/b/c.html?q=/1#/top", "./../x", "https://example.com:8080/a/x" },
+        .{ "https://example.com:8080/a/b/c.html?q=/1#/top", "./", "https://example.com:8080/a/b/" },
+        .{ "https://example.com:8080/a/b/c.html?q=/1#/top", "./?r", "https://example.com:8080/a/b/?r" },
+        // The root has no parent.
+        .{ "https://example.com/a", "../../../x", "https://example.com/x" },
+        .{ "https://example.com/", "../", "https://example.com/" },
+        // An empty segment is one.
+        .{ "http://h.test/a//b", "../x", "http://h.test/a/x" },
+        .{ "http://h.test//b", "../../x", "http://h.test/x" },
+    };
+    for (cases) |case| try expectResolved(case[2], case[0], case[1]);
+    for ([_][]const u8{ "..", "../..", "../.", ".", "../.x", "../%2e%2e/x", "%2e%2e/x", "..//x", "../a:b", "../x/../y", "..\\x", "../x y" }) |reference| try expectResolved(null, "https://example.com/a/b", reference);
+}
+
 test "no text and a fragment leave a base of any kind what it is" {
     for ([_][3][]const u8{
         .{ "file:///home/a/page.html?q#top", "", "file:///home/a/page.html?q" }, .{ "file:///home/a/page.html", "#end", "file:///home/a/page.html#end" },
@@ -229,21 +260,21 @@ test "any other reference is the parser's" {
     const base = "https://example.com/a/b.html";
     for ([_][]const u8{
         // A host, a port or a scheme the URL has otherwise.
-        "https://Example.org/",  "HTTPS://example.org/", "https://example.org:443/", "http://example.org:80/", "https://example.org:0443/",
-        "https://example.org:/", "https://1.2.3.4/",     "https://example.0x7f/",    "https://[::1]/",         "https://xn--mnchen-3ya.de/",
-        "https://a.xn--p1ai/",   "https://user@h.test/", "https://h.test:99999/",    "https://h..test/",       "https://.test/",
-        "https://h.test./",      "https://h.test?x",     "https://h.test#x",         "https:/h.test/",         "https:x",
+        "https://Example.org/",  "HTTPS://example.org/",    "https://example.org:443/", "http://example.org:80/", "https://example.org:0443/",
+        "https://example.org:/", "https://1.2.3.4/",        "https://example.0x7f/",    "https://[::1]/",         "https://xn--mnchen-3ya.de/",
+        "https://a.xn--p1ai/",   "https://user@h.test/",    "https://h.test:99999/",    "https://h..test/",       "https://.test/",
+        "https://h.test./",      "https://h.test?x",        "https://h.test#x",         "https:/h.test/",         "https:x",
         "https://h.test\\x",
         // A path, a query or a fragment it has otherwise.
-            "/a b",                 "/a\"b",                    "/a/../b",                "/./b",
-        "/.b",                   "/%2e/b",               "/a/%2E%2e",                "../c",                   ".",
-        "./",                    "./../c",               "/a\\b",                    "\\a",                    "/\\h.test/",
-        " /a",                   "/a\n",                 "/a\tb",                    "?a b",                   "?a'b",
-        "#a b",                  "#a`b",                 "/caf\u{e9}",               "?\u{e9}",                "/a|b",
-        "/a^b",                  "/{a}",
+            "/a b",                    "/a\"b",                    "/a/../b",                "/./b",
+        "/.b",                   "/%2e/b",                  "/a/%2E%2e",                ".",                      "/a\\b",
+        "\\a",                   "/\\h.test/",              " /a",                      "/a\n",                   "/a\tb",
+        "?a b",                  "?a'b",                    "#a b",                     "#a`b",                   "/caf\u{e9}",
+        "?\u{e9}",               "/a|b",                    "/a^b",                     "/{a}",
         // Another scheme, or what can be one.
-                        "mailto:a@b.test",          "javascript:void(0)",     "data:,x",
-        "a:b",                   "ftp://h.test/",        "blob:https://h.test/x",    "//cdn.example.org",      "//cdn.example.org:443/x",
+                          "mailto:a@b.test",
+        "javascript:void(0)",    "data:,x",                 "a:b",                      "ftp://h.test/",          "blob:https://h.test/x",
+        "//cdn.example.org",     "//cdn.example.org:443/x",
     }) |reference| try expectResolved(null, base, reference);
     // A base with no list of segments, and one whose references have rules of their own: any but no text and a fragment (above).
     for ([_][]const u8{ "about:blank", "data:text/html,x", "file:///home/x/a.html", "blob:https://h.test/x" }) |other| {

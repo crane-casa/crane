@@ -41,8 +41,6 @@ const instance_bridge = @import("instance_bridge.zig");
 const tree_helpers = @import("tree_helpers.zig");
 const refcount = @import("refcount.zig");
 const fire_event = @import("fire_event.zig");
-const webidl = @import("webidl");
-const dictionaries = @import("dictionaries");
 const NodeBase = @import("node_base.zig").NodeBase;
 const csp = @import("csp");
 
@@ -175,6 +173,10 @@ pub const Implementation = struct {
     /// observer held before their fetch (html_core.navigation.observer,
     /// N3): each goes on from a task. The window thread.
     resume_held_navigations: ?*const fn (navigables: *html_core.Navigables, navigable_id: u64) void = null,
+    /// `endNavigationForReload`, `reloadEnded` and `browserAddressOnItsWay`.
+    end_navigation_for_reload: ?*const fn (browsing_context: *anyopaque) bool = null,
+    reload_ended: ?*const fn (browsing_context: *anyopaque, ended_navigation: bool) void = null,
+    browser_address_on_its_way: ?*const fn (browsing_context: *anyopaque) bool = null,
 };
 
 var implementation: Hook(?Implementation) = .init(null);
@@ -188,6 +190,31 @@ pub fn install(impl: Implementation) void {
 /// unless a test cleared it.
 pub fn isInstalled() bool {
     return implementation.get() != null;
+}
+
+/// A reload of `browsing_context`'s navigable is asked for: the navigation of it
+/// that is on its way ends (html_core.navigation.apply_history_step.reload).
+/// Whether there was one. One that commits already goes on, and so does a
+/// javascript: URL whose script has not run.
+pub fn endNavigationForReload(browsing_context: *anyopaque) bool {
+    const impl = implementation.get() orelse return false;
+    return (impl.end_navigation_for_reload orelse return false)(browsing_context);
+}
+
+/// A reload of `browsing_context`'s navigable ended before its page's load had
+/// begun, and nothing took its place: the navigable is not loading any more, and
+/// its container's load waits for it no longer. `ended_navigation`: the reload
+/// had ended a navigation that had begun.
+pub fn reloadEnded(browsing_context: *anyopaque, ended_navigation: bool) void {
+    const impl = implementation.get() orelse return;
+    (impl.reload_ended orelse return)(browsing_context, ended_navigation);
+}
+
+/// Whether `browsing_context`'s navigable is on its way to an address that the
+/// browser's own side has given: the user's, or a tool's.
+pub fn browserAddressOnItsWay(browsing_context: *anyopaque) bool {
+    const impl = implementation.get() orelse return false;
+    return (impl.browser_address_on_its_way orelse return false)(browsing_context);
 }
 
 /// The URL navigation `record` (a record `Navigables.navigation` keeps)
@@ -1138,16 +1165,7 @@ pub fn containerLoadEventSteps(container: *runtime.Instance, integration: *IFram
 /// DOM "fire an event" named `event_type` at `target`: an Event made in its
 /// relevant realm, not bubbling, not cancelable, trusted.
 pub fn fireSimpleEvent(target: *runtime.Instance, event_type: []const u8) void {
-    const event = interfaces.Event.call_constructor(
-        target.ctx,
-        runtime.DOMString.initInterned(event_type),
-        webidl.Opt(dictionaries.EventInit).passed(.{ .bubbles = false, .cancelable = false, .composed = false }),
-    ) catch return;
-    // Not `defer deinit`: a listener can keep the event, and its wrapper
-    // then owns it.
-    const generation = runtime.SlabAllocator.generationOf(event);
-    defer event.releaseIfUnwrapped(generation);
-    _ = fire_event.dispatchTrusted(target, event) catch {};
+    _ = fire_event.fire(target, event_type, .{}) catch {};
 }
 
 /// Parse a serialized origin ("http://host:port", "null") into an Origin:

@@ -44,10 +44,6 @@ const dom = @import("dom");
 const node_document = @import("dom").node_document;
 const document_internals = dom.document_internals;
 
-/// Script loader function type for external scripts.
-/// Takes a context pointer and URL, returns script content or null on failure.
-pub const ScriptLoaderFn = *const fn (?*anyopaque, []const u8) ?[]const u8;
-
 /// Context for parser script execution callback.
 ///
 /// This struct holds all state needed to execute scripts during parsing.
@@ -79,10 +75,6 @@ pub const ParserScriptContext = struct {
     /// Base URL for resolving relative script URLs.
     base_url: []const u8 = "",
 
-    /// Optional script loader for external scripts.
-    script_loader_fn: ?ScriptLoaderFn = null,
-    script_loader_ctx: ?*anyopaque = null,
-
     /// An owned parser driver can suspend and resume a blocking fetch.
     can_suspend: bool = false,
 
@@ -110,12 +102,6 @@ pub const ParserScriptContext = struct {
     /// Set the base URL for resolving relative script URLs.
     pub fn setBaseUrl(self: *ParserScriptContext, base_url: []const u8) void {
         self.base_url = base_url;
-    }
-
-    /// Set the script loader for external scripts.
-    pub fn setScriptLoader(self: *ParserScriptContext, loader_fn: ScriptLoaderFn, loader_ctx: ?*anyopaque) void {
-        self.script_loader_fn = loader_fn;
-        self.script_loader_ctx = loader_ctx;
     }
 
     /// Get the DOM element for a TreeNode (if it has been converted).
@@ -203,31 +189,9 @@ pub fn parserScriptCallback(script_tree_node: *TreeNode, context: ?*anyopaque) v
         return;
     }
 
-    // The embedder's loader, when it has one, is what "prepare the script
-    // element" fetches a parser-inserted classic script's src with (the WPT
-    // runner has one, to keep testharness.js from loading twice) - at its
-    // fetch step, so only a script it would fetch anyway is loaded. What the
-    // loader returns is used as-is, EMPTY included (an empty script still
-    // runs and fires load); null is a network error, which executing the
-    // element turns into the error event.
-    const loader: ?script_execution.ParserScriptLoader = if (ctx.script_loader_fn != null or ctx.can_suspend) .{
-        .context = ctx,
-        .load = &loadForPrepare,
-        .allocator = ctx.allocator,
-        .can_suspend = ctx.can_suspend,
-    } else null;
-    _ = script_execution.prepareScriptElementWithLoader(ctx.allocator, script_element, loader) catch {};
+    _ = script_execution.prepareParsersScriptElement(ctx.allocator, script_element, if (ctx.can_suspend) .waits else .blocks) catch {};
 
     runPendingParsingBlockingScripts(ctx);
-}
-
-/// `ParserScriptLoader.load` for a ParserScriptContext: its embedder's
-/// loader. Null - the loader has no answer - leaves the fetch to "fetch a
-/// classic script", which builds the request the spec's way.
-fn loadForPrepare(context: ?*anyopaque, src: []const u8) ?[]const u8 {
-    const ctx: *ParserScriptContext = @ptrCast(@alignCast(context orelse return null));
-    const loader_fn = ctx.script_loader_fn orelse return null;
-    return loader_fn(ctx.script_loader_ctx, src);
 }
 
 /// The script end-tag steps' pending parsing-blocking script handling.

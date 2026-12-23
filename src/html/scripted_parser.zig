@@ -75,41 +75,6 @@ pub const ParseError = error{
     InvalidInput,
 };
 
-/// The embedder's loader for parser-inserted external scripts: content for a
-/// URL, owned by the parser's allocator, or null to fetch as usual. The
-/// descriptor is borrowed; a persistent parser acquires its context. Every
-/// caller must supply retention and release, including static contexts.
-pub const ScriptLoader = struct {
-    context: ?*anyopaque,
-    loadScript: parser_scripts.ScriptLoaderFn,
-    retain: *const fn (?*anyopaque) void,
-    release: *const fn (?*anyopaque) void,
-
-    pub fn load(self: ScriptLoader, url: []const u8) ?[]const u8 {
-        return self.loadScript(self.context, url);
-    }
-
-    pub fn acquire(self: ScriptLoader) OwnedScriptLoader {
-        self.retain(self.context);
-        return .{ .loader = self };
-    }
-};
-
-/// One acquired context reference. Move into its owner once; never copy it.
-pub const OwnedScriptLoader = struct {
-    loader: ?ScriptLoader,
-
-    pub fn load(self: *const OwnedScriptLoader, url: []const u8) ?[]const u8 {
-        return (self.loader orelse invariant.fail(@src(), "an owned script loader has its loader until deinit")).load(url);
-    }
-
-    pub fn deinit(self: *OwnedScriptLoader) void {
-        const loader = self.loader orelse invariant.fail(@src(), "an owned script loader is deinitialized once");
-        self.loader = null;
-        loader.release(loader.context);
-    }
-};
-
 /// Options for HTML parsing
 pub const ParseOptions = struct {
     /// Enable scripting (affects parser behavior for <noscript>)
@@ -130,9 +95,8 @@ pub const ParseOptions = struct {
     /// creates one here.
     document: ?*runtime.Instance = null,
 
-    /// A loader for the parser's external scripts (the WPT runner's), and the
-    /// URL it resolves their src against.
-    script_loader: ?ScriptLoader = null,
+    /// The document's URL, which relative URLs are resolved against until a
+    /// base element says otherwise.
     base_url: []const u8 = "",
 
     /// The input is the document's byte stream - a navigation's response
@@ -202,7 +166,6 @@ pub const DocumentParser = struct {
     /// The response body this navigation parser reads as it arrives, or null
     /// for input given whole (`ParseOptions.body_stream`).
     network: ?NetworkInput = null,
-    owned_loader: ?OwnedScriptLoader = null,
     /// Only active native calls root the Document; a suspended parser keeps
     /// no independent root, so an unreachable Document/parser graph collects.
     active_calls: usize = 0,
@@ -435,15 +398,9 @@ pub const DocumentParser = struct {
         // end tag whose tag name is script": "spin the event loop until ...
         // the script's ready to be parser-executed"). The fetch's task marks
         // the script ready, and that resumes this parser (script_execution
-        // markReadyNow -> input_stream.processInserted -> pump). The
-        // embedder's loader still answers first (script_execution's
-        // prepare, step 33.11).
+        // markReadyNow -> input_stream.processInserted -> pump).
         self.script_context.can_suspend = true;
         self.script_context.setBaseUrl(self.base_url);
-        if (options.script_loader) |loader| {
-            self.owned_loader = loader.acquire();
-            self.script_context.setScriptLoader(loader.loadScript, loader.context);
-        }
         self.tree_builder.setScriptEndCheckpointCallback(&parser_scripts.parserScriptEndCheckpoint, &self.script_context);
         if (options.scripting_enabled) self.tree_builder.setScriptExecutionCallback(&parser_scripts.parserScriptCallback, &self.script_context);
         self.input_stream.processor = .{
@@ -455,7 +412,6 @@ pub const DocumentParser = struct {
             .abort = &abortProcessor,
             .resume_after_blocking_script = &resumeAfterBlockingScript,
         };
-        errdefer if (self.owned_loader) |*loader| loader.deinit();
         return self;
     }
 
@@ -591,7 +547,6 @@ pub const DocumentParser = struct {
         self.tree_builder.deinit();
         self.input_stream.deinit();
         self.tokenizer.deinit();
-        if (self.owned_loader) |*loader| loader.deinit();
         self.stopSpeculation();
         self.releaseNetworkInput();
         if (self.network) |*input| input.releaseScanner();

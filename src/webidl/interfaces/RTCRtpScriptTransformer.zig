@@ -229,6 +229,10 @@ pub const RTCRtpScriptTransformer = struct {
         return try RTCRtpScriptTransformerImpl.call_sendKeyFrameRequest(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onkeyframerequest = event_handlers.directSetter("onkeyframerequest", @hasDecl(RTCRtpScriptTransformerImpl, "set_onkeyframerequest"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onkeyframerequest"};
 

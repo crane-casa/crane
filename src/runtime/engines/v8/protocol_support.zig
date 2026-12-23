@@ -158,6 +158,27 @@ pub fn lentWrapper(instance: *engine.Instance) ?*ffi.Value {
     return @ptrCast(record.handle());
 }
 
+/// `lentWrapper`, made first where `instance` has none and its realm is the
+/// current one, `realm`: then the caller's next handle is all that holds it.
+/// Null for one that is not made here.
+pub fn wrapperIn(isolate: *ffi.Isolate, realm: engine.Context, instance: *engine.Instance) ?*ffi.Value {
+    return lentWrapper(instance) orelse makeWrapperIn(isolate, realm, instance);
+}
+
+fn makeWrapperIn(isolate: *ffi.Isolate, realm: engine.Context, instance: *engine.Instance) ?*ffi.Value {
+    @branchHint(.unlikely);
+    if (instance.ctx != realm or context_manager.currentRealm(isolate) != realm) return null;
+    const storage = realm.getV8WrapperCacheStorage() orelse return null;
+    const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(storage));
+    // A cache being torn down takes no more (`relevantWrapperIn`).
+    if (cache.is_tearing_down) return null;
+    const wrapper = conversions.instanceToV8InWorld(isolate, instance, engine.main_world) catch return null;
+    if (!ffi.v8_Value_IsUndefined(wrapper)) return wrapper;
+    // No template for its interface: undefined, this call's to let go of.
+    ffi.v8_Global_Dispose(wrapper);
+    return null;
+}
+
 /// `value` with a platform object replaced by its wrapper in its relevant
 /// realm, BORROWED from the Global this holds until `release` - for handing a
 /// value to an adapter function that would wrap it wherever it is called.

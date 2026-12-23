@@ -1,136 +1,111 @@
-//! Persistent parsers retain their loader independently of the initiating run.
+//! Who holds a document's parser, and when it ends.
+//!
+//! The run that began the parse holds it, its Document while it waits for more, and each call under way: one reference each
+//! (DocumentParser.references). A test that holds one of its own reads what is left when another lets go; the test's allocator
+//! finds a parser that stays.
 const std = @import("std");
 const html = @import("html");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
 const engine = @import("engine");
+const DocumentParser = html.scripted_parser.DocumentParser;
 
-const LoaderContext = struct {
-    allocator: std.mem.Allocator,
-    references: usize = 1,
-    releases: *usize,
+/// A document with no engine, for the parser's native half alone.
+const Native = struct {
+    ctx: runtime.ContextData,
+    document: *runtime.Instance,
 
-    fn create(releases: *usize) !*LoaderContext {
-        const self = try std.testing.allocator.create(LoaderContext);
-        self.* = .{ .allocator = std.testing.allocator, .releases = releases };
-        return self;
+    fn open(self: *Native) !void {
+        interfaces.process_hooks.startHooksForTest();
+        const allocator = std.testing.allocator;
+        runtime.initializeRuntime(allocator);
+        errdefer runtime.deinitializeRuntime();
+        self.ctx = try runtime.ContextData.init(allocator, .{});
+        errdefer self.ctx.deinit();
+        self.document = try interfaces.Document.initWith(allocator, &self.ctx, .{ .ready_state = ._loading_ });
     }
 
-    fn retain(context: ?*anyopaque) void {
-        const self: *LoaderContext = @ptrCast(@alignCast(context.?));
-        self.references += 1;
+    fn close(self: *Native) void {
+        self.ctx.deinit();
+        runtime.deinitializeRuntime();
     }
 
-    fn release(context: ?*anyopaque) void {
-        const self: *LoaderContext = @ptrCast(@alignCast(context.?));
-        self.releases.* += 1;
-        self.references -= 1;
-        if (self.references == 0) self.allocator.destroy(self);
+    /// A parser of `input` that its Document holds, and the run that began it: the caller.
+    fn begin(self: *Native, input: []const u8) !*DocumentParser {
+        const parser = try DocumentParser.createComplete(std.testing.allocator, &self.ctx, self.document, input, .{});
+        errdefer parser.release();
+        try std.testing.expect(dom.document_lifecycle.associateParser(self.document, parser));
+        return parser;
     }
 
-    fn load(context: ?*anyopaque, _: []const u8) ?[]const u8 {
-        const self: *LoaderContext = @ptrCast(@alignCast(context.?));
-        std.debug.assert(self.references > 0);
-        return null;
-    }
-
-    fn descriptor(self: *LoaderContext) html.scripted_parser.ScriptLoader {
-        return .{ .context = self, .loadScript = &load, .retain = &retain, .release = &release };
+    fn active(self: *Native) ?*DocumentParser {
+        return dom.document_internals.getInternal(self.document).?.active_parser;
     }
 };
 
-test "an acquired loader outlives its initiating owner" {
-    var releases: usize = 0;
-    const context = try LoaderContext.create(&releases);
-    var owned = context.descriptor().acquire();
-    try std.testing.expectEqual(@as(usize, 2), context.references);
-    LoaderContext.release(context);
-    try std.testing.expect(owned.load("/late.js") == null);
-    owned.deinit();
-    try std.testing.expectEqual(@as(usize, 2), releases);
-}
-
-test "a complete-input parser releases its loader on synchronous EOF" {
-    interfaces.process_hooks.startHooksForTest();
-    const allocator = std.testing.allocator;
-    runtime.initializeRuntime(allocator);
-    defer runtime.deinitializeRuntime();
-    var ctx = try runtime.ContextData.init(allocator, .{});
-    defer ctx.deinit();
-    var releases: usize = 0;
-    const context = try LoaderContext.create(&releases);
-    defer LoaderContext.release(context);
-    const document = try html.scripted_parser.parseHTMLWithScripting(allocator, &ctx, "<!doctype html><p>done", .{ .script_loader = context.descriptor() });
-    defer interfaces.Document.deinit(document);
-    try std.testing.expectEqual(@as(usize, 1), context.references);
-    try std.testing.expectEqual(@as(usize, 1), releases);
-    try std.testing.expect(dom.document_internals.getInternal(document).?.active_parser == null);
-}
-
-test "a waiting parser releases its loader after its run owner disappears and it is canceled" {
-    interfaces.process_hooks.startHooksForTest();
-    const allocator = std.testing.allocator;
-    runtime.initializeRuntime(allocator);
-    defer runtime.deinitializeRuntime();
-    var ctx = try runtime.ContextData.init(allocator, .{});
-    defer ctx.deinit();
-    const document = try interfaces.Document.initWith(allocator, &ctx, .{ .ready_state = ._loading_ });
-    defer interfaces.Document.deinit(document);
-    var releases: usize = 0;
-    const context = try LoaderContext.create(&releases);
-    const parser = try html.scripted_parser.DocumentParser.createComplete(allocator, &ctx, document, "<p>later", .{ .script_loader = context.descriptor() });
-    try std.testing.expect(dom.document_lifecycle.associateParser(document, parser));
-    parser.release(); // Document retains the waiting parser.
-    LoaderContext.release(context); // The initiating run has already returned.
-    try std.testing.expectEqual(@as(usize, 1), releases);
-    dom.document_lifecycle.discardParser(document, null);
-    try std.testing.expectEqual(@as(usize, 2), releases);
-    try std.testing.expect(dom.document_internals.getInternal(document).?.active_parser == null);
-}
-
-test "document destruction releases a waiting parser's loader" {
-    interfaces.process_hooks.startHooksForTest();
-    const allocator = std.testing.allocator;
-    runtime.initializeRuntime(allocator);
-    defer runtime.deinitializeRuntime();
-    var ctx = try runtime.ContextData.init(allocator, .{});
-    defer ctx.deinit();
-    var releases: usize = 0;
-    const context = try LoaderContext.create(&releases);
-    defer LoaderContext.release(context);
-    const document = try interfaces.Document.initWith(allocator, &ctx, .{ .ready_state = ._loading_ });
-    const parser = try html.scripted_parser.DocumentParser.createComplete(allocator, &ctx, document, "<p>later", .{ .script_loader = context.descriptor() });
-    try std.testing.expect(dom.document_lifecycle.associateParser(document, parser));
+test "a parser whose input is whole ends with its last token, whoever began it" {
+    var page: Native = undefined;
+    try page.open();
+    defer page.close();
+    defer interfaces.Document.deinit(page.document);
+    const parser = try page.begin("<!doctype html><p>done");
+    parser.retain();
+    defer parser.release();
     parser.release();
-    interfaces.Document.deinit(document);
-    try std.testing.expectEqual(@as(usize, 1), context.references);
-    try std.testing.expectEqual(@as(usize, 1), releases);
+    try std.testing.expectEqual(@as(usize, 2), parser.references);
+    parser.input_stream.processInserted();
+    try std.testing.expect(parser.input_stream.eof_processed);
+    try std.testing.expect(page.active() == null);
+    try std.testing.expectEqual(@as(usize, 1), parser.references);
 }
 
-test "a suspended parser reaches EOF after the initiating owner returned" {
-    interfaces.process_hooks.startHooksForTest();
-    const allocator = std.testing.allocator;
-    runtime.initializeRuntime(allocator);
-    defer runtime.deinitializeRuntime();
-    var ctx = try runtime.ContextData.init(allocator, .{});
-    defer ctx.deinit();
-    const document = try interfaces.Document.initWith(allocator, &ctx, .{ .ready_state = ._loading_ });
-    defer interfaces.Document.deinit(document);
-    var releases: usize = 0;
-    const context = try LoaderContext.create(&releases);
-    const parser = try html.scripted_parser.DocumentParser.createComplete(allocator, &ctx, document, "<p>later", .{ .script_loader = context.descriptor() });
-    try std.testing.expect(dom.document_lifecycle.associateParser(document, parser));
+test "a waiting parser is its Document's alone once the run that began it returned, and nobody's when it is canceled" {
+    var page: Native = undefined;
+    try page.open();
+    defer page.close();
+    defer interfaces.Document.deinit(page.document);
+    const parser = try page.begin("<p>later");
+    parser.retain();
+    defer parser.release();
+    parser.release();
+    try std.testing.expectEqual(@as(usize, 2), parser.references);
+    try std.testing.expect(page.active() == parser);
+    dom.document_lifecycle.discardParser(page.document, null);
+    try std.testing.expect(page.active() == null);
+    try std.testing.expectEqual(@as(usize, 1), parser.references);
+}
+
+test "a Document that goes takes its waiting parser with it" {
+    var page: Native = undefined;
+    try page.open();
+    defer page.close();
+    const parser = try page.begin("<p>later");
+    parser.release();
+    try std.testing.expectEqual(@as(usize, 1), parser.references);
+    // The parser holds the Document's nodes, so nobody outlives it here: one that stayed is found by the test's allocator.
+    interfaces.Document.deinit(page.document);
+}
+
+test "a suspended parser reaches the end of its input after the run that began it returned" {
+    var page: Native = undefined;
+    try page.open();
+    defer page.close();
+    defer interfaces.Document.deinit(page.document);
+    const parser = try page.begin("<p>later");
+    parser.retain();
+    defer parser.release();
     parser.input_stream.complete = false;
     parser.input_stream.processInserted();
     try std.testing.expect(!parser.input_stream.eof_processed);
     parser.release();
-    LoaderContext.release(context);
-    try std.testing.expectEqual(@as(usize, 1), releases);
+    try std.testing.expectEqual(@as(usize, 2), parser.references);
     parser.input_stream.complete = true;
-    parser.input_stream.processInserted(); // Its retained pump can release Document's last reference at EOF.
-    try std.testing.expectEqual(@as(usize, 2), releases);
-    try std.testing.expect(dom.document_internals.getInternal(document).?.active_parser == null);
+    // Its pump holds it while the Document lets go at the end.
+    parser.input_stream.processInserted();
+    try std.testing.expect(parser.input_stream.eof_processed);
+    try std.testing.expect(page.active() == null);
+    try std.testing.expectEqual(@as(usize, 1), parser.references);
 }
 
 /// A window realm with an engine, made the way a page's is, for the adapter

@@ -52,6 +52,7 @@ const QualifiedName = dom.element_data.QualifiedName;
 const ElementData = dom.element_data.ElementData;
 const Writer = dom.element_attributes.Writer;
 const Records = dom.mutation_observer_algorithms.Records;
+const firstObserved = dom.mutation_observer_algorithms.firstObserved;
 const AttributeTables = dom.element_data.Tables;
 const AttributeEntryIds = dom.element_data.Entry;
 /// The fields few elements use (lane perf3 D2), in one sparse block made on
@@ -879,13 +880,22 @@ inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data
     return rare_data.get(element.rare, .attr_nodes) == null;
 }
 
-/// "Handle attribute changes" step 2: whether a change of `record`'s attribute enqueues a reaction of `element`'s, a custom
-/// element whose definition observes the name. The one hearer a direct writer has: nobody but the element is told, and by
-/// script that runs once the write is done.
-inline fn observes(element: *const dom.NodeBase, record: *const dom.attribute_names.QualifiedName) bool {
-    if (element.element.customElementState() != .custom) return false;
-    const definition = rare_data.get(element.rare, .custom_element_definition) orelse return false;
-    return definition.observes(record.local_name);
+/// "Handle attribute changes" step 2: the one hearer a direct writer has, a custom element whose definition observes the
+/// attribute's name: nobody but the element is told, and by script that runs once the write is done.
+const Observer = struct {
+    definition: *dom.custom_elements.Definition,
+    /// The definition's own text of the name.
+    local_name: []const u8,
+};
+
+/// Who hears of a change of `record`'s attribute of `element`, asked before the change is made. A member's own exit invokes
+/// the reaction, unless others of the element's wait, which come before it: the generic call's to queue.
+inline fn observerOf(element: *dom.NodeBase, record: *const dom.attribute_names.QualifiedName, writer: Writer) error{AskGeneric}!?Observer {
+    if (element.element.customElementState() != .custom) return null;
+    const definition = rare_data.get(element.rare, .custom_element_definition) orelse return null;
+    const local_name = definition.observed(record.local_name) orelse return null;
+    if (writer == .member and !dom.custom_elements.owesAtOnce(element.instance())) return error.AskGeneric;
+    return .{ .definition = definition, .local_name = local_name };
 }
 
 pub fn direct_set_id(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
@@ -904,7 +914,7 @@ pub fn direct_set_slot(element: *dom.NodeBase, value: *dom.CallText) error{AskGe
 /// `dom.element_attributes.setDirectly`.
 fn setDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: *dom.CallText) error{AskGeneric}!void {
     const attributes = dom.element_data.ofElement(element);
-    return writeDirectly(element, attributes, attributes.indexOfStatic(name), name, dom.attribute_names.staticRecord(name), value);
+    return writeDirectly(.reflected, element, attributes, attributes.indexOfStatic(name), name, dom.attribute_names.staticRecord(name), value);
 }
 
 /// `dom.element_attributes.setValueDirectly`: `setDirectly` for a value that has a number.
@@ -922,7 +932,7 @@ inline fn setNumberedDirectly(element: *dom.NodeBase, name: dom.element_data.Nam
     const document = element.documentBase() orelse return error.AskGeneric;
     const record = dom.attribute_names.staticRecord(name);
     if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
-    return storeDirectly(element, attributes, attributes.indexOfStatic(name), document, name, record, value, writer);
+    return storeDirectly(.any, element, attributes, attributes.indexOfStatic(name), document, name, record, value, writer);
 }
 
 /// DOM 4.9 setAttribute(qualifiedName, value).
@@ -945,21 +955,25 @@ pub fn direct_setAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText,
     const record = dom.attribute_names.record(dom.attribute_names.tableOf(attributes.scope), name);
     // One in a namespace has other steps, and may have this name before the one in none.
     if (record.namespace_uri != null) return error.AskGeneric;
-    writeDirectly(element, attributes, index, name, record, value) catch |err| {
+    writeDirectly(.any, element, attributes, index, name, record, value) catch |err| {
         if (index == null) dom.attribute_names.release(attributes.scope, name);
         return err;
     };
 }
 
+/// Which attribute a direct writer's is: one that an IDL attribute reflects, as `id` and `title` do, which is never the
+/// style attribute, or one that the caller names.
+const Named = enum { reflected, any };
+
 /// DOM "change an attribute", the one at `index` of `element`'s list, or for null "append an attribute": `name`, in no
 /// namespace, whose record is `record` and whose value is `value`'s text. The list takes a reference on `name` that the
 /// caller has.
-inline fn writeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, value: *dom.CallText) error{AskGeneric}!void {
+inline fn writeDirectly(comptime named: Named, element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, value: *dom.CallText) error{AskGeneric}!void {
     const document = element.documentBase() orelse return error.AskGeneric;
     if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
     // Every byte the write needs, before its first store: the value's record, then the list's room (`storeDirectly`).
     const new_value = dom.attribute_values.internText(attributes.scope, value) catch return error.AskGeneric;
-    storeDirectly(element, attributes, index, document, name, record, new_value, .member) catch |err| {
+    storeDirectly(named, element, attributes, index, document, name, record, new_value, .member) catch |err| {
         dom.attribute_values.release(attributes.scope, new_value);
         return err;
     };
@@ -968,36 +982,39 @@ inline fn writeDirectly(element: *dom.NodeBase, attributes: dom.element_data.Vie
 /// `writeDirectly` once all its questions are asked and the value has its record, whose reference the list takes. A style
 /// attribute's value that CSSOM left for its first reader (`styleSetHook`) is left to the generic call, which makes the text
 /// that the steps are given.
-inline fn storeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
-    if (index) |at| if (name == style_attribute and attributes.data.storedAt(at).?.value == .unwritten) return error.AskGeneric;
-    if (document.documentBitsConst().mutation_observers_seen) return storeObserved(element, attributes, index, document, name, record, new_value, writer);
+inline fn storeDirectly(comptime named: Named, element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
+    if (named == .reflected) {
+        if (@import("builtin").mode == .debug) invariant.assert(name != style_attribute, @src());
+    } else if (name == style_attribute) if (index) |at| if (attributes.data.storedAt(at).?.value == .unwritten) return error.AskGeneric;
+    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first| return storeObserved(element, first, attributes, index, document, name, record, new_value, writer);
     return storeNow(element, attributes, index, document, name, record, new_value, writer, null);
 }
 
-/// `storeDirectly` in a document that a MutationObserver observes a node of: "handle attribute changes" step 1 is a record for
-/// each observer that wants one of this change. No script runs for it, the observers hear of it in a microtask; the records,
+/// `storeDirectly` for a change that a MutationObserver registered on `first`, or above it, wants to hear of: "handle attribute
+/// changes" step 1 is a record for each that does. No script runs for it, the observers hear of it in a microtask; the records,
 /// their room and that microtask are there before the first store.
-noinline fn storeObserved(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
+noinline fn storeObserved(element: *dom.NodeBase, first: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
     var records: Records = .{};
     defer records.deinit();
     const old_value = if (index) |at| attributes.data.storedAt(at).?.value else null;
-    records.prepare(element, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
+    records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
     return storeNow(element, attributes, index, document, name, record, new_value, writer, &records);
 }
 
-/// Each of the two list writes allocates before it changes anything.
+/// Each of the two list writes allocates before it changes anything, and who hears of the change is asked before that.
 inline fn storeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
+    const observer = try observerOf(element, record, writer);
     if (index) |at| {
         const old_value = data.setValueAt(scope, at, new_value) catch return error.AskGeneric;
-        changedDirectly(element, data, scope, document, name, record, old_value, new_value, writer, records);
+        changedDirectly(element, data, scope, document, name, record, old_value, new_value, writer, observer, records);
         // The value that went: the steps have read it. The new one needs no hold: no script ran that could end it.
         dom.attribute_values.release(scope, old_value);
         return;
     }
     data.appendAttribute(scope, .{ .name = name, .value = new_value }) catch return error.AskGeneric;
-    changedDirectly(element, data, scope, document, name, record, no_value, new_value, writer, records);
+    changedDirectly(element, data, scope, document, name, record, no_value, new_value, writer, observer, records);
 }
 
 /// DOM 4.9 removeAttribute(qualifiedName).
@@ -1042,25 +1059,26 @@ inline fn takeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View
     const document = element.documentBase() orelse return error.AskGeneric;
     if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
     if (name == style_attribute and attributes.data.storedAt(index).?.value == .unwritten) return error.AskGeneric;
-    if (document.documentBitsConst().mutation_observers_seen) return takeObserved(element, attributes, index, document, name, record, writer);
+    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first| return takeObserved(element, first, attributes, index, document, name, record, writer);
     return takeNow(element, attributes, index, document, name, record, writer, null);
 }
 
-/// `takeDirectly` in a document that a MutationObserver observes a node of (`storeObserved`).
-noinline fn takeObserved(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer) error{AskGeneric}!void {
+/// `takeDirectly` for a change that a MutationObserver hears of (`storeObserved`).
+noinline fn takeObserved(element: *dom.NodeBase, first: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer) error{AskGeneric}!void {
     var records: Records = .{};
     defer records.deinit();
     const old_value = attributes.data.storedAt(index).?.value;
-    records.prepare(element, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
+    records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
     return takeNow(element, attributes, index, document, name, record, writer, &records);
 }
 
 inline fn takeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
+    const observer = try observerOf(element, record, writer);
     // A shared list is copied first, or nothing is removed.
     const entry = data.takeAttributeAt(scope, index) catch return error.AskGeneric;
-    changedDirectly(element, data, scope, document, name, record, entry.value, no_value, writer, records);
+    changedDirectly(element, data, scope, document, name, record, entry.value, no_value, writer, observer, records);
     ElementData.releaseEntry(scope, entry);
 }
 
@@ -1076,6 +1094,7 @@ inline fn changedDirectly(
     old_value: dom.attribute_values.ValueId,
     new_value: dom.attribute_values.ValueId,
     writer: Writer,
+    observer: ?Observer,
     records: ?*Records,
 ) void {
     const instance = element.instance();
@@ -1086,16 +1105,20 @@ inline fn changedDirectly(
     before.expectNow(instance, internal);
     // Step 1, for the observers whose records are ready.
     if (records) |told| told.queue();
-    // Step 2, for the element itself: last, as its script runs after every step. The reaction copies the texts.
-    if (observes(element, record)) {
-        const told: dom.custom_elements.CallbackArgs = .{
-            .attribute_changed = .{ .local_name = record.local_name, .old_value = change.oldValue(), .new_value = change.newValue(), .namespace = null },
-        };
-        switch (writer) {
-            .member => dom.custom_elements.oweCallback(instance, .attribute_changed, told),
-            .algorithm => dom.custom_elements.enqueueCallback(instance, .attribute_changed, told),
-        }
-    }
+    // Step 2, for the element itself: last, as its script runs after every step.
+    if (observer) |told| switch (writer) {
+        .member => dom.custom_elements.oweReaction(.{
+            .node = element,
+            .definition = told.definition,
+            .local_name = told.local_name,
+            .browser = scope,
+            .old_value = old_value,
+            .new_value = new_value,
+        }),
+        .algorithm => dom.custom_elements.enqueueCallback(instance, .attribute_changed, .{
+            .attribute_changed = .{ .local_name = told.local_name, .old_value = change.oldValue(), .new_value = change.newValue(), .namespace = null },
+        }),
+    };
 }
 
 /// Debug: what a change that tells nobody leaves as it was: the agent's queue of trees to tear down, its mutation
@@ -1622,9 +1645,16 @@ inline fn attributeChanges(
     // Without a document nothing is known: each step asks for itself.
     const seen: ?dom.NodeBase.DocumentBits = if (document) |d| d.documentBits().* else null;
 
+    const styled = own.style or if (seen) |bits| bits.styles_read else false;
+    const new_id = if (styled or change.old != no_value) change.newId(instance) else no_value;
+    // The value it had, set again, is told to whoever hears of a set, and no
+    // collection, style or box can be another one for it. (Gecko tells its
+    // observers of no such change: Element::MaybeCheckSameAttrVal.) The style
+    // attribute's text is parsed again whatever it was (invalidation.attributeChanged).
+    const as_it_was = !own.style and change.old != no_value and change.old == new_id;
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    dom.refcount.attributeChanged(instance, document, id, if (change.old == no_value) null else change.old);
+    if (!as_it_was) dom.refcount.attributeChanged(instance, document, id, if (change.old == no_value) null else change.old);
     // Used style resources are reconsidered at the next rendering turn, in a
     // document that has any or by a name that can bring one. Names are
     // filtered before values; no style resolution occurs here.
@@ -1643,7 +1673,7 @@ inline fn attributeChanges(
     // makes every style of the document stale. A document whose styles were
     // never read has none (its own first test). And CSS Transitions: a style
     // attribute that declares one opens its document's step-16 style update.
-    if (own.style or if (seen) |bits| bits.styles_read else false) dom.style.engine.attributeChanged(node, document, id, name, change.old, change.newId(instance), change);
+    if (styled and !as_it_was) dom.style.engine.attributeChanged(node, document, id, name, change.old, new_id, change);
 
     if (hearers == .nobody) {
         // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the slots of a
@@ -1816,6 +1846,10 @@ inline fn idChanged(node: *dom.NodeBase, internal: *InternalState, instance: *ru
     // a step added there that asks getElementById must be given the old
     // ID, or it finds nothing where the maps expect the element and
     // degrades them.
+    //
+    // An element with no parent is in no tree scope (`nameChanged` says so
+    // first): most IDs are set before the element is put anywhere.
+    if (node.parent_node == null) return;
     dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = if (old_id == no_value) .empty else old_id });
 }
 
@@ -2247,13 +2281,17 @@ fn setAttributeHook(element: *runtime.Instance, local_name: []const u8, value: [
 /// Element::InlineStyleChanged writes the text then), and a custom element's
 /// reaction. The steps after them ask what the element's declarations say, and
 /// `styleSetHook` asks those; a debugger is told that the inline style changed,
-/// and reads the attribute when it wants to. No element type has a step of its
-/// own for the style attribute, and no other owner has installed one for it
-/// (dom.attribute_change_steps): HTML, SVG and MathML give it none but CSSOM's.
+/// and reads the attribute when it wants to. No owner has installed a step for
+/// the style attribute (dom.attribute_change_steps): HTML, SVG and MathML give
+/// it none but CSSOM's. One element type is told of it: SVG's animation
+/// elements hear of every attribute by its name (`TypeSteps.ofEvery`).
 fn styleWriteHook(instance: *runtime.Instance) ?dom.element_attributes.StyleWrite {
     const internal = getInternal(instance) orelse return null;
     if (!isStyledNamespace(internal.data.name.namespace)) return null;
     if (internal.bits().customElementState() == .custom) return null;
+    if (internal.data.name.namespace == .svg) if (dom.node_steps.ofInstance(instance)) |steps| if (steps.attribute_changed) |*type_steps| {
+        if (type_steps.takes(comptime .inNoNamespace(dom.attribute_names.comptimeLocalId("style")))) return null;
+    };
     const node = internal.node();
     const document = node.getNodeDocument() orelse return null;
     if (document.documentBits().mutation_observers_seen and dom.mutation_observer_algorithms.isObserved(node, .attributes, "style", null)) return null;
@@ -2523,22 +2561,21 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     _ = try interfaces.Node.call_replaceChild(actual_parent, fragment, instance);
 }
 
-/// Setter for scrollTop
-/// CSSOM View §3.1 - Sets scroll position from top
-/// No-op for non-rendered elements (no layout engine)
+/// Setter for scrollTop (CSSOM View 6, "The scrollTop attribute, on
+/// setting"): steps 3-9 give the root element and the body of a quirks-mode
+/// document the viewport's scroll, with the other axis where it is. The steps
+/// after them scroll an element's own scrolling box, which does not scroll
+/// yet (GitHub #640).
 pub fn set_scrollTop(instance: *runtime.Instance, value: f64) anyerror!void {
-    _ = instance;
-    _ = value;
-    // No-op - would require layout engine to scroll
+    const window = viewportWindowOf(instance) orelse return;
+    // Step 2: "Normalize non-finite values for y."
+    dom.window_globals.performScroll(window, try interfaces.Window.get_scrollX(window), normalizeNonFinite(value));
 }
 
-/// Setter for scrollLeft
-/// CSSOM View §3.1 - Sets scroll position from left
-/// No-op for non-rendered elements (no layout engine)
+/// Setter for scrollLeft: as scrollTop, the x axis.
 pub fn set_scrollLeft(instance: *runtime.Instance, value: f64) anyerror!void {
-    _ = instance;
-    _ = value;
-    // No-op - would require layout engine to scroll
+    const window = viewportWindowOf(instance) orelse return;
+    dom.window_globals.performScroll(window, normalizeNonFinite(value), try interfaces.Window.get_scrollY(window));
 }
 
 /// Operation: getAttributeNS
@@ -3403,8 +3440,13 @@ fn scrollViewportIntoView(target: *runtime.Instance, block: enums.ScrollLogicalP
     // invoking Element's getBoundingClientRect()" - viewport coordinates.
     const box = dom.client_rects.boundingRect(rects);
     // Steps 2-9: the viewport's edges in the same coordinates, (0, 0) to
-    // its width and height (horizontal-tb, ltr: A top, B bottom, C left,
-    // D right).
+    // its width and height (horizontal-tb: A top, B bottom).
+    //
+    // Steps 4-5 take C and D, the inline start and end, from the direction of
+    // the scrolling box. Chrome 159, Firefox 161 and Safari 27.3 all take the
+    // element's own (Blink's ResolveToPhysicalAlignment has the element's
+    // style), and so does Crane: `inline: "start"` shows where the element's
+    // lines begin, on a page of the other direction too (docs/deviations.md).
     const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch return);
     const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch return);
     const scroll_x = interfaces.Window.get_scrollX(window) catch return;
@@ -3412,13 +3454,30 @@ fn scrollViewportIntoView(target: *runtime.Instance, block: enums.ScrollLogicalP
     // Step 10: the position the viewport would have - its current one moved
     // by how far each edge has to go.
     const y = scroll_y + alignmentDelta(block, box.y, box.y + box.height, height);
-    const x = scroll_x + alignmentDelta(@"inline", box.x, box.x + box.width, width);
+    const x = scroll_x + alignmentDelta(if (isRightToLeft(target)) mirrored(@"inline") else @"inline", box.x, box.x + box.width, width);
     // "Scroll a target into view" step 2.3: "If position is not the same as
     // scrolling box's current scroll position ... perform a scroll of the
     // viewport to position" (clamped there; dom.window_globals.performScroll,
     // Window's, which fires scroll only when the position moved).
     if (x == scroll_x and y == scroll_y) return;
     dom.window_globals.performScroll(window, x, y);
+}
+
+/// Whether `element`'s lines run from right to left.
+fn isRightToLeft(element: *runtime.Instance) bool {
+    const held = (dom.style.engine.computedStyle(element, null) catch return false) orelse return false;
+    defer held.release();
+    return held.style.keyword(.direction) == .rtl;
+}
+
+/// `position` between the edges of the other order: the start is the right
+/// one. "center" is the same, and "nearest" is of either order.
+fn mirrored(position: enums.ScrollLogicalPosition) enums.ScrollLogicalPosition {
+    return switch (position) {
+        ._start_ => ._end_,
+        ._end_ => ._start_,
+        ._center_, ._nearest_ => position,
+    };
 }
 
 /// Whether `element` or an ancestor element has a position: fixed box (the

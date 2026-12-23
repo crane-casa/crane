@@ -54,6 +54,7 @@ pub fn call_query(instance: *runtime.Instance, permissionDesc: runtime.JSValue) 
     // survive until the caller / the queued task takes its respective part.
     var capability = try engine.createPromise(realm);
     errdefer engine.releasePromiseCapability(&capability);
+    engine.promiseAnswerComes(&capability);
     const promise = try engine.retainValue(realm, capability.promiseValue().?);
     errdefer promise.release();
     const task = try realm.allocator.create(QueryTask);
@@ -158,8 +159,7 @@ const QueryTask = struct {
     fn run(data: ?*anyopaque) void {
         const self: *QueryTask = @ptrCast(@alignCast(data.?));
         defer self.finish();
-        if (!self.realm.hasEngine()) return;
-        engine.runTaskInRealm(self.realm, steps, self) catch {};
+        _ = runtime.global_tasks.answerInRealm(self.realm, steps, self);
     }
 
     fn drop(data: ?*anyopaque) void {
@@ -204,8 +204,9 @@ const QueryTask = struct {
 
 fn enqueue(realm: runtime.Context, task: *QueryTask) void {
     // Permissions query() step 8.4: "queue a global task on the permissions
-    // task source with this's relevant global object" (runtime.global_tasks:
-    // a Window's task is held with its page and dropped with it). No loop (a
+    // task source with this's relevant global object", in an answer's form:
+    // held with a page that is kept, and given to a removed frame's window
+    // too, as in Safari (runtime.global_tasks; GitHub #156). No loop (a
     // context built for tests): the steps run now.
-    runtime.global_tasks.queueRealmGlobalTask(realm, .permissions, QueryTask.run, task, QueryTask.drop) catch QueryTask.run(task);
+    runtime.global_tasks.queueAnswer(realm, .permissions, QueryTask.run, task, QueryTask.drop) catch QueryTask.run(task);
 }

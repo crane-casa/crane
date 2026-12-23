@@ -319,6 +319,30 @@ pub const WindowEventHandlers = struct {
         try event_handlers.setValue(EventHandler, instance, "onportalactivate", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onafterprint = event_handlers.directSetter("onafterprint", @hasDecl(WindowEventHandlersImpl, "set_onafterprint"));
+    pub const direct_set_onbeforeprint = event_handlers.directSetter("onbeforeprint", @hasDecl(WindowEventHandlersImpl, "set_onbeforeprint"));
+    pub const direct_set_onbeforeunload = event_handlers.directSetter("onbeforeunload", @hasDecl(WindowEventHandlersImpl, "set_onbeforeunload"));
+    pub const direct_set_onhashchange = event_handlers.directSetter("onhashchange", @hasDecl(WindowEventHandlersImpl, "set_onhashchange"));
+    pub const direct_set_onlanguagechange = event_handlers.directSetter("onlanguagechange", @hasDecl(WindowEventHandlersImpl, "set_onlanguagechange"));
+    pub const direct_set_onmessage = event_handlers.directSetter("onmessage", @hasDecl(WindowEventHandlersImpl, "set_onmessage"));
+    pub const direct_set_onmessageerror = event_handlers.directSetter("onmessageerror", @hasDecl(WindowEventHandlersImpl, "set_onmessageerror"));
+    pub const direct_set_onoffline = event_handlers.directSetter("onoffline", @hasDecl(WindowEventHandlersImpl, "set_onoffline"));
+    pub const direct_set_ononline = event_handlers.directSetter("ononline", @hasDecl(WindowEventHandlersImpl, "set_ononline"));
+    pub const direct_set_onpagehide = event_handlers.directSetter("onpagehide", @hasDecl(WindowEventHandlersImpl, "set_onpagehide"));
+    pub const direct_set_onpagereveal = event_handlers.directSetter("onpagereveal", @hasDecl(WindowEventHandlersImpl, "set_onpagereveal"));
+    pub const direct_set_onpageshow = event_handlers.directSetter("onpageshow", @hasDecl(WindowEventHandlersImpl, "set_onpageshow"));
+    pub const direct_set_onpageswap = event_handlers.directSetter("onpageswap", @hasDecl(WindowEventHandlersImpl, "set_onpageswap"));
+    pub const direct_set_onpopstate = event_handlers.directSetter("onpopstate", @hasDecl(WindowEventHandlersImpl, "set_onpopstate"));
+    pub const direct_set_onrejectionhandled = event_handlers.directSetter("onrejectionhandled", @hasDecl(WindowEventHandlersImpl, "set_onrejectionhandled"));
+    pub const direct_set_onstorage = event_handlers.directSetter("onstorage", @hasDecl(WindowEventHandlersImpl, "set_onstorage"));
+    pub const direct_set_onunhandledrejection = event_handlers.directSetter("onunhandledrejection", @hasDecl(WindowEventHandlersImpl, "set_onunhandledrejection"));
+    pub const direct_set_onunload = event_handlers.directSetter("onunload", @hasDecl(WindowEventHandlersImpl, "set_onunload"));
+    pub const direct_set_ongamepadconnected = event_handlers.directSetter("ongamepadconnected", @hasDecl(WindowEventHandlersImpl, "set_ongamepadconnected"));
+    pub const direct_set_ongamepaddisconnected = event_handlers.directSetter("ongamepaddisconnected", @hasDecl(WindowEventHandlersImpl, "set_ongamepaddisconnected"));
+    pub const direct_set_onportalactivate = event_handlers.directSetter("onportalactivate", @hasDecl(WindowEventHandlersImpl, "set_onportalactivate"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onafterprint", "set_onbeforeprint", "set_onbeforeunload", "set_onhashchange", "set_onlanguagechange", "set_onmessage", "set_onmessageerror", "set_onoffline", "set_ononline", "set_onpagehide", "set_onpagereveal", "set_onpageshow", "set_onpageswap", "set_onpopstate", "set_onrejectionhandled", "set_onstorage", "set_onunhandledrejection", "set_onunload", "set_ongamepadconnected", "set_ongamepaddisconnected", "set_onportalactivate" };
 

@@ -339,6 +339,13 @@ pub const Navigation = struct {
         return try NavigationImpl.call_forward(instance, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onnavigate = event_handlers.directSetter("onnavigate", @hasDecl(NavigationImpl, "set_onnavigate"));
+    pub const direct_set_onnavigatesuccess = event_handlers.directSetter("onnavigatesuccess", @hasDecl(NavigationImpl, "set_onnavigatesuccess"));
+    pub const direct_set_onnavigateerror = event_handlers.directSetter("onnavigateerror", @hasDecl(NavigationImpl, "set_onnavigateerror"));
+    pub const direct_set_oncurrententrychange = event_handlers.directSetter("oncurrententrychange", @hasDecl(NavigationImpl, "set_oncurrententrychange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onnavigate", "set_onnavigatesuccess", "set_onnavigateerror", "set_oncurrententrychange" };
 

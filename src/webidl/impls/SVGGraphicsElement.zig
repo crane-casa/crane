@@ -21,7 +21,10 @@ pub const ImplError = error{
 /// Implementations can replace this with a real struct containing:
 /// - Private data not exposed via WebIDL attributes
 /// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+};
 
 /// SVG 2 types.html 4.4.2: transform reflects the transform presentation
 /// attribute (CSS Transforms 1 6.1), an SVGAnimatedTransformList

@@ -248,6 +248,11 @@ pub const RTCDtlsTransport = struct {
         return try RTCDtlsTransportImpl.call_getRemoteCertificates(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onstatechange = event_handlers.directSetter("onstatechange", @hasDecl(RTCDtlsTransportImpl, "set_onstatechange"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(RTCDtlsTransportImpl, "set_onerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onstatechange", "set_onerror" };
 

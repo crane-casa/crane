@@ -2013,6 +2013,7 @@ pub const Element = struct {
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
     pub const direct_previousElementSibling = mixins.NonDocumentTypeChildNode.direct_previousElementSibling;
     pub const direct_nextElementSibling = mixins.NonDocumentTypeChildNode.direct_nextElementSibling;
+    pub const direct_assignedSlot = mixins.Slottable.direct_assignedSlot;
     pub const direct_hasAttributes = ElementImpl.direct_hasAttributes;
     pub const direct_getAttributeNames = ElementImpl.direct_getAttributeNames;
     pub const direct_getAttribute = ElementImpl.direct_getAttribute;
@@ -2082,6 +2083,11 @@ pub const Element = struct {
     pub const direct_set_ariaValueMin = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueMin")) mixins.ARIAMixin.direct_set_ariaValueMin else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuemin" }, false);
     pub const direct_set_ariaValueNow = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueNow")) mixins.ARIAMixin.direct_set_ariaValueNow else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuenow" }, false);
     pub const direct_set_ariaValueText = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueText")) mixins.ARIAMixin.direct_set_ariaValueText else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuetext" }, false);
+
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onfullscreenchange = event_handlers.directSetter("onfullscreenchange", @hasDecl(ElementImpl, "set_onfullscreenchange"));
+    pub const direct_set_onfullscreenerror = event_handlers.directSetter("onfullscreenerror", @hasDecl(ElementImpl, "set_onfullscreenerror"));
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

@@ -7713,6 +7713,32 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_held_style_module }), "tools-lint_held_style", null).step);
 
     // ========================================================================
+    // LINT: what is a realm's own is not asked of its context's global object
+    // ========================================================================
+    // That object is the WindowProxy, which the next document's realm takes
+    // over when a frame goes on. tools/lint_realm_global.zig fails on a use of
+    // it in the engines' adapters (src/runtime/engines/) with no reviewed
+    // `// realm-global: <why>` line directly above it.
+    const lint_realm_global_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_realm_global.zig"),
+        // Build-time tool: runs on the host, as codegen does.
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_realm_global_exe = b.addExecutable(.{
+        .name = "lint_realm_global",
+        .root_module = lint_realm_global_module,
+    });
+    const lint_realm_global_step = b.step("lint-realm-global", "Fail on a use of a context's global object in src/runtime/engines/ with no reviewed `// realm-global: <why>` line directly above");
+    const lint_realm_global = b.addRunArtifact(lint_realm_global_exe);
+    // It reads src/runtime/engines/, which the build graph does not track.
+    lint_realm_global.has_side_effects = true;
+    lint_realm_global.setCwd(b.path("."));
+    lint_realm_global_step.dependOn(&lint_realm_global.step);
+    lints_step.dependOn(&lint_realm_global.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_realm_global_module }), "tools-lint_realm_global", null).step);
+
+    // ========================================================================
     // LINT: a construction that fails frees its object whole
     // ========================================================================
     // WebIDL 3.7.1 makes the object, then runs the constructor steps with it
@@ -10206,6 +10232,9 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // fetch's connection timing info is coarsened on hr_time's grid
     // (fetch_timing.coarsenTime -> hr_time.coarsen.coarsenMilliseconds).
     fetch_mod.addImport("hr_time", hr_time_mod);
+    // A frame's style and layout durations are between moments of it
+    // (dom.frame_timing).
+    dom_mod.addImport("hr_time", hr_time_mod);
 
     // WebSocket module (WHATWG WebSockets API)
     const websocket_mod = graphModule(b, public, "websocket", .{
