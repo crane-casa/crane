@@ -227,24 +227,21 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// the document whose iterator list this iterator is joining.
 fn setUp(
     instance: *runtime.Instance,
-    root: *runtime.Instance,
+    root: *NodeBase,
     what_to_show: u32,
     filter: ?runtime.BorrowedCallbackInterface,
     document: *runtime.Instance,
 ) anyerror!void {
     const internal = getInternal(instance);
-    // Step 2: Set iterator's root and iterator's reference to root.
-    internal.root_hold.set(instance, root, root_slot);
-    setReference(instance, internal, root);
-    // Step 3: Set iterator's pointer before reference to true.
+    // Step 2: "Set iterator's root and iterator's reference to root."
+    internal.root_hold.takeNode(instance, root, root_slot);
+    internal.reference_hold.takeNode(instance, root, reference_slot);
+    // Step 3: "Set iterator's pointer before reference to true."
     internal.pointer_before_reference = true;
-    // Step 4: Set iterator's whatToShow to whatToShow.
+    // Step 4: "Set iterator's whatToShow to whatToShow."
     internal.what_to_show = what_to_show;
-    // Step 5: Set iterator's filter to filter.
-    node_filter.release(internal.filter);
-    internal.filter = null;
-    internal.filter = try node_filter.store(runtime.allocatorOf(instance), instance, filter);
-    internal.active_flag = false;
+    // Step 5: "Set iterator's filter to filter."
+    if (filter != null) internal.filter = try node_filter.store(runtime.allocatorOf(instance), instance, filter);
     // The document lists it, and is recorded so that the iterator can leave
     // the list when it is freed.
     try document_internals.registerNodeIterator(document, instance, &internal.link);

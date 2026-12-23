@@ -161,20 +161,18 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// `dom.traversal`'s TreeWalker set-up: createTreeWalker() steps 2-4.
 fn setUp(
     instance: *runtime.Instance,
-    root: *runtime.Instance,
+    root: *NodeBase,
     what_to_show: u32,
     filter: ?runtime.BorrowedCallbackInterface,
 ) anyerror!void {
     const internal = getInternal(instance);
-    // Step 2: Set walker's root and walker's current to root.
-    internal.root_hold.set(instance, root, root_slot);
-    setCurrent(instance, internal, root);
-    // Step 3: Set walker's whatToShow to whatToShow.
+    // Step 2: "Set walker's root and walker's current to root."
+    internal.root_hold.takeNode(instance, root, root_slot);
+    internal.current_hold.takeNode(instance, root, current_slot);
+    // Step 3: "Set walker's whatToShow to whatToShow."
     internal.what_to_show = what_to_show;
-    // Step 4: Set walker's filter to filter.
-    node_filter.release(internal.filter);
-    internal.filter = null;
-    internal.filter = try node_filter.store(runtime.allocatorOf(instance), instance, filter);
+    // Step 4: "Set walker's filter to filter."
+    if (filter != null) internal.filter = try node_filter.store(runtime.allocatorOf(instance), instance, filter);
 }
 
 // ============================================================================
