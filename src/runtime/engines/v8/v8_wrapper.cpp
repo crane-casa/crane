@@ -9813,7 +9813,7 @@ extern "C" void v8_NodeWrapper_ReturnWithReceiversPrototype(const FunctionCallba
     Isolate* isolate = info->GetIsolate();
     HandleScope scope(isolate);
     Local<Object> wrapper = static_cast<const TracedReference<Object>*>(slot)->Get(isolate);
-    (void)wrapper->SetPrototypeV2(isolate->GetCurrentContext(), info->This()->GetPrototypeV2()).FromMaybe(false);
+    (void)wrapper->SetPrototype(isolate->GetCurrentContext(), info->This()->GetPrototype()).FromMaybe(false);
     info->GetReturnValue().Set(wrapper);
 }
 
