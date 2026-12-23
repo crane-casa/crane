@@ -20,9 +20,11 @@
 //! back to the heap (dom.plain_teardown). A node freed
 //! with no children is freed alone, so the slice never recurses. Nodes leave
 //! from the end of each child list - an O(1) pop - post-order: a parent goes
-//! only after its last child. What a node owns outside its child list - a
-//! host's shadow tree, a template's contents - goes with that node's own
-//! teardown, in one go.
+//! only after its last child. What a node holds outside its child list - a
+//! host's shadow tree, a template's contents - goes before it too, node by
+//! node (`treeInside`): only the emptied root is left for the host's own
+//! teardown. Left to that whole, each tree inside another was a set of frames,
+//! and 32,768 shadow trees in one another overflowed the stack (GitHub #836).
 //!
 //! Blink sweeps a dead Oilpan heap incrementally; WebKit's
 //! `ContainerNode::removeDetachedChildren` unlinks children before they are
@@ -42,6 +44,7 @@ const instance_bridge = @import("instance_bridge.zig");
 const node_creation = @import("node_creation.zig");
 const refcount = @import("refcount.zig");
 const plain_teardown = @import("plain_teardown.zig");
+const template_contents = @import("template_contents.zig");
 
 const SlabAllocator = runtime.SlabAllocator;
 
@@ -104,7 +107,23 @@ pub fn freeDescendants(root: *NodeBase, position: *Position, budget: usize) Free
 /// destructor walks a subtree. Here the tree's links are the queue: the walk
 /// descends to the last leaf, frees it, and climbs - no list, no allocation.
 pub fn freeAllDescendants(root: *NodeBase, free: *const fn (*runtime.Instance) void) Freed {
+    // Node's own teardown asks of every node, and nearly none has children.
+    // (What it hosted went with its type's teardown, which ran before.)
+    if (root.firstChild() == null) return .{};
     return freeLeavesFirst(root, root, std.math.maxInt(usize), free).freed;
+}
+
+/// A tree that `host`, which has no child left, holds outside its child list - its shadow tree, its template contents - and
+/// that goes with it, while there is anything below its root. Null for nearly every node.
+fn treeInside(host: *NodeBase) ?*NodeBase {
+    var roots: [2]?*NodeBase = undefined;
+    for (refcount.hostedRoots(host, &roots)) |maybe| {
+        const inside = maybe orelse continue;
+        if (inside.firstChild() == null) continue;
+        const goes = if (host.is_shadow_host) refcount.goesWithItsHost(inside) else template_contents.goesWithItsTemplate(host.instance(), inside.instance());
+        if (goes) return inside;
+    }
+    return null;
 }
 
 const Walk = struct {
@@ -116,19 +135,31 @@ const Walk = struct {
 /// The walk both teardowns share: from `start` (in `root`'s tree), free at
 /// most `budget` of `root`'s descendants, leaves first, never `root`. A node
 /// with nothing to end is freed as it stands (dom.plain_teardown), every other
-/// one through `free`, which finds the books the plain ones owe settled.
+/// one through `free`, which finds the books the plain ones owe settled. A host
+/// is none of the first, so only the others are asked for a tree inside them.
 fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *const fn (*runtime.Instance) void) Walk {
     var at = start;
-    // Node's own teardown asks of every node, and nearly none has children.
-    if (at == root and root.firstChild() == null) return .{ .at = root };
+    // The most common tree is one node.
+    if (at == root and root.firstChild() == null) at = treeInside(root) orelse return .{ .at = root };
     var slice = plain_teardown.Slice.begin(root);
     var freed: usize = 0;
     while (freed < budget) {
         while (at.lastChild()) |child| at = child;
-        if (at == root) break;
-        const parent = at.parent_node orelse break;
+        if (at == root) {
+            at = treeInside(root) orelse break;
+            continue;
+        }
+        const parent = at.parent_node orelse {
+            // Nothing is left in a tree inside `at`'s host: the host goes next, and `at` with it.
+            at = refcount.hostIncludingParent(at) orelse break;
+            continue;
+        };
         const instance = at.registeredInstance();
         if (instance == null or !slice.free(parent, at, instance.?)) {
+            if (instance != null) if (treeInside(at)) |inside| {
+                at = inside;
+                continue;
+            };
             unlinkLastChild(parent, at);
             if (instance) |chained| {
                 slice.settle();
@@ -277,7 +308,7 @@ fn resumePoint(root: *NodeBase, position: Position) *NodeBase {
     if (SlabAllocator.generationOf(instance) != position.generation) return root;
     const node = instance_bridge.getNodeBase(instance) orelse return root;
     var up: ?*NodeBase = node;
-    while (up) |n| : (up = n.parent_node) {
+    while (up) |n| : (up = refcount.hostIncludingParent(n)) {
         if (n == root) return node;
     }
     return root;
