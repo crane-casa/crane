@@ -335,6 +335,63 @@ test "node650: no more stay than were made, none that would all be too young, an
     try testing.expectEqual(null, case.engine.takeViolation());
 }
 
+test "node650: a safe point has to do with the storage whose maker made an object since the last one, or that keeps some, and with no other" {
+    var case: Case = undefined;
+    try case.start(heap.Config.production);
+    defer case.end();
+    const before = case.live();
+    var busy: DeadStorage.Busy = .{};
+    var others: [3]DeadStorage = undefined;
+    for (&others) |*one| {
+        one.* = .init(testing.allocator, &case.scope.slab, &vtable);
+        one.busy = &busy;
+    }
+    defer for (&others) |*one| one.letGo();
+    case.dead.busy = &busy;
+    try testing.expectEqual(null, busy.first);
+
+    // One maker makes some, and they die: its storage is opened, keeps them, and is asked again.
+    var made: [1500]*runtime.Instance = undefined;
+    _ = try case.make(&made);
+    try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
+    try testing.expectEqual(null, case.dead.next_busy);
+    busy.open(made.len);
+    for (made) |inst| {
+        SlabAllocator.markTornDown(inst);
+        try testing.expect(case.dead.keep(inst));
+    }
+    busy.close();
+    try testing.expectEqual(made.len, case.dead.waiting());
+    try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
+    // Nobody took one: they go at the next, which has nothing more to do with it.
+    busy.open(10);
+    busy.close();
+    try testing.expectEqual(@as(usize, 0), case.dead.waiting());
+    try testing.expectEqual(null, busy.first);
+    try testing.expectEqual(before, case.live());
+
+    // Each is there once, whatever order they come and go in.
+    for ([_]usize{ 0, 1, 2, 1 }) |i| try testing.expectEqual(null, others[i].take(State));
+    _ = try case.make(&made);
+    var listed: usize = 0;
+    var at = busy.first;
+    while (at) |one| : (at = one.next_busy) listed += 1;
+    try testing.expectEqual(@as(usize, 4), listed);
+    others[1].letGo();
+    others[0].letGo();
+    try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
+    try testing.expectEqual(@as(?*DeadStorage, &others[2]), case.dead.next_busy);
+    try testing.expectEqual(null, others[2].next_busy);
+    busy.letGo();
+    try testing.expectEqual(null, busy.first);
+    for (made) |inst| {
+        SlabAllocator.markTornDown(inst);
+        SlabAllocator.freeTornDown(&.{inst});
+    }
+    try testing.expectEqual(before, case.live());
+    try testing.expectEqual(null, case.engine.takeViolation());
+}
+
 test "node650: without memory for the list every dead object is the heap's" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();

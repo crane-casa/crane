@@ -44,8 +44,8 @@ test "node650: the names a document prepares elements of are those whose State a
     inline for (.{ "button", "select", "div", "span", "p", "a", "b", "i", "em", "strong", "ul", "ol", "li", "h1", "h6", "section", "article", "nav", "main", "header", "footer", "label", "pre", "code", "br", "hr", "table", "thead", "tbody", "tr", "td", "th", "dl", "dt", "dd", "time" }) |name| {
         try testing.expect(comptime plainInterface(name) != null);
     }
-    // And none with a value, contents, a load or a tree of its own.
-    inline for (.{ "input", "textarea", "option", "form", "img", "iframe", "script", "style", "link", "template", "canvas", "video", "dialog", "object" }) |name| {
+    // And none with a value, contents, a load or a tree of its own, nor one a document has one of.
+    inline for (.{ "html", "head", "body", "title", "input", "textarea", "option", "form", "img", "iframe", "script", "style", "link", "template", "canvas", "video", "dialog", "object" }) |name| {
         try testing.expect(comptime plainInterface(name) == null);
     }
     try testing.expect(prepared >= 80);
@@ -135,7 +135,7 @@ fn copiesAreTheSteps() !void {
     const page = try h.Page.open();
     defer page.close();
     const seen = try everyName((try page.node("document")).instance());
-    try testing.expect(seen > 90);
+    try testing.expect(seen > 85);
     // No browsing context, so no custom element registry: an element's place says none.
     try testing.expectEqual(seen, try everyName((try page.node("globalThis.inert = document.implementation.createHTMLDocument(''); inert")).instance()));
 }

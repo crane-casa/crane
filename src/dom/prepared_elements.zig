@@ -121,6 +121,7 @@ pub const PreparedElements = struct {
         if (self.storageOf(vtable)) |dead| return dead;
         const storage = self.allocator.create(Storage) catch return null;
         storage.* = .{ .dead = .init(self.allocator, &self.scope.slab, vtable), .next = self.storage };
+        storage.dead.busy = &self.bridge.busy_storages;
         self.storage = storage;
         return &storage.dead;
     }
@@ -228,8 +229,12 @@ fn madeLater(comptime State: type) bool {
 }
 
 /// Whether a document prepares elements of `Interface`: its teardown has nothing of its own to end, and every field of
-/// its State is one a copy can be made of.
+/// its State is one a copy can be made of. Of four kinds a document has one element, and a frame's first document is made
+/// of three of them by the browser: the next is asked for by nobody.
 pub fn prepares(comptime Interface: type) bool {
+    inline for (.{ interfaces.HTMLHtmlElement, interfaces.HTMLHeadElement, interfaces.HTMLBodyElement, interfaces.HTMLTitleElement }) |One| {
+        if (Interface == One) return false;
+    }
     return comptime Interface.vtable.plain_teardown != null and nullsOf(Interface.State, 0) != null;
 }
 
@@ -361,25 +366,21 @@ pub fn forgetAll(scope: *runtime.BrowserScope) void {
     while (bridge.prepared) |elements| elements.destroy();
 }
 
-/// A safe point is about to free up to `dead` lone nodes of `scope`'s Browser: every document gives the heap the storage it
-/// did not use since the last one, and may be left some of theirs until `closeStorage`.
+/// A safe point is about to free up to `dead` lone nodes of `scope`'s Browser: every document that made elements since the
+/// last one or keeps some storage (DeadStorage.Busy) gives the heap what it did not use, and may be left some of theirs
+/// until `closeStorage`.
 pub fn openStorage(scope: *runtime.BrowserScope, dead: usize) void {
-    var at = firstOf(scope);
-    while (at) |elements| : (at = elements.next) {
-        var storage = elements.storage;
-        while (storage) |one| : (storage = one.next) {
-            if (comptime builtin.mode == .debug) elements.bridge.storages_opened += 1;
-            one.dead.open(dead);
-        }
+    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
+    if (comptime builtin.mode == .debug) {
+        var at = bridge.busy_storages.first;
+        while (at) |one| : (at = one.next_busy) bridge.storages_opened += 1;
     }
+    bridge.busy_storages.open(dead);
 }
 
 pub fn closeStorage(scope: *runtime.BrowserScope) void {
-    var at = firstOf(scope);
-    while (at) |elements| : (at = elements.next) {
-        var storage = elements.storage;
-        while (storage) |one| : (storage = one.next) one.dead.close();
-    }
+    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
+    bridge.busy_storages.close();
 }
 
 /// Where a dead element of `document`, a live Document's node, whose vtable is `vtable` leaves its storage; null when the
@@ -392,17 +393,15 @@ pub fn storageIn(document: *const NodeBase, vtable: *const runtime.VTable) ?*run
 /// Every document of `scope`'s Browser gives the heap the dead elements' storage it has: the event loop has nothing to do.
 /// What the elements are made from stays: it is a few hundred bytes a name, and goes with a release of memory (`forgetAll`).
 pub fn letGoOfStorage(scope: *runtime.BrowserScope) void {
-    var at = firstOf(scope);
-    while (at) |elements| : (at = elements.next) {
-        var storage = elements.storage;
-        while (storage) |one| : (storage = one.next) one.dead.letGo();
-    }
+    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
+    bridge.busy_storages.letGo();
 }
 
 /// How many dead elements' storage the documents of `scope`'s Browser keep, for tests and reports.
 pub fn resting(scope: *runtime.BrowserScope) usize {
+    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return 0;
     var count: usize = 0;
-    var at = firstOf(scope);
+    var at = bridge.prepared;
     while (at) |elements| : (at = elements.next) {
         var storage = elements.storage;
         while (storage) |one| : (storage = one.next) count += one.dead.waiting();
@@ -414,11 +413,6 @@ pub fn resting(scope: *runtime.BrowserScope) usize {
 pub fn opened(scope: *runtime.BrowserScope) usize {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return 0;
     return if (comptime builtin.mode == .debug) bridge.storages_opened else 0;
-}
-
-fn firstOf(scope: *runtime.BrowserScope) ?*PreparedElements {
-    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return null;
-    return bridge.prepared;
 }
 
 /// Debug builds: `node`, made in `document` from a prepared State, is what "create an element" makes now.

@@ -81,6 +81,8 @@ pub const Bridge = struct {
     /// The documents that keep prepared elements, linked by them
     /// (dom.prepared_elements): the window agent's thread's.
     prepared: ?*@import("prepared_elements.zig").PreparedElements = null,
+    /// Those of their storages a safe point has something to do with.
+    busy_storages: runtime.DeadStorage.Busy = .{},
     /// A Debug build's count of the dead elements' storages its safe points opened (dom.prepared_elements.opened).
     storages_opened: if (@import("builtin").mode == .debug) usize else void = if (@import("builtin").mode == .debug) 0 else {},
 

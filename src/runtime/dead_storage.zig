@@ -73,6 +73,51 @@ pub const DeadStorage = struct {
     since_ordered: u8 = order_every,
     /// xorshift64's state; never 0.
     draw: u64,
+    /// The list it is on while a safe point has something to do with it, and its place there. BORROWED: it outlives this one.
+    busy: ?*Busy = null,
+    is_busy: bool = false,
+    next_busy: ?*DeadStorage = null,
+    previous_busy: ?*DeadStorage = null,
+
+    /// The storages a safe point has something to do with: whose maker made a node since the last one, or that keep some. A
+    /// page may have a thousand makers, and a collection's dead be let go of in many steps: each step asked every maker's
+    /// storage, and where a page removed frames that was 1,000,000 instructions a frame.
+    pub const Busy = struct {
+        first: ?*DeadStorage = null,
+
+        pub fn open(self: *Busy, count: usize) void {
+            var at = self.first;
+            while (at) |one| : (at = one.next_busy) one.open(count);
+        }
+
+        /// One that keeps nothing is asked no more until its maker makes another.
+        pub fn close(self: *Busy) void {
+            var at = self.first;
+            while (at) |one| {
+                at = one.next_busy;
+                one.close();
+                if (one.waiting() == 0) self.leave(one);
+            }
+        }
+
+        pub fn letGo(self: *Busy) void {
+            while (self.first) |one| one.letGo();
+        }
+
+        fn join(self: *Busy, one: *DeadStorage) void {
+            one.is_busy = true;
+            one.previous_busy = null;
+            one.next_busy = self.first;
+            if (self.first) |first| first.previous_busy = one;
+            self.first = one;
+        }
+
+        fn leave(self: *Busy, one: *DeadStorage) void {
+            if (one.next_busy) |next| next.previous_busy = one.previous_busy;
+            if (one.previous_busy) |previous| previous.next_busy = one.next_busy else self.first = one.next_busy;
+            one.is_busy = false;
+        }
+    };
 
     /// A node that waits: where its block begins (heap.node_head_bytes).
     const Node = *align(16) Instance;
@@ -129,8 +174,10 @@ pub const DeadStorage = struct {
     /// The least a cache line is on the processors Crane is built for.
     const line = 64;
 
-    /// The run drawn before is the one under way, and another is drawn to follow it. False when there is none.
+    /// The run drawn before is the one under way, and another is drawn to follow it. False when there is none. The first node
+    /// since it left the list of the busy ones asks here: nothing waits in one that did.
     noinline fn startNext(self: *DeadStorage) bool {
+        if (!self.is_busy) if (self.busy) |busy| busy.join(self);
         if (!self.next_is_drawn) return false;
         self.now = self.next;
         self.left = run_length;
@@ -272,10 +319,12 @@ pub const DeadStorage = struct {
         invariant.assert(to == nodes.len, @src());
     }
 
-    /// All of it goes back to the heap, and the list with it.
+    /// All of it goes back to the heap, and the list with it: no safe point has to do with it until its maker makes another.
     pub fn letGo(self: *DeadStorage) void {
         self.giveBack();
         self.dead.clearAndFree(self.allocator);
+        self.room = 0;
+        if (self.is_busy) self.busy.?.leave(self);
     }
 
     fn giveBack(self: *DeadStorage) void {
@@ -294,6 +343,8 @@ pub const DeadStorage = struct {
     }
 
     fn freeAll(self: *DeadStorage, waited: []const Node) void {
+        // Before the list below, which a checked build fills.
+        if (waited.len == 0) return;
         var at: usize = 0;
         var some: [64]*Instance = undefined;
         while (at < waited.len) {
