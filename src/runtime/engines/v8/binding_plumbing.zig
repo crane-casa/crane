@@ -2026,7 +2026,7 @@ const Receiver = struct { instance: ?*anyopaque, is_node: bool = false };
 ///
 /// It was one of two calls into v8_wrapper.cpp, 153 instructions of a node
 /// member's own (lane bind621, GitHub #621).
-inline fn receiverOf(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate) Receiver {
+pub inline fn receiverOf(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate) Receiver {
     switch (v8.v8_layout.receiverWrapped(isolate, info)) {
         .node => |named| if (named) |slot| {
             if (node_wrappers.instanceOfSlot(@ptrCast(slot))) |instance| return .{ .instance = instance, .is_node = true };

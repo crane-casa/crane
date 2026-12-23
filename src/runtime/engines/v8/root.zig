@@ -334,4 +334,5 @@ test {
     _ = @import("string_caches.zig");
     // Which named getters' answers are whole (GitHub #621): a rule.
     _ = @import("named_members.zig");
+    _ = @import("iterator_objects.zig");
 }

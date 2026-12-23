@@ -408,24 +408,33 @@ pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const IterableEntry
     }
 
     const iterable_entries = internal.allocator.alloc(IterableEntry, entries.len) catch return null;
-    errdefer internal.allocator.free(iterable_entries);
-
-    for (entries, 0..) |entry, i| {
-        iterable_entries[i] = .{
-            .name = entry.name,
-            .value = switch (entry.value) {
-                .string => |s| .{ .usvstring = s },
-                .file => invariant.fail(@src(), "construction materializes every native file record"),
-                // A File the entry keeps (gone ones were just dropped).
-                .blob_instance => |blob| .{ .file = fileOf(blob) },
-            },
-        };
-    }
+    for (iterable_entries, entries) |*pair, *entry| pair.* = pairOf(entry);
 
     // Cache for lifetime management
     internal.iterable_cache = iterable_entries;
 
     return iterable_entries;
+}
+
+/// The pair at `index` alone, which a step of an iterator reads: the list of
+/// them all was made for each step.
+pub fn getEntryInternal(instance: *runtime.Instance, index: usize) ?IterableEntry {
+    const internal = getInternal(instance) orelse return null;
+    internal.form_data.pruneGone();
+    const entries = internal.form_data.entries.items;
+    return if (index < entries.len) pairOf(&entries[index]) else null;
+}
+
+fn pairOf(entry: *const xhr.form_data.FormDataEntry) IterableEntry {
+    return .{
+        .name = entry.name,
+        .value = switch (entry.value) {
+            .string => |s| .{ .usvstring = s },
+            .file => invariant.fail(@src(), "construction materializes every native file record"),
+            // A File the entry keeps (gone ones were just dropped).
+            .blob_instance => |blob| .{ .file = fileOf(blob) },
+        },
+    };
 }
 
 /// Alias for getEntriesForIterable - called by generated interface

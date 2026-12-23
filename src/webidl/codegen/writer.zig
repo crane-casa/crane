@@ -6619,18 +6619,8 @@ pub fn writeDelegateFunctions(
     try implemented.write(writer);
 }
 
-/// Write the getEntriesForIterable function for pair iterable interfaces
-///
-/// This function is used by V8Interface to get entries for iteration.
-/// It delegates to the Impl's getEntriesInternal function.
-///
-/// Example output:
-/// ```zig
-/// /// Get entries for pair iterable support (used by V8 for iteration)
-/// pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const @import("fetch").internal.header_list.Header {
-///     return HeadersImpl.getEntriesInternal(instance);
-/// }
-/// ```
+/// A pair iterable's value pairs, as its impl keeps them: one by its index,
+/// which a step of an iterator asks for, and all of them, for other code.
 pub fn writeIterableSupport(
     writer: anytype,
     impl_name: []const u8,
@@ -6642,11 +6632,17 @@ pub fn writeIterableSupport(
         return;
     }
 
-    // For pair iterables, generate getEntriesForIterable that delegates to Impl.getEntriesInternal
-    try writer.writeAll("    /// Get entries for pair iterable support (used by V8 for iteration)\n");
-    try writer.writeAll("    /// Returns slice of entries with .name and .value fields\n");
+    try writer.writeAll("    /// The value pairs to iterate over, each with .name and .value: BORROWED\n");
+    try writer.writeAll("    /// until the object changes or is asked again; null for none.\n");
     try writer.print("    pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const {s}.IterableEntry {{\n", .{impl_name});
     try writer.print("        return {s}.getEntriesInternal(instance);\n", .{impl_name});
+    try writer.writeAll("    }\n\n");
+    try writer.writeAll("    /// The one at `index`, or null past the last: what a step of an iterator\n");
+    try writer.writeAll("    /// reads. An impl whose list is not at hand declares `getEntryInternal`.\n");
+    try writer.print("    pub fn getEntryForIterable(instance: *runtime.Instance, index: usize) ?{s}.IterableEntry {{\n", .{impl_name});
+    try writer.print("        if (comptime @hasDecl({s}, \"getEntryInternal\")) return {s}.getEntryInternal(instance, index);\n", .{ impl_name, impl_name });
+    try writer.print("        const entries = {s}.getEntriesInternal(instance) orelse return null;\n", .{impl_name});
+    try writer.writeAll("        return if (index < entries.len) entries[index] else null;\n");
     try writer.writeAll("    }\n\n");
     // An impl whose value pairs are made when asked (CSS Typed OM's
     // StylePropertyMapReadOnly reifies each declaration) takes them once,
@@ -7130,6 +7126,7 @@ test "writeIterableSupport publishes a pair iterable's live entries and its impl
     try writeIterableSupport(&buffer.writer, "MapImpl", .{ .keyType = .{ .type = "USVString" }, .valueType = .{ .type = "sequence" } });
     const output = buffer.written();
     try testing.expect(std.mem.indexOf(u8, output, "pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const MapImpl.IterableEntry {") != null);
+    try testing.expect(std.mem.indexOf(u8, output, "pub fn getEntryForIterable(instance: *runtime.Instance, index: usize) ?MapImpl.IterableEntry {") != null);
     try testing.expect(std.mem.indexOf(u8, output, "pub const iterable_snapshot = if (@hasDecl(MapImpl, \"iterableSnapshot\")) MapImpl.iterableSnapshot else null;") != null);
 
     // A value iterable has neither.

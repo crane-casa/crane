@@ -4126,6 +4126,27 @@ struct MemberTemplate {
     Eternal<String> name;
 };
 
+/// ffi.IteratorInterface, field for field: the iterator objects of one
+/// interface's iterable, setlike or maplike declaration, by the address of the
+/// binding's constant for them.
+struct IteratorInterface {
+    FunctionCallback next;
+    /// "<Interface> Iterator".
+    const char* tag;
+    int32_t tag_length;
+    /// What the iterator prototype object inherits from: %Iterator.prototype%
+    /// (0), %SetIteratorPrototype% (1) or %MapIteratorPrototype% (2).
+    uint32_t parent;
+};
+
+/// What an isolate keeps for an IteratorInterface (iteratorTemplate).
+struct IteratorTemplate {
+    /// Its instances are the iterator objects.
+    Eternal<FunctionTemplate> function;
+    /// The place in a context of the realm's prepared iterator.
+    uint16_t slot = 0;
+};
+
 /// Strong handles for wrapper cache records, one place each in one array: the
 /// place of a held record is written in the record itself (`fresh`, whose own
 /// value - read only for a wrapper that has died, which a held one cannot -
@@ -5459,10 +5480,12 @@ struct IsolateData {
     /// objects in this isolate, made once and used by every realm
     /// (memberFunction; node650, GitHub #650). The isolate's thread only.
     AddressTable<MemberTemplate> member_templates;
-    /// The template whose instance in a realm holds the realm's
-    /// %Iterator.prototype% (v8_Context_IteratorPrototype). The isolate's
-    /// thread only.
-    Eternal<ObjectTemplate> iterator_prototype_holder;
+    /// The template of each interface's iterator objects (iteratorTemplate;
+    /// GitHub #828). The isolate's thread only.
+    AddressTable<IteratorTemplate> iterator_templates;
+    /// `{ value, done }`, what a step of one gives (iteratorResult). Reset by
+    /// v8_Isolate_Dispose while the isolate lives.
+    Global<DictionaryTemplate> iterator_result;
     /// Where a realm of this isolate keeps the prepared object of the
     /// interface whose registration index is the position here: the context's
     /// embedder-data slot, 0 for an interface no realm has wrapped an object
@@ -5471,9 +5494,11 @@ struct IsolateData {
     /// long as the interfaces this isolate wraps, not as those it registers.
     /// The isolate's thread only.
     std::vector<uint16_t> prepared_slots;
-    /// The template of each of those interfaces, by slot from
-    /// kPreparedObjectsIndex: BORROWED from the isolate's template registry,
-    /// which has them for the isolate's life.
+    /// The slots given out, to those interfaces and to their iterator objects
+    /// (iteratorTemplate): `newPreparedSlot`.
+    uint16_t prepared_slots_given = 0;
+    /// The template of each of those interfaces: BORROWED from the isolate's
+    /// template registry, which has them for the isolate's life.
     std::vector<Global<FunctionTemplate>*> prepared_templates;
     /// The prepared objects made (v8_Debug_PreparedObjects, for tests: one a
     /// realm for each interface it wraps an object of).
@@ -9805,6 +9830,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             record->observable_array_handler.last_state = nullptr;
             record->reaction_holder.Reset();
             record->dictionary_templates.clear();
+            record->iterator_result.Reset();
         }
 
         // Records that a dispose detached from their Global while V8 still had
@@ -11098,38 +11124,6 @@ Global<Value>* v8_Context_AsyncIteratorPrototype(Isolate* isolate, Global<Contex
     return new Global<Value>(isolate, intrinsic);
 }
 
-/// `context`'s %Iterator.prototype%, an intrinsic a template asks for as
-/// v8_Context_AsyncIteratorPrototype's does (kIteratorPrototype): the
-/// [[Prototype]] of an iterator prototype object (WebIDL 3.7.9.2). It was
-/// found by calling [].values() and reading two prototypes up, so a page that
-/// replaced Array.prototype.values had its function called, and its answer
-/// used. Asked once for each iterable interface in a realm, so the template is
-/// the isolate's (IsolateData::iterator_prototype_holder). OWNED by the
-/// caller; null on failure.
-Global<Value>* v8_Context_IteratorPrototype(Isolate* isolate, Global<Context>* context) {
-    HandleScope handle_scope(isolate);
-    Local<Context> realm = context->Get(isolate);
-    Context::Scope entered(realm);
-    // V8's own failure alone (out of memory) could throw here.
-    TryCatch failure(isolate);
-    Local<String> name = String::NewFromUtf8Literal(isolate, "intrinsic", NewStringType::kInternalized);
-    IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate);
-    Local<ObjectTemplate> holder;
-    if (record && !record->iterator_prototype_holder.IsEmpty()) {
-        holder = record->iterator_prototype_holder.Get(isolate);
-    } else {
-        holder = ObjectTemplate::New(isolate);
-        holder->SetIntrinsicDataProperty(name, kIteratorPrototype);
-        if (record) record->iterator_prototype_holder.Set(isolate, holder);
-    }
-    Local<Object> instance;
-    if (!holder->NewInstance(realm).ToLocal(&instance)) return nullptr;
-    // An own data property of an object script has never seen.
-    Local<Value> intrinsic;
-    if (!instance->Get(realm, name).ToLocal(&intrinsic) || !intrinsic->IsObject()) return nullptr;
-    return trackHandle(new Global<Value>(isolate, intrinsic));
-}
-
 Global<Object>* v8_Context_Global(Global<Context>* context) {
     g_obj_src[2].fetch_add(1, std::memory_order_relaxed);
     Isolate* isolate = Isolate::GetCurrent();
@@ -12356,9 +12350,20 @@ Global<Object>* v8_Object_NewInContext(Global<Context>* context) {
 struct ListItem {
     const void* data;  // A Global<Value>*, borrowed; or a text's bytes.
     uint32_t length;
-    uint32_t kind;  // 0 a handle, 1 a text of ASCII, 2 one of well-formed UTF-8.
+    uint32_t kind;  // 0 a handle, 1 a text of one byte a character (Latin-1), 2 one of well-formed UTF-8.
 };
 static_assert(sizeof(ListItem) == 16);
+
+/// The value `item` is; empty when V8 makes no String of a text.
+static inline MaybeLocal<Value> valueOfItem(Isolate* isolate, const ListItem& item) {
+    if (item.kind == 0) return static_cast<const Global<Value>*>(item.data)->Get(isolate);
+    MaybeLocal<String> made = item.kind == 1
+        ? String::NewFromOneByte(isolate, static_cast<const uint8_t*>(item.data), NewStringType::kNormal, item.length)
+        : String::NewFromUtf8(isolate, static_cast<const char*>(item.data), NewStringType::kNormal, item.length);
+    Local<String> string;
+    if (!made.ToLocal(&string)) return {};
+    return string.As<Value>();
+}
 
 /// An Array of the current realm that holds `items`, made over its elements in one piece. WebIDL 3.2.21 defines each element of a new
 /// Array as a property of its own (CreateDataPropertyOrThrow), and nobody sees the Array before it is returned: the two are the same,
@@ -12370,16 +12375,7 @@ static Local<Array> newList(Isolate* isolate, const ListItem* items, size_t coun
     if (count > kFew) more.resize(count);
     Local<Value>* values = count > kFew ? more.data() : few;
     for (size_t i = 0; i < count; i++) {
-        if (items[i].kind == 0) {
-            values[i] = static_cast<const Global<Value>*>(items[i].data)->Get(isolate);
-            continue;
-        }
-        MaybeLocal<String> made = items[i].kind == 1
-            ? String::NewFromOneByte(isolate, static_cast<const uint8_t*>(items[i].data), NewStringType::kNormal, items[i].length)
-            : String::NewFromUtf8(isolate, static_cast<const char*>(items[i].data), NewStringType::kNormal, items[i].length);
-        Local<String> string;
-        if (!made.ToLocal(&string)) return Local<Array>();
-        values[i] = string;
+        if (!valueOfItem(isolate, items[i]).ToLocal(&values[i])) return Local<Array>();
     }
     return Array::New(isolate, values, count);
 }
@@ -14491,6 +14487,29 @@ void v8_FunctionTemplate_ReadOnlyPrototype(Global<FunctionTemplate>* tpl) {
     local_tpl->ReadOnlyPrototype();
 }
 
+/// The next of the slots a context keeps its prepared objects in.
+static uint16_t newPreparedSlot(IsolateData* record) {
+    return static_cast<uint16_t>(kPreparedObjectsIndex + record->prepared_slots_given++);
+}
+
+/// What `ctx` has prepared in `slot`; empty for nothing, and for slot 0, which
+/// is no prepared object's.
+static Local<Object> preparedIn(Local<Context> ctx, uint16_t slot) {
+    if (slot == 0 || ctx->GetNumberOfEmbedderDataFields() <= slot) return Local<Object>();
+    Local<Value> kept = ctx->GetEmbedderDataV2(slot).As<Value>();
+    return kept->IsObject() ? kept.As<Object>() : Local<Object>();
+}
+
+static void prepareIn(Isolate* isolate, IsolateData* record, Local<Context> ctx, uint16_t slot, Local<Object> made) {
+    // V8 grows the array to exactly the slot asked for, a new array each time:
+    // room for eight interfaces at a time.
+    if (ctx->GetNumberOfEmbedderDataFields() <= slot) {
+        ctx->SetEmbedderDataV2(kPreparedObjectsIndex + ((slot - kPreparedObjectsIndex) | 7), Undefined(isolate));
+    }
+    ctx->SetEmbedderDataV2(slot, made);
+    record->prepared_objects_made++;
+}
+
 /// A new wrapper object for an instance of the interface whose constructor
 /// template is `tpl`, in `context`: InstanceTemplate()->NewInstance() with
 /// that context entered, and nothing else. Its [[Prototype]] is "the
@@ -14583,11 +14602,8 @@ void v8_FunctionTemplate_ReadOnlyPrototype(Global<FunctionTemplate>* tpl) {
 /// (isolate_templates.Registered).
 static Local<Object> preparedObject(Isolate* isolate, IsolateData* record, Local<Context> ctx, Global<FunctionTemplate>* tpl, uint16_t interface_index) {
     if (interface_index < record->prepared_slots.size()) {
-        const uint16_t slot = record->prepared_slots[interface_index];
-        if (slot != 0 && ctx->GetNumberOfEmbedderDataFields() > slot) {
-            Local<Value> kept = ctx->GetEmbedderDataV2(slot).As<Value>();
-            if (kept->IsObject()) return kept.As<Object>();
-        }
+        Local<Object> kept = preparedIn(ctx, record->prepared_slots[interface_index]);
+        if (!kept.IsEmpty()) return kept;
     } else {
         record->prepared_slots.resize(static_cast<size_t>(interface_index) + 1, 0);
     }
@@ -14597,15 +14613,9 @@ static Local<Object> preparedObject(Isolate* isolate, IsolateData* record, Local
     uint16_t& slot = record->prepared_slots[interface_index];
     if (slot == 0) {
         record->prepared_templates.push_back(tpl);
-        slot = static_cast<uint16_t>(kPreparedObjectsIndex - 1 + record->prepared_templates.size());
+        slot = newPreparedSlot(record);
     }
-    // V8 grows the array to exactly the slot asked for, a new array each time:
-    // room for eight interfaces at a time.
-    if (ctx->GetNumberOfEmbedderDataFields() <= slot) {
-        ctx->SetEmbedderDataV2(kPreparedObjectsIndex + ((slot - kPreparedObjectsIndex) | 7), Undefined(isolate));
-    }
-    ctx->SetEmbedderDataV2(slot, made);
-    record->prepared_objects_made++;
+    prepareIn(isolate, record, ctx, slot, made);
     return made;
 }
 
@@ -14647,10 +14657,218 @@ Global<Object>* v8_Context_PreparedObject(Global<Context>* context, uint16_t int
     return handle;
 }
 
-/// The prepared objects `isolate`'s realms have made (preparedObject).
+/// The prepared objects `isolate`'s realms have made (preparedObject,
+/// preparedIterator).
 uint64_t v8_Debug_PreparedObjects(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->prepared_objects_made : 0;
+}
+
+// ============================================================================
+// The iterator objects of an interface (iterator_objects.zig; GitHub #828)
+// ============================================================================
+
+/// An iterator object's internal fields. WebIDL gives a default iterator
+/// object a target, a kind and an index (3.7.10.1): the last two are one
+/// Number, `iterator_objects.Place`, undefined in a prepared one.
+enum IteratorField : int { kIteratorTarget, kIteratorPlace, kIteratorFieldCount };
+/// iterator_objects.Kind.
+enum IteratorKind : uint32_t { kIteratorEntries, kIteratorKeys, kIteratorValues };
+
+/// The template of `interface`'s iterator objects, made in this isolate at the
+/// first of them, for every realm; null when V8 could not make it.
+///
+/// The iterator prototype object (WebIDL 3.7.10.2) has the class string and
+/// `next`, and inherits from the realm's %Iterator.prototype%, which is the
+/// `prototype` of a function no one sees. V8 runs `next` for the interface's
+/// own iterator objects alone, by its signature: any other `this` - another
+/// interface's iterator, a proxy, an object that inherits from one - is a
+/// TypeError of `next`'s realm before the callback is entered. Blink makes its
+/// iterators' templates the same way (platform/bindings/
+/// idl_member_installer.cc SetupIDLIteratorTemplate).
+///
+/// A set's and a map's iterators are V8's own by WebIDL (3.7.12.5, 3.7.11.5:
+/// CreateIteratorFromClosure with %SetIteratorPrototype%), as Firefox's and
+/// Safari's are, over a JavaScript Set or Map they keep beside the object. V8
+/// runs %SetIteratorPrototype%.next for a Set's iterator alone, and Crane keeps
+/// no second set: theirs are this interface's, with a prototype object that
+/// inherits from V8's, as Blink's are.
+static const IteratorTemplate* iteratorTemplate(Isolate* isolate, IsolateData* record, const IteratorInterface* interface) {
+    if (const IteratorTemplate* kept = record->iterator_templates.find(interface)) return kept;
+    Local<String> tag;
+    if (!String::NewFromUtf8(isolate, interface->tag, NewStringType::kInternalized, interface->tag_length).ToLocal(&tag)) return nullptr;
+    Local<FunctionTemplate> parent = FunctionTemplate::New(isolate);
+    parent->RemovePrototype();
+    static constexpr Intrinsic kParents[] = {kIteratorPrototype, kSetIteratorPrototype, kMapIteratorPrototype};
+    parent->SetIntrinsicDataProperty(String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized), kParents[interface->parent]);
+    Local<FunctionTemplate> function = FunctionTemplate::New(isolate);
+    function->Inherit(parent);
+    function->SetClassName(tag);
+    function->InstanceTemplate()->SetInternalFieldCount(kIteratorFieldCount);
+    Local<ObjectTemplate> prototype = function->PrototypeTemplate();
+    prototype->Set(Symbol::GetToStringTag(isolate), tag, static_cast<PropertyAttribute>(ReadOnly | DontEnum));
+    Local<String> next_name = String::NewFromUtf8Literal(isolate, "next", NewStringType::kInternalized);
+    Local<FunctionTemplate> next = FunctionTemplate::New(isolate, interface->next, Local<Value>(), Signature::New(isolate, function), 0, ConstructorBehavior::kThrow);
+    next->SetClassName(next_name);
+    prototype->Set(next_name, next);
+    IteratorTemplate made;
+    made.function.Set(isolate, function);
+    made.slot = newPreparedSlot(record);
+    return record->iterator_templates.put(interface, made);
+}
+
+/// The realm's prepared iterator of `interface`, which every one it hands out
+/// is a copy of, for preparedObject's reasons and by its rules. `ctx` is
+/// entered. Empty when V8 could not make it.
+static Local<Object> preparedIterator(Isolate* isolate, IsolateData* record, Local<Context> ctx, const IteratorInterface* interface) {
+    const IteratorTemplate* iterators = iteratorTemplate(isolate, record, interface);
+    if (!iterators) return Local<Object>();
+    const uint16_t slot = iterators->slot;
+    Local<Object> kept = preparedIn(ctx, slot);
+    if (!kept.IsEmpty()) return kept;
+    Local<Object> made;
+    if (!iterators->function.Get(isolate)->InstanceTemplate()->NewInstance(ctx).ToLocal(&made)) return Local<Object>();
+    // V8 gives the prototype object of every template a `constructor`. An
+    // iterator prototype object has none.
+    Local<Object> prototype = made->GetPrototype().As<Object>();
+    if (!prototype->Delete(ctx, String::NewFromUtf8Literal(isolate, "constructor", NewStringType::kInternalized)).FromMaybe(false)) return Local<Object>();
+    prepareIn(isolate, record, ctx, slot, made);
+    return made;
+}
+
+/// A new iterator object of `interface` over `target` - `this` for null - at
+/// `place`, of the function's realm, as the call's result. False, and nothing
+/// set, when V8 could not make it.
+bool v8_FunctionCallbackInfo_SetReturnIterator(const FunctionCallbackInfo<Value>* info, const IteratorInterface* interface, const Global<Value>* target, double place) {
+    Isolate* isolate = info->GetIsolate();
+    IsolateData* record = isolateData(isolate);
+    if (!record) return false;
+    HandleScope handle_scope(isolate);
+    Local<Object> prepared = preparedIterator(isolate, record, isolate->GetCurrentContext(), interface);
+    if (prepared.IsEmpty()) return false;
+    Local<Object> iterator = prepared->Clone(isolate);
+    iterator->SetInternalField(kIteratorTarget, target ? target->Get(isolate) : info->This().As<Value>());
+    iterator->SetInternalField(kIteratorPlace, Number::New(isolate, place));
+    info->GetReturnValue().Set(iterator);
+    return true;
+}
+
+/// `this`, an iterator object: its place, and the instance its target wraps -
+/// null for one that is gone (its realm ended), and for no target
+/// (v8_FunctionCallbackInfo_EndIterator).
+void* v8_FunctionCallbackInfo_ReadIterator(const FunctionCallbackInfo<Value>* info, double* place) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Object> iterator = info->This();
+    *place = iterator->GetInternalField(kIteratorPlace).As<Value>().As<Number>()->Value();
+    Local<Value> target = iterator->GetInternalField(kIteratorTarget).As<Value>();
+    return target->IsObject() ? instanceOfObject(isolate, target.As<Object>()) : nullptr;
+}
+
+/// `this`, a set's or a map's iterator, is done for good: it lets go of what it
+/// went over.
+void v8_FunctionCallbackInfo_EndIterator(const FunctionCallbackInfo<Value>* info) {
+    info->This()->SetInternalField(kIteratorTarget, Undefined(info->GetIsolate()));
+}
+
+/// ECMA-262 CreateIteratorResultObject(value, done) in the current realm: its
+/// two properties in that order, from one template (see newDictionaryObject).
+/// Empty when V8 could not make it.
+static Local<Object> iteratorResult(Isolate* isolate, IsolateData* record, Local<Value> value, bool done) {
+    Local<DictionaryTemplate> result;
+    if (record->iterator_result.IsEmpty()) {
+        const std::string_view names[] = {"value", "done"};
+        result = DictionaryTemplate::New(isolate, std::span<const std::string_view>(names));
+        record->iterator_result.Reset(isolate, result);
+    } else {
+        result = record->iterator_result.Get(isolate);
+    }
+    MaybeLocal<Value> values[] = {value, Boolean::New(isolate, done).As<Value>()};
+    return result->NewInstance(isolate->GetCurrentContext(), std::span<MaybeLocal<Value>>(values));
+}
+
+/// The result of a step of `this`, an iterator object, as the call's: `key`, or
+/// `value`, or a new Array of both, and the iterator is at `place` from here on;
+/// for neither, the end, with the iterator as it was. The two are one value when
+/// they are one item. False, and nothing set, when V8 makes no String of a text.
+bool v8_FunctionCallbackInfo_SetReturnStep(const FunctionCallbackInfo<Value>* info, const ListItem* key, const ListItem* value, double place) {
+    Isolate* isolate = info->GetIsolate();
+    IsolateData* record = isolateData(isolate);
+    if (!record) return false;
+    HandleScope handle_scope(isolate);
+    const bool done = !key && !value;
+    Local<Value> pair[2] = {Undefined(isolate), Undefined(isolate)};
+    if (key && !valueOfItem(isolate, *key).ToLocal(&pair[0])) return false;
+    if (key && key == value) pair[1] = pair[0];
+    else if (value && !valueOfItem(isolate, *value).ToLocal(&pair[1])) return false;
+    Local<Value> stepped = key && value ? Array::New(isolate, pair, 2).As<Value>() : key ? pair[0] : pair[1];
+    Local<Object> result = iteratorResult(isolate, record, stepped, done);
+    if (result.IsEmpty()) return false;
+    if (!done) info->This()->SetInternalField(kIteratorPlace, Number::New(isolate, place));
+    info->GetReturnValue().Set(result);
+    return true;
+}
+
+/// "Invoke idlCallback with « value, key, idlObject » and thisArg as the
+/// callback this value", for the first two arguments of the call and its `this`
+/// (WebIDL 3.7.9 step 2.4.8.2, and 3.7.11.3, 3.7.12.6 for a map and a set).
+/// What the callback throws is the call's exception from there on, with the
+/// place it was thrown at.
+static bool callForPair(const FunctionCallbackInfo<Value>* info, Local<Context> realm, Local<Value> value, Local<Value> key) {
+    Local<Value> arguments[] = {value, key, info->This()};
+    return !(*info)[0].As<Function>()->Call(realm, (*info)[1], 3, arguments).IsEmpty();
+}
+
+/// `callForPair` of two items, which may be one. False when the callback threw:
+/// the call is over. `made` is false when it was not called, for a text V8 makes
+/// no String of.
+bool v8_FunctionCallbackInfo_CallForPair(const FunctionCallbackInfo<Value>* info, const ListItem* value, const ListItem* key, bool* made) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Value> pair[2];
+    *made = valueOfItem(isolate, *value).ToLocal(&pair[0]);
+    if (*made && key != value) *made = valueOfItem(isolate, *key).ToLocal(&pair[1]);
+    if (!*made) return false;
+    return callForPair(info, isolate->GetCurrentContext(), pair[0], key == value ? pair[0] : pair[1]);
+}
+
+/// `next` of an iterator over pairs that were taken when it was made: its
+/// target is an Array of them, each key followed by its value, which no script
+/// has. Its place is the pair's as in every other iterator (Place: the kind in
+/// the low two bits).
+void v8_Iterator_NextOfTaken(const FunctionCallbackInfo<Value>& info) {
+    Isolate* isolate = info.GetIsolate();
+    IsolateData* record = isolateData(isolate);
+    HandleScope handle_scope(isolate);
+    Local<Context> realm = isolate->GetCurrentContext();
+    Local<Object> iterator = info.This();
+    Local<Array> taken = iterator->GetInternalField(kIteratorTarget).As<Value>().As<Array>();
+    const uint32_t place = static_cast<uint32_t>(iterator->GetInternalField(kIteratorPlace).As<Value>().As<Number>()->Value());
+    const uint32_t kind = place & 3, at = (place >> 2) * 2;
+    Local<Value> value = Undefined(isolate);
+    const bool done = at >= taken->Length();
+    if (!done) {
+        Local<Value> pair[2];
+        if (!taken->Get(realm, at).ToLocal(&pair[0]) || !taken->Get(realm, at + 1).ToLocal(&pair[1])) return;
+        value = kind == kIteratorEntries ? Array::New(isolate, pair, 2).As<Value>() : kind == kIteratorKeys ? pair[0] : pair[1];
+        iterator->SetInternalField(kIteratorPlace, Number::New(isolate, place + 4));
+    }
+    Local<Object> result = iteratorResult(isolate, record, value, done);
+    if (!result.IsEmpty()) info.GetReturnValue().Set(result);
+}
+
+/// forEach over such pairs.
+void v8_FunctionCallbackInfo_ForEachTaken(const FunctionCallbackInfo<Value>* info, const Global<Array>* pairs) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Context> realm = isolate->GetCurrentContext();
+    Local<Array> taken = pairs->Get(isolate);
+    for (uint32_t at = 0; at < taken->Length(); at += 2) {
+        HandleScope each(isolate);
+        Local<Value> key, value;
+        if (!taken->Get(realm, at).ToLocal(&key) || !taken->Get(realm, at + 1).ToLocal(&value)) return;
+        if (!callForPair(info, realm, value, key)) return;
+    }
 }
 
 void v8_FunctionTemplate_RemovePrototype(Global<FunctionTemplate>* tpl) {
@@ -27877,6 +28095,8 @@ public:
         if (Object::Unwrap<PlatformAnchor>(isolate_, object, crane_tags::kPlatformObjectAnchorRange)) return true;
         NODE_ANCHOR_IN_FRAME(isolate_);
         if (Object::Unwrap<NodeAnchor>(isolate_, object, kNodeAnchorTagRange)) return true;
+        // A realm's prepared iterator, and V8's: at no place yet.
+        if (object->InternalFieldCount() == kIteratorFieldCount) return !object->GetInternalField(kIteratorPlace).As<Value>()->IsUndefined();
         IsolateData* record = isolateData(isolate_);
         if (!record) return true;
         for (Global<FunctionTemplate>* tpl : record->prepared_templates) {
