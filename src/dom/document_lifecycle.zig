@@ -51,6 +51,8 @@ pub const Implementation = struct {
     mark_ready_for_post_load_tasks: *const fn (document: *runtime.Instance) void,
     is_completely_loaded: *const fn (document: *runtime.Instance) bool,
     is_initial_about_blank: *const fn (document: *runtime.Instance) bool,
+    /// Whether the next document of its navigable may have its Window (`lendsItsWindow`).
+    lends_its_window: *const fn (document: *runtime.Instance) bool,
     mark_initial_about_blank: *const fn (document: *runtime.Instance) void,
     /// `document` "is initial about:blank" - the flag alone (`setIsInitialAboutBlank`).
     set_is_initial_about_blank: *const fn (document: *runtime.Instance) void,
@@ -266,6 +268,16 @@ pub fn isCompletelyLoaded(document: *runtime.Instance) bool {
 pub fn isInitialAboutBlank(document: *runtime.Instance) bool {
     const impl = implementation.get() orelse return false;
     return impl.is_initial_about_blank(document);
+}
+
+/// Whether `document` leaves its Window to the next document of its navigable
+/// ("create and initialize a Document object" step 6, where the origins
+/// allow it): an initial about:blank that has had no load of its own, which
+/// is one of a frame or a popup on its way to its first page (a stated
+/// deviation: Document's lifecycleLendsItsWindow).
+pub fn lendsItsWindow(document: *runtime.Instance) bool {
+    const impl = implementation.get() orelse return false;
+    return impl.lends_its_window(document);
 }
 
 /// "Create a new browsing context and document" step 15's document is the

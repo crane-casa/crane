@@ -218,7 +218,10 @@ test "kept statuses of a page navigated in place end their keeps with its global
 
 /// A frame whose initial about:blank Window gets a kept status, then a
 /// srcdoc document - same origin, so HTML "create and initialize a Document
-/// object" step 6 gives it that same Window, which an expando checks.
+/// object" step 6 gives it that same Window, which an expando checks. Its
+/// src, a javascript: URL that makes no document, leaves it on its way: one
+/// that stayed at about:blank gives the next document a new Window (GitHub
+/// #889).
 fn reusedWindow() !void {
     const browser = try openPage();
     defer browser.deinit();
@@ -226,6 +229,7 @@ fn reusedWindow() !void {
     try runUntilReady(browser,
         \\{
         \\  const frame = document.createElement('iframe');
+        \\  frame.src = 'javascript:void 0';
         \\  document.body.appendChild(frame);
         \\  globalThis.frame = frame;
         \\  const w = frame.contentWindow;

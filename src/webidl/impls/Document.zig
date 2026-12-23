@@ -398,6 +398,7 @@ pub fn installHooks() void {
         .mark_ready_for_post_load_tasks = &lifecycleMarkReadyForPostLoadTasks,
         .is_completely_loaded = &lifecycleIsCompletelyLoaded,
         .is_initial_about_blank = &lifecycleIsInitialAboutBlank,
+        .lends_its_window = &lifecycleLendsItsWindow,
         .mark_initial_about_blank = &lifecycleMarkInitialAboutBlank,
         .set_is_initial_about_blank = &lifecycleSetIsInitialAboutBlank,
         .clear_initial_about_blank = &lifecycleClearInitialAboutBlank,
@@ -5338,6 +5339,30 @@ fn lifecycleIsCompletelyLoaded(document: *runtime.Instance) bool {
 fn lifecycleIsInitialAboutBlank(document: *runtime.Instance) bool {
     const internal = getInternal(document) orelse return false;
     return internal.is_initial_about_blank;
+}
+
+/// dom.document_lifecycle.lendsItsWindow: whether the next document of
+/// `document`'s navigable may have its Window.
+///
+/// Stated deviation, golden rule 2 [ruling parse2-69] (GitHub #889): HTML's
+/// "create and initialize a Document object" step 6 asks whether the
+/// document "is initial about:blank", which it is until something replaces
+/// it. Chrome 160, Firefox 162 and Safari 27.3 lend the Window of a frame or
+/// a popup on its way to its first page alone. One that stayed at
+/// about:blank - its load over, as every other document's is
+/// (`lifecycleLoadInitialAboutBlank`, and the load of a first navigation to
+/// about:blank, committed at once) - gives the next page a new Window, by
+/// src, location, srcdoc or about:blank again: Blink's initial empty document
+/// is gone with the commit of that about:blank (ShouldReuseDOMWindow), Gecko
+/// asks IsUncommittedInitialDocument, WebKit isDisplayingInitialEmptyDocument.
+/// As written, what a script gave the about:blank was there in the page that
+/// came after it: its globals, its listeners, which heard that page's load,
+/// and its `const`, a SyntaxError in the page's own script of that name. WPT
+/// has the browsers' side (window-reuse.tentative.html).
+fn lifecycleLendsItsWindow(document: *runtime.Instance) bool {
+    if (!lifecycleIsInitialAboutBlank(document)) return false;
+    const times = @import("dom").performance_timeline.loadTimingOf(document.ctx) orelse return true;
+    return times.load_event_end == 0;
 }
 
 fn lifecycleSetIframeLoadInProgress(document: *runtime.Instance, in_progress: bool) void {

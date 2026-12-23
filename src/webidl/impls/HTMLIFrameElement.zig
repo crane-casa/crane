@@ -4694,9 +4694,10 @@ fn commitAfterFinalize(integration: *IFrameIntegration, record: *Navigation, wai
     }
     // "Create and initialize a Document object" step 6, decided before the
     // unload: the new document keeps the active Window when the active
-    // document is the initial about:blank and same origin-domain with the
-    // new document's origin (`keepsInitialWindow`, as realmForNewDocument
-    // decides below) - unless a browsing context group switch gives the
+    // document is the initial about:blank, of a navigable on its way to its
+    // first page, and same origin-domain with the new document's origin
+    // (`keepsInitialWindow`, as realmForNewDocument decides below) - unless
+    // a browsing context group switch gives the
     // navigable a new browsing context (step 1), whose initial about:blank
     // is opaque. Such a Window is shared by both documents ("both ... will
     // share the same Window object"), so the about:blank's unload runs only
@@ -4921,7 +4922,7 @@ fn obtainAgentCluster(integration: *IFrameIntegration, record: *Navigation, resp
         if (browsing_context.parent == null and browsing_context.disowned) break :blk false;
         const old_document = activeDocumentOf(integration) orelse break :blk false;
         const old_origin = if (integration.window_proxy) |proxy| proxy.document_origin else Origin.createOpaque();
-        break :blk document_lifecycle.isInitialAboutBlank(old_document) and old_origin.isSameOrigin(new_origin);
+        break :blk document_lifecycle.lendsItsWindow(old_document) and old_origin.isSameOrigin(new_origin);
     };
     const requests_oac = !reuses_window and keys.requestsOAC(
         allocator,
@@ -9420,8 +9421,9 @@ const FrameWindow = struct {
 /// about to become the navigable's active document.
 ///
 /// Step 6: the active window is reused when the active document is the
-/// initial about:blank one and "same origin-domain with navigationParams's
-/// origin" - both documents then share one Window. The new document has set
+/// initial about:blank one, with no load of its own yet, and "same
+/// origin-domain with navigationParams's origin" - both documents then share
+/// one Window. The new document has set
 /// no domain yet, so that is the same origin with no domain set on the
 /// initial document: one that set document.domain is no longer same
 /// origin-domain with it (HTML "same origin-domain" 2.1), as Blink's
@@ -9450,11 +9452,12 @@ fn realmForNewDocument(integration: *IFrameIntegration, new_origin: html_core.Or
 /// (IsUncommittedInitialDocument and FastEqualsConsideringDomain) and
 /// WebKit's DocumentWriter::begin (isDisplayingInitialEmptyDocument and
 /// isSecureTransitionTo) decide it. An opaque origin is same origin-domain
-/// with no other.
+/// with no other. As theirs, the document is one that its navigable has not
+/// stayed at (dom.document_lifecycle.lendsItsWindow, [ruling parse2-69]).
 fn keepsInitialWindow(integration: *IFrameIntegration, new_origin: html_core.Origin) bool {
     const old_document = activeDocumentOf(integration) orelse return false;
     const old_origin = if (integration.window_proxy) |proxy| proxy.document_origin else html_core.Origin.createOpaque();
-    return document_lifecycle.isInitialAboutBlank(old_document) and old_origin.isSameOrigin(new_origin) and
+    return document_lifecycle.lendsItsWindow(old_document) and old_origin.isSameOrigin(new_origin) and
         dom_module.document_origin.domain(old_document) == null;
 }
 
