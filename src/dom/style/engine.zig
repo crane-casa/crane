@@ -8831,7 +8831,10 @@ pub const SlotChange = struct {
 
     /// Every node is told.
     pub fn end(self: *const SlotChange) void {
-        if (self.whole) self.engine.moveSlotVersion() else self.engine.stateChangeHandled(self.document.instance());
+        const document = self.document.instance();
+        if (!self.whole) return self.engine.stateChangeHandled(document);
+        self.engine.moveSlotVersion();
+        self.engine.askForUpdate(document);
     }
 };
 
