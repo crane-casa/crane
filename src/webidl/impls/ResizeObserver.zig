@@ -682,7 +682,8 @@ fn flatParentOf(node: *runtime.Instance) ?*runtime.Instance {
 /// The target's box as its document's renderer lays it out, or null when it
 /// has none.
 fn boxOf(target: *runtime.Instance) ?platform.BoxSize {
-    return @import("html").layout_reads.boxSize(target);
+    const reads = @import("html").layout_reads;
+    return if (reads.isShown(target)) reads.boxSize(target) else null;
 }
 
 /// Whether the target's writing mode is vertical: its inline axis is the

@@ -34,6 +34,7 @@ const platform = @import("platform");
 const interfaces = @import("interfaces");
 const css = @import("css");
 const NodeBase = @import("node_base.zig").NodeBase;
+const details_contents = @import("details_contents.zig");
 const bridge = @import("instance_bridge.zig");
 const a11y = @import("accessibility.zig");
 const element_data = @import("element_data.zig");
@@ -354,20 +355,18 @@ const Pass = struct {
 /// HTML's state beside it: everything `style` answers from.
 const NumberedStyle = struct {
     held: style_engine.HeldStyle,
-    state: State,
-
-    const State = element_style.ElementStyle.LayoutRead.State;
+    state: ElementState,
 
     /// A style that may have a number: the same one as another whose values
     /// for a layout are at the same addresses. Two elements that match the
     /// same declarations share their groups of values (ComputedStyle.clone,
     /// adoptEqualGroups: the matched-properties cache), and a group held by a
     /// style with a number is not freed, so nothing else takes its address.
-    const Asked = struct { style: *const ComputedStyle, state: State };
+    const Asked = struct { style: *const ComputedStyle, state: ElementState };
 
     const Adapted = struct {
         pub fn hash(_: Adapted, asked: Asked) u32 {
-            var out: u64 = @as(u3, @bitCast(asked.state));
+            var out: u64 = @as(u5, @bitCast(asked.state));
             inline for (layout_groups) |g| out = (std.math.rotl(u64, out, 23) ^ @intFromPtr(asked.style.slots[g.group])) *% 0x9e3779b97f4a7c15;
             return @truncate(out >> 32);
         }
@@ -709,6 +708,8 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         out.line_if_empty = now.line_if_empty;
         out.base_select = now.base_select;
         out.picker_open = now.picker_open;
+        out.details = now.details;
+        out.details_open = now.details_open;
         // What was answered is the layout's now (`styleChanged`).
         if (state) |s| s.layout.answered(now.bits());
     } else if (state) |s| s.layout.answeredPseudo(@tagName(resolved.pseudo));
@@ -731,7 +732,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
     const element = resolved.node;
     const held = (source.heldStyleOf(id, element) catch return 0) orelse return 0;
     defer held.release();
-    const now = source.stateOf(id, element, held.style).bits();
+    const now = source.stateOf(id, element, held.style);
     const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
     if (!entry.found_existing) {
         const kept = held_style.hold(element.ctx, held.style) catch {
@@ -741,7 +742,7 @@ fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
         entry.key_ptr.* = .{ .held = kept, .state = now };
     }
     // The layout has it by its number (`styleChanged`).
-    if (element_style.existingOf(element)) |state| state.layout.answered(now);
+    if (element_style.existingOf(element)) |state| state.layout.answered(now.bits());
     return @intCast(entry.index + 1);
 }
 
@@ -788,19 +789,24 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
 
 /// What an element's box takes from HTML's state rather than its style
 /// (`elementState`).
-const ElementState = struct {
+const ElementState = packed struct(u5) {
     line_if_empty: bool = false,
     base_select: bool = false,
     picker_open: bool = false,
+    /// The element's name says it, so `bits` has it not: one element's is no
+    /// change. Another's is another style (`NumberedStyle`).
+    details: bool = false,
+    details_open: bool = false,
 
     fn bits(self: ElementState) element_style.ElementStyle.LayoutRead.State {
-        return .{ .line_if_empty = self.line_if_empty, .base_select = self.base_select, .picker_open = self.picker_open };
+        return .{ .line_if_empty = self.line_if_empty, .base_select = self.base_select, .picker_open = self.picker_open, .details_open = self.details_open };
     }
 };
 
 /// What an element's box takes from HTML's state rather than its style: an
 /// editing host's line (`lineIfEmpty`); a customizable select (appearance:
-/// base-select) lays out its children, its picker's while it matches :open.
+/// base-select) lays out its children, its picker's while it matches :open;
+/// and what a details element shows beside its first summary while it is open.
 fn elementState(source: *Source, element: *runtime.Instance, computed: *const ComputedStyle) ElementState {
     const node = bridge.getNodeBase(element) orelse return .{};
     const data = element_data.ofNode(node) orelse return .{};
@@ -808,6 +814,9 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
     if (std.mem.eql(u8, data.localName(), "select") and (Read{ .style = computed }).keyword(.appearance) == .base_select) {
         out.base_select = true;
         out.picker_open = html_pseudo_classes.matches(element, .open);
+    } else if (details_contents.isDetails(node)) {
+        out.details = true;
+        out.details_open = details_contents.isOpen(node);
     }
     return out;
 }

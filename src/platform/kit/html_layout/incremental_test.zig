@@ -141,6 +141,13 @@ pub const Fixture = struct {
             whole.setSource(self.tree.source());
         }
         const fresh = whole.ensure(TestTree.document) orelse return error.NoLayout;
+        if (self.doc().tree.lays_out_skipped) {
+            // What is skipped has boxes too, once one was asked for.
+            fresh.tree.lays_out_skipped = true;
+            fresh.revision = null;
+            fresh.clean = false;
+            _ = whole.ensure(TestTree.document) orelse return error.NoLayout;
+        }
         var message: [512]u8 = undefined;
         if (verify.differs(&self.doc().tree, &fresh.tree, &message)) |difference| {
             self.dump(TestTree.document.id, 0);
@@ -1609,7 +1616,9 @@ const Fuzz = struct {
     /// between them; 7: the same changes, from a source that reports what it
     /// resolves while a pass reads it, to a layout that keeps few reports; 8:
     /// from one that numbers its styles, which few of the elements have to
-    /// themselves).
+    /// themselves; 9: some elements are details or summaries, some boxes skip
+    /// their contents, and now and then a box is asked for that has none for
+    /// being skipped).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -1625,6 +1634,31 @@ const Fuzz = struct {
         self.elements.deinit(testing.allocator);
         self.texts.deinit(testing.allocator);
         self.pseudos.deinit(testing.allocator);
+    }
+
+    /// A style for an element called `local`.
+    fn styleOf(self: *Fuzz, local: []const u8) LayoutStyle {
+        var s = self.style();
+        if (self.version < 9) return s;
+        if (std.mem.eql(u8, local, "details")) {
+            s.details = true;
+            s.details_open = self.rand.boolean();
+        } else if (self.rand.uintLessThan(u8, 20) == 0) {
+            s.content_visibility_hidden = true;
+            s.size_containment = .size;
+            s.contained = true;
+        }
+        return s;
+    }
+
+    /// What a new element is called.
+    fn newName(self: *Fuzz) []const u8 {
+        if (self.version < 9) return "div";
+        return switch (self.rand.uintLessThan(u8, 8)) {
+            0, 1 => "details",
+            2, 3 => "summary",
+            else => "div",
+        };
     }
 
     fn style(self: *Fuzz) LayoutStyle {
@@ -1748,7 +1782,8 @@ const Fuzz = struct {
 
     fn addElement(self: *Fuzz, parent: u64) !u64 {
         const tree = &self.f.tree;
-        const id = try tree.element(parent, "div", self.style());
+        const called = self.newName();
+        const id = try tree.element(parent, called, self.styleOf(called));
         try self.elements.append(testing.allocator, id);
         return id;
     }
@@ -1818,7 +1853,7 @@ const Fuzz = struct {
                 if (self.elements.items.len == 0) return;
                 const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
                 const was = f.tree.at(element).style;
-                f.tree.at(element).style = self.style();
+                f.tree.at(element).style = self.styleOf(f.tree.at(element).name);
                 const now = f.tree.at(element).style;
                 f.note("({s}/{s}/{s} {s} {s} -> {s}/{s}/{s} {s} {s}) ", .{ @tagName(was.display.box), @tagName(was.display.outer), @tagName(was.display.inner), @tagName(was.position), @tagName(was.float), @tagName(now.display.box), @tagName(now.display.outer), @tagName(now.display.inner), @tagName(now.position), @tagName(now.float) });
                 f.restyled(element);
@@ -1844,7 +1879,8 @@ const Fuzz = struct {
                     try self.texts.append(testing.allocator, id);
                     break :blk id;
                 } else blk: {
-                    const id = try f.tree.create(.{ .kind = .element, .name = "div", .style = self.style() });
+                    const called = self.newName();
+                    const id = try f.tree.create(.{ .kind = .element, .name = called, .style = self.styleOf(called) });
                     try self.elements.append(testing.allocator, id);
                     // Now and then with children of its own, made before it
                     // is inserted (their reports before its own).
@@ -1925,6 +1961,9 @@ const Fuzz = struct {
         const pool = if (self.rand.boolean() or self.texts.items.len == 0) self.elements.items else self.texts.items;
         if (pool.len == 0) return;
         const node = pool[self.rand.uintLessThan(usize, pool.len)];
+        // A read that lays out what is skipped does so for the rest of the
+        // round: seldom, so that rounds go on without.
+        if (self.version >= 9 and !self.f.layout.isRendered(TestTree.document, .{ .id = node }) and self.rand.uintLessThan(u8, 30) != 0) return;
         _ = self.f.layout.layoutBox(TestTree.document, .{ .id = node });
     }
 };
@@ -2000,6 +2039,11 @@ test "fuzz (version 7): a source that reports what it resolves in the middle of 
 test "fuzz (version 8): a source that numbers its styles, most of them many elements': every box has the style a read in full gives it (GitHub #847)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x847);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 8);
+}
+
+test "fuzz (version 9): details and summaries, contents that are skipped and those asked for all the same (GitHub #713)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x713);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 9);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

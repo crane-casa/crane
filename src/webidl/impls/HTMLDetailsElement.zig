@@ -174,6 +174,9 @@ fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, old_value: ?[
         return;
     }
 
+    // What the element shows is not what it showed (dom.details_contents).
+    if ((old_value == null) != (value == null)) dom_module.layout_source.changed(element, .style);
+
     // 3. If localName is open, then:
     // 3.1. If one of oldValue or value is null and the other is not null, run
     // the details notification task steps: queue a details toggle event task

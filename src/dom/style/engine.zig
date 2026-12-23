@@ -52,6 +52,7 @@ const css = @import("css");
 const NodeBase = @import("../node_base.zig").NodeBase;
 const instance_bridge = @import("../instance_bridge.zig");
 const element_data = @import("../element_data.zig");
+const details_contents = @import("../details_contents.zig");
 const character_data = @import("../character_data.zig");
 const refcount = @import("../refcount.zig");
 const script_timing = @import("../script_timing.zig");
@@ -3433,14 +3434,16 @@ pub const TreeStyleReader = struct {
     }
 
     /// `isBeingRenderedOrDelegating(element)`, its style read through the
-    /// reader.
+    /// reader - and true of what only a closed details keeps from view: the
+    /// reader's walks write a page down for someone who cannot open one, and
+    /// the text of its contents is in what they write.
     pub fn isBeingRenderedOrDelegating(self: *TreeStyleReader, element: *runtime.Instance) Error!bool {
-        return renderedInFlatTreeWith(null, self, element, true, false);
+        return renderedInFlatTreeWith(null, self, element, true, false, .shown);
     }
 
-    /// `isBeingRendered(element)`, its style read through the reader.
+    /// `isBeingRendered(element)` in the same way.
     pub fn isBeingRendered(self: *TreeStyleReader, element: *runtime.Instance) Error!bool {
-        return renderedInFlatTreeWith(null, self, element, false, false);
+        return renderedInFlatTreeWith(null, self, element, false, false, .shown);
     }
 
     /// The index in `lineage` of `node`, searched from the deepest entry.
@@ -8353,12 +8356,15 @@ pub fn flatTreeParentElement(element: *runtime.Instance) ?*runtime.Instance {
 
 /// `selection`: the resource selection asking, if one is (its count).
 fn renderedInFlatTree(selection: ?*ResourceSelection, element: *runtime.Instance, comptime accepts_contents: bool, comptime check_interactivity: bool) Error!bool {
-    return renderedInFlatTreeWith(selection, null, element, accepts_contents, check_interactivity);
+    return renderedInFlatTreeWith(selection, null, element, accepts_contents, check_interactivity, .skipped);
 }
+
+/// What the contents of a closed details are to who asks (dom.details_contents): not rendered, or as if it were open.
+const ClosedDetails = enum { skipped, shown };
 
 /// renderedInFlatTree, the element's style read through `reader` when one
 /// is given (TreeStyleReader.isBeingRendered*).
-fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleReader, element: *runtime.Instance, comptime accepts_contents: bool, comptime check_interactivity: bool) Error!bool {
+fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleReader, element: *runtime.Instance, comptime accepts_contents: bool, comptime check_interactivity: bool, comptime closed_details: ClosedDetails) Error!bool {
     const node = instance_bridge.getNodeBase(element) orelse return false;
     if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return false;
@@ -8377,7 +8383,7 @@ fn renderedInFlatTreeWith(selection: ?*ResourceSelection, reader: ?*TreeStyleRea
     // (crbug.com/413291835); the current text and WPT require this rule.
     if (check_interactivity and style.keyword(.interactivity) == .inert) return false;
     if (ResourceSelection.sharing(selection)) |shared| return sharedLineage(shared, node);
-    return ancestorsRendered(selection, node);
+    return ancestorsRendered(selection, node, closed_details);
 }
 
 /// Whether `container` - a frame's, for its document's reads - is being
@@ -8389,12 +8395,12 @@ fn containerRendered(container: *runtime.Instance) Error!bool {
     // it holds only for a document with a view.
     const box = style.display().box;
     if (box == .none or box == .contents) return false;
-    return ancestorsRendered(null, instance_bridge.getNodeBase(container) orelse return false);
+    return ancestorsRendered(null, instance_bridge.getNodeBase(container) orelse return false, .skipped);
 }
 
 /// Whether no flat-tree ancestor of `node`, whose lineage's cached styles
 /// are current, keeps it from being rendered.
-fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase) Error!bool {
+fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase, comptime closed_details: ClosedDetails) Error!bool {
     var current: *NodeBase = node;
     while (true) {
         var slotted = false;
@@ -8402,6 +8408,7 @@ fn ancestorsRendered(selection: ?*ResourceSelection, node: *NodeBase) Error!bool
             .root => return true,
             .none => return false,
             .element => |p| {
+                if (closed_details == .skipped and details_contents.skips(p, current)) return false;
                 current = p;
                 const e = instanceOf(current) orelse return false;
                 ResourceSelection.noteRead(selection);
@@ -8543,6 +8550,7 @@ fn sharedLineage(selection: *ResourceSelection, node: *NodeBase) Error!bool {
             .root => break true,
             .none => break false,
             .element => |parent| {
+                if (details_contents.skips(parent, current)) break false;
                 const e = instanceOf(parent) orelse break false;
                 ResourceSelection.noteRead(selection);
                 const st = element_style.existingOf(e) orelse break false;

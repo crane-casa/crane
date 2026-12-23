@@ -1943,6 +1943,11 @@ pub const LayoutStyle = extern struct {
     /// matches :open (its picker shows its options).
     base_select: bool = false,
     picker_open: bool = false,
+    /// An HTML details element: its first summary child is laid out first, and the rest in a block of their own (the two slots of
+    /// its shadow tree, HTML 15.5.5). `details_open` while it has its `open` attribute: without it that block skips its contents,
+    /// as `content-visibility: hidden` does.
+    details: bool = false,
+    details_open: bool = false,
     /// Any containment is active on the box (CSS Contain 2 2: layout, paint,
     /// style, size or inline-size - from `contain`, `content-visibility` or
     /// `container-type`). An `html` or `body` box with one keeps the body's

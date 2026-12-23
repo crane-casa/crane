@@ -3792,12 +3792,13 @@ pub fn call_checkVisibility(instance: *runtime.Instance, options: webidl.Opt(dic
     const opts: dictionaries.CheckVisibilityOptions = if (options.wasPassed()) options.getValue() else .{};
     dom.style.engine.updateStyleForRead(instance);
     // Step 1: "If this does not have an associated box, return false" - the
-    // renderer's box (layoutBox); with none compiled in, HTML's being
-    // rendered stands in for having one.
+    // renderer's box, where it is shown (isShown: not in what a closed
+    // details or step 2's content-visibility: hidden skips); with none
+    // compiled in, HTML's being rendered stands in for having one.
     const has_box = if (@import("platform").capabilities.layout == .unsupported)
         dom.style.engine.isBeingRendered(instance) catch false
     else
-        clientBox(instance) != null;
+        @import("html").layout_reads.isShown(instance);
     if (!has_box) return false;
     const check_opacity = (opts.opacityProperty orelse false) or (opts.checkOpacity orelse false);
     const check_visibility = (opts.visibilityProperty orelse false) or (opts.checkVisibilityCSS orelse false);

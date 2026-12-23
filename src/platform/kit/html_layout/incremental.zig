@@ -404,8 +404,8 @@ const Pass = struct {
         const parent_box = tree.get(p);
         if (parent_box.node_kind == .text) return;
         // A replaced element's children, a hidden content's, a customizable
-        // select's, a block-in-inline's: the level as before.
-        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.flags.promoted)
+        // select's, a details element's, a block-in-inline's: the level as before.
+        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.style.details or parent_box.flags.promoted)
             return self.regenerateLevel(p, true);
         const level_block = parent_box.flags.level_block;
         const level_inline = parent_box.flags.level_inline;
@@ -528,7 +528,7 @@ const Pass = struct {
             if (level == none) return error.Whole;
             return self.regenerateLevel(level, true);
         }
-        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.base_select or parent_box.flags.promoted)
+        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.base_select or parent_box.style.details or parent_box.flags.promoted)
             return self.regenerateLevel(up, true);
         const box = tree.get(index);
         if (box.inFlow() and box.isBlockLevel()) {
@@ -848,6 +848,12 @@ const Pass = struct {
         return false;
     }
 
+    fn isSummary(self: *Pass, node: LayoutNode) bool {
+        if (self.reader.kind(node) != .element) return false;
+        const named = self.reader.name(node);
+        return named[1] == .html and std.mem.eql(u8, named[0], "summary");
+    }
+
     /// A node with no box changed (`reason`): whether it now makes boxes,
     /// read from its nearest boxed ancestor down - each display: contents
     /// element on the way passes the question on, a display: none one ends
@@ -875,7 +881,12 @@ const Pass = struct {
         }
         const boxed = self.tree.get(ancestor);
         // A replaced element's children, a hidden content's: no box.
-        if (boxed.replaced != .no or boxed.style.content_visibility_hidden or boxed.node_kind != .element) return;
+        if (boxed.replaced != .no or boxed.node_kind != .element) return;
+        if (!self.tree.lays_out_skipped) {
+            if (boxed.style.content_visibility_hidden) return;
+            // What a closed details skips: all but a summary, which may be its first.
+            if (boxed.style.details and !boxed.style.details_open and !self.isSummary(chain.items[chain.items.len - 1])) return;
+        }
         // From the top: the chain's elements under the boxed ancestor.
         var k = chain.items.len;
         while (k > 0) {
@@ -987,6 +998,8 @@ const Pass = struct {
         if (old.position != new.position or old.float != new.float) return true;
         if (old.content_visibility_hidden != new.content_visibility_hidden) return true;
         if (old.base_select != new.base_select or old.picker_open != new.picker_open) return true;
+        // Open or closed; and the block its contents are in is made from its style.
+        if (new.details) return true;
         // Which runs of white space have boxes (box_tree's anonymous blocks).
         if (old.white_space_collapse != new.white_space_collapse) return true;
         if (old.list_style_position != new.list_style_position) return true;
@@ -1252,10 +1265,12 @@ const Pass = struct {
         builder.begin(index);
         builder.offered = if (can_reuse) &offered else null;
         if (box.node_kind == .element) {
-            if (style.content_visibility_hidden) {
+            if (style.content_visibility_hidden and !tree.lays_out_skipped) {
                 // No children.
             } else if (style.base_select) {
                 try builder.selectChildren(index, node, style);
+            } else if (style.details) {
+                try builder.detailsChildren(index, node, style);
             } else {
                 try builder.childrenOf(index, node, style);
             }

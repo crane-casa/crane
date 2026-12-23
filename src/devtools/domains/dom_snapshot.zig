@@ -697,6 +697,7 @@ const Capture = struct {
             return;
         } else {
             if (nodeTypeOf(node) != node_types.element) return;
+            if (!html.layout_reads.isShown(node)) return;
             const metrics = html.layout_reads.layoutBox(node) orelse return;
             const arena = self.arena;
             try t.layout_node_index.append(arena, node_index);

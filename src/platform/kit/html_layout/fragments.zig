@@ -340,12 +340,20 @@ const nowhere: Reach = .{ nothing, nothing };
 pub fn extent(tree: *Tree, index: Index) Reach {
     const box = tree.get(index);
     if (box.flags.overflow_valid) return .{ box.extent_right, box.extent_bottom };
+    if (box.style.content_visibility_hidden) {
+        // Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4).
+        box.extent_right, box.extent_bottom = nowhere;
+        box.flat_reaches = false;
+        box.flags.overflow_valid = true;
+        box.flags.escapes = false;
+        return nowhere;
+    }
     var max_right, var max_bottom = nowhere;
     // Those of the children with no area (`flatReach`).
     var flat_right, var flat_bottom = nowhere;
     const scrolls = isScrollContainer(tree, index);
     // The root's is the initial containing block's.
-    const contains = box.style.position != .static or box.parent == box_tree.none;
+    const contains = box.holdsPositioned() or box.parent == box_tree.none;
     var escapes = false;
     const child_x, const child_y = childOrigin(box);
     var child = box.first_child;

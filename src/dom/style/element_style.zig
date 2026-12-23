@@ -338,12 +338,12 @@ pub const ElementStyle = struct {
         marker: bool = true,
         /// HTML's state `style` last answered.
         state: State = .{},
-        _: u1 = 0,
 
-        pub const State = packed struct(u3) {
+        pub const State = packed struct(u4) {
             line_if_empty: bool = false,
             base_select: bool = false,
             picker_open: bool = false,
+            details_open: bool = false,
         };
 
         /// The element's style was answered, with `state`.
