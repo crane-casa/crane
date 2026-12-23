@@ -180,16 +180,19 @@ test "a URL's text stands in its object, unless it is long or a setter made it" 
     // A State with its room, and the word before it, are 256 bytes of the heap.
     try testing.expectEqual(256, std.mem.alignForward(usize, @sizeOf(interfaces.URL.State) + @sizeOf(usize), 16));
     const none = live(&fixture, "URL");
-    const Row = struct { least: usize, most: usize, body: []const u8 };
+    // The storage of the objects goes back too, when the page comes to rest (runtime.DeadObjects): what the ends of short ones give back, a
+    // text has no part in.
+    var short: usize = 0;
+    const Row = struct { texts: enum { unknown, none, one_each }, body: []const u8 };
     for ([_]Row{
         // What the page keeps for them once is made.
-        .{ .least = 0, .most = 10_000, .body = "new URL('https://example.test/a/b?c=d&n=' + i)" },
-        .{ .least = 0, .most = 100, .body = "new URL('https://example.test/a/b?c=d&n=' + i)" },
-        .{ .least = 0, .most = 100, .body = "URL.parse('../x?y=' + i, 'https://example.test/a/b/c')" },
+        .{ .texts = .unknown, .body = "new URL('https://example.test/a/b?c=d&n=' + i)" },
+        .{ .texts = .unknown, .body = "new URL('https://example.test/a/b?c=d&n=' + i)" },
+        .{ .texts = .none, .body = "URL.parse('../x?y=' + i, 'https://example.test/a/b/c')" },
         // The longest that stands there, and one byte more.
-        .{ .least = 0, .most = 100, .body = "new URL('https://example.test/'.padEnd(96, 'a'))" },
-        .{ .least = 500, .most = 700, .body = "new URL('https://example.test/'.padEnd(97, 'a'))" },
-        .{ .least = 500, .most = 700, .body = "Object.assign(new URL('https://example.test/'), { hash: i })" },
+        .{ .texts = .none, .body = "new URL('https://example.test/'.padEnd(96, 'a'))" },
+        .{ .texts = .one_each, .body = "new URL('https://example.test/'.padEnd(97, 'a'))" },
+        .{ .texts = .one_each, .body = "Object.assign(new URL('https://example.test/'), { hash: i })" },
     }, 0..) |row, at| {
         errdefer std.debug.print("row {d}: {s}\n", .{ at, row.body });
         const loop = try std.mem.concat(testing.allocator, u8, &.{ "for (let i = 0; i < 500; i++) kept.push(", row.body, "); kept.length === 500 ? 'ok' : 'no'" });
@@ -197,8 +200,12 @@ test "a URL's text stands in its object, unless it is long or a setter made it" 
         if (at == 0) try fixture.expectOk("globalThis.kept = []; 'ok'");
         try fixture.expectOk(loop);
         const frees = try freesOfEnds(&fixture);
-        errdefer std.debug.print("{d} blocks went back\n", .{frees});
-        try testing.expect(frees >= row.least and frees <= row.most);
+        errdefer std.debug.print("{d} blocks went back, {d} of short ones\n", .{ frees, short });
+        switch (row.texts) {
+            .unknown => short = frees,
+            .none => try testing.expect(frees <= short + 100),
+            .one_each => try testing.expect(frees >= short + 400 and frees <= short + 700),
+        }
         try testing.expect(live(&fixture, "URL") <= none + 8);
     }
 }
