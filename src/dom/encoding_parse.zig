@@ -84,6 +84,34 @@ fn parsedBaseUrl(document: *runtime.Instance) error{OutOfMemory}!?*const api_par
     return if (parsed.record) |*record| record else null;
 }
 
+/// `input` parsed against `base`, a serialized URL (empty: none), and
+/// serialized: a url() of a style, whose base is its sheet's or its document's
+/// base URL and in which no document's encoding has a say (CSS Values 4 4.5.1).
+/// The base URL of the document of `of`, which nearly every style's base is, is
+/// kept parsed. Native from end to end: a URL object was made for each url() of
+/// a sheet, and its base parsed (GitHub #918). OWNED by `allocator`; null for
+/// failure.
+pub fn parseAndSerializeAgainst(allocator: std.mem.Allocator, of: *runtime.Instance, input: []const u8, base: []const u8) error{OutOfMemory}!?[]const u8 {
+    var parsed: ?api_parser.URLRecord = null;
+    defer if (parsed) |*record| record.deinit();
+    const against: ?*const api_parser.URLRecord = against: {
+        // An embedded image is absolute, and often long: it asks for no base.
+        if (base.len == 0 or std.ascii.startsWithIgnoreCase(input, "data:")) break :against null;
+        if (nodeDocumentOf(of)) |document| if (document_internals.documentBaseURL(document)) |kept| {
+            if (std.mem.eql(u8, kept, base)) break :against try parsedBaseUrl(document);
+        };
+        parsed = try api_parser.parseBase(allocator, base);
+        break :against if (parsed) |*record| record else null;
+    };
+    return api_parser.encodingParseAndSerializeAgainstRecord(allocator, input, against, sniffing.utf_8);
+}
+
+/// The document of `object` when that is a node (a Document its own), null for any other object.
+fn nodeDocumentOf(object: *runtime.Instance) ?*runtime.Instance {
+    const node = @import("instance_bridge.zig").getNodeBase(object) orelse return null;
+    return if (node.node_type == @TypeOf(node.*).DOCUMENT_NODE) object else node.documentInstance();
+}
+
 /// `node`'s node document, or `node` when it is a Document.
 fn nodeDocument(node: *runtime.Instance) *runtime.Instance {
     return (interfaces.Node.get_ownerDocument(node) catch null) orelse node;

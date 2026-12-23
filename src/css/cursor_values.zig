@@ -146,7 +146,8 @@ pub const Cursor = struct {
     }
 };
 
-const keywords = [_]values.Keyword{
+/// The predefined cursors (CSS UI 4 5.1.1).
+pub const keywords = [_]values.Keyword{
     .auto,        .default,    .none,     .context_menu,  .help,      .pointer,     .progress,    .wait,
     .cell,        .crosshair,  .text,     .vertical_text, .alias,     .copy,        .move,        .no_drop,
     .not_allowed, .grab,       .grabbing, .e_resize,      .n_resize,  .ne_resize,   .nw_resize,   .s_resize,

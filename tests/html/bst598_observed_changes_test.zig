@@ -256,6 +256,7 @@ fn intersections() !void {
     defer page.close();
     try page.run(
         \\document.body.innerHTML = '<style id=own>.far { height: 9000px } .near { height: 0px }</style><div id=space class=far></div><div id=target style="height: 10px"></div>';
+        \\globalThis.space = document.getElementById('space');
         \\globalThis.heard = [];
         \\new IntersectionObserver((entries) => { for (const e of entries) heard.push(e.isIntersecting); }).observe(target);
     );

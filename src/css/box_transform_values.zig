@@ -9,6 +9,7 @@ const math = @import("math_values.zig");
 const Position = @import("position_values.zig").Position;
 const tokens = @import("tokenizer.zig");
 const Number = @import("numeric_values.zig").Number;
+const owned_room = @import("owned_room.zig");
 const Allocator = std.mem.Allocator;
 const Stream = properties.Stream;
 const Value = values.Value;
@@ -27,8 +28,8 @@ const OriginKeyword = enum {
 };
 
 /// A transform's functions, in one block of memory: this, the functions behind
-/// it, and all their arguments behind those. An animation makes one at each frame
-/// and lets the last one go (GitHub #918).
+/// it, and all their arguments behind those. An animation writes each frame's
+/// numbers over the last one's (`Plain.writeOver`; GitHub #918).
 pub const List = struct {
     allocator: Allocator,
     refs: std.atomic.Value(usize) = .init(1),
@@ -189,50 +190,103 @@ pub fn consumeList(options: properties.ParseOptions, stream: *Stream, legacy: bo
 /// core/css/parser/css_parser_fast_paths.cc: ParseSimpleTransform). Here what each
 /// argument is comes from the grammar's own table (`functions.Kind`), and Debug
 /// builds read every such text both ways (properties.checkPlain).
-pub fn readPlain(allocator: Allocator, text: []const u8) Allocator.Error!?*List {
-    var numbers: [16]Number = undefined;
-    var heads: [4]struct { kind: functions.Kind, arguments: u8 } = undefined;
-    var used: usize = 0;
-    var count: usize = 0;
-    var at: usize = 0;
-    while (true) {
-        at = skipSpaces(text, at);
-        if (at == text.len) break;
-        if (count == heads.len) return null;
-        const name = at;
-        while (at < text.len and std.ascii.isAlphanumeric(text[at])) at += 1;
-        if (at == text.len or text[at] != '(') return null;
-        const kind = functions.Kind.ofPlain(text[name..at]) orelse return null;
-        const arity = kind.arity();
-        const first = used;
-        while (true) {
-            at = skipSpaces(text, at + 1);
-            if (used == numbers.len or used - first == arity.max) return null;
-            const decimal = tokens.Decimal.at(text[at..]) orelse return null;
-            at += decimal.len;
-            const unit = at;
-            while (at < text.len and (std.ascii.isAlphabetic(text[at]) or text[at] == '%')) at += 1;
-            numbers[used] = kind.plainArgument(used - first, decimal.value, text[unit..at]) orelse return null;
-            used += 1;
-            at = skipSpaces(text, at);
-            // Open at its end: CSS Syntax closes it.
-            if (at == text.len) return null;
-            if (text[at] != ',') break;
-        }
-        if (text[at] != ')' or used - first < arity.min) return null;
-        at += 1;
-        heads[count] = .{ .kind = kind, .arguments = @intCast(used - first) };
-        count += 1;
-    }
-    if (count == 0) return null;
-    const list, var left = try List.create(allocator, count, used);
-    @memcpy(left, numbers[0..used]);
-    for (list.items, heads[0..count]) |*function, head| {
-        function.* = .{ .allocator = allocator, .kind = head.kind, .arguments = left[0..head.arguments] };
-        left = left[head.arguments..];
-    }
-    return list;
+///
+/// `was` is the list that the declaration has now, if it has one.
+pub fn readPlain(allocator: Allocator, text: []const u8, was: ?*List) Allocator.Error!?owned_room.Over(List) {
+    var plain = owned_room.unfilled(Plain);
+    if (!plain.read(text, if (was) |list| list.items else &.{})) return null;
+    if (was) |list| if (plain.writeOver(list)) |changed| return if (changed) .written else .same;
+    return .{ .new = try plain.make(allocator) };
 }
+
+/// The functions of a plain text.
+const Plain = struct {
+    numbers: [16]Number,
+    heads: [4]struct { kind: functions.Kind, arguments: u8 },
+    used: usize,
+    count: usize,
+
+    /// False for a text that is none. `like`: functions that it may have again, in
+    /// their places, as an animation's next frame has the last one's.
+    fn read(self: *Plain, text: []const u8, like: []const functions.Function) bool {
+        var used: usize = 0;
+        var count: usize = 0;
+        var at: usize = 0;
+        while (true) {
+            at = skipSpaces(text, at);
+            if (at == text.len) break;
+            if (count == self.heads.len) return false;
+            const kind = kind: {
+                if (count < like.len) {
+                    const known = @tagName(like[count].kind);
+                    if (text.len - at > known.len and text[at + known.len] == '(' and std.mem.eql(u8, text[at..][0..known.len], known)) {
+                        at += known.len;
+                        break :kind like[count].kind;
+                    }
+                }
+                const name = at;
+                while (at < text.len and std.ascii.isAlphanumeric(text[at])) at += 1;
+                if (at == text.len or text[at] != '(') return false;
+                break :kind functions.Kind.parse(text[name..at]) orelse return false;
+            };
+            const arity = kind.arity();
+            const first = used;
+            while (true) {
+                at = skipSpaces(text, at + 1);
+                if (used == self.numbers.len or used - first == arity.max) return false;
+                const decimal = tokens.Decimal.at(text[at..]) orelse return false;
+                at += decimal.len;
+                const unit = at;
+                while (at < text.len and (std.ascii.isAlphabetic(text[at]) or text[at] == '%')) at += 1;
+                self.numbers[used] = kind.plainArgument(used - first, decimal.value, text[unit..at]) orelse return false;
+                used += 1;
+                at = skipSpaces(text, at);
+                // Open at its end: CSS Syntax closes it.
+                if (at == text.len) return false;
+                if (text[at] != ',') break;
+            }
+            if (text[at] != ')' or used - first < arity.min) return false;
+            at += 1;
+            self.heads[count] = .{ .kind = kind, .arguments = @intCast(used - first) };
+            count += 1;
+        }
+        self.used = used;
+        self.count = count;
+        return count != 0;
+    }
+
+    fn make(self: *const Plain, allocator: Allocator) Allocator.Error!*List {
+        const list, var left = try List.create(allocator, self.count, self.used);
+        @memcpy(left, self.numbers[0..self.used]);
+        for (list.items, self.heads[0..self.count]) |*function, head| {
+            function.* = .{ .allocator = allocator, .kind = head.kind, .arguments = left[0..head.arguments] };
+            left = left[head.arguments..];
+        }
+        return list;
+    }
+
+    /// Whether `list` says something else now; null, and nothing is done, when
+    /// somebody else has it too, or it has other functions than these.
+    fn writeOver(self: *const Plain, list: *List) ?bool {
+        if (list.refs.load(.acquire) != 1 or list.items.len != self.count) return null;
+        for (list.items, self.heads[0..self.count]) |function, head| {
+            if (function.kind != head.kind or function.arguments.len != head.arguments or function.computed) return null;
+            // A calculation is somebody's to let go.
+            for (function.arguments) |number| if (number != .literal) return null;
+        }
+        // One after another in the list's own block (`List.create`).
+        var changed = false;
+        var left = self.numbers[0..self.used];
+        for (list.items) |function| {
+            for (function.arguments, left[0..function.arguments.len]) |*number, new| {
+                changed = changed or !number.eql(new);
+                number.* = new;
+            }
+            left = left[function.arguments.len..];
+        }
+        return changed;
+    }
+};
 
 inline fn skipSpaces(text: []const u8, start: usize) usize {
     var at = start;

@@ -456,6 +456,10 @@ pub const StyleEngine = struct {
         /// `item(i)` asked for last (`customNames`; GitHub #424, #598). Made
         /// at the first that has any. Owned.
         custom_names: ?*custom_names.Kept = null,
+        /// What the inline values of this document that may name a resource were
+        /// parsed with last (`inlineSource`): one for all of them while the
+        /// document's base URL is the same, as a sheet's values share the sheet's.
+        inline_source: ?*css.style_values.ResourceSource = null,
         /// The rules of the element that script restyles by its style
         /// attribute and reads, over and over. Null in a document where no
         /// such element was. Owned.
@@ -594,6 +598,8 @@ pub const StyleEngine = struct {
             self.face_counts.deinit(allocator);
             if (self.preferred_set_name) |name| allocator.free(name);
             if (self.inspector_sheet) |record| record.unref();
+            // The values that were parsed with it still hold it.
+            if (self.inline_source) |source| source.unref();
         }
     };
 
@@ -613,6 +619,10 @@ pub const StyleEngine = struct {
         /// generation, so the layout input revision reads this count
         /// (`dynamicStateChanges`; dom.layout_source).
         state_changes: u64 = 0,
+        /// The element whose own style the layout heard of last, with nothing
+        /// asked since (`layoutAsks`): its next write says nothing new. Compared,
+        /// never read: it may be gone.
+        layout_told: ?*const NodeBase = null,
         /// The names the active sheets' selectors reach other elements
         /// through; built when first asked, dropped with the active sheets.
         features: ?*invalidation.Features = null,
@@ -641,6 +651,12 @@ pub const StyleEngine = struct {
     pub fn styleTreeVersionFrom(self: *const StyleEngine, tree_version: u64) u64 {
         const handled: u64 = if (self.rare) |rare| rare.invalidation.handled else 0;
         return tree_version -% handled;
+    }
+
+    /// The layout reads the document's revision (dom.layout_source.revision), and
+    /// the reports since the last time: a change from here on is a new one.
+    pub fn layoutAsks(self: *StyleEngine) void {
+        if (self.rare) |rare| rare.invalidation.layout_told = null;
     }
 
     /// Whether a style of this document has been read: before, none is
@@ -758,6 +774,24 @@ pub const StyleEngine = struct {
         proof.* = .{};
         rare.read_proof = proof;
         return proof;
+    }
+
+    /// The source of an inline value of this document, whose base URL is `base`:
+    /// one reference, the caller's. In memory of `allocator`, the values'.
+    pub fn inlineSource(self: *StyleEngine, allocator: Allocator, base: []const u8) Allocator.Error!*css.style_values.ResourceSource {
+        const rare = try self.ensureRare();
+        if (rare.inline_source) |kept| {
+            if (std.mem.eql(u8, kept.base_url, base)) {
+                kept.ref();
+                return kept;
+            }
+            kept.unref();
+            rare.inline_source = null;
+        }
+        const source = try css.style_values.ResourceSource.create(allocator, .{ .base_url = base });
+        source.ref();
+        rare.inline_source = source;
+        return source;
     }
 
     /// The matched-properties cache, made on first use; null when there is
@@ -7443,31 +7477,11 @@ fn textMentionsAnimation(text: []const u8) bool {
     return false;
 }
 
-/// A declaration of transition-* or animation-* (the shorthands included:
-/// a block stores a shorthand as its longhands).
+/// Whether `block` has a declaration of transition-* or animation-*.
 fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool {
-    for (block.entries.items) |*entry| {
-        const declares = switch (entry.*) {
-            // Asked at every change of an element's inline block.
-            .typed => |declaration| animation_longhands[@backingInt(declaration.longhand)],
-            .unparsed, .custom => namesAnimation(entry.name()),
-        };
-        if (declares) return true;
-    }
+    for (block.entries.items) |*entry| if (entry.animates()) return true;
     return false;
 }
-
-fn namesAnimation(name: []const u8) bool {
-    return std.ascii.startsWithIgnoreCase(name, "transition") or std.ascii.startsWithIgnoreCase(name, "animation");
-}
-
-/// `namesAnimation` of each longhand.
-const animation_longhands: [css.properties.Longhand.count]bool = blk: {
-    @setEvalBranchQuota(100_000);
-    var out: [css.properties.Longhand.count]bool = undefined;
-    for (&out, 0..) |*declares, i| declares.* = namesAnimation(@as(css.properties.Longhand, @fromBackingInt(@intCast(i))).name());
-    break :blk out;
-};
 
 fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
     if (rule.block()) |block| if (blockDeclaresAnimations(block)) return true;
@@ -7562,6 +7576,10 @@ pub fn inlineStyleChanged(write: *const @import("../element_attributes.zig").Sty
     if (write.document.documentBits().styles_read) invalidation.inlineStyleChanged(write.node, write.document, engine, state, old);
     if (engine.declaresAnimations()) return;
     const block = if (state.inline_block) |*b| b else return;
+    if (!block.kind.animated) {
+        if (builtin.mode == .debug and blockDeclaresAnimations(block)) invariant.fail(@src(), "a block with a declaration that animates does not say so");
+        return;
+    }
     if (!blockDeclaresAnimations(block)) return;
     engine.noteAnimationDeclaration(write.document.registeredInstance() orelse return);
 }

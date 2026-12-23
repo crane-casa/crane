@@ -7,6 +7,7 @@ const resources = @import("resource_values.zig");
 const paint = @import("svg_paint.zig");
 const tokenizer = @import("tokenizer.zig");
 const math = @import("math_values.zig");
+const owned_room = @import("owned_room.zig");
 const Allocator = std.mem.Allocator;
 const Value = values.Value;
 const Color = values.Color;
@@ -32,12 +33,16 @@ pub const Kind = enum {
     }
     fn parse(t: tokenizer.Token) ?Kind {
         if (t.token_type != .function) return null;
-        inline for (@typeInfo(Kind).@"enum".field_values) |f_value| {
-            const k: Kind = @fromBackingInt(@intCast(f_value));
-            if (tokenizer.nameEql(t.value, k.name())) return k;
-        }
-        return null;
+        return names.get(t.value);
     }
+
+    const names = tokenizer.NameTable(Kind, blk: {
+        var list: [std.meta.tags(Kind).len]struct { []const u8, Kind } = undefined;
+        for (&list, std.meta.tags(Kind)) |*entry, kind| entry.* = .{ kind.name(), kind };
+        const kept = list;
+        break :blk &kept;
+    });
+
     fn clamps(self: Kind) bool {
         return switch (self) {
             .grayscale, .invert, .opacity, .sepia => true,
@@ -48,7 +53,20 @@ pub const Kind = enum {
 
 pub const Angle = @import("image_angle.zig").Angle;
 const AngleValue = union(enum) { literal: Angle, value: Value };
-pub const Shadow = struct { color: ?Color = null, lengths: [3]Value, count: u2 };
+pub const Shadow = struct {
+    color: ?Color = null,
+    lengths: [3]Value,
+    count: u2,
+
+    fn eql(self: Shadow, other: Shadow) bool {
+        if (self.count != other.count) return false;
+        if (self.color) |color| {
+            if (!color.eql(other.color orelse return false)) return false;
+        } else if (other.color != null) return false;
+        for (self.lengths[0..self.count], other.lengths[0..other.count]) |a, b| if (!a.eql(b)) return false;
+        return true;
+    }
+};
 pub const Function = struct {
     kind: Kind,
     argument: union(enum) { omitted, scalar: Value, angle: AngleValue, shadow: Shadow },
@@ -74,6 +92,18 @@ pub const Function = struct {
             },
             else => {},
         }
+    }
+    fn eql(self: Function, other: Function) bool {
+        if (self.kind != other.kind or std.meta.activeTag(self.argument) != std.meta.activeTag(other.argument)) return false;
+        return switch (self.argument) {
+            .omitted => true,
+            .scalar => |v| v.eql(other.argument.scalar),
+            .angle => |angle| std.meta.activeTag(angle) == std.meta.activeTag(other.argument.angle) and switch (angle) {
+                .literal => |literal| literal.number == other.argument.angle.literal.number and literal.unit == other.argument.angle.literal.unit,
+                .value => |v| v.eql(other.argument.angle.value),
+            },
+            .shadow => |s| s.eql(other.argument.shadow),
+        };
     }
     fn serialize(self: Function, out: *std.ArrayList(u8), allocator: Allocator, computed: bool, current: ?Color) Allocator.Error!void {
         try out.appendSlice(allocator, self.kind.name());
@@ -119,13 +149,30 @@ pub const Item = union(enum) {
             .function => |f| f.retain(),
         }
     }
+    fn eql(self: Item, other: Item) bool {
+        if (std.meta.activeTag(self) != std.meta.activeTag(other)) return false;
+        return switch (self) {
+            .reference => |v| v.eql(other.reference),
+            .function => |f| f.eql(other.function),
+        };
+    }
+    fn serialize(self: Item, out: *std.ArrayList(u8), allocator: Allocator, computed: bool) Allocator.Error!void {
+        return switch (self) {
+            .reference => |v| properties.serializeValue(.list_style_image, v, out, allocator),
+            .function => |f| f.serialize(out, allocator, computed, null),
+        };
+    }
 };
 
 pub const Filter = struct {
     refs: std.atomic.Value(u32) = .init(1),
     allocator: Allocator,
     items: []const Item,
-    text: *values.SharedText,
+    computed: bool,
+    /// The text of one with a reference in it, for its URL. Null for functions
+    /// alone: who reads their text makes it, and a script that writes a filter at
+    /// each frame does not (GitHub #918).
+    text: ?*values.SharedText,
 
     pub fn ref(self: *Filter) void {
         _ = self.refs.fetchAdd(1, .monotonic);
@@ -133,10 +180,12 @@ pub const Filter = struct {
     pub fn unref(self: *Filter) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         for (self.items) |item| item.release();
-        self.allocator.free(self.items);
-        self.text.unref();
-        self.allocator.destroy(self);
+        if (self.text) |text| text.unref();
+        Block.destroy(self.allocator, self, self.items.len);
     }
+
+    const Block = owned_room.WithItems(Filter, Item);
+
     pub fn needsTreeCounts(self: *const Filter) bool {
         for (self.items) |item| switch (item) {
             .reference => {},
@@ -184,7 +233,10 @@ pub const Filter = struct {
     }
 
     pub fn eql(self: *const Filter, other: *const Filter) bool {
-        return self == other or std.mem.eql(u8, self.text.bytes, other.text.bytes);
+        if (self == other) return true;
+        if (self.items.len != other.items.len) return false;
+        for (self.items, other.items) |a, b| if (!a.eql(b)) return false;
+        return true;
     }
 
     /// Retains borrowed input components; its text and URL ranges agree.
@@ -193,29 +245,45 @@ pub const Filter = struct {
     }
 
     fn createInternal(allocator: Allocator, items: []const Item, computed: bool) Allocator.Error!*Filter {
+        const text = for (items) |item| {
+            if (item == .reference) break try textOf(allocator, items, computed);
+        } else null;
+        errdefer if (text) |made| made.unref();
+        const self, const owned = try Block.create(allocator, items.len);
+        @memcpy(owned, items);
+        self.* = .{ .allocator = allocator, .items = owned, .computed = computed, .text = text };
+        for (owned) |item| item.retain();
+        return self;
+    }
+
+    fn textOf(allocator: Allocator, items: []const Item, computed: bool) Allocator.Error!*values.SharedText {
+        var room: owned_room.Scratch(256) = .init();
+        const scratch = room.over(allocator);
         var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
+        defer out.deinit(scratch);
         var urls = resources.Builder{ .allocator = allocator };
         defer urls.deinit();
         for (items, 0..) |item, i| {
-            if (i > 0) try out.append(allocator, ' ');
-            switch (item) {
-                .reference => |v| {
-                    try urls.append(v.resourceUrls(), out.items.len);
-                    try properties.serializeValue(.list_style_image, v, &out, allocator);
-                },
-                .function => |f| try f.serialize(&out, allocator, computed, null),
-            }
+            if (i > 0) try out.append(scratch, ' ');
+            if (item == .reference) try urls.append(item.reference.resourceUrls(), out.items.len);
+            try item.serialize(&out, scratch, computed);
         }
         const text = try values.SharedText.create(allocator, out.items);
         errdefer text.unref();
         text.resource_urls = try urls.take();
-        const owned = try allocator.dupe(Item, items);
-        errdefer allocator.free(owned);
-        const self = try allocator.create(Filter);
-        self.* = .{ .allocator = allocator, .items = owned, .text = text };
-        for (owned) |item| item.retain();
-        return self;
+        return text;
+    }
+
+    pub fn serialize(self: *const Filter, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        if (self.text) |text| return out.appendSlice(allocator, text.bytes);
+        for (self.items, 0..) |item, i| {
+            if (i > 0) try out.append(allocator, ' ');
+            try item.serialize(out, allocator, self.computed);
+        }
+    }
+
+    pub fn resourceUrls(self: *const Filter) []const resources.ResourceUrl {
+        return if (self.text) |text| text.resource_urls else &.{};
     }
 
     /// CSSOM resolves the receiver's currentcolor only when exposing this
@@ -256,6 +324,50 @@ pub const Filter = struct {
     }
 };
 
+/// The value of `text` when each of its functions is written as scripts write
+/// them: `blur(4px) brightness(1.2)`, one number of up to 15 digits between the
+/// brackets, in px, % or deg or alone. Null for any other text, which `parse`
+/// reads. (Debug builds read each text both ways: properties.checkPlain.)
+pub fn readPlain(allocator: Allocator, text: []const u8) Allocator.Error!?*Filter {
+    var found: [4]Item = undefined;
+    var count: usize = 0;
+    var at: usize = 0;
+    while (true) {
+        while (at < text.len and text[at] == ' ') at += 1;
+        if (at == text.len) break;
+        if (count == found.len) return null;
+        const open = std.mem.indexOfScalarPos(u8, text, at, '(') orelse return null;
+        const kind = Kind.names.get(text[at..open]) orelse return null;
+        const decimal = tokenizer.Decimal.at(text[open + 1 ..]) orelse return null;
+        const unit = open + 1 + decimal.len;
+        const close = std.mem.indexOfScalarPos(u8, text, unit, ')') orelse return null;
+        found[count] = .{ .function = .{ .kind = kind, .argument = plainArgument(kind, decimal.value, text[unit..close]) orelse return null } };
+        count += 1;
+        at = close + 1;
+    }
+    if (count == 0) return null;
+    return try Filter.create(allocator, found[0..count]);
+}
+
+/// What `parseFunction` makes of the number `n` with the unit `unit` as the
+/// argument of `kind`; null where that is the grammar's to say.
+fn plainArgument(kind: Kind, n: f64, unit: []const u8) ?@FieldType(Function, "argument") {
+    switch (kind) {
+        .blur => {
+            if (n < 0 or !(std.mem.eql(u8, unit, "px") or (unit.len == 0 and n == 0))) return null;
+            return .{ .scalar = Value.px(n) };
+        },
+        .hue_rotate => return if (std.mem.eql(u8, unit, "deg")) .{ .angle = .{ .literal = .{ .number = n, .unit = .deg } } } else null,
+        .drop_shadow => return null,
+        else => {
+            const percent = std.mem.eql(u8, unit, "%");
+            if (n < 0 or !(percent or unit.len == 0)) return null;
+            const number = if (kind.clamps()) @min(n, @as(f64, if (percent) 100 else 1)) else n;
+            return .{ .scalar = if (percent) .{ .length = .percent(number) } else .{ .number = number } };
+        },
+    }
+}
+
 pub fn parse(options: properties.ParseOptions, stream: *properties.Stream) Allocator.Error!?Value {
     // Filter components do not inherit color/margin parser quirks.
     var strict = options;
@@ -264,10 +376,12 @@ pub fn parse(options: properties.ParseOptions, stream: *properties.Stream) Alloc
         _ = stream.next();
         return Value.kw(.none);
     }
+    var room: owned_room.Scratch(4 * @sizeOf(Item)) = .init();
+    const scratch = room.over(options.allocator);
     var items: std.ArrayList(Item) = .empty;
     defer {
         for (items.items) |item| item.release();
-        items.deinit(options.allocator);
+        items.deinit(scratch);
     }
     while (true) {
         const item: Item = if (paint.isUrl(stream.peek())) blk: {
@@ -283,7 +397,7 @@ pub fn parse(options: properties.ParseOptions, stream: *properties.Stream) Alloc
             break :blk .{ .function = f };
         } else break;
         errdefer item.release();
-        try items.append(options.allocator, item);
+        try items.append(scratch, item);
     }
     if (items.items.len == 0) return null;
     return .{ .filter = try Filter.create(options.allocator, items.items) };

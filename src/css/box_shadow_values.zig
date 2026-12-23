@@ -15,6 +15,7 @@ const properties = @import("properties.zig");
 const values = @import("style_values.zig");
 const math = @import("math_values.zig");
 const tokenizer = @import("tokenizer.zig");
+const owned_room = @import("owned_room.zig");
 const Allocator = std.mem.Allocator;
 const Value = values.Value;
 const Color = values.Color;
@@ -71,14 +72,14 @@ pub const Shadow = struct {
     }
 };
 
-/// Immutable, refcounted nonempty shadow list. Owns both typed leaves and
-/// canonical serialization, allocated with its stored original allocator.
+/// Immutable, refcounted nonempty shadow list, in one block of memory with its
+/// items, allocated with its stored original allocator. Its text is made for who
+/// reads it: a script that writes a shadow at each frame does not (GitHub #918).
 /// The allocation-free `none` value stays Value.kw(.none), outside this type.
 pub const BoxShadow = struct {
     refs: std.atomic.Value(u32) = .init(1),
     allocator: Allocator,
     items: []const Shadow,
-    text: *values.SharedText,
     computed: bool,
 
     /// Retain this immutable value independently of its declaration/style.
@@ -90,10 +91,10 @@ pub const BoxShadow = struct {
     pub fn unref(self: *BoxShadow) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         for (self.items) |item| item.release();
-        self.allocator.free(self.items);
-        self.text.unref();
-        self.allocator.destroy(self);
+        Block.destroy(self.allocator, self, self.items.len);
     }
+
+    const Block = owned_room.WithItems(BoxShadow, Shadow);
 
     /// Structural equality includes component presence and every owner's
     /// typed identity, including random/math identity absent from text.
@@ -112,21 +113,19 @@ pub const BoxShadow = struct {
 
     fn createInternal(allocator: Allocator, items: []const Shadow, computed: bool) Allocator.Error!*BoxShadow {
         invariant.assert(items.len != 0, @src());
-        var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
-        for (items, 0..) |item, index| {
-            invariant.assert(item.count >= 2 and item.count <= 4, @src());
-            if (index != 0) try out.appendSlice(allocator, ", ");
-            try item.serialize(&out, allocator, computed, null);
-        }
-        const text = try values.SharedText.create(allocator, out.items);
-        errdefer text.unref();
-        const owned = try allocator.dupe(Shadow, items);
-        errdefer allocator.free(owned);
-        const self = try allocator.create(BoxShadow);
-        self.* = .{ .allocator = allocator, .items = owned, .text = text, .computed = computed };
+        for (items) |item| invariant.assert(item.count >= 2 and item.count <= 4, @src());
+        const self, const owned = try Block.create(allocator, items.len);
+        @memcpy(owned, items);
+        self.* = .{ .allocator = allocator, .items = owned, .computed = computed };
         for (owned) |item| item.retain();
         return self;
+    }
+
+    pub fn serialize(self: *const BoxShadow, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        for (self.items, 0..) |item, index| {
+            if (index != 0) try out.appendSlice(allocator, ", ");
+            try item.serialize(out, allocator, self.computed, null);
+        }
     }
 
     /// Forward dependency discovery over every effective color and length.
@@ -185,11 +184,8 @@ pub const BoxShadow = struct {
 
     /// CSSOM §9 / Color 4 §§15.5, 16: resolve colors against the receiver,
     /// leaving the immutable inherited lengths and symbolic colors intact.
-    /// Absolute/selected-away graphs append cached text directly, allowing
-    /// a preallocated output buffer to succeed with a failing allocator.
     pub fn serializeResolved(self: *const BoxShadow, current: Color, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         invariant.assert(self.computed, @src());
-        if (!self.containsCurrentColor()) return out.appendSlice(allocator, self.text.bytes);
         for (self.items, 0..) |item, index| {
             if (index != 0) try out.appendSlice(allocator, ", ");
             try item.serialize(out, allocator, true, current);
@@ -213,15 +209,17 @@ pub fn parse(options: properties.ParseOptions, stream: *properties.Stream) Alloc
     }
 
     // §6.1 (2): preserve front-to-back list order with no fixed layer cap.
+    var room: owned_room.Scratch(4 * @sizeOf(Shadow)) = .init();
+    const scratch = room.over(options.allocator);
     var items: std.ArrayList(Shadow) = .empty;
     defer {
         for (items.items) |item| item.release();
-        items.deinit(options.allocator);
+        items.deinit(scratch);
     }
     while (true) {
         const item = try parseShadow(strict, stream) orelse return null;
         errdefer item.release();
-        try items.append(options.allocator, item);
+        try items.append(scratch, item);
         if (stream.peek().token_type != .comma) break;
         _ = stream.next();
         // The next iteration must supply a full shadow, so empty and
