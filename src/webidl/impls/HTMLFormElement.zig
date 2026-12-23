@@ -32,7 +32,6 @@ const attributeValue = form_associated.attributeValue;
 const hasAttribute = form_associated.hasAttribute;
 const isElementNamed = form_associated.isElementNamed;
 const parentOf = form_associated.parentOf;
-const nextInTree = form_associated.nextInTree;
 
 pub const State = HTMLFormElement.State;
 
@@ -706,20 +705,19 @@ pub fn getSupportedPropertyNames(instance: *runtime.Instance, allocator: std.mem
         names.deinit(allocator);
     }
     const past = internal.past_names.entries.items;
-    const root = form_associated.rootOf(instance);
-    var node: ?*runtime.Instance = root;
+    var held = form_associated.heldBy(instance);
     // Steps 1-5: the walk is tree order; for each element, id, then name,
     // then its past names oldest first. An element with past names is this
     // form's (they go when it changes owner).
-    while (node) |element| : (node = nextInTree(element, root, false)) {
+    while (held.next()) |element| {
         const data = dom.element_data.of(element) orelse continue;
         const image = element.stateAs(interfaces.HTMLImageElement.State) != null;
         const has_past = for (past) |entry| {
             if (entry.element.get() == element) break true;
         } else false;
-        if (!image and !has_past and !isNamedControl(element)) continue;
-        if (form_associated.formOwner(element) != instance) continue;
-        if (image or isNamedControl(element)) {
+        const named = image or !form_associated.isImageButton(element);
+        if (!has_past and !named) continue;
+        if (named) {
             for ([_][]const u8{ "id", "name" }) |attribute| {
                 try appendName(&names, allocator, dom.element_data.getAttributeValue(data, attribute, null));
             }
@@ -768,15 +766,6 @@ pub fn isSupportedPropertyName(instance: *runtime.Instance, name: runtime.DOMStr
     return internal.past_names.get(key) != null;
 }
 
-fn isNamedControl(element: *runtime.Instance) bool {
-    if (!form_associated.isListed(element)) return false;
-    if (form_associated.isInput(element)) {
-        var buffer: [16]u8 = undefined;
-        if (std.mem.eql(u8, form_associated.inputType(element, &buffer), "image")) return false;
-    }
-    return true;
-}
-
 /// The form's `NamedElements`, read again when the tree version moved: one
 /// walk of the form's tree, under the version it read.
 fn namedElements(instance: *runtime.Instance, internal: *InternalState) !*const NamedElements {
@@ -791,9 +780,9 @@ fn namedElements(instance: *runtime.Instance, internal: *InternalState) !*const 
     internal.answers.end();
     var arena = std.heap.ArenaAllocator.init(instance.ctx.allocator);
     errdefer arena.deinit();
-    const walk = try Walk.of(instance, arena.allocator());
+    const walk = try Walk.of(form_associated.heldBy(instance), arena.allocator());
     const document = dom.live_collections.nodeDocument(instance);
-    const version = if (document) |doc| dom.live_collections.watchForms(doc, base, walk.by_id) else null;
+    const version = if (document) |doc| dom.live_collections.watchForms(doc, base, walk.ids) else null;
     named.arena = arena;
     named.map = walk.map;
     // The number the walk read under; none - no document's, the document
@@ -803,49 +792,29 @@ fn namedElements(instance: *runtime.Instance, internal: *InternalState) !*const 
     return named;
 }
 
-/// The walk that finds a form's named elements: of most elements it reads a word, the address of their name.
+/// A form's named elements, found by the walk of what it holds (html.forms.held_elements).
 const Walk = struct {
-    form: *runtime.Instance,
     allocator: std.mem.Allocator,
-    reader: dom.element_data.NodeReader = undefined,
     map: std.StringHashMapUnmanaged(Candidates) = .empty,
-    /// Some control of the tree has a form attribute: its owner is found by an ID.
-    by_id: bool = false,
-    failed: bool = false,
+    /// The IDs that controls name their forms by, of those the walk passed (dom.form_watch.idBit).
+    ids: u32 = 0,
 
-    fn of(form: *runtime.Instance, allocator: std.mem.Allocator) error{OutOfMemory}!Walk {
-        var walk: Walk = .{ .form = form, .allocator = allocator };
-        // No element's data installed: a test's tree. The root itself is no
-        // control of the form: its owner would be an ancestor, or a form
-        // named by its ID in the tree of a document.
-        walk.reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(form)) orelse return walk;
-        const root = dom.instance_bridge.getNodeBase(@ptrCast(form_associated.rootOf(form))) orelse return walk;
-        dom.descendant_elements.forEach(root, &walk);
-        return if (walk.failed) error.OutOfMemory else walk;
-    }
-
-    pub inline fn visit(self: *Walk, node: *NodeBase) bool {
-        return if (dom.form_watch.nameMatters(self.reader.viewOf(node).name)) self.take(node) else true;
-    }
-
-    noinline fn take(self: *Walk, node: *NodeBase) bool {
-        const element = node.instance();
-        const image = element.stateAs(interfaces.HTMLImageElement.State) != null;
-        if (!image and !isNamedControl(element)) return true;
-        const data = self.reader.viewOf(node);
-        if (!image and dom.element_data.hasAttribute(data, "form")) self.by_id = true;
-        if (form_associated.formOwner(element) != self.form) return true;
-        const id = dom.element_data.getAttributeValue(data, "id", null);
-        const name = dom.element_data.getAttributeValue(data, "name", null);
-        addCandidate(&self.map, self.allocator, id, element, image) catch return self.fail();
-        // An element is one candidate, whichever of its names matches.
-        if (!std.mem.eql(u8, name, id)) addCandidate(&self.map, self.allocator, name, element, image) catch return self.fail();
-        return true;
-    }
-
-    fn fail(self: *Walk) bool {
-        self.failed = true;
-        return false;
+    fn of(elements: form_associated.Held, allocator: std.mem.Allocator) error{OutOfMemory}!Walk {
+        var walk: Walk = .{ .allocator = allocator };
+        var held = elements;
+        while (held.next()) |element| {
+            // Steps 1 and 2 name no input in the Image Button state.
+            if (form_associated.isImageButton(element)) continue;
+            const image = element.stateAs(interfaces.HTMLImageElement.State) != null;
+            const data = dom.element_data.of(element) orelse continue;
+            const id = dom.element_data.getAttributeValue(data, "id", null);
+            const name = dom.element_data.getAttributeValue(data, "name", null);
+            try addCandidate(&walk.map, allocator, id, element, image);
+            // An element is one candidate, whichever of its names matches.
+            if (!std.mem.eql(u8, name, id)) try addCandidate(&walk.map, allocator, name, element, image);
+        }
+        walk.ids = held.ids;
+        return walk;
     }
 };
 
@@ -855,11 +824,11 @@ fn checkNamed(form: *runtime.Instance, internal: *InternalState) void {
     const named = &internal.named;
     const document = dom.live_collections.nodeDocument(form) orelse return;
     const version = dom.live_collections.treeVersion(document) orelse return;
-    if (named.checked_at == version) return;
+    if (named.checked_at == version or !dom.refcount.comparesForms(document)) return;
     named.checked_at = version;
     var arena = std.heap.ArenaAllocator.init(form.ctx.allocator);
     defer arena.deinit();
-    const walk = Walk.of(form, arena.allocator()) catch return;
+    const walk = Walk.of(form_associated.heldByAsking(form), arena.allocator()) catch return;
     invariant.assert(walk.map.count() == named.map.count(), @src());
     var found = walk.map.iterator();
     while (found.next()) |now| {
@@ -960,10 +929,8 @@ fn validateControls(form: *runtime.Instance) !bool {
         for (invalid.items) |held| held.release();
         invalid.deinit(allocator);
     }
-    const root = form_associated.rootOf(form);
-    var node: ?*runtime.Instance = root;
-    while (node) |element| : (node = nextInTree(element, root, false)) {
-        if (form_associated.formOwner(element) != form) continue;
+    var controls = form_associated.heldBy(form);
+    while (controls.next()) |element| {
         if (form_associated.isFormAssociatedCustom(element)) {
             const internals = try @import("dom").custom_elements.ensureInternals(element);
             if (!(try interfaces.ElementInternals.get_willValidate(internals))) continue;
@@ -1062,14 +1029,11 @@ fn resetForm(form: *runtime.Instance) anyerror!void {
         for (controls.items) |control| if (control == .held) control.held.release();
         controls.deinit(allocator);
     }
-    const root = form_associated.rootOf(form);
-    var node: ?*runtime.Instance = root;
-    while (node) |n| : (node = nextInTree(n, root, false)) {
-        if (!form_associated.isElement(n)) continue;
+    var elements = form_associated.heldBy(form);
+    while (elements.next()) |n| {
         const resettable = form_associated.isInput(n) or form_associated.isSelect(n) or
             form_associated.isTextArea(n) or n.stateAs(interfaces.HTMLOutputElement.State) != null or form_associated.isFormAssociatedCustom(n);
         if (!resettable) continue;
-        if (form_associated.formOwner(n) != form) continue;
         if (realm.hasEngine()) {
             const held = try engine.retainValue(realm, .{ .instance = n });
             controls.append(allocator, .{ .held = held }) catch |err| {
@@ -1216,13 +1180,9 @@ fn constructEntryList(allocator: std.mem.Allocator, form: *runtime.Instance, sub
     errdefer freeEntries(allocator, &entries);
 
     // 3, 5. The submittable elements whose form owner is form, in tree order.
-    // A control can be associated from anywhere in the form's tree through
-    // its form attribute, so the whole tree is walked.
-    const root = form_associated.rootOf(form);
-    var next: ?*runtime.Instance = root;
-    while (next) |field| : (next = nextInTree(field, root, false)) {
-        if (!form_associated.isElement(field) or !isSubmittable(field)) continue;
-        if (form_associated.formOwner(field) != form) continue;
+    var held = form_associated.heldBy(form);
+    while (held.next()) |field| {
+        if (!isSubmittable(field)) continue;
         try appendFieldEntries(allocator, &entries, field, submitter, encoding);
     }
 
@@ -1560,12 +1520,8 @@ fn submit(form: *runtime.Instance, submitter: *runtime.Instance, options: Submit
         // HTML form submission step 5.3, before constraint validation:
         // every owned input/select/textarea, including barred controls.
         // No script runs during this owner-state-only traversal.
-        const root = form_associated.rootOf(form);
-        var node: ?*runtime.Instance = root;
-        while (node) |element| : (node = nextInTree(element, root, false)) {
-            if (form_associated.formOwner(element) == form)
-                try @import("dom").form_controls.setUserValidity(element, true);
-        }
+        var held = form_associated.heldBy(form);
+        while (held.next()) |element| try @import("dom").form_controls.setUserValidity(element, true);
         const no_validate = hasAttribute(form, "novalidate") or
             (submitter != form and hasAttribute(submitter, "formnovalidate"));
         if (!no_validate and !(try validateControls(form))) return;

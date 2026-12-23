@@ -37,16 +37,13 @@ pub fn isSequentialRepresentative(element: *runtime.Instance) bool {
     if (name.len == 0) return true;
     // The caller already established this element's sequential eligibility.
     if (interfaces.HTMLInputElement.get_checked(element) catch false) return true;
-    const root = associated.rootOf(element);
-    const owner = associated.formOwner(element);
     const document = interfaces.Node.get_ownerDocument(element) catch null;
     const designated = if (document) |doc| focus.designatedAreaOf(doc) else null;
     var first: ?*runtime.Instance = null;
     var focused: ?*runtime.Instance = null;
-    var node: ?*runtime.Instance = root;
-    while (node) |candidate| : (node = associated.nextInTree(candidate, root, false)) {
-        if (!isRadio(candidate) or !std.mem.eql(u8, nameOf(candidate), name) or
-            associated.formOwner(candidate) != owner) continue;
+    var owned = associated.ownedAs(element);
+    while (owned.next()) |candidate| {
+        if (!isRadio(candidate) or !std.mem.eql(u8, nameOf(candidate), name)) continue;
         if (!focus.isFocusableArea(candidate)) continue;
         if (candidate == designated) focused = candidate;
         if ((focus.tabindexValue(candidate) orelse 0) < 0) continue;

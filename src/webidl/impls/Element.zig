@@ -784,7 +784,7 @@ pub fn direct_tagName(element: *const dom.NodeBase) error{AskGeneric}![]const u8
     const name = dom.element_data.ofElement(element).name;
     if (!name.isHtml()) return name.tagName(false);
     const document = element.documentBase() orelse return error.AskGeneric;
-    const html = document.child_facts.html_document;
+    const html = document.child_facts.of_type.html_document;
     if (comptime @import("builtin").mode == .debug) invariant.assert(html == (dom.document_internals.getDocumentType(document.instance()) == .html), @src());
     return name.tagName(html);
 }
