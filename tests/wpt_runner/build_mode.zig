@@ -219,6 +219,27 @@ pub fn checkLinkTimeOptimization(w: *std.Io.Writer, executables: []const LinkedE
     return problems;
 }
 
+/// A module that a program got after build.zig's addProgram had read the
+/// program's modules.
+pub const LateModule = struct {
+    build: []const u8,
+    /// Its import name.
+    module: []const u8,
+};
+
+/// The modules that came too late: one line each. Returns how many.
+///
+/// Zig keeps the graph it reads first of a program's modules
+/// (`std.Build.Module.getGraph`), and a program whose link is a step of its own
+/// is read when it is made. A module it imports after that is compiled into it
+/// and in nobody's list of what to make first, so its generated file is not
+/// there: the production WPT runner's options, and its build stopped with
+/// "attempt to use null value" (GitHub #970).
+pub fn checkLateModules(w: *std.Io.Writer, late: []const LateModule) std.Io.Writer.Error!usize {
+    for (late) |module| try w.print("{s} got the module {s} after build.zig's addProgram had read its modules, so no step would make what it needs; import it before\n", .{ module.build, module.module });
+    return late.len;
+}
+
 /// One of Crane's own modules in one build, as build.zig finds it: the mode it
 /// is compiled in - its own, or its program's root's where it names none - and
 /// the one the build's modes say (`RunnerModes.crane_modules`).
@@ -961,6 +982,18 @@ test "the link-time check names each executable that is not linked as its modes 
         \\crane is optimized at its link by a child of the process that compiles it, which keeps the compile's memory until the link ends; build.zig's addProgram makes the link a step of its own
         \\wpt_runner is linked with link-time optimization none; its modes say full
         \\wpt_runner_bug_finding is linked with link-time optimization thin; its modes say none
+        \\
+    , out.written());
+}
+
+test "a module that a program got too late is named, with its build" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try testing.expectEqual(@as(usize, 0), try checkLateModules(&out.writer, &.{}));
+    try testing.expectEqualStrings("", out.written());
+    try testing.expectEqual(@as(usize, 1), try checkLateModules(&out.writer, &.{.{ .build = "wpt_runner", .module = "wpt_options" }}));
+    try testing.expectEqualStrings(
+        \\wpt_runner got the module wpt_options after build.zig's addProgram had read its modules, so no step would make what it needs; import it before
         \\
     , out.written());
 }
