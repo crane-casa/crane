@@ -23375,12 +23375,18 @@ struct ArrayBufferTransferData {
 /// primitives (sub-deserializations with ReadValue) and returns its wrapper
 /// as a Global the caller disposes; or nullptr with an exception pending.
 ///
-/// `data` is handed back to both: the host's state for this one
+/// `refuse` throws the "DataCloneError" DOMException for what V8 itself cannot
+/// clone, with `length` bytes of UTF-8 for its message: the binding makes it,
+/// as every DOMException, of the current realm's own interface. It runs that
+/// interface's constructor, so only a serialization asks it.
+///
+/// `data` is handed back to all three: the host's state for this one
 /// serialization (its realm, forStorage).
 struct HostObjectSteps {
     bool (*write)(void* data, Global<Value>* object, ValueSerializer* serializer);
     Global<Value>* (*read)(void* data, ValueDeserializer* deserializer);
     void* data;
+    void (*refuse)(void* data, const char* message, size_t length);
 };
 // ---- end lane: serializable ----
 
@@ -23617,24 +23623,13 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
     void SetSerializer(ValueSerializer* serializer) { serializer_ = serializer; }
 
     void ThrowDataCloneError(Local<String> message) override {
-        Local<Context> context = isolate_->GetCurrentContext();
-        if (!context.IsEmpty()) {
-            Local<Value> ctor;
-            if (context->Global()
-                    ->Get(context, String::NewFromUtf8Literal(isolate_, "DOMException"))
-                    .ToLocal(&ctor) &&
-                ctor->IsFunction()) {
-                Local<Value> args[] = {message, String::NewFromUtf8Literal(isolate_, "DataCloneError")};
-                Local<Object> exception;
-                if (ctor.As<Function>()->NewInstance(context, 2, args).ToLocal(&exception)) {
-                    isolate_->ThrowException(exception);
-                    return;
-                }
-            }
+        if (host_ != nullptr && host_->refuse != nullptr) {
+            String::Utf8Value text(isolate_, message);
+            host_->refuse(host_->data, *text ? *text : "", *text ? static_cast<size_t>(text.length()) : 0);
+            if (isolate_->HasPendingException()) return;
         }
-        // No DOMException to construct (a context without the interface): the
-        // message still says what failed. ThrowException replaces anything the
-        // lookup above left pending.
+        // No host, or one with no memory for the exception: the message still
+        // says what failed.
         isolate_->ThrowException(Exception::Error(message));
     }
 
@@ -23728,18 +23723,10 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
     SerializationAttachments attachments_;
 };
 
-/// Throw HTML's "DataCloneError" DOMException in the current context, with
-/// `message` - what the host's steps throw when a platform object cannot be
-/// (de)serialized. The same exception DataCloneErrorDelegate throws.
-static void throwDataCloneErrorIn(Isolate* isolate, Local<String> message) {
-    DataCloneErrorDelegate thrower(isolate);
-    thrower.ThrowDataCloneError(message);
-}
-
 /// A deserialization failure, thrown WITHOUT running script. V8 deserializes
 /// inside a DisallowJavascriptExecutionScope (value-serializer.cc,
 /// ValueDeserializer::ReadObject), and constructing the DOMException through
-/// its JavaScript constructor (as DataCloneErrorDelegate does when
+/// its JavaScript constructor (as HostObjectSteps' `refuse` does when
 /// serializing) runs the binding's constructor callback, which runs script -
 /// a V8 fatal error ("Invoke in DisallowJavascriptExecutionScope"). Every
 /// caller of a deserialization catches the exception (TryCatch) and reports
@@ -24335,20 +24322,6 @@ Global<Value>* v8_ValueDeserializer_ReadValue(ValueDeserializer* deserializer) {
     Local<Value> value;
     if (!deserializer->ReadValue(context).ToLocal(&value)) return nullptr;
     return trackHandle(new Global<Value>(isolate, value));
-}
-
-/// Throw a "DataCloneError" DOMException with `message` in the current
-/// context, as the serializer's delegate does. For a SERIALIZATION only: it
-/// runs the DOMException constructor, which a deserialization forbids (use
-/// v8_ThrowDeserializationError there).
-void v8_ThrowDataCloneError(const char* message, size_t length) {
-    Isolate* isolate = Isolate::GetCurrent();
-    HandleScope handle_scope(isolate);
-    Local<String> text;
-    if (!String::NewFromUtf8(isolate, message, NewStringType::kNormal, static_cast<int>(length)).ToLocal(&text)) {
-        text = String::NewFromUtf8Literal(isolate, "A value could not be cloned.");
-    }
-    throwDataCloneErrorIn(isolate, text);
 }
 
 /// Abort a DESERIALIZATION with `message`, running no script (see

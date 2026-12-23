@@ -1,5 +1,5 @@
 //! A value that cannot be cloned is told with a "DataCloneError" DOMException of the realm whose function was asked (HTML
-//! 2.7.3 StructuredSerializeInternal, steps 20 and 23; Web IDL 2.8.2 "throw a DOMException": in the current realm). It is
+//! 2.7.4 StructuredSerializeInternal, steps 6 and 21 to 24; Web IDL 2.8: thrown in the current realm). It is
 //! that realm's own DOMException: not what the page has put under the name since, and not the one of the document that the
 //! frame shows by then.
 //!
