@@ -252,6 +252,16 @@ test "the names of SVG's and MathML's that a document prepares elements of are t
     try testing.expectEqual(9, steps);
 }
 
+test "an SVG animation element takes a style that script gives it, as any other element does" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(setup);
+    // Its type is told of every attribute that changes, which the writer of a style attribute has to know.
+    try fixture.expectOk(
+        \\['animate', 'animateMotion', 'animateTransform', 'set', 'feImage', 'use', 'rect'].map((name) => { const e = doc.createElementNS(SVG, name); e.style.color = 'red'; e.style.color = 'blue'; return e.getAttribute('style'); }).every((text) => text === 'color: blue;') ? 'ok' : 'no'
+    );
+}
+
 /// What an element counts in.
 const Figures = struct {
     nodes: usize,
