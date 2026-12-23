@@ -193,3 +193,33 @@ test "bst598 values: an element whose style is written thousands of times is one
     try testing.expectEqual(whole, platform.adapter.layoutFullPasses(layout));
     try testing.expect(platform.adapter.layoutPasses(layout) > passes + 10);
 }
+
+test "bst598 values: what a page builds outside the document is nothing to its layout, and what it inserts is laid out as it is" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const page = try Page.open(testing.allocator);
+    defer page.close();
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const layout = html.platform_state.of(realm) orelse return error.NoPlatform;
+    try page.expect("String(box.offsetWidth)", "100");
+    const whole = platform.adapter.layoutFullPasses(layout);
+    const passes = platform.adapter.layoutPasses(layout);
+    try page.run(
+        \\globalThis.below = () => box.getBoundingClientRect().top - document.body.getBoundingClientRect().top;
+        \\globalThis.rows = document.createElement('section');
+        \\for (let i = 0; i < 800; i++) {
+        \\  const row = document.createElement('div'), text = document.createTextNode('row');
+        \\  row.style.width = i + 'px'; row.style.height = '1px'; row.className = 'row'; row.title = 'row ' + i;
+        \\  row.append(text); text.data = 'row ' + i; rows.append(row);
+        \\}
+    );
+    try page.expect("String(box.offsetWidth)", "100");
+    // An element of the document is one of it still when another moves outside.
+    try page.expect("s.width = '99px'; rows.firstChild.style.width = '7px'; String(box.offsetWidth)", "99");
+    try testing.expectEqual(passes + 1, platform.adapter.layoutPasses(layout));
+    try page.expect("document.body.append(rows); [rows.firstChild.offsetWidth, rows.lastChild.offsetWidth, rows.offsetHeight].join()", "7,799,800");
+    // Changed while it was out, and in the document again.
+    try page.expect("rows.remove(); rows.firstChild.style.width = '8px'; rows.lastChild.remove(); document.body.prepend(rows); [rows.firstChild.offsetWidth, rows.offsetHeight, below()].join()", "8,799,799");
+    try page.expect("rows.remove(); rows.firstChild.firstChild.data = 'x'; rows.firstChild.style.width = ''; String(below())", "0");
+    try page.expect("other.append(rows.firstChild); String(other.firstElementChild.offsetWidth === other.offsetWidth)", "true");
+    try testing.expectEqual(whole, platform.adapter.layoutFullPasses(layout));
+}
