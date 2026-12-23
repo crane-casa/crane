@@ -132,6 +132,8 @@ pub const v8_layout = @import("v8_layout.zig");
 /// no handles.
 pub extern fn v8_FunctionCallbackInfo_DebugArgument(info: *const FunctionCallbackInfo, index: c_int) usize;
 pub extern fn v8_FunctionCallbackInfo_DebugArgumentInt32(info: *const FunctionCallbackInfo, index: c_int, out: *i32) bool;
+/// Whether the call runs in the realm whose context `context` holds (v8_layout.zig runsInContext).
+pub extern fn v8_FunctionCallbackInfo_RunsInContext(info: *const FunctionCallbackInfo, context: *const Context) bool;
 /// v8_layout.Nullish's values, then 4 for false and 5 for true.
 pub extern fn v8_FunctionCallbackInfo_DebugArgumentKind(info: *const FunctionCallbackInfo, index: c_int) c_int;
 pub extern fn v8_FunctionCallbackInfo_DebugArgumentIs(info: *const FunctionCallbackInfo, index: c_int, handle: *Value) bool;
@@ -3871,10 +3873,10 @@ pub extern fn v8_Isolate_NodeWrappers(isolate: *Isolate) ?*anyopaque;
 /// The isolate's record takes `registry` over, and its node anchors'
 /// registry is made on its C++ heap: `collected` is told the slot of each
 /// node wrapper whose anchor a collection found dead (in its atomic pause:
-/// it writes the slot empty and records the release), `dropped` first of each
-/// a young collection drops, its slot emptied (whether the wrapper's reference
-/// went there and then: `collected` hears of the others), `drain` releases what
-/// was recorded (after the collection), `end` is the registry's end at the
+/// it writes the slot empty and records the release), `dropped` of each a young
+/// collection drops, its slot emptied (whether the release was recorded there
+/// too, and did not go in place), `drain` releases what was recorded (after the
+/// collection), `end` is the registry's end at the
 /// start of v8_Isolate_Dispose, `instance_of` the instance of the node whose
 /// slot it is given (a node wrapper's unwrap). False for an isolate with no
 /// record or no C++ heap.
@@ -3882,7 +3884,7 @@ pub extern fn v8_Isolate_SetNodeWrappers(
     isolate: *Isolate,
     registry: *anyopaque,
     collected: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
-    dropped: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) bool,
+    dropped: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
     drain: *const fn (registry: ?*anyopaque) callconv(.c) void,
     end: *const fn (registry: ?*anyopaque) callconv(.c) void,
     instance_of: *const fn (slot: ?*anyopaque) callconv(.c) ?*anyopaque,
@@ -3904,6 +3906,9 @@ pub extern fn v8_NodeWrapper_Attach(isolate: *Isolate, box: *Object, slot: *anyo
 /// by the slot alone when this returns - no Global is made. The isolate has
 /// wrapped a node before (its anchors' registry stands). It cannot fail.
 pub extern fn v8_NodeWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, slot: *anyopaque) void;
+/// `v8_NodeWrapper_MakePlain` in a callback V8 called, whose handle scope has
+/// the one handle it makes.
+pub extern fn v8_NodeWrapper_MakePlainInCallback(isolate: *Isolate, prepared: *const Object, slot: *anyopaque) void;
 /// The prepared object `context`'s realm keeps of the interface with
 /// registration index `interface_index`, by a WEAK handle: OWNED
 /// (v8_Object_Dispose), empty once the collector took the context. Null when
@@ -3983,6 +3988,11 @@ pub extern fn v8_test_NodeWrappers_Dropped(isolate: *Isolate) u64;
 /// TryResetRoot - from any thread - so far. It answers false and touches no
 /// node (v8_wrapper.cpp NodeWrapperRootsHandler); the linked V8 never calls it.
 pub extern fn v8_test_NodeWrappers_TryResetRootCalls(isolate: *Isolate) u64;
+
+/// tests/v8: what the roots handler asks at every dropped wrapper, and stops
+/// the process on: whether the caller runs on `isolate`'s own thread. From any
+/// thread.
+pub extern fn v8_test_NodeWrappers_OnTheirThread(isolate: *Isolate) bool;
 
 /// A node's wrapper dropped as a young-generation collection drops one it
 /// found unreachable and unmodified, with no collection run
@@ -4674,8 +4684,9 @@ pub extern fn v8_RealmScope_Leave(scope: *RealmScope) void;
 /// The realm scopes `isolate` ever made, which is its deepest nesting: tests.
 pub extern fn v8_Debug_RealmScopesMade(isolate: *Isolate) u64;
 /// How many contexts the isolate's realm scopes entered: an entry into a realm
-/// that is the current and the entry one already enters none. Debug C++ only,
-/// 0 otherwise. For the tests.
+/// that is the current and the entry one already enters none. The builds that
+/// test count them (engine_build_protocol.zig `LinkRequest.for_tests`); 0 in
+/// Crane as it ships.
 pub extern fn v8_Debug_RealmContextsEntered(isolate: *Isolate) u64;
 
 // ============================================================================

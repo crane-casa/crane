@@ -279,6 +279,14 @@ pub const Gate = struct {
         return true;
     }
 
+    /// Whether an idle loop's release would start now: what goes for its
+    /// sake goes then alone (EventLoop.releaseMemoryWhenIdle). Another loop
+    /// may still claim the record first; what went meanwhile is part of that
+    /// one's release or of the next.
+    pub fn idleReleaseMayStart(self: Gate) bool {
+        return self.source.now(self.source.context) >= self.hold.not_before_ns.load(.acquire);
+    }
+
     /// How many releases started through this gate's record have ended.
     pub fn count(self: Gate) u64 {
         return self.hold.releases.load(.monotonic);

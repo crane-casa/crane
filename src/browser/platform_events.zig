@@ -359,6 +359,7 @@ pub const PlatformEvents = struct {
     /// by the heap's quarantine until the task ends.
     fn collect(data: ?*anyopaque) void {
         const loop: *EventLoop = @ptrCast(@alignCast(data.?));
+        loop.letGoOfCaches();
         engine.notifyMemoryPressure(loop.agent, .critical);
     }
 

@@ -56,6 +56,12 @@
 //! bytes less than the 128-byte block of 128 and of 120; 96 after lane nm3's
 //! item c (no EventTarget level, above), an exact 96-byte arena block.
 //!
+//! Since lane parse2's part C (GitHub #680) a node is ONE block of the heap: its
+//! Instance and the Instance's stamp (32 bytes: runtime.heap.node_head_bytes),
+//! then its State. A div's is 144 bytes and a Text's 128, exact both, where the
+//! State's block and a slot of 32 bytes were two. The sizes pinned below are the
+//! States'.
+//!
 //! NodeBase, and Node's and Element's embedded states, are pinned here too
 //! since lane nm1: perf2b5_node_layout_test.zig, perf2b6_node_layout_test.zig,
 //! nd1_text_data_layout_test.zig, perf3e1_text_slottable_test.zig and
@@ -152,11 +158,12 @@ test "an element's, a Text's and a Comment's one block, whole and generated" {
     if (wrong != 0) return error.SizePinMoved;
 }
 
-test "a div's and a Text's block is an exact-size arena block" {
+test "a div's and a Text's block is an exact-size block, its Instance included" {
     inline for (.{ interfaces.HTMLDivElement.State, interfaces.Text.State }) |S| {
-        const held = runtime.ArenaAllocator.heldBytes(@sizeOf(S), @alignOf(S));
-        if (held - @sizeOf(S) >= 16) {
-            std.debug.print("{s}: {d} bytes in a {d}-byte block\n", .{ @typeName(S), @sizeOf(S), held });
+        const held = runtime.SlabAllocator.nodeBytes(@sizeOf(S), @alignOf(S));
+        const whole = runtime.heap.node_head_bytes + @sizeOf(S);
+        if (held - whole >= 16) {
+            std.debug.print("{s}: {d} bytes in a {d}-byte block\n", .{ @typeName(S), whole, held });
             return error.NotExactSize;
         }
     }

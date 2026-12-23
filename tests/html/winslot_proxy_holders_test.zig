@@ -52,7 +52,7 @@ fn frameWithHolders(page: helpers.Page) !helpers.Held {
 const describe =
     \\(proxy) => [holders.view.view, holders.posted.source, holders.constructed.source].map(v => {
     \\  if (v === null) return 'null';
-    \\  if (v && v.id === 'impostor') return 'IMPOSTOR';
+    \\  if (v && v.type === 'impostor') return 'IMPOSTOR';
     \\  if (proxy !== undefined && v === proxy) {
     \\    let text; try { text = v.document.body.textContent; } catch (e) { text = e.name; }
     \\    return 'proxy:' + text + ':' + v.closed;

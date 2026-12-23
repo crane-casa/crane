@@ -210,7 +210,17 @@ pub fn createKnownHtml(document: *runtime.Instance, which: core.element_interfac
         .registry = .{ .explicit = registry },
         .synchronous = true,
     }, .uncustomized);
+    prepare(document, which, local_name, element);
     return element;
+}
+
+/// `document`'s next element of the name `local_name` is made as `element` was (dom.prepared_elements).
+noinline fn prepare(document: *runtime.Instance, which: core.element_interface.ElementInterface, local_name: []const u8, element: *const runtime.Instance) void {
+    const names = core.tag_name_intern;
+    const tag = names.htmlTagPlace(local_name) orelse return;
+    switch (which) {
+        inline else => |interface| dom.prepared_elements.learn(document, tag, names.html_tag_names.len, @field(interfaces, @tagName(interface)), element),
+    }
 }
 
 pub const Interface = enum { appropriate, autonomous, unknown };

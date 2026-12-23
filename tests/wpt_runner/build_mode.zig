@@ -69,6 +69,12 @@ pub const RunnerModes = struct {
     /// fault at address 0, not a trap; the bug-finding build still names the
     /// check.
     engine_headers_checked: bool = true,
+    /// Whether the engine adapter keeps the counts that only a test or the
+    /// memory benchmark reads (engine_build_protocol.zig
+    /// `LinkRequest.for_tests`, GitHub #650). The release builds do not: they
+    /// are instructions of every wrapper that nothing in Crane as it ships
+    /// reads. No check goes with them.
+    engine_for_tests: bool = true,
 
     /// Whether the runner needs C libraries of its own. The shared graph's
     /// are built in `optimize` (-Doptimize's mode) at Zig's default sanitizer
@@ -324,7 +330,8 @@ pub const Release = enum { safe, fast };
 ///
 /// Both are optimized at link time (`RunnerModes.linkTimeOptimization`), and
 /// both leave the C sanitizer's checks out of the engine's own header code,
-/// and of nothing else (`RunnerModes.engine_headers_checked`).
+/// and of nothing else (`RunnerModes.engine_headers_checked`), and keep no
+/// count that only a test reads (`RunnerModes.engine_for_tests`).
 pub fn releaseRunner(release: Release) RunnerModes {
     const mode: Mode = switch (release) {
         .safe => .ReleaseSafe,
@@ -344,6 +351,7 @@ pub fn releaseRunner(release: Release) RunnerModes {
         // The user's decision of 2026-12-21; no wider without a new one
         // (`RunnerModes.engine_headers_checked`).
         .engine_headers_checked = false,
+        .engine_for_tests = false,
     };
 }
 
@@ -850,6 +858,20 @@ test "the release crane and the production runner compile the engine's header co
     // What the setting is NOT: Crane's own C++ and the C libraries keep the
     // sanitizer their mode has.
     try testing.expectEqual(@as(?std.zig.SanitizeC, .trap), releaseCrane(.safe).modes.sanitize_c);
+}
+
+test "Crane as it ships - the release crane, the production runner, the library - keeps no count that only a test reads; every other build does" {
+    for ([_]?Release{ null, .safe, .fast }) |release| {
+        const crane = releaseCrane(release orelse .safe).modes;
+        try testing.expect(!crane.engine_for_tests);
+        try testing.expect(!releaseLibrary(crane).engine_for_tests);
+        try testing.expect(!runnerBuild(.production, release, null, .Debug, false).modes.engine_for_tests);
+        try testing.expect(runnerBuild(.bug_finding, release, null, .Debug, false).modes.engine_for_tests);
+    }
+    for ([_]Mode{ .Debug, .ReleaseSafe, .ReleaseFast, .ReleaseSmall }) |mode| {
+        try testing.expect(runnerModes(null, mode, true).engine_for_tests);
+        try testing.expect(runnerModes(mode, .Debug, false).engine_for_tests);
+    }
 }
 
 test "the library ships as the release crane does, the engine's header code without the C sanitizer's checks, but is never optimized at link time" {

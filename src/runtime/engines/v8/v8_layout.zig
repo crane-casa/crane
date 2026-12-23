@@ -22,6 +22,7 @@ pub fn MovedReads(comptime moved: Moved) type {
 const reads = reads_mod.Reads(null);
 pub const isolateOf = reads.isolateOf;
 pub const argumentCount = reads.argumentCount;
+pub const runsInContext = reads.runsInContext;
 pub const isolateData = reads.isolateData;
 pub const setIsolateData = reads.setIsolateData;
 pub const receiverAddress = reads.receiverAddress;

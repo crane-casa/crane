@@ -115,6 +115,8 @@ pub const arraybuffer_view = @import("arraybuffer_view.zig");
 
 // Memory allocators
 pub const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
+/// The storage of dead objects of one type, for the next ones of it (GitHub #650).
+pub const DeadStorage = @import("dead_storage.zig").DeadStorage;
 pub const ArenaAllocator = @import("arena_allocator.zig").ArenaAllocator;
 /// The state arena's size classes: the scheme it uses and every scheme's classes
 /// (lane perf2 batch 5; the fallback is one constant away).

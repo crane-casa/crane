@@ -142,6 +142,41 @@ fn counter(page: Page, name: []const u8) !i64 {
     return error.CounterMissing;
 }
 
+test "node650: the thread check of a dropped wrapper knows the agent's thread from every other that runs beside it" {
+    // The check reads the running thread's own register where it can
+    // (v8_wrapper.cpp `runningThread`), so its two answers are asked for: yes
+    // on the agent's thread, before and after the others ran, and no on each
+    // of four others while the agent's thread lives - which is when a wrapper
+    // V8 drops could be reported from one of them.
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    const page = try Page.open(&queue);
+    defer page.close();
+    try testing.expect(ffi.v8_test_NodeWrappers_OnTheirThread(page.isolate()));
+
+    const Asker = struct {
+        isolate: *ffi.Isolate,
+        /// True until the thread has asked, so that one that never ran fails.
+        on_their_thread: bool = true,
+
+        fn ask(self: *@This()) void {
+            self.on_their_thread = ffi.v8_test_NodeWrappers_OnTheirThread(self.isolate);
+        }
+    };
+    var askers: [4]Asker = @splat(.{ .isolate = page.isolate() });
+    var threads: [askers.len]std.Thread = undefined;
+    var started: usize = 0;
+    {
+        defer for (threads[0..started]) |thread| thread.join();
+        for (&threads, &askers) |*thread, *asker| {
+            thread.* = try std.Thread.spawn(.{}, Asker.ask, .{asker});
+            started += 1;
+        }
+    }
+    for (askers) |asker| try testing.expect(!asker.on_their_thread);
+    try testing.expect(ffi.v8_test_NodeWrappers_OnTheirThread(page.isolate()));
+}
+
 test "wr10 F2: a scavenge dropping more than 8 young blocks of node wrappers empties every slot through ResetRoot on the agent's thread, whatever V8's workers offered to TryResetRoot" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();

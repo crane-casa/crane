@@ -1004,9 +1004,27 @@ pub const NodeBase = extern struct {
     /// one young collections leave alone, and nothing waits for one. False is
     /// the safe answer: the long way finds out what there is to do.
     pub inline fn wrapsPlainly(self: *const NodeBase) bool {
-        return self.stands() and !self.traces_held.values and !self.traces_held.waits and
-            !self.rc_flags.destroying and self.wrapper.isEmpty();
+        self.checkBlockNotFreed();
+        // The flags are bytes of one word: one read and one comparison.
+        const word: u64 = @bitCast(@as(*const [8]u8, @ptrCast(&self.node_type)).*);
+        const plainly = word & wraps_plainly.asked == wraps_plainly.answer and self.wrapper.isEmpty();
+        if (comptime builtin.mode == .debug) invariant.assert(plainly == (self.stands() and !self.traces_held.values and
+            !self.traces_held.waits and !self.rc_flags.destroying and self.wrapper.isEmpty()), @src());
+        return plainly;
     }
+
+    /// `wrapsPlainly`'s flags in the word that starts at `node_type`: the bits it asks, and what they are for yes.
+    const wraps_plainly = flags: {
+        var asked: [8]u8 = @splat(0);
+        var answer: [8]u8 = @splat(0);
+        const start = @offsetOf(NodeBase, "node_type");
+        answer[@offsetOf(NodeBase, "live") - start] = node_level_live_bit;
+        asked[@offsetOf(NodeBase, "live") - start] = node_level_live_bit;
+        asked[@offsetOf(NodeBase, "traces_held") - start] = @bitCast(TracesHeld{ .values = true, .waits = true });
+        // A new node's `creator` is set by default: it is not asked.
+        asked[@offsetOf(NodeBase, "rc_flags") - start] = @bitCast(RcFlags{ .destroying = true, .creator = false });
+        break :flags .{ .asked = @as(u64, @bitCast(asked)), .answer = @as(u64, @bitCast(answer)) };
+    };
 
     /// DOM 2.7: the node's event listener list, BY VALUE - the list is the
     /// address of its one block (dom.event_listener_list.List), kept in a

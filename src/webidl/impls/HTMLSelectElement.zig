@@ -47,6 +47,8 @@ pub const InternalState = struct {
     /// The select's insertion and removing steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
     pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps, .attribute_changed = dom.form_controls.select_attribute_steps };
+    /// Nothing is freed for a select whose state nobody asked for: `deinit` below asks the same word.
+    pub const plain_teardown: dom.plain_teardown.Level = .nothing_until_made;
 
     /// The allocator the custom validity message came from: the context's.
     allocator: std.mem.Allocator,

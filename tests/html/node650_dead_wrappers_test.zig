@@ -66,6 +66,8 @@ const plain_kinds = [_]Kind{
     .{ .make = "document.createElement('h1')" },
     .{ .make = "document.createElement('section')" },
     .{ .make = "document.createElement('label')" },
+    .{ .make = "document.createElement('button')" },
+    .{ .make = "document.createElement('select')" },
     .{ .make = "document.createElement('notatag')" },
     .{ .make = "document.createTextNode('t')" },
     .{ .make = "document.createTextNode('a text that is longer than the node has room for in its own words')" },
@@ -96,6 +98,67 @@ fn aloneAndDropped() !void {
 
 test "node650: a lone node script made and looked at is freed where its wrapper's reference goes, never queued" {
     try h.onFreshThread(aloneAndDropped);
+}
+
+fn expectOk(page: h.Page, source: []const u8) !void {
+    const said = try engine.evaluateClassicScriptToString(page.browser.getRealm() orelse return error.NoRealm, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = ignore });
+    defer testing.allocator.free(said);
+    try testing.expectEqualStrings("ok", said);
+}
+
+fn ignore(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
+
+/// A page's own loop: six thousand elements alike, one in each few dozen something else, or something more.
+const alike_but =
+    \\globalThis.odd = [
+    \\  (d) => { d.id = 'x'; }, (d) => { d.append('text'); }, (d) => { kept.push(d); }, (d) => { d.onclick = () => {}; }, (d) => { d.style.color = 'red'; },
+    \\  (d) => { d.classList.add('a'); }, (d) => { if (d.localName !== 'a') d.attachShadow({ mode: 'open' }); }, (d) => { document.createElement('section').append(d); },
+    \\  () => { document.createElement('section'); }, () => { document.createElement('article'); }, () => { inert.createElement('div'); }, () => { document.createElement('button').validity; },
+    \\  () => { document.createElement('button'); }, () => { document.createTextNode('t'); }, () => { document.createElement('notatag'); }, () => { document.createDocumentFragment().append(document.createElement('div')); },
+    \\];
+    \\globalThis.round = (name) => { for (let i = 0; i < 6000; i++) { const d = document.createElement(name); if (i % 37 === 0) odd[(i / 37) % odd.length](d); } };
+;
+
+fn aRunWithOthersInIt() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    try page.run("globalThis.kept = []; globalThis.inert = document.implementation.createHTMLDocument(''); for (const d of [document, inert]) for (const name of ['div', 'a', 'section', 'article', 'button']) { d.createElement(name); d.createElement(name); }");
+    try page.run(alike_but);
+    // An `a` keeps the object of a [SameObject] attribute in its State, a div nothing.
+    for ([_][]const u8{ "round('div');", "round('a');" }) |round| {
+        // The first makes what stays: a style engine's tables, a name's record.
+        try page.run(round);
+        try page.run("kept.length = 0;");
+        try settle(page);
+        const live = liveNodes(page);
+        const memory = page.browser.scope.dom_memory.held();
+        const counts = dom.refcount.documentCounts((try page.node("document")).instance()).?;
+        const referencing = counts.referencing_nodes;
+        const roots = counts.foreign_roots;
+        const holds = counts.foreign_holds;
+        for (0..3) |_| {
+            const before = booksOf(page);
+            try page.run(round);
+            try settle(page);
+            // Those script keeps stand, whole.
+            try expectOk(page, "kept.length > 5 && kept.every((d) => d.localName.length < 4 && d.outerHTML === '<' + d.localName + '></' + d.localName + '>') ? 'ok' : 'kept ' + kept.length");
+            try testing.expect(liveNodes(page) > live and booksOf(page).freed_lone - before.freed_lone > 5500);
+            // One in thirty-seven is something else, and the one after it is asked for itself again.
+            try testing.expect(booksOf(page).freed_alike - before.freed_alike > 5000);
+            try page.run("kept.length = 0;");
+            try settle(page);
+            errdefer std.debug.print("{s} live {d} -> {d}, memory {d} -> {d}\n", .{ round, live, liveNodes(page), memory, page.browser.scope.dom_memory.held() });
+            try testing.expectEqual(live, liveNodes(page));
+            try testing.expectEqual(memory, page.browser.scope.dom_memory.held());
+            try testing.expectEqual(referencing, counts.referencing_nodes);
+            try testing.expectEqual(roots, counts.foreign_roots);
+            try testing.expectEqual(holds, counts.foreign_holds);
+        }
+    }
+}
+
+test "node650: a run of dead elements alike is freed as one, and each among them that is not by itself" {
+    try h.onFreshThread(aRunWithOthersInIt);
 }
 
 /// The words that refuse `node` once its wrapper is gone, which script must have let go of.

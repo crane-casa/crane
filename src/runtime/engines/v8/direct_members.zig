@@ -36,10 +36,24 @@
 //! node and has no wrapper yet, `error.AskGeneric` - has it answer false with nothing done, and the caller runs today's
 //! callback from its first step. So every TypeError, realm and wrap is made by the same code as before.
 //!
-//! A node with no wrapper yet is given one by the generic callback's own conversion (binding_plumbing.returnNewWrapper;
-//! lane sel667 round 6, GitHub #689): `document.querySelector('.menu')` is most often asked once, of an element script has
-//! not seen, and a query run again to answer the same is the dearest read there is. Like a string's, that step is the last
-//! thing the call does.
+//! A node with no wrapper yet is given one (lane sel667 round 6, GitHub #689): `document.querySelector('.menu')` is most
+//! often asked once, of an element script has not seen, and a query run again to answer the same is the dearest read there
+//! is. Its wrapper is a copy of its realm's prepared object, made with no bracket around it (`wrapPlainly`, GitHub #650),
+//! or the generic callback's own conversion's, which takes any object (binding_plumbing.returnNewWrapper). Like a string's,
+//! that step is the last thing the call does.
+//!
+//! A member that MAKES a node (`document.createElement('div')`) is direct too, by its type:
+//!
+//!     fn (node: *const NodeBase, text: *dom.CallText) AskGeneric!*NodeBase
+//!
+//! whose answer is no node's to be null: the node it made, whole, held by its creator's reference, or `error.AskGeneric`
+//! with nothing made. What can say no is asked before it is called (`tryAnswerMade`), and the wrapper is the last thing
+//! the call makes: one that has no memory takes the node with it, and the generic callback throws what it throws. The
+//! wrapper's reference is the creator's, taken over.
+//!
+//! What makes an object for script runs outside the bracket too, but the bracket's end is where an agent frees what
+//! collections found dead and tells its engine what its nodes hold: so while anything is owed there (dom_algorithm.
+//! owesAtReturn) neither a node nor a wrapper is made here, and the bracketed code that makes it pays.
 //!
 //! A string argument is what the argument table keeps of it (string_caches.zig), or is read into the table first; a
 //! longer one is the generic callback's. A string result is found among the kept Strings by its text, or made: the one
@@ -98,6 +112,8 @@ const wrapper_cache = @import("wrapper_cache.zig");
 const node_wrappers = @import("node_wrappers.zig");
 const string_caches = @import("string_caches.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
+const plain_node_wrap = @import("plain_node_wrap.zig");
+const dom_algorithm = @import("dom_algorithm.zig");
 const isolate_templates = @import("isolate_templates.zig");
 
 const NodeBase = dom.NodeBase;
@@ -113,8 +129,43 @@ pub fn declarationName(comptime member: []const u8) []const u8 {
 
 /// Answer the call `info` is with `read`, `Interface`'s direct member. False with nothing done when it cannot.
 pub inline fn answer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) bool {
-    tryAnswer(Interface, read, info) catch return false;
+    if (comptime makesNode(@TypeOf(read))) {
+        tryAnswerMade(Interface, read, info) catch return false;
+    } else tryAnswer(Interface, read, info) catch return false;
     return true;
+}
+
+/// Whether a direct member makes the node it answers: its result is a node it may write, and never null, of a receiver it only
+/// reads. (One that writes its receiver answers with a node it was given.)
+fn makesNode(comptime Read: type) bool {
+    const function = @typeInfo(Read).@"fn";
+    const Result = function.return_type.?;
+    return function.param_types[0].? == *const NodeBase and @typeInfo(Result) == .error_union and @typeInfo(Result).error_union.payload == *NodeBase;
+}
+
+/// Answer the call `info` is, of an operation of `Interface` that makes a node from a name, with `make`.
+///
+/// The optional arguments are the generic callback's, whatever they are: their conversion can run script. So is a node of
+/// another realm than the function's, one of a realm that has ended or is detached (its table is closed), and a call
+/// with something owed at the agent's safe point. None of that is made any different by `make`, which runs no script and
+/// starts no collection; the wrapper's own allocation may, with the node whole and held.
+inline fn tryAnswerMade(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    const isolate = layout.isolateOf(info);
+    if (layout.argumentCount(info) != 1) return error.AskGeneric;
+    const receiver = try nodeReceiver(Interface, isolate, info);
+    const realm = receiver.instance().ctx;
+    if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
+    const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
+    if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
+    const node = try make(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric);
+    // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
+    if (plain_node_wrap.wrapIn(table, isolate, node, node.instance(), .in_a_callback) != null) {
+        invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
+    } else if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
+        dom.node_creation.destroyUninserted(node.instance());
+        return error.AskGeneric;
+    }
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 
 inline fn tryAnswer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
@@ -319,7 +370,10 @@ pub inline fn answerIndexed(comptime Interface: type, comptime Definer: type, co
     comptime std.debug.assert(@TypeOf(item) == *const runtime.Instance);
     if (item.vtable.counted == null) return .ask_generic;
     const slot = node_wrappers.slotOfInstance(@constCast(item)) orelse return .ask_generic;
-    if (!layout.returnPropertyWrapper(info, @ptrCast(slot))) return .ask_generic;
+    if (!layout.returnPropertyWrapper(info, @ptrCast(slot))) {
+        if (!wrapPlainly(isolate, @constCast(item))) return .ask_generic;
+        invariant.assert(layout.returnPropertyWrapper(info, @ptrCast(slot)), @src());
+    }
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return .answered;
 }
@@ -445,6 +499,19 @@ fn returnsWrapper(comptime Result: type) bool {
     };
 }
 
+/// Give `instance`, a node with no wrapper yet that a main-world read met, the one that is a copy of its realm's prepared
+/// object. False, with nothing done, when its wrap is more than a copy or something is owed at a binding's return: the
+/// generic conversion's then. Out of line: the read of a node that has its wrapper is the one to be small.
+noinline fn wrapPlainly(isolate: *ffi.Isolate, instance: *runtime.Instance) bool {
+    return !dom_algorithm.owesAtReturn(isolate) and plain_node_wrap.wrap(isolate, instance, .in_a_callback) != null;
+}
+
+/// `instance`, a node with no wrapper yet whose slot `slot` is, as the call's return value.
+inline fn returnNewNode(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, instance: *runtime.Instance, slot: *const anyopaque) AskGeneric!void {
+    if (wrapPlainly(isolate, instance)) return invariant.assert(layout.returnNodeWrapper(info, slot), @src());
+    if (!binding_plumbing.returnNewWrapper(info, instance)) return error.AskGeneric;
+}
+
 /// The result as the call's return value. Nothing is set for an object with no wrapper yet that is no node.
 inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, value: anytype) AskGeneric!void {
     switch (@TypeOf(value)) {
@@ -455,7 +522,7 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
         ?*const NodeBase, ?*NodeBase => {
             const node = value orelse return layout.returnNull(isolate, info);
             if (layout.returnNodeWrapper(info, &node.wrapper)) return;
-            if (!binding_plumbing.returnNewWrapper(info, node.registeredInstance() orelse return error.AskGeneric)) return error.AskGeneric;
+            try returnNewNode(isolate, info, node.registeredInstance() orelse return error.AskGeneric, &node.wrapper);
         },
         // An object of any kind: a node by its own slot, another by its main-world record - but a realm's global, whose
         // record is a box, or one no main-world cache holds, by the generic conversion.
@@ -464,8 +531,7 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
             if (instance.vtable.counted != null) {
                 const slot = node_wrappers.slotOfInstance(@constCast(instance)) orelse return error.AskGeneric;
                 if (layout.returnNodeWrapper(info, @ptrCast(slot))) return;
-                if (!binding_plumbing.returnNewWrapper(info, @constCast(instance))) return error.AskGeneric;
-                return;
+                return returnNewNode(isolate, info, @constCast(instance), @ptrCast(slot));
             }
             const record = wrapper_cache.mainRecordOf(instance) orelse return error.AskGeneric;
             if (record.bits.boxed or !layout.returnNodeWrapper(info, @ptrCast(&record.wrapper))) return error.AskGeneric;

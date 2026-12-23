@@ -804,8 +804,10 @@ fn ownRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
 /// at a time - and the storage's record is set and cleared only with the
 /// isolate entered (createAgent, forgetAgent), so no clear or free can run
 /// while this reads it. Null on any other thread, before createAgent set it
-/// and after forgetAgent cleared it: the caller asks the registry then.
-pub fn fastRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
+/// and after forgetAgent cleared it: the caller asks the registry then. In line:
+/// two loads and their tests, which a call of its own doubled (47 instructions of
+/// a queueMicrotask()).
+pub inline fn fastRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
     if (ffi.v8_Isolate_GetCurrent() != isolate) return null;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
     const record = storage.agent_record orelse return null;

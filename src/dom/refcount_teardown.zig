@@ -248,8 +248,15 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
     const plain_teardown = @import("plain_teardown.zig");
     const frees = if (queue) |q| q.freesHere() else false;
     var slice: plain_teardown.Slice = if (frees) .beginLone(dead[dead.len - 1].instance) else undefined;
+    // Elements among them leave their storage with their document, for its next ones.
+    const prepared_elements = @import("prepared_elements.zig");
+    if (frees) prepared_elements.openStorage(slice.scope, dead.len);
     var left = dead.len;
     while (left != 0) : (left -= 1) {
+        if (frees and slice.alike) {
+            left -= slice.freeAlike(dead[0..left]);
+            if (left == 0) break;
+        }
         const wrapper = dead[left - 1];
         // Freed, or its teardown begun, since the collection: that teardown
         // let the reference go.
@@ -265,12 +272,14 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
         if (node.wrapper.isEmpty()) runtime.instance_lifecycle.markWrapperGone(wrapper.instance);
         refcount.wrapperRelease(node);
     }
+    if (frees) prepared_elements.closeStorage(slice.scope);
     if (frees and slice.plain != 0) {
         const books = &queue.?.books;
         books.freed_trees += slice.plain;
         books.freed_nodes += slice.plain;
         books.freed_plain += slice.plain;
         books.freed_lone += slice.plain;
+        books.freed_alike += slice.in_a_loop;
         slice.settle();
     }
     return dead.len - left;

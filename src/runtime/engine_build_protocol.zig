@@ -108,6 +108,14 @@ pub const LinkRequest = struct {
     /// own C++, which keeps its checks in every build: leaving those out, or
     /// any other library's, is another decision for the user.
     engine_headers_checked: bool = true,
+    /// Whether the artifact tests Crane: the test executables, the memory
+    /// benchmark, the bug-finding runner - every build but Crane as it ships,
+    /// the production runner and the embeddable library among those. The
+    /// adapter then compiles in what only such a build reads: its counts of
+    /// what one path of its own did. Never a check whose failure would mean
+    /// memory corruption or another realm's data: those stop the process in
+    /// every build (GitHub #650).
+    for_tests: bool = true,
 };
 
 /// A build whose C sanitizer the adapter's own tests check
