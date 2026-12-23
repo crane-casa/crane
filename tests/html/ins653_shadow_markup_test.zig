@@ -89,7 +89,7 @@ fn ofACustomElement(page: Page) !void {
     try expectText(page, "same",
         \\(() => { const xhtml = 'http://www.w3.org/1999/xhtml', texts = ['<tr><td>a</td></tr>b', '<td>a</td>', '<li>a<li>b', '<option>a</option>c', '<p>a<div>b</p>c', 'a &lt; b', '<b><p>x</b>y</p>', '<svg><a></a></svg>', '<x-in><tr></tr></x-in>', '</p>x', '<a><a>y</a></a>', '<!-- c --> <i>'];
         \\for (const [name, like] of [['x-none', 'div'], ['nothing', 'div'], ['p:table', 'table'], ['p:tr', 'tr'], ['p:td', 'td'], ['p:div', 'div'], ['p:x-none', 'div'], ['p:select', 'select'], ['p:textarea', 'textarea'], ['p:script', 'script']])
-        \\  for (const t of texts) { const a = document.createElementNS(xhtml, name), b = document.createElement(like); a.innerHTML = t; b.innerHTML = t; const [x, y] = [a, b].map((e) => new XMLSerializer().serializeToString(e).replace(/^<[^>]*>|<[^>]*>$/g, '')); if (x !== y) return name + ' ' + t + ': ' + x + ' and not ' + y; }
+        \\  for (const t of texts) { const a = document.createElementNS(xhtml, name), b = document.createElement(like); a.innerHTML = t; b.innerHTML = t; const [x, y] = [a, b].map((e) => e.innerHTML); if (x !== y) return name + ' ' + t + ': ' + x + ' and not ' + y; }
         \\return 'same'; })()
     );
 }
