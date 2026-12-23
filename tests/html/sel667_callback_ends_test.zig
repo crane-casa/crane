@@ -1,6 +1,6 @@
-//! What a page's callbacks drop ends as what its scripts drop does (GitHub #986, #973), whoever calls them: a timer, a frame, a promise,
-//! a listener, an observer. tests/v8/sel667_callback_runs_test.zig has the rule - what goes there, in which order, and when its storage
-//! goes - with collections it asks for; here are the browser's own callbacks and V8's own collections.
+//! What a page's callbacks drop ends as what its scripts drop does, a run at a time (GitHub #986, #973), whoever calls them: a timer, a
+//! frame, a promise, a listener, an observer, a filter. tests/v8/sel667_callback_runs_test.zig has the rule - what goes there, in which
+//! order, and what becomes of its storage - with collections it asks for; here are the browser's own callbacks and V8's own collections.
 //!
 //! And a range that dies while the parser runs its page's script goes with the others (GitHub #973): it holds the document, which has
 //! work of its own waiting, a parser or a lifecycle task, and the end of every hold on such a one was looked at by itself.
@@ -19,7 +19,6 @@ fn counter(name: []const u8) !i64 {
 fn everyCaller() !void {
     const page = try h.Page.open();
     defer page.close();
-    const scope = runtime.BrowserScope.ofInstance((try page.node("document")).instance());
     const objects = &((page.browser.event_loop orelse return error.NoEventLoop).deferred_teardown orelse return error.NoQueue).dead_objects;
     try page.run(
         \\document.body.innerHTML = '<p id=p>one<b>two</b></p>';
@@ -46,8 +45,8 @@ fn everyCaller() !void {
         .{ "an observer", "new MutationObserver((_, me) => { me.disconnect(); work(); }).observe(p, { attributes: true }); p.title = 't';" },
         .{ "a filter", "setTimeout(() => document.createTreeWalker(p, 1, () => { work(); return 1; }).nextNode());" },
     }, 1..) |caller, turn| {
-        const before = scope.slab.stats().total_allocated;
         const ends = try counter("plain_object_ends");
+        const runs = try counter("plain_object_runs");
         try page.run(caller[1]);
         while (true) {
             _ = try page.browser.runEventLoopBlocking(20);
@@ -57,19 +56,19 @@ fn everyCaller() !void {
             context.runScript(text) catch continue;
             break;
         }
-        const asked = scope.slab.stats().total_allocated - before;
         const ended = try counter("plain_object_ends") - ends;
-        errdefer std.debug.print("{s}: {d} blocks asked of the heap for 30,000 objects, {d} ended plainly\n", .{ caller[0], asked, ended });
-        // The first two rounds' and, of every other, the newest dead, which are never issued again: less than two thousand of the two kinds.
-        try testing.expect(asked <= 2 * 5000 + 4 * 2000 + 500);
+        const ran = try counter("plain_object_runs") - runs;
+        errdefer std.debug.print("{s}: {d} of 30,000 objects ended with nothing to do, in {d} runs\n", .{ caller[0], ended, ran });
         try testing.expect(ended >= 24_000);
+        // Sixty-four at a time at most: nearly all went in such runs, and those were long.
+        try testing.expect(ran * 64 >= @divTrunc(ended * 3, 4) and ran * 16 <= ended);
     }
     // The loop has nothing to do: none waits for the next one.
     _ = try page.browser.runEventLoopBlocking(20);
     try testing.expectEqual(@as(usize, 0), objects.resting());
 }
 
-test "what a timer, a frame, a promise, a listener, an observer or a filter calls makes its objects in what its dead ones leave" {
+test "what a timer, a frame, a promise, a listener, an observer or a filter calls drops goes a run at a time" {
     try h.onFreshThread(everyCaller);
 }
 
