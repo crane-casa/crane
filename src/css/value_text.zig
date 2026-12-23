@@ -33,14 +33,16 @@ pub const Plain = struct {
     /// It holds src() or image-set(), whose arguments may name a resource.
     images: bool = false,
 
-    /// Null for a text that is not plain, and for one that is a single token
-    /// after a newline (tokenizer.onlyToken answers for any other single one,
-    /// and is asked first).
+    /// Null for a text that is not plain, and for one with a newline before its
+    /// first token, which may be its only one (tokenizer.onlyToken answers for
+    /// any other single one, and is asked first).
     pub fn of(text: []const u8) ?Plain {
-        if (text.len == 0 or kinds[text[0]] == .newline) return null;
+        if (text.len == 0) return null;
         var plain: Plain = .{};
         var depth: usize = 0;
         var i: usize = 0;
+        while (i < text.len and (text[i] == ' ' or text[i] == '\t')) i += 1;
+        if (i < text.len and kinds[text[i]] == .newline) return null;
         while (i < text.len) {
             switch (kinds[text[i]]) {
                 .name => {
