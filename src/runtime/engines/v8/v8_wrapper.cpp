@@ -13730,6 +13730,16 @@ static Local<Object> newBytesOnHeap(Isolate* isolate, const uint8_t* bytes, size
 /// Below, with the reading of arguments.
 static bool asciiOnly(const uint8_t* bytes, size_t n);
 
+/// A new Uint8Array of `bytes`, `kMostOnHeap` of them at most, as the call's result, of the function's realm: what a short text becomes that the
+/// caller read where V8 has it. (Its handles go with the callback's.) False, and nothing set, where there is none to be had on V8's heap.
+bool v8_FunctionCallbackInfo_SetReturnFewBytes(const FunctionCallbackInfo<Value>* info, const uint8_t* bytes, size_t length) {
+    if (length > kMostOnHeap) return false;
+    Local<Object> array = newBytesOnHeap(info->GetIsolate(), bytes, length);
+    if (array.IsEmpty()) return false;
+    info->GetReturnValue().Set(array);
+    return true;
+}
+
 /// Argument `index`, a String, as the UTF-8 of a USVString (WebIDL 3.2.12: a lone surrogate is U+FFFD, three bytes as it is itself) in a new
 /// Uint8Array, the call's result, of the function's realm. False, and nothing set, for any other value, and without the memory for it.
 bool v8_FunctionCallbackInfo_SetReturnUtf8(const FunctionCallbackInfo<Value>* info, int index) {

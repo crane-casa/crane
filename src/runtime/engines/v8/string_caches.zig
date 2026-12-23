@@ -301,7 +301,7 @@ inline fn readInPlace(info: *const FunctionCallbackInfo, index: c_int, read: *ff
 ///
 /// Names and ids are 4 to 32 characters: a pair of loads from the two ends, which overlap, has no loop and no tail. The
 /// bytes behind the last one are never touched: in V8's heap they are the next object's.
-inline fn copyAscii(noalias to: [*]u8, noalias from: []const u8) bool {
+pub inline fn copyAscii(noalias to: [*]u8, noalias from: []const u8) bool {
     const length = from.len;
     if (length <= Short.most) return Short.copy(to, from.ptr, length).isAscii();
     const Block = @Vector(16, u8);

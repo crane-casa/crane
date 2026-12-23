@@ -1071,11 +1071,20 @@ pub inline fn answerUtf8(comptime read: anytype, info: *const ffi.FunctionCallba
         const shape: ffi.DictionaryShape = .of(&.{ "read", "written" });
     };
     const done = switch (@typeInfo(@TypeOf(read)).@"fn".return_type.?) {
-        dom.Utf8 => ffi.v8_FunctionCallbackInfo_SetReturnUtf8(info, 0),
+        dom.Utf8 => answerShortUtf8(info) or ffi.v8_FunctionCallbackInfo_SetReturnUtf8(info, 0),
         dom.Utf8Into => ffi.v8_FunctionCallbackInfo_SetReturnUtf8Into(info, &read_and_written.shape),
         else => comptime unreachable,
     };
     if (!done) return error.AskGeneric;
+}
+
+/// `v8_FunctionCallbackInfo_SetReturnUtf8` of a String of a few characters, all ASCII, that V8 has in one piece: nearly every text that a page
+/// encodes is one, and is read where it stands. To look into a String through V8 is a fifth of what such a call costs.
+inline fn answerShortUtf8(info: *const ffi.FunctionCallbackInfo) bool {
+    const characters = layout.oneByteArgument(info, 0) orelse return false;
+    var room: [ffi.most_few_bytes]u8 = undefined;
+    if (characters.len > room.len or !string_caches.copyAscii(&room, characters)) return false;
+    return ffi.v8_FunctionCallbackInfo_SetReturnFewBytes(info, &room, characters.len);
 }
 
 /// Whether `read` reads the characters of its argument (dom.CallCharacters).

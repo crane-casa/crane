@@ -2009,6 +2009,9 @@ pub extern fn v8_FunctionCallbackInfo_ArgumentCharacters(info: *const FunctionCa
 /// into the second, a Uint8Array, with an object of `shape` that says what was read and what was written. False, with nothing done, for
 /// other values (v8_wrapper.cpp).
 pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8(info: *const FunctionCallbackInfo, index: c_int) bool;
+/// `bytes`, `most_few_bytes` at most, in a new Uint8Array as the call's result. False, and nothing set, where the engine has none on its heap.
+pub extern fn v8_FunctionCallbackInfo_SetReturnFewBytes(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: usize) bool;
+pub const most_few_bytes = 64;
 pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8Into(info: *const FunctionCallbackInfo, shape: *const DictionaryShape) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
 /// A new Array of `count` objects as the call's result, of the function's realm: `wrap(data, i)` gives the wrapper of each in turn,
