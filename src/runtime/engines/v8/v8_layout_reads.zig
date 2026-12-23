@@ -716,6 +716,17 @@ pub fn Reads(comptime moved: ?Moved) type {
             return if (isHeapObject(written)) written else null;
         }
 
+        /// The platform object the value an interceptor was given is the own wrapper of (`wrappedOf`): `value` is its
+        /// `Local<Value>`, read as `writtenObject` reads it.
+        pub inline fn wrappedLocal(isolate: *Isolate, value: *const ffi.Value) Wrapped {
+            return wrappedOf(isolate, writtenObject(value) orelse return .none);
+        }
+
+        /// Whether `slot` - a node's wrapper slot, a record's wrapper: a TracedReference - has a wrapper.
+        pub inline fn hasWrapper(slot: *const anyopaque) bool {
+            return load(usize, @intFromPtr(slot), 0) != 0;
+        }
+
         /// `returnNodeWrapper` of an interceptor's call: `ReturnValue::Set(BasicTracedReference)`.
         pub inline fn returnPropertyWrapper(info: *const PropertyCallbackInfo, slot: *const anyopaque) bool {
             const location = load(usize, @intFromPtr(slot), 0);

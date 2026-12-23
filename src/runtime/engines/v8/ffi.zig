@@ -951,6 +951,36 @@ pub extern fn v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
     descriptor: ?IndexedPropertyDescriptorCallback,
 ) void;
 
+/// `v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner` of a list, with what list_arrays.zig answers.
+pub extern fn v8_ObjectTemplate_SetIndexedPropertyHandlerOfList(
+    self: *ObjectTemplate,
+    getter: IndexedPropertyGetterCallback,
+    setter: ?IndexedPropertySetterCallbackIntercepted,
+    query: ?IndexedPropertyQueryCallback,
+    deleter: ?IndexedPropertyDeleterCallback,
+    enumerator: ?IndexedPropertyEnumeratorCallback,
+    definer: ?IndexedPropertyDefinerCallback,
+    descriptor: ?IndexedPropertyDescriptorCallback,
+    index_of: ?IndexedPropertyIndexOfCallback,
+    iterable_to_list: ?IndexedPropertyIterableToListCallback,
+) void;
+
+/// v8::IndexedPropertyIndexOfCallback: the first index in `[start, end)` whose property is `value`, or 2^32 - 1; `length` comes as
+/// what script read and goes as how many properties the object answered for.
+pub const IndexedPropertyIndexOfCallback = *const fn (value: *const Value, start: u32, end: u32, length: *u32, info: *const PropertyCallbackInfo) callconv(.c) u32;
+
+/// v8::IndexedPropertyIterableToListCallback: returns an Array of all the object's indexed properties, or throws.
+pub const IndexedPropertyIterableToListCallback = *const fn (info: *const PropertyCallbackInfo) callconv(.c) void;
+
+/// The return value is an Array of the call's realm with the `length` items of the holder; of as many as its `length` says for
+/// `length` -1. `wrappers` names where the wrappers of items from an index on are, at most `room` of them, and stops before one it
+/// has none for: that item is read as script reads it. It makes nothing.
+pub extern fn v8_PropertyCallbackInfo_ReturnList(
+    info: *const PropertyCallbackInfo,
+    length: i64,
+    wrappers: ?*const fn (info: *const PropertyCallbackInfo, from: u32, places: [*]*const anyopaque, room: u32) callconv(.c) u32,
+) void;
+
 /// Called for `delete obj[index]` (WebIDL 3.9.4 [[Delete]] step 1): sets a
 /// boolean return value (setReturnValueBool) and answers kYes, or kNo for an
 /// ordinary delete.
