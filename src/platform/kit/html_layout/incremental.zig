@@ -1080,13 +1080,24 @@ const Pass = struct {
         var it = tree.children(index);
         while (it.next()) |child| {
             if (tree.get(child).node.id != 0) {
-                if (self.unread(child)) try changed.append(self.scratch, tree.get(child).node);
+                if (self.unread(child) and self.lists(index, child)) try changed.append(self.scratch, tree.get(child).node);
                 continue;
             }
             var inner = tree.children(child);
-            while (inner.next()) |grandchild| if (self.unread(grandchild)) try changed.append(self.scratch, tree.get(grandchild).node);
+            while (inner.next()) |grandchild| if (self.unread(grandchild) and self.lists(index, grandchild)) try changed.append(self.scratch, tree.get(grandchild).node);
         }
         for (changed.items) |node| if (try self.changedKind(node)) try self.remade.put(self.scratch, node);
+    }
+
+    /// Whether the node of `child`, a box of `index`'s level, is in that level
+    /// still. One that the batch put elsewhere is read there, by its own
+    /// report, and its box here goes with the level's old ones.
+    fn lists(self: *Pass, index: Index, child: Index) bool {
+        if (!self.lists_moved) return true;
+        // Past display: contents elements, whose children are in it.
+        var up = self.reader.parent(self.tree.get(child).node);
+        while (self.tree.contents.contains(up.id)) up = self.reader.parent(up);
+        return self.tree.of(up) == index;
     }
 
     /// `restyled` and `attributed`, of the reports there are by now.
@@ -1247,8 +1258,11 @@ const Pass = struct {
         // now) reads another parent: laid out again.
         var parent_it = parents.iterator();
         while (parent_it.next()) |entry| {
-            if (reusable.contains(tree.get(entry.key_ptr.*).node.id)) continue;
-            if (tree.get(entry.key_ptr.*).parent != entry.value_ptr.*) tree.get(entry.key_ptr.*).flags.needs_layout = true;
+            const child = tree.get(entry.key_ptr.*);
+            // Not linked again, and freed: marked, it would be laid out as a
+            // box with no parent, which is the whole document's to do.
+            if (child.flags.free) continue;
+            if (child.parent != entry.value_ptr.*) child.flags.needs_layout = true;
         }
         try self.markLayout(index);
         if (moved) {
