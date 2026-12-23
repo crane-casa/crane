@@ -14,6 +14,7 @@
 //! condition: no site missed).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const dom = @import("dom");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -151,8 +152,8 @@ fn renderingUpdateCountsAsRendering() !void {
         \\globalThis.frameRan = false;
         \\requestAnimationFrame(() => { globalThis.frameRan = true; });
     );
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(globalThis.frameRan)")) {
         _ = try page.browser.runEventLoopBlocking(20);
         const ran = try page.evaluate("String(globalThis.frameRan)");
         defer testing.allocator.free(ran);

@@ -8,6 +8,7 @@
 //! (lazy635_http_page.zig): Crane defers only http(s) frames, as Chrome
 //! does ([ruling lazy635-3]).
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 const lazy_page = @import("lazy635_http_page.zig");
 const dom = @import("dom");
@@ -18,9 +19,9 @@ fn pump(page: *lazy_page.Page, turns: usize) !void {
     while (turn < turns) : (turn += 1) _ = try page.browser.runEventLoopBlocking(5);
 }
 
-fn pumpUntil(page: *lazy_page.Page, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(page: *lazy_page.Page, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try page.browser.runEventLoopBlocking(5);
         const value = try page.evaluate(condition);
         defer std.testing.allocator.free(value);
@@ -65,7 +66,7 @@ fn hiddenFrameWaitsUntilShown() !void {
     // Shown: the next rendering opportunity's step 19 runs its resumption
     // steps, which navigate to its src.
     try page.run("frame.hidden = false");
-    try pumpUntil(page, "loads === 1 && frame.contentDocument.getElementById('p') !== null", 400);
+    try pumpUntil(page, "loads === 1 && frame.contentDocument.getElementById('p') !== null");
     try std.testing.expect(!dom.lazy_load_observer.hasTargets(document(page)));
     // The steps ran once: later frames load nothing more.
     try pump(page, 10);
@@ -86,7 +87,7 @@ fn eagerRunsTheResumptionSteps() !void {
     // the resumption steps run, though the frame is still hidden.
     try page.run("frame.removeAttribute('loading')");
     try std.testing.expect(!dom.lazy_load_observer.hasTargets(document(page)));
-    try pumpUntil(page, "loads === 1 && frame.contentDocument.getElementById('p') !== null", 400);
+    try pumpUntil(page, "loads === 1 && frame.contentDocument.getElementById('p') !== null");
 }
 
 test "a lazy iframe set to eager runs its lazy load resumption steps" {

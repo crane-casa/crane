@@ -13,6 +13,7 @@
 //! own server, never the platform's.
 
 const std = @import("std");
+const give_up = @import("give_up");
 const platform = @import("platform");
 const clock = @import("clock");
 const kit = @import("kit_curl_share");
@@ -312,8 +313,8 @@ pub const Server = struct {
     /// request needs a new one. Returns once they are closed.
     pub fn dropConnections(self: *Server) void {
         _ = self.generation.fetchAdd(1, .acq_rel);
-        var waited: usize = 0;
-        while (self.live.load(.acquire) != 0 and waited < 10_000) : (waited += 1) clock.sleep(std.time.ns_per_ms);
+        const waiting: give_up.Deadline = .default();
+        while (self.live.load(.acquire) != 0 and waiting.on("self.live to be 0")) clock.sleep(std.time.ns_per_ms);
     }
 
     pub fn deinit(self: *Server) void {

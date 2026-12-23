@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const sw = @import("service_worker");
 const Manager = sw.Manager;
@@ -112,11 +113,10 @@ fn run(manager: *Manager, index: usize) !void {
 }
 
 fn drain(sink: *runtime.TaskSink, realm: *Realm, expected: usize) !void {
-    var waited: usize = 0;
+    const waiting: give_up.Deadline = .default();
     while (realm.resolved < expected) {
-        if (waited > 20_000) return error.Timeout;
+        if (!waiting.on("the answers")) return error.Timeout;
         sink.waitForWork(5 * std.time.ns_per_ms);
-        waited += 5;
         try runPosted(sink, std.heap.page_allocator);
     }
 }

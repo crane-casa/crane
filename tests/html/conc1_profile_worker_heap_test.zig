@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const runtime = @import("runtime");
@@ -64,8 +65,8 @@ fn expectOn(host: *BrowserHost, source: []const u8) !void {
 
 /// `source` on `host` until it answers true, for up to 10 s.
 fn waitOn(host: *BrowserHost, source: []const u8) !void {
-    var tries: usize = 0;
-    while (tries < 500) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(host, source)) return;
         std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     }

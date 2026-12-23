@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
@@ -112,7 +113,8 @@ fn openPage(browser: *Browser, url: []const u8) !void {
 /// `source`'s answer once it is not "pending", the Browser's loop running
 /// meanwhile. OWNED by testing.allocator.
 fn waitForString(browser: *Browser, source: []const u8) ![]u8 {
-    for (0..1000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         const answer = try evaluate(browser, source);
         if (!std.mem.eql(u8, answer, "pending")) return answer;
         testing.allocator.free(answer);

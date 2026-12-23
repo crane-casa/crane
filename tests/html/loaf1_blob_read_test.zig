@@ -10,6 +10,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const browser_mod = @import("browser");
@@ -82,7 +83,7 @@ test "a detached frame's Blob methods still read: their promises settle, as in C
         \\proto.arrayBuffer.call(new Blob(["bar"])).then(v => results.detached[1] = String(v.byteLength));
         \\proto.slice.call(new Blob(["foobar"]), 1, 3).text().then(v => results.detached[2] = v);
     );
-    var turns: usize = 0;
-    while (!try truthy(browser, "results.detached.filter(Boolean).length === 3") and turns < 50) : (turns += 1) try loop_settle.settle(browser);
+    const waiting: give_up.Deadline = .default();
+    while (!try truthy(browser, "results.detached.filter(Boolean).length === 3") and waiting.on("results.detached.filter(Boolean).length === 3")) try loop_settle.settle(browser);
     try expectString(browser, "results.detached.join('|')", "foo|3|oo");
 }

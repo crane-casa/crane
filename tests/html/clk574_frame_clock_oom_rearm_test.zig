@@ -202,8 +202,8 @@ const Fixture = struct {
     /// in which it was ends the round) or the loop has nothing left to do.
     fn turnUntilFailedOrIdle(self: *Fixture) !void {
         const event_loop = try self.loop();
-        var turns: usize = 0;
-        while (turns < 10_000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the loop to settle")) {
             _ = event_loop.runOnceBlocking(1);
             if (self.injector.induced) return;
             if (!event_loop.hasPendingWork()) return;
@@ -487,9 +487,9 @@ test "clk574: hasPendingWork is the loop's other work or a clock waiting to arm,
     // Memory out until the clock waits to arm: pending work beside nothing
     // else that memory could run.
     fixture.injector.arm(.from, 0);
-    var turns: usize = 0;
-    while (!clockStalled(event_loop)) : (turns += 1) {
-        if (turns == 1000) return error.ClockNeverStalled;
+    const waiting: give_up.Deadline = .default();
+    while (!clockStalled(event_loop)) {
+        if (!waiting.on("the clock to stall")) return error.ClockNeverStalled;
         _ = event_loop.runOnceBlocking(1);
         try expectSplitHolds(event_loop, "memory out");
     }

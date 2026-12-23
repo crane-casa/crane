@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const runtime = @import("runtime");
@@ -88,8 +89,8 @@ fn runOn(host: *BrowserHost, job: *Job) !void {
 fn openPage(host: *BrowserHost) !void {
     var job: Job = .{ .html = "<!doctype html><body></body>" };
     try runOn(host, &job);
-    var tries: usize = 0;
-    while (tries < 250) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(page_url)) {
         var probe: Job = .{ .source = "location.href === '" ++ page_url ++ "'" };
         try runOn(host, &probe);
         if (probe.result) return;

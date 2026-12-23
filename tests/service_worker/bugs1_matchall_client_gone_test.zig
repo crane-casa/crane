@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const sw = @import("service_worker");
 const Manager = sw.Manager;
@@ -122,12 +123,11 @@ fn runPosted(sink: *runtime.TaskSink, allocator: std.mem.Allocator) !void {
 /// Run what reaches `sink` until `endpoint` heard a matchAll() answer, or 5 s
 /// passed (a promise that never settles): that answer.
 fn settled(sink: *runtime.TaskSink, endpoint: *TestEndpoint) ![]const u8 {
-    var waited: u64 = 0;
+    const waiting: give_up.Deadline = .default();
     while (true) {
         if (endpoint.lastClients()) |line| return line;
-        if (waited >= 5_000) return error.MatchAllNeverSettled;
+        if (!waiting.on("the clients' answer")) return error.MatchAllNeverSettled;
         sink.waitForWork(10 * std.time.ns_per_ms);
-        waited += 10;
         try runPosted(sink, endpoint.allocator);
     }
 }
@@ -143,8 +143,8 @@ fn activate(manager: *Manager, sink: *runtime.TaskSink, allocator: std.mem.Alloc
         .client = .{ .environment = page_environment, .promise = 1 },
         .referrer = "https://example.com/page.html",
     });
-    var waited: u64 = 0;
-    while (waited < 10_000) : (waited += 10) {
+    const activating: give_up.Deadline = .default();
+    while (activating.on("the worker to be activated")) {
         var match = (try manager.match(allocator, "https://example.com", "https://example.com/page.html")) orelse {
             sink.waitForWork(10 * std.time.ns_per_ms);
             try runPosted(sink, allocator);

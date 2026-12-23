@@ -11,6 +11,7 @@
 //! ends a started hyperlink audit transport", when a ping was cancelled with
 //! its document; lane flakes8 turned it around with the ruling.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 
 test "window stop leaves a started hyperlink audit transport in flight: a ping is a keepalive request (ruling flakes8-1)" {
@@ -51,9 +52,9 @@ test "window stop leaves a started hyperlink audit transport in flight: a ping i
             try std.testing.expectEqual(transfers_before + 1, scheduler.inFlight());
             // Refused when the network pumps: over, and nothing is left in
             // flight. Bounded only to stop a test that never gets there.
-            var turns: usize = 0;
-            while (fetches.inFlight() != before) : (turns += 1) {
-                if (turns >= 3_000) return error.PingNeverEnded;
+            const waiting: give_up.Deadline = .default();
+            while (fetches.inFlight() != before) {
+                if (!waiting.on("the ping to end")) return error.PingNeverEnded;
                 _ = try browser.runEventLoopBlocking(10);
             }
             try std.testing.expectEqual(transfers_before, scheduler.inFlight());

@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -31,7 +32,8 @@ fn truthy(browser: *browser_mod.Browser, source: []const u8) !bool {
 
 /// Turn the page's loop until `source` is true.
 fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
-    for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(5);
     }
@@ -220,7 +222,8 @@ test "a transferred stream nobody holds is collected with its ports once it clos
             // The pipe ends and both ports are disentangled by the close:
             // nothing keeps either stream. (A deref keeps its target to the
             // end of the job, so each check is followed by a collection.)
-            for (0..50) |_| {
+            const waiting: give_up.Deadline = .default();
+            while (waiting.on("refs.every(ref => ref.deref() === undefined)")) {
                 _ = try browser.runEventLoopBlocking(2);
                 try collect(browser);
                 if (try truthy(browser, "refs.every(ref => ref.deref() === undefined)")) return;

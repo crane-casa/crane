@@ -12,6 +12,7 @@
 //!
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const dom = @import("dom");
 const engine = @import("engine");
@@ -78,8 +79,8 @@ const Page = struct {
     }
 
     fn turnUntilCount(self: *Page, path: []const u8, n: u32) !void {
-        var turns: usize = 0;
-        while (self.server.count(path) < n and turns < 100) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (self.server.count(path) < n and waiting.on(path)) {
             _ = try self.browser.runEventLoopBlocking(20);
         }
     }
@@ -292,8 +293,8 @@ test "a same-origin frame's document is controlled by its parent's, and its reco
             try page.openWith(std.testing.allocator, "<!doctype html><body><iframe srcdoc='<p>child'></iframe></body>");
             defer page.close();
             const context = page.browser.current_context orelse return error.TestUnexpectedResult;
-            var turns: usize = 0;
-            while (turns < 50) : (turns += 1) {
+            const waiting: give_up.Deadline = .default();
+            while (waiting.on("String(frames.length == 1 && frames[0].document.readyState == 'complete')")) {
                 const ready = try context.evaluateScriptToString("String(frames.length == 1 && frames[0].document.readyState == 'complete')", std.testing.allocator);
                 defer std.testing.allocator.free(ready);
                 if (std.mem.eql(u8, ready, "true")) break;

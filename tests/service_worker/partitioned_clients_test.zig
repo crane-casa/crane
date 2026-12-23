@@ -24,6 +24,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -113,7 +114,8 @@ fn evaluate(browser: *browser_mod.Browser, source: []const u8) ![]u8 {
 
 /// The answer the third-party frame posts to the page, once it has one.
 fn waitForAnswer(browser: *browser_mod.Browser) ![]u8 {
-    for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(globalThis.answer)")) {
         const answer = try evaluate(browser, "String(globalThis.answer)");
         if (!std.mem.eql(u8, answer, "null")) return answer;
         browser.allocator.free(answer);
@@ -165,13 +167,13 @@ fn checkKeys(browser: *browser_mod.Browser) !void {
         check.* = .{ .expected = key.storage_key, .endpoint = key.endpoint };
         if (!key.endpoint.sink.post(.{ .run = Check.run, .drop = Check.drop, .data = check, .source = .internal })) check.outcome.store(4, .release);
     }
-    var turns: usize = 0;
-    while (true) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (true) {
         const pending = for (checks) |*check| {
             if (check.outcome.load(.acquire) == 0) break true;
         } else false;
         if (!pending) break;
-        if (turns > 2000) return error.ChecksNeverRan;
+        if (!waiting.on("the checks")) return error.ChecksNeverRan;
         _ = try browser.runEventLoopBlocking(5);
     }
     var failed = false;
@@ -285,7 +287,8 @@ test "a frame's navigation is matched in its container's partition, a popup's in
     , .{ .base_url = page_url });
     var answer: ?[]u8 = null;
     defer if (answer) |a| browser.allocator.free(a);
-    for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("globalThis.got.length >= 2 ? globalThis.got.slice().sort().join(',') : 'pending'")) {
         const got = try evaluate(browser, "globalThis.got.length >= 2 ? globalThis.got.slice().sort().join(',') : 'pending'");
         if (!std.mem.eql(u8, got, "pending")) {
             answer = got;

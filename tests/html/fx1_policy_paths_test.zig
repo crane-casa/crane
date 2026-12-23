@@ -1,5 +1,6 @@
 //! Policy construction keeps every existing iframe document-creation path.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
@@ -12,7 +13,8 @@ fn script(browser: *browser_mod.Browser, source: []const u8) !void {
 }
 
 fn waitFor(browser: *browser_mod.Browser, predicate: []const u8) !void {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(predicate)) {
         const result = try browser.evaluateScript(predicate);
         const done = engine.toBoolean(browser.getRealm() orelse return error.NoRealm, result.borrow());
         result.release();
