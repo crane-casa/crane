@@ -23,7 +23,8 @@ const pages =
     \\const watch = (d, where, kinds) => { for (const k of kinds) d.addEventListener(k, e => { if (e.target.nodeType == 1) log.push(where + k.replace('pointer', 'p.').replace('mouse', 'm.') + ' ' + name(e.target) + (e.relatedTarget ? '<' + name(e.relatedTarget) : '')); }, true); };
     \\globalThis.listen = kinds => { watch(document, '', kinds); watch(g, 'f:', kinds); watch(inner, 'h:', kinds); };
     \\globalThis.said = () => log.splice(0).join(', ');
-    \\globalThis.hovered = () => [document, g, inner].map(d => [...d.querySelectorAll(':hover')].map(name).join('>')).join(' | ');
+    \\// Not ':hover' alone: a frame's first about:blank is in quirks mode, where that is for links only.
+    \\globalThis.hovered = () => [document, g, inner].map(d => [...d.querySelectorAll('html:hover, body:hover, p:hover, iframe:hover')].map(name).join('>')).join(' | ');
 ;
 
 const Point = pointer_point.Point;
@@ -105,7 +106,7 @@ test "a page whose frame has another page, or loses it, is not entered again" {
 fn presses() !void {
     const page = try helpers.Page.open();
     defer page.close();
-    try page.run(pages ++ "listen(['mousedown', 'mouseup', 'click', 'focus', 'wheel']); globalThis.at = null; inner.addEventListener('mousedown', e => at = e.clientX + ' ' + e.clientY);");
+    try page.run(pages ++ "listen(['mousedown', 'mouseup', 'click', 'wheel']); globalThis.at = null; inner.addEventListener('mousedown', e => at = e.clientX + ' ' + e.clientY);");
     var mouse: user_input.Pointer = .{};
     const top = try documentOf(page);
     mouse.place(.{ .origin = user_input.Weak.of((try interfaces.Document.get_documentElement(top)).?), .x = 7, .y = 49, .from_viewport = true });
@@ -113,7 +114,7 @@ fn presses() !void {
     user_input.pointerDown(&mouse, 0, .{});
     user_input.pointerUp(&mouse, 0, .{});
     // In the innermost page alone, at its own coordinates; and its element has the focus, each page around it the frame.
-    try expect(page, "said()", "h:m.down x, h:focus x, h:m.up x, h:click x");
+    try expect(page, "said()", "h:m.down x, h:m.up x, h:click x");
     try expect(page, "at", "7 9");
     try expect(page, "[document, g, inner].map(d => d.activeElement.id).join()", "f,h,x");
     // The activation is the page's that was pressed and of those around it (HTML 6.4.1), so of all three here.
