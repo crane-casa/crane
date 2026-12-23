@@ -207,6 +207,11 @@ pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!
     try reflection.set(runtime.DOMString, instance, .{ .name = "type" }, value);
 }
 
+/// The reflecting setters as direct members (codegen writer.zig
+/// writeReflectingSetters).
+pub const direct_set_hreflang = reflection.directSetter(runtime.DOMString, .{ .name = "hreflang" }, @hasDecl(HyperlinkElementUtilsImpl, "set_hreflang"));
+pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HyperlinkElementUtilsImpl, "set_type"));
+
 /// HTML [CEReactions]: the functions that run a custom element reactions
 /// bracket - the binding dispatches each in a catch scope, where
 /// engine.withPendingExceptionSetAside sets aside what the member leaves

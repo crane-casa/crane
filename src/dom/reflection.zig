@@ -31,8 +31,13 @@ const infra = @import("infra");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const attribute_names = @import("attribute_names.zig");
+const attribute_values = @import("attribute_values.zig");
 const element_data = @import("element_data.zig");
 const element_attributes = @import("element_attributes.zig");
+const CallText = @import("call_text.zig").CallText;
+const NameId = attribute_names.NameId;
+const NodeBase = @import("node_base.zig").NodeBase;
 const encoding_parse = @import("encoding_parse.zig");
 const token_lists = @import("token_lists.zig");
 
@@ -137,6 +142,72 @@ pub fn set(comptime T: type, instance: *runtime.Instance, comptime spec: Spec, v
         u32 => setUnsignedLong(instance, spec, value),
         f64 => setDouble(instance, spec, value),
         else => @compileError("HTML 2.6.1 reflection of Zig type " ++ @typeName(T) ++ " is not implemented"),
+    };
+}
+
+// ---------------------------------------------------------------------------
+// The setters as direct members
+// ---------------------------------------------------------------------------
+
+/// `set` of a reflected IDL attribute as a direct member (codegen's direct_members.zig; lane ins653, GitHub #856): a function of
+/// the element and the value alone, for a change of the content attribute that nobody is told of
+/// (element_attributes.setDirectly, which asks). `void` where there is none: the impl has a setter of its own (`own`), the IDL
+/// type is another one, or the content attribute has no static name.
+pub fn directSetter(comptime T: type, comptime spec: Spec, comptime own: bool) DirectSetter(T, spec, own) {
+    if (comptime DirectSetter(T, spec, own) == void) return;
+    const name = comptime attribute_names.comptimeLocalId(spec.name);
+    return switch (T) {
+        DOMString, ?DOMString, USVString => struct {
+            fn set(element: *NodeBase, value: *CallText) error{AskGeneric}!void {
+                // A USVString with a lone surrogate has another character in its place.
+                if (T == USVString and !value.isAscii()) return error.AskGeneric;
+                return element_attributes.setDirectly(element, name, value);
+            }
+        }.set,
+        bool => struct {
+            fn set(element: *NodeBase, value: bool) error{AskGeneric}!void {
+                return setBooleanDirectly(element, name, value);
+            }
+        }.set,
+        i32 => struct {
+            fn set(element: *NodeBase, value: i32) error{AskGeneric}!void {
+                return setIntegerDirectly(element, name, longToSet(spec, value) catch return error.AskGeneric);
+            }
+        }.set,
+        u32 => struct {
+            fn set(element: *NodeBase, value: u32) error{AskGeneric}!void {
+                return setIntegerDirectly(element, name, unsignedLongToSet(spec, value) catch return error.AskGeneric);
+            }
+        }.set,
+        else => @compileError("no direct setter of " ++ @typeName(T)),
+    };
+}
+
+fn DirectSetter(comptime T: type, comptime spec: Spec, comptime own: bool) type {
+    if (own or attribute_names.staticLocalId(spec.name) == null) return void;
+    return switch (T) {
+        DOMString, ?DOMString, USVString => fn (*NodeBase, *CallText) error{AskGeneric}!void,
+        bool => fn (*NodeBase, bool) error{AskGeneric}!void,
+        i32 => fn (*NodeBase, i32) error{AskGeneric}!void,
+        u32 => fn (*NodeBase, u32) error{AskGeneric}!void,
+        else => void,
+    };
+}
+
+/// The boolean setter steps, for a direct member.
+pub fn setBooleanDirectly(element: *NodeBase, name: NameId, value: bool) error{AskGeneric}!void {
+    return if (value) element_attributes.setValueDirectly(element, name, .empty) else element_attributes.removeDirectly(element, name);
+}
+
+/// The content attribute `name` set to the shortest integer that is `value`.
+fn setIntegerDirectly(element: *NodeBase, name: NameId, value: i64) error{AskGeneric}!void {
+    var buffer: [16]u8 = undefined;
+    const digits = std.fmt.bufPrint(&buffer, "{d}", .{value}) catch |err| invariant.unexpected(err, @src());
+    const scope = element_data.ofElement(element).scope;
+    const number = attribute_values.intern(scope, digits) catch return error.AskGeneric;
+    element_attributes.setValueDirectly(element, name, number) catch {
+        attribute_values.release(scope, number);
+        return error.AskGeneric;
     };
 }
 
@@ -319,13 +390,19 @@ fn getLong(instance: *runtime.Instance, comptime spec: Spec) !i32 {
 
 /// long setter.
 fn setLong(instance: *runtime.Instance, comptime spec: Spec, value: i32) !void {
+    const integer = try longToSet(spec, value);
+    // Step 2: the shortest valid integer - `{d}` is exactly that.
+    var buffer: [16]u8 = undefined;
+    try setContentAttribute(instance, spec.name, std.fmt.bufPrint(&buffer, "{d}", .{integer}) catch |err| invariant.unexpected(err, @src()));
+}
+
+/// The integer that the long setter steps set the content attribute to.
+inline fn longToSet(comptime spec: Spec, value: i32) error{IndexSizeError}!i32 {
     // Step 1: "If the reflected IDL attribute is limited to only non-negative
     // numbers and the given value is negative, then throw an
     // "IndexSizeError" DOMException."
     if (spec.limit == .non_negative and value < 0) return error.IndexSizeError;
-    // Step 2: the shortest valid integer - `{d}` is exactly that.
-    var buffer: [16]u8 = undefined;
-    try setContentAttribute(instance, spec.name, std.fmt.bufPrint(&buffer, "{d}", .{value}) catch |err| invariant.unexpected(err, @src()));
+    return value;
 }
 
 // ---------------------------------------------------------------------------
@@ -376,9 +453,17 @@ fn getUnsignedLong(instance: *runtime.Instance, comptime spec: Spec) !u32 {
     return minimum;
 }
 
-/// unsigned long setter. "Clamped to the range has no effect on the setter
-/// steps."
+/// unsigned long setter.
 fn setUnsignedLong(instance: *runtime.Instance, comptime spec: Spec, value: u32) !void {
+    const integer = try unsignedLongToSet(spec, value);
+    // Step 7: the shortest valid non-negative integer.
+    var buffer: [16]u8 = undefined;
+    try setContentAttribute(instance, spec.name, std.fmt.bufPrint(&buffer, "{d}", .{integer}) catch |err| invariant.unexpected(err, @src()));
+}
+
+/// The integer that the unsigned long setter steps set the content attribute
+/// to. "Clamped to the range has no effect on the setter steps."
+inline fn unsignedLongToSet(comptime spec: Spec, value: u32) error{IndexSizeError}!u32 {
     // Step 1: "If the reflected IDL attribute is limited to only positive
     // numbers and the given value is 0, then throw an "IndexSizeError"
     // DOMException."
@@ -391,9 +476,7 @@ fn setUnsignedLong(instance: *runtime.Instance, comptime spec: Spec, value: u32)
     if (spec.default) |d| new_value = @intFromFloat(d);
     // Step 6.
     if (value >= minimum and value <= max_unsigned_long_reflected) new_value = value;
-    // Step 7: the shortest valid non-negative integer.
-    var buffer: [16]u8 = undefined;
-    try setContentAttribute(instance, spec.name, std.fmt.bufPrint(&buffer, "{d}", .{new_value}) catch |err| invariant.unexpected(err, @src()));
+    return new_value;
 }
 
 // ---------------------------------------------------------------------------

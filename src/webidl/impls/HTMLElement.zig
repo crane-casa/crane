@@ -499,6 +499,11 @@ pub fn set_hidden(instance: *runtime.Instance, value: ?typedefs.BooleanOrUnrestr
     }
 }
 
+/// `set_hidden` with a boolean, a direct member (codegen's direct_members.zig): steps 2 and 7.
+pub fn direct_set_hidden(element: *dom.NodeBase, value: bool) error{AskGeneric}!void {
+    return dom.reflection.setBooleanDirectly(element, comptime dom.attribute_names.comptimeLocalId("hidden"), value);
+}
+
 /// Setter for draggable
 pub fn set_draggable(instance: *runtime.Instance, value: bool) anyerror!void {
     if (value) {

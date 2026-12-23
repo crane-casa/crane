@@ -80,7 +80,7 @@ const generic = [_]Generic{
     .{ .change = "text.data = null; if (text.data === '') k++;" },
     .{ .change = "text.data = undefined; if (text.data === 'undefined') k++;" },
     .{ .change = "text.nodeValue = null; if (text.data === '') k++;" },
-    .{ .change = "text.data = i; if (text.data === String(i)) k++;" },
+    .{ .change = "text.data = BigInt(i); if (text.data === String(i)) k++;" },
     .{ .change = "let ran = 0; text.data = { toString() { ran++; return 'made'; } }; if (ran === 1 && text.data === 'made') k++;" },
     // A node with no data, and one whose data says more.
     .{ .change = "el.nodeValue = 'x'; if (el.nodeValue === null && span.parentNode === el) k++;" },

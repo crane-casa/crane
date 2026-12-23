@@ -507,6 +507,13 @@ pub const HTMLOptionElement = struct {
         return try HTMLOptionElementImpl.get_index(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_disabled = reflection.directSetter(bool, .{ .name = "disabled" }, @hasDecl(HTMLOptionElementImpl, "set_disabled"));
+    pub const direct_set_label = reflection.directSetter(runtime.DOMString, .{ .name = "label" }, @hasDecl(HTMLOptionElementImpl, "set_label"));
+    pub const direct_set_defaultSelected = reflection.directSetter(bool, .{ .name = "selected" }, @hasDecl(HTMLOptionElementImpl, "set_defaultSelected"));
+    pub const direct_set_value = reflection.directSetter(runtime.DOMString, .{ .name = "value" }, @hasDecl(HTMLOptionElementImpl, "set_value"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

@@ -234,9 +234,16 @@ fn invokeReaction(_: void, element: *runtime.Instance, reaction: *Reaction) void
     // Null: the registry the definition was in went with its functions.
     var callback = reaction.callbackFunction() orelse return;
     // What the engine's one call asks first: the function is most often of the element's own realm, and nobody looks at what
-    // a lifecycle callback returns.
+    // a lifecycle callback returns. One that a script wrote is known to be of the realm that made it.
     callback.realm = element.ctx;
     callback.return_unread = true;
+    if (reaction.definition.script_functions.contains(kind)) if (callback.context) |own| {
+        callback.realm = own;
+        callback.script_function = true;
+    };
+    // The element's record keeps its wrapper, through every collection, until no reaction of the agent runs or waits
+    // (agent.zig releaseRecords, dom.custom_elements.Waiting).
+    callback.this_rooted = true;
     var arguments: [4]runtime.JSValue = undefined;
     const args = switch (kind) {
         .connected, .disconnected, .connected_move, .form_reset => arguments[0..0],

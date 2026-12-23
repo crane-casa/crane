@@ -409,6 +409,11 @@ pub const HTMLUListElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "type" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_compact = reflection.directSetter(bool, .{ .name = "compact" }, @hasDecl(HTMLUListElementImpl, "set_compact"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLUListElementImpl, "set_type"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

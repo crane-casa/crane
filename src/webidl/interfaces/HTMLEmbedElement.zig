@@ -500,6 +500,15 @@ pub const HTMLEmbedElement = struct {
         return try HTMLEmbedElementImpl.call_getSVGDocument(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLEmbedElementImpl, "set_src"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLEmbedElementImpl, "set_type"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLEmbedElementImpl, "set_width"));
+    pub const direct_set_height = reflection.directSetter(runtime.DOMString, .{ .name = "height" }, @hasDecl(HTMLEmbedElementImpl, "set_height"));
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLEmbedElementImpl, "set_align"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLEmbedElementImpl, "set_name"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

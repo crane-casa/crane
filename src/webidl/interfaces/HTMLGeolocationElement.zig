@@ -491,6 +491,11 @@ pub const HTMLGeolocationElement = struct {
     pub const get_onpromptdismiss = mixins.PowerfulFeatureObserver.get_onpromptdismiss;
     pub const set_onpromptdismiss = mixins.PowerfulFeatureObserver.set_onpromptdismiss;
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_autolocate = reflection.directSetter(bool, .{ .name = "autolocate" }, @hasDecl(HTMLGeolocationElementImpl, "set_autolocate"));
+    pub const direct_set_watch = reflection.directSetter(bool, .{ .name = "watch" }, @hasDecl(HTMLGeolocationElementImpl, "set_watch"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onlocation", "set_onvalidationstatuschange", "set_onpromptaction", "set_onpromptdismiss" };
 

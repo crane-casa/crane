@@ -752,6 +752,15 @@ pub const HTMLSelectElement = struct {
         } },
     };
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_autocomplete = reflection.directSetter(runtime.DOMString, .{ .name = "autocomplete" }, @hasDecl(HTMLSelectElementImpl, "set_autocomplete"));
+    pub const direct_set_disabled = reflection.directSetter(bool, .{ .name = "disabled" }, @hasDecl(HTMLSelectElementImpl, "set_disabled"));
+    pub const direct_set_multiple = reflection.directSetter(bool, .{ .name = "multiple" }, @hasDecl(HTMLSelectElementImpl, "set_multiple"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLSelectElementImpl, "set_name"));
+    pub const direct_set_required = reflection.directSetter(bool, .{ .name = "required" }, @hasDecl(HTMLSelectElementImpl, "set_required"));
+    pub const direct_set_size = reflection.directSetter(u32, .{ .name = "size", .default = 0 }, @hasDecl(HTMLSelectElementImpl, "set_size"));
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,

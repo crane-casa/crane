@@ -3946,6 +3946,15 @@ pub fn call_importNode(instance: *runtime.Instance, node: *runtime.Instance, opt
     return dom_creation.cloneWithRegistry(node, instance, subtree, null, fallback_registry);
 }
 
+/// `call_importNode` with a boolean, or nothing, for options, where nobody is told of a copy (codegen direct_members.zig; the
+/// binding's direct path). Step 1's document and shadow root are none of "clone a node"'s plain ones.
+pub fn direct_importNode(document: *const NodeBase, node: *const NodeBase, subtree: bool) error{AskGeneric}!*NodeBase {
+    const instance = document.instance();
+    // Steps 6-7.
+    const registry = interfaces.Document.get_customElementRegistry(instance) catch return error.AskGeneric;
+    return dom_creation.clonePlain(node, instance, subtree, registry);
+}
+
 /// Operation: createCDATASection
 /// DOM §4.6 - Creates a CDATASection node
 /// Spec: https://dom.spec.whatwg.org/#dom-document-createcdatasection

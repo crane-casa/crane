@@ -522,6 +522,13 @@ pub const HTMLTrackElement = struct {
         return try HTMLTrackElementImpl.get_track(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLTrackElementImpl, "set_src"));
+    pub const direct_set_srclang = reflection.directSetter(runtime.DOMString, .{ .name = "srclang" }, @hasDecl(HTMLTrackElementImpl, "set_srclang"));
+    pub const direct_set_label = reflection.directSetter(runtime.DOMString, .{ .name = "label" }, @hasDecl(HTMLTrackElementImpl, "set_label"));
+    pub const direct_set_default = reflection.directSetter(bool, .{ .name = "default" }, @hasDecl(HTMLTrackElementImpl, "set_default"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

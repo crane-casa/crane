@@ -657,6 +657,22 @@ pub const HTMLTableCellElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "bgcolor" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_colSpan = reflection.directSetter(u32, .{ .name = "colspan", .default = 1, .range = .{ 1, 1000 } }, @hasDecl(HTMLTableCellElementImpl, "set_colSpan"));
+    pub const direct_set_rowSpan = reflection.directSetter(u32, .{ .name = "rowspan", .default = 1, .range = .{ 0, 65534 } }, @hasDecl(HTMLTableCellElementImpl, "set_rowSpan"));
+    pub const direct_set_headers = reflection.directSetter(runtime.DOMString, .{ .name = "headers" }, @hasDecl(HTMLTableCellElementImpl, "set_headers"));
+    pub const direct_set_abbr = reflection.directSetter(runtime.DOMString, .{ .name = "abbr" }, @hasDecl(HTMLTableCellElementImpl, "set_abbr"));
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLTableCellElementImpl, "set_align"));
+    pub const direct_set_axis = reflection.directSetter(runtime.DOMString, .{ .name = "axis" }, @hasDecl(HTMLTableCellElementImpl, "set_axis"));
+    pub const direct_set_height = reflection.directSetter(runtime.DOMString, .{ .name = "height" }, @hasDecl(HTMLTableCellElementImpl, "set_height"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLTableCellElementImpl, "set_width"));
+    pub const direct_set_ch = reflection.directSetter(runtime.DOMString, .{ .name = "char" }, @hasDecl(HTMLTableCellElementImpl, "set_ch"));
+    pub const direct_set_chOff = reflection.directSetter(runtime.DOMString, .{ .name = "charoff" }, @hasDecl(HTMLTableCellElementImpl, "set_chOff"));
+    pub const direct_set_noWrap = reflection.directSetter(bool, .{ .name = "nowrap" }, @hasDecl(HTMLTableCellElementImpl, "set_noWrap"));
+    pub const direct_set_vAlign = reflection.directSetter(runtime.DOMString, .{ .name = "valign" }, @hasDecl(HTMLTableCellElementImpl, "set_vAlign"));
+    pub const direct_set_bgColor = reflection.directSetter(runtime.DOMString, .{ .name = "bgcolor" }, @hasDecl(HTMLTableCellElementImpl, "set_bgColor"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

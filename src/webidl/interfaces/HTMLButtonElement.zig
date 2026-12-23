@@ -678,6 +678,17 @@ pub const HTMLButtonElement = struct {
         return try HTMLButtonElementImpl.call_checkValidity(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_command = reflection.directSetter(runtime.DOMString, .{ .name = "command" }, @hasDecl(HTMLButtonElementImpl, "set_command"));
+    pub const direct_set_disabled = reflection.directSetter(bool, .{ .name = "disabled" }, @hasDecl(HTMLButtonElementImpl, "set_disabled"));
+    pub const direct_set_formAction = reflection.directSetter(runtime.USVString, .{ .name = "formaction" }, @hasDecl(HTMLButtonElementImpl, "set_formAction"));
+    pub const direct_set_formNoValidate = reflection.directSetter(bool, .{ .name = "formnovalidate" }, @hasDecl(HTMLButtonElementImpl, "set_formNoValidate"));
+    pub const direct_set_formTarget = reflection.directSetter(runtime.DOMString, .{ .name = "formtarget" }, @hasDecl(HTMLButtonElementImpl, "set_formTarget"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLButtonElementImpl, "set_name"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLButtonElementImpl, "set_type"));
+    pub const direct_set_value = reflection.directSetter(runtime.DOMString, .{ .name = "value" }, @hasDecl(HTMLButtonElementImpl, "set_value"));
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,

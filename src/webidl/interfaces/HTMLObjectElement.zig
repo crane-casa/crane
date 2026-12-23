@@ -776,6 +776,25 @@ pub const HTMLObjectElement = struct {
         return try HTMLObjectElementImpl.call_checkValidity(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_data = reflection.directSetter(runtime.USVString, .{ .name = "data", .url = true }, @hasDecl(HTMLObjectElementImpl, "set_data"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLObjectElementImpl, "set_type"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLObjectElementImpl, "set_name"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLObjectElementImpl, "set_width"));
+    pub const direct_set_height = reflection.directSetter(runtime.DOMString, .{ .name = "height" }, @hasDecl(HTMLObjectElementImpl, "set_height"));
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLObjectElementImpl, "set_align"));
+    pub const direct_set_archive = reflection.directSetter(runtime.DOMString, .{ .name = "archive" }, @hasDecl(HTMLObjectElementImpl, "set_archive"));
+    pub const direct_set_code = reflection.directSetter(runtime.DOMString, .{ .name = "code" }, @hasDecl(HTMLObjectElementImpl, "set_code"));
+    pub const direct_set_declare = reflection.directSetter(bool, .{ .name = "declare" }, @hasDecl(HTMLObjectElementImpl, "set_declare"));
+    pub const direct_set_hspace = reflection.directSetter(u32, .{ .name = "hspace" }, @hasDecl(HTMLObjectElementImpl, "set_hspace"));
+    pub const direct_set_standby = reflection.directSetter(runtime.DOMString, .{ .name = "standby" }, @hasDecl(HTMLObjectElementImpl, "set_standby"));
+    pub const direct_set_vspace = reflection.directSetter(u32, .{ .name = "vspace" }, @hasDecl(HTMLObjectElementImpl, "set_vspace"));
+    pub const direct_set_codeBase = reflection.directSetter(runtime.DOMString, .{ .name = "codebase", .url = true }, @hasDecl(HTMLObjectElementImpl, "set_codeBase"));
+    pub const direct_set_codeType = reflection.directSetter(runtime.DOMString, .{ .name = "codetype" }, @hasDecl(HTMLObjectElementImpl, "set_codeType"));
+    pub const direct_set_useMap = reflection.directSetter(runtime.DOMString, .{ .name = "usemap" }, @hasDecl(HTMLObjectElementImpl, "set_useMap"));
+    pub const direct_set_border = reflection.directSetter(runtime.DOMString, .{ .name = "border" }, @hasDecl(HTMLObjectElementImpl, "set_border"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

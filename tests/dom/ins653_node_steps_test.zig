@@ -218,7 +218,8 @@ test "the kinds whose steps the HTML Standard defines by local name declare them
     const option = try stepsOf(interfaces.HTMLOptionElement);
     try testing.expect(option.insertion != null and option.removing != null and option.post_connection != null);
     const template = try stepsOf(interfaces.HTMLTemplateElement);
-    try testing.expect(template.cloning != null and template.insertion == null);
+    // Its contents are cloned by the walk that clones it (node_steps `cloning_contents`), which a nest of templates needs.
+    try testing.expect(template.cloning_contents != null and template.cloning == null and template.insertion == null);
     // A media element's own steps and its children's (the source, track and cursor steps run for
     // a node whose PARENT is a media element), reaching audio and video through the State chain.
     inline for (.{ interfaces.HTMLMediaElement, interfaces.HTMLAudioElement, interfaces.HTMLVideoElement }) |Media| {
