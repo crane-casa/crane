@@ -213,24 +213,24 @@ fn atMostTwice() !void {
     const elements = 302;
     // What the queries must pay.
     const nodes = dom.refcount.documentCounts(document).?.referencing_nodes;
-    inline for (.{ 20, 60, 110, 121, 180, 260, 301 }) |place| {
+    inline for (.{ 8, 9, 20, 60, 110, 121, 180, 260, 301 }) |place| {
         // The element at `place` in tree order, 1 the first.
         try page.run(std.fmt.comptimePrint("document.querySelectorAll('.target').forEach((e) => e.classList.remove('target')); document.querySelectorAll('*')[{d} - 1].classList.add('target'); 0", .{place}));
         drop(page);
         const before = dom.tree_ordered_map.queryStats(document);
         const asks = nodes / place + 3;
-        // The first query after one that ended early (at 60) tries that
+        // The first query after one that ended early (at 8) tries that
         // first, once.
-        const tried: usize = if (place == 110) 64 else 0;
+        const tried: usize = if (place == 9) 8 else 0;
         for (1..asks + 1) |count| {
             try page.run("if (!document.querySelector('.target')) throw new Error('target'); 0");
             const now = dom.tree_ordered_map.queryStats(document);
             const visited = now.visited - before.visited;
             const listed = now.listed - before.listed;
             try std.testing.expect(visited + listed <= 2 * place * count);
-            // Walked until paid, then read; a walk of 64 or fewer pays for
+            // Walked until paid, then read; a walk of 8 or fewer pays for
             // nothing.
-            const walks = if (place <= 64) count else std.math.divCeil(usize, nodes, place) catch unreachable;
+            const walks = if (place <= 8) count else std.math.divCeil(usize, nodes, place) catch unreachable;
             try std.testing.expectEqual(tried + place * @min(count, walks), visited);
             try std.testing.expectEqual(@as(usize, if (count > walks) elements else 0), listed);
         }
@@ -276,14 +276,14 @@ fn endsEarly() !void {
         try page.run("document.body.title = 'e'; 0");
         for (0..3) |_| try page.run(ask);
         try std.testing.expectEqual(Counts{ .visited = before.visited + 4 * early, .first = before.first + 3 }, count(document));
-        // Gone again: one try of 64 elements, then the walk, and no other
+        // Gone again: one try of 8 elements, then the walk, and no other
         // try.
         try page.run("document.querySelector('a').remove(); 0");
         before = count(document);
         try page.run(ask);
         const missed = count(document);
         try std.testing.expectEqual(before.first + 1, missed.first);
-        try std.testing.expect(missed.visited == before.visited + 64 + 116);
+        try std.testing.expect(missed.visited == before.visited + 8 + 116);
         try page.run(ask);
         try std.testing.expectEqual(missed.first, count(document).first);
     }
@@ -302,8 +302,9 @@ fn endsEarly() !void {
     );
     const moved = count(document);
     for (0..3) |_| try page.run("if (document.querySelector('.moved') !== document.body.lastChild) throw new Error('.moved'); 0");
-    try std.testing.expectEqual(Counts{ .visited = moved.visited + 64, .first = moved.first + 1 }, count(document));
-    // An element with no more than those: the try is the whole answer.
+    try std.testing.expectEqual(Counts{ .visited = moved.visited + 8, .first = moved.first + 1 }, count(document));
+    // An element's own query tries 64 of its descendants, and one with no
+    // more than those is answered by the try.
     try page.run("for (let i = 0; i < 3; i++) if (document.querySelector('ul').querySelector('nav')) throw new Error('nav'); 0");
     const before = count(document);
     try page.run("if (document.querySelector('ul').querySelector('nav')) throw new Error('nav'); 0");
