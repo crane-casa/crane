@@ -1329,7 +1329,7 @@ fn mixedTypes(types: std.EnumSet(CredentialType)) ?[]const u8 {
         inline for (comptime std.enums.values(CredentialType)) |other| if (one != other and types.contains(other)) {
             // 8.2.3.
             if (comptime !one.allowed().contains(other))
-                return "Credentials of the types '" ++ comptime one.name() ++ "' and '" ++ comptime other.name() ++ "' cannot be requested together.";
+                return comptime "Credentials of the types '" ++ one.name() ++ "' and '" ++ other.name() ++ "' cannot be requested together.";
             // 8.2.4 finds nothing that 8.2.3 let by.
             if (comptime one.requiresMediation() != other.requiresMediation()) @compileError("types with another [[implicitMediation]] go together: write step 8.2.4");
         };
