@@ -4702,6 +4702,7 @@ fn commitAfterFinalize(integration: *IFrameIntegration, record: *Navigation, wai
     // The back/forward cache may keep the displayed page (unload step 5).
     var kept: ?KeptDocument = null;
     if (!unloadActiveDocument(integration, if (swap) |*step| step else null, &kept, window_fate, &unload_timing)) return endLoadDelay(integration);
+    if (kept) |*page| page.latest_entry_id = if (record.listed_previous) |previous| previous.id else 0;
     if (integration.state == .discarded or integration.browsing_context == null) {
         if (kept) |page| destroyKeptDocument(integration, page);
         return;
@@ -6311,6 +6312,8 @@ fn recordInHistory(integration: *IFrameIntegration, record: *Navigation, url: []
         record.listed_previous = null;
         history.recordActivation(listed.entry, if (record.history_handling == .push) .push else .replace, taken) catch {};
         history.dropPending(bc.id);
+        // The document whose step a replace took has unloaded.
+        if (listed.replaced) |replaced| history.dropReplacedStep(replaced);
         history.releaseAllViews();
         if (record.traversal_wait) |wait| {
             record.traversal_wait = null;
@@ -6957,10 +6960,12 @@ const NotRestoredReasonsStep = struct {
 /// 0xaaaa...), and History's traversal made a joint session history on a
 /// freed and reused one - a leak, and a write into another object's memory.
 ///
-/// Their session history entries stay: they are the replaced document's
-/// nested histories, and the traversable's steps still count them. Their
-/// realms end as they did, with their integrations.
+/// Their session history entries stay, but for those of the frames that
+/// script made: they are the replaced document's nested histories, which the
+/// frames of the document's next copy take up (`leaveHistory`). Their realms
+/// end as they did, with their integrations.
 fn destroyChildNavigables(integration: *IFrameIntegration) void {
+    if (integration.browsing_context) |bc| leaveHistory(bc.getTop().joint_history, bc.children.items);
     var i: usize = if (integration.browsing_context) |bc| bc.children.items.len else 0;
     while (i > 0) {
         i -= 1;
@@ -6992,6 +6997,29 @@ fn destroyChildNavigables(integration: *IFrameIntegration) void {
             child.removeFromParent();
         }
     }
+}
+
+/// The frames of a document that is gone for good, `children`, leave the
+/// traversable's session history `history` with it, and so do the frames in
+/// them (JointHistory.leaveWithDocument). When entries went - those of the
+/// frames that script made - the used steps may be fewer: "update for
+/// navigable creation/destruction", as for a removed container's.
+fn leaveHistory(history: ?*html_core.navigation.joint_history.JointHistory, children: []const *html_core.BrowsingContext) void {
+    const joint = history orelse return;
+    if (children.len == 0) return;
+    // The Browser's allocator, as every walk of a navigable's descendants.
+    const allocator = children[0].allocator;
+    var frames: std.ArrayListUnmanaged(u64) = .empty;
+    defer frames.deinit(allocator);
+    for (children) |child| {
+        var tree: std.ArrayListUnmanaged(*html_core.BrowsingContext) = .empty;
+        defer tree.deinit(allocator);
+        child.collectDescendants(allocator, &tree) catch return;
+        for (tree.items) |frame| frames.append(allocator, frame.id) catch return;
+    }
+    if (!joint.leaveWithDocument(frames.items)) return;
+    const top = children[0].getTop();
+    if (top.joint_history == joint and !top.is_closed and !top.is_closing) html_core.navigation.apply_history_step.updateForNavigableCreationDestruction(top);
 }
 
 /// HTML "navigate to a fragment" (§7.4.2.3.3) - synchronous: the navigate
@@ -8214,6 +8242,7 @@ fn parseRelativeToDocument(document: *runtime.Instance, url: []const u8) ?[]cons
 /// IFrameIntegration's navigate hook - window.open()'s navigation of a
 /// popup, and any caller without engine access.
 fn navigateFromIntegration(integration: *IFrameIntegration, url: []const u8, request: html_core.window.iframe_integration.NavigateRequest) void {
+    if (request.from_container and navigateToRestoredEntry(integration)) return;
     navigate(integration, url, .{
         .source_document = if (request.source_document) |d| @ptrCast(@alignCast(d)) else null,
         .history_behavior = request.history_behavior,
@@ -8291,7 +8320,7 @@ fn processIframeAttributes(element: *runtime.Instance, initial_insertion: bool) 
     // the iframe load event steps run. Then its window's pageshow, as all
     // three browsers fire it (Document's lifecycleShowInitialAboutBlank,
     // the stated deviation).
-    if (navigate_steps.matchesAboutBlank(url) and initial_insertion) {
+    if (navigate_steps.matchesAboutBlank(url) and initial_insertion and internal.integration.staysOnInitialDocument()) {
         settleInsertionAboutBlank(internal.integration, url);
         const initial = InitialAboutBlank.of(internal.integration);
         runIframeLoadEventSteps(element);
@@ -8540,6 +8569,7 @@ fn sharedAttributeProcessingSteps(element: *runtime.Instance) error{OutOfMemory}
 /// (IFrameIntegration.first_navigation_pending).
 fn settleInsertionAboutBlank(integration: *IFrameIntegration, url: []const u8) void {
     integration.settleInitialAboutBlank();
+    integration.settleInitialEntry();
     if (std.mem.eql(u8, url, "about:blank")) return;
     const browsing_context = integration.browsing_context orelse return;
     const window: *runtime.Instance = @ptrCast(@alignCast(browsing_context.getActiveWindow() orelse return));
@@ -8618,7 +8648,7 @@ fn processFrameAttributes(element: *runtime.Instance, integration: *IFrameIntegr
     // about:blank document, and with the event its navigable no longer
     // delays its node document's load. Then its window's pageshow, as for
     // an iframe (processIframeAttributes step 2.3).
-    if (navigate_steps.matchesAboutBlank(url) and initial_insertion) {
+    if (navigate_steps.matchesAboutBlank(url) and initial_insertion and integration.staysOnInitialDocument()) {
         settleInsertionAboutBlank(integration, url);
         const initial = InitialAboutBlank.of(integration);
         dom_module.navigables.containerLoadEventSteps(element, integration);
@@ -8630,9 +8660,21 @@ fn processFrameAttributes(element: *runtime.Instance, integration: *IFrameIntegr
     navigateContainer(element, integration, url, null, null, initial_insertion);
 }
 
+/// The first navigation of a frame just made, when a traversal loaded its
+/// container's document again and the frame is one that the earlier document
+/// had: to the entry that the step has it at (IFrameIntegration.restoredEntry),
+/// as "apply the history step" would send it there. Not in HTML's text
+/// (joint_history.NestedHistory). False for any other frame.
+fn navigateToRestoredEntry(integration: *IFrameIntegration) bool {
+    const entry = integration.restoredEntry() orelse return false;
+    _ = traverseNavigable(@ptrCast(integration.browsing_context.?), entry.id, entry.url, entry.resource, 0, null, false);
+    return true;
+}
+
 /// HTML "navigate an iframe or frame" (§4.8.5) for `element`, an iframe or
 /// frame element whose content navigable is `integration`.
 fn navigateContainer(element: *runtime.Instance, integration: *IFrameIntegration, url: []const u8, srcdoc: ?[]const u8, given_referrer_policy: ?fetch_mod.internal.ReferrerPolicy, initial_insertion: bool) void {
+    if (initial_insertion and navigateToRestoredEntry(integration)) return;
     // Step 1: "Let historyHandling be "auto"."
     var behavior: navigate_steps.HistoryBehavior = .auto;
     // Step 2: "If element's content navigable's active document is not
@@ -8931,6 +8973,17 @@ fn createBrowsingContextAndDocument(container: *runtime.Instance, integration: *
     const existing_bc = integration.ensureBrowsingContext(@ptrCast(parent_bc)) orelse return false;
     // This element is the new navigable's container.
     existing_bc.container = container;
+    // "Create a new child navigable" steps 4-5: the target name, by which
+    // the frame is also known again when this document is loaded again - and
+    // with none by its place among the frames that the parser inserts, as it
+    // does this one unless script is running (joint_history.NestedHistory).
+    if (interfaces.Element.call_getAttribute(container, runtime.DOMString.initInterned("name")) catch null) |name| existing_bc.setTargetName(name.asSlice()) catch return false;
+    existing_bc.place = integration.container_place orelse blk: {
+        const agent = parent_window.ctx.agent orelse break :blk .by_script;
+        if (engine.hasRunningScript(agent)) break :blk .by_script;
+        defer parent_bc.parser_frames += 1;
+        break :blk .{ .frame = parent_bc.parser_frames };
+    };
 
     // This element is the navigable's container: its load event steps run
     // once a navigation completes.
@@ -9594,6 +9647,9 @@ const KeptDocument = struct {
     generation: u64,
     window: *runtime.Instance,
     window_generation: u64,
+    /// The session history entry it was at (`KeptRecord.latest_entry_id`),
+    /// known before the navigation that leaves it lists its own; 0 when not.
+    latest_entry_id: u64 = 0,
     /// Its frames (bfcache phase C): every descendant navigable's document
     /// the unload kept, parents first. OWNED (the integration's allocator)
     /// until `storeKeptPage` hands it to the page's record or a destroy step
@@ -9844,10 +9900,17 @@ fn storeKeptPage(integration: *IFrameIntegration, kept_in: KeptDocument, realm: 
     // commits), so its new entry is already listed, and the active and
     // listed current entries are that one (JointHistory.activeEntry,
     // listedCurrentEntry); the current step moves only once it is applied.
-    if (record.latest_entry_id == 0) {
-        if (history) |h| if (h.entryAt(bc.id, h.current_step)) |left| {
+    // A replace is listed at that step: the entry it was before that is
+    // `kept`'s own.
+    if (history) |h| {
+        if (record.latest_entry_id == 0) record.latest_entry_id = kept.latest_entry_id;
+        if (record.latest_entry_id == 0) if (h.entryAt(bc.id, h.current_step)) |left| {
             record.latest_entry_id = left.id;
         };
+        for (record.frames.items) |*frame| {
+            const frame_bc = dom_module.browser_state.browsingContextOf(frame.window) orelse continue;
+            if (h.entryAt(frame_bc.id, h.current_step)) |left| frame.latest_entry_id = left.id;
+        }
     }
     const page: dom_module.bfcache.KeptPage = .{
         .traversable = @ptrCast(bc),
@@ -10011,6 +10074,7 @@ fn destroyKeptFrames(frames: []const dom_module.bfcache.KeptFrame, parked: []con
         document_lifecycle.destroy(frame.document);
         dom_module.window_documents.destroyed(frame.realm);
     }
+    leaveHistory(history, parked);
     destroyParkedNavigables(parked);
 }
 
@@ -10348,6 +10412,7 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
 
     // Step 9: "reactivate" - its tasks and timers resume, then pageshow.
     dom_module.bfcache.reactivate(&page);
+    if (integration.state != .discarded and bc.getActiveDocument() == @as(?*anyopaque, @ptrCast(page.document))) showFramesAtStep(bc, page.frames);
     record.destroy();
     // The navigable is done loading - the restored document's load ran when
     // it first loaded - unless a navigation its pageshow listeners started
@@ -10361,6 +10426,43 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
         if (bc.navigables) |list| observer.notify(list, .{ .navigable_id = bc.id, .event = .stopped_loading });
     }
     return true;
+}
+
+/// The page the back/forward cache shows again in `bc` was left at another
+/// step than the one a traversal shows it at: each of its frames, `frames`
+/// (parents first), whose entry is another there goes to that one.
+///
+/// HTML's "apply the history step" leaves them where they were: it looks at
+/// no navigable under one whose document changes (step 4's note), and the
+/// frames of a document it brings back are such. The step then shows a page
+/// it never was. Chrome shows a kept page again at the step it was left at
+/// alone, and loads it at any other, its frames at that step's entries
+/// (GitHub #449; [ruling bfh1-14] has why Crane shows the kept one).
+fn showFramesAtStep(bc: *html_core.BrowsingContext, frames: []const dom_module.bfcache.KeptFrame) void {
+    // The frames on their way to another document: theirs go with this one.
+    var leaving: std.ArrayListUnmanaged(*html_core.BrowsingContext) = .empty;
+    defer leaving.deinit(bc.allocator);
+    frames: for (frames) |frame| {
+        // Script ran: the history, the frame or its document may have gone.
+        const history = bc.joint_history orelse return;
+        if (frame.latest_entry_id == 0 or runtime.SlabAllocator.generationOf(frame.window) != frame.window_generation) continue;
+        const frame_bc = dom_module.browser_state.browsingContextOf(frame.window) orelse continue;
+        if (frame_bc.is_closed or frame_bc.orphaned or frame_bc.getActiveDocument() != @as(?*anyopaque, @ptrCast(frame.document))) continue;
+        for (leaving.items) |going| {
+            var at: ?*html_core.BrowsingContext = frame_bc;
+            while (at) |ancestor| : (at = ancestor.parent) if (ancestor == going) continue :frames;
+        }
+        const entry = history.entryAt(frame_bc.id, history.viewStep()) orelse continue;
+        if (entry.id == frame.latest_entry_id) continue;
+        if (entry.document == @as(?*anyopaque, @ptrCast(frame.document))) {
+            const old_url = interfaces.Document.get_URL(frame.document) catch continue;
+            defer frame.document.ctx.allocator.free(old_url);
+            dom_module.history_traversal.updateSameDocument(frame_bc, old_url, entry);
+            continue;
+        }
+        leaving.append(bc.allocator, frame_bc) catch return;
+        _ = traverseNavigable(@ptrCast(frame_bc), entry.id, entry.url, entry.resource, frame.latest_entry_id, null, false);
+    }
 }
 
 /// "Fire the pageswap event" for a traversal to the entry `entry_id`: its

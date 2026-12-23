@@ -39,6 +39,7 @@ const encoding_sniffing = html_parser.encoding_sniffing;
 const navigation_fetch = @import("../navigation/fetch_integration.zig");
 const document_type = @import("../navigation/document_type.zig");
 const navigate_steps = @import("../navigation/navigate_steps.zig");
+const joint_history = @import("../navigation/joint_history.zig");
 const infra = @import("infra");
 
 /// Error types for iframe integration
@@ -101,6 +102,10 @@ pub const NavigateRequest = struct {
     /// (dom.top_level_traversables.NavigateOptions.request_headers): on this
     /// navigation's request and its redirects only. BORROWED for the call.
     request_headers: []const @import("fetch").algorithms.http_fetch.ExtraHeader = &.{},
+    /// The first navigation of an object's or an embed's navigable, just made
+    /// for it, to the element's own resource: to the entry that the frame is
+    /// restored to instead, if it is (`IFrameIntegration.restoredEntry`).
+    from_container: bool = false,
 };
 
 /// An engine context this integration made for a content navigable it no
@@ -358,6 +363,11 @@ pub const IFrameIntegration = struct {
 
     /// Opaque pointer to the HTMLIFrameElement instance (for load event firing)
     iframe_element: ?*anyopaque,
+
+    /// Where the container came from, when that is known before its navigable
+    /// is made: an object's or an embed's, made when its resource has come
+    /// (html.embedded_content). Null: it is being inserted now.
+    container_place: ?joint_history.FramePlace = null,
 
     // ========================================================================
     // Navigation (HTML §7.4.2)
@@ -951,6 +961,34 @@ pub const IFrameIntegration = struct {
     pub fn realmForDocument(self: *IFrameIntegration, new_origin: Origin) IFrameError!void {
         const decide = self.realm_for_document_callback orelse return;
         if (!decide(self, new_origin)) return IFrameError.ContextCreationFailed;
+    }
+
+    /// The entry that the navigable goes to first, in place of its container's
+    /// URL: the container's document was loaded again by a traversal, and a
+    /// frame of the earlier one was the same (JointHistory.restoredEntry).
+    /// Null for any other. Valid until the history next changes.
+    pub fn restoredEntry(self: *IFrameIntegration) ?*joint_history.Entry {
+        const bc = self.browsing_context orelse return null;
+        const history = bc.getTop().joint_history orelse return null;
+        return history.restoredEntry(bc.id);
+    }
+
+    /// Whether the navigable, whose container's URL is about:blank, stays on
+    /// its initial document: unless its first navigation is to an entry of
+    /// another URL (`restoredEntry`), as Blink has it (content/renderer/
+    /// render_frame_impl.cc BeginNavigation: "if it's staying at the initial
+    /// about:blank URL, fall back to loading the default url").
+    pub fn staysOnInitialDocument(self: *IFrameIntegration) bool {
+        const entry = self.restoredEntry() orelse return true;
+        return entry.resource == null and navigate_steps.matchesAboutBlank(entry.url);
+    }
+
+    /// The navigable stays on its initial about:blank document, whose the
+    /// entry it is at is from now on (JointHistory.settleInitialDocument).
+    pub fn settleInitialEntry(self: *IFrameIntegration) void {
+        const bc = self.browsing_context orelse return;
+        const history = bc.getTop().joint_history orelse return;
+        history.settleInitialDocument(bc.id);
     }
 
     /// HTML "navigate" this navigable to `url` (serialized, absolute), through

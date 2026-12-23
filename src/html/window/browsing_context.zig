@@ -550,6 +550,15 @@ pub const BrowsingContext = struct {
     /// Child browsing contexts (iframes, frames)
     children: std.ArrayListUnmanaged(*BrowsingContext),
 
+    /// How a child navigable is known to be the same frame when its
+    /// container's document is loaded again, with its target name as it was
+    /// made (joint_history.FrameIdentity).
+    place: joint_history.FramePlace = .by_script,
+    /// How many iframes and frames the parser has inserted into the active
+    /// document, and how many objects and embeds.
+    parser_frames: u32 = 0,
+    parser_embeds: u32 = 0,
+
     /// The user agent's cookie jar - the Browser's, one for every window,
     /// frame and worker it runs. Set on each top-level context as the
     /// Browser makes it (auxiliary ones too, from their opener); a child
@@ -1149,7 +1158,10 @@ pub const BrowsingContext = struct {
             defer history.allocator.free(info.url);
             defer history.allocator.free(info.origin);
             if (ctx.parent) |parent| {
-                try history.addChildInitialEntry(ctx.id, parent.id, info.url, document, info.origin);
+                try history.addChildInitialEntry(ctx.id, parent.id, info.url, document, info.origin, .{
+                    .name = ctx.target_name,
+                    .place = ctx.place,
+                });
             } else {
                 try history.addInitialEntry(ctx.id, info.url, document, info.origin);
             }
@@ -1303,6 +1315,10 @@ pub const BrowsingContext = struct {
     /// - doc: The Document instance to set as active (runtime.Instance pointer)
     /// - window: The associated Window instance (runtime.Instance pointer)
     pub fn setActiveDocument(self: *BrowsingContext, doc: InstancePtr, window: InstancePtr) void {
+        if (self.active_document != doc) {
+            self.parser_frames = 0;
+            self.parser_embeds = 0;
+        }
         self.active_document = doc;
         self.setActiveWindow(window);
     }

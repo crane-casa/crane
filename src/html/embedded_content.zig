@@ -112,6 +112,10 @@ pub const Content = struct {
     /// (object) The HTML parser created the element and has not popped it:
     /// "the element is still in the stack of open elements of an HTML parser".
     parser_open: bool = false,
+    /// Where the element came from when it was last inserted, which with its
+    /// name says which frame its navigable is once its document is loaded
+    /// again (joint_history.NestedHistory).
+    place: html_core.navigation.joint_history.FramePlace = .by_script,
     represents: Represents = .nothing,
     /// (object) Its last (re)determination failed - an error event fired
     /// and it fell back (steps 3.3, 3.5 and 7) - and no data or type change
@@ -247,6 +251,7 @@ pub fn finishedParsingChildren(content: *Content) void {
 /// again (`attributeChanged`; Blink's ReloadPluginOnAttributeChange, whose
 /// reload its sticky flag then stops, is not followed there - unmeasured).
 pub fn inserted(content: *Content) void {
+    content.place = placeOf(content.element);
     if (content.parser_open) return;
     switch (content.kind) {
         .object => if (!content.load_failed) queueProcessing(content),
@@ -254,6 +259,17 @@ pub fn inserted(content: *Content) void {
         // potentially active": with src or type set.
         .embed => if (hasAttribute(content.element, "src") or hasAttribute(content.element, "type")) queueProcessing(content),
     }
+}
+
+/// `Content.place` of `element`, as it is inserted into its document.
+fn placeOf(element: *runtime.Instance) html_core.navigation.joint_history.FramePlace {
+    const agent = element.ctx.agent orelse return .by_script;
+    if (engine.hasRunningScript(agent)) return .by_script;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return .by_script;
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .by_script;
+    const bc = dom.browser_state.browsingContextOf(window) orelse return .by_script;
+    defer bc.parser_embeds += 1;
+    return .{ .embedded = bc.parser_embeds };
 }
 
 /// The element's removing steps: it left its document. Its fetch ends and
@@ -709,21 +725,32 @@ fn pluginWithoutUrlCheck(element: *runtime.Instance) void {
 /// to `url` using the element's node document, with historyHandling
 /// "replace". An object does not navigate to a URL that matches
 /// about:blank (its navigable keeps the initial about:blank document, whose
-/// load event fires from a task, stated); an embed always navigates.
+/// load event fires from a task, stated); an embed always navigates. A
+/// navigable made now, in a document that a traversal loaded again, may be a
+/// frame that the document had before: it goes where the step has it
+/// (IFrameIntegration.restoredEntry), as an iframe does.
 fn showNavigable(content: *Content, url: []const u8, about_blank_stays: bool) void {
     const element = content.element;
+    const made = !hasNavigable(content);
     if (!ensureNavigable(content)) {
         log.debug("{s}: no child navigable for {s}", .{ @tagName(content.kind), url });
         return fallback(content);
     }
     setRepresents(content, .navigable);
     const integration = content.integration.?;
-    if (about_blank_stays and navigate_steps.matchesAboutBlank(url)) {
+    if (about_blank_stays and navigate_steps.matchesAboutBlank(url) and (!made or integration.staysOnInitialDocument())) {
+        if (made) integration.settleInitialEntry();
         queueTask(content, .fire_load, content.current, null);
         return;
     }
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    integration.navigate(url, .{ .history_behavior = .replace, .source_document = @ptrCast(document) });
+    integration.navigate(url, .{ .history_behavior = .replace, .source_document = @ptrCast(document), .from_container = made });
+}
+
+/// Whether the element has a content navigable.
+fn hasNavigable(content: *const Content) bool {
+    const integration = content.integration orelse return false;
+    return integration.state != .discarded and integration.hasRealmContext() and integration.browsing_context != null;
 }
 
 /// The element's content navigable, made now if it has none: HTML "create a
@@ -741,11 +768,12 @@ fn ensureNavigable(content: *Content) bool {
         content.integration = made;
         break :blk made;
     };
-    if (integration.state != .discarded and integration.hasRealmContext() and integration.browsing_context != null) return true;
+    if (hasNavigable(content)) return true;
     // A navigable destroyed earlier: its realm is retired, and a new one made.
     if (integration.state == .discarded or integration.hasRealmContext()) {
         integration.retireRealmContext() catch return false;
     }
+    integration.container_place = content.place;
     if (!dom.navigables.createChildNavigable(element, integration)) return false;
     if (attributeValue(element, "name")) |name| {
         if (name.len > 0) {
