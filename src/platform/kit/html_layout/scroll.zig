@@ -62,7 +62,7 @@ pub const Shows = struct { edges: Edges, scroll_container: bool };
 /// Overflow 3 3.1.4) are visible, and clip nothing (GitHub #788).
 pub fn shows(tree: *const Tree, index: Index) ?Shows {
     const box = tree.get(index);
-    if (fragments.letsAllOut(box.style)) return null;
+    if (fragments.letsAllOut(box.style) or !fragments.takesOverflow(box)) return null;
     const end = std.math.inf(f64);
     var out: Shows = .{ .edges = .{ .left = -end, .top = -end, .right = end, .bottom = end }, .scroll_container = fragments.isScrollContainer(tree, index) };
     if (out.scroll_container) {

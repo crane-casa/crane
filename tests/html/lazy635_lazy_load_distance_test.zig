@@ -33,6 +33,8 @@ const routes = [_]http.Route{
     .{ .path = "/edge.html", .content_type = "text/html", .body = frame_body },
     .{ .path = "/beyond.html", .content_type = "text/html", .body = frame_body },
     .{ .path = "/none.html", .content_type = "text/html", .body = frame_body },
+    .{ .path = "/in-box.html", .content_type = "text/html", .body = frame_body },
+    .{ .path = "/clipped.html", .content_type = "text/html", .body = frame_body },
     .{ .path = "/hidden-page.html", .content_type = "text/html", .body = frame_body },
     .{ .path = "/held.js", .held = true },
 };
@@ -279,4 +281,27 @@ fn hiddenPageLoadsLazyFrameAtOnce() !void {
 
 test "a loading=lazy iframe inserted into a hidden page loads at once, as Chrome loads it" {
     try onFreshThread(hiddenPageLoadsLazyFrameAtOnce);
+}
+
+fn frameInScrollContainer() !void {
+    const f = try Fixture.start();
+    defer f.stop();
+    // The container is 100 px high and the frame 3,000 px down in it; the other box never shows its own.
+    try f.load(prologue ++
+        \\<div id=box style="width:300px;height:100px;overflow:auto"><div style="height:3000px"></div><iframe loading=lazy src="/in-box.html" width=200 height=100></iframe></div>
+        \\<div style="width:300px;height:100px;overflow:clip"><div style="height:300px"></div><iframe loading=lazy src="/clipped.html" width=200 height=100></iframe></div>
+        \\<iframe loading=lazy src="/near.html" width=200 height=100></iframe>
+    );
+    try f.until("loaded");
+    try f.requested("/near.html", 1);
+    try f.run("box.scrollTop = 390");
+    try f.frames(10);
+    try testing.expectEqual(@as(u32, 0), f.server.count("/in-box.html"));
+    try f.run("box.scrollTop = 420");
+    try f.requested("/in-box.html", 1);
+    try testing.expectEqual(@as(u32, 0), f.server.count("/clipped.html"));
+}
+
+test "a loading=lazy iframe in a scroll container loads once the container is scrolled within 2500 px of it, as in Chrome (GitHub #640)" {
+    try onFreshThread(frameInScrollContainer);
 }

@@ -348,8 +348,9 @@ pub fn scrollingArea(tree: *Tree, frame: Frame, index: Index) struct { f64, f64,
 pub inline fn isScrollContainer(tree: *const Tree, index: Index) bool {
     // The common case, overflow visible, is one test where it is asked: a
     // read's metrics and every child of an extent walk [ruling lazy635-36].
-    if (!style_mod.isScrollContainer(tree.get(index).style)) return false;
-    return !propagatesToViewport(tree, index);
+    const box = tree.get(index);
+    if (!style_mod.isScrollContainer(box.style)) return false;
+    return takesOverflow(box) and !propagatesToViewport(tree, index);
 }
 
 /// Whether the overflow of `index`'s box, a box whose overflow is not
@@ -550,7 +551,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     var max_right, var max_bottom = nowhere;
     // Those of the children with no area (`flatReach`).
     var flat_right, var flat_bottom = nowhere;
-    const scrolls = takesOverflow(box) and isScrollContainer(tree, index);
+    const scrolls = isScrollContainer(tree, index);
     // The end of a scroll container's content, which its end padding follows.
     var end_right, var end_bottom = nowhere;
     // Line boxes are in this box itself, not in an anonymous one.
@@ -841,7 +842,7 @@ noinline fn reachAroundBlocks(tree: *const Tree, index: Index, contents: Reach) 
 
 /// Whether `overflow` applies to `box`: to "block containers, flex containers,
 /// and grid containers" (CSS Overflow 3 3.1), so to no text and no inline box.
-inline fn takesOverflow(box: *const Box) bool {
+pub inline fn takesOverflow(box: *const Box) bool {
     return box.isFrame();
 }
 
