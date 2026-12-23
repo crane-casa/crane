@@ -1,8 +1,7 @@
-//! A tree scope's ID and name maps are keyed by the number of a value's record (dom.attribute_values), and a reader that
-//! asks for one text again and again keeps the number it was given: dom.CallText for a String a script passes,
-//! selector.cache.Narrowing for a selector's ID (lane sel667 round 7, GitHub #595, #668).
+//! A tree scope's ID and name maps are keyed by the number of a value's record (dom.attribute_values; lane sel667 round 7,
+//! GitHub #595, #668), beside half of its text's hash, which chooses the place (GitHub #551).
 //!
-//! Neither counts a reference to the record. A record can go and its number be another value's before the map or the reader
+//! The maps count no reference to the record. A record can go and its number be another value's before the map
 //! is asked again, so what these tests free and make again is a record between two look-ups of its number. A Debug build
 //! stamps a number with 8 bits that move each time its slot is freed: the number comes round after 256 frees, which
 //! `Page.spend` makes, so that these tests see in a Debug build what any other build sees at the first.
@@ -148,7 +147,7 @@ test "an ID the document never had takes no copy of its text" {
     }
 }
 
-test "a text and a selector asked for again are looked up by their bytes once" {
+test "a text and a selector asked for again and again are looked up in the maps alone" {
     if (builtin.mode != .debug) return error.SkipZigTest;
     var page: Page = undefined;
     try page.init();
@@ -159,12 +158,9 @@ test "a text and a selector asked for again are looked up by their bytes once" {
     const text = &kept.text;
     const before = page.values().finds;
     for (0..5) |_| try testing.expectEqual(element, try page.known(text));
-    try testing.expectEqual(1, page.values().finds - before);
-
-    _ = try interfaces.Document.call_querySelector(page.document, str("#app > b"));
-    const asked = page.values().finds;
     for (0..5) |_| try testing.expectEqual(null, try interfaces.Document.call_querySelector(page.document, str("#app > b")));
-    try testing.expectEqual(asked, page.values().finds);
+    // The table of values is asked nothing (sel667_id_by_text_test.zig).
+    try testing.expectEqual(0, page.values().finds - before);
 
     // Set to the value it has, the element stays where the maps have it, first in its order.
     try set(element, "id", "app");

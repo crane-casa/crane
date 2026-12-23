@@ -87,6 +87,49 @@ test "a walk matches a list's selectors with the elements they may be, and no ot
     try testing.expectEqual(null, try interfaces.Document.call_querySelector(page.document, str("select, .actor, [none-such], #none")));
 }
 
+test "a walk asks a list's selectors about each of a page's names once, wherever the names' records lie" {
+    if (!counts) return error.SkipZigTest;
+    var page: Page = undefined;
+    try page.init();
+    defer page.deinit();
+    const names = [_][]const u8{
+        "div",  "span", "a",     "p",      "li",     "ul",   "td", "tr", "img",  "button", "input",  "i",       "b",  "em",  "strong",
+        "h2",   "h3",   "label", "option", "select", "form", "th", "dt", "code", "source", "header", "section", "ol", "nav", "table",
+        "main", "dd",
+    };
+    for (0..5) |_| for (names) |name| {
+        _ = try page.add(page.body, html_ns, name, &.{});
+    };
+    const asked = page.counted("list_filter_names") orelse return error.NamesAreNotCounted;
+    try testing.expectEqual(10, try page.count("li, nav, none-such"));
+    // html, body and the page's own.
+    try testing.expectEqual(names.len + 2, page.counted("list_filter_names").? - asked);
+}
+
+test "a query for one attribute value that its list answers readies nothing for a matcher" {
+    var page: Page = undefined;
+    try page.init();
+    defer page.deinit();
+    var buffer: [40]u8 = undefined;
+    var cards: [60]*runtime.Instance = undefined;
+    for (&cards, 0..) |*card, i| card.* = try page.add(page.body, html_ns, "p", &.{ .{ "data-testid", try std.fmt.bufPrint(&buffer, "card-{d}", .{i}) }, .{ "class", "card" } });
+    const first = struct {
+        fn of(document: *runtime.Instance, text: []u8, comptime selector: []const u8, i: usize) !?*runtime.Instance {
+            return interfaces.Document.call_querySelector(document, str(try std.fmt.bufPrint(text, selector, .{i})));
+        }
+    }.of;
+    // The lists are paid for, and made.
+    for (0..3) |_| for (cards, 0..) |card, i| try testing.expectEqual(card, try first(page.document, &buffer, "[data-testid=\"card-{d}\"]", i));
+    var made: dom.work_counts.Counts = .{};
+    const counting = dom.work_counts.overrideForTest(&made);
+    defer counting.restore();
+    for (cards, 0..) |card, i| try testing.expectEqual(card, try first(page.document, &buffer, "[data-testid=\"card-{d}\"]", i));
+    try testing.expectEqual(0, made.operands);
+    // A second selector is asked of the one element: its own operand is the matcher's.
+    try testing.expectEqual(cards[7], try first(page.document, &buffer, "[data-testid=\"card-{d}\"][class$=\"rd\"]", 7));
+    try testing.expect(made.operands > 0 and made.operands <= 2);
+}
+
 test "matches() and closest() of a list of simple selectors make no matcher" {
     var page: Page = undefined;
     try page.init();

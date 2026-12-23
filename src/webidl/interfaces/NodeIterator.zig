@@ -224,6 +224,8 @@ pub const NodeIterator = struct {
     pub const direct_root = NodeIteratorImpl.direct_root;
     pub const direct_referenceNode = NodeIteratorImpl.direct_referenceNode;
     pub const direct_pointerBeforeReferenceNode = NodeIteratorImpl.direct_pointerBeforeReferenceNode;
+    pub const direct_nextNode = NodeIteratorImpl.direct_nextNode;
+    pub const direct_previousNode = NodeIteratorImpl.direct_previousNode;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file

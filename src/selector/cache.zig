@@ -552,10 +552,6 @@ pub const Narrowing = struct {
     /// The ID of the compound nearest the subject that has one, null in
     /// quirks mode (IDs match ASCII case-insensitively there).
     id: ?[]const u8 = null,
-    /// The number of the attribute value `id` is (dom.attribute_values), as it was found last: a guess its reader checks
-    /// (Table.recall). Written by dom.selector_matching alone, on the thread of the document that keeps the list; 0 for
-    /// none yet.
-    id_value: u32 = 0,
     /// `id` is the subject compound's own.
     id_subject: bool = false,
     /// The combinator right of `id`'s compound is a sibling combinator.

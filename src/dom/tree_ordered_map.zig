@@ -35,13 +35,19 @@
 //! in its id and name attribute change steps.
 //! Only the moved node's LIGHT subtree is theirs: a shadow tree inside it keeps
 //! its own tree scope. Adoption needs no step of its own (adopt step 2
-//! removes the node, the insertion that follows adds it). An entry holds
-//! links (instance and slab generation), never a bare pointer a reader would
-//! trust: a link that no longer reads its element means the maps are not
-//! exact.
+//! removes the node, the insertion that follows adds it).
 //!
-//! Such a key is one place of the map, sixteen bytes: its number and its element (`Place`). A key with several elements, or
-//! whose element has it as a name, has an entry for each kind beside the map (`Entries`).
+//! Such a key is one place of the map, sixteen bytes: its number, half of its text's hash and its element's tree node
+//! (`Place`). A key with several elements, or whose element has it as a name, has an entry for each kind beside the map
+//! (`Entries`), which holds links (instance and slab generation).
+//!
+//! The one element of a place is named by its address alone, as the elements of the query index's lists are
+//! (query_index.zig): it stands for as long as it is in the scope's tree, and every way out of the tree tells the maps
+//! first. A tree whose scope ends with it (a document's, a shadow root's) has its maps ended before the first of its nodes
+//! is freed (`scopeEnds`), and no reader asks ended maps. To check a generation for each answer, a look-up read a line of
+//! memory of the element's that nothing else of it needs, and waited for it before the node's own: 60 of the 350 cycles of
+//! `getElementById('row-' + i)` in a page of 3,500 IDs (GitHub #551). Blink's map entry has the element's address too
+//! (Member, core/dom/tree_ordered_map.h), and WebKit's (CheckedPtr, Source/WebCore/dom/TreeScopeOrderedMap.h).
 //!
 //! A key is the NUMBER of the value's record (dom.attribute_values: one
 //! record a distinct value in a Browser, a number a record), never its bytes:
@@ -51,8 +57,10 @@
 //! is under names a live record - that element's attribute holds it, and a
 //! change's old value is held until `nameChanged` has read it - and an emptied
 //! one says "no elements", which is right of whichever value has the number
-//! next. A reader that comes with text asks the value table for its number
-//! first (`valueOf`): no record, no element.
+//! next. A reader that comes with text finds the place by it: the place is
+//! chosen by the text's hash, and the text is compared with the record's
+//! there. The look-up of the text's number in the value table, which came
+//! first, was as long again (GitHub #551).
 //!
 //! EXACT OR WALK. An allocation that fails while the maps change (a hash
 //! insert) leaves them DEGRADED: emptied, no hook updates them,
@@ -159,10 +167,22 @@ fn nameValueId(data: element_data.View) ValueId {
     return data.valueIdAt(data.indexOfLocal("name") orelse return .empty) orelse .empty;
 }
 
-/// The number of the record `name` has in `root`'s Browser; null when there is none, and then no
+/// A value as a key of the maps: its record's number, and the half of its text's hash that its place is chosen by.
+const Key = struct {
+    id: ValueId,
+    hash: u32,
+
+    /// Of a value that some attribute, or its writer, has now: its text is read from the record.
+    inline fn of(values: *const attribute_values.Table, id: ValueId) Key {
+        return .{ .id = id, .hash = attribute_values.halfOf(attribute_values.hashOf(values.bytesOf(id))) };
+    }
+};
+
+/// The key whose text is `name` in `root`'s Browser; null when no attribute has it, and then no
 /// element of `root`'s tree has it as its ID or its name.
-fn valueOf(root: *NodeBase, name: []const u8) ?ValueId {
-    return (valuesOf(root) orelse return null).find(name);
+fn valueOf(root: *NodeBase, name: []const u8) ?Key {
+    const id = (valuesOf(root) orelse return null).find(name) orelse return null;
+    return .{ .id = id, .hash = attribute_values.halfOf(attribute_values.hashOf(name)) };
 }
 
 fn valuesOf(root: *NodeBase) ?*const attribute_values.Table {
@@ -283,18 +303,18 @@ const Entries = std.EnumArray(Kind, Entry);
 const Place = extern struct {
     /// `.empty`: a free place.
     key: ValueId = .empty,
-    /// Of the one element: the low half of its slab generation. The maps are exact, so its slot is its own for as long as it
-    /// is here; what this half catches when they are not is every slot given to another, but for one in four thousand million.
-    generation: u32 = 0,
-    /// The element's address, or that of the key's entries with the lowest bit set; 0 when no element has the key any more
-    /// (`Maps.remove` says how long such a place is kept).
+    /// The half of its text's hash (attribute_values.halfOf) that chooses the place: a look-up has a text, and needs no
+    /// number to find it by.
+    hash: u32 = 0,
+    /// The address of the element's tree node, or that of the key's entries with the lowest bit set; 0 when no element has
+    /// the key any more (`Maps.remove` says how long such a place is kept).
     holds: usize = 0,
 
     pub const free: Place = .{};
 
     comptime {
         std.debug.assert(@sizeOf(Place) == 16);
-        std.debug.assert(@alignOf(runtime.Instance) > 1 and @alignOf(Entries) > 1);
+        std.debug.assert(@alignOf(NodeBase) > 1 and @alignOf(Entries) > 1);
     }
 
     pub inline fn isFree(self: Place) bool {
@@ -302,13 +322,7 @@ const Place = extern struct {
     }
 
     pub inline fn home(self: Place) u32 {
-        return homeOf(self.key);
-    }
-
-    /// The keys are values' numbers, which count up from one: an odd multiplier keeps the numbers of a dense run in places
-    /// of their own, whatever power of two there are.
-    inline fn homeOf(key: ValueId) u32 {
-        return @backingInt(key) *% 0x9E3779B1;
+        return self.hash;
     }
 
     inline fn isEmptied(self: Place) bool {
@@ -323,31 +337,46 @@ const Place = extern struct {
         self.holds = @intFromPtr(to) | 1;
     }
 
-    inline fn setElement(self: *Place, link: Link) void {
-        self.generation = @truncate(link.generation);
-        self.holds = @intFromPtr(link.instance);
+    inline fn setNode(self: *Place, node: *NodeBase) void {
+        self.holds = @intFromPtr(node);
     }
 
-    /// The one element (of a place that has one); null when it is gone, as `Link.get` says it.
-    inline fn element(self: Place) ?*runtime.Instance {
-        const link: Link = .to(@ptrFromInt(self.holds));
-        return if (@as(u32, @truncate(link.generation)) == self.generation) link.get() else null;
+    /// The tree node of the one element, of a place that has one.
+    inline fn one(self: Place) *NodeBase {
+        return @ptrFromInt(self.holds);
     }
 
-    /// Whether the one element is `link`'s.
-    inline fn isOf(self: Place, link: Link) bool {
-        return self.holds == @intFromPtr(link.instance) and self.generation == @as(u32, @truncate(link.generation));
+    /// Whether the one element is `node`'s.
+    inline fn isOf(self: Place, node: *const NodeBase) bool {
+        return self.holds == @intFromPtr(node);
     }
 };
 
-/// What a look-up asks of a place (place_table.zig).
+/// What a look-up with a value's number asks of a place (place_table.zig). The hash is asked too: an emptied place keeps the
+/// number of a value that may be gone, and the next value with that number has a place of its own.
 const IsKey = struct {
-    key: ValueId,
+    key: Key,
 
     pub inline fn is(self: IsKey, place: *const Place) bool {
-        return self.key == place.key;
+        return self.key.id == place.key and self.key.hash == place.hash;
     }
 };
+
+/// What a look-up with a text asks of a place: whether an element has a value with that text. `Text` is a call's text or bytes.
+fn IsText(comptime Text: type) type {
+    return struct {
+        values: *const attribute_values.Table,
+        hash: u32,
+        text: Text,
+
+        pub inline fn is(self: @This(), place: *const Place) bool {
+            // The number an emptied place has may be no value's any more.
+            if (place.hash != self.hash or place.isEmptied()) return false;
+            const bytes = self.values.bytesOf(place.key);
+            return if (Text == *const CallText) self.text.is(bytes) else attribute_values.sameText(bytes, self.text);
+        }
+    };
+}
 
 /// The HTMLCollections a document's named getters made for one name.
 const Collections = struct {
@@ -449,8 +478,13 @@ pub const Maps = struct {
     }
 
     /// `key`'s place, an emptied key's too.
-    inline fn placeOf(self: *const Maps, key: ValueId) ?*Place {
-        return self.map.find(Place.homeOf(key), IsKey{ .key = key });
+    inline fn placeOf(self: *const Maps, key: Key) ?*Place {
+        return self.map.find(key.hash, IsKey{ .key = key });
+    }
+
+    /// The place of the value whose text is `text`, when some element has it: `hash` is the text's (attribute_values.halfOf).
+    inline fn placeOfText(self: *const Maps, values: *const attribute_values.Table, hash: u32, text: anytype) ?*Place {
+        return self.map.find(hash, IsText(@TypeOf(text)){ .values = values, .hash = hash, .text = text });
     }
 
     /// `place`'s entries, made if it has none: a second element has its key, or one that has it as more than its ID.
@@ -459,9 +493,9 @@ pub const Maps = struct {
         const entries = try self.allocator.create(Entries);
         entries.* = .initFill(.{});
         if (!place.isEmptied()) {
-            const element: *runtime.Instance = @ptrFromInt(place.holds);
+            const link: Link = .to(place.one().instance());
             var kinds = self.kindsOfId().iterator();
-            while (kinds.next()) |kind| entries.set(kind, .{ .count = 1, .first = Link.to(element) });
+            while (kinds.next()) |kind| entries.set(kind, .{ .count = 1, .first = link });
         }
         place.setEntries(entries);
         return entries;
@@ -483,13 +517,13 @@ pub const Maps = struct {
         return kinds;
     }
 
-    /// Add `member` under `key` for each of `kinds`: one hash lookup. True
+    /// Add `node`'s element under `key` for each of `kinds`: one hash lookup. True
     /// when `key` became a document's named-property name (its
     /// `document_named` entry's first element).
-    fn add(self: *Maps, kinds: std.EnumSet(Kind), key: ValueId, member: Link) error{OutOfMemory}!bool {
-        const place = try self.map.findOrFree(self.allocator, Place.homeOf(key), IsKey{ .key = key });
+    fn add(self: *Maps, kinds: std.EnumSet(Kind), key: Key, node: *NodeBase) error{OutOfMemory}!bool {
+        const place = try self.map.findOrFree(self.allocator, key.hash, IsKey{ .key = key });
         if (place.isFree()) {
-            place.* = .{ .key = key };
+            place.* = .{ .key = key.id, .hash = key.hash };
             self.map.took(place);
         } else if (place.isEmptied()) {
             self.emptied -= 1;
@@ -497,12 +531,13 @@ pub const Maps = struct {
         if (place.isEmptied()) {
             self.live_peak = @max(self.live_peak, self.map.count - self.emptied);
             if (kinds.eql(self.kindsOfId())) {
-                place.setElement(member);
+                place.setNode(node);
                 self.addToTotals(kinds, .more);
                 return false;
             }
         }
         const entries = try self.entriesOf(place);
+        const member: Link = .to(node.instance());
         const became_named = kinds.contains(.document_named) and entries.getPtrConst(.document_named).count == 0;
         // A test a kind, where the set's iterator was a loop: an ID change is two of these and two `remove`s (lane sel667,
         // from ins653's trace).
@@ -518,17 +553,18 @@ pub const Maps = struct {
         return became_named;
     }
 
-    /// Take `member` out from under `key` for each of `kinds`: one lookup,
+    /// Take `node`'s element out from under `key` for each of `kinds`: one lookup,
     /// no allocation. True when `key` stopped being a document's
     /// named-property name (its `document_named` entry's last element went).
-    fn remove(self: *Maps, kinds: std.EnumSet(Kind), key: ValueId, member: Link) bool {
-        const place = self.placeOf(key) orelse return self.inexact("removed key not kept", key);
+    fn remove(self: *Maps, kinds: std.EnumSet(Kind), key: Key, node: *NodeBase) bool {
+        const place = self.placeOf(key) orelse return self.inexact("removed key not kept", key.id);
         var stopped_named = false;
         if (place.entries()) |entries| {
+            const member: Link = .to(node.instance());
             stopped_named = kinds.contains(.document_named) and entries.getPtrConst(.document_named).count == 1;
             inline for (comptime std.enums.values(Kind)) |kind| if (kinds.contains(kind)) {
                 const entry = entries.getPtr(kind);
-                if (entry.count == 0) return self.inexact("removed key not kept", key);
+                if (entry.count == 0) return self.inexact("removed key not kept", key.id);
                 if (entry.count == 1) {
                     entry.first = null;
                 } else if (entry.first) |*first| if (sameLink(first.*, member)) {
@@ -544,7 +580,7 @@ pub const Maps = struct {
             if (!areEmpty(entries)) return stopped_named;
             self.free(entries);
         } else {
-            if (!place.isOf(member) or !kinds.eql(self.kindsOfId())) return self.inexact("removed key not kept", key);
+            if (!place.isOf(node) or !kinds.eql(self.kindsOfId())) return self.inexact("removed key not kept", key.id);
             self.addToTotals(kinds, .fewer);
         }
         // Its place stays for the next element that has the key - a churn of the
@@ -601,33 +637,34 @@ pub const Maps = struct {
     /// Register an element with `facts` under each of its keys. A failed
     /// allocation degrades the maps: no half-registered element stays.
     /// `root` is the scope's root, told when a name becomes one of its
-    /// named-property names (`namedPropertyChanged`).
-    fn register(self: *Maps, facts: Facts, member: Link, root: *NodeBase) void {
+    /// named-property names (`namedPropertyChanged`); `values`, its Browser's
+    /// attribute values.
+    fn register(self: *Maps, facts: Facts, node: *NodeBase, root: *NodeBase, values: *const attribute_values.Table) void {
         if (self.degraded) return;
         if (facts.named_type == .other) {
-            if (facts.id != .empty) _ = self.add(self.kindsOfId(), facts.id, member) catch return self.degrade();
+            if (facts.id != .empty) _ = self.add(self.kindsOfId(), .of(values, facts.id), node) catch return self.degrade();
             return;
         }
         for (distinctKeys(facts)) |key| {
             if (key == .empty) continue;
             const kinds = self.kindsWithKey(facts, key);
             if (kinds.count() == 0) continue;
-            const became_named = self.add(kinds, key, member) catch return self.degrade();
+            const became_named = self.add(kinds, .of(values, key), node) catch return self.degrade();
             if (became_named) namedPropertyChanged(root, key);
         }
     }
 
-    fn unregister(self: *Maps, facts: Facts, member: Link, root: *NodeBase) void {
+    fn unregister(self: *Maps, facts: Facts, node: *NodeBase, root: *NodeBase, values: *const attribute_values.Table) void {
         if (self.degraded) return;
         if (facts.named_type == .other) {
-            if (facts.id != .empty) _ = self.remove(self.kindsOfId(), facts.id, member);
+            if (facts.id != .empty) _ = self.remove(self.kindsOfId(), .of(values, facts.id), node);
             return;
         }
         for (distinctKeys(facts)) |key| {
             if (key == .empty) continue;
             const kinds = self.kindsWithKey(facts, key);
             if (kinds.count() == 0) continue;
-            const stopped_named = self.remove(kinds, key, member);
+            const stopped_named = self.remove(kinds, .of(values, key), node);
             if (self.degraded) return;
             if (stopped_named) namedPropertyChanged(root, key);
         }
@@ -639,11 +676,13 @@ pub const Maps = struct {
         if (!self.degraded) return true;
         if (self.ended) return false;
         self.degraded = false;
+        // No attribute of the Browser ever had a value: no key.
+        const values = valuesOf(root) orelse return true;
         var at = root.firstChild();
         while (at) |node| : (at = nextInTree(node, root)) {
             const facts = factsOf(node) orelse continue;
             if (!facts.hasKeys()) continue;
-            self.register(facts, Link.to(node.instance()), root);
+            self.register(facts, node, root, values);
             if (self.degraded) return false;
         }
         return true;
@@ -657,9 +696,13 @@ pub const Maps = struct {
         some: *Entry,
     };
 
-    fn known(self: *const Maps, kind: Kind, key: ValueId) Known {
+    fn known(self: *const Maps, kind: Kind, key: Key) Known {
         if (self.totals.get(kind) == 0) return .nobody;
-        const place = self.placeOf(key) orelse return .nobody;
+        return self.knownIn(kind, self.placeOf(key) orelse return .nobody);
+    }
+
+    /// `known` for the key whose place is `place`.
+    fn knownIn(self: *const Maps, kind: Kind, place: *Place) Known {
         if (place.entries()) |entries| {
             const entry = entries.getPtr(kind);
             return if (entry.count == 0) .nobody else .{ .some = entry };
@@ -761,14 +804,22 @@ const LazyScope = struct {
     parent: *NodeBase,
     found: bool = false,
     maps: ?*Maps = null,
-    /// The scope's root, once `get` found it.
+    /// The scope's root, once `get` found it, and with maps its Browser's
+    /// attribute values.
     root: *NodeBase = undefined,
+    values: *const attribute_values.Table = undefined,
 
     fn get(self: *LazyScope) ?*Maps {
         if (!self.found) {
             self.found = true;
             self.root = rootOf(self.parent);
             self.maps = mapsOfRoot(self.root);
+            // Without a table no attribute ever had a value, and no element has a key.
+            if (self.maps != null) if (valuesOf(self.root)) |values| {
+                self.values = values;
+            } else {
+                self.maps = null;
+            };
         }
         const maps = self.maps orelse return null;
         return if (maps.degraded) null else maps;
@@ -824,13 +875,20 @@ pub const Subtree = struct {
         const facts = factsOf(node) orelse return;
         if (!facts.hasKeys()) return;
         const maps = self.scope.get() orelse return;
-        const member = Link.to(node.instance());
         switch (way) {
-            .joins => maps.register(facts, member, self.scope.root),
-            .leaves => maps.unregister(facts, member, self.scope.root),
+            .joins => maps.register(facts, node, self.scope.root, self.scope.values),
+            .leaves => maps.unregister(facts, node, self.scope.root, self.scope.values),
         }
     }
 };
+
+/// `root`'s tree is about to be freed, node by node: a scope that ends with it has its maps ended first, since they name
+/// elements by their addresses (the file's comment). A document's end with its state, before its tree goes.
+pub fn scopeEnds(root: *NodeBase) void {
+    if (root.node_type != NodeBase.DOCUMENT_FRAGMENT_NODE) return;
+    const maps = mapsOfRoot(root) orelse return;
+    maps.deinit();
+}
 
 /// Whether `node`'s tree is a tree scope with maps of its own: what a caller that joins no scope
 /// checks in a Debug build.
@@ -851,9 +909,8 @@ pub fn moved(node: *NodeBase, old_parent: *NodeBase, new_parent: *NodeBase) void
     while (at) |current| : (at = nextInTree(current, node)) {
         const facts = factsOf(current) orelse continue;
         if (!facts.hasKeys()) continue;
-        const member = Link.to(current.instance());
-        if (old_scope.get()) |maps| maps.unregister(facts, member, old_scope.root);
-        if (new_scope.get()) |maps| maps.register(facts, member, new_scope.root);
+        if (old_scope.get()) |maps| maps.unregister(facts, current, old_scope.root, old_scope.values);
+        if (new_scope.get()) |maps| maps.register(facts, current, new_scope.root, new_scope.values);
     }
 }
 
@@ -898,9 +955,9 @@ pub fn nameChanged(node: *NodeBase, data: element_data.View, old: OldName) void 
     }
     const root = rootOf(node);
     const maps = mapsOfRoot(root) orelse return;
-    const member = Link.to(node.registeredInstance() orelse return);
-    maps.unregister(were, member, root);
-    maps.register(now, member, root);
+    const values = valuesOf(root) orelse return;
+    maps.unregister(were, node, root, values);
+    maps.register(now, node, root, values);
 }
 
 // =============================================================================
@@ -984,29 +1041,25 @@ pub const Answer = struct {
 /// The answer for (`kind`, `key`) in `root`'s maps: the remembered first, or
 /// a walk to it (with `first_of_several` unset, none when there are several).
 /// Null when the maps were found inexact (the caller walks).
-fn answerFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: ValueId, first_of_several: bool) ?Answer {
+fn answerFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: Key, first_of_several: bool) ?Answer {
     return answerOf(maps, root, maps.known(kind, key), kind, key, first_of_several);
 }
 
 /// `answerFrom` for what the maps know of (`kind`, `key`), found already.
-fn answerOf(maps: *Maps, root: *NodeBase, known: Maps.Known, kind: Kind, key: ValueId, first_of_several: bool) ?Answer {
+fn answerOf(maps: *Maps, root: *NodeBase, known: Maps.Known, kind: Kind, key: Key, first_of_several: bool) ?Answer {
     const entry = switch (known) {
         .nobody => return .{},
-        .one => |place| {
-            if (place.element()) |element| return .{ .count = 1, .first = element };
-            _ = maps.inexact("a remembered element is gone", key);
-            return null;
-        },
+        .one => |place| return .{ .count = 1, .first = place.one().instance() },
         .some => |entry| entry,
     };
     if (entry.count > 1 and !first_of_several) return .{ .count = entry.count };
     if (entry.first) |link| {
         if (link.get()) |element| return .{ .count = entry.count, .first = element };
-        _ = maps.inexact("a remembered element is gone", key);
+        _ = maps.inexact("a remembered element is gone", key.id);
         return null;
     }
-    const found = findFrom(root, null, kind, key) orelse {
-        _ = maps.inexact("no element has a kept key", key);
+    const found = findFrom(root, null, kind, key.id) orelse {
+        _ = maps.inexact("no element has a kept key", key.id);
         return null;
     };
     const element = found.instance();
@@ -1036,7 +1089,7 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
     const readable = readableMaps(scope_root) orelse return .unindexed;
     if (readable.maps.totals.get(.id) == 0) return .{ .found = null };
     const key = valueOf(readable.root, id) orelse return .{ .found = null };
-    const answer = answerFrom(readable.maps, readable.root, .id, key, true) orelse return .{ .found = walkAnswer(readable.root, .id, key).first };
+    const answer = answerFrom(readable.maps, readable.root, .id, key, true) orelse return .{ .found = walkAnswer(readable.root, .id, key.id).first };
     return .{ .found = answer.first };
 }
 
@@ -1055,16 +1108,16 @@ pub inline fn knownElementById(root: *const NodeBase, id: *CallText) error{AskGe
     if (maps.degraded or maps.ended) return error.AskGeneric;
     if (maps.totals.get(.id) == 0) return null;
     const values = valuesOf(@constCast(root)) orelse return null;
-    const key = values.recallText(id);
-    if (key == .empty) return null;
-    const place = maps.placeOf(key) orelse return null;
+    const place = maps.placeOfText(values, attribute_values.halfOf(id.hash()), @as(*const CallText, id)) orelse return null;
     // One element has it, as its ID, or `Entries` say who has: a place's one element has it as an ID in either scope.
-    const element = if (place.entries()) |entries| several: {
-        const entry = entries.getPtrConst(.id);
-        if (entry.count == 0) return null;
-        const link = entry.first orelse return error.AskGeneric;
-        break :several link.get() orelse return error.AskGeneric;
-    } else if (place.isEmptied()) return null else place.element() orelse return error.AskGeneric;
+    const entries = place.entries() orelse {
+        const node = place.one();
+        if (builtin.mode == .debug) invariant.assert(factsOf(node).?.id == place.key and rootOf(node) == root, @src());
+        return node;
+    };
+    const entry = entries.getPtrConst(.id);
+    if (entry.count == 0) return null;
+    const element = (entry.first orelse return error.AskGeneric).get() orelse return error.AskGeneric;
     // An element's, so a node's (the maps hold no other): where its state has it, with no hook asked.
     const node = @import("node_base.zig").ofState(element.state);
     if (builtin.mode == .debug) invariant.assert(node == instance_bridge.getNodeBase(element), @src());
@@ -1083,18 +1136,19 @@ pub const IdElements = struct {
 };
 
 /// `IdElements` for `id` in the tree scope whose root is `root` (a
-/// Document's or a ShadowRoot's), `kept` the number the caller had of it last
-/// (attribute_values.Table.recall). Null when `root`
+/// Document's or a ShadowRoot's). Null when `root`
 /// is no tree scope's root or its maps cannot answer exactly (degraded, or
 /// found inexact on the way): the caller walks the tree, as every reader
 /// does.
-pub fn idElements(root: *NodeBase, id: []const u8, kept: *ValueId, all: bool) ?IdElements {
+pub fn idElements(root: *NodeBase, id: []const u8, all: bool) ?IdElements {
     if (root.parent_node != null or id.len == 0) return null;
     const maps = mapsOfRoot(root) orelse return null;
     if (!maps.rebuild(root)) return null;
-    const key = (valuesOf(root) orelse return .{}).recall(id, kept);
-    if (key == .empty) return .{};
-    const known = maps.known(.id, key);
+    if (maps.totals.get(.id) == 0) return .{};
+    const hash = attribute_values.halfOf(attribute_values.hashOf(id));
+    const place = maps.placeOfText(valuesOf(root) orelse return .{}, hash, id) orelse return .{};
+    const key: Key = .{ .id = place.key, .hash = hash };
+    const known = maps.knownIn(.id, place);
     if (all) switch (known) {
         .some => |entry| if (entry.count > 1) {
             const list = orderedFrom(maps, root, .id, key) orelse return null;
@@ -1114,20 +1168,20 @@ pub fn named(document: *runtime.Instance, kind: NamedKind, name: []const u8) Ans
     const root = instance_bridge.getNodeBase(document) orelse return .{};
     const map_kind = kind.kind() orelse {
         // `.all`: a walk, counting to two.
-        const key = valueOf(root, name) orelse return .{};
+        const key = (valueOf(root, name) orelse return .{}).id;
         const first = findAllFrom(root, null, key) orelse return .{};
         const second = findAllFrom(root, first, key);
         return .{ .count = if (second == null) 1 else 2, .first = instanceOf(first) };
     };
     const maps = if (readableMaps(document)) |readable| readable.maps else null;
     const key = keyOf(root, maps, map_kind, name) orelse return .{};
-    return answerFrom(maps orelse return walkAnswer(root, map_kind, key), root, map_kind, key, false) orelse walkAnswer(root, map_kind, key);
+    return answerFrom(maps orelse return walkAnswer(root, map_kind, key.id), root, map_kind, key, false) orelse walkAnswer(root, map_kind, key.id);
 }
 
 /// `name`'s number for a reader of `kind` in `root`'s tree, whose maps are `maps` when they can be
 /// read; null when they say no element has a name of that kind - most documents - or no attribute
 /// has these bytes. The first asks nothing of the text.
-fn keyOf(root: *NodeBase, maps: ?*Maps, kind: Kind, name: []const u8) ?ValueId {
+fn keyOf(root: *NodeBase, maps: ?*Maps, kind: Kind, name: []const u8) ?Key {
     if (maps) |readable| if (readable.totals.get(kind) == 0) return null;
     return valueOf(root, name);
 }
@@ -1138,10 +1192,10 @@ fn keyOf(root: *NodeBase, maps: ?*Maps, kind: Kind, name: []const u8) ?ValueId {
 pub fn isNamed(document: *runtime.Instance, kind: NamedKind, name: []const u8) bool {
     if (name.len == 0) return false;
     const root = instance_bridge.getNodeBase(document) orelse return false;
-    const map_kind = kind.kind() orelse return findAllFrom(root, null, valueOf(root, name) orelse return false) != null;
+    const map_kind = kind.kind() orelse return findAllFrom(root, null, (valueOf(root, name) orelse return false).id) != null;
     const maps = if (readableMaps(document)) |readable| readable.maps else null;
     const key = keyOf(root, maps, map_kind, name) orelse return false;
-    return (maps orelse return findFrom(root, null, map_kind, key) != null).known(map_kind, key) != .nobody;
+    return (maps orelse return findFrom(root, null, map_kind, key.id) != null).known(map_kind, key) != .nobody;
 }
 
 /// Add each of `document`'s elements named `name` as a `kind`, in tree
@@ -1159,7 +1213,7 @@ pub fn collectNamed(
     const root = instance_bridge.getNodeBase(document) orelse return;
     const map_kind = kind.kind() orelse {
         // `.all`: a walk.
-        const key = valueOf(root, name) orelse return;
+        const key = (valueOf(root, name) orelse return).id;
         var at = findAllFrom(root, null, key);
         while (at) |node| : (at = findAllFrom(root, node, key)) try add(context, node.instance());
         return;
@@ -1170,15 +1224,15 @@ pub fn collectNamed(
         for (list) |link| try add(context, link.get().?);
         return;
     };
-    var at = findFrom(root, null, map_kind, key);
-    while (at) |node| : (at = findFrom(root, node, map_kind, key)) try add(context, node.instance());
+    var at = findFrom(root, null, map_kind, key.id);
+    while (at) |node| : (at = findFrom(root, node, map_kind, key.id)) try add(context, node.instance());
 }
 
 /// The entry's elements in tree order (Blink GetAllElementsById): kept,
 /// built by a walk from its first, or null when it cannot be built (no
 /// memory, or the maps were found inexact) and the caller walks. Borrowed
 /// until the maps next change.
-fn orderedFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: ValueId) ?[]const Link {
+fn orderedFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: Key) ?[]const Link {
     const entry = switch (maps.known(kind, key)) {
         .nobody => return &.{},
         // A list has no room in a place.
@@ -1187,7 +1241,7 @@ fn orderedFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: ValueId) ?[]const 
     };
     if (entry.ordered) |list| {
         for (list) |link| if (link.get() == null) {
-            _ = maps.inexact("a remembered element is gone", key);
+            _ = maps.inexact("a remembered element is gone", key.id);
             return null;
         };
         return list;
@@ -1197,8 +1251,8 @@ fn orderedFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: ValueId) ?[]const 
     // nothing before it has the key.
     const known_first: ?*NodeBase = if (entry.first) |link| (if (link.get()) |element| instance_bridge.getNodeBase(element) else null) else null;
     var filled: usize = 0;
-    var at = known_first orelse findFrom(root, null, kind, key);
-    while (at) |node| : (at = findFrom(root, node, kind, key)) {
+    var at = known_first orelse findFrom(root, null, kind, key.id);
+    while (at) |node| : (at = findFrom(root, node, kind, key.id)) {
         if (filled == list.len) break;
         list[filled] = Link.to(node.instance());
         filled += 1;
@@ -1207,7 +1261,7 @@ fn orderedFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: ValueId) ?[]const 
     // the maps are not exact.
     if (filled != list.len or at != null) {
         maps.allocator.free(list);
-        _ = maps.inexact("the tree's elements do not match a kept count", key);
+        _ = maps.inexact("the tree's elements do not match a kept count", key.id);
         return null;
     }
     entry.ordered = list;
@@ -1805,15 +1859,23 @@ pub const QueryStats = struct {
     /// elements.Judged). Not an element's name attribute, nor its class, whose
     /// numbers are compared.
     list_names: usize = 0,
+    /// The places those lists looked at for the elements' names: one an
+    /// element, when every name is found at its own.
+    list_name_looks: usize = 0,
+    /// The names a selector list was asked about, once each for a walk when
+    /// no two of the page's share a place (selector_matching.ListFilter).
+    list_filter_names: usize = 0,
     /// The querySelector calls that walked a few elements before they looked
     /// for a list (selector.cache.QueryPlan.ends_early).
     walked_first: usize = 0,
 };
 
-/// Debug builds: a list of `document`'s asked its filter about `names` names (`QueryStats.list_names`).
-pub fn noteListNames(document: *runtime.Instance, names: usize) void {
+/// Debug builds: a list of `document`'s was made with `judged`, a descendant_elements.Judged (`QueryStats.list_names`).
+pub fn noteListNames(document: *runtime.Instance, judged: anytype) void {
     if (builtin.mode != .debug) return;
-    if (queryCaches(document)) |caches| caches.stats.list_names += names;
+    const caches = queryCaches(document) orelse return;
+    caches.stats.list_names += judged.asked;
+    caches.stats.list_name_looks += judged.looks;
 }
 
 /// Debug builds: `document`'s query counts so far (zeros otherwise).
@@ -1840,7 +1902,8 @@ pub const Inspection = struct {
 pub fn inspect(scope_root: *runtime.Instance, kind: Kind, key: []const u8) ?Inspection {
     const root = instance_bridge.getNodeBase(scope_root) orelse return null;
     const maps = mapsOfRoot(root) orelse return null;
-    const known: Maps.Known = if (maps.degraded) .nobody else maps.known(kind, valueOf(root, key) orelse .empty);
+    const wanted = if (maps.degraded) null else valueOf(root, key);
+    const known: Maps.Known = if (wanted) |one| maps.known(kind, one) else .nobody;
     return .{
         .degraded = maps.degraded,
         .keys = maps.map.count - maps.emptied,
@@ -1904,15 +1967,15 @@ pub fn elementsFor(scope_root: *runtime.Instance, kind: Kind, key: []const u8, a
     var list: std.ArrayList(*runtime.Instance) = .empty;
     errdefer list.deinit(allocator);
     const root = instance_bridge.getNodeBase(scope_root) orelse return list.toOwnedSlice(allocator);
-    const id = valueOf(root, key) orelse return list.toOwnedSlice(allocator);
+    const wanted = valueOf(root, key) orelse return list.toOwnedSlice(allocator);
     if (readableMaps(scope_root)) |readable| {
-        if (orderedFrom(readable.maps, readable.root, kind, id)) |links| {
+        if (orderedFrom(readable.maps, readable.root, kind, wanted)) |links| {
             for (links) |link| try list.append(allocator, link.get().?);
             return list.toOwnedSlice(allocator);
         }
     }
-    var at = findFrom(root, null, kind, id);
-    while (at) |node| : (at = findFrom(root, node, kind, id)) try list.append(allocator, node.instance());
+    var at = findFrom(root, null, kind, wanted.id);
+    while (at) |node| : (at = findFrom(root, node, kind, wanted.id)) try list.append(allocator, node.instance());
     return list.toOwnedSlice(allocator);
 }
 
@@ -1940,14 +2003,17 @@ test "keysOf follows HTML's named element and named object rules" {
     try std.testing.expectEqual(Keys{ i, .empty }, keysOf(object, .document_named));
 }
 
-test "each number of a run has a place of its own in the map" {
-    // The table's 256 places are taken by the hash's low bits.
-    var taken: [256]bool = @splat(false);
-    for (1..257) |number| {
-        const place: u8 = @truncate(Place.homeOf(@fromBackingInt(@as(u32, @intCast(number)))));
-        try std.testing.expect(!taken[place]);
+test "a run of IDs is spread over the map's places by its texts' hashes" {
+    // 1,500 IDs in 2,048 places, chosen by the hash's low bits: a random choice leaves about half of the places untaken.
+    var taken: [2048]bool = @splat(false);
+    var buffer: [16]u8 = undefined;
+    var used: usize = 0;
+    for (0..1500) |i| {
+        const place: u11 = @truncate(attribute_values.halfOf(attribute_values.hashOf(try std.fmt.bufPrint(&buffer, "row-{d}", .{i}))));
+        used += @intFromBool(!taken[place]);
         taken[place] = true;
     }
+    try std.testing.expect(used > 1000);
 }
 
 test "a kept list's key hashes each of its parts: kind, root, generation, namespace and name" {

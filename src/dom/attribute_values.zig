@@ -317,8 +317,9 @@ const Place = extern struct {
     }
 };
 
-/// The half of `hashOf` the table keeps.
-inline fn halfOf(hash: u64) u32 {
+/// The half of `hashOf` the table keeps, by which a table that finds a value by its text chooses its place (this one, and
+/// dom.tree_ordered_map's).
+pub inline fn halfOf(hash: u64) u32 {
     return @truncate(hash);
 }
 
@@ -647,23 +648,6 @@ pub const Table = struct {
         const id = self.numberOf(bytes);
         if (id == ValueId.none) return .empty;
         kept.* = id;
-        return id;
-    }
-
-    /// `recall` for a call's text, whose number is kept with it: in line for a short one, whose words the call has at hand.
-    pub inline fn recallText(self: *const Table, text: *CallText) ValueId {
-        if (text.len == 0 or text.len > Words.most) return self.recall(text.bytes(), &text.value);
-        if (text.value != .empty) {
-            const slot = text.value.slot();
-            if (self.ids.isLive(slot)) {
-                const value = self.recordAt(slot);
-                if (text.is(value.bytes())) return ValueId.of(slot, self.ids.generation(slot), value.flags());
-            }
-        }
-        if (debug_checks) @constCast(self).finds += 1;
-        const id = self.numberOfText(Words, text.words, text.len, text.words.hash(text.len));
-        if (id == ValueId.none) return .empty;
-        text.value = id;
         return id;
     }
 
