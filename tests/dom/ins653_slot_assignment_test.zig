@@ -510,3 +510,73 @@ test "a shadow root keeps one word for its slots, and the first of them makes on
     }
     try std.testing.expectEqual([_]usize{ 0, 1, 0, 0, 0 }, made);
 }
+
+/// What sends `node` through its destruction chain, for a node that its creator holds.
+fn chainOf(node: *runtime.Instance) dom.plain_teardown.Words {
+    return dom.plain_teardown.refusedBy(nodeOf(node));
+}
+
+test "a slot owns nothing until its nodes are asked for, and is freed as any element is" {
+    var f: Fixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    const plain = try f.element("p");
+    const s = try f.slot("a");
+    try std.testing.expect(chainOf(s).eql(chainOf(plain)));
+    // In a shadow tree, named, renamed and with a node of the host's.
+    try append(f.shadow, plain);
+    try append(f.shadow, s);
+    const child = try f.element("span");
+    try setAttribute(child, "slot", "b");
+    try append(f.host, child);
+    try setAttribute(s, "name", "b");
+    try std.testing.expectEqual(@as(?*runtime.Instance, s), algorithms.assignedSlotOf(child));
+    try std.testing.expect(chainOf(s).eql(chainOf(plain)));
+    // A read of its nodes makes its list.
+    try std.testing.expectEqual(@as(usize, 1), slots.slotState(nodeOf(s)).?.assigned_nodes.items.len);
+    try std.testing.expect(chainOf(s).contains(.object) and !chainOf(plain).contains(.object));
+
+    // So does assign(), in whatever tree the slot is.
+    const given = try f.slot("");
+    try append(f.shadow, given);
+    try std.testing.expect(chainOf(given).eql(chainOf(plain)));
+    try algorithms.assign(std.testing.allocator, given, &.{});
+    try std.testing.expect(chainOf(given).eql(chainOf(plain)));
+    try algorithms.assign(std.testing.allocator, given, &.{child});
+    try std.testing.expect(chainOf(given).contains(.object));
+}
+
+test "a slot's copy is born with its source's name, and nothing else of its state" {
+    var f: Fixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    const from = try f.element("div");
+    const named = try f.slot("a");
+    const default = try f.slot("");
+    try append(from, named);
+    try append(from, default);
+    // Renamed since it was made, and assigned a node.
+    try setAttribute(named, "name", "title");
+    const other = try f.element("i");
+    try append(f.body, other);
+    try algorithms.assign(std.testing.allocator, named, &.{other});
+
+    const copy = try interfaces.Node.call_cloneNode(from, .{ .was_passed = true, .value = true });
+    const named_copy = (try interfaces.Node.get_firstChild(copy)).?;
+    const default_copy = (try interfaces.Node.get_lastChild(copy)).?;
+    try std.testing.expectEqual(slots.ownSlotState(nodeOf(named)).?.name, slots.ownSlotState(nodeOf(named_copy)).?.name);
+    try std.testing.expect(slots.ownSlotState(nodeOf(named_copy)).?.name != .empty);
+    try std.testing.expectEqual(.empty, slots.ownSlotState(nodeOf(default_copy)).?.name);
+    try std.testing.expectEqual(@as(usize, 0), slots.ownSlotState(nodeOf(named_copy)).?.manually_assigned_nodes.items.len);
+
+    // Found by it in a shadow tree, and by another once it has one.
+    const title = try f.element("h2");
+    try setAttribute(title, "slot", "title");
+    try append(f.host, title);
+    try append(f.host, try f.text("t"));
+    try append(f.shadow, copy);
+    try std.testing.expectEqual(@as(?*runtime.Instance, named_copy), algorithms.assignedSlotOf(title));
+    try std.testing.expectEqual(@as(?*runtime.Instance, default_copy), algorithms.assignedSlotOf((try interfaces.Node.get_lastChild(f.host)).?));
+    try setAttribute(named_copy, "name", "other");
+    try std.testing.expectEqual(@as(?*runtime.Instance, null), algorithms.assignedSlotOf(title));
+}
