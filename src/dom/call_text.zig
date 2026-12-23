@@ -243,8 +243,16 @@ pub const CallBytes = struct { bytes: []const u8 };
 ///     pub fn write(self, room: []u8) ?[]const u8        the characters it wrote, or null for the generic callback's to answer
 pub const CallCharacters = struct { characters: []const u8 };
 
-/// The result of a direct member that answers with a new Uint8Array of a copy of these bytes.
-pub const NewBytes = struct { bytes: []const u8 };
+/// The USVString argument of a direct member that reads nothing of it: its result says what the engine, which has the String, makes of it. Any
+/// other value is the generic callback's.
+pub const CallString = struct {};
+/// The second argument of one, a Uint8Array whose memory is this agent's alone and which script cannot resize.
+pub const CallArray = struct {};
+/// What the engine makes of a `CallString`: a new Uint8Array of its UTF-8, the call's result;
+pub const Utf8 = struct {};
+/// or its UTF-8 in the `CallArray`, as many whole code points as there is room for, and a new object that says how many UTF-16 code units
+/// were `read` and how many bytes `written`.
+pub const Utf8Into = struct {};
 
 /// The object a direct member is asked of, for one that needs the object as well as its State: a getter that may have to do the
 /// work of the generic one, which is given the object.

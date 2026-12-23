@@ -361,6 +361,8 @@ has to end right before the samples.)
 | `style.custom-shared-3000` | a custom property on the root changed, then `clientHeight`, over 3,000 elements that each run the cascade (a style attribute of their own) under a `*` rule of 50 custom properties, 20 through `var()`: the custom-property store cache's hit row (lane cprop1, 2026-12-13, GitHub #426) | |
 | `style.custom-unique-3000` | the same change over 1,500 parents that each declare a custom property of their own, each with a child whose custom properties read it: every child's lookup misses and enters, past the cache's 512-entry cap - its all-miss row | |
 | `style.custom-one` | one parent's custom property changed, then its child's `clientHeight`: one miss and one entry per op, the cache's smallest unit | |
+| `style.css-escape` | `CSS.escape()` of eight class names and IDs in turn, five of which need it (GitHub #971) | |
+| `style.css-supports` | `CSS.supports(property, value)` of eight declarations in turn (GitHub #971) | |
 | `style.adopted-set` | `document.adoptedStyleSheets =` one of two 4-sheet arrays, in turn: the observable array attribute's setter (the sequence conversion, then set the length to 0 and the set steps per sheet; lanes hleakcss1 and oarray2, 2026-11-29) | |
 | `style.adopted-push-pop` | `push` then `pop` of a sheet on a 4-sheet adoptedStyleSheets: the array's set, deleteProperty and get traps | |
 | `style.adopted-read` | `adoptedStyleSheets[i & 7]` and `.length` of an 8-sheet array: its get trap | |
@@ -443,6 +445,8 @@ has to end right before the samples.)
 | `fetch.request-construct` | `new Request('/api/orders?page=' + n)` and its `url` read, as every `fetch()` makes one (GitHub #920) | |
 | `encoding.decode-view` | `decoder.decode(memory.subarray(from, to))` of eight short strings in turn, out of a WebAssembly memory (GitHub #906) | |
 | `encoding.encode-text` | `encoder.encode(text)` of eight short strings in turn (GitHub #906) | |
+| `encoding.encode-into` | `encoder.encodeInto(text, memory)` of the same eight, into a WebAssembly memory (GitHub #906) | |
+| `encoding.encode-long` | `encoder.encode(text)` of 2,000 characters, one in a hundred of which takes two bytes (GitHub #906) | |
 | `encoding.base64-decode` | `atob(text)` of 60,000 bytes, as a page carries a font or a WebAssembly program | |
 | `encoding.base64-encode` | `btoa(text)` of the same 60,000 characters | |
 | `storage.local-set-get` | `localStorage.setItem` then `getItem` of one key, each value new (from crane/partition1-storage-blob-cost.html) | |

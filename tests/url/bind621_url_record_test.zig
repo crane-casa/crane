@@ -49,7 +49,9 @@ test "a reference is resolved into one block too, and holds nothing of its base 
         try testing.expectEqual(@as(usize, 1), counting.allocations - counting.deallocations);
         // Its base is gone: what it says is its own.
         try testing.expectEqualStrings("https", record.scheme());
-        try testing.expect(record.path.segments.toSlice().len != 0);
-        for (record.path.segments.toSlice()) |segment| try testing.expect(std.mem.indexOfScalar(u8, segment, '/') == null);
+        var segments = record.segments();
+        var count: usize = 0;
+        while (segments.next()) |segment| : (count += 1) try testing.expect(std.mem.indexOfScalar(u8, segment, '/') == null);
+        try testing.expect(count != 0);
     }
 }

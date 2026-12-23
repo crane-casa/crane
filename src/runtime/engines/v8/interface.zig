@@ -4524,7 +4524,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // answered from the node (direct_members.zig); what that
                     // cannot answer, the paths below do, from their first step.
                     if (comptime direct) return direct_members.answer(Interface, receiver, direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), info, indirect);
-                    if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), info, indirect);
+                    if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), comptime direct_members.firstOf(Interface, prop_name), info, indirect);
                     if (comptime reads_handler and signed) if (direct_members.answerNoHandler(info)) return;
                     return indirect(info);
                 }
@@ -6376,7 +6376,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             throwSpecialOperationError(isolate, err);
                             return .kYes;
                         };
-                        value_owned = v8.v8_Value_IsUndefined(v8_value.?);
+                        value_owned = v8.v8_layout.isUndefined(isolate, v8_value.?);
                     } else {
                         // A value the binding could not make is the [[Get]]'s
                         // error (lane traceerr1), never a property that is
@@ -7044,7 +7044,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Its wrapper in its relevant realm, the wrapper cache's -
                     // or, with no template for it, a fresh undefined.
                     const wrapped = try conv.instanceToV8Checked(isolate, unwrapped);
-                    return .{ .value = wrapped, .owned = v8.v8_Value_IsUndefined(wrapped) };
+                    return .{ .value = wrapped, .owned = v8.v8_layout.isUndefined(isolate, wrapped) };
                 }
                 if (ChildType == runtime.DOMString) {
                     // WTF-8: its lone surrogates kept.
@@ -8107,7 +8107,7 @@ pub fn V8Interface(comptime Interface: type) type {
                         throwSpecialOperationError(isolate, err);
                         return null;
                     };
-                    if (v8.v8_Value_IsUndefined(wrapper)) return wrapper;
+                    if (v8.v8_layout.isUndefined(isolate, wrapper)) return wrapper;
                     return v8.v8_Global_Clone(wrapper);
                 },
                 .js_object, .data_view => {

@@ -84,7 +84,7 @@ fn exercise() !void {
     try testing.expectEqual(dom.custom_elements.State.precustomized, data.state);
     try testing.expectEqual(@as(?*dom.custom_elements.Definition, null), data.definition);
     try testing.expectEqual(@as(usize, 0), definition.construction_stack.items.len);
-    try testing.expectEqual(@as(usize, 0), host.custom_elements.active_constructors.len);
+    try testing.expect(host.custom_elements.active_constructors == null);
     try testing.expect((try html.upgrade.upgradeElement(element, definition)) == null);
     runtime.CEReactions.end(scope);
     ended = true;

@@ -114,9 +114,10 @@ fn whatArgument(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     layout.returnInteger(info, answer);
 }
 
-/// What the last call of `construct` was: a construct call, and whether the object V8 made for it has the map of argument 0.
+/// What the last call of `construct` was: a construct call, whether the object V8 made for it has the map of argument 0, and whether its
+/// NewTarget is argument 1.
 // process-wide: a test's, set and read by one test at a time
-var constructed: struct { call: bool = false, same_map: bool = false } = .{};
+var constructed: struct { call: bool = false, same_map: bool = false, new_target: bool = false } = .{};
 
 fn construct(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     const object = layout.constructed(info);
@@ -125,6 +126,9 @@ fn construct(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     const argument = info.get(0);
     defer ffi.v8_Value_Dispose(argument);
     if (object) |made| constructed.same_map = layout.sameMap(argument, made);
+    const target = info.get(1);
+    defer ffi.v8_Value_Dispose(target);
+    if (object != null) constructed.new_target = layout.newTargetIs(info, target);
 }
 
 fn kindOf(wrapped: layout.Wrapped) i32 {
@@ -420,6 +424,30 @@ test "every reader answers the same from optimized code, where V8 builds the cal
         \\}
         \\hot(200) + hot(50000) === 0 ? "ok" : "bad"
     );
+}
+
+test "a construct call's NewTarget: the function that was constructed, a class that extends it, or what Reflect.construct was given" {
+    const page = try Page.open();
+    defer page.close();
+    try page.expectOk("globalThis.D = class extends construct {}; globalThis.E = class extends D {}; globalThis.F = function () {}; globalThis.P = new Proxy(D, {}); 'ok'");
+    for ([_]struct { source: []const u8, same: bool }{
+        .{ .source = "new construct({}, construct); 'ok'", .same = true },
+        .{ .source = "new construct({}, D); 'ok'", .same = false },
+        .{ .source = "new construct({}); 'ok'", .same = false },
+        .{ .source = "new D({}, D); 'ok'", .same = true },
+        .{ .source = "new D({}, construct); 'ok'", .same = false },
+        .{ .source = "new E({}, E); 'ok'", .same = true },
+        .{ .source = "new E({}, D); 'ok'", .same = false },
+        .{ .source = "Reflect.construct(construct, [{}, F], F); 'ok'", .same = true },
+        .{ .source = "Reflect.construct(construct, [{}, construct], F); 'ok'", .same = false },
+        .{ .source = "new P({}, P); 'ok'", .same = true },
+        .{ .source = "new P({}, D); 'ok'", .same = false },
+        .{ .source = "construct({}, construct); 'ok'", .same = false },
+    }) |case| {
+        try page.expectOk(case.source);
+        errdefer std.debug.print("{s}\n", .{case.source});
+        try testing.expectEqual(case.same, constructed.new_target);
+    }
 }
 
 test "a construct call's object, and whether one constructor of one realm made two objects and nothing was done to either" {
