@@ -5,6 +5,9 @@
 //! that makes ranges in a loop, or asks matchMedia() in a render function, paid for all that wait to be collected, again for each one that
 //! goes: 79,500 instructions a `document.createRange()` with 20,000 made, 10,600 with 1,000 (Chrome 160: 660).
 //!
+//! And its end asks nothing under its Browser's lock: each reference on a document that ended looked for the document's queued
+//! lifecycle tasks in the list of all that the Browser keeps, 900 instructions of the 6,750 a range takes in all.
+//!
 //! What a walk of the list does when entries go under it is src/dom/live_range_list.zig's own tests'.
 const std = @import("std");
 const testing = std.testing;
@@ -36,6 +39,8 @@ const Leaving = struct {
     /// The one made last goes first, as nothing else does that is searched for; else the first one, behind which all the others move.
     last_first: bool,
     result: anyerror!u64 = error.NotRun,
+    /// How often the ends searched the Browser's list of supplements, under its lock.
+    lookups: u64 = 0,
 
     fn steps(data: ?*anyopaque) void {
         const self: *Leaving = @ptrCast(@alignCast(data.?));
@@ -48,10 +53,14 @@ const Leaving = struct {
         const made = try testing.allocator.alloc(*runtime.Instance, self.count);
         defer testing.allocator.free(made);
         for (made) |*one| one.* = try self.kind.make(document);
+        const scope = runtime.BrowserScope.ofInstance(document);
+        const before = scope.locked_lookups;
         var counter = try instruction_count.Counter.start();
         defer counter.deinit();
         for (0..made.len) |i| runtime.Instance.deinit(made[if (self.last_first) made.len - 1 - i else i]);
-        return counter.read() / self.count;
+        const instructions = counter.read();
+        self.lookups = scope.locked_lookups - before;
+        return instructions / self.count;
     }
 };
 
@@ -69,6 +78,19 @@ test "an object leaves its document's list in as many steps, however many are on
         errdefer std.debug.print("{t}, the {s} one first: {d} instructions each of 250, {d} each of 4,000\n", .{ kind, if (last_first) "last" else "first", each[0], each[1] });
         try testing.expect(each[1] < each[0] * 3 / 2);
     };
+}
+
+test "an object's end takes no lock of its Browser's" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    const realm = try fixture.realm();
+    for (std.enums.values(Kind)) |kind| {
+        var leaving: Leaving = .{ .realm = realm, .kind = kind, .count = 50, .last_first = true };
+        try engine.runInRealm(realm, Leaving.steps, &leaving);
+        _ = try leaving.result;
+        errdefer std.debug.print("{t}: {d} searches under the lock for 50 ends\n", .{ kind, leaving.lookups });
+        try testing.expectEqual(0, leaving.lookups);
+    }
 }
 
 test "what is collected is on no list, and what is kept is told of every change" {
