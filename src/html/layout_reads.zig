@@ -288,9 +288,28 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         var inert: focus.InertWalk = .{};
         for (nodes, 1..) |id, count| {
             const node = dom.layout_source.nodeOf(document, id) orelse continue;
-            if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
+            if (targets == .pointer) if (count != nodes.len) {
+                if (inert.isInert(node)) continue;
+            } else if (backdropOf(document)) |dialog| {
+                if (std.mem.indexOfScalar(*runtime.Instance, out.items, dialog) == null) try out.append(allocator, dialog);
+            };
             try out.append(allocator, node);
         }
         return out.toOwnedSlice(allocator);
     }
+}
+
+/// The topmost modal dialog of `document`, if a pointer hits its ::backdrop (CSS
+/// Position 4 3.2: `position: fixed; inset: 0`), which stands below the dialog
+/// over everything around it: all of that is inert. A backdrop is no box of the
+/// layout, which has no top layer; one that the page gives another place is
+/// taken for the whole viewport too.
+fn backdropOf(document: *runtime.Instance) ?*runtime.Instance {
+    const layer = (dom.top_layer.ofDocument(document, false) catch null) orelse return null;
+    const dialog = layer.lastModal() orelse return null;
+    if (!dom.style.engine.generatedPseudos(dialog).backdrop) return null;
+    const held = (dom.style.engine.computedStyle(dialog, "backdrop") catch null) orelse return null;
+    defer held.release();
+    if (held.style.keyword(.visibility) != .visible or held.style.keyword(.pointer_events) == .none) return null;
+    return if (focus.isInertNode(dialog)) null else dialog;
 }

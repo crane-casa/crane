@@ -1304,8 +1304,8 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
     out.font_size = px(computed.get(.font_size));
     const line_height = computed.get(.line_height);
     out.line_height = switch (line_height) {
-        .number => |n| .{ .kind = .number, .value = n },
-        .length => |l| .{ .kind = .length, .value = l.value },
+        .number => |n| .{ .kind = .number, .value = bounded(n) },
+        .length => |l| .{ .kind = .length, .value = bounded(l.value) },
         else => .{},
     };
     fontFamilies(computed.get(.font_family), out);
@@ -1423,11 +1423,19 @@ fn overflow(keyword: css.style_values.Keyword) LayoutStyle.Overflow {
     };
 }
 
+/// A number that a layout may count with (platform.max_layout_length): no
+/// longer than the longest length, and 0 for one that is no number (CSS Values 4
+/// 10.9.2).
+fn bounded(value: f64) f64 {
+    if (std.math.isNan(value)) return 0;
+    return std.math.clamp(value, -platform.max_layout_length, platform.max_layout_length);
+}
+
 /// A computed length's px (0 for anything else).
 fn px(value: Value) f64 {
     return switch (value) {
-        .length => |l| if (l.unit == .px) l.value else 0,
-        .number => |n| n,
+        .length => |l| if (l.unit == .px) bounded(l.value) else 0,
+        .number => |n| bounded(n),
         else => 0,
     };
 }
@@ -1496,7 +1504,7 @@ fn clipEdge(value: Value, out: *LayoutStyle) void {
         .clip_padding, .max_lines_auto => .padding_box,
     };
     const margin = value.box_numeric.number;
-    if (margin == .literal and margin.literal.unit == .px) out.overflow_clip_margin = @floatCast(margin.literal.value);
+    if (margin == .literal and margin.literal.unit == .px) out.overflow_clip_margin = @floatCast(bounded(margin.literal.value));
 }
 
 /// A computed `contain-intrinsic-width` or `-height` (CSS Sizing 4 5.1):
@@ -1508,8 +1516,8 @@ fn containIntrinsic(value: Value) f64 {
         else => value,
     };
     return switch (length) {
-        .length => |l| if (l.unit == .px) l.value else -1,
-        .number => |n| n,
+        .length => |l| if (l.unit == .px) bounded(l.value) else -1,
+        .number => |n| bounded(n),
         else => -1,
     };
 }
@@ -1517,11 +1525,11 @@ fn containIntrinsic(value: Value) f64 {
 pub fn size(value: Value) LayoutLength {
     return switch (value) {
         .length => |l| switch (l.unit) {
-            .px => LayoutLength.fixed(l.value),
-            .percent => LayoutLength.percentage(l.value),
+            .px => LayoutLength.fixed(bounded(l.value)),
+            .percent => LayoutLength.percentage(bounded(l.value)),
             else => .{},
         },
-        .number => |n| LayoutLength.fixed(n),
+        .number => |n| LayoutLength.fixed(bounded(n)),
         .keyword => |k| switch (k) {
             .none => .{ .kind = .none },
             .min_content => .{ .kind = .min_content },
@@ -1543,6 +1551,12 @@ fn calc(root: *const css.math_values.Node) LayoutLength {
         while (first.children.len > 0 and (first.tag == .min or first.tag == .max or first.tag == .clamp)) first = first.children[if (first.tag == .clamp) 1 else 0];
         if (!linear(first, 1, &out)) return .{};
     }
+    // CSS Values 4 10.9.2: "Any operation with at least one NaN argument
+    // produces NaN", infinity less infinity does, and NaN is "censored into a
+    // zero value".
+    if (std.math.isNan(out.px + out.percent)) return .{ .kind = .length, .has_percent = out.has_percent };
+    out.px = bounded(out.px);
+    out.percent = bounded(out.percent);
     return out;
 }
 
@@ -1638,8 +1652,8 @@ fn aspectRatio(value: Value, out: *LayoutStyle) void {
         else => {},
     };
     out.aspect_ratio_auto = auto;
-    if (count == 2 and numbers[1] > 0) out.aspect_ratio = numbers[0] / numbers[1];
-    if (count == 1) out.aspect_ratio = numbers[0];
+    if (count == 2 and numbers[1] > 0) out.aspect_ratio = bounded(numbers[0] / numbers[1]);
+    if (count == 1) out.aspect_ratio = bounded(numbers[0]);
 }
 
 /// A value unlike `v`: what the comparison must tell apart (it compares

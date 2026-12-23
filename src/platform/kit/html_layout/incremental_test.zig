@@ -1396,6 +1396,43 @@ test "a block in an inline box follows the block container around them: its dire
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "a block in an inline box follows the block that comes to be around them, and goes: a display: contents element" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const outer = try f.tree.element(body, "div", sized(test_tree.block(), 200, null));
+    f.tree.at(outer).style.direction = .rtl;
+    const holder = try f.tree.element(outer, "div", test_tree.contents());
+    const span = try f.tree.element(holder, "span", test_tree.inlineBox());
+    const bold = try f.tree.element(span, "b", test_tree.inlineBox());
+    const block = try f.tree.element(bold, "div", sized(test_tree.block(), 50, 10));
+    // Beside another block, the span is in an anonymous one, which each change makes again.
+    const other = try f.tree.element(outer, "div", test_tree.contents());
+    _ = try f.tree.element(other, "div", sized(test_tree.block(), null, 5));
+    const other_span = try f.tree.element(other, "span", test_tree.inlineBox());
+    const inner = try f.tree.element(other_span, "div", sized(test_tree.block(), 50, 10));
+    try f.start();
+    const full = f.layout.full_passes;
+    for (0..2) |_| {
+        try testing.expectEqual(@as(f64, 150), (try f.rect(block)).x);
+        try testing.expectEqual(@as(f64, 150), (try f.rect(inner)).x);
+        // As wide, and of the other direction: nothing that the blocks were offered is another.
+        for ([_]u64{ holder, other }) |around| {
+            f.tree.at(around).style = test_tree.block();
+            f.restyled(around);
+            try f.expectWhole();
+        }
+        try testing.expectEqual(@as(f64, 0), (try f.rect(block)).x);
+        try testing.expectEqual(@as(f64, 0), (try f.rect(inner)).x);
+        for ([_]u64{ holder, other }) |around| {
+            f.tree.at(around).style = test_tree.contents();
+            f.restyled(around);
+            try f.expectWhole();
+        }
+    }
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
 test "a block inserted into an inline box stands among its lines, and goes again" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -2395,6 +2432,11 @@ test "fuzz rounds that once differed (versions 4, 5, 7 and 11): a right-to-left 
     try fuzzRound(0x39d3e5788f4bd44b, 5);
     try fuzzRound(0x9a0e2ae87c1b5111, 7);
     try fuzzRound(0x45247b06879eb40, 11);
+}
+
+test "fuzz rounds that once differed (versions 4 and 8): a block in an inline box whose container is another one now (GitHub #993)" {
+    try fuzzRound(0x3ac56acf4089cc2d, 4);
+    try fuzzRound(0x9d6c1f41c2a0b49, 8);
 }
 
 test "a relatively positioned inline-block with both sides set, in an inline box, is moved by the other one when its block's direction changes (GitHub #647)" {

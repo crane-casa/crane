@@ -247,7 +247,7 @@ test "DOM.scrollIntoViewIfNeeded scrolls the page to a node that is not in view,
 
 fn intoViewOfElements(tab: *Tab) !void {
     _ = try tab.run("{s}", .{
-        \\document.body.style.cssText = 'margin:0;height:3000px';
+        \\document.querySelector('style').remove(); document.body.style.cssText = 'margin:0;height:3000px';
         \\document.body.innerHTML = `<div id=o style="width:300px;height:300px;overflow:auto"><div style="height:1000px"></div><div id=i style="width:100px;height:100px;overflow:hidden"><div style="height:400px;width:400px"></div><div id=t style="width:30px;height:20px;margin-left:300px"></div><div style="height:400px"></div></div><div style="height:1000px"></div></div>`;
         \\globalThis.at = () => [i.scrollLeft, i.scrollTop, o.scrollLeft, o.scrollTop, scrollX, scrollY].join(); 1
     });

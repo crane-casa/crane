@@ -174,3 +174,40 @@ test "a transform and its origins are of the box: a percentage in them is px" {
         .{ "<div id=t style='display:none;transform:translate(50%,10%);transform-origin:10% 20%;perspective-origin:10% 20%'></div>", all, "none | 10% 20% | 10% 20%" },
     }, "null");
 }
+
+test "a length without an end is the longest that a layout has, and what is no number is 0 (CSS Values 4 10.9)" {
+    // 2^25 px, as in Chrome and Safari; Firefox stops at 17,895,697. (What is given as a length is answered as it is given.)
+    try expectValues(&.{
+        .{ "<div id=t style='width:calc(infinity * 1px);height:calc(infinity * 1px)'></div>", "width height", "33554432px | 33554432px" },
+        .{ "<div id=t style='width:calc(infinity * 1%)'></div>", "width", "33554432px" },
+        .{ "<div id=t style='width:calc(infinity * 1px + infinity * 1%)'></div>", "width", "33554432px" },
+        .{ "<div id=t style='width:calc(infinity * 1px - infinity * 1%)'></div>", "width", "0px" },
+        .{ "<div id=t style='width:calc(NaN * 1%);margin-left:calc(NaN * 1% + 3px)'></div>", "width margin-left", "0px | 0px" },
+        .{ "<div id=t style='width:10px;margin-left:calc(-infinity * 1%)'></div>", "margin-left", "-33554432px" },
+        .{ "<div id=t style='padding:calc(infinity * 1%) 0'></div>", "padding-top padding-bottom", "33554432px | 33554432px" },
+        .{ "<div id=t style='position:absolute;left:calc(infinity * 1%);width:10px'></div>", "left", "33554432px" },
+        // It takes no infinity: each of these grows by itself.
+        .{ "<div style='width:100000%'><div style='width:100000%'><div style='width:100000%'><div id=t style='width:100000%'></div></div></div></div>", "width", "33554432px" },
+        .{ "<div id=t style='height:10px;width:auto;aspect-ratio:1e300/1e-9'></div>", "width", "33554432px" },
+        .{ "<div id=t style='line-height:1e308'>x</div>", "height", "33554432px" },
+        .{ "<div id=t style='border-top:calc(infinity * 1px) solid;margin-top:calc(infinity * 1px);font-size:calc(infinity * 1px)'>x</div>", "width", "400px" },
+    }, "null");
+}
+
+test "the insets do not apply to a column of a table (CSS Position 3 2)" {
+    // Chrome's: Firefox and Safari have a used value there too.
+    try expectValues(&.{
+        .{ "<div id=t style='position:relative;bottom:3px;right:4px;display:table-column'></div>", "sides", "auto | 4px | 3px | auto" },
+        .{ "<div id=t style='position:relative;bottom:10%;right:4%;display:table-column-group'></div>", "sides inset", "auto | 4% | 10% | auto | auto 4% 10% auto" },
+        .{ "<div id=t style='position:relative;bottom:3px;right:4px;display:table-row'></div>", "sides", "-3px | 4px | 3px | -4px" },
+    }, "null");
+}
+
+test "a length of a container's size stands as it is computed: the layout does not know the container" {
+    const container = "<section style='container-type:size;height:100px'>";
+    try expectValues(&.{
+        .{ container ++ "<div id=t style='width:10cqw;height:2cqh;margin:2cqw;padding:calc(1% + 1cqw);position:relative;left:3cqmin'></div></section>", "width height margin padding-left left", "10cqw | 2cqh | 2cqw | calc(1% + 1cqw) | 3cqmin" },
+        // With no container around it is of the viewport.
+        .{ "<div id=t style='width:calc(100cqw - 100svw + 5px)'></div>", "width", "5px" },
+    }, "null");
+}

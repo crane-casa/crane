@@ -753,7 +753,7 @@ pub const Layout = struct {
             if (!fragments.isScrollContainer(&doc.tree, index)) continue;
             const now = scroll.clamped(&doc.tree, doc.frame, index, was);
             if (now.x == was.x and now.y == was.y) continue;
-            self.keepPosition(doc, node, now) catch unreachable; // It is there.
+            if (now.x == 0 and now.y == 0) doc.positions.swapRemoveAt(i) else doc.positions.values()[i] = now;
             self.scrolledByLayout(document, node);
         }
     }

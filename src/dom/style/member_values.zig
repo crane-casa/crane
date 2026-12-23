@@ -56,8 +56,9 @@ pub fn computedValue(element: *runtime.Instance, property: Property) engine.Erro
     const text = realm.memberText();
     const held = (try engine.scriptStyle(element, null)) orelse return .initEmpty();
     defer held.release();
-    const box = used_values.boxFor(element, null, held.style, property);
-    try held.style.serializeResolvedProperty(property, if (box) |*b| b else null, text, realm.allocator, realm.allocator);
+    if (css.used_values.mayAsk(property)) {
+        try used_values.serialize(element, null, held.style, property, text, realm.allocator, realm.allocator);
+    } else try held.style.serializeResolvedProperty(property, null, text, realm.allocator, realm.allocator);
     return answer(text);
 }
 
