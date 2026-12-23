@@ -21,6 +21,7 @@ const platform = @import("platform");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
 const platform_state = @import("platform_state.zig");
+const focus = @import("focus.zig");
 
 pub const Rect = platform.Rect;
 pub const BoxMetrics = platform.BoxMetrics;
@@ -227,8 +228,8 @@ pub fn hitTest(document: *runtime.Instance, x: f64, y: f64, allocator: std.mem.A
     return hitTestOf(document, x, y, .pointer, allocator);
 }
 
-/// `hitTest` of `targets`: those with `pointer-events: none` too, for a debugger
-/// that asks for them.
+/// `hitTest` of `targets`: those with `pointer-events: none` too, and the inert
+/// ones, for a debugger that asks for them.
 pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.HitTargets, allocator: std.mem.Allocator) ![]*runtime.Instance {
     if (platform.capabilities.layout == .unsupported) {
         return allocator.alloc(*runtime.Instance, 0);
@@ -238,7 +239,17 @@ pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.
         defer allocator.free(nodes);
         var out: std.ArrayList(*runtime.Instance) = .empty;
         errdefer out.deinit(allocator);
-        for (nodes) |id| if (dom.layout_source.nodeOf(document, id)) |node| try out.append(allocator, node);
+        // HTML 6.3: an inert element is not hit, "as if the 'pointer-events' CSS
+        // property were set to 'none'". The last one is the root, which is
+        // there whatever it is (CSSOM View 5, elementsFromPoint() step 4).
+        // Asked here and not of the layout: a dialog that opens makes the whole
+        // page inert and moves no box.
+        var inert: focus.InertWalk = .{};
+        for (nodes, 1..) |id, count| {
+            const node = dom.layout_source.nodeOf(document, id) orelse continue;
+            if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
+            try out.append(allocator, node);
+        }
         return out.toOwnedSlice(allocator);
     }
 }
