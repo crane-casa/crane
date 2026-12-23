@@ -11,7 +11,7 @@ const engine = @import("engine");
 const dom = @import("dom");
 const live_collections = dom.live_collections;
 const form_associated = @import("html").form_associated;
-const Holder = dom.node_holds.Holder;
+const ListNodes = dom.node_holds.ListNodes;
 const MemberHold = dom.node_holds.MemberHold;
 const NodeMemberHold = dom.node_holds.NodeMemberHold;
 
@@ -39,11 +39,25 @@ pub const InternalState = struct {
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const self = Own.get(instance) orelse return;
         switch (self.items) {
-            .fixed => |*held| held.trace(tracer),
+            .fixed => |*nodes| nodes.trace(tracer),
             .children, .labels => |*of| of.trace(tracer),
             .elements_by_name => |list| list.document.trace(tracer),
             .of_form => |list| list.of.trace(tracer),
         }
+    }
+
+    /// runtime.VTable.ends_plainly: a list of what a search found, of a node or two or of none.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{"length"});
+            runtime.endKnowsFields(InternalState, &.{"items"});
+        }
+        const items: *const Items = &state._embedded.items;
+        return items.* == .fixed and items.fixed.endsPlainly();
+    }
+
+    pub fn letGo(state: anytype) void {
+        state._embedded.items.fixed.letGo();
     }
 };
 
@@ -54,14 +68,9 @@ pub const InternalState = struct {
 /// (`live_collections.root_slot`).
 const Items = union(enum) {
     /// The nodes that the list was given: a static list. It HOLDS them for as long as it lives,
-    /// whatever happens to the trees they came from: Blink's StaticNodeList
-    /// holds HeapVector<Member<Node>> (core/dom/static_node_list.h), WebKit's
-    /// Vector<Ref<Node>>. Counted holds, no wrapper per node, traced while
-    /// the list's wrapper is kept (`traceHeldNodes`; the wrapper redesign's
-    /// P6, src/dom/node_holds.zig). Held as bare pointers, a node whose
-    /// detached tree was collected was freed under the list
-    /// (crane/ed-static-nodelist-gc.html).
-    fixed: Holder,
+    /// whatever happens to the trees they came from, with no wrapper for each; and it names them to the collector while its
+    /// wrapper is kept (`traceHeldNodes`; the wrapper redesign's P6, src/dom/node_holds.zig).
+    fixed: ListNodes,
     /// The children of this node: childNodes. It keeps their count and a place among them itself (dom.child_index).
     children: NodeMemberHold,
     /// The labels of this element.
@@ -73,7 +82,7 @@ const Items = union(enum) {
     /// `StateBlock.outside`), and again when an array of items grew (`liveLength`).
     pub fn outsideBytes(self: *const Items) usize {
         return switch (self.*) {
-            .fixed => |*held| held.outsideBytes(),
+            .fixed => |*nodes| nodes.outsideBytes(),
             .children, .labels => 0,
             .elements_by_name => |list| @sizeOf(ElementsByName) + list.name.len + list.items.outsideBytes(),
             .of_form => |list| @sizeOf(OfForm) + list.name.len,
@@ -99,15 +108,15 @@ const OfForm = struct {
     of: MemberHold = .{},
 };
 
-pub fn initOwn(list: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, _: anytype) !void {
-    Own.createFor(StateType, list).* = .{ .items = .{ .fixed = .init(allocator) } };
+pub fn initOwn(list: *runtime.Instance, _: std.mem.Allocator, comptime StateType: type, _: anytype) !void {
+    Own.createFor(StateType, list).* = .{ .items = .{ .fixed = .{} } };
 }
 
 pub fn deinitOwn(list: *runtime.Instance) void {
     const internal = Own.get(list) orelse return;
     const allocator = runtime.allocatorOf(list);
     switch (internal.items) {
-        .fixed => |*held| held.release(),
+        .fixed => |*nodes| nodes.release(allocator),
         .children => |*of| {
             // The node caches its list raw: it lets go of it now.
             if (of.get()) |parent| dom.refcount.childNodesFreed(parent, list);
@@ -137,8 +146,8 @@ pub fn deinitOwn(list: *runtime.Instance) void {
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
     dom.node_lists.install(.{
-        .set_static = &setStaticNodes,
-        .set_static_bases = &setStaticBases,
+        .set_static = &setStatic,
+        .set_found = &setFound,
         .labels = &makeLabels,
         .named_controls = &makeNamedControls,
         .named_form_images = &makeNamedFormImages,
@@ -150,20 +159,15 @@ pub fn installHooks() void {
 /// `list`, just made and empty, to be of something.
 fn emptyList(list: *runtime.Instance) error{InvalidState}!*InternalState {
     const internal = Own.get(list) orelse return error.InvalidState;
-    return if (internal.items == .fixed and internal.items.fixed.holds.len == 0) internal else error.InvalidState;
+    return if (internal.items == .fixed and internal.items.fixed.len == 0) internal else error.InvalidState;
 }
 
-/// The static list of `nodes`, held. `within`: a node they all descend from (no longer needed: the list's trace finds their trees in the
-/// collector's pause).
-fn setStaticNodes(list: *runtime.Instance, nodes: []const *runtime.Instance, within: ?*runtime.Instance) anyerror!void {
-    _ = within;
-    try (try emptyList(list)).items.fixed.hold(*runtime.Instance, nodes);
+fn setStatic(list: *runtime.Instance, nodes: []const *runtime.Instance) anyerror!void {
+    try (try emptyList(list)).items.fixed.hold(runtime.allocatorOf(list), nodes);
 }
 
-/// `setStaticNodes`, given the tree nodes, all descendants of `within`.
-fn setStaticBases(list: *runtime.Instance, nodes: []const *dom.NodeBase, within: *dom.NodeBase) anyerror!void {
-    _ = within;
-    try (try emptyList(list)).items.fixed.hold(*dom.NodeBase, nodes);
+fn setFound(list: *runtime.Instance, searched: *dom.NodeBase, found: *std.ArrayList(*dom.NodeBase), borrowed: bool) anyerror!void {
+    try (try emptyList(list)).items.fixed.take(runtime.allocatorOf(list), list, searched, found, borrowed);
 }
 
 /// DOM 4.4 childNodes: "a NodeList rooted at this matching only children".
@@ -222,7 +226,7 @@ fn makeOfForm(list: *runtime.Instance, of: *runtime.Instance, name: []const u8, 
 pub inline fn direct_length(list: dom.WithState(State)) u32 {
     const internal = Own.ofState(list.state) orelse return 0;
     return switch (internal.items) {
-        .fixed => |*held| @intCast(held.holds.len),
+        .fixed => |*nodes| nodes.len,
         .children => |*of| dom.child_index.lengthHere(of.treeNode() orelse return 0),
         else => walkedLength(list.instance),
     };
@@ -233,7 +237,7 @@ pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*c
     dom.work_counts.add(.list_items);
     const internal = Own.ofState(state) orelse return error.AskGeneric;
     switch (internal.items) {
-        .fixed => |*held| return held.baseAt(index),
+        .fixed => |*nodes| return nodes.baseAt(index),
         .children => |*of| return dom.child_index.itemHere(of.treeNode() orelse return null, index),
         else => {
             const items = countedItems(internal) orelse return error.AskGeneric;
@@ -249,7 +253,7 @@ pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*c
 pub fn direct_item_run(state: *const State, from: u32, nodes: []*const dom.NodeBase) u32 {
     const internal = Own.ofState(state) orelse return 0;
     return switch (internal.items) {
-        .fixed => |*held| held.run(from, nodes),
+        .fixed => |*fixed| fixed.run(from, nodes),
         .children => |*of| dom.child_index.run(of.treeNode() orelse return 0, from, nodes),
         else => live_collections.runOf(countedItems(internal) orelse return 0, from, nodes),
     };
@@ -260,7 +264,7 @@ pub fn direct_item_run(state: *const State, from: u32, nodes: []*const dom.NodeB
 pub fn direct_item_place(state: *const State, node: *const dom.NodeBase, from: u32) error{AskGeneric}!?u32 {
     const internal = Own.ofState(state) orelse return error.AskGeneric;
     switch (internal.items) {
-        .fixed => |*held| return held.placeOf(node, from),
+        .fixed => |*nodes| return nodes.placeOf(node, from),
         .children => |*of| {
             const parent = of.treeNode() orelse return null;
             if (node.parent_node != parent) return null;
@@ -288,7 +292,7 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
 pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
     const internal = Own.get(instance) orelse return null;
     return switch (internal.items) {
-        .fixed => |*held| held.get(index),
+        .fixed => |*nodes| nodes.get(index),
         .children => |*of| (dom.child_index.item(of.treeNode() orelse return null, index) orelse return null).registeredInstance(),
         .labels => |*of| {
             const allocator = runtime.allocatorOf(instance);
@@ -315,7 +319,7 @@ noinline fn walkedLength(of: *const runtime.Instance) u32 {
     const list = @constCast(of);
     const internal = Own.get(list) orelse return 0;
     switch (internal.items) {
-        .fixed => |*held| return @intCast(held.holds.len),
+        .fixed => |*nodes| return nodes.len,
         .children => |*parent| return dom.child_index.length(parent.treeNode() orelse return 0),
         .labels => |*element| {
             const allocator = runtime.allocatorOf(list);

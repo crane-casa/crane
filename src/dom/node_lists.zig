@@ -8,6 +8,7 @@
 //! `live_collections.zig`.
 //!
 //! lint-impls: hook for NodeList
+const std = @import("std");
 const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 
@@ -18,13 +19,10 @@ const tree_ordered_map = @import("tree_ordered_map.zig");
 /// What the NodeList impl supplies.
 pub const Implementation = struct {
     /// Make `list` - just created, empty - the static list of `nodes`, in
-    /// order, which it holds (src/dom/node_holds.zig). `within`: a node
-    /// every one of them is a descendant of (querySelectorAll's receiver),
-    /// whose tree's root they share - found once, not once per node.
-    set_static: *const fn (list: *runtime.Instance, nodes: []const *runtime.Instance, within: ?*runtime.Instance) anyerror!void,
-    /// `set_static`, given the tree nodes themselves - every one a
-    /// descendant of `within` - so no node is looked up.
-    set_static_bases: *const fn (list: *runtime.Instance, nodes: []const *NodeBase, within: *NodeBase) anyerror!void,
+    /// order, which it holds (src/dom/node_holds.zig).
+    set_static: *const fn (list: *runtime.Instance, nodes: []const *runtime.Instance) anyerror!void,
+    /// `set_static` of the elements that a search of `searched` found below it (`setFound`).
+    set_found: *const fn (list: *runtime.Instance, searched: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) anyerror!void,
     labels: *const fn (list: *runtime.Instance, element: *runtime.Instance) anyerror!void,
     elements_by_name: *const fn (list: *runtime.Instance, document: *runtime.Instance, name: []const u8) anyerror!void,
     named_controls: *const fn (*runtime.Instance, *runtime.Instance, []const u8) anyerror!void,
@@ -45,20 +43,13 @@ pub fn install(impl: Implementation) void {
 /// Make `list` - a NodeList just created, empty - the static list of
 /// `nodes`, in order.
 pub fn setStatic(list: *runtime.Instance, nodes: []const *runtime.Instance) !void {
-    const impl = implementation.get() orelse return error.NotSupported;
-    try impl.set_static(list, nodes, null);
+    try (implementation.get() orelse return error.NotSupported).set_static(list, nodes);
 }
 
-/// `setStatic`, for nodes that are all descendants of `within`.
-pub fn setStaticWithin(list: *runtime.Instance, nodes: []const *runtime.Instance, within: *runtime.Instance) !void {
-    const impl = implementation.get() orelse return error.NotSupported;
-    try impl.set_static(list, nodes, within);
-}
-
-/// `setStaticWithin`, given the tree nodes (querySelectorAll's walk).
-pub fn setStaticBasesWithin(list: *runtime.Instance, nodes: []const *NodeBase, within: *NodeBase) !void {
-    const impl = implementation.get() orelse return error.NotSupported;
-    try impl.set_static_bases(list, nodes, within);
+/// `setStatic` of what querySelectorAll() found below `searched`, in tree order. `list` may take the array of `found`, made with the
+/// allocator of its Browser (runtime.allocatorOf), but for one that is `borrowed`: the caller's own.
+pub fn setFound(list: *runtime.Instance, searched: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) !void {
+    try (implementation.get() orelse return error.NotSupported).set_found(list, searched, found, borrowed);
 }
 
 pub fn labels(list: *runtime.Instance, element: *runtime.Instance) !void {
@@ -117,7 +108,6 @@ pub fn elementsByNameFor(document: *runtime.Instance, name: []const u8) !*runtim
 }
 
 test "setStatic without an installed implementation reports NotSupported" {
-    const std = @import("std");
     const override = implementation.overrideForTest(null);
     defer override.restore();
     // Never dereferenced: with no implementation the call does not reach it.

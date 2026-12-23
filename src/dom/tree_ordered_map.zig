@@ -1556,6 +1556,8 @@ pub const QueryCaches = struct {
     has_results: ?*HasCache = null,
     /// The XPath expressions, compiled, by their text: made by the first that is asked.
     expressions: ?*KeptExpressions = null,
+    /// The static lists whose nodes a tree of the document keeps.
+    tree_lists: TreeLists,
     /// Debug builds: what the document's DOM queries did (`queryStats`).
     stats: if (builtin.mode == .debug) QueryStats else void = if (builtin.mode == .debug) .{} else {},
 
@@ -1566,6 +1568,7 @@ pub const QueryCaches = struct {
         self.selectors.deinit();
         self.index.deinit();
         self.image_maps.deinit();
+        self.tree_lists.deinit();
         if (self.has_results) |cache| {
             cache.deinit();
             allocator.destroy(cache);
@@ -1581,6 +1584,7 @@ pub const QueryCaches = struct {
 
 const HasCache = @import("selector_matching.zig").HasCache;
 const KeptExpressions = @import("xpath/kept_expressions.zig").KeptExpressions;
+const TreeLists = @import("node_holds.zig").TreeLists;
 const SelectorQueryCache = @import("selector").SelectorQueryCache;
 
 fn freeKeyStrings(allocator: std.mem.Allocator, key: ListKey) void {
@@ -1602,7 +1606,7 @@ inline fn queryCachesIn(document: *runtime.Instance, maps: *Maps) ?*QueryCaches 
 noinline fn makeQueryCaches(document: *runtime.Instance, maps: *Maps) ?*QueryCaches {
     const stamps = @import("agent_hosts.zig").stampsOf(document.ctx);
     const caches = maps.allocator.create(QueryCaches) catch return null;
-    caches.* = .{ .selectors = .initStamped(maps.allocator, stamps) };
+    caches.* = .{ .selectors = .initStamped(maps.allocator, stamps), .tree_lists = .{ .allocator = maps.allocator } };
     maps.query_caches = caches;
     return caches;
 }
@@ -1619,6 +1623,11 @@ pub fn queryHasResults(document: *runtime.Instance) ?*HasCache {
     cache.* = .{ .allocator = maps.allocator };
     caches.has_results = cache;
     return cache;
+}
+
+/// The static lists that count on a tree of `document` (node_holds.TreeLists), or null where it has none to give.
+pub fn treeLists(document: *runtime.Instance) ?*TreeLists {
+    return &(queryCaches(document) orelse return null).tree_lists;
 }
 
 /// The XPath expressions that `document` keeps compiled, with the allocator they are kept with; null when it has none to give (the caller

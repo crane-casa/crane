@@ -131,6 +131,14 @@ pub fn direct_querySelector(node: *const NodeBase, selectors: *dom.CallText) err
     return found.node();
 }
 
+/// The static NodeList of `found`, the elements below `searched`; `borrowed` as dom.node_lists.setFound has it.
+fn listOf(searched: *runtime.Instance, node: *NodeBase, found: *std.ArrayList(*NodeBase), borrowed: bool) !*runtime.Instance {
+    const list = try interfaces.NodeList.init(runtime.allocatorOf(searched), searched.ctx);
+    errdefer runtime.Instance.deinit(list);
+    try dom.node_lists.setFound(list, node, found, borrowed);
+    return list;
+}
+
 // ... and writers of the tree (lane ins653, GitHub #653, #856): what a call is given - nodes, strings that become Texts, eight at
 // most - comes where nobody is told of the change (dom.mutation asks).
 
@@ -183,24 +191,14 @@ pub fn call_querySelector(instance: *runtime.Instance, selectors: runtime.DOMStr
 /// selectors string" against this.
 /// Spec: https://dom.spec.whatwg.org/#dom-parentnode-queryselectorall
 pub fn call_querySelectorAll(instance: *runtime.Instance, selectors: runtime.DOMString) anyerror!*runtime.Instance {
-    const allocator = instance.ctx.getAllocator();
+    const allocator = runtime.allocatorOf(instance);
     // The matching elements, in tree order - collected first, then made the
-    // static list's in one step, which holds them for as long as the list
-    // lives (dom.node_lists.setStaticBasesWithin: every match descends from
-    // this node, so their tree's root is found once).
-    var collected: std.ArrayList(*NodeBase) = .empty;
-    defer collected.deinit(allocator);
-    const root_base = dom.instance_bridge.getNodeBase(@ptrCast(instance)) orelse return error.InvalidStateError;
-    try dom.selector_matching.querySelectorAll(allocator, instance, selectors.asSlice(), &collected);
-
-    const node_list = interfaces.NodeList.init(
-        allocator,
-        instance.ctx,
-    ) catch return error.OutOfMemory;
-    errdefer interfaces.NodeList.deinit(node_list);
-    try dom.node_lists.setStaticBasesWithin(node_list, collected.items, root_base);
-
-    return node_list;
+    // static list's in one step, which takes the array.
+    var found: std.ArrayList(*NodeBase) = .empty;
+    defer found.deinit(allocator);
+    const node = dom.instance_bridge.getNodeBase(@ptrCast(instance)) orelse return error.InvalidStateError;
+    try dom.selector_matching.querySelectorAll(allocator, instance, selectors.asSlice(), &found);
+    return listOf(instance, node, &found, false);
 }
 
 // =============================================================================

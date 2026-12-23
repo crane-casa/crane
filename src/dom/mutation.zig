@@ -60,6 +60,7 @@ const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
 const form_watch = @import("form_watch.zig");
 const node_steps = @import("node_steps.zig");
+const node_holds = @import("node_holds.zig");
 const work_counts = @import("work_counts.zig");
 const node_copy = @import("node_copy.zig");
 const call_lists = @import("call_lists.zig");
@@ -304,10 +305,22 @@ const Around = struct {
     fn stands(self: *const Around) void {
         if (!node_steps.auditingNow()) return;
         const document = self.document orelse return;
-        if (@as(u64, @bitCast(document.documentBits().*)) != @as(u64, @bitCast(self.seen)))
+        // What the static lists count on is no step's to say, and has changed where `listsHoldEach` was called.
+        var seen = self.seen;
+        seen.tree_lists = document.documentBits().tree_lists;
+        seen.detached_tree_lists = document.documentBits().detached_tree_lists;
+        if (@as(u64, @bitCast(document.documentBits().*)) != @as(u64, @bitCast(seen)))
             invariant.fail(@src(), "a step gave the document a fact it had not (NodeBase.DocumentBits) and returned that it did not act: the steps after it were not asked for it");
     }
 };
+
+/// `node` is about to leave its tree, of whose document `around` is: the static lists that count on such a tree to keep their nodes
+/// hold each of them from here on (node_holds.TreeLists). First of all, before anything asks what holds `node` or something below it.
+/// Such a list has elements alone.
+inline fn listsHoldEach(node: *const NodeBase, around: *const Around) void {
+    if (node.node_type != ELEMENT_NODE or !around.seen.listsCountOn(node)) return;
+    if (around.document) |document| node_holds.TreeLists.holdEach(document);
+}
 
 /// "Insert" step 7 for `node`, just linked under `parent`, from the link to step 7.7: `node` and
 /// its shadow-including descendants are connected when `connected` (whether `parent` is, or is a
@@ -1796,6 +1809,7 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
     var asks: Unseen = .of(parent, connected, around.seen);
     var styles = stylesOf(parent, &around);
     while (parent.firstChild()) |child| {
+        listsHoldEach(child, &around);
         asks.keyed = false;
         const weight = asks.weigh(child) orelse {
             // The rest are asked again after a step that acted.
@@ -2233,6 +2247,7 @@ fn removeHeldMoving(
     const removed: *NodeBase = @ptrCast(node);
     const parent_node: *NodeBase = @ptrCast(parent);
     var around: Around = .of(parent_node);
+    listsHoldEach(removed, &around);
 
     // Step 3: Run the live range pre-remove steps
     if (around.seen.live_ranges_seen) runLiveRangePreRemoveSteps(removed);
@@ -2451,6 +2466,7 @@ const Going = struct {
 
     /// As `Coming.ask`.
     inline fn ask(self: *Going, node: *NodeBase, parent: *NodeBase, children: node_steps.Telling, around: *const Around) error{AskGeneric}!void {
+        listsHoldEach(node, around);
         self.node = node;
         self.parent = parent;
         self.children = children;
@@ -2970,6 +2986,7 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
 
     // Step 4.1. The remover's hold keeps each until its link ends it.
     for (nodes) |node| {
+        listsHoldEach(node, &within);
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
         unlinkRemoved(node, fragment, &within, null, .remover);
         if (left == .quiet) runQuietSteps(fragment, .removed, &within);
@@ -2996,10 +3013,10 @@ noinline fn adoptsFrom(node: *NodeBase, around: *const Around) ?*NodeBase {
 }
 
 /// Whether a node that goes from the document `from` is of to the one `to` is of takes no fact along that the new one has not
-/// (`carryDocumentBits`), and no live range (`moveLiveRangesAfterAdoption`): what `to` says still stands then.
+/// (`carryDocumentBits`), no live range (`moveLiveRangesAfterAdoption`) and no static list: what `to` says still stands then.
 inline fn leavesNoFact(from: *const Around, to: *const Around) bool {
     if (from.document == null or from.counts == null or to.document == null or to.counts == null) return false;
-    return !from.seen.live_ranges_seen and NodeBase.DocumentBits.carriedBy(from.seen, to.seen);
+    return !from.seen.live_ranges_seen and !from.seen.detached_tree_lists and NodeBase.DocumentBits.carriedBy(from.seen, to.seen);
 }
 
 /// Whether `adoptsPlainly` is true of `root` and of each node under it, `most_direct_nodes` of them at most.
@@ -4246,6 +4263,8 @@ fn runNodeIteratorPreRemoveSteps(node: anytype) void {
 /// removeHeld's step 7. Its parent link stays until linkForMove
 /// (refcount.moveChild writes it there with the counts): see `move`.
 fn unlinkForMove(node: *NodeBase, old_parent: *NodeBase) void {
+    // It stays in its tree, or comes to another: the lists are told either way.
+    listsHoldEach(node, &.of(old_parent));
     old_parent.unlinkChild(node);
 }
 
@@ -4371,6 +4390,8 @@ fn carryDocumentBits(old: ?*NodeBase, new: *NodeBase) void {
     if (new.node_type != DOCUMENT_NODE) return;
     const seen: NodeBase.DocumentBits = if (old) |document| (if (document.node_type == DOCUMENT_NODE) document.documentBits().* else return) else NodeBase.DocumentBits.carried_by_adoption;
     new.documentBits().adopt(seen);
+    // Who takes an element out of the tree from here on asks the new document, which knows none of these lists.
+    if (old) |document| if (seen.detached_tree_lists) node_holds.TreeLists.holdEach(document);
 }
 
 fn instanceOfNode(node: ?*NodeBase) ?*runtime.Instance {

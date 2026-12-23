@@ -1162,6 +1162,13 @@ pub inline fn isHeldBesidesBy(node: *const NodeBase, ends: u32) bool {
     return node.rc / NodeBase.rc_one > ends and (node.node_type != NodeBase.DOCUMENT_NODE or !refcount_teardown.mayHaveOwnWork(@constCast(node)));
 }
 
+/// Whether the tree of `node` is kept by something else than a holder that lets go of `node`, as far as its parent says: the end of the
+/// last reference on `node` is one less there, and goes no further (`lower`). `ends`: how many nodes the holder lets go of at once,
+/// which can all have that parent.
+pub inline fn treeIsHeldBesides(node: *const NodeBase, ends: u32) bool {
+    return (node.parent_node orelse return false).subtree_holds > ends;
+}
+
 noinline fn lastHolderDeref(node: *NodeBase) void {
     unledgeredDeref(node, "a holder");
 }
