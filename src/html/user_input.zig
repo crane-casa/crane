@@ -34,6 +34,7 @@
 //!     a browser keeps what sanitization strips (visible value vs value).
 
 const std = @import("std");
+const infra = @import("infra");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -46,6 +47,7 @@ const user_activation = @import("user_activation.zig");
 const close_watchers = @import("close_watchers.zig");
 const fullscreen = @import("fullscreen.zig");
 const access_keys = @import("access_keys.zig");
+pub const EditorCommand = @import("editor_command.zig").EditorCommand;
 const pointer_capture = dom.pointer_capture;
 const drag_and_drop = @import("drag_and_drop.zig");
 const pointer_point = @import("pointer_point.zig");
@@ -1973,6 +1975,9 @@ pub const Key = struct {
     /// The character the key produces, if any (keypress and text input).
     text: ?[]const u8 = null,
     repeat: bool = false,
+    /// What the key does in the editor, where the platform says so and not the page's
+    /// table of keys (editor_command.zig).
+    commands: []const EditorCommand = &.{},
 };
 
 /// A keyboard's state, owned by the embedder.
@@ -1983,6 +1988,10 @@ pub const Keyboard = struct {
     /// The Esc key held while a fullscreen keyboard lock is active
     /// (Fullscreen 6: a long press exits; html.fullscreen.escapeKey).
     escape_hold: fullscreen.EscapeHold = .{},
+    /// The column that the up and down arrows go on in, over a line that is
+    /// shorter: the one that the first of them came from, as long as the caret is
+    /// where the last one has put it.
+    column: ?struct { field: Weak, caret: u32, at: u32 } = null,
 };
 
 /// HTML "when a key event is to be routed in a top-level traversable":
@@ -2134,6 +2143,7 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
     // element's now.
     const focused = keyTarget(document) orelse return;
     if (@import("forms/select_picker.zig").keyDown(focused, key.key, modifiers.ctrl or modifiers.alt or modifiers.meta)) return;
+    if (runEditorCommands(keyboard, focused, key.commands)) return;
     const produces_character = key.text != null and !modifiers.ctrl and !modifiers.meta;
     if (produces_character or isKey(key, "Enter")) {
         const char_code: u32 = if (key.text) |t| firstCodePoint(t) else 13;
@@ -2146,6 +2156,63 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
         }
     }
     defaultKeyDownAction(keyboard, focused, key, modifiers);
+}
+
+/// Run the editor's commands that came with a key: whether the first of them was
+/// carried out, and the key does nothing else then. One that is not ends them, as in
+/// Blink (WebFrameWidgetImpl::HandleCurrentKeyboardEvent).
+fn runEditorCommands(keyboard: *Keyboard, target: *Instance, commands: []const EditorCommand) bool {
+    for (commands, 0..) |command, n| if (!runEditorCommand(keyboard, target, command)) return n > 0;
+    return commands.len > 0;
+}
+
+fn runEditorCommand(keyboard: *Keyboard, target: *Instance, command: EditorCommand) bool {
+    const execcommand = @import("execcommand/root.zig");
+    const clipboard = @import("execcommand/clipboard.zig");
+    switch (command.does) {
+        .copy => clipboard.byKey(target, .copy),
+        .cut => clipboard.byKey(target, .cut),
+        .paste => clipboard.byKey(target, .paste),
+        else => {
+            const kind = textControlKind(target);
+            if (kind != .none) return runInField(keyboard, target, kind, command);
+            if (command.does == .select_all) {
+                execcommand.selectAllByKey(target);
+                return true;
+            }
+            if (!execcommand.isEditableTarget(target)) return false;
+            switch (command.does) {
+                .move_character => moveSelectionByKey(target, command.forward, command.extend, "character"),
+                .move_word => moveSelectionByKey(target, command.forward, command.extend, "word"),
+                .move_line => moveSelectionByKey(target, command.forward, command.extend, "line"),
+                .move_to_line_edge => moveSelectionByKey(target, command.forward, command.extend, "lineboundary"),
+                .move_to_text_edge => moveSelectionByKey(target, command.forward, command.extend, "documentboundary"),
+                .delete_character => execcommand.deleteByKey(target, if (command.forward) .forward_delete else .delete),
+                .delete_word => execcommand.deleteWordByKey(target, command.forward),
+                .undo, .redo => execcommand.historyByKey(target, command.does == .redo),
+                .select_all, .copy, .cut, .paste => invariant.fail(@src(), "these returned above"),
+            }
+        },
+    }
+    return true;
+}
+
+/// `command` in the field `target`.
+fn runInField(keyboard: *Keyboard, target: *Instance, kind: TextControl, command: EditorCommand) bool {
+    switch (command.does) {
+        .move_character => moveTextControlByCharacter(target, command.forward, command.extend),
+        .move_word => moveTextControlByWord(target, command.forward, command.extend),
+        .move_line => moveTextControlByLines(keyboard, target, if (command.forward) .line_down else .line_up, command.extend),
+        .move_to_line_edge => moveTextControlByLines(keyboard, target, if (command.forward) .line_end else .line_start, command.extend),
+        .move_to_text_edge => moveTextControlByLines(keyboard, target, if (command.forward) .text_end else .text_start, command.extend),
+        .select_all => selectWholeField(target),
+        .delete_character => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .forward else .backward),
+        .delete_word => if (isMutable(target)) deleteContent(target, kind, if (command.forward) .word_forward else .word_backward),
+        // A field has no history of its own to go back in (GitHub #995).
+        .undo, .redo => return false,
+        .copy, .cut, .paste => invariant.fail(@src(), "the clipboard's returned above"),
+    }
+    return true;
 }
 
 /// HTML 4.10.21.2 "Implicit submission", for Enter in `target`. True when
@@ -2355,9 +2422,17 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         .copy => return @import("execcommand/clipboard.zig").byKey(target, .copy),
         .cut => return @import("execcommand/clipboard.zig").byKey(target, .cut),
         .paste => return @import("execcommand/clipboard.zig").byKey(target, .paste),
-        .select_all => {},
+        .select_all => if (kind != .none) return selectWholeField(target),
     };
     if (kind != .none) {
+        // Where a key takes the caret by lines, in a read-only field too (GitHub
+        // #995).
+        if (caretMotion(target, key, modifiers)) |motion| {
+            // The arrows step a number, which is not theirs here (HTML 4.10.5.1.12
+            // leaves the control to the user agent): its caret stays.
+            if (isNumberInput(target) and (motion == .line_up or motion == .line_down)) return;
+            return moveTextControlByLines(keyboard, target, motion, modifiers.shift);
+        }
         // SD1-TEXTCONTROL-WORD-KEYS: navigation also applies to readonly
         // controls. The modifier follows navigator.platform, as WPT's
         // EditorTestUtils does; ordinary keys take no new string lookups.
@@ -2391,10 +2466,10 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
             if (form_associated.isTextArea(target)) insertText(target, kind, "\n", "insertLineBreak");
         } else if (key.text) |text| {
             if (!modifiers.ctrl and !modifiers.meta) insertText(target, kind, text, "insertText");
-        } else if (isKey(key, "Backspace")) {
-            deleteContent(target, kind, .backward);
-        } else if (isKey(key, "Delete")) {
-            deleteContent(target, kind, .forward);
+        } else if (isKey(key, "Backspace") or isKey(key, "Delete")) {
+            const forward = isKey(key, "Delete");
+            const by_word = (modifiers.ctrl or modifiers.alt) and hasWordModifier(target, modifiers);
+            deleteContent(target, kind, if (by_word) (if (forward) .word_forward else .word_backward) else if (forward) .forward else .backward);
         }
         return;
     }
@@ -2681,19 +2756,205 @@ fn moveTextControlByCharacter(target: *Instance, forward: bool, extend: bool) vo
     const selection = dom.form_controls.editorSelection(target) orelse return;
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
-    const text = value.asSlice();
-    const anchor = if (selection.backward) selection.end else selection.start;
     const caret = if (selection.backward) selection.start else selection.end;
-    var next: u32 = undefined;
-    if (!extend and selection.start != selection.end) {
-        next = if (forward) selection.end else selection.start;
-    } else {
-        next = graphemeBoundary(text, caret, forward);
-    }
-    const start = if (extend) @min(anchor, next) else next;
-    const end = if (extend) @max(anchor, next) else next;
-    dom.form_controls.setEditorSelection(target, .{ .start = start, .end = end, .backward = extend and next < anchor });
+    const next = if (!extend and selection.start != selection.end)
+        (if (forward) selection.end else selection.start)
+    else
+        graphemeBoundary(value.asSlice(), caret, forward);
+    moveCaretTo(target, selection, next, extend);
 }
+
+/// The user takes the end of `selection`, `target`'s, that moves to `next`: with
+/// `extend` its anchor stays, without it is a caret there.
+fn moveCaretTo(target: *Instance, selection: dom.form_controls.EditorSelection, next: u32, extend: bool) void {
+    const anchor = if (!extend) next else if (selection.backward) selection.end else selection.start;
+    selectInField(target, .{ .start = @min(anchor, next), .end = @max(anchor, next), .backward = next < anchor });
+}
+
+/// The user selects `next` in the field `target`, or puts the caret there. `select`
+/// fires "at form controls when their text selection is adjusted (whether by an
+/// API or by the user)" (HTML's index of events), at once, before the key's keyup,
+/// and for a caret not at all: Chrome 160 (wpt-results/lanes/str652/995-evidence/
+/// selects.txt; Blink TextControlElement::SelectionChanged), WebKit's
+/// HTMLTextFormControlElement::selectionChanged and Gecko's TextInputListener::
+/// OnSelectionChange.
+fn selectInField(target: *Instance, next: dom.form_controls.EditorSelection) void {
+    dom.form_controls.setEditorSelection(target, next);
+    if (next.start == next.end) return;
+    const event = interfaces.Event.call_constructor(target.ctx, runtime.DOMString.initInterned("select"), webidl.Opt(dictionaries.EventInit).passed(.{ .bubbles = true })) catch |err| {
+        log.debug("select not fired: {}", .{err});
+        return;
+    };
+    _ = dispatch(target, event);
+}
+
+/// The key that selects all, in the field `target`: all of its text, whether it can be
+/// written to or not. selectstart comes first, as elsewhere (execcommand/root.zig
+/// selectAllByKey).
+fn selectWholeField(target: *Instance) void {
+    const before = dom.form_controls.editorSelection(target) orelse return;
+    if (before.start == before.end and !@import("execcommand/root.zig").fireSelectStart(target)) return;
+    var value = getValue(target) orelse return;
+    defer value.deinit(target.ctx.allocator);
+    selectInField(target, .{ .start = 0, .end = form_associated.utf16Length(value.asSlice()), .backward = false });
+}
+
+/// Where a key takes the caret of a field, or with Shift the end of the selection
+/// that moves.
+const CaretMotion = enum { line_start, line_end, text_start, text_end, line_up, line_down };
+
+fn caretMotion(target: *Instance, key: Key, modifiers: Modifiers) ?CaretMotion {
+    const names = [_][]const u8{ "Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight" };
+    for (names) |name| {
+        if (std.mem.eql(u8, key.key, name)) break;
+    } else return null;
+    if (!modifiers.ctrl and !modifiers.meta) return caretBinding("", key, modifiers);
+    const window = viewOf(target) orelse return null;
+    const navigator = interfaces.Window.get_navigator(window) catch return null;
+    var platform = interfaces.Navigator.get_platform(navigator) catch return null;
+    defer platform.deinit(target.ctx.allocator);
+    return caretBinding(platform.asSlice(), key, modifiers);
+}
+
+/// Blink's key table (core/editing/editing_behavior.cc): Home and End go to the ends
+/// of the line, and the up and down arrows a line on, on every platform; with Control,
+/// elsewhere than on macOS, Home and End go to the ends of the text and the arrows a
+/// paragraph on, which is a line here (`lineAround`). On macOS Command with the arrows
+/// goes to the ends of the text and of the line, as AppKit binds them.
+fn caretBinding(platform: []const u8, key: Key, modifiers: Modifiers) ?CaretMotion {
+    if (modifiers.alt) return null;
+    if (!modifiers.ctrl and !modifiers.meta) {
+        if (isKey(key, "Home")) return .line_start;
+        if (isKey(key, "End")) return .line_end;
+        if (isKey(key, "ArrowUp")) return .line_up;
+        if (isKey(key, "ArrowDown")) return .line_down;
+        return null;
+    }
+    if (modifiers.ctrl and modifiers.meta) return null;
+    if (std.mem.indexOf(u8, platform, "Mac") != null) {
+        if (!modifiers.meta) return null;
+        if (isKey(key, "ArrowUp")) return .text_start;
+        if (isKey(key, "ArrowDown")) return .text_end;
+        if (isKey(key, "ArrowLeft")) return .line_start;
+        if (isKey(key, "ArrowRight")) return .line_end;
+        return null;
+    }
+    if (!modifiers.ctrl) return null;
+    if (isKey(key, "Home")) return .text_start;
+    if (isKey(key, "End")) return .text_end;
+    if (isKey(key, "ArrowUp")) return .line_up;
+    if (isKey(key, "ArrowDown")) return .line_down;
+    return null;
+}
+
+test "the keys that take the caret by lines, on each platform" {
+    const Row = struct { []const u8, Modifiers, ?CaretMotion, ?CaretMotion };
+    for ([_]Row{
+        // Linux and Windows, macOS.
+        .{ "Home", .{}, .line_start, .line_start },
+        .{ "End", .{ .shift = true }, .line_end, .line_end },
+        .{ "ArrowUp", .{}, .line_up, .line_up },
+        .{ "ArrowDown", .{ .shift = true }, .line_down, .line_down },
+        .{ "Home", .{ .ctrl = true }, .text_start, null },
+        .{ "End", .{ .ctrl = true, .shift = true }, .text_end, null },
+        .{ "ArrowUp", .{ .ctrl = true }, .line_up, null },
+        .{ "ArrowUp", .{ .meta = true }, null, .text_start },
+        .{ "ArrowDown", .{ .meta = true, .shift = true }, null, .text_end },
+        .{ "ArrowLeft", .{ .meta = true }, null, .line_start },
+        .{ "ArrowRight", .{ .meta = true }, null, .line_end },
+        // By a character and by a word: not by lines.
+        .{ "ArrowLeft", .{}, null, null },
+        .{ "ArrowLeft", .{ .ctrl = true }, null, null },
+        .{ "Home", .{ .alt = true }, null, null },
+        .{ "End", .{ .ctrl = true, .meta = true }, null, null },
+    }) |row| {
+        const name, const modifiers, const elsewhere, const mac = row;
+        try std.testing.expectEqual(elsewhere, caretBinding("Linux x86_64", .{ .key = name }, modifiers));
+        try std.testing.expectEqual(elsewhere, caretBinding("Win32", .{ .key = name }, modifiers));
+        try std.testing.expectEqual(mac, caretBinding("MacIntel", .{ .key = name }, modifiers));
+    }
+}
+
+/// `motion` in the field `target`: from the end of the selection that moves, as in
+/// Chrome, whichever side it is on.
+fn moveTextControlByLines(keyboard: *Keyboard, target: *Instance, motion: CaretMotion, extend: bool) void {
+    const selection = dom.form_controls.editorSelection(target) orelse return;
+    var value = getValue(target) orelse return;
+    defer value.deinit(target.ctx.allocator);
+    const text = value.asSlice();
+    const caret = if (selection.backward) selection.start else selection.end;
+    const line: FieldLine = .around(text, caret);
+    const next = switch (motion) {
+        .line_start => line.start,
+        .line_end => line.end,
+        .text_start => 0,
+        .text_end => form_associated.utf16Length(text),
+        .line_up, .line_down => next: {
+            const kept: ?u32 = if (keyboard.column) |column| (if (column.field.get() == target and column.caret == caret) column.at else null) else null;
+            const column = kept orelse line.columnOf(caret);
+            const beside: ?FieldLine = if (motion == .line_up) line.before(text) else line.after(text);
+            // Past the first line is the start of the text, and past the last its end.
+            const next = if (beside) |to| to.atColumn(column) else if (motion == .line_up) line.start else line.end;
+            keyboard.column = .{ .field = Weak.of(target), .caret = next, .at = column };
+            break :next next;
+        },
+    };
+    moveCaretTo(target, selection, next, extend);
+}
+
+/// A line of a field's text, without its line break. TODO(renderer): a line that the
+/// text area wraps is several, whose ends only the layout knows.
+const FieldLine = struct {
+    text: []const u8,
+    /// Where it starts and ends in the field's text, in UTF-16 code units, and where it
+    /// starts in bytes.
+    start: u32,
+    end: u32,
+    byte: usize,
+
+    fn at(whole: []const u8, first: usize, last: usize) FieldLine {
+        const start: u32 = @intCast(infra.wtf8.codeUnitLength(whole[0..first]));
+        const text = whole[first..last];
+        return .{ .text = text, .start = start, .end = start + @as(u32, @intCast(infra.wtf8.codeUnitLength(text))), .byte = first };
+    }
+
+    /// The line that the UTF-16 offset `offset` is in.
+    fn around(whole: []const u8, offset: u32) FieldLine {
+        const byte = infra.wtf8.positionOfCodeUnit(whole, offset).byte;
+        const first = if (std.mem.lastIndexOfScalar(u8, whole[0..byte], '\n')) |line_break| line_break + 1 else 0;
+        return at(whole, first, std.mem.indexOfScalarPos(u8, whole, byte, '\n') orelse whole.len);
+    }
+
+    fn before(self: FieldLine, whole: []const u8) ?FieldLine {
+        if (self.byte == 0) return null;
+        const last = self.byte - 1;
+        const first = if (std.mem.lastIndexOfScalar(u8, whole[0..last], '\n')) |line_break| line_break + 1 else 0;
+        return at(whole, first, last);
+    }
+
+    fn after(self: FieldLine, whole: []const u8) ?FieldLine {
+        const last = self.byte + self.text.len;
+        if (last == whole.len) return null;
+        return at(whole, last + 1, std.mem.indexOfScalarPos(u8, whole, last + 1, '\n') orelse whole.len);
+    }
+
+    /// How many characters `offset`, in the line, is from its start.
+    fn columnOf(self: FieldLine, offset: u32) u32 {
+        var clusters = @import("intl").segmenter.GraphemeIterator.init(self.text);
+        var column: u32 = 0;
+        var units = self.start;
+        while (units < offset) : (column += 1) units += form_associated.utf16Length(clusters.next() orelse break);
+        return column;
+    }
+
+    /// The offset `column` characters into it, or its end when it is shorter.
+    fn atColumn(self: FieldLine, column: u32) u32 {
+        var clusters = @import("intl").segmenter.GraphemeIterator.init(self.text);
+        var units = self.start;
+        for (0..column) |_| units += form_associated.utf16Length(clusters.next() orelse break);
+        return units;
+    }
+};
 
 /// The grapheme cluster boundary before (or after) UTF-16 offset `offset` of
 /// `text` (intl's UAX #29 iterator); the offset itself at either end.
@@ -2836,6 +3097,15 @@ test "the command modifier follows navigator platform" {
     try std.testing.expect(!isCommandModifier("MacIntel", .{ .ctrl = true, .meta = true }));
 }
 
+/// Whether `modifiers` holds the word modifier of `target`'s navigator.platform.
+fn hasWordModifier(target: *Instance, modifiers: Modifiers) bool {
+    const window = viewOf(target) orelse return false;
+    const navigator = interfaces.Window.get_navigator(window) catch return false;
+    var platform = interfaces.Navigator.get_platform(navigator) catch return false;
+    defer platform.deinit(target.ctx.allocator);
+    return isWordModifier(platform.asSlice(), modifiers);
+}
+
 fn isWordModifier(platform: []const u8, modifiers: Modifiers) bool {
     if (modifiers.meta or (modifiers.alt and modifiers.ctrl)) return false;
     return if (std.mem.indexOf(u8, platform, "Mac") != null) modifiers.alt else modifiers.ctrl;
@@ -2857,28 +3127,12 @@ test "word modifier follows navigator platform and rejects combined shortcuts" {
 
 /// Blink MoveCommands / SelectionModifier at 8d5ba1795f0c: word commands
 /// move the focus endpoint, and extending preserves the selection's anchor.
-/// Generated setters supply the existing select/selectionchange scheduling.
 fn moveTextControlByWord(target: *Instance, forward: bool, extend: bool) void {
-    const range = selectionOf(target) orelse return;
-    var direction = if (form_associated.isTextArea(target))
-        interfaces.HTMLTextAreaElement.get_selectionDirection(target) catch return
-    else
-        (interfaces.HTMLInputElement.get_selectionDirection(target) catch return) orelse return;
-    defer direction.deinit(target.ctx.allocator);
-    const backward = std.mem.eql(u8, direction.asSlice(), "backward");
-    const anchor = if (backward) range[1] else range[0];
-    const caret = if (backward) range[0] else range[1];
+    const selection = dom.form_controls.editorSelection(target) orelse return;
     var value = getValue(target) orelse return;
     defer value.deinit(target.ctx.allocator);
-    const next = @import("word_navigation.zig").move(value.asSlice(), caret, forward);
-    const start = if (extend) @min(anchor, next) else next;
-    const end = if (extend) @max(anchor, next) else next;
-    const next_direction = runtime.DOMString.initInterned(if (!extend or anchor == next) "none" else if (next < anchor) "backward" else "forward");
-    if (form_associated.isTextArea(target)) {
-        interfaces.HTMLTextAreaElement.call_setSelectionRange(target, start, end, .passed(next_direction)) catch {};
-    } else {
-        interfaces.HTMLInputElement.call_setSelectionRange(target, start, end, .passed(next_direction)) catch {};
-    }
+    const caret = if (selection.backward) selection.start else selection.end;
+    moveCaretTo(target, selection, @import("word_navigation.zig").move(value.asSlice(), caret, forward), extend);
 }
 
 /// setRangeText's optional selectMode argument type, as the interface's own
@@ -3211,11 +3465,12 @@ fn signNotAfterE(text: []const u8) bool {
     return false;
 }
 
-const DeleteDirection = enum { backward, forward, cut };
+const DeleteDirection = enum { backward, forward, word_backward, word_forward, cut };
 
-/// The UTF-16 length of the code point that ends (backward) or starts
-/// (forward) at UTF-16 offset `offset` of `value`.
-fn codePointUnits(value: []const u8, offset: u32, direction: DeleteDirection) u32 {
+/// The UTF-16 length of what a deletion takes away from the caret at `offset` of
+/// `value`: the code point that ends (backward) or starts (forward) there, or the
+/// word.
+fn deletedUnits(value: []const u8, offset: u32, direction: DeleteDirection) u32 {
     const byte = form_associated.byteOffsetOfUtf16(value, offset);
     switch (direction) {
         .forward => {
@@ -3229,16 +3484,21 @@ fn codePointUnits(value: []const u8, offset: u32, direction: DeleteDirection) u3
             while (start > 0 and value[start] & 0xC0 == 0x80) start -= 1;
             return if (byte - start == 4) 2 else 1;
         },
+        // As far as the word keys take the caret.
+        .word_backward => return offset - @import("word_navigation.zig").move(value, offset, false),
+        .word_forward => return @import("word_navigation.zig").move(value, offset, true) - offset,
         .cut => return 0,
     }
 }
 
 /// Backspace (backward) or Delete (forward): the selection, or the code
-/// point before (after) the caret.
+/// point, or the word, before (after) the caret.
 fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirection) void {
     const input_type = switch (direction) {
         .backward => "deleteContentBackward",
         .forward => "deleteContentForward",
+        .word_backward => "deleteWordBackward",
+        .word_forward => "deleteWordForward",
         .cut => "deleteByCut",
     };
     var value = getValue(target) orelse return;
@@ -3248,9 +3508,9 @@ fn deleteContent(target: *Instance, kind: TextControl, direction: DeleteDirectio
     var range: [2]u32 = selectionOf(target) orelse .{ length, length };
     if (range[0] == range[1]) {
         if (direction == .cut) return;
-        const units = codePointUnits(current, range[0], direction);
+        const units = deletedUnits(current, range[0], direction);
         if (units == 0) return;
-        if (direction == .backward) range[0] -= units else range[1] += units;
+        if (direction == .backward or direction == .word_backward) range[0] -= units else range[1] += units;
     }
     if (!fireInputEvent(target, "beforeinput", input_type, null)) return;
     if (!isConnected(target)) return;
@@ -3325,11 +3585,16 @@ test "button bits follow UI Events' buttons" {
 }
 
 test "the code point before or after a caret, in UTF-16 units" {
-    try std.testing.expectEqual(@as(u32, 1), codePointUnits("ab", 2, .backward));
-    try std.testing.expectEqual(@as(u32, 0), codePointUnits("ab", 0, .backward));
-    try std.testing.expectEqual(@as(u32, 1), codePointUnits("ab", 0, .forward));
-    try std.testing.expectEqual(@as(u32, 0), codePointUnits("ab", 2, .forward));
+    try std.testing.expectEqual(@as(u32, 1), deletedUnits("ab", 2, .backward));
+    try std.testing.expectEqual(@as(u32, 0), deletedUnits("ab", 0, .backward));
+    try std.testing.expectEqual(@as(u32, 1), deletedUnits("ab", 0, .forward));
+    try std.testing.expectEqual(@as(u32, 0), deletedUnits("ab", 2, .forward));
     // U+1F600 is two UTF-16 code units.
-    try std.testing.expectEqual(@as(u32, 2), codePointUnits("a\u{1F600}", 3, .backward));
-    try std.testing.expectEqual(@as(u32, 2), codePointUnits("\u{1F600}b", 0, .forward));
+    try std.testing.expectEqual(@as(u32, 2), deletedUnits("a\u{1F600}", 3, .backward));
+    try std.testing.expectEqual(@as(u32, 2), deletedUnits("\u{1F600}b", 0, .forward));
+    // By the word: as far as the caret goes.
+    try std.testing.expectEqual(@as(u32, 5), deletedUnits("hello world", 11, .word_backward));
+    try std.testing.expectEqual(@as(u32, 6), deletedUnits("hello world", 0, .word_forward));
+    try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 0, .word_backward));
+    try std.testing.expectEqual(@as(u32, 0), deletedUnits("hello", 5, .word_forward));
 }

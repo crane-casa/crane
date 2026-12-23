@@ -9,9 +9,8 @@
 //! - dispatchKeyEvent: keyDown / rawKeyDown / keyUp go to user_input's
 //!   keyDown / keyUp on the tab's document (the key target is the focused
 //!   area); `char` inserts its text as a committed composition does. The
-//!   macOS editing `commands` Playwright adds on darwin are ignored:
-//!   user_input performs a key's editing action itself on every platform,
-//!   as Chrome on Linux and Windows does, where Playwright sends none.
+//!   editor's `commands` that a client names - Playwright does on macOS - run in
+//!   place of what the key does by itself (html/editor_command.zig).
 //! - insertText: the text goes into the focused text control or editing
 //!   host with beforeinput/input "insertText", no key events (Chrome:
 //!   InputHandler::InsertText -> WidgetInputHandler::ImeCommitText).
@@ -77,6 +76,9 @@ const InputEvent = struct {
     },
     /// The strings `what` borrows, owned here.
     strings: [4]?[]u8 = @splat(null),
+    /// A key's `commands` (user_input.Key.commands), as many as a key has.
+    commands: [4]user_input.EditorCommand = undefined,
+    command_count: usize = 0,
 
     fn queue(session: *PageSession, event: *InputEvent) !void {
         const document = tabDocument(session) orelse return session.fail("Target closed");
@@ -102,7 +104,7 @@ const InputEvent = struct {
         const session = self.session orelse return self.dropReply();
         switch (self.what) {
             .key => |k| {
-                const result = dispatchKeyNow(session, k.params) catch return answerFailure(session, k.reply);
+                const result = dispatchKeyNow(session, k.params, self.commands[0..self.command_count]) catch return answerFailure(session, k.reply);
                 k.reply.ok(result);
             },
             .mouse => |m| {
@@ -180,11 +182,18 @@ pub fn dispatchKeyEvent(session: *PageSession, params: I.dispatchKeyEvent.Params
             }
         }
     }
+    // One that is not carried out ends them, as in Blink.
+    for (params.commands orelse &.{}) |name| {
+        if (event.command_count == event.commands.len) break;
+        event.commands[event.command_count] = user_input.EditorCommand.named(name) orelse break;
+        event.command_count += 1;
+    }
+    copy.commands = null;
     event.what.key.params = copy;
     try InputEvent.queue(session, event);
 }
 
-fn dispatchKeyNow(session: *PageSession, params: I.dispatchKeyEvent.Params) !I.dispatchKeyEvent.Result {
+fn dispatchKeyNow(session: *PageSession, params: I.dispatchKeyEvent.Params, commands: []const user_input.EditorCommand) !I.dispatchKeyEvent.Result {
     const document = tabDocument(session) orelse return session.fail("Target closed");
     const modifiers = modifiersOf(params.modifiers);
     // Chrome's InputHandler: a key named nowhere is "Unidentified".
@@ -200,6 +209,7 @@ fn dispatchKeyNow(session: *PageSession, params: I.dispatchKeyEvent.Params) !I.d
             else => null,
         },
         .repeat = params.autoRepeat orelse false,
+        .commands = commands,
     };
     const keyboard = &session.states.Input.keyboard;
     switch (params.type) {
