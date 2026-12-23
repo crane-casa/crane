@@ -58,7 +58,7 @@ fn inFreshIsolate(source: []const u8) !void {
     // implementation instead of duplicating its property list in a test.
     const capture =
         \\globalThis.wj1OriginalWasm = {};
-        \\for (const name of ["Module","Instance","Memory","Table","Global","Exception"])
+        \\for (const name of ["Module","Instance","Memory","Table","Global","Exception","Tag"])
         \\  wj1OriginalWasm[name] = WebAssembly[name];
         \\"ok";
     ;
@@ -194,7 +194,7 @@ const prelude =
     \\const module = new WebAssembly.Module(bytes);
     \\const cases = [["Module", [bytes]], ["Instance", [module]],
     \\ ["Memory", [{initial: 0}]], ["Table", [{element: "anyfunc", initial: 0}]],
-    \\ ["Global", [{value: "i32"}]]];
+    \\ ["Global", [{value: "i32"}]], ["Tag", [{parameters: ["i32"]}]]];
 ;
 const ending =
     \\return "ok";
@@ -692,6 +692,36 @@ test "wasm Exception keeps constructor shape prototype ordering and native throw
     );
 }
 
+test "wasm Tag converts its descriptor before it reads NewTarget's prototype, once, and the tag has it (GitHub #401)" {
+    try check(
+        \\(() => {
+        \\try {
+        \\const ctor = WebAssembly.Tag;
+        \\const order = [], prototype = {};
+        \\const target = new Proxy(function(){}, {get(t,k,r) {
+        \\  if (k === "prototype") { order.push("prototype"); return prototype; }
+        \\  return Reflect.get(t,k,r);
+        \\}});
+        \\// WebIDL's interface object steps: the arguments (step 7), then the object,
+        \\// with Get(NewTarget, "prototype") (step 8). Firefox 161 and Safari 27 do
+        \\// this; Chrome 157 reads the prototype first and does not use it.
+        \\const made = Reflect.construct(ctor,[{get parameters() { order.push("parameters"); return ["i32"]; }}],target);
+        \\if (order.join() !== "parameters,prototype") return "order " + order;
+        \\if (Object.getPrototypeOf(made) !== prototype) return "prototype";
+        \\// What it made is a tag all the same.
+        \\const thrown = new WebAssembly.Exception(made,[42]);
+        \\if (!thrown.is(made) || thrown.getArg(made,0) !== 42) return "no tag";
+        \\order.length = 0;
+        \\const sentinel = {};
+        \\try { Reflect.construct(ctor,[{get parameters() { throw sentinel; }}],target); return "no throw"; }
+        \\catch(e) { if (e !== sentinel || order.length !== 0) return "a throw of the descriptor's " + order; }
+        \\if (WebAssembly.JSTag !== undefined && WebAssembly.JSTag.constructor !== ctor) return "JSTag's constructor";
+        \\return "ok";
+        \\} catch(e) { return String(e); }
+        \\})()
+    );
+}
+
 test "wasm Exception trace capture never calls user stack formatting hooks" {
     try check(
         \\(() => {
@@ -887,7 +917,7 @@ test "wasm constructor argument counts match native under poisoned argument help
         \\const cases = [];
         \\for (const [name,first,second] of [["Module",bytes,undefined],["Instance",module,undefined],
         \\  ["Memory",{initial:0},undefined],["Table",{element:"externref",initial:0},undefined],
-        \\  ["Global",{value:"i32"},42],["Exception",tag,[]]]) {
+        \\  ["Global",{value:"i32"},42],["Exception",tag,[]],["Tag",{parameters:[]},undefined]]) {
         \\  for (const count of [0,1,2,3,8]) {
         \\    const args = [first,second,undefined,Symbol(),{},null,7,8].slice(0,count);
         \\    let expectedError, expectedPrototype;
