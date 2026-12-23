@@ -4834,7 +4834,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // the change.
                     if (comptime direct) {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
-                        const checked: direct_members.Receiver = if (signed) .signed else .any;
+                        const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
                         if (comptime direct_members.changesListeners(member)) {
                             if (direct_members.answerListener(member, info)) return;
                         } else if (comptime direct_members.isWriter(Interface, member)) {
@@ -4867,7 +4867,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// The operation is a direct member (codegen's direct_members.zig).
                 const direct = blk: {
                     if (!direct_members.declares(Interface, operation_name)) break :blk false;
-                    if (!plain_but_for_a_list) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
+                    if (!plain_but_for_a_list and !of_global) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
                     // One parameter for each argument: an optional one the member does not take is `dom.Omitted`, and
                     // the call that passes it is not the member's. (A list of texts it writes is its result, and a maker of elements is
                     // given the tag its name is.)
@@ -4916,7 +4916,13 @@ pub fn V8Interface(comptime Interface: type) type {
 
                 /// `plain`, or it would be with one argument in the place of
                 /// its variadic one: a direct member's count of them.
-                const plain_but_for_a_list = !is_global_interface and !std.mem.startsWith(u8, zig_name, "call_static_") and
+                const plain_but_for_a_list = stepless and !is_global_interface;
+
+                /// A [Global] interface's operation, `matchMedia()`: as its attributes (`PropertyGetterCallback.of_global`).
+                const of_global = stepless and is_global_interface;
+
+                /// None of the generic callback's own steps, but what it asks of a global.
+                const stepless = !std.mem.startsWith(u8, zig_name, "call_static_") and
                     !plumbing.returns_promise and !plumbing.checks_receiver and
                     plumbing.forward_overload == null and plumbing.window_access == null and !runs_default_to_json;
 

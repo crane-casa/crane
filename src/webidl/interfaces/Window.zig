@@ -2772,6 +2772,7 @@ pub const Window = struct {
     pub const direct_outerWidth = WindowImpl.direct_outerWidth;
     pub const direct_outerHeight = WindowImpl.direct_outerHeight;
     pub const direct_devicePixelRatio = WindowImpl.direct_devicePixelRatio;
+    pub const direct_matchMedia = WindowImpl.direct_matchMedia;
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

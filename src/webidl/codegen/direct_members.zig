@@ -22,7 +22,16 @@
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first; and for a
 //! mixin of several of those, `object: *const runtime.Instance`.
 //!
-//! An operation that MAKES a node, an element from a name or a node after another, says so (`Entry.makes`), and declares
+//! An operation that MAKES an object from nothing or from a text - a Range, a Text - says so (`Entry.makes`), and declares
+//!
+//!     fn (node: *const NodeBase) error{AskGeneric}!*runtime.Instance
+//!     fn (node: *const NodeBase, text: *dom.CallText) error{AskGeneric}!*NodeBase
+//!     fn (window: *const runtime.Instance, text: *dom.CallText) error{AskGeneric}!*runtime.Instance
+//!
+//! which answers the object it made, a node by its tree node, or `error.AskGeneric` with nothing made. The binding gives the
+//! object its wrapper as the call's last step.
+//!
+//! One that makes a node, an element from a name or a node after another, says so too, and declares
 //!
 //!     fn (node: *const NodeBase, tag: dom.CallText.HtmlTag) error{AskGeneric}!*NodeBase
 //!     fn (node: *const NodeBase, given: bool) error{AskGeneric}!*NodeBase                            one optional `boolean`,
@@ -101,7 +110,7 @@ pub const Entry = struct {
     /// The interface or mixin that declares the member.
     definer: []const u8,
     member: []const u8,
-    /// The member is an operation that makes the node it answers.
+    /// The member is an operation that makes the object it answers.
     makes: bool = false,
     /// The attribute's setter, `direct_set_<member>`; its getter is an entry of its own.
     setter: bool = false,
@@ -192,6 +201,11 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "body" },
     .{ .definer = "Document", .member = "createElement", .makes = true },
     .{ .definer = "Document", .member = "importNode", .makes = true },
+    .{ .definer = "Document", .member = "createTextNode", .makes = true },
+    .{ .definer = "Document", .member = "createComment", .makes = true },
+    .{ .definer = "Document", .member = "createDocumentFragment", .makes = true },
+    .{ .definer = "Document", .member = "createRange", .makes = true },
+    .{ .definer = "Window", .member = "matchMedia", .makes = true },
     .{ .definer = "Document", .member = "getElementsByName" },
     .{ .definer = "Document", .member = "getElementsByTagName" },
     .{ .definer = "Document", .member = "getElementsByClassName" },
@@ -511,9 +525,14 @@ fn takesText(argument: types.Argument) bool {
     return false;
 }
 
-/// Why the operation `op` cannot be a direct member that makes the node it answers (`Entry.makes`), or null when it can: it
-/// answers a node of its own making ([NewObject]) for a name, its one required argument, or after a node - its object, or its
-/// one required argument - with an optional `boolean` last.
+/// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
+const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
+/// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList" };
+
+/// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
+/// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - after a node, its
+/// object or its one required argument, with an optional `boolean` last.
 pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
@@ -523,15 +542,23 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         if (std.mem.eql(u8, ext.name, "LegacyLenientThis")) return "its extended attribute asks for a step the direct path does not run";
     }
     if (!new_object) return "it makes no [NewObject]";
+    if (op.idlType.nullable) return "its result can be null";
+    const made = for (made_types) |name| {
+        if (std.mem.eql(u8, op.idlType.type, name)) break true;
+    } else false;
+    if (!made) return "its result is not a node, a Range or a MediaQueryList";
     const node = std.mem.eql(u8, op.idlType.type, "Node") or std.mem.eql(u8, op.idlType.type, "Element");
-    if (!node or op.idlType.nullable) return "its result is not a node";
-    if (op.arguments.len == 0) return "it takes no name, and no `boolean`";
+    if (op.arguments.len == 0) return if (node) "it takes no name, and no `boolean`" else null;
     const first = op.arguments[0];
-    if (takesPlain(first, "DOMString") and !first.optional and !first.variadic) {
+    const text = for (name_types) |name| {
+        if (takesPlain(first, name)) break true;
+    } else false;
+    if (text and !first.optional and !first.variadic) {
         // The rest is the generic callback's when a call has any of it.
         for (op.arguments[1..]) |argument| if (!argument.optional) return "it takes more than one required argument";
         return null;
     }
+    if (!node) return "its first argument is no required `DOMString`";
     const flag = switch (op.arguments.len) {
         1 => first,
         2 => if (takesNode(first) and !first.idlType.nullable and !first.optional) op.arguments[1] else return "its first argument is no required `DOMString` or `Node`",
@@ -758,7 +785,7 @@ test "a setter can be a direct member when its value is a `DOMString` or a `bool
     try testing.expectError(error.DirectMember, check("Box", &.{}, &ops, &list, Typed{ .answer = "runtime.DOMString" }));
 }
 
-test "an operation that makes a node is a direct member of its own kind: a [NewObject] for one name, whatever is optional" {
+test "an operation that makes an object is a direct member of its own kind: a [NewObject] for one text or for nothing, whatever is optional" {
     var made = [_]types.ExtendedAttribute{ .{ .name = "CEReactions" }, .{ .name = "NewObject" } };
     const name: types.Argument = .{ .name = "localName", .idlType = .{ .type = "DOMString" } };
     const options: types.Argument = .{ .name = "options", .idlType = .{ .type = "ElementCreationOptions" }, .optional = true };
@@ -773,10 +800,12 @@ test "an operation that makes a node is a direct member of its own kind: a [NewO
     try testing.expect(operationRefusal(op, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .arguments = &name_and_options }, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &two_names }, 1) != null);
+    var number = [_]types.Argument{.{ .name = "n", .idlType = .{ .type = "unsigned long" } }};
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &number }, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &maybe_name }, 1) != null);
-    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made }, 1) != null);
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = .{ .type = "Range" }, .extAttrs = &made }, 1));
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Element", .nullable = true }, .extAttrs = &made, .arguments = &name_and_options }, 1) != null);
-    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Range" }, .extAttrs = &made, .arguments = &name_and_options }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRect" }, .extAttrs = &made, .arguments = &name_and_options }, 1) != null);
     try check("Box", &.{}, &.{op}, &.{.{ .definer = "Box", .member = "make", .makes = true }}, Typed{ .answer = "" });
 }
 

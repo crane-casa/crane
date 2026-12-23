@@ -2914,10 +2914,10 @@ fn heldSetterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter, iso
     self.write(info, of, &frame, &value, &value_handed_over);
 }
 
-/// The call's return value is `instance`, a node a direct member answered with that has no wrapper yet
+/// The call's return value is `instance`, an object a direct member answered with that has no wrapper yet
 /// (direct_members.zig): the last step of the generic callback, in its bracket and by its conversion - the wrapper made
-/// in the node's relevant realm, whoever's function was called. The member's own reads are over, and nothing after this
-/// reads a node: a finalizer the bracket's end runs meets no pointer of the call. No collection frees the node before its
+/// in the object's relevant realm, whoever's function was called. The member's own reads are over, and nothing after this
+/// reads a node: a finalizer the bracket's end runs meets no pointer of the call. No collection frees the object before its
 /// wrapper names it (dom_algorithm.zig). False, with nothing done, when there is no memory for the wrapper: the generic
 /// callback, run then from its first step, throws what it throws.
 pub noinline fn returnNewWrapper(info: *const v8.FunctionCallbackInfo, instance: *runtime.Instance) bool {

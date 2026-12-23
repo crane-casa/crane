@@ -4016,6 +4016,29 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
     return range;
 }
 
+// `createRange()`, `createTextNode(data)`, `createComment(data)` and `createDocumentFragment()`, direct members that make their
+// answer (codegen direct_members.zig): the steps run no script.
+
+pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.Instance {
+    return call_createRange(@constCast(document.instance())) catch error.AskGeneric;
+}
+
+pub fn direct_createTextNode(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
+    return madeNode(call_createTextNode(@constCast(document.instance()), .initInterned(data.bytes())));
+}
+
+pub fn direct_createComment(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
+    return madeNode(call_createComment(@constCast(document.instance()), .initInterned(data.bytes())));
+}
+
+pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric}!*NodeBase {
+    return madeNode(call_createDocumentFragment(@constCast(document.instance())));
+}
+
+inline fn madeNode(made: anyerror!*runtime.Instance) error{AskGeneric}!*NodeBase {
+    return @import("dom").node_base.ofState((made catch return error.AskGeneric).state);
+}
+
 /// Operation: createAttributeNS
 /// DOM §4.6 - Creates an Attr node in the given namespace
 /// Spec: https://dom.spec.whatwg.org/#dom-document-createattributens

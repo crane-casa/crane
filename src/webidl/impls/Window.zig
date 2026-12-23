@@ -3220,6 +3220,11 @@ pub fn call_matchMedia(instance: *runtime.Instance, query: typedefs.CSSOMString)
     return interfaces.MediaQueryList.initWith(instance.ctx.allocator, instance.ctx, .{ .media_document = document, .media_query = query.asSlice() });
 }
 
+/// `matchMedia(query)`, a direct member that makes its answer (codegen direct_members.zig): the steps run no script.
+pub fn direct_matchMedia(window: *const runtime.Instance, query: *@import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    return call_matchMedia(@constCast(window), .initInterned(query.bytes())) catch error.AskGeneric;
+}
+
 /// Operation: scroll(options)
 /// CSSOM View: "1. If invoked with one argument: ... Normalize non-finite
 /// values for left and top dictionary members of options, if present. Let x
