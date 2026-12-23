@@ -110,6 +110,8 @@ const Nest = struct {
     /// Each host around all there is: a template's contents are a tree of their own, which the insertion does not look at.
     fn insideOut(self: *Nest) !Node {
         var top = try self.host("template");
+        // Its contents are made when they are asked for.
+        _ = try inside(top);
         for (1..deep) |i| {
             const outer = try self.host(if (self.kind == .both and i % 2 == 1) "div" else "template");
             _ = try interfaces.Node.call_appendChild(try inside(outer), top);

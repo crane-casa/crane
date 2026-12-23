@@ -51,11 +51,11 @@ fn byTheShortParse(page: Page) !void {
     );
     // In the place of what is there: several, by way of a fragment.
     try testing.expectEqual(@as(u64, 4), try linksOf(page, "globalThis.was = s.firstChild; s.innerHTML = 'five<i>six</i><u></u>'"));
-    try expectText(page, "five<i>six</i><u></u>|3|true|null", "[s.innerHTML, s.childNodes.length, was.parentNode === null, s.getElementById('top')].join('|')");
+    try expectText(page, "five<i>six</i><u></u>|3|true|true", "[s.innerHTML, s.childNodes.length, was.parentNode === null, s.getElementById('top') === null].join('|')");
     // Shown: its nodes come to the document with it, or after it.
     try run(page, "document.body.append(h);");
     try testing.expectEqual(@as(u64, 3), try linksOf(page, "s.innerHTML = markup"));
-    try expectText(page, "true|true|null", "[s.firstChild.isConnected, s.firstChild.lastChild.firstChild.isConnected, document.getElementById('top')].join('|')");
+    try expectText(page, "true|true|true", "[s.firstChild.isConnected, s.firstChild.lastChild.firstChild.isConnected, document.getElementById('top') === null].join('|')");
     try testing.expectEqual(@as(u64, 0), try linksOf(page, "s.innerHTML = ''"));
     try expectText(page, "0", "s.childNodes.length");
 }
@@ -95,7 +95,7 @@ fn whatTheGeneralParserReads(page: Page) !void {
         \\s.innerHTML = '<b>x</b>'; return [before, after, styled, getComputedStyle(s.lastChild).color].join(' '); })()
     );
     // A template with a mode is an element in innerHTML's markup, as for an element's.
-    try expectText(page, "TEMPLATE null 1", "(() => { const s = host().shadowRoot; s.innerHTML = '<div><template shadowrootmode=open><b></b></template></div>'; const d = s.firstChild; return [d.firstChild.nodeName, d.shadowRoot, d.firstChild.content.childNodes.length].join(' ').replace('  ', ' null '); })()");
+    try expectText(page, "TEMPLATE true 1", "(() => { const s = host().shadowRoot; s.innerHTML = '<div><template shadowrootmode=open><b></b></template></div>'; const d = s.firstChild; return [d.firstChild.nodeName, d.shadowRoot === null, d.firstChild.content.childNodes.length].join(' '); })()");
 }
 
 test "a slot, a style sheet and a template in a shadow root's markup do what the general parser has them do" {
