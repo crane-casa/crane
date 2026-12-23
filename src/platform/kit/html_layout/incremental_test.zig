@@ -525,11 +525,11 @@ test "a removed node freed by the read: its boxes still go - by the id kept, or 
 }
 
 test "a details element's first summary removed with no box leaves its place to the next summary, and the last one's to the user agent's line (GitHub #713)" {
-    for ([_]bool{ false, true }) |freed| {
+    for ([_]LayoutStyle{ test_tree.block(), test_tree.contents() }) |of| for ([_]bool{ false, true }) |freed| {
         var f = try Fixture.init();
         defer f.deinit();
         _, const body = try test_tree.page(&f.tree);
-        var style = test_tree.block();
+        var style = of;
         style.line_height = .{ .kind = .length, .value = 18 };
         style.details = true;
         const details = try f.tree.element(body, "details", style);
@@ -553,12 +553,14 @@ test "a details element's first summary removed with no box leaves its place to 
         f.tree.at(next).style = test_tree.contents();
         try f.tree.insertBefore(body, next, after);
         f.inserted(body, next);
+        f.restyled(next);
         try f.expectWhole();
         f.tree.remove(next);
         f.removed(body, next);
         f.tree.at(next).style = test_tree.none();
         try f.tree.insertBefore(details, next, 0);
         f.inserted(details, next);
+        f.restyled(next);
         try f.expectWhole();
         try testing.expectEqual(@as(f64, 0), (try f.rect(after)).y);
         f.tree.remove(next);
@@ -567,7 +569,7 @@ test "a details element's first summary removed with no box leaves its place to 
         try f.expectWhole();
         try testing.expectEqual(@as(f64, 18), (try f.rect(after)).y);
         try testing.expectEqual(full, f.layout.full_passes);
-    }
+    };
 }
 
 test "a display: contents element removed with no box regenerates the level it was generated into, found by that level's node - never by a box index another box has taken since" {

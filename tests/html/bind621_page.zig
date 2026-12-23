@@ -58,7 +58,7 @@ pub const Fixture = struct {
     }
 
     pub fn expectOkIn(target: runtime.Context, source: []const u8) !void {
-        const answer = try engine.evaluateClassicScriptToString(target, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = ignoreReport });
+        const answer = try engine.evaluateClassicScriptToString(target, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = sayReport });
         defer testing.allocator.free(answer);
         testing.expectEqualStrings("ok", answer) catch |err| {
             // The answer last: a long script is all that a cut report shows.
@@ -110,6 +110,11 @@ pub const Fixture = struct {
 };
 
 pub fn ignoreReport(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
+
+/// What a script of a test threw, for who reads why it failed.
+fn sayReport(_: ?*anyopaque, info: *const engine.ErrorInfo) void {
+    std.debug.print("the script threw, at line {d}: {s}\n", .{ info.lineno, info.message });
+}
 
 /// Whether the build counts (the adapter's read-path counters are a Debug build's).
 pub const counts = builtin.mode == .debug;

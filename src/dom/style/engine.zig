@@ -2122,6 +2122,15 @@ fn shadowDepth(root: *NodeBase) u16 {
     return depth;
 }
 
+/// The place of an element's own shadow tree among the contexts that declare
+/// for the element (CSS Cascade 5 6.1), whose `:host` rules stand in it: inside
+/// every other one. Its depth is no more than the trees' of the slots that the
+/// element is assigned to, and those come before it in shadow-including tree
+/// order: a host's shadow tree precedes the host's children (DOM 4.8;
+/// GitHub #924). Blink matches the host's own rules first for normal
+/// declarations (StyleResolver::MatchAuthorRules, MatchHostRules).
+const innermost: u16 = std.math.maxInt(u16);
+
 /// HTML 4.2.5.1, "to obtain a page's supported color-schemes": the first
 /// meta element in tree order that is in a document tree, has a name that
 /// is an ASCII case-insensitive match for "color-scheme" and a content
@@ -6661,9 +6670,9 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         .class_scans = if (comptime builtin.mode == .debug) (if (attribute_values.classTable(data.scope)) |table| &table.class_scans else null) else null,
     };
 
-    var matcher = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
     var root = node;
     while (root.parent_node) |p| root = p;
+    var matcher = selector_matching.StyleMatcher.in(root, reads, res.has_cache) orelse return;
     const own_scope = scopeSerial(root);
 
     // The UA origin, and HTML's presentational hints.
@@ -6769,12 +6778,12 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         };
     }
     // A shadow host: its shadow tree's :host rules, the host featureless
-    // there (3.1.1), in the shadow tree's - inner - context.
+    // there (3.1.1), in the shadow tree's - innermost - context.
     if (node.is_shadow_host) if (custom_elements.shadowRootOf(element)) |shadow| if (instance_bridge.getNodeBase(shadow)) |shadow_node| {
         if (res.active.scopeOf(shadow_node)) |scope| if (selector_matching.StyleMatcher.initForHost(element, shadow, reads, res.has_cache)) |host_matcher| {
             var m = host_matcher;
             for (scope.sheets.items) |*s| {
-                try matchHostRules(res, &m, element, s.contents, pseudo, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = scope.depth, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s);
+                try matchHostRules(res, &m, element, s.contents, pseudo, quirks, .{ .origin = .author, .order = s.order_base, .tree_depth = innermost, .tree_scope = .{ .serial = scopeSerial(scope.root) } }, s);
             }
         };
     };
