@@ -554,9 +554,8 @@ fn encodeValidatedByteString(comptime T: type, allocator: std.mem.Allocator, val
 /// `.handle` refers to an object, a function or a Symbol - not an Object; an
 /// `.instance` is a platform object; every other arm is a primitive. `value`
 /// is a JSValue, its nullable form (null passes: `object?`), an optional
-/// argument (`webidl.Opt`), or a sequence of them (each element: a
-/// `sequence<object>`'s are converted first and checked after, so a later
-/// element's iteration runs before an earlier one's TypeError).
+/// argument (`webidl.Opt`), or a sequence of them. (An argument's or a
+/// member's sequence is asked element by element: `ElementChecks`.)
 pub fn requireObject(comptime T: type, value: T) ConversionError!void {
     if (comptime T == runtime.JSValue) {
         switch (value) {
@@ -600,6 +599,43 @@ fn isByteStringMember(comptime T: type, comptime name: []const u8) bool {
     }
 }
 
+/// What each element of a sequence is asked as it is converted, beside its type's own conversion, for codegen's tables name it: a
+/// restricted `double` or `float` for its finiteness, a ByteString for its code units, an `object` for being one, an integer by its
+/// [EnforceRange] or [Clamp]. It stands where the conversions below take the interface that an element converts to: an element has the
+/// one or the other. Part of the element's conversion, so the iterator is asked for no other when one is refused (WebIDL 3.2.21.1 step
+/// 3; GitHub #607), as in Chrome 159, Firefox 161 and Safari 27.3.
+pub const ElementChecks = struct {
+    restricted: bool = false,
+    byte_string: bool = false,
+    object: bool = false,
+    integer: IntegerConversion = .modulo,
+
+    fn any(comptime checks: ElementChecks) bool {
+        return checks.restricted or checks.byte_string or checks.object or checks.integer != .modulo;
+    }
+};
+
+pub fn ElementOf(comptime checks: ElementChecks) type {
+    return struct {
+        pub const element_checks = checks;
+    };
+}
+
+fn elementChecksOf(comptime Interface: ?type) ?ElementChecks {
+    comptime {
+        const Element = Interface orelse return null;
+        // hasdecl: an interface type declares no `element_checks`; ElementOf's type is told from one by it.
+        return if (@hasDecl(Element, "element_checks")) Element.element_checks else null;
+    }
+}
+
+/// Whether `T` is a sequence, nullable or an optional argument included, whose elements `checks` are for.
+pub fn elementsHaveChecks(comptime T: type, comptime checks: ElementChecks) bool {
+    comptime {
+        return checks.any() and isSequenceShape(T);
+    }
+}
+
 /// The interface member `name` of struct `T` converts to. A dictionary's
 /// members name their own (`memberInterface`). A struct converted with an
 /// interface is a record's entry - codegen writes record<K, V> as a slice of
@@ -616,6 +652,25 @@ fn structMemberInterface(comptime T: type, comptime Interface: ?type, comptime n
             return if (std.mem.eql(u8, name, "value")) I else null;
         }
         return memberInterface(T, name);
+    }
+}
+
+/// What the elements of dictionary `T`'s member `name` are asked, when it is a sequence.
+fn memberChecks(comptime T: type, comptime name: []const u8) ElementChecks {
+    return .{
+        .restricted = isRestrictedMember(T, name),
+        .byte_string = isByteStringMember(T, name),
+        .object = isObjectMember(T, name),
+        .integer = memberIntegerConversion(T, name),
+    };
+}
+
+/// What stands for the element in member `field`'s conversion: its interface (`structMemberInterface`), or its checks.
+fn memberElement(comptime T: type, comptime Interface: ?type, comptime field: Zig017Field) ?type {
+    comptime {
+        if (structMemberInterface(T, Interface, field.name)) |I| return I;
+        const checks = memberChecks(T, field.name);
+        return if (elementsHaveChecks(field.type, checks)) ElementOf(checks) else null;
     }
 }
 
@@ -1048,11 +1103,29 @@ fn sequenceFromIterable(
     return items.toOwnedSlice(allocator);
 }
 
-/// `fromV8ValueAs` as a conversion `sequenceFromIterable` can call per item.
+/// `fromV8ValueAs` as a conversion `sequenceFromIterable` can call per item,
+/// with what codegen's tables ask of the element (`ElementChecks`).
 fn ItemConversion(comptime T: type, comptime Interface: ?type) type {
     return struct {
         fn convert(allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value) ConversionError!T {
-            return fromV8ValueAs(T, Interface, allocator, isolate, context, value);
+            // A sequence of sequences: the inner ones' elements are asked.
+            if (comptime elementChecksOf(Interface) == null or isSequenceShape(T)) return fromV8ValueAs(T, Interface, allocator, isolate, context, value);
+            const checks = comptime elementChecksOf(Interface).?;
+            var converted = try fromV8ValueInteger(T, checks.integer, allocator, isolate, context, value);
+            look(checks, allocator, &converted) catch |err| {
+                // The caller releases the element's own handle; what the conversion made beside it goes here.
+                if (comptime interface_mod.argHandleIsCopied(T)) {
+                    interface_mod.freeSequenceElement(T, allocator, converted);
+                } else if (interface_mod.conversionLeavesInputHandle(T, converted, value)) interface_mod.freeSequenceElement(T, allocator, converted);
+                return err;
+            };
+            return converted;
+        }
+
+        fn look(comptime checks: ElementChecks, allocator: std.mem.Allocator, converted: *T) ConversionError!void {
+            if (comptime checks.restricted) try requireFinite(T, converted.*);
+            if (comptime checks.byte_string) try encodeByteStringOwned(T, allocator, converted);
+            if (comptime checks.object) try requireObject(T, converted.*);
         }
     };
 }
@@ -1076,10 +1149,31 @@ fn ItemConversion(comptime T: type, comptime Interface: ?type) type {
 /// the blobParts array" would have been lost.
 ///
 /// `Interface` is the interface each element converts to, for a sequence of
-/// an interface type (`fromV8ValueAs`); null for any other element type.
+/// an interface type (`fromV8ValueAs`), or what each is asked (`ElementOf`);
+/// null for any other element type.
 fn sequenceFromMethod(comptime S: type, comptime Interface: ?type, allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value, method: *v8.Value) ConversionError!S {
     const Elem = @typeInfo(S).pointer.child;
     return sequenceFromIterable(Elem, allocator, isolate, context, value, method, ItemConversion(Elem, Interface).convert);
+}
+
+/// Whether `T` is a sequence, nullable or an optional argument included.
+pub fn isSequenceShape(comptime T: type) bool {
+    comptime {
+        if (isOptValue(T)) return isSequenceShape(@FieldType(T, "value"));
+        return switch (@typeInfo(T)) {
+            .optional => |optional| isSequenceShape(optional.child),
+            .pointer => |pointer| pointer.size == .slice and pointer.child != u8 and !interface_mod.isRecordEntryType(pointer.child),
+            else => false,
+        };
+    }
+}
+
+/// `value` as the sequence `T` (`isSequenceShape`) by `method`, its
+/// @@iterator (BORROWED): overload resolution's step 14.
+pub fn sequenceByMethod(comptime T: type, comptime Interface: ?type, allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value, method: *v8.Value) ConversionError!T {
+    if (comptime isOptValue(T)) return T.passed(try sequenceByMethod(@FieldType(T, "value"), Interface, allocator, isolate, context, value, method));
+    if (comptime @typeInfo(T) == .optional) return try sequenceByMethod(@typeInfo(T).optional.child, Interface, allocator, isolate, context, value, method);
+    return sequenceFromMethod(T, Interface, allocator, isolate, context, value, method);
 }
 
 /// WebIDL 3.2.21, converting V to sequence<ByteString> - HeadersInit's
@@ -2244,7 +2338,7 @@ fn sequenceUnionMember(
                 .sequence, .frozen_array => |name| name,
                 else => unreachable,
             };
-            const Element = comptime if (element_interface) |name| interfaceNamed(name) else null;
+            const Element: ?type = comptime if (element_interface) |name| interfaceNamed(name) else if (isRestrictedArm(T, arm.field)) ElementOf(.{ .restricted = true }) else null;
             return @unionInit(T, arm.field, try sequenceFromMethod(Field, Element, allocator, isolate, context, value, method));
         }
         if (comptime arm.kind == .@"union" and unionIncludes(Field, tag)) {
@@ -2896,10 +2990,11 @@ fn dictionaryFrom(
             if (comptime isRestrictedMember(T, field.name)) try requireFinite(field.type, @field(result, field.name));
             // A ByteString member (`byte_string_members`, RequestInit's
             // method): a code unit above 0xFF is a TypeError, likewise.
-            if (comptime isByteStringMember(T, field.name)) try encodeByteStringOwned(field.type, allocator, &@field(result, field.name));
+            // A sequence's elements were asked one by one (`memberElement`).
+            if (comptime isByteStringMember(T, field.name) and !elementsHaveChecks(field.type, memberChecks(T, field.name))) try encodeByteStringOwned(field.type, allocator, &@field(result, field.name));
             // An `object` member (`object_members`, StructuredSerializeOptions'
             // `transfer`): a value that is not an Object is a TypeError.
-            if (comptime isObjectMember(T, field.name)) try requireObject(field.type, @field(result, field.name));
+            if (comptime isObjectMember(T, field.name) and !elementsHaveChecks(field.type, memberChecks(T, field.name))) try requireObject(field.type, @field(result, field.name));
         }
     }
     return result;
@@ -2982,7 +3077,7 @@ fn memberFrom(
         // handle. An [EnforceRange] or [Clamp] member's null is
         // ToNumber's 0 - in range, and clamped to itself.
         const Payload = @typeInfo(field.type).optional.child;
-        const converted_null = fromV8ValueAs(Payload, comptime structMemberInterface(T, Interface, field.name), allocator, isolate, context, field_v8);
+        const converted_null = fromV8ValueAs(Payload, comptime memberElement(T, Interface, field), allocator, isolate, context, field_v8);
         if (!member_handle_released) v8.v8_Value_Dispose(field_v8);
         out.* = try converted_null;
     } else if (comptime interface_mod.argumentHandleIsKeptInValue(field.type)) {
@@ -2999,7 +3094,7 @@ fn memberFrom(
         out.* = member;
         // A union's platform object arm keeps it for the call.
         if (interface_mod.keptArgumentHandle(field.type, member) != @as(?*anyopaque, @ptrCast(field_v8))) try releaseOrKeepForCall(field.type, member, isolate, field_v8);
-    } else if (comptime memberIntegerConversion(T, field.name) != .modulo) {
+    } else if (comptime memberIntegerConversion(T, field.name) != .modulo and !elementsHaveChecks(field.type, memberChecks(T, field.name))) {
         // An [EnforceRange] or [Clamp] member: its branch of
         // ConvertToInt, on the number before it wraps.
         out.* = try fromV8ValueInteger(
@@ -3015,7 +3110,7 @@ fn memberFrom(
         // interface `interface_members` names.
         const member = fromV8ValueAs(
             field.type,
-            comptime structMemberInterface(T, Interface, field.name),
+            comptime memberElement(T, Interface, field),
             allocator,
             isolate,
             context,

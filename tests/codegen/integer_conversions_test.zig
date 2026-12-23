@@ -55,6 +55,9 @@ test "the binding learns [EnforceRange] and [Clamp] from tables, and no generate
     try expectIn(iface, what, "pub const constructor_enforce_range: u32 = 0b1;");
     try expectIn(iface, what, "pub const constructor_clamp: u32 = 0b10;");
     try expectNotIn(iface, what, "call_plain\", 0b");
+    // The elements of a sequence carry them too (GitHub #607).
+    try expectIn(iface, what, ".{ \"call_reshape\", 0b10 },");
+    try expectIn(iface, what, ".{ \"call_pad\", 0b1 },");
     // The values go to the impl as the binding converted them.
     try expectNotIn(iface, what, "isInRange");
     try expectNotIn(iface, what, "runtime.clamp");
@@ -63,6 +66,6 @@ test "the binding learns [EnforceRange] and [Clamp] from tables, and no generate
 
     const dictionary = try readOut(root, "dictionaries/Ranged.zig");
     defer testing.allocator.free(dictionary);
-    try expectIn(dictionary, "dictionaries/Ranged.zig", "pub const enforce_range_members = .{\"count\"};");
-    try expectIn(dictionary, "dictionaries/Ranged.zig", "pub const clamp_members = .{\"level\"};");
+    try expectIn(dictionary, "dictionaries/Ranged.zig", "pub const enforce_range_members = .{ \"count\", \"shape\" };");
+    try expectIn(dictionary, "dictionaries/Ranged.zig", "pub const clamp_members = .{ \"level\", \"levels\" };");
 }

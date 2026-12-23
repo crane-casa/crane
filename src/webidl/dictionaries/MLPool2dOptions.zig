@@ -26,4 +26,7 @@ pub const MLPool2dOptions = struct {
         .{ "layout", .{ .string = "nchw" } },
         .{ "outputShapeRounding", .{ .string = "floor" } },
     };
+
+    /// [EnforceRange] members: converted with that branch of ConvertToInt.
+    pub const enforce_range_members = .{ "windowDimensions", "padding", "strides", "dilations", "outputSizes" };
 };

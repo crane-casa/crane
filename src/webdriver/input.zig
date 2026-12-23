@@ -15,11 +15,13 @@
 //! (user_input.touchFrame), as a platform reports all of a touch screen's
 //! contacts in one event.
 //!
-//! Crane has no layout. By the user's 2026-10-27 ruling, a viewport
-//! pointerMove targets the document root at every coordinate; an element
-//! origin targets the element (or an image map's area: user_input.hitTest);
-//! a pointer-origin move needs zero offsets (anything else is "unsupported
-//! operation"). A real host hit-tests through its layout backend.
+//! A viewport pointerMove, and one from where the pointer is, go to the element
+//! that the renderer's hit test finds at the point (html.pointer_point; GitHub
+//! #525); an element origin targets the element, or an image map's area
+//! (user_input.hitTest), whatever lies over it. With no renderer a viewport
+//! pointerMove targets the document root at every coordinate (the user's ruling
+//! of 2026-10-27), and a move from the pointer needs zero offsets (anything
+//! else is "unsupported operation").
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -565,9 +567,11 @@ fn actionPointer(state: *InputState, action: *const Action) ?*user_input.Pointer
     return &source.pointer;
 }
 
+const Target = union(enum) { target: struct { hit: *Instance, at: user_input.Position }, stay, failure: Failure };
+
 /// The element a pointerMove action's origin and offset put the pointer
 /// over, or null to stay where it is (a pointer origin with no offset).
-fn moveTarget(ctx: DispatchContext, action: *const Action) union(enum) { target: struct { hit: *Instance, origin: *Instance }, stay, failure: Failure } {
+fn moveTarget(ctx: DispatchContext, action: *const Action) Target {
     switch (action.origin) {
         .reference => |reference| {
             const element = switch (ctx.resolver(ctx.resolver_context, reference)) {
@@ -576,25 +580,35 @@ fn moveTarget(ctx: DispatchContext, action: *const Action) union(enum) { target:
             };
             // The element at the origin's in-view centre plus the offset:
             // the origin itself, or an image map's area.
-            return .{ .target = .{ .hit = user_input.hitTest(element, action.x, action.y), .origin = element } };
+            return .{ .target = .{ .hit = user_input.hitTest(element, action.x, action.y), .at = .{ .origin = Weak.of(element), .x = action.x, .y = action.y } } };
         },
         .element => |weak| {
             const element = knownElement(weak) orelse return .{ .failure = staleElement() };
-            return .{ .target = .{ .hit = user_input.hitTest(element, action.x, action.y), .origin = element } };
+            return .{ .target = .{ .hit = user_input.hitTest(element, action.x, action.y), .at = .{ .origin = Weak.of(element), .x = action.x, .y = action.y } } };
         },
         .pointer => {
-            if (action.x != 0 or action.y != 0) return .{ .failure = unsupportedMove() };
-            return .stay;
+            if (action.x == 0 and action.y == 0) return .stay;
+            // "Let x equal start x + x offset", start x the source's x: known
+            // where a renderer has placed it.
+            const start = (if (actionPointer(ctx.state, action)) |pointer| pointer.point else null) orelse return .{ .failure = unsupportedMove() };
+            return viewportTarget(ctx, start.plus(.{ .x = action.x, .y = action.y }), true);
         },
-        .viewport => {
-            // The user's ruling, 2026-10-27: without layout, a viewport
-            // point hits the document element.
-            const document = ctx.document orelse return .{ .failure = noSuchWindow() };
-            const root = (interfaces.Document.get_documentElement(document) catch return .{ .failure = out_of_memory }) orelse
-                return .{ .failure = .{ .code = .no_such_element, .message = "the document has no root element" } };
-            return .{ .target = .{ .hit = root, .origin = root } };
-        },
+        .viewport => return viewportTarget(ctx, .{ .x = action.x, .y = action.y }, false),
     }
+}
+
+/// The element at `point` of the viewport of `ctx.document`, or of the page
+/// (`of_page`): the renderer's hit test's, and the document element where it
+/// finds none or there is no renderer (the user's ruling, 2026-10-27).
+fn viewportTarget(ctx: DispatchContext, point: html.pointer_point.Point, of_page: bool) Target {
+    const own = ctx.document orelse return .{ .failure = noSuchWindow() };
+    const document = if (of_page) html.focus.topLevelDocumentOf(own) else own;
+    const root = (interfaces.Document.get_documentElement(document) catch return .{ .failure = out_of_memory }) orelse
+        return .{ .failure = .{ .code = .no_such_element, .message = "the document has no root element" } };
+    return .{ .target = .{
+        .hit = html.pointer_point.elementAt(document, point) orelse root,
+        .at = .{ .origin = Weak.of(root), .x = point.x, .y = point.y, .from_viewport = true },
+    } };
 }
 
 fn dispatchAction(ctx: DispatchContext, action: *Action) ?Failure {
@@ -606,10 +620,7 @@ fn dispatchAction(ctx: DispatchContext, action: *Action) ?Failure {
             if (action.pointer_type != .mouse) applyProperties(pointer, action.properties);
             switch (moveTarget(ctx, action)) {
                 .target => |t| {
-                    // Where the move put the pointer, for what compares
-                    // positions (the drag threshold): an offset from the
-                    // origin's centre (the root element for the viewport).
-                    pointer.position = .{ .origin = Weak.of(t.origin), .x = action.x, .y = action.y };
+                    pointer.place(t.at);
                     if (action.pointer_type == .mouse) state.mouse_placed = true;
                     user_input.pointerMove(pointer, t.hit, state.globalModifiers());
                 },
@@ -659,7 +670,7 @@ fn dispatchAction(ctx: DispatchContext, action: *Action) ?Failure {
 /// element without layout (the user's ruling, 2026-10-27).
 fn placeAtViewportOrigin(ctx: DispatchContext, pointer: *user_input.Pointer) ?Failure {
     const root = viewportRoot(ctx) orelse return noSuchWindow();
-    pointer.position = .{ .origin = Weak.of(root), .x = 0, .y = 0 };
+    pointer.place(.{ .origin = Weak.of(root), .x = 0, .y = 0, .from_viewport = true });
     if (pointer.pointer_type == .mouse) ctx.state.mouse_placed = true;
     user_input.pointerMove(pointer, root, ctx.state.globalModifiers());
     if (pointer.currentTarget() == null) return unsupportedMove();
@@ -676,7 +687,10 @@ fn touchAction(ctx: DispatchContext, action: *Action) ?Failure {
         .pointer_move => {
             applyProperties(pointer, action.properties);
             switch (moveTarget(ctx, action)) {
-                .target => |t| pointer.touch_hit = Weak.of(t.hit),
+                .target => |t| {
+                    pointer.touch_hit = Weak.of(t.hit);
+                    pointer.place(t.at);
+                },
                 .stay => {},
                 .failure => |failure| return failure,
             }
@@ -693,6 +707,7 @@ fn touchAction(ctx: DispatchContext, action: *Action) ?Failure {
             if ((if (pointer.touch_hit) |weak| weak.get() else null) == null) {
                 const root = viewportRoot(ctx) orelse return noSuchWindow();
                 pointer.touch_hit = Weak.of(root);
+                pointer.place(.{ .origin = Weak.of(root), .x = 0, .y = 0, .from_viewport = true });
             }
             applyProperties(pointer, action.properties);
             pointer.touch_change = .pressed;

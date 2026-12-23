@@ -11,7 +11,7 @@
 // Identifiers' registry but not defined in section 9" - and requires it for
 // the inputs the client processes: "This conversion MUST also apply to any
 // client extension inputs processed by the client" (Crane's client
-// processes getCredBlob and minPinLength: src/credentials/extensions.zig).
+// processes credBlob, getCredBlob and minPinLength: src/credentials/extensions.zig).
 // Without these members a JSON input's credProtect values were dropped and
 // the converted dictionary wrote enforceCredentialProtectionPolicy's default,
 // false (GH #475).
@@ -42,16 +42,17 @@
 // The types and the default are CTAP's own declarations of the same
 // members (the conversion makes an "identically-structured" dictionary), as
 // Chrome's are; Firefox declares credentialProtectionPolicy as an enum and
-// enforceCredentialProtectionPolicy with no default. Not here yet: credBlob's
-// JSON form (Chrome's Base64URLString credBlob). CTAP declares credBlob an
-// ArrayBuffer, which Crane's dictionaries hold as a JavaScript value, so its
-// conversion would make a JavaScript object outside the binding; it is a
-// follow-up of its own. Not here at all: pinComplexityPolicy and
-// hmacGetSecret, which no browser ships.
+// enforceCredentialProtectionPolicy with no default. credBlob, an ArrayBuffer
+// in CTAP, is a Base64URLString here, as in Chrome (GH #480). Not here:
+// pinComplexityPolicy and hmacGetSecret, which no browser ships.
 
 partial dictionary AuthenticationExtensionsClientInputsJSON {
   USVString credentialProtectionPolicy;
   boolean enforceCredentialProtectionPolicy = false;
+};
+
+partial dictionary AuthenticationExtensionsClientInputsJSON {
+  Base64URLString credBlob;
 };
 
 partial dictionary AuthenticationExtensionsClientInputsJSON {

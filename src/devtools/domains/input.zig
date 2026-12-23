@@ -256,6 +256,7 @@ pub fn dispatchMouseEvent(session: *PageSession, params: I.dispatchMouseEvent.Pa
 fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params) !I.dispatchMouseEvent.Result {
     const document = tabDocument(session) orelse return session.fail("Target closed");
     const hit = hitAt(document, params.x, params.y) orelse return .{};
+    const root = dom.document_internals.getDocumentElement(document) orelse return .{};
     const modifiers = modifiersOf(params.modifiers);
     const pointer = &session.states.Input.pointer;
     // The device's report with the event (input_handler.cc: pointer_type,
@@ -271,13 +272,14 @@ fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params) 
     pointer.tilt_x = if (params.tiltX) |t| @intFromFloat(@round(t)) else null;
     pointer.tilt_y = if (params.tiltY) |t| @intFromFloat(@round(t)) else null;
     pointer.twist = if (params.twist) |t| @intCast(t) else 0;
+    pointer.place(.{ .origin = user_input.Weak.of(root), .x = params.x, .y = params.y, .from_viewport = true });
     switch (params.type) {
         .mouseMoved => user_input.pointerMove(pointer, hit, modifiers),
         .mousePressed, .mouseReleased => {
-            // A press or release where the pointer is not yet: it moves there
-            // first, as the device's own movement would have.
+            // A press or release where the pointer is not yet: Chrome finds
+            // the element there, and tells the page of no move.
             const over = pointer.currentTarget();
-            if (over == null or over.? != hit) user_input.pointerMove(pointer, hit, modifiers);
+            if (over == null or over.? != hit) user_input.pointerFound(pointer, hit, modifiers);
             const button = buttonIndex(params.button orelse .none) orelse return .{};
             if (params.type == .mousePressed) {
                 // The click count the press reports: its mousedown's,
@@ -315,14 +317,10 @@ fn buttonIndex(button: I.MouseButton) ?u3 {
 /// What the platform's hit test puts at (x, y) in the tab's viewport.
 fn hitAt(document: *runtime.Instance, x: f64, y: f64) ?*runtime.Instance {
     if (comptime platform.capabilities.layout != .unsupported) {
-        // The renderer's hit test (html.layout_reads.hitTest: the topmost
-        // element at the point, its LayoutNode resolved back to the node by
-        // dom.layout_source) - the HTML headless renderer's estimated boxes
-        // (the D7 reversal, tmp/plans/geo-design.md 0; GitHub #511).
-        const allocator = document.ctx.allocator;
-        const hits = html.layout_reads.hitTest(document, x, y, allocator) catch return null;
-        defer allocator.free(hits);
-        return if (hits.len > 0) hits[0] else null;
+        // The renderer's hit test, in a frame that is there too - the HTML
+        // headless renderer's estimated boxes (the D7 reversal,
+        // tmp/plans/geo-design.md 0; GitHub #511).
+        return html.pointer_point.elementAt(document, .{ .x = x, .y = y });
     }
     // Decision D7: no renderer, nothing at any point - except on the
     // testing platform, whose stand-in is the root element.
@@ -450,7 +448,7 @@ fn handleHoverElement(session: *PageSession, obj: std.json.ObjectMap) !void {
     const pointer = &session.states.Input.pointer;
     const hit = user_input.hitTest(node, 0, 0);
     pointer.pointer_type = .mouse;
-    pointer.position = .{ .origin = user_input.Weak.of(node), .x = 0, .y = 0 };
+    pointer.place(.{ .origin = user_input.Weak.of(node), .x = 0, .y = 0 });
     user_input.pointerMove(pointer, hit, .{});
 }
 
@@ -461,7 +459,7 @@ fn handleClickElement(session: *PageSession, obj: std.json.ObjectMap) !void {
     const pointer = &session.states.Input.pointer;
     const hit = user_input.hitTest(node, 0, 0);
     pointer.pointer_type = .mouse;
-    pointer.position = .{ .origin = user_input.Weak.of(node), .x = 0, .y = 0 };
+    pointer.place(.{ .origin = user_input.Weak.of(node), .x = 0, .y = 0 });
     user_input.pointerMove(pointer, hit, .{});
     defer pointer.click_count = 1;
     var c: u32 = 1;
@@ -481,12 +479,12 @@ fn handleDragStart(session: *PageSession, obj: std.json.ObjectMap) !void {
     const from_hit = user_input.hitTest(from, 0, 0);
     const to_hit = user_input.hitTest(to, 0, 0);
     pointer.pointer_type = .mouse;
-    pointer.position = .{ .origin = user_input.Weak.of(from), .x = 0, .y = 0 };
+    pointer.place(.{ .origin = user_input.Weak.of(from), .x = 0, .y = 0 });
     user_input.pointerMove(pointer, from_hit, .{});
     pointer.click_count = 1;
     user_input.pointerDown(pointer, 0, .{});
     // Ensure drag threshold (>= 4 CSS px) is exceeded even when from == to.
-    pointer.position = .{ .origin = user_input.Weak.of(to), .x = if (from == to) 10 else 0, .y = 0 };
+    pointer.place(.{ .origin = user_input.Weak.of(to), .x = if (from == to) 10 else 0, .y = 0 });
     user_input.pointerMove(pointer, to_hit, .{});
 }
 
@@ -497,6 +495,6 @@ fn handleDragDrop(session: *PageSession, obj: std.json.ObjectMap) !void {
     if ((interfaces.Node.get_nodeType(to) catch 0) != 1) return;
     if (!(interfaces.Node.get_isConnected(to) catch false)) return;
     const to_hit = user_input.hitTest(to, 0, 0);
-    pointer.position = .{ .origin = user_input.Weak.of(to), .x = 0, .y = 0 };
+    pointer.place(.{ .origin = user_input.Weak.of(to), .x = 0, .y = 0 });
     user_input.pointerMove(pointer, to_hit, .{});
 }
