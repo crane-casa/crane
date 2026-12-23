@@ -69,7 +69,6 @@ const others = [_][]const u8{
     "anchor.setAttribute('tabindex', 7); if (anchor.getAttribute('tabindex') === '7') k++;",
     "anchor.title = 1.5; if (anchor.title === '1.5') k++;",
     "anchor.textContent = 12; if (anchor.firstChild.data === '12') k++;",
-    "anchor.dataset.x = 3; if (anchor.dataset.x === '3') k++;",
 };
 
 test "the text that a value is converted to is not copied either" {

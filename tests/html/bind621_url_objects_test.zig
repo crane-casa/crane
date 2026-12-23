@@ -114,7 +114,7 @@ fn freesOf(fixture: *Fixture, source: []const u8) !usize {
     return heap.endFreeWatch();
 }
 
-test "what a page makes and asks of URLs gives the heap nothing back, but a text that was handed over" {
+test "what a page makes and asks of URLs gives the heap nothing back but what the call itself stood on" {
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk("globalThis.kept = []; globalThis.script = document.createElement('script'); script.src = '../x?y=z'; 'ok'");
@@ -122,8 +122,9 @@ test "what a page makes and asks of URLs gives the heap nothing back, but a text
     for ([_]Row{
         .{ .most = 0, .body = "kept.push(new URL('../x?y=' + i, 'https://example.test/a/b'));" },
         .{ .most = 0, .body = "kept.push(new URL('https://example.test/a/b?' + i));" },
-        .{ .most = 0, .body = "kept.push(URL.parse('/x?y=' + i, 'https://example.test/a/b'));" },
-        .{ .most = 0, .body = "if (!URL.canParse('https://example.test/a/b?' + i) || !URL.canParse('../x', 'https://example.test/a/b')) throw i;" },
+        // The object that a static operation's call is made on, its slot and its State (interface.zig StaticMethodCallback).
+        .{ .most = 2 * 500, .body = "kept.push(URL.parse('/x?y=' + i, 'https://example.test/a/b'));" },
+        .{ .most = 4 * 500, .body = "if (!URL.canParse('https://example.test/a/b?' + i) || !URL.canParse('../x', 'https://example.test/a/b')) throw i;" },
         // The text that the binding makes a String of.
         .{ .most = 500, .body = "if (script.src !== 'http://bind621.test/x?y=z') throw script.src;" },
     }) |row| {
