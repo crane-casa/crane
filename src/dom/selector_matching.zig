@@ -460,10 +460,11 @@ fn WalkFilter(comptime kind: std.meta.Tag(SubjectFilter)) type {
 
         inline fn of(matcher: *const Matcher, payload: Payload, reader: element_data.NodeReader) Self {
             if (kind != .class) return .{ .payload = payload, .token = {}, .table = {}, .name = if (kind == .tag) .{} else {} };
-            // Not in quirks mode, whose tokens are folded, nor for a name
-            // kept as bytes, or one no token can be.
-            const table: ?*attribute_values.Table = if (matcher.quirks) null else attribute_values.classTable(reader.scope);
-            const operand = if (table) |values| classOperand(false, values, payload) else by_bytes;
+            // Not for the style engine, which keeps nothing in a selector
+            // (`Keeps`), nor in quirks mode, whose tokens are folded, nor for
+            // a name kept as bytes, or one no token can be.
+            const table: ?*attribute_values.Table = if (!matcher.class_ids or matcher.quirks) null else attribute_values.classTable(reader.scope);
+            const operand = if (table) |values| classOperand(.of(matcher), false, values, payload) else by_bytes;
             return .{ .payload = payload, .token = if (operand == .empty) by_bytes else operand, .table = table, .name = {} };
         }
 
@@ -647,7 +648,7 @@ const ListFilter = struct {
                     continue;
                 }
                 // No table, or no token: no element has the class.
-                const token = classOperand(false, self.table orelse return, class);
+                const token = classOperand(.of(self.matcher), false, self.table orelse return, class);
                 if (token == .empty) return;
                 if (token == by_bytes) {
                     whole = false;
@@ -671,7 +672,7 @@ const ListFilter = struct {
                     whole = false;
                     continue;
                 }
-                const names = namesOf(attribute, scope);
+                const names = namesOf(.of(self.matcher), attribute, scope);
                 const none = selector.AttributeOperand.Names.none;
                 // In an HTML document an HTML element's name is compared in
                 // lowercase and any other's as written: either will do here.
@@ -949,7 +950,7 @@ const QueryChain = struct {
             .Class => |*class| {
                 // Quirks mode compares folded tokens, a long name its bytes,
                 // and a name that is no token matches nothing: the matcher's.
-                const operand = if (self.matcher.quirks or step.class != .empty) by_bytes else if (self.table) |table| classOperand(self.matcher.quirks, table, class) else by_bytes;
+                const operand = if (self.matcher.quirks or step.class != .empty) by_bytes else if (self.table) |table| classOperand(.of(self.matcher), self.matcher.quirks, table, class) else by_bytes;
                 if (operand != by_bytes and operand != .empty) step.class = operand else step.whole = false;
             },
             else => step.whole = false,
@@ -1299,7 +1300,7 @@ const DomCall = struct {
             },
             .all => true,
             .tag => |*tag| typeIs(self.context.html_document, data, tag.name, tag.lower_name),
-            .class => |class| classIs(self.context.quirks, data, class),
+            .class => |class| classIs(.query, self.context.quirks, data, class),
             .id => |id| idIs(self.context.quirks, data, id),
             .attribute => |attribute| if (attribute.namespace == .none) attributeIs(self, attribute, data) else matchesAttribute(node, attribute, self.document, self.browser, self.context, self.delta),
             .filtered => |*filter| self.passes(data, filter) and switch (self.compoundIs(&list.selectors[0], 1, data)) {
@@ -1391,7 +1392,7 @@ const DomCall = struct {
                     if (debug_checks) self.assertNonePass(scope, from, list, kind);
                     return null;
                 };
-                const operand = classOperand(quirks, table, class);
+                const operand = classOperand(.query, quirks, table, class);
                 // No token: the class of no element.
                 if (operand == .empty) {
                     if (debug_checks) self.assertNonePass(scope, from, list, kind);
@@ -1445,7 +1446,7 @@ const DomCall = struct {
     inline fn compoundIs(self: *const DomCall, complex: *const ComplexSelector, comptime known: usize, data: ElementData) Answer {
         const compound = &complex.compound;
         for (compound.simple_selectors[known..]) |*simple| switch (simple.*) {
-            .Class => |*class| if (!classIs(self.context.quirks, data, class)) return .no,
+            .Class => |*class| if (!classIs(.query, self.context.quirks, data, class)) return .no,
             .Attribute => |*attribute| {
                 if (attribute.namespace != .none) return .ask;
                 if (!attributeIs(self, attribute, data)) return .no;
@@ -1507,7 +1508,7 @@ const DomCall = struct {
     inline fn passes(self: *const DomCall, data: ElementData, filter: *const SubjectFilter) bool {
         return switch (filter.*) {
             .tag => |*tag| typeIs(self.context.html_document, data, tag.name, tag.lower_name),
-            .class => |class| classIs(self.context.quirks, data, class),
+            .class => |class| classIs(.query, self.context.quirks, data, class),
             .id => |id| idIs(self.context.quirks, data, id),
         };
     }
@@ -1910,7 +1911,7 @@ fn filterKey(matcher: *const Matcher, fast: FastPath, scope: *runtime.BrowserSco
     };
     if (matcher.quirks) return null;
     const table = attribute_values.classTable(scope) orelse return null;
-    const operand = classOperand(matcher.quirks, table, class);
+    const operand = classOperand(.of(matcher), matcher.quirks, table, class);
     return if (operand == by_bytes) null else .class(operand);
 }
 
@@ -2231,7 +2232,7 @@ const IndexPlan = struct {
                     const table = attribute_values.classTable(scope) orelse return .nothing;
                     // The class matcher's own operand (`by_bytes`: a name kept as
                     // bytes, which the index does not key).
-                    const token = classOperand(matcher.quirks, table, class);
+                    const token = classOperand(.of(matcher), matcher.quirks, table, class);
                     if (token == by_bytes) continue;
                     if (token == .empty) return .nothing;
                     break :blk .{ .key = .class(token), .exact = true };
@@ -2239,7 +2240,7 @@ const IndexPlan = struct {
                 .Attribute => |*attribute| blk: {
                     if (attribute.namespace != .none) continue;
                     const cased = attribute.lower_name.ptr != attribute.name.ptr;
-                    const names = namesOf(attribute, scope);
+                    const names = namesOf(.of(matcher), attribute, scope);
                     const written = nameIn(names, false);
                     const lower = nameIn(names, true);
                     if (!cased or !matcher.html_document) {
@@ -3426,7 +3427,7 @@ const AttributeOperands = struct {
             else if (attribute_values.tableOf(self.scope)) |table| table.find(m.value) orelse .none else .none,
             else => .none,
         };
-        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(attribute, self.scope), .value = value, .exact = attribute.matcher == .Exact };
+        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = attribute.matcher == .Exact };
         self.len += 1;
         return &self.entries[self.len - 1];
     }
@@ -3651,12 +3652,12 @@ fn idIs(quirks: bool, data: ElementData, id: []const u8) bool {
 /// A DOM query's class selector (Matcher.hasClass says how): in line, the
 /// test most of a query's compounds are made of (lane sel667 round 6, GitHub
 /// #689; a call to it was 94 instructions, 38 of them the call's own).
-inline fn classIs(quirks: bool, data: ElementData, class: *const selector.ClassSelector) bool {
+inline fn classIs(keeps: Keeps, quirks: bool, data: ElementData, class: *const selector.ClassSelector) bool {
     const id = data.classId();
     if (id == .empty) return false;
     // A class value means its Browser made its values table.
     const table = attribute_values.classTable(data.scope) orelse return false;
-    const operand = classOperand(quirks, table, class);
+    const operand = classOperand(keeps, quirks, table, class);
     if (operand == by_bytes) return classBytesHave(quirks, data, class.class_name);
     // No token: the class of no element.
     if (operand == .empty) return false;
@@ -3670,7 +3671,7 @@ inline fn attributeIs(call: *const DomCall, attribute: *const AttributeSelector,
     const answer = answer: {
         if (debug_checks and attribute.operand.changes != attribute_names.changesOf(call.browser)) call.count("name_reads");
         const html = call.context.html_document and isHtml(data);
-        const names = namesOf(attribute, call.browser);
+        const names = namesOf(.query, attribute, call.browser);
         const name = nameIn(names, html and attribute.lower_name.ptr != attribute.name.ptr) orelse break :answer false;
         const index = data.indexOfNameId(name) orelse break :answer false;
         if (attribute.matcher == .Presence) break :answer true;
@@ -3681,14 +3682,29 @@ inline fn attributeIs(call: *const DomCall, attribute: *const AttributeSelector,
     return answer;
 }
 
+/// Leave to keep in a compiled selector what was looked up for it (parser.ClassOperand, parser.AttributeOperand), which every
+/// writer of those asks for. A DOM query has it: its list is its document's selector cache's or its own parse's, and is read
+/// on that document's thread alone. A style match has none, since others read its rule's selector: the rules nested in it
+/// (selector.nesting.SharedList, which is sealed), each document that adopted the sheet and, of the user agent's, every
+/// Browser's thread. It compares by records it finds, and keeps nothing (`Matcher.hasClassToken`).
+const Keeps = struct {
+    const query: Keeps = .{};
+
+    /// `matcher`'s, which is a DOM query's.
+    inline fn of(matcher: *const Matcher) Keeps {
+        if (debug_checks and !matcher.class_ids) invariant.fail(@src(), "a style match keeps what it looked up in the selector of its rule, which others read");
+        return .query;
+    }
+};
+
 /// The ids of `attribute`'s name, in no namespace, in `scope`: the selector's own while they stand (parser
 /// .AttributeOperand), else looked up by the name's bytes.
-inline fn namesOf(attribute: *const AttributeSelector, scope: *runtime.BrowserScope) selector.AttributeOperand.Names {
+inline fn namesOf(keeps: Keeps, attribute: *const AttributeSelector, scope: *runtime.BrowserScope) selector.AttributeOperand.Names {
     const changes = attribute_names.changesOf(scope);
-    return if (attribute.operand.changes == changes) attribute.operand.names else readNames(attribute, scope, changes);
+    return if (attribute.operand.changes == changes) attribute.operand.names else readNames(keeps, attribute, scope, changes);
 }
 
-noinline fn readNames(attribute: *const AttributeSelector, scope: *runtime.BrowserScope, changes: u64) selector.AttributeOperand.Names {
+noinline fn readNames(_: Keeps, attribute: *const AttributeSelector, scope: *runtime.BrowserScope, changes: u64) selector.AttributeOperand.Names {
     const written = attribute_names.find(scope, null, null, attribute.name);
     const lower = if (attribute.lower_name.ptr == attribute.name.ptr) written else attribute_names.find(scope, null, null, attribute.lower_name);
     // The cell is the compiled selector's own, written on this thread only
@@ -3729,13 +3745,13 @@ const by_bytes = attribute_values.ValueId.none;
 /// named has been freed since), else read again - or `by_bytes` for a name
 /// kept as bytes (or no memory to read it). `.empty` for a name that is no
 /// token.
-inline fn classOperand(quirks: bool, table: *attribute_values.Table, class: *const selector.ClassSelector) attribute_values.ValueId {
+inline fn classOperand(keeps: Keeps, quirks: bool, table: *attribute_values.Table, class: *const selector.ClassSelector) attribute_values.ValueId {
     const cell = &class.operand;
     if (cell.table == @as(*const anyopaque, table) and cell.frees == table.operand_frees and cell.folded == quirks) return @fromBackingInt(cell.id);
-    return readClassOperand(quirks, table, class);
+    return readClassOperand(keeps, quirks, table, class);
 }
 
-noinline fn readClassOperand(quirks: bool, table: *attribute_values.Table, class: *const selector.ClassSelector) attribute_values.ValueId {
+noinline fn readClassOperand(_: Keeps, quirks: bool, table: *attribute_values.Table, class: *const selector.ClassSelector) attribute_values.ValueId {
     // The cell is the compiled selector's own, written on this thread only
     // (the document's selector cache, or this query's parse).
     const cell: *selector.ClassOperand = @constCast(&class.operand);
@@ -4397,7 +4413,7 @@ const Matcher = struct {
             // restyle. Each answers as matchesSimple's arm for it does.
             const ok = switch (simple.*) {
                 .Type => |*type_selector| self.matchesType(data, type_selector.tag_name, type_selector.lower_name, type_selector.namespace),
-                .Class => |*class| if (self.class_ids) classIs(self.quirks, data, class) else self.hasClassToken(data, class.class_name),
+                .Class => |*class| if (self.class_ids) classIs(.of(self), self.quirks, data, class) else self.hasClassToken(data, class.class_name),
                 .Id => |*id| idIs(self.quirks, data, id.id),
                 .NamespaceURI => |*constraint| namespaceMatches(data, constraint.uri),
                 else => self.matchesSimple(subject.node, data, simple),
@@ -4563,7 +4579,7 @@ const Matcher = struct {
     /// (`hasClassToken`, GitHub #315).
     fn hasClass(self: *const Matcher, data: ElementData, class: *const selector.ClassSelector) bool {
         if (!self.class_ids) return self.hasClassToken(data, class.class_name);
-        return classIs(self.quirks, data, class);
+        return classIs(.of(self), self.quirks, data, class);
     }
 
     /// The style engine's class check (GitHub #315): the element's class
