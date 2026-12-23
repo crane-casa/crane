@@ -152,7 +152,7 @@ test "one with a form owner, a registry of its own or no definition yet is the g
 }
 
 /// Two documents of the same nodes, a third of them custom elements, whose callbacks write down what they see and at times
-/// change the tree again.
+/// change the tree again. So do the shadow roots of what their slots tell, in the order the slots were signaled in.
 const two_documents =
     \\globalThis.bad = []; globalThis.docs = []; globalThis.all = []; globalThis.seeds = [20261223, 20261223]; globalThis.heard = [[], []]; globalThis.depth = 0;
     \\globalThis.place = (at, n) => n ? all[at].indexOf(n) : -1;
@@ -167,7 +167,7 @@ const two_documents =
     \\  });
     \\  for (let i = 0; i < 40; i++) {
     \\    const n = i % 8 === 7 ? d.createTextNode('t' + i) : d.createElement(['div', 'x-one', 'p', 'x-two', 'section', 'x-three', 'i'][i % 7]);
-    \\    if (i % 10 === 4 && n.localName !== 'i') { const r = n.attachShadow({ mode: 'open' }); r.append(d.createElement('x-one'), d.createElement('slot')); nodes.push(r.firstChild); }
+    \\    if (i % 10 === 4 && n.localName !== 'i') { const r = n.attachShadow({ mode: 'open' }); r.append(d.createElement('x-one'), d.createElement('slot')); nodes.push(r.firstChild); r.addEventListener('slotchange', () => heard[at].push('slot of ' + i)); }
     \\    nodes.push(n); if (i % 3 === 0) d.body.append(n);
     \\  }
     \\  docs.push(d); all.push(nodes);
