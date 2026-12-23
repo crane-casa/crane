@@ -43,6 +43,7 @@ const here = "<!doctype html><title>here</title>" ++
     "<button id=fallback onclick=\"history.back(); setTimeout(() => { location.href = '/next.html' }, 30)\">x</button>" ++
     "<a id=linkback href=/next.html onclick=\"history.back()\">x</a>" ++
     "<button id=back onclick=\"history.back()\">x</button>" ++
+    "<button id=forward onclick=\"history.forward()\">x</button>" ++
     "<button id=armsgo onclick=\"armed = () => { location.href = '/next.html' }\">x</button>" ++
     "<button id=armsreload onclick=\"armed = () => location.reload()\">x</button>";
 
@@ -364,6 +365,29 @@ test "a press on the page's own Back while Back waits for its page goes one furt
         // The history is as it was: Forward is the page that was left out.
         try script(place, "history.forward()");
         try place.until("w.location.pathname === '/behind1.html' && w.document.readyState === 'complete'");
+    }
+}
+
+test "a press on the page's own Forward while Back waits for its page stays at the page that is shown, and loads nothing" {
+    for (Variant.backs) |variant| {
+        const place = try Place.startWith(&routes, variant.frame, .{ .back_forward_cache_size = 0 });
+        defer place.stop();
+        errdefer std.debug.print("{f}\n", .{variant});
+        try place.show("/behind0.html");
+        try place.run("(w.location.href = '/here.html')");
+        try place.until("w.location.pathname === '/here.html' && w.document.readyState === 'complete'");
+        try place.turns(1);
+        try place.run("(w.shown = 'the same document')");
+        try begin(place, variant, "/behind0.html");
+        try untilAskedTwice(place, "/behind0.html");
+        try press(place, "forward");
+        try place.turns(8);
+        place.server.release("/behind0.html");
+        try place.turns(8);
+        try place.expect("w.document.title + ', ' + w.shown + ', ' + w.history.length", "here, the same document, 2");
+        try testing.expectEqual(@as(u32, 1), place.server.count("/here.html"));
+        try script(place, "history.back()");
+        try place.until("w.document.title === 'behind' && w.document.readyState === 'complete'");
     }
 }
 
