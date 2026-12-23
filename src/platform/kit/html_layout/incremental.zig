@@ -109,6 +109,9 @@ const Pass = struct {
     /// source (`regenerateLevel`), for `regenerateOnce`. The pass's own: the
     /// next one starts with none.
     generated: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// Whether the batch says that some child list changed, or what a slot is
+    /// assigned (`planChildChanges`). Otherwise no node left the flat tree.
+    lists_moved: bool = false,
     /// The Browser's count of how reported styles were checked.
     rechecks: *root_mod.Rechecks,
 
@@ -262,10 +265,15 @@ const Pass = struct {
     /// the pass changes the source, and none it adds is a child-list one).
     fn planChildChanges(self: *Pass) Error!void {
         const reports = self.doc.reports.items;
-        const any = for (reports) |report| switch (report.reason) {
-            .inserted, .removed => if (report.child.id != 0) break true,
+        var any = false;
+        for (reports) |report| switch (report.reason) {
+            .tree => self.lists_moved = true,
+            .inserted, .removed => {
+                self.lists_moved = true;
+                if (report.child.id != 0) any = true;
+            },
             else => {},
-        } else false;
+        };
         if (!any) return;
         const levels = try self.scratch.alloc(Level, reports.len);
         var changes: std.AutoHashMapUnmanaged(Level, u32) = .empty;
@@ -1065,7 +1073,10 @@ const Pass = struct {
             // the new element's children too.
             if (self.stale(child)) continue;
             // Nor one whose node is in no flat tree now: no level lists it.
-            if (self.reader.parent(c.node).id == 0) continue;
+            // A question to the source for every child, so asked only where
+            // one can have left (one row hidden among a thousand paid a fifth
+            // more for it).
+            if (self.lists_moved and self.reader.parent(c.node).id == 0) continue;
             try reusable.put(self.scratch, c.node.id, child);
             try parents.put(self.scratch, child, c.parent);
         };
