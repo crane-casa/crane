@@ -314,6 +314,7 @@ test "a sequence of objects leaves no handle of its own behind: the array's goes
 // popped element (webidl/ecmascript-binding/sequence-conversion.html,
 // FileAPI/blob/Blob-constructor.any.js "Changes to the blobParts array").
 test "each element is asked what its type says as it is converted: the iterator goes no further than the one that is refused (GitHub #607)" {
+    defer test_agent.close();
     try open();
     const said = try evalString(
         \\const lines = [];
