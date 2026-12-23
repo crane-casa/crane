@@ -853,3 +853,43 @@ test "hung tab 16: a terminateExecution that comes before a Runtime.callFunction
         try evaluateUntil(&fx, fx.page_session, "String(6 + 6)", "12");
     }
 }
+
+test "hung tab 17: a terminateExecution covers the promise jobs that the script it met leaves, whether it ended the script or came at its last interrupt check; nothing after them" {
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    var fx = try Fixture.open(gpa.allocator(), .{});
+    defer fx.close();
+    try fx.ok("Page.enable", "{}", fx.page_session);
+    try fx.ok("Runtime.enable", "{}", fx.page_session);
+
+    // A timer queues a job that never returns and then never returns itself:
+    // the stop ends the timer, and the job begins, in the same task.
+    const loops = try fx.call("Runtime.evaluate", "{\"expression\":\"setTimeout(() => { Promise.resolve().then(() => { console.log('job'); for (;;) {} }); console.log('looping'); for (;;) {} }, 0); 'armed'\"}", fx.page_session);
+    loops.deinit();
+    try expectLog(&fx, fx.page_session, "looping");
+    const first = try fx.sendOnly("Runtime.terminateExecution", "{}", fx.page_session);
+    const first_answer = try expectAnswer(&fx, first, "Runtime.terminateExecution");
+    first_answer.deinit();
+    try expectLog(&fx, fx.page_session, "job");
+    try evaluateUntil(&fx, fx.page_session, "String(1 + 1)", "2");
+
+    // A listener that returns after one more interrupt check, where the stop
+    // is decided and comes too late for it (hung tab 14).
+    const returns = try fx.call("Runtime.evaluate", "{\"expression\":\"addEventListener('message', () => { Promise.resolve().then(() => { console.log('second job'); for (;;) {} }); alert('x'); (function () {})(); }, { once: true }); postMessage('go', '*'); 'armed'\"}", fx.page_session);
+    returns.deinit();
+    try expectDialog(&fx, fx.page_session);
+    const second = try fx.sendOnly("Runtime.terminateExecution", "{}", fx.page_session);
+    const second_answer = try expectAnswer(&fx, second, "Runtime.terminateExecution");
+    second_answer.deinit();
+    const handled = try fx.call("Page.handleJavaScriptDialog", "{\"accept\":true}", fx.page_session);
+    handled.deinit();
+    try expectLog(&fx, fx.page_session, "second job");
+    try evaluateUntil(&fx, fx.page_session, "String(2 + 2)", "4");
+
+    // The stop is over with that task: a later one runs as long as it likes,
+    // past the bound that a checkpoint has.
+    const later = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"new Promise(done => setTimeout(() => Promise.resolve().then(() => { const until = performance.now() + 1500; while (performance.now() < until) {} done('ran'); }), 0))\",\"awaitPromise\":true}", fx.page_session);
+    const ran = try expectAnswer(&fx, later, "a job of a later task");
+    defer ran.deinit();
+    try testing.expectEqualStrings("ran", cdp.stringAt(ran.value, "result.result.value") orelse "");
+}
