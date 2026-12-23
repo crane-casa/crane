@@ -382,6 +382,30 @@ test "bst598 first write: a style written again and again allocates nothing whil
     try helpers.onFreshThread(aWriteNobodyReadsAllocatesNothing);
 }
 
+/// How many allocations the end of 200 elements takes that `script` made and let go of.
+fn allocationsOfTheEnd(page: Page, counting: *Counting, comptime script: []const u8) !usize {
+    try page.run("(() => { for (let i = 0; i < 200; i++) { " ++ script ++ " } })(); main.textContent = '';");
+    const before = counting.allocations.load(.acquire);
+    try page.run("TestUtils.gc();");
+    try loop_settle.settle(page.browser);
+    return counting.allocations.load(.acquire) - before;
+}
+
+fn theDeadHaveNoTextMade() !void {
+    var counting: Counting = .{};
+    const page = try Page.open(counting.allocator(), markup);
+    defer page.close();
+    // Each has a value of its own. One group's was read while the elements lived, the other's never.
+    const read = try allocationsOfTheEnd(page, &counting, "made((s) => { s.left = i + 'px'; }).getAttribute('style');");
+    const unread = try allocationsOfTheEnd(page, &counting, "made((s) => { s.top = i + 'px'; });");
+    errdefer std.debug.print("the end of 200 styled elements: {d} allocations; of 200 whose attribute was read before: {d}\n", .{ unread, read });
+    try testing.expect(unread <= read + 20);
+}
+
+test "bst598 first write: an element that nobody has any more has no text made for its style attribute" {
+    try helpers.onFreshThread(theDeadHaveNoTextMade);
+}
+
 test "bst598 first write: a property set with a String takes the short way in, and any other value the usual one" {
     if (builtin.mode != .debug) return error.SkipZigTest;
     const page = try Page.open(testing.allocator, markup);
