@@ -63,6 +63,7 @@ test "bst598 animate: the event of a cancelled animation is made when somebody h
     try testing.expectEqual(before + 200, page.made());
     // A listener that comes after cancel() and before the frame hears of it, with the time at which it was cancelled.
     try page.expect(
+        \\// wall-clock: lower bound: the event's time is not before a reading made before the cancel, and a reading made after it is not before that.
         \\globalThis.heard = []; const a = e.animate([{ opacity: 0 }, { opacity: 1 }], 1000); const from = performance.now(); a.cancel(); const to = performance.now();
         \\const say = (event) => heard.push([event.type, event.constructor.name, event.target === a, event.currentTime, typeof event.timelineTime, event.timeStamp >= from - 0.2 && event.timeStamp <= to + 0.2, event.isTrusted, event.bubbles].join(' '));
         \\a.oncancel = say; a.addEventListener('cancel', say); a.addEventListener('finish', say); 'cancelled'
