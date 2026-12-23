@@ -57,8 +57,11 @@ fn stackingContext(tree: *const Tree, arena: Allocator, root: Index, out: *std.A
 
 fn collect(tree: *const Tree, arena: Allocator, index: Index, is_root: bool, flow: *std.ArrayList(Index), layers: *std.ArrayList(Layer)) Allocator.Error!void {
     const box = tree.get(index);
-    if (!is_root and box.style.position != .static) {
-        try layers.append(arena, .{ .z = if (box.style.z_index_auto) 0 else box.style.z_index, .order = layers.items.len, .box = index });
+    // A box that holds its contents is a stacking context, `z-index` or not
+    // (CSS Contain 2 3.3, 3.4).
+    if (!is_root and box.holdsPositioned()) {
+        const at_0 = box.style.z_index_auto or box.style.position == .static;
+        try layers.append(arena, .{ .z = if (at_0) 0 else box.style.z_index, .order = layers.items.len, .box = index });
         return;
     }
     try flow.append(arena, index);

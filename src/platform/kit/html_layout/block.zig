@@ -387,8 +387,8 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     const style = box.style;
     if (style.display.inner != .flow) return true;
     if (style.display.box == .internal) return true;
-    // Layout containment (CSS Contain 2 3.3, 4).
-    if (style.content_visibility_hidden) return true;
+    // Layout and paint containment (CSS Contain 2 3.3, 3.4, 4).
+    if (box.holdsFixed()) return true;
     if (style.overflow_x != .visible and style.overflow_x != .clip) return true;
     if (style.overflow_y != .visible and style.overflow_y != .clip) return true;
     if (box.kind == .anonymous_block) return false;
@@ -518,7 +518,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
 
     var content_width: f64 = undefined;
     var replaced_height: ?f64 = null;
-    const placing: ?*const Placing = if (box.out_of_flow == .absolute or box.out_of_flow == .fixed) &ctx.placing else null;
+    const placing: ?*const Placing = if (box.out_of_flow.isPositioned()) &ctx.placing else null;
     const placed_height: ?f64 = if (placing) |p| if (p.height) |h| @max(0, h - (margins[top] orelse 0) - (margins[bottom] orelse 0) - frame_v) else null else null;
     if (box.replaced != .no) {
         const size = replaced.contentSize(box, tree.naturals.get(index), cb_width, available.height, extra_h, extra_v, mode == .normal);
@@ -673,8 +673,11 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     // height (CSS Sizing 4 5.1), else 0.
     if (style.size_containment == .size and box.replaced == .no) {
         content_height = @max(0, style.contain_intrinsic_height);
-        box.baseline = std.math.nan(f64);
     }
+    // 3.3: a box with layout containment has no baseline for anything outside
+    // it; size containment alone leaves it one (WPT css/css-contain/
+    // contain-layout-baseline-001.html, contain-size-baseline-001.html).
+    if (style.layout_containment) box.baseline = std.math.nan(f64);
     if (specified_height) |h| content_height = h;
     if (ratio_height) |h| content_height = @max(content_height, h);
     content_height = style_mod.clamp(content_height, style.min_height, style.max_height, available.height, extra_v);
@@ -703,7 +706,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
 fn percentHeightBasis(ctx: *const Context, box: *const Box, available: Available) ?f64 {
     if (available.height) |h| return h;
     if (ctx.quirks != .quirks or !box.style.height.has_percent) return null;
-    if (box.out_of_flow == .absolute or box.out_of_flow == .fixed) return null;
+    if (box.out_of_flow.isPositioned()) return null;
     if (box.style.display.box == .internal) return null;
     return available.quirk_height;
 }
@@ -713,7 +716,7 @@ fn percentHeightBasis(ctx: *const Context, box: *const Box, available: Available
 /// absolutely positioned and not a table cell.
 fn passesQuirkHeight(box: *const Box) bool {
     if (box.replaced != .no) return false;
-    if (box.out_of_flow == .absolute or box.out_of_flow == .fixed) return false;
+    if (box.out_of_flow.isPositioned()) return false;
     if (box.style.display.box == .internal) return false;
     return box.style.display.inner == .flow or box.style.display.inner == .flow_root;
 }
@@ -914,7 +917,7 @@ pub fn layoutOutOfFlow(ctx: *Context, child: Index, parent: Index, available: Av
     switch (c.out_of_flow) {
         .no => {},
         .float_left, .float_right => try placeFloat(ctx, child, available, static_y),
-        .absolute, .fixed => try recordStatic(ctx, child, .{ .origin_box = parent, .x = 0, .y = static_y }),
+        .absolute, .fixed, .fixed_held => try recordStatic(ctx, child, .{ .origin_box = parent, .x = 0, .y = static_y }),
     }
 }
 
@@ -989,7 +992,7 @@ pub fn intrinsicContent(ctx: *Context, index: Index) Allocator.Error!Intrinsic {
     var it = tree.children(index);
     while (it.next()) |child| {
         const c = tree.get(child);
-        if (c.out_of_flow == .absolute or c.out_of_flow == .fixed) continue;
+        if (c.out_of_flow.isPositioned()) continue;
         const outer = try intrinsicOuter(ctx, child);
         out.min = @max(out.min, outer.min);
         out.max = @max(out.max, outer.max);
@@ -1027,8 +1030,9 @@ pub fn recordStatic(ctx: *Context, box: Index, static: box_tree.Static) Allocato
 /// CSS 2 10.3.7 and 10.6.4: each absolutely positioned box, after the flow is
 /// laid out, in the padding box of its containing block -
 /// the nearest positioned ancestor, else the initial containing block
-/// (fixed: the viewport, which is the initial containing block until
-/// scrolling, phase 4) - at its static position where its insets are auto.
+/// (fixed: the nearest that holds it, else the viewport, which is the initial
+/// containing block until scrolling, phase 4) - at its static position where
+/// its insets are auto.
 /// Every positioned box of the document, each pass (a box whose containing
 /// block and content did not change answers from its cache and stays where
 /// it was), in rounds: a box once every positioned box it is in has been
@@ -1056,7 +1060,7 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
             while (at != box_tree.none) : (at = tree.get(at).parent) {
                 depth += 1;
                 const a = tree.get(at);
-                if ((a.out_of_flow == .absolute or a.out_of_flow == .fixed) and !placed.contains(at)) ready = false;
+                if (a.out_of_flow.isPositioned() and !placed.contains(at)) ready = false;
             }
             if (!ready) {
                 waiting = true;
@@ -1092,11 +1096,12 @@ pub fn layoutPositioned(ctx: *Context) Allocator.Error!void {
 const Room = struct { x: f64, y: f64, width: f64, height: f64, direction: LayoutStyle.Direction };
 
 fn roomOf(tree: *const Tree, viewport: platform.Size, index: Index) Room {
-    if (tree.get(index).out_of_flow != .fixed) {
+    const placed_as = tree.get(index).out_of_flow;
+    if (placed_as != .fixed) {
         var at = tree.get(index).parent;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             const a = tree.get(at);
-            if (a.holdsPositioned() and (a.kind != .inline_box)) {
+            if ((if (placed_as == .fixed_held) a.holdsFixed() else a.holdsPositioned()) and (a.kind != .inline_box)) {
                 const x, const y = tree.absolute(at);
                 const border = a.border();
                 return .{

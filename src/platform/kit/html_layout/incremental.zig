@@ -1024,6 +1024,8 @@ const Pass = struct {
         if (!std.meta.eql(old.display, new.display)) return true;
         if (old.position != new.position or old.float != new.float) return true;
         if (old.content_visibility_hidden != new.content_visibility_hidden) return true;
+        // What the fixed boxes in it are placed in (box_tree.OutOfFlow).
+        if (old.layout_containment != new.layout_containment or old.paint_containment != new.paint_containment) return true;
         if (old.base_select != new.base_select or old.picker_open != new.picker_open) return true;
         // Open or closed; and the block its contents are in is made from its style.
         if (new.details) return true;
@@ -1270,7 +1272,7 @@ const Pass = struct {
                 break :kept !(self.lists_moved and self.reader.parent(c.node).id == 0);
             };
             if (kept) {
-                try offered.entries.append(self.scratch, .{ .node = c.node.id, .box = child, .parent = c.parent, .deeper = @intFromBool(c.parent != index and tree.get(c.parent).isCounted()) });
+                try offered.entries.append(self.scratch, .{ .node = c.node.id, .box = child, .parent = c.parent, .deeper = @intFromBool(c.parent != index and tree.get(c.parent).isCounted()), .held = offered.held_before.of(tree, c.parent) });
             } else try dropped.append(self.scratch, child);
         }
         for (wrappers.items) |wrapper| {
@@ -1383,7 +1385,7 @@ const Pass = struct {
             box.flags.needs_layout = true;
             // Positioned: laid out where it is placed (block.layoutPositioned,
             // every pass); its size moves nothing in the flow.
-            if (box.out_of_flow == .absolute or box.out_of_flow == .fixed) return;
+            if (box.out_of_flow.isPositioned()) return;
             if (x == tree.root) {
                 try block.layoutRoot(&self.ctx);
                 return;

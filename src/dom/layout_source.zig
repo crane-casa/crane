@@ -1372,6 +1372,7 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
     out.size_containment = containment.size;
     out.contained = containment.any;
     out.paint_containment = containment.paint;
+    out.layout_containment = containment.layout;
     if (containment.paint or out.overflow_x == .clip or out.overflow_y == .clip) clipEdge(computed.get(.overflow_clip_margin), out);
     out.contain_intrinsic_width = containIntrinsic(computed.get(.contain_intrinsic_width));
     out.contain_intrinsic_height = containIntrinsic(computed.get(.contain_intrinsic_height));
@@ -1423,6 +1424,7 @@ fn px(value: Value) f64 {
 const Containment = struct {
     size: LayoutStyle.SizeContainment = .none,
     paint: bool = false,
+    layout: bool = false,
     any: bool = false,
 
     fn of(computed: Read, display: platform.LayoutDisplay) Containment {
@@ -1444,12 +1446,17 @@ const Containment = struct {
             }
             // CSS Contain 2 4: `auto` and `hidden` turn on layout, style and
             // paint containment.
-            if (visibility != .visible) result.paint = true;
-            if (result.size != .none or visibility != .visible) result.any = true;
+            if (visibility != .visible) {
+                result.paint = true;
+                result.layout = true;
+                result.any = true;
+            }
+            if (result.size != .none) result.any = true;
         }
         if ((contain.layout or contain.paint) and !is_inline and (!is_internal or display.internal == .table_cell)) {
             result.any = true;
             if (contain.paint) result.paint = true;
+            if (contain.layout) result.layout = true;
         }
         return result;
     }

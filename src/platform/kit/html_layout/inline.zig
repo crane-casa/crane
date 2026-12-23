@@ -364,12 +364,13 @@ fn baselineOn(line: *const Line, alignment: Align, above: f64, below: f64) f64 {
 }
 
 /// An atomic inline's baseline from its top margin edge: its first line's
-/// for an inline-block with line boxes and visible overflow (CSS 2 10.8.1),
-/// else its bottom margin edge.
+/// for an inline-block with line boxes that is no scroll container (CSS 2
+/// 10.8.1; one with `overflow: clip` keeps it, as in Chrome and Firefox), else
+/// its bottom margin edge.
 fn atomicBaseline(a: *const Box) f64 {
     const outer = a.height + a.margin[top] + a.margin[bottom];
     if (a.replaced != .no) return outer;
-    if (a.style.overflow_x != .visible or a.style.overflow_y != .visible) return outer;
+    if (style_mod.isScrollContainer(a.style)) return outer;
     if (a.baselineOrNull()) |b| return a.margin[top] + b;
     return outer;
 }
@@ -787,7 +788,7 @@ fn place(ctx: *block.Context, index: Index, pieces: []Piece, line: *const Line) 
             .out_of_flow => {
                 const o = tree.get(p.box);
                 switch (o.out_of_flow) {
-                    .absolute, .fixed => try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top }),
+                    .absolute, .fixed, .fixed_held => try block.recordStatic(ctx, p.box, .{ .origin_box = index, .x = p.x, .y = line.top }),
                     // Placed as the lines were built (Breaker).
                     .float_left, .float_right => {},
                     .no => {},

@@ -1766,7 +1766,9 @@ pub const BoxFlags = packed struct(u32) {
     /// The box is a scroll container (CSS Overflow 3 3.1: overflow hidden,
     /// scroll or auto).
     scroll_container: bool = false,
-    /// position: fixed (CSSOM View offsetParent step 1).
+    /// position: fixed (CSSOM View offsetParent step 1), its containing block
+    /// the viewport's: not in a box that holds it (LayoutStyle.
+    /// layout_containment).
     fixed_position: bool = false,
     /// A transform applies (CSS Transforms 1 section 3).
     transformed: bool = false,
@@ -1964,6 +1966,14 @@ pub const LayoutStyle = extern struct {
     /// (an inline box, an internal table box that is no cell): what overflows
     /// the box is clipped at its overflow clip edge, as by `overflow: clip`.
     paint_containment: bool = false,
+    /// Layout containment (3.3: `contain: layout`, `content` or `strict`, or
+    /// `content-visibility`), on the boxes that paint containment has an
+    /// effect on: what overflows the box is in no scrollable overflow, and it
+    /// has no baseline. With either of the two the box holds its contents: it
+    /// is an independent formatting context, a stacking context, and the
+    /// containing block of the absolutely and the fixed positioned boxes in
+    /// it.
+    layout_containment: bool = false,
     /// `overflow-clip-margin` (CSS Overflow 3 3.2): the overflow clip edge of
     /// a box that clips there is this edge of it, moved out by the margin in
     /// px. Its initial value on a box that does not. A scroll container clips
