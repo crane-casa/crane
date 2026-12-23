@@ -37,7 +37,7 @@ pub const InternalState = struct {
     url_object: ?*runtime.Instance, // Back-reference to URL
     allocator: std.mem.Allocator,
 
-    fn deinit(self: *InternalState) void {
+    pub fn deinit(self: *InternalState) void {
         for (self.list.toSlice()) |tuple| tuple.deinit(self.allocator);
         self.list.deinit();
     }

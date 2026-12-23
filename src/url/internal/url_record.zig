@@ -14,6 +14,7 @@
 //! A record does not change in place: what the setters' steps change is made anew of its pieces (`Pieces`).
 
 const std = @import("std");
+const invariant = @import("invariant");
 const Host = @import("host").Host;
 const longest_address = @import("host").longest_address;
 const Path = @import("path").Path;
@@ -207,7 +208,7 @@ pub const URLRecord = struct {
         };
         const query_at = out.at;
         const fragment_at = out.putRest(of.query, of.fragment);
-        std.debug.assert(out.at == length);
+        invariant.assert(out.at == length, @src());
 
         const name = text[host_at..hostname_end];
         return .{
@@ -303,7 +304,7 @@ pub const URLRecord = struct {
             out.put("#");
             if (rest.encodes_fragment) out.putEncoded(.fragment, given, encodes) else out.put(given);
         }
-        std.debug.assert(out.at == length);
+        invariant.assert(out.at == length, @src());
         const name = text[at.host..at.hostname_end];
         return .{
             .memory = memory,

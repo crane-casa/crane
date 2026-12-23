@@ -44,7 +44,7 @@ pub const InternalState = struct {
     query_params_instance: ?*runtime.Instance = null,
     allocator: std.mem.Allocator,
 
-    fn deinit(self: *InternalState) void {
+    pub fn deinit(self: *InternalState) void {
         self.url_record.deinit();
         // Clean up the URLSearchParams instance we own.
         //
