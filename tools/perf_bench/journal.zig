@@ -218,6 +218,25 @@ pub const Memory = struct {
     /// upper bound for several. Absent where the host keeps no such mark: a
     /// line without the field is byte for byte what it was.
     footprint_peak_hw: ?u64 = null,
+    /// macOS: the most the same processes can hold at the same marks (GitHub
+    /// #901). Absent where the host does not say: a line without it is byte for
+    /// byte what it was.
+    held: ?Held = null,
+};
+
+/// The footprint and, beside it, the resident pages it leaves out: those a
+/// process gave back with MADV_FREE_REUSABLE. The kernel takes such a page out
+/// of the footprint at once and does not count it again when it is written
+/// again, so the footprint is the least a process holds and this is the most;
+/// the difference is free memory the system has not taken yet and memory in use
+/// that nothing counts, and nobody can tell which. Read at the marks of the
+/// footprints of the same names; `peak` is the sampler's, never below the
+/// kernel's mark of the footprint.
+pub const Held = struct {
+    end: u64,
+    peak: u64,
+    settled: ?u64 = null,
+    collected: ?u64 = null,
 };
 
 /// A timed row's warm-up (tests/perf/harness.js): the untimed runs before
@@ -312,6 +331,7 @@ pub const ValidationError = error{
     BadSeries,
     NegativeOrNonFinite,
     PeakBelowSample,
+    HeldBelowFootprint,
     BadWarmup,
 };
 
@@ -342,6 +362,7 @@ pub fn validate(r: Record) ValidationError!void {
     if (r.launch_ms) |v| try nonNegative(v);
     if (r.memory) |m| {
         if (m.footprint_peak < m.footprint_end or m.footprint_peak < m.footprint_start) return error.PeakBelowSample;
+        if (m.held) |h| if (h.end < m.footprint_end or h.peak < h.end) return error.HeldBelowFootprint;
     }
     if (r.status != .ok) {
         if (r.message == null or r.message.?.len == 0) return error.MissingMessage;
@@ -554,6 +575,24 @@ test "a row with the kernel's high-water mark carries it last in its memory; eve
     try testing.expect(std.mem.indexOf(u8, out.written(), "\"processes\":1,\"footprint_peak_hw\":2048}") != null);
     const back = try parseLine(arena.allocator(), std.mem.trimEnd(u8, out.written(), "\n"));
     try testing.expectEqual(@as(?u64, 2048), back.memory.?.footprint_peak_hw);
+}
+
+test "a row with the most its processes can hold carries it last in its memory; every other line is what it was (GitHub #901)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const plain = try parseLine(arena.allocator(), std.mem.trimEnd(u8, golden_timed, "\n"));
+    try testing.expectEqual(@as(?Held, null), plain.memory.?.held);
+    var r = sampleTimed();
+    r.memory.?.held = .{ .end = 1500, .peak = 1700, .settled = 1400 };
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try writeLine(&out.writer, r);
+    try testing.expect(std.mem.indexOf(u8, out.written(), "\"processes\":1,\"held\":{\"end\":1500,\"peak\":1700,\"settled\":1400}}") != null);
+    const back = try parseLine(arena.allocator(), std.mem.trimEnd(u8, out.written(), "\n"));
+    try testing.expectEqual(@as(?Held, .{ .end = 1500, .peak = 1700, .settled = 1400 }), back.memory.?.held);
+    // It counts the footprint and more: less is no reading.
+    r.memory.?.held = .{ .end = 1100, .peak = 1700 };
+    try testing.expectError(error.HeldBelowFootprint, validate(r));
 }
 
 test "a timed row's warm-up and cycles: written beside their neighbours; a line without them is what it was" {

@@ -917,7 +917,7 @@ its tests byte for byte; `perf_bench validate` reads journals the same way. The 
 | `ops`, `wall_ms` | operations per sample and each sample's time (a chain: each step's load) |
 | `warmup` | a timed row's warm-up: the floor the run asked for (`min_runs`, `min_ms`) and what the page ran (`runs`, `ms`); absent from rows written before 2026-12-02 ("What each workload measures") |
 | `cpu_ms`, `instructions`, `cycles` | the process set's between the workload's marks; instructions and cycles where the host counts them (macOS per process, kernel work included; Linux per launch, user space only, since 2026-12-10 and where `kernel.perf_event_paranoid` is 2 or less - "perf_bench on Linux"; absent elsewhere, and `cycles` from rows written before 2026-12-02) |
-| `memory` | footprint at start and end, peak, steady (`footprint_settled`), resident at end, processes |
+| `memory` | footprint at start and end, peak, steady (`footprint_settled`), resident at end, processes; on macOS `held`, the same with the pages the footprint leaves out ("A lane's cost pair", "What the footprint leaves out") |
 | `series` | a chain's footprint per step; instances' total with 1..k running |
 | `counters` | figures beyond the common ones: gc_bench rows' (Crane only), retained rows' collection, idle time and JS heap; on Linux a timed row's `main_thread_instructions` (the launched process's main thread alone; the rest of `instructions` is its other threads' and processes') |
 | `launch_ms` | launch to the page's load mark |
@@ -1550,6 +1550,24 @@ bytes on each.
   read. No published round is run with `--collected`: without `collect=1` in its URL the harness
   does what it always did. Rule (b) reads this figure from the pressure pass (below), after the
   critical memory-pressure notice as well.
+- **What the footprint leaves out** (macOS, `memory.held`, [#901](https://github.com/crane-casa/crane/issues/901)).
+  A page given back with `MADV_FREE_REUSABLE` leaves the footprint at once, and it does not come
+  back into it when it is written again: only `MADV_FREE_REUSE` does that. Crane's own heap makes
+  the call. macOS's malloc does not, and with the memory pass's settings it gives freed blocks
+  back that way, so memory it hands out a second time is mostly not counted, and a build can read
+  megabytes lower than another that holds the same. (Measured on macOS 27.3, 78 MB in blocks of
+  20 KB: 102.7 MB written, 17.7 freed, 17.75 with all of them allocated and written again.)
+  - The kernel counts those pages under the name `reusable`, beside the footprint. `held` is the
+    two together. The footprint is the least a process holds and `held` is the most, because it
+    also counts pages that are free and that the system has not taken yet. What the process holds
+    lies between them, and nothing tells where.
+  - `perf_bench cost` prints `held` under each memory figure above the bar and says whether both
+    readings are over it or the footprint alone. A section of its own names the rows that only
+    `held` puts over the bar: memory added on pages that are not counted.
+  - It clears nothing and fails nothing. The bar reads the footprint, and so does every published
+    figure: the history is of one kind.
+  - Its peak is the sampler's, where the footprint's is the kernel's own mark: the kernel keeps
+    none for the sum. Page chains and the instances row have no `held`.
 
 **What the figures are worth, measured** (macos-1.local, 2026-11-17, main 4aa01442561: ONE console
 as both sides of the pair, so every row's true ratio is 1.000; the attributes and streams pages,

@@ -117,11 +117,26 @@ pub const Measure = enum {
     steady,
     peak,
     collected,
+    /// `steady` and `peak` with the pages beside the footprint that the system
+    /// calls reusable (journal.zig `Held`, GitHub #901): the most the process
+    /// can hold, where the footprint is the least. Printed beside the figures
+    /// the bar reads, and never read by it.
+    steady_held,
+    peak_held,
+
+    /// The same figure with the reusable pages, for the two the bar reads.
+    pub fn held(m: Measure) Measure {
+        return switch (m) {
+            .steady => .steady_held,
+            .peak => .peak_held,
+            else => unreachable,
+        };
+    }
 
     pub fn isMemory(m: Measure) bool {
         return switch (m) {
             .time, .cpu, .instructions, .cycles => false,
-            .steady, .peak, .collected => true,
+            .steady, .peak, .collected, .steady_held, .peak_held => true,
         };
     }
 };
@@ -454,7 +469,26 @@ pub fn figureOf(gpa: Allocator, r: journal.Record, m: Measure) Allocator.Error!?
             const mem = r.memory orelse return null;
             return if (mem.footprint_collected) |v| f64Of(v) else null;
         },
+        // Only of the rows whose steady figure is the footprint at a mark: not
+        // the level a page chain reaches, nor an instances row's growth.
+        .steady_held => {
+            const held = heldOf(r) orelse return null;
+            return f64Of(held.settled orelse held.end);
+        },
+        .peak_held => {
+            const held = heldOf(r) orelse return null;
+            return f64Of(held.peak);
+        },
     }
+}
+
+fn heldOf(r: journal.Record) ?journal.Held {
+    if (r.kind == .startup or r.kind == .chain or r.kind == .instances) return null;
+    const mem = r.memory orelse return null;
+    const held = mem.held orelse return null;
+    // Its settled reading beside the footprint's, or neither.
+    if ((held.settled == null) != (mem.footprint_settled == null)) return null;
+    return held;
 }
 
 /// Whether `r`'s collected figure was read after the critical
@@ -1251,7 +1285,7 @@ fn writeUnit(w: W, m: Measure, v: f64) !void {
     switch (m) {
         .time, .cpu => try w.print("{d:.3} ms", .{v}),
         .instructions, .cycles => try w.print("{d:.1} M", .{v / 1e6}),
-        .steady, .peak, .collected => try w.print("{d:.1} MB", .{v / mb}),
+        .steady, .peak, .collected, .steady_held, .peak_held => try w.print("{d:.1} MB", .{v / mb}),
     }
 }
 
@@ -1263,7 +1297,7 @@ fn writeLaunches(w: W, gpa: Allocator, m: Measure, label: []const u8, values: []
     for (sorted) |v| switch (m) {
         .time, .cpu => try w.print(" {d:.3}", .{v}),
         .instructions, .cycles => try w.print(" {d:.1}", .{v / 1e6}),
-        .steady, .peak, .collected => try w.print(" {d:.1}", .{v / mb}),
+        .steady, .peak, .collected, .steady_held, .peak_held => try w.print(" {d:.1}", .{v / mb}),
     };
     try w.writeByte('\n');
 }
@@ -1274,7 +1308,7 @@ fn writeLevelNumber(w: W, m: Measure, v: u64) !void {
     switch (m) {
         .time, .cpu => try w.print("{d:.3}", .{f64Of(v) / levelUnits(m)}),
         .instructions, .cycles => try w.print("{d:.1}", .{f64Of(v) / 1e6}),
-        .steady, .peak, .collected => try w.print("{d:.1}", .{f64Of(v) / mb}),
+        .steady, .peak, .collected, .steady_held, .peak_held => try w.print("{d:.1}", .{f64Of(v) / mb}),
     }
 }
 
@@ -1282,7 +1316,7 @@ fn levelUnit(m: Measure) []const u8 {
     return switch (m) {
         .time, .cpu => "ms",
         .instructions, .cycles => "M",
-        .steady, .peak, .collected => "MB",
+        .steady, .peak, .collected, .steady_held, .peak_held => "MB",
     };
 }
 
@@ -1333,6 +1367,42 @@ fn writeLevelsRow(w: W, m: Measure, label: []const u8, l: Joint.Levels) !void {
     try w.writeByte('\n');
 }
 
+/// The line under a memory figure of the footprint that says what it reads with
+/// the reusable pages beside it (GitHub #901), and for a figure the bar reads,
+/// which of the two readings are over it. It clears nothing: what may clear a
+/// row is the list in docs/performance.md, "A lane's cost pair".
+fn writeHeld(w: W, gpa: Allocator, row: *const Row, m: Measure, bar: ?f64) !void {
+    const held = (try reading(gpa, row, m.held())) orelse return;
+    try w.print("      with the pages the system calls reusable: {d:.3} (tip {d:.1} MB | base {d:.1} MB)", .{ held.ratio, held.tip_median / mb, held.base_median / mb });
+    const limit = bar orelse return w.writeByte('\n');
+    if (held.ratio > limit)
+        try w.writeAll(" - over in both readings\n")
+    else
+        try w.writeAll(" - OVER IN THE FOOTPRINT ALONE: the base's pages are not all counted (said here, and clears nothing)\n");
+}
+
+/// The rows that only the second reading puts over the bar: memory a change
+/// added on pages the footprint does not count. Null when the pass read none.
+fn writeHeldOnly(w: W, gpa: Allocator, pass: *const Pass, bar: f64) !void {
+    var any = false;
+    var read = false;
+    for (pass.rows) |*row| {
+        inline for (.{ Measure.steady, Measure.peak }) |m| {
+            if (try reading(gpa, row, m.held())) |held| {
+                if (!read) try w.writeAll("MEMORY ABOVE THE BAR ONLY WITH THE PAGES THE SYSTEM CALLS REUSABLE (the memory pass; a warning, never part of the verdict)\n");
+                read = true;
+                const footprint = try reading(gpa, row, m);
+                if (held.ratio > bar and (footprint == null or footprint.?.ratio <= bar)) {
+                    any = true;
+                    try w.print("  {s}  {s}: {d:.3} (tip {d:.1} MB | base {d:.1} MB), and the footprint alone", .{ row.workload, @tagName(m), held.ratio, held.tip_median / mb, held.base_median / mb });
+                    if (footprint) |x| try w.print(" {d:.3} (tip {d:.1} MB | base {d:.1} MB)\n", .{ x.ratio, x.tip_median / mb, x.base_median / mb }) else try w.writeAll(" not read\n");
+                }
+            }
+        }
+    }
+    if (read and !any) try w.writeAll("  none\n");
+}
+
 /// One memory finding in full: the figure's ratio, every launch, the
 /// levels, and the row's collected figure from the memory pass where it
 /// has one, with every launch of that too; for a steady or peak figure
@@ -1354,6 +1424,7 @@ fn writeMemoryFinding(w: W, gpa: Allocator, row: *const Row, m: Measure, r: Read
         try writeLevels(w, m, l);
     } else try w.writeAll("      one level: the launches of both sides form no two groups\n");
     if (m == .collected) return;
+    try writeHeld(w, gpa, row, m, bar);
     if (other_pass_row) |other| {
         if (try reading(gpa, other, m)) |o| {
             try w.print("      the same figure on the memory pass (the ring off): {d:.3} (tip {d:.1} MB | base {d:.1} MB)\n", .{ o.ratio, o.tip_median / mb, o.base_median / mb });
@@ -1837,6 +1908,7 @@ pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, o
             }
         }
         if (!any) try w.writeAll("  none\n");
+        try writeHeldOnly(w, gpa, pass, bar);
     } else try w.writeAll("  not judged: no memory pass\n");
 
     // The default pass's memory, for information: the ring is on, so the
@@ -2569,6 +2641,47 @@ test "the peak is the kernel's high-water mark where the records carry it: a sam
     var out2: Io.Writer.Allocating = .init(a);
     _ = try write(&out2.writer, a, &sampled, &sampled, .{});
     try testing.expect(std.mem.indexOf(u8, out2.written(), "high-water") == null);
+}
+
+test "the footprint and the most the process can hold: which of the two is over is printed, and the verdict stays the footprint's (GitHub #901)" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const Side = struct { footprint: u64, reusable: u64 };
+    const Case = struct { workload: []const u8, tip: Side, base: Side };
+    var records: std.ArrayList(journal.Record) = .empty;
+    for ([_]Case{
+        // GitHub #901's row: the same memory, of which the base's footprint leaves more out.
+        .{ .workload = "style.custom-shared-3000", .tip = .{ .footprint = 181, .reusable = 12 }, .base = .{ .footprint = 158, .reusable = 36 } },
+        // Really more.
+        .{ .workload = "dom.more", .tip = .{ .footprint = 220, .reusable = 10 }, .base = .{ .footprint = 200, .reusable = 10 } },
+        // More, on pages that are not counted.
+        .{ .workload = "dom.hidden", .tip = .{ .footprint = 200, .reusable = 60 }, .base = .{ .footprint = 200, .reusable = 10 } },
+    }) |case| for (0..3) |i| {
+        inline for (.{ .{ journal.EngineName.crane, "tip1", case.tip }, .{ journal.EngineName.crane_base, "base1", case.base } }) |side| {
+            const footprint = side[2].footprint * mib / 10;
+            const held = (side[2].footprint + side[2].reusable) * mib / 10;
+            var rec = try testRecord(a, side[0], side[1], case.workload, @intCast(i), 10, 1, footprint, footprint, null);
+            rec.memory.?.held = .{ .end = held, .peak = held, .settled = held };
+            try records.append(a, rec);
+        }
+    };
+    const pass = try passOf(a, records.items);
+    var out: Io.Writer.Allocating = .init(a);
+    const summary = try write(&out.writer, a, &pass, &pass, .{});
+    const text = out.written();
+    try testing.expect(std.mem.indexOf(u8, text, "with the pages the system calls reusable: 0.995 (tip 19.3 MB | base 19.4 MB) - OVER IN THE FOOTPRINT ALONE") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "with the pages the system calls reusable: 1.095 (tip 23.0 MB | base 21.0 MB) - over in both readings") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "  dom.hidden  steady: 1.238 (tip 26.0 MB | base 21.0 MB), and the footprint alone 1.000 (tip 20.0 MB | base 20.0 MB)") != null);
+    // Two rows' steady and peak figures over, neither row cleared, and the third no part of it.
+    try testing.expectEqual(@as(usize, 4), summary.memory_over);
+    try testing.expectEqual(@as(usize, 4), summary.memory_not_cleared);
+    // A pass that read no such figure says nothing of it.
+    for (records.items) |*rec| rec.memory.?.held = null;
+    const plain = try passOf(a, records.items);
+    var out2: Io.Writer.Allocating = .init(a);
+    _ = try write(&out2.writer, a, &plain, &plain, .{});
+    try testing.expect(std.mem.indexOf(u8, out2.written(), "reusable") == null);
 }
 
 test "the memory pass's header says the collected figure was read when any row has it, in the headline or not" {
