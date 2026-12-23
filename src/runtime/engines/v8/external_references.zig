@@ -304,11 +304,8 @@ pub fn registerAllInterfaceCallbacks() void {
             };
             if (is_mixin) continue;
 
-            // Register all callbacks for this interface, in a call of its own.
-            // Inlined, they were one function that took LLVM a minute of
-            // every release build (GitHub #805), for code that runs once,
-            // when the engine starts.
-            @call(.never_inline, V8Interface(InterfaceType).registerExternalReferences, .{});
+            // Register all callbacks for this interface
+            V8Interface(InterfaceType).registerExternalReferences();
         }
     }
 }
