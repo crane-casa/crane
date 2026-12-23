@@ -540,10 +540,13 @@ test "the pages that a renderer's crash took say so when Back loads them again" 
     const from = f.rec.log.items.len;
     _ = try f.rec.send("Runtime.evaluate", "{\"expression\":\"function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step(); 1; new Promise(() => {})\",\"awaitPromise\":true}", f.session);
     _ = try f.rec.awaitEvent("Inspector.targetCrashed", f.session, from, &.{});
+    // The tab is in another Browser from here on, which the fixture cannot look into.
+    const crashed = f.rec.log.items.len;
     _ = try f.call("Page.reload", "{}");
-    try f.settle();
+    _ = try f.rec.awaitEvent("Page.loadEventFired", f.session, crashed, &.{});
     try f.skip();
-    try f.run("history.back()");
+    _ = try f.evaluate("history.back()");
+    _ = try f.rec.awaitEvent("Page.backForwardCacheNotUsed", f.session, f.told, &.{});
     try testing.expect(std.mem.endsWith(u8, try f.heard(.{ .methods = &.{"backForwardCacheNotUsed"} }), " Circumstantial RendererProcessCrashed tree /a RendererProcessCrashed"));
 }
 
