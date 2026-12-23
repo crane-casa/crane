@@ -244,3 +244,21 @@ fn intoView(tab: *Tab) !void {
 test "DOM.scrollIntoViewIfNeeded scrolls the page to a node that is not in view, and to a part of one" {
     try onPage(intoView);
 }
+
+fn turned(tab: *Tab) !void {
+    _ = try tab.run("addEventListener('wheel', event => { got = event.deltaY; if (event.shiftKey) event.preventDefault(); }, { passive: false })", .{});
+    const At = struct {
+        fn expect(t: *Tab, modifiers: u8, position: []const u8) !void {
+            _ = try t.call("Input.dispatchMouseEvent", "{{\"type\":\"mouseWheel\",\"x\":60,\"y\":20,\"deltaX\":0,\"deltaY\":120,\"modifiers\":{d}}}", .{modifiers});
+            try testing.expectEqualStrings(position, (cdp.at(try t.run("got + ' ' + scrollX + ' ' + scrollY", .{}), "result.value") orelse return error.NoValue).string);
+        }
+    };
+    try At.expect(tab, 0, "120 0 120");
+    // The page cancels it (8: the shift key).
+    try At.expect(tab, 8, "120 0 120");
+    try At.expect(tab, 0, "120 0 240");
+}
+
+test "a turn of the mouse wheel scrolls the page, and one that the page cancels does not (GitHub #989)" {
+    try onPage(turned);
+}
