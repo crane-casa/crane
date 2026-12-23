@@ -301,6 +301,14 @@ fn reflectEnumerated(
     return runtime.DOMString.initInterned(invalid_default);
 }
 
+/// `get_action`'s direct member (codegen direct_members.zig), of an attribute that is written as its URL is: the parts of that.
+pub fn direct_action(form: *const dom.NodeBase) error{AskGeneric}!dom.JoinedText {
+    const data = dom.element_data.ofElement(form);
+    const action = data.valueAt(data.indexOfLocal("action") orelse return error.AskGeneric).?;
+    // An empty one is the document's URL, as a missing one is.
+    return if (action.len != 0) dom.reflection.resolved(form, action) else error.AskGeneric;
+}
+
 /// Getter for action
 pub fn get_action(instance: *runtime.Instance) anyerror!runtime.USVString {
     // Not plain reflection. Per spec the action IDL attribute reflects the

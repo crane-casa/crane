@@ -216,11 +216,45 @@ pub fn createKnownHtml(document: *runtime.Instance, which: core.element_interfac
 
 /// `document`'s next element of the name `local_name` is made as `element` was (dom.prepared_elements).
 noinline fn prepare(document: *runtime.Instance, which: core.element_interface.ElementInterface, local_name: []const u8, element: *const runtime.Instance) void {
-    const names = core.tag_name_intern;
-    const tag = names.htmlTagPlace(local_name) orelse return;
+    const place = dom.prepared_elements.placeIn(.html, local_name) orelse return;
     switch (which) {
-        inline else => |interface| dom.prepared_elements.learn(document, tag, names.html_tag_names.len, @field(interfaces, @tagName(interface)), element),
+        inline else => |interface| dom.prepared_elements.learn(document, place, @field(interfaces, @tagName(interface)), element),
     }
+}
+
+/// DOM "internal createElementNS steps" 2 and 3 for a name of SVG's or MathML's element names with no prefix and no options (lane bind621,
+/// GitHub #926), in any document: step 1 found nothing to split and nothing to refuse, for each of those names is a valid element local name.
+/// Step 2's flattening gives the document's registry and no `is` value. Step 3 creates the element, which no definition matches ("look up
+/// a custom element definition" step 2: "if namespace is not the HTML namespace, return null") and whose state is "uncustomized"
+/// (create-an-element step 6). `place` is the name's.
+pub fn createKnownForeign(document: *runtime.Instance, comptime namespace: dom.CallText.Tabled, local_name: []const u8, place: dom.prepared_elements.Place) !*runtime.Instance {
+    switch (namespace) {
+        .html => @compileError("createKnownHtml's"),
+        .svg => switch (@import("../svg_element_interface.zig").forLocalName(local_name)) {
+            inline else => |which| return createAndPrepare(document, @field(interfaces, @tagName(which)), svg_namespace, local_name, place),
+        },
+        .mathml => return if (std.mem.eql(u8, local_name, "a"))
+            createAndPrepare(document, interfaces.MathMLAnchorElement, mathml_namespace, local_name, place)
+        else
+            createAndPrepare(document, interfaces.MathMLElement, mathml_namespace, local_name, place),
+    }
+}
+
+fn createAndPrepare(document: *runtime.Instance, comptime Which: type, namespace: []const u8, local_name: []const u8, place: dom.prepared_elements.Place) !*runtime.Instance {
+    const realm = document.ctx;
+    const registry = try interfaces.Document.get_customElementRegistry(document);
+    const element = try Which.init(realm.allocator, realm);
+    errdefer dom.node_creation.destroyUninserted(element);
+    try finishInternal(element, .{
+        .document = document,
+        .local_name = local_name,
+        .namespace = namespace,
+        .is_value = null,
+        .registry = .{ .explicit = registry },
+        .synchronous = true,
+    }, .uncustomized);
+    dom.prepared_elements.learn(document, place, Which, element);
+    return element;
 }
 
 pub const Interface = enum { appropriate, autonomous, unknown };

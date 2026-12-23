@@ -9,4 +9,6 @@
 
 **Fix**: before a red is committed, compile the commit it stands on (`zig build crane-check`, and the red's own test program). Put a correction into the commit it corrects while the branch is still the lane's own. When the branch is already frozen, run the red on a scratch commit that is the red commit and the one corrected line, and say so beside the log, with both ids.
 
+**Again, by another way (2026-12-23)**: Two of the four tests that failed at a red commit of lane bind621 (GitHub #926) had a script that declares the same `const` twice. They failed by name, as asked, for a SyntaxError of the test's own, and would have failed with the change in place too: one of them, once repaired, ended the process at a check that nobody had met before (#952). Read what a red prints, not only which test it names: the message has to be the missing change.
+
 **Takeaway**: **A red is evidence only if it fails for the reason its message names: build every commit a red stands on, not only the tip.**

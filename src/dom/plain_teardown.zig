@@ -121,9 +121,8 @@ pub const Level = union(enum) {
 
     /// `runtime.plainTeardownOf`'s: the teardown of a State chain whose levels declare `levels`,
     /// base first. Null for a chain that is no node's, for a node that is none of an element, character
-    /// data and a fragment, for one with a level that makes a block of its own with the node, and for
-    /// one with more words than `keepsObject` reads: one, and a shadow root's two (its children, its
-    /// style sheets).
+    /// data and a fragment, for one with a level that makes a block of its own with the node, and for a
+    /// shadow root with more words than its two (its children, its style sheets).
     pub fn compose(comptime levels: []const Level, comptime shape: runtime.PlainTeardownShape) ?Plain {
         comptime {
             var node_level: ?usize = null;
@@ -151,14 +150,20 @@ pub const Level = union(enum) {
             }
             if (node_level == null) return null;
             const what = content orelse return null;
-            if (asked.len > @as(usize, if (what == .shadow_root) 2 else 1)) return null;
+            if (what == .shadow_root and asked.len > 2) return null;
+            // Two have a word of their own in `Plain`. An SVG element's others, `transform` and a rect's `x`, are a list.
+            const own_words = @min(asked.len, 2);
+            var others: [asked.len - own_words]u32 = undefined;
+            for (asked[own_words..], &others) |at, *other| other.* = at - node_base.offset_in_state;
+            const more = others;
             // The audit keeps a copy of the State on its stack.
             if (shape.size > max_state_bytes) @compileError(std.fmt.comptimePrint("a plain node type's State is {d} bytes: raise dom.plain_teardown.max_state_bytes", .{shape.size}));
             return .{
                 .content = what,
                 .storage_bytes = SlabAllocator.nodeBytes(shape.size, shape.alignment),
                 .object = if (asked.len == 0) 0 else asked[0] - node_base.offset_in_state,
-                .second = if (asked.len < 2) 0 else asked[1] - node_base.offset_in_state,
+                .second = if (own_words < 2) 0 else asked[1] - node_base.offset_in_state,
+                .more = &more,
                 .flags = @bitCast(Flags{
                     .live = live,
                     .child_facts = if (what == .text) a_leaf else 0,
@@ -224,8 +229,11 @@ pub const Plain = struct {
     /// level's state made on first use in a block of its own, or the word a level says by that it
     /// owns something, in bytes from the NodeBase; 0 for a type that keeps none of them.
     object: usize,
-    /// As `object`, of a type that has two: a shadow root's alone (`Level.compose`). 0 for any other.
+    /// As `object`, of a type that has two: a shadow root's, and an SVG element's that keeps several (`Level.compose`). 0 for any other, every
+    /// HTML element's among them.
     second: usize,
+    /// As `object`, those beyond the first two, of an SVG element's; none where `second` is 0.
+    more: []const u32,
     /// What the node's flag bytes read, under `flags_mask`. A shadow root's say that it has its host and is a detached tree of
     /// its document's, which no node is: so nothing that goes by itself, with its wrapper or its tree, is taken for one that may
     /// go (`plainOf`), while its host stands or once that has gone. Its host's end asks for it, and for more
@@ -243,7 +251,9 @@ pub const Plain = struct {
     /// first use, or owns something: a pointer to either, or that word, is no longer 0.
     inline fn keepsObject(self: *const Plain, node: *const NodeBase) bool {
         if (self.object == 0) return false;
-        return isSet(node, self.object) or (self.second != 0 and isSet(node, self.second));
+        return isSet(node, self.object) or (self.second != 0 and (isSet(node, self.second) or for (self.more) |at| {
+            if (isSet(node, at)) break true;
+        } else false));
     }
 
     inline fn isSet(node: *const NodeBase, at: usize) bool {
@@ -652,10 +662,13 @@ pub const Slice = struct {
         const plain: *const Plain = @ptrCast(@alignCast(vtable.plain_teardown.?));
         const places = Places.of(plain, vtable.state_size) orelse return 0;
         var keeper = storage.keeper();
-        const freed = if (std.meta.eql(places, most_places) and keeper.engine.freesToZero())
-            self.freeWhileAlike(plain, dead, &keeper, most_places, true)
+        // A type that keeps several objects has a loop of its own, so that no other's asks for more than the one.
+        const freed = if (places.second != 0)
+            self.freeWhileAlike(plain, dead, &keeper, places, .several)
+        else if (places.areMost() and keeper.engine.freesToZero())
+            self.freeWhileAlike(plain, dead, &keeper, most_places, .known)
         else
-            self.freeWhileAlike(plain, dead, &keeper, places, false);
+            self.freeWhileAlike(plain, dead, &keeper, places, .one);
         storage.kept(keeper);
         self.plain += freed;
         self.trees += freed;
@@ -672,8 +685,10 @@ pub const Slice = struct {
         style: usize,
         attributes: usize,
         name: usize,
-        /// `Plain.object`: 0 for none.
+        /// `Plain.object`: 0 for none. And `Plain.second` and `Plain.more`: none, or both.
         object: usize,
+        second: usize,
+        more: []const u32,
 
         fn of(plain: *const Plain, state_bytes: usize) ?Places {
             const fields = switch (plain.content) {
@@ -686,7 +701,16 @@ pub const Slice = struct {
                 .attributes = fields.data + @offsetOf(ElementData, "attrs"),
                 .name = fields.data + @offsetOf(ElementData, "name"),
                 .object = plain.object,
+                .second = plain.second,
+                .more = plain.more,
             };
+        }
+
+        /// Whether these, of a type with no `second`, are `most_places`. (Both have no `more`, and where an empty list lies says nothing.)
+        inline fn areMost(self: *const Places) bool {
+            const most = most_places;
+            return self.state_bytes == most.state_bytes and self.style == most.style and self.attributes == most.attributes and
+                self.name == most.name and self.object == most.object;
         }
     };
 
@@ -696,8 +720,9 @@ pub const Slice = struct {
     const Most = @import("interfaces").HTMLDivElement;
     const most_places = Places.of(@ptrCast(@alignCast(Most.vtable.plain_teardown.?)), @sizeOf(Most.State)).?;
 
-    /// The loop of `freeAlike`. `known`: `places` is, when Crane is compiled, and the heap's freed blocks read zero.
-    inline fn freeWhileAlike(self: *Slice, plain: *const Plain, dead: []const runtime.lifetime.DeadWrapper, keeper: *runtime.DeadStorage.Keeper, places: Places, comptime known: bool) usize {
+    /// The loop of `freeAlike`. `.known`: `places` is, when Crane is compiled, and the heap's freed blocks read zero. `.several`: the type keeps
+    /// more objects than one (`Places.more`).
+    inline fn freeWhileAlike(self: *Slice, plain: *const Plain, dead: []const runtime.lifetime.DeadWrapper, keeper: *runtime.DeadStorage.Keeper, places: Places, comptime which: enum { known, one, several }) usize {
         const vtable = self.kept_type.?;
         const name = @intFromPtr(self.static_name.?);
         const document = self.document;
@@ -724,6 +749,10 @@ pub const Slice = struct {
             // Its flags say it is no leaf.
             var held = node.rare.address() | node.firstChildAddress() | wordAt(node, places.style) | wordAt(node, places.attributes);
             if (places.object != 0) held |= wordAt(node, places.object);
+            if (comptime which == .several) {
+                held |= wordAt(node, places.second);
+                for (places.more) |other| held |= wordAt(node, other);
+            }
             if (held != 0 or node.document_generation != document or wordAt(node, places.name) != name) break;
             if (builtin.mode == .debug) {
                 invariant.assert(node.wrapper.isEmpty() and node.parent_node == null, @src());
@@ -731,7 +760,7 @@ pub const Slice = struct {
                 invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0 and self.holdsNothing(node, plain), @src());
                 invariant.assert(releaseContent(node, plain, self.scope) == 0, @src());
             }
-            if (comptime known) keeper.keepOf(@sizeOf(Most.State), @alignCast(wrapper.instance), stateOfMost(node)) else keeper.keep(@alignCast(wrapper.instance));
+            if (comptime which == .known) keeper.keepOf(@sizeOf(Most.State), @alignCast(wrapper.instance), stateOfMost(node)) else keeper.keep(@alignCast(wrapper.instance));
             left = at;
         }
         return dead.len - left;
