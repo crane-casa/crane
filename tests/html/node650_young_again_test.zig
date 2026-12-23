@@ -89,9 +89,10 @@ fn otherNodesToo() !void {
         const young = try number(page, "String(young)");
         const full = try number(page, "String(full)");
         // Two young rounds; V8 may owe one full one to what else the page holds.
-        if (young >= 1 and full <= 1) continue;
-        std.debug.print("{s}: {d} young and {d} full collections in 140,000\n", .{ made, young, full });
-        wrong = true;
+        if (young == 0 or full > 1) {
+            std.debug.print("{s}: {d} young and {d} full collections in 140,000\n", .{ made, young, full });
+            wrong = true;
+        }
     }
     try testing.expect(!wrong);
 }
