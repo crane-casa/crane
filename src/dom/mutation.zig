@@ -1725,7 +1725,7 @@ fn writeOnlyText(parent: *NodeBase, text: *NodeBase, string: []const u8) error{O
     const instance = text.instance();
     try character_data.setData(instance, string);
     refcount.characterDataChanged(instance);
-    style_engine.characterDataChanged(text);
+    style_engine.characterDataChanged(text, false);
     // "Replace all" ends with insert's step 9: "Run the children changed steps for parent."
     work_counts.add(.children_steps);
     _ = node_steps.runChildrenChanged(parent, .inserted);
@@ -2530,7 +2530,7 @@ pub fn putText(parent: *NodeBase, place: *const TextPlace, text: *NodeBase) void
     refcount.copiesLinked(parent, document.counts);
     if (around.seen.styles_read) {
         // The style of nobody was read in between, so the two changes are one text for another.
-        if (place.old != null) style_engine.textReplaced(text, document.node) else style_engine.childListChanged(parent, text, null, null, true);
+        if (place.old) |old| style_engine.textReplaced(text, old, document.node) else style_engine.childListChanged(parent, text, null, null, true);
     }
     joinedTree(text, parent);
     leafJoins(text, parent, connected, .none);
@@ -2554,9 +2554,10 @@ pub fn setDataDirectly(node: *NodeBase, string: []const u8) error{AskGeneric}!vo
     if (children == .telling) return error.AskGeneric;
 
     // Steps 5 to 7. A failed allocation changes nothing, and is a no.
+    const was_empty = character_data.Data.ofLeaf(node).byteLength() == 0;
     character_data.setLeafData(node, string) catch return error.AskGeneric;
     refcount.characterDataChangedIn(node, counts);
-    if (around.seen.styles_read) style_engine.characterDataChangedIn(node, document);
+    if (around.seen.styles_read) style_engine.characterDataChangedIn(node, was_empty, document);
     if (children == .quiet) runQuietSteps(node.parent_node.?, .replaced_data, &around);
     // CDP's DOM agents, last, as the generic setter tells them.
     if (inspector_probes.active()) inspector_probes.characterDataModified(instance);
@@ -2573,7 +2574,8 @@ pub fn putString(parent: *NodeBase, place: *const TextPlace, string: []const u8)
     const text = place.takes.?;
     character_data.setLeafData(text, string) catch return error.AskGeneric;
     refcount.characterDataChangedIn(text, document.counts);
-    if (around.seen.styles_read) style_engine.characterDataChangedIn(text, document.node);
+    // It had data (`takesString`).
+    if (around.seen.styles_read) style_engine.characterDataChangedIn(text, false, document.node);
     // "Replace all" ends with "insert" step 9.
     if (place.children == .quiet) runQuietSteps(parent, .inserted, around);
     if (node_steps.auditingNow()) {

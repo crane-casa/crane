@@ -27,6 +27,7 @@ const selector = @import("selector");
 const NodeBase = @import("node_base.zig").NodeBase;
 const instance_bridge = @import("instance_bridge.zig");
 const element_data = @import("element_data.zig");
+const character_data = @import("character_data.zig");
 const attribute_values = @import("attribute_values.zig");
 const attribute_names = @import("attribute_names.zig");
 const query_index = @import("query_index.zig");
@@ -5163,18 +5164,26 @@ const SubjectFilter = selector.cache.SubjectFilter;
 const QueryPlan = selector.cache.QueryPlan;
 const Narrowing = selector.cache.Narrowing;
 
-/// 13.2 :empty: no element child and no text (Selectors 3's "text nodes
-/// ... must be considered" content; comments and processing instructions
-/// are not).
+/// :empty: no child that counts for it (`isContent`).
 fn isEmpty(node: *NodeBase) bool {
     var child = node.firstChild();
-    while (child) |c| : (child = c.next_sibling) {
-        switch (c.node_type) {
-            ELEMENT_NODE, TEXT_NODE, CDATA_SECTION_NODE => return false,
-            else => {},
-        }
-    }
+    while (child) |c| : (child = c.next_sibling) if (isContent(c)) return false;
     return true;
+}
+
+/// Whether `node`, a child, counts for :empty: "only element nodes and content nodes (such as DOM text nodes, CDATA nodes, and
+/// entity references) whose data has a non-zero length must be considered as affecting emptiness; comments, processing
+/// instructions, and other nodes must not affect whether an element is considered empty or not" (Selectors 3, 6.6.5.5). So
+/// do Blink (selector_checker.cc, kPseudoEmpty), WebKit (SelectorChecker.cpp, PseudoClass::Empty) and Gecko
+/// (nsStyleUtil::IsSignificantChild). Selectors 4 would let white space through as well, and none of them does.
+///
+/// What changes the answer tells the styles that read it: dom/style/invalidation.zig `childListChanged` and `textChanged`.
+pub fn isContent(node: *const NodeBase) bool {
+    return switch (node.node_type) {
+        ELEMENT_NODE => true,
+        TEXT_NODE, CDATA_SECTION_NODE => character_data.Data.ofLeaf(node).byteLength() != 0,
+        else => false,
+    };
 }
 
 /// The element's 1-based index among its inclusive siblings of the same
