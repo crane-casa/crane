@@ -369,15 +369,18 @@ test "a pending-activity keep taken before the wrap holds the wrapper the bindin
     const span_node = dom.instance_bridge.getNodeBase(p).?.firstChild().?;
     const span: *runtime.Instance = span_node.instance();
     try testing.expect(runtime.lifetime.slotOf(span_node).isEmpty());
+    const watched = Watched.of(span);
     engine.keepPlatformObjectAlive(span);
     try page.run("p.firstChild.expando = 3;");
     try page.run("globalThis.p = null;");
     page.collect();
     // The span's keep holds its wrapper, and its wrapper its tree's.
+    try testing.expect(watched.alive());
     try testing.expect(!runtime.lifetime.slotOf(span_node).isEmpty());
     engine.releasePlatformObject(span);
+    // The wrapper was all that held the tree, which goes with it: nothing of the span is read from here on.
     page.collect();
-    try testing.expect(runtime.lifetime.slotOf(span_node).isEmpty());
+    try testing.expect(!watched.alive());
 }
 
 test "a node torn down under its live wrapper: the wrapper is severed and its slot emptied, its reference released" {
