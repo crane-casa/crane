@@ -1811,9 +1811,7 @@ inline fn forEachById(matcher: *const Matcher, scope_node: *NodeBase, list: *con
 /// `forEachById` of the elements with `id`.
 noinline fn forEachWithId(matcher: *const Matcher, scope_node: *NodeBase, list: *const SelectorList, fast: FastPath, id: []const u8, narrowing: *Narrowing, context: anytype, comptime take: anytype) error{OutOfMemory}!bool {
     const root = rootOf(scope_node);
-    var kept: attribute_values.ValueId = @fromBackingInt(narrowing.id_value);
-    const elements = tree_ordered_map.idElements(root, id, &kept, narrowing.id_subject) orelse return false;
-    narrowing.id_value = @backingInt(kept);
+    const elements = tree_ordered_map.idElements(root, id, narrowing.id_subject) orelse return false;
     if (elements.count == 0) return true;
     if (narrowing.id_subject) {
         if (elements.count == 1) {

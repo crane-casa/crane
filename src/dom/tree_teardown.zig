@@ -41,6 +41,7 @@ const character_data = @import("character_data.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const node_creation = @import("node_creation.zig");
 const refcount = @import("refcount.zig");
+const tree_ordered_map = @import("tree_ordered_map.zig");
 const plain_teardown = @import("plain_teardown.zig");
 
 const SlabAllocator = runtime.SlabAllocator;
@@ -121,6 +122,8 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
     var at = start;
     // Node's own teardown asks of every node, and nearly none has children.
     if (at == root and root.firstChild() == null) return .{ .at = root };
+    // A tree scope that ends with the tree names its elements by their addresses.
+    tree_ordered_map.scopeEnds(root);
     var slice = plain_teardown.Slice.begin(root);
     var freed: usize = 0;
     while (freed < budget) {
