@@ -4876,7 +4876,8 @@ fn commitAfterFinalize(integration: *IFrameIntegration, record: *Navigation, wai
     // The back/forward cache may keep the displayed page (unload step 5).
     var kept: ?KeptDocument = null;
     if (!unloadActiveDocument(integration, if (swap) |*step| step else null, &kept, window_fate, &unload_timing)) return endLoadDelay(integration);
-    if (kept) |*page| page.latest_entry_id = if (record.listed_previous) |previous| previous.id else 0;
+    const shown = settleLeftDocument(integration, record);
+    if (kept) |*page| page.latest_entry_id = shown orelse if (record.listed_previous) |previous| previous.id else 0;
     if (integration.state == .discarded or integration.browsing_context == null) {
         if (kept) |page| destroyKeptDocument(integration, page);
         return;
@@ -6570,6 +6571,27 @@ fn recordInHistory(integration: *IFrameIntegration, record: *Navigation, url: []
     previous = null;
     history.recordActivation(current.id, if (handling == .push) .push else .replace, taken) catch {};
     return current.document_state;
+}
+
+/// What the document that `record`'s commit has unloaded wrote into its own entry
+/// of the history as it was left is that entry's (JointHistory.settlePending, which
+/// states the deviation), whose id is another one from now on. The id of the entry
+/// that the document showed last, null when it did nothing. A reload shows the
+/// entry again without it, as in the browsers.
+fn settleLeftDocument(integration: *IFrameIntegration, record: *Navigation) ?u64 {
+    if (record.traversal_entry != 0 and record.traversal_entry == record.traversal_from) return null;
+    const bc = integration.browsing_context orelse return null;
+    const history = bc.getTop().joint_history orelse return null;
+    const settled = history.settlePending(bc.id) orelse return null;
+    const own = history.entryById(settled.own orelse return settled.shown) orelse return settled.shown;
+    if (record.traversal_entry != 0) {
+        record.traversal_from = own.id;
+    } else if (record.listed_previous) |*previous| {
+        const now = history.snapshot(own) catch return settled.shown;
+        previous.deinit(history.allocator);
+        previous.* = now;
+    }
+    return settled.shown;
 }
 
 /// "Finalize a cross-document navigation" steps 5-9 and "apply the
@@ -10171,7 +10193,7 @@ fn storeKeptPage(integration: *IFrameIntegration, kept_in: KeptDocument, realm: 
             if (h.entryAt(frame_bc.id, h.current_step)) |left| frame.latest_entry_id = left.id;
             // What the frame wrote as its page was left, as the page's own
             // (`restoreFromBfcache`).
-            if (h.settlePending(frame_bc.id)) |shown| frame.latest_entry_id = shown;
+            if (h.settlePending(frame_bc.id)) |settled| frame.latest_entry_id = settled.shown;
         }
     }
     const page: dom_module.bfcache.KeptPage = .{
@@ -10627,7 +10649,7 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
     // (JointHistory.settlePending), and the restored page's view of the history is
     // the traversable's again (JointHistory.holdView), before it hears its
     // pageshow.
-    const left_entry_id = history.settlePending(bc.id) orelse from_entry_id;
+    const settled = history.settlePending(bc.id);
     history.releaseView(bc.id);
     // "Apply the history step" step 14 waits for this navigable no longer: what
     // the page asks for from its popstate and its pageshow, it asks for as the page
@@ -10645,7 +10667,7 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
             // The traversal left it from the entry it showed, or from one that it
             // added as it was left: shown again, it takes its entry's URL and
             // state then.
-            if (leaving_record) |kept_record| kept_record.latest_entry_id = left_entry_id;
+            if (leaving_record) |kept_record| kept_record.latest_entry_id = if (settled) |last| last.shown else from_entry_id;
             if (leaving_record) |kept_record| storeKeptPage(integration, leaving, realm, kept_record) else destroyKeptDocumentAndRealm(integration, leaving, realm);
         } else {
             // Not kept: its document was destroyed by its unload. Its
@@ -10677,7 +10699,8 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
     }
     // "Update document for history step application" step 7: the navigation
     // API's activation, a traverse from the entry the traversal left.
-    const previous = if (history.entryById(left_entry_id) orelse history.entryById(from_entry_id)) |from| history.snapshot(from) catch null else null;
+    const own_entry_id = if (settled) |last| last.own orelse from_entry_id else from_entry_id;
+    const previous = if (history.entryById(own_entry_id)) |from| history.snapshot(from) catch null else null;
     history.recordActivation(entry_id, .traverse, previous) catch {};
     // Step 7 on the document's existing activation, and "reactivate" step 3
     // ("update the navigation API entries for reactivation": its dispose

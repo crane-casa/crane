@@ -726,6 +726,17 @@ pub const SameDocumentNavigation = struct {
     replaces: ?u64,
 };
 
+/// What `settlePending` made of what a document did with the history as it was
+/// left.
+pub const Settled = struct {
+    /// The entry that the document showed last, by its id: in the history no more
+    /// if the document added it then.
+    shown: u64,
+    /// The id that the document's own entry has from now on, when it wrote into
+    /// that.
+    own: ?u64 = null,
+};
+
 /// What `finalizeSameDocument` did: the step the entry was listed at - the
 /// targetStep its push/replace history step applied - and whether a push
 /// cleared forward entries from the history.
@@ -1248,6 +1259,8 @@ pub const JointHistory = struct {
                 self.removeNavigable(navigable);
                 continue;
             }
+            _ = self.settlePending(navigable);
+            // An entry that stood in for the frame's first page (`takeUp`).
             self.dropPending(navigable);
             self.forgetNavigable(navigable);
         }
@@ -1741,7 +1754,8 @@ pub const JointHistory = struct {
     /// chain: this lists every earlier pending entry of the navigable, then
     /// this one. The case step 2 exists for - a traversal that activated
     /// another entry for the navigable since - drops the chain
-    /// (`dropPending`), and an inline cross-document commit lists it
+    /// (`dropPending`; `settlePending` says what a document that is left keeps
+    /// of it), and an inline cross-document commit lists it
     /// (`flushPending`; a queued one, `listCrossDocument`, runs after the
     /// finalize steps queued before it, and drops the navigable's chain
     /// made after it when its document is made active).
@@ -1837,23 +1851,36 @@ pub const JointHistory = struct {
         while (self.lastPending(navigable)) |entry| self.entries.remove(entry);
     }
 
-    /// `navigable`'s document is left for one that the back/forward cache shows
-    /// again, or goes into that cache with the page it is in. What it wrote into
-    /// its own entry as it was left (history.replaceState() in its pagehide) is
-    /// that entry's. An entry that it added then is not listed, as `dropPending`
-    /// has it: it would be the entry of the document that is there now, and take
-    /// the forward ones away. The id of the entry that the document showed last,
-    /// which is in the history no more if it was added; null when nothing of its
-    /// waited to be listed.
-    pub fn settlePending(self: *JointHistory, navigable: u64) ?u64 {
-        const shown = self.lastPending(navigable) orelse return null;
-        const last = shown.id;
+    /// `navigable`'s document is left for another one: what it did with the history
+    /// as it went, in its pageswap, pagehide or visibilitychange, comes to this.
+    ///
+    /// STATED DEVIATION ([ruling str652-67]; docs/deviations.md; GitHub #1006): what
+    /// it wrote into its own entry (history.replaceState()) is that entry's, and it
+    /// has it when the user comes back. By the letter of "finalize a same-document
+    /// navigation" step 2 that is lost: its steps run on the traversal queue, where
+    /// the next document's entry is the active one by then. Chrome 160 and Firefox
+    /// 162 keep it: a page that puts its scroll place, or what the user had opened,
+    /// into its entry as it is left counts on it.
+    ///
+    /// An entry that it added then is not listed (`dropPending`), nor what it wrote
+    /// into that one, as step 2 has it: it would be the entry of the document that
+    /// is there now, and take the forward ones away.
+    ///
+    /// Null when nothing of its waited to be listed.
+    pub fn settlePending(self: *JointHistory, navigable: u64) ?Settled {
+        const last = self.lastPending(navigable) orelse return null;
+        var settled: Settled = .{ .shown = last.id };
         while (self.firstPending(navigable)) |entry| {
             // Made by no script: it waits for its frame's first page (`takeUp`).
             if (entry.stands_in) return null;
-            if (entry.pending_push) self.dropPending(navigable) else _ = self.listPending(entry);
+            if (entry.pending_push) {
+                self.dropPending(navigable);
+                break;
+            }
+            const id = entry.id;
+            if (self.listPending(entry) != null) settled.own = id;
         }
-        return last;
+        return settled;
     }
 
     /// Every pending entry is listed, in order, now - an inline
