@@ -75,15 +75,20 @@ test "createIsolatedWorld answers one realm per (navigable, name), and another n
 test "a navigation ends the document's world realms and keeps the world for the navigable" {
     const browser = try makeBrowser(testing.allocator);
     defer browser.deinit();
-    const before = (browser.current_context orelse return error.NoContext).realm orelse return error.NoRealm;
+    const page = browser.current_context orelse return error.NoContext;
+    const before = page.realm orelse return error.NoRealm;
     const first = try isolated_worlds.createIsolatedWorld(before, navigable, "__utility__", false);
     const world = engine.worldOf(first);
     try expect(first, "globalThis.fromOldDocument = 1; 'ok'", "ok");
 
-    try browser.navigate("about:blank", .window);
-    _ = try browser.runEventLoopBlocking(50);
-    const after = (browser.current_context orelse return error.NoContext).realm orelse return error.NoRealm;
-    try testing.expect(after != before);
+    // The tab goes to another page. (Browser.navigate makes another tab in
+    // its place, whose worlds are its own.)
+    _ = try page.navigateWithOptions("data:text/html,<title>next</title>", .{});
+    const after = for (0..500) |_| {
+        _ = try browser.runEventLoopBlocking(10);
+        const realm = (browser.current_context orelse return error.NoContext).realm orelse continue;
+        if (realm != before) break realm;
+    } else return error.NeverNavigated;
     // No world realm for the new document until one is asked for.
     var out: [2]runtime.Context = undefined;
     try testing.expectEqual(@as(usize, 0), isolated_worlds.realmsOf(after, &out));

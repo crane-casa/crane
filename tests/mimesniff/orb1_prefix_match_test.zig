@@ -166,6 +166,27 @@ test "orb1 prefix twins: a match on a prefix is the algorithm's answer, and no m
     try sequences.append(testing.allocator, try testing.allocator.dupe(u8, "\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\xf7\x81\x01\x42\xf2\x81\x04\x42\xf3\x81\x08\x42\x82\x84webm\x42\x87\x81\x02"));
     try sequences.append(testing.allocator, try testing.allocator.dupe(u8, "\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\xf7\x81\x01\x42\xf2\x81\x04\x42\xf3\x81\x08\x42\x82\x88matroska\x42\x87\x81\x02"));
     try sequences.append(testing.allocator, try testing.allocator.dupe(u8, "\x1a\x45\xdf\xa3" ++ @as([70]u8, @splat(0))));
+    // MP4's other brands: the first, the last, and Canon's CR3, which is none
+    // for all its "isom" (whatwg/mimesniff#219, GitHub #577).
+    try sequences.append(testing.allocator, try mp4Box(24, 24, "iso5", &.{ "avc1", "dash" }, "\x00\x00"));
+    try sequences.append(testing.allocator, try mp4Box(32, 32, "dash", &.{ "msdh", "msix", "xxxx", "M4V " }, "\x00\x00"));
+    try sequences.append(testing.allocator, try mp4Box(24, 24, "crx ", &.{ "crx ", "isom" }, "\x00\x00"));
+    // AAC in ADTS: a frame of 200 bytes and the next one's sync word, or
+    // not, and one that is longer than the limit.
+    for ([_][]const u8{ "\xff\xf1", "\xff\xe1" }) |second| {
+        var frame: [202]u8 = @splat(0x21);
+        frame[0..6].* = .{ 0xff, 0xf1, 0x50, 0x80, 200 >> 3, 0x1f };
+        frame[200..202].* = second[0..2].*;
+        try sequences.append(testing.allocator, try testing.allocator.dupe(u8, &frame));
+    }
+    try sequences.append(testing.allocator, try testing.allocator.dupe(u8, "\xff\xf1\x50\x83\xff\xff" ++ @as([100]u8, @splat(0x21))));
+    // MPEG-TS: five packets, and four.
+    for ([_]usize{ 5, 4 }) |packets| {
+        const bytes = try testing.allocator.alloc(u8, 188 * 5);
+        @memset(bytes, 0);
+        for (0..packets) |i| bytes[188 * i] = 0x47;
+        try sequences.append(testing.allocator, bytes);
+    }
     // MP3 without ID3: two frames; a second header that is wrong; a first
     // frame whose second header is past the bytes.
     try sequences.append(testing.allocator, try mp3Frames("\xff\xfb\x90\x64", "\x00\x00\x00\x00"));
@@ -218,6 +239,12 @@ test "orb1 prefix twins: what the limit rules out is settled - an MP4 box or an 
     // at its size field.
     try testing.expectEqual(pm.PrefixMatch.no_match, pm.matchAudioOrVideoTypePatternPrefix("\x00\x00\x30\x00ftyp", limit));
     try testing.expectEqual(pm.PrefixMatch.need_more, pm.matchAudioOrVideoTypePatternPrefix("\x00\x00\x00\x20ftypis", limit));
+    // An ADTS frame of 8191 bytes: the next sync word is past the limit.
+    try testing.expectEqual(pm.PrefixMatch.no_match, pm.matchAudioOrVideoTypePatternPrefix("\xff\xf1\x50\x83\xff\xff\xfc", limit));
+    try testing.expectEqual(pm.PrefixMatch.need_more, pm.matchAudioOrVideoTypePatternPrefix("\xff\xf1\x50\x80\x19\x1f\xfc", limit));
+    // MPEG-TS: five packets do not fit. (Four bytes settle every other one.)
+    try testing.expectEqual(pm.PrefixMatch.need_more, pm.matchAudioOrVideoTypePatternPrefix("GGGG", limit));
+    try testing.expectEqual(pm.PrefixMatch.no_match, pm.matchAudioOrVideoTypePatternPrefix("GGGG", 752));
     // An MPEG-1 Layer III header of a 417-byte frame: the second header is
     // past a 400-byte limit.
     try testing.expectEqual(pm.PrefixMatch.no_match, pm.matchAudioOrVideoTypePatternPrefix("\xff\xfb\x90\x64", 400));

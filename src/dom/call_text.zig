@@ -203,6 +203,22 @@ pub const CallText = extern struct {
 /// leaves it out - `node.getRootNode()` - and the generic callback any other.
 pub const Omitted = enum { omitted };
 
+/// The one argument of a direct member that reads bytes: an ArrayBuffer, or a view of one, whose memory is this agent's alone and which
+/// script cannot resize; any other is the generic callback's. BORROWED until V8 allocates next: the member makes nothing before it is done
+/// with them, and a text it answers with may stand in them.
+pub const CallBytes = struct { bytes: []const u8 };
+
+/// The one argument of a direct member that reads a String's characters and not its text: each is below U+0100 and one byte here; a
+/// String with another character is the generic callback's. BORROWED, as `CallBytes` is. Its result is of a type of its own, which writes
+/// itself where the binding has room for it:
+///
+///     pub fn most(self) usize                           no more characters than these
+///     pub fn write(self, room: []u8) ?[]const u8        the characters it wrote, or null for the generic callback's to answer
+pub const CallCharacters = struct { characters: []const u8 };
+
+/// The result of a direct member that answers with a new Uint8Array of a copy of these bytes.
+pub const NewBytes = struct { bytes: []const u8 };
+
 /// The object a direct member is asked of, for one that needs the object as well as its State: a getter that may have to do the
 /// work of the generic one, which is given the object.
 pub fn WithState(comptime State: type) type {

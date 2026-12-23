@@ -249,7 +249,7 @@ pub const DeviceMotionEvent = struct {
         .get_acceleration = @hasDecl(DeviceMotionEventImpl, "get_acceleration"),
         .get_accelerationIncludingGravity = @hasDecl(DeviceMotionEventImpl, "get_accelerationIncludingGravity"),
         .get_rotationRate = @hasDecl(DeviceMotionEventImpl, "get_rotationRate"),
-        .get_interval = false, // DeviceMotionEventImpl.get_interval is a NotImplemented stub
+        .get_interval = @hasDecl(DeviceMotionEventImpl, "get_interval"),
         .call_static_requestPermission = false, // DeviceMotionEventImpl.call_static_requestPermission is a NotImplemented stub
         .call_constructor = @hasDecl(DeviceMotionEventImpl, "call_constructor"),
     };

@@ -11,6 +11,7 @@
 //! the comprehensive state machine with 20 states and many edge cases.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const infra = @import("infra");
 const URLRecord = @import("url_record").URLRecord;
@@ -27,6 +28,8 @@ const encoding_mod = @import("encoding");
 
 /// An encoding the parser can percent-encode a query with.
 pub const Encoding = encoding_mod.Encoding;
+/// The parser's answer for what most pages write, in one pass.
+pub const plain_url_parser = @import("plain_url_parser.zig");
 const windows_drive = @import("windows_drive");
 const path_helpers = @import("path");
 
@@ -292,6 +295,34 @@ fn parseFull(
     url_mut: ?*URLRecord,
     encoding: *const encoding_mod.Encoding,
 ) ParseError!URLRecord {
+    if (state_override == null) if (try plain_url_parser.parse(allocator, input, base, encoding_mod.getOutputEncoding(encoding) == &encoding_mod.encoding.UTF_8)) |record| {
+        if (comptime builtin.mode == .debug) try compareWithStates(allocator, input, base, encoding, &record);
+        return record;
+    };
+    return parseByStates(allocator, input, base, state_override, url_mut, encoding);
+}
+
+/// Debug: `plain`, which was read off `input` in one pass, is what the states make of it.
+fn compareWithStates(allocator: std.mem.Allocator, input: []const u8, base: ?*const URLRecord, encoding: *const encoding_mod.Encoding, plain: *const URLRecord) ParseError!void {
+    var record = parseByStates(allocator, input, base, null, null, encoding) catch |err| {
+        var given = plain.*;
+        given.deinit();
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        invariant.fail(@src(), "a URL was read off an input that the states fail");
+    };
+    defer record.deinit();
+    if (!plain.same(&record)) invariant.fail(@src(), "a URL read off its input in one pass is another than the states'");
+}
+
+/// The basic URL parser's state machine, for every input.
+pub fn parseByStates(
+    allocator: std.mem.Allocator,
+    input: []const u8,
+    base: ?*const URLRecord,
+    state_override: ?ParserState,
+    url_mut: ?*URLRecord,
+    encoding: *const encoding_mod.Encoding,
+) ParseError!URLRecord {
     // P3 Optimization: Arena allocation for parsing
     // URL parsing creates many temporary allocations (Lists, strings, etc.).
     // Using an arena allocator lets us free all parsing temporaries with a single
@@ -409,90 +440,22 @@ fn applyContextToURL(ctx: *ParserContext, url: *URLRecord) !void {
     var replacement = try buildURLRecord(url.allocator, ctx);
     replacement.blob_url_entry = url.blob_url_entry;
 
-    url.allocator.free(url.buffer);
-    if (url.host) |*host| host.deinit(url.allocator);
-    path_helpers.deinitPath(&url.path, url.allocator);
+    url.allocator.free(url.memory);
     url.* = replacement;
 }
 
-/// Build URLRecord from parser context
+/// Build URLRecord from parser context: its pieces are the arena's, the record's one allocation `allocator`'s.
 fn buildURLRecord(allocator: std.mem.Allocator, ctx: *ParserContext) !URLRecord {
-    // Create buffer to hold all string components
-    var buffer = infra.List(u8).init(allocator);
-    errdefer buffer.deinit();
-
-    const scheme_start: u32 = @intCast(buffer.len);
-    try buffer.appendSlice(ctx.scheme.items());
-    const scheme_len: u32 = @intCast(ctx.scheme.items().len);
-
-    const username_start: u32 = @intCast(buffer.len);
-    try buffer.appendSlice(ctx.username.items());
-    const username_len: u32 = @intCast(ctx.username.items().len);
-
-    const password_start: u32 = @intCast(buffer.len);
-    try buffer.appendSlice(ctx.password.items());
-    const password_len: u32 = @intCast(ctx.password.items().len);
-
-    const query_start: u32 = @intCast(buffer.len);
-    const query_len: u32 = if (ctx.has_query) blk: {
-        try buffer.appendSlice(ctx.query.items());
-        break :blk @intCast(ctx.query.items().len);
-    } else 0;
-
-    const fragment_start: u32 = @intCast(buffer.len);
-    const fragment_len: u32 = if (ctx.has_fragment) blk: {
-        try buffer.appendSlice(ctx.fragment.items());
-        break :blk @intCast(ctx.fragment.items().len);
-    } else 0;
-
-    // P3 Optimization: Deep clone path from arena to final allocator
-    // Path segments may have been allocated in the arena, so we need to deep clone
-    // each string to ensure they survive after arena.deinit()
-    var path = if (ctx.opaque_path) |op|
-        Path{ .opaque_path = try allocator.dupe(u8, op.items) }
-    else blk: {
-        var segments = infra.List([]const u8).init(allocator);
-        errdefer {
-            for (0..segments.len) |i| allocator.free(segments.get(i).?);
-            segments.deinit();
-        }
-        for (ctx.path_segments.items()) |seg| {
-            const owned = try allocator.dupe(u8, seg);
-            errdefer allocator.free(owned);
-            try segments.append(owned);
-        }
-        break :blk Path{ .segments = segments };
-    };
-    // The path-construction block has succeeded, but cloning the host or
-    // finalizing the buffer can still fail before the record owns it.
-    errdefer path_helpers.deinitPath(&path, allocator);
-
-    // P3 Optimization: Clone host from arena to final allocator
-    // The host may have been allocated in the arena, so we need to clone it
-    // to the final allocator to ensure it survives after arena.deinit()
-    const host = if (ctx.host) |h| try h.clone(allocator) else null;
-    errdefer if (host) |h| h.deinit(allocator);
-
-    return URLRecord{
-        .buffer = try buffer.toOwnedSlice(),
-        .scheme_start = scheme_start,
-        .scheme_len = scheme_len,
-        .username_start = username_start,
-        .username_len = username_len,
-        .password_start = password_start,
-        .password_len = password_len,
-        .host = host,
+    return URLRecord.make(allocator, .{
+        .scheme = ctx.scheme.items(),
+        .username = ctx.username.items(),
+        .password = ctx.password.items(),
+        .host = ctx.host,
         .port = ctx.port,
-        .path = path,
-        .query_start = query_start,
-        .query_len = query_len,
-        .has_query = ctx.has_query,
-        .fragment_start = fragment_start,
-        .fragment_len = fragment_len,
-        .has_fragment = ctx.has_fragment,
-        .blob_url_entry = null,
-        .allocator = allocator,
-    };
+        .path = if (ctx.opaque_path) |op| .{ .opaque_path = op.items } else .{ .segments = .{ .items = ctx.path_segments.items() } },
+        .query = if (ctx.has_query) ctx.query.items() else null,
+        .fragment = if (ctx.has_fragment) ctx.fragment.items() else null,
+    });
 }
 
 fn runStateMachine(ctx: *ParserContext, c: ?u8) ParseError!void {
@@ -1379,7 +1342,7 @@ fn opaquePathState(ctx: *ParserContext, c: ?u8) ParseError!void {
             const encoded_slice = result.bytes[0..result.length];
             try appendToOpaquePath(ctx, encoded_slice);
         } else {
-            const encoded = try percentEncode(ctx.allocator, &[_]u8{char}, .c0_control);
+            const encoded = try percentEncode(ctx.allocator, &[_]u8{char}, encode_set);
             defer ctx.allocator.free(encoded);
             try appendToOpaquePath(ctx, encoded);
         }

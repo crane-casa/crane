@@ -15,11 +15,11 @@
 //! call, a scope, two handles and a look-up of its key; an underlying source
 //! of three functions takes one too (lane str652).
 //!
-//! What a member costs that the object has not: nothing much, once a type is
-//! converted often. The adapter then asks a plain object for all the names in
-//! one function of script, and reads one by one only what script gave or could
-//! see read (v8_wrapper.cpp "DICTIONARY READERS", GitHub #843). Nothing here
-//! knows: the members come in the same order with the same states.
+//! What a member costs that the object has not: nothing much. The adapter asks
+//! a plain object for the names it has, keeps the answer for the objects made
+//! like it, and reads from them what script gave and no more (v8_wrapper.cpp
+//! "WHAT AN OPTIONS OBJECT GIVES", GitHub #843). Nothing here knows: the
+//! members come in the same order with the same states.
 //!
 //! Blink reads a dictionary the same way in its generated FillMembers
 //! (bindings/core/v8/generated_dictionary_helper.h, GetDictionaryMemberFromV8Object):

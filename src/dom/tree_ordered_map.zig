@@ -415,8 +415,9 @@ pub const Maps = struct {
     /// The scope's teardown has begun: nothing is kept from here on.
     ended: bool = false,
     /// A document's named-property collections, by name (owned).
-    // tombstones: a document's, written only when script reads a named property that makes a collection, and swept only past twice what stayed (`sweep_at`); empty at every insert of a 1,069-file runner sample
     collections: std.StringHashMapUnmanaged(Collections) = .empty,
+    /// Gives the places of the ones that went back: a page that stays open asks for names without end (GitHub #953).
+    collections_guard: tombstones.TombstoneGuard = .{},
     /// The size at which remembering a collection first sweeps out the names
     /// whose collections are all gone.
     sweep_at: u32 = 16,
@@ -1386,6 +1387,7 @@ pub fn cachedCollection(document: *runtime.Instance, kind: NamedKind, name: []co
     if (!collections.live()) {
         const owned = maps.collections.getKey(name).?;
         _ = maps.collections.remove(name);
+        maps.collections_guard.noteRemoval(&maps.collections);
         maps.allocator.free(owned);
     }
     return null;
@@ -1399,10 +1401,12 @@ pub fn cachedCollection(document: *runtime.Instance, kind: NamedKind, name: []co
 pub fn rememberCollection(document: *runtime.Instance, kind: NamedKind, name: []const u8, collection: *runtime.Instance) void {
     const maps = documentMaps(document) orelse return;
     if (maps.collections.count() >= maps.sweep_at) sweepCollections(maps);
+    maps.collections_guard.beforeInsert(&maps.collections);
     const gop = maps.collections.getOrPut(maps.allocator, name) catch return;
     if (!gop.found_existing) {
         gop.key_ptr.* = maps.allocator.dupe(u8, name) catch {
             maps.collections.removeByPtr(gop.key_ptr);
+            maps.collections_guard.noteRemoval(&maps.collections);
             return;
         };
         gop.value_ptr.* = .{};
@@ -1419,6 +1423,7 @@ fn sweepCollections(maps: *Maps) void {
     }
     for (gone.items) |name| {
         _ = maps.collections.remove(name);
+        maps.collections_guard.noteRemoval(&maps.collections);
         maps.allocator.free(name);
     }
     maps.sweep_at = @max(16, 2 * maps.collections.count());
@@ -1538,10 +1543,12 @@ pub const QueryCaches = struct {
     /// a list holds its root by count: a strong keep would hold a detached
     /// root and its tree for the document's life, a cycle no count sees.
     /// Keys own their strings.
-    // tombstones: written only when script asks for a (root, argument) whose list is gone or was never made, and swept only past twice what stayed (`lists_sweep_at`)
     lists: std.HashMapUnmanaged(ListKey, Link, ListKeyContext, std.hash_map.default_max_load_percentage) = .empty,
     /// The size at which keeping a list first sweeps out the gone ones.
     lists_sweep_at: u32 = 16,
+    /// Gives the places of the gone ones back. A sweep makes them empty and not free, and a look-up that finds nothing ends at a
+    /// free place: after 800,000 lists had come and gone, one call was 332,500 instructions for 13,000 (GitHub #953).
+    lists_guard: tombstones.TombstoneGuard = .{},
     /// The parsed selectors, by their text: Blink's SelectorQueryCache.
     selectors: SelectorQueryCache,
     /// The query index (dom.query_index; lane qperf1): read only while the
@@ -1658,6 +1665,7 @@ pub fn cachedList(document: *runtime.Instance, key: ListKey) ?*runtime.Instance 
     if (entry.value_ptr.get()) |list| return list;
     const owned = entry.key_ptr.*;
     caches.lists.removeByPtr(entry.key_ptr);
+    caches.lists_guard.noteRemoval(&caches.lists);
     freeKeyStrings(maps.allocator, owned);
     return null;
 }
@@ -1696,15 +1704,18 @@ pub fn rememberList(document: *runtime.Instance, key: ListKey, list: *runtime.In
     const caches = queryCaches(document) orelse return;
     const allocator = documentMaps(document).?.allocator;
     if (caches.lists.count() >= caches.lists_sweep_at) sweepLists(caches, allocator);
+    caches.lists_guard.beforeInsert(&caches.lists);
     const gop = caches.lists.getOrPut(allocator, key) catch return;
     if (!gop.found_existing) {
         const name = allocator.dupe(u8, key.name) catch {
             caches.lists.removeByPtr(gop.key_ptr);
+            caches.lists_guard.noteRemoval(&caches.lists);
             return;
         };
         const namespace: []const u8 = if (key.namespace.len == 0) "" else allocator.dupe(u8, key.namespace) catch {
             allocator.free(name);
             caches.lists.removeByPtr(gop.key_ptr);
+            caches.lists_guard.noteRemoval(&caches.lists);
             return;
         };
         gop.key_ptr.* = key;
@@ -1724,6 +1735,7 @@ fn sweepLists(caches: *QueryCaches, allocator: std.mem.Allocator) void {
     }
     for (gone.items) |key| {
         _ = caches.lists.remove(key);
+        caches.lists_guard.noteRemoval(&caches.lists);
         freeKeyStrings(allocator, key);
     }
     caches.lists_sweep_at = @max(16, 2 * caches.lists.count());
@@ -1734,6 +1746,19 @@ pub fn cachedLiveCollections(document: *runtime.Instance) usize {
     const maps = documentMaps(document) orelse return 0;
     const caches = maps.query_caches orelse return 0;
     return caches.lists.count();
+}
+
+/// The places of the table of `document`'s getElementsBy* lists (tests).
+pub fn listPlaces(document: *runtime.Instance) tombstones.SlotCounts {
+    const maps = documentMaps(document) orelse return .{};
+    const caches = maps.query_caches orelse return .{};
+    return tombstones.slotCounts(&caches.lists);
+}
+
+/// The places of the table of `document`'s named collections (tests).
+pub fn collectionPlaces(document: *runtime.Instance) tombstones.SlotCounts {
+    const maps = documentMaps(document) orelse return .{};
+    return tombstones.slotCounts(&maps.collections);
 }
 
 /// `document`'s parsed-selector cache, made on first use; null when it has

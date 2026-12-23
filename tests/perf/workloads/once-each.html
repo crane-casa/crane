@@ -1,0 +1,91 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>What a page does once for each element it makes</title>
+<!-- A page that builds its content makes an element and does one thing with it: a listener, a property of its own, a tree in it, a
+     read of a list it keeps. Every other row of the suite does its one thing to an element that is already there, again and again
+     (GitHub #945). An op is the element made (once.create is that alone), the one thing, and the end of both. -->
+<script src="../harness.js"></script>
+<body>
+<div id=root></div>
+<script>
+const root = document.getElementById('root'), nothing = () => {}, make = (name = 'div') => document.createElement(name);
+const row = (one, ops = 10000) => ({
+  ops,
+  setup() { this.sink = 0; },
+  run(n) { for (let i = 0; i < n; i++) if (one()) this.sink++; },
+  teardown() { root.textContent = ''; },
+});
+const svg = (name) => document.createElementNS('http://www.w3.org/2000/svg', name);
+const template = make('template'); template.innerHTML = '<div class=a><b>x</b></div>';
+customElements.define('x-plain', class extends HTMLElement {});
+customElements.define('x-lively', class extends HTMLElement { constructor() { super(); this.n = 1; } connectedCallback() { this.n++; } disconnectedCallback() { this.n++; } });
+const Plain = customElements.get('x-plain');
+perf.add('once.create', row(() => make()));
+// A listener, and what goes to it.
+perf.add('once.listener', row(() => { make().addEventListener('click', nothing); }));
+perf.add('once.listener-options', row(() => { make().addEventListener('click', nothing, { once: true, passive: true }); }));
+perf.add('once.onclick', row(() => { make().onclick = nothing; }));
+perf.add('once.click', row(() => { const e = make(); e.addEventListener('click', nothing); e.click(); }));
+perf.add('once.dispatch', row(() => { const e = make(); e.addEventListener('x', nothing); e.dispatchEvent(new Event('x')); }));
+perf.add('once.dispatch-custom', row(() => { const e = make(); e.addEventListener('x', nothing); e.dispatchEvent(new CustomEvent('x', { detail: 1, bubbles: true })); }));
+perf.add('once.composed-path', row(() => { const e = make(); e.addEventListener('x', (event) => { event.composedPath(); }); e.dispatchEvent(new Event('x')); }));
+// What a script keeps for it.
+perf.add('once.expando', row(() => { make().__x = 1; }));
+const map = new WeakMap();
+perf.add('once.weak-map', row(() => { map.set(make(), 1); }));
+// Its attributes.
+perf.add('once.set-attribute', row(() => { make().setAttribute('data-x', '1'); }));
+perf.add('once.class-name', row(() => { make().className = 'x'; }));
+perf.add('once.id', row(() => { make().id = 'x'; }));
+perf.add('once.aria', row(() => { make().ariaLabel = 'x'; }));
+perf.add('once.hidden', row(() => { make().hidden = true; }));
+perf.add('once.tab-index', row(() => { make().tabIndex = 0; }));
+perf.add('once.popover', row(() => { make().popover = 'auto'; }));
+perf.add('once.svg-attribute', row(() => { svg('rect').setAttribute('width', '10'); }));
+// What it has in it.
+perf.add('once.text', row(() => { make().textContent = 'x'; }));
+perf.add('once.inner-html', row(() => { make().innerHTML = '<b>x</b>'; }));
+perf.add('once.insert-html', row(() => { make().insertAdjacentHTML('beforeend', '<b>x</b>'); }));
+perf.add('once.outer-html', row(() => make().outerHTML));
+perf.add('once.append-child', row(() => { make().appendChild(make('b')); }));
+perf.add('once.append-text', row(() => { make().append('x'); }));
+perf.add('once.insert-remove', row(() => { const e = make(); root.appendChild(e); e.remove(); }));
+perf.add('once.fragment', row(() => { const f = document.createDocumentFragment(); f.appendChild(make()); f.appendChild(make()); make().appendChild(f); }));
+perf.add('once.shadow', row(() => { make().attachShadow({ mode: 'open' }); }));
+perf.add('once.shadow-html', row(() => { make().attachShadow({ mode: 'open' }).innerHTML = '<b>x</b>'; }));
+perf.add('once.template-clone', row(() => template.content.cloneNode(true)));
+perf.add('once.template-content', row(() => make('template').content));
+// Another node.
+perf.add('once.text-node', row(() => document.createTextNode('x')));
+perf.add('once.text-child-nodes', row(() => document.createTextNode('x').childNodes));
+perf.add('once.comment', row(() => document.createComment('x')));
+perf.add('once.empty-fragment', row(() => document.createDocumentFragment()));
+perf.add('once.svg', row(() => svg('g')));
+perf.add('once.clone', row(() => root.cloneNode(false)));
+perf.add('once.custom', row(() => make('x-plain')));
+perf.add('once.custom-new', row(() => new Plain()));
+perf.add('once.custom-lively', row(() => { const e = make('x-lively'); root.appendChild(e); e.remove(); }));
+// A control, a table, a link. (Not a select's options, a form's elements and a value that is written: what those cost in Chrome grows
+// with how many of them are alive.)
+perf.add('once.input-value', row(() => make('input').value === ''));
+perf.add('once.input-type', row(() => { make('input').type = 'checkbox'; }));
+perf.add('once.input-checked', row(() => { const e = make('input'); e.type = 'checkbox'; e.checked = true; }));
+perf.add('once.input-labels', row(() => make('input').labels));
+perf.add('once.table-rows', row(() => make('table').rows));
+perf.add('once.link-path', row(() => { const e = make('a'); e.href = '/x'; return e.pathname; }));
+perf.add('once.link-rel-list', row(() => { make('a').relList.add('noopener'); }));
+perf.add('once.part-add', row(() => { make().part.add('x'); }));
+perf.add('once.img-alt', row(() => { make('img').alt = 'x'; }));
+perf.add('once.canvas-width', row(() => make('canvas').width));
+// Who watches it.
+const sights = new IntersectionObserver(nothing), sizes = new ResizeObserver(nothing);
+perf.add('once.observe-mutations', row(() => { const o = new MutationObserver(nothing); o.observe(make(), { childList: true }); o.disconnect(); }));
+perf.add('once.observe-sight', row(() => { const e = make(); sights.observe(e); sights.unobserve(e); }));
+perf.add('once.observe-size', row(() => { const e = make(); sizes.observe(e); sizes.unobserve(e); }));
+// What it looks like.
+perf.add('once.computed-style', row(() => getComputedStyle(make())));
+perf.add('once.rect', row(() => make().getBoundingClientRect()));
+perf.add('once.rects', row(() => make().getClientRects()));
+perf.add('once.offset-width', row(() => make().offsetWidth === 0));
+perf.add('once.animate', row(() => { make().animate([{ opacity: 0 }, { opacity: 1 }], 100).cancel(); }, 4000));
+</script>

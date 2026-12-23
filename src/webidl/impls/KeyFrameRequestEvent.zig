@@ -1,56 +1,24 @@
 //! Implementation for KeyFrameRequestEvent interface
+//!
+//! https://w3c.github.io/webrtc-encoded-transform/#keyframerequestevent
 
-const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const KeyFrameRequestEvent = interfaces.KeyFrameRequestEvent;
+const dictionary_event = @import("dom").dictionary_event;
+const KeyFrameRequestEvent = @import("interfaces").KeyFrameRequestEvent;
 
 pub const State = KeyFrameRequestEvent.State;
+/// What the attributes are initialized to: the constructor takes a rid in a dictionary's place.
+const Members = struct { base: dictionaries.EventInit, rid: ?runtime.DOMString = null };
+pub const InternalState = dictionary_event.DictionaryEvent(KeyFrameRequestEvent, Members);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, rid: webidl.Opt(runtime.DOMString)) !void {
-    _ = instance;
-    _ = @"type";
-    _ = rid;
-    // TODO: Implement constructor logic with parameters
+    try InternalState.construct(instance, @"type", Members{ .base = .{}, .rid = if (rid.was_passed) rid.value else null });
 }
 
-/// Getter for rid
 pub fn get_rid(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .rid);
 }

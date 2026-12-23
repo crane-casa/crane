@@ -322,6 +322,15 @@ inline fn listsHoldEach(node: *const NodeBase, around: *const Around) void {
     if (around.document) |document| node_holds.TreeLists.holdEach(document);
 }
 
+/// `listsHoldEach` for one that takes out child after child of one tree: the lists are told of the first element.
+inline fn listsHoldEachOnce(node: *const NodeBase, around: *Around) void {
+    if (!around.seen.tree_lists) return;
+    listsHoldEach(node, around);
+    const bits = (around.document orelse return).documentBits();
+    around.seen.tree_lists = bits.tree_lists;
+    around.seen.detached_tree_lists = bits.detached_tree_lists;
+}
+
 /// "Insert" step 7 for `node`, just linked under `parent`, from the link to step 7.7: `node` and
 /// its shadow-including descendants are connected when `connected` (whether `parent` is, or is a
 /// document), its light subtree joins its tree scope's ID and named-property maps, the slot steps
@@ -1764,6 +1773,20 @@ pub const dropped_children = if (builtin.is_test) struct {
     }
 } else struct {};
 
+/// A test's count of how often `dropChildren` asked for what the children that go unseen have in common while it ran.
+pub const drops_asked = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the count its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var counter: hook.Hook(?*u64) = .init(null);
+
+    pub fn overrideForTest(count: *u64) @TypeOf(counter).Override {
+        return counter.overrideForTest(count);
+    }
+
+    inline fn ran() void {
+        if (counter.get()) |count| count.* += 1;
+    }
+} else struct {};
+
 /// "Replace all" step 5, "remove all parent's children, in tree order, with the suppress observers flag set", for a parent
 /// whose children go and nobody can tell how. False, and nothing changed, where somebody could.
 ///
@@ -1806,17 +1829,29 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
     const agents = inspector_probes.active();
     var dropped: refcount_teardown.Dropped = .{};
     defer dropped.end();
-    var asks: Unseen = .of(parent, connected, around.seen);
-    var styles = stylesOf(parent, &around);
+    // What the children that go unseen have in common is asked before the first of them, and again before the next one after a
+    // child that went by "remove", whose steps may have acted. A list of rows that somebody holds each never asks it.
+    var asks: Unseen = undefined;
+    var styles: ?style_engine.ChildList = null;
+    var asked = false;
+    var acted = false;
     while (parent.firstChild()) |child| {
-        listsHoldEach(child, &around);
-        asks.keyed = false;
-        const weight = asks.weigh(child) orelse {
-            // The rest are asked again after a step that acted.
-            try removeHeldMoving(child, true, .ended);
-            around = .of(parent);
+        if (child.subtree_holds == 0) {
+            // What was seen of the document stands until a step has acted.
+            if (acted and !asked) around = .of(parent);
+            listsHoldEachOnce(child, &around);
+        }
+        const held = child.subtree_holds != 0;
+        if (!held and !asked) {
             asks = .of(parent, connected, around.seen);
             styles = stylesOf(parent, &around);
+            asked = true;
+            if (builtin.is_test) drops_asked.ran();
+        }
+        const weight = (if (held) null else asks.weigh(child)) orelse {
+            try removeHeldMoving(child, true, .ended);
+            asked = false;
+            acted = true;
             continue;
         };
         if (builtin.is_test) dropped_children.ran();
@@ -1831,6 +1866,7 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
         if (node_steps.auditingNow()) auditDropped(child, parent, connected, &around);
         dropped.take(child, weight, document.counts);
     }
+    if (acted) around = .of(parent);
     if (children == .quiet) runQuietSteps(parent, .removed, &around);
     if (refcount.treeChecksOn()) refcount.checkAround(parent);
     return true;
@@ -1855,11 +1891,11 @@ const Unseen = struct {
         return .{ .parent = parent, .connected = connected, .seen = seen, .form_owners = of_document.form_owners_seen, .below = .init(parent, connected, false, null, seen) };
     }
 
-    /// What `child` and all below it weigh, when nobody can tell that they go: every node is one nothing was ever added to
-    /// (plain_teardown.untouched), and no removing step is for it. They are not connected from here on. Null, and nothing
-    /// changed, for any other.
+    /// What `child`, which nobody holds, and all below it weigh, when nobody can tell that they go: every node is one nothing was
+    /// ever added to (plain_teardown.untouched), and no removing step is for it. They are not connected from here on. Null, and
+    /// nothing changed, for any other. `keyed` is about this child from here on.
     fn weigh(self: *Unseen, child: *NodeBase) ?tree_teardown.Measure {
-        if (child.subtree_holds != 0) return null;
+        self.keyed = false;
         var weight: tree_teardown.Measure = .none;
         var node = child;
         while (self.ask(node, node == child)) |unseen| {

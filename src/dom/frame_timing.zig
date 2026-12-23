@@ -247,6 +247,12 @@ pub const FrameTimingInfo = struct {
     /// to "mark paint timing"): Blink's State::kRenderingFrame
     /// (animation_frame_timing_monitor.cc), the phase in which a promise
     /// resolver opens no script entry point (dom.script_timing).
+    ///
+    /// Of the frame, and not of its root: no frame ends between the two (GitHub
+    /// #187). What ends one is step 20 or 21, which end the phase too; a task's
+    /// end, and no task runs inside the rendering task; a pseudo-task's, which
+    /// begins only for a root with no frame; and a document that is hidden, by a
+    /// task of its own (dom.visibility_state).
     in_rendering_update: bool = false,
 
     pub const TaskSpan = struct { start_ns: i64, end_ns: i64 };
@@ -555,10 +561,10 @@ pub fn recordTaskStartTimeFound(document: *Instance, unsafe_task_start_ns: i64) 
 /// `unsafe_task_end_ns` and `document` - HTML 8.1.7.3 step 4.4, for a task
 /// whose document is `document`. `rendering_expected`: the user agent
 /// believes updating the rendering of `document`'s node navigable would have
-/// a visible effect - a frame is armed or its rendering task queued (the
-/// window event loop knows: src/browser/event_loop.zig `frameArmed`); with
-/// none, the frame ends with the task (step 7). Read-only when no frame
-/// timing info is active.
+/// a visible effect - its tab has a frame armed or its rendering task queued
+/// (src/browser/rendering.zig `renderingExpectedOf`); with none, the frame
+/// ends with the task (step 7). Read-only when no frame timing info is
+/// active.
 pub fn recordTaskEndTime(document: *Instance, unsafe_task_end_ns: i64, rendering_expected: bool) void {
     const state = runtime.BrowserScope.ofInstance(document).existingTable(.frame_timing, State) orelse return;
     if (state.active.items.len == 0) return;

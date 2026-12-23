@@ -19,8 +19,9 @@
 //!   and from then on V8 is asked about a name the form has. A name it has not is answered as before: React keeps its own
 //!   properties on every element it makes, a form's reads of them pass here, and V8 finds them itself after the no.
 //! - A property of the prototype chain hides the named one of an interface with a named setter and no
-//!   [LegacyOverrideBuiltIns] - a Storage - and V8 asks its interceptor before it looks there. So `storage.token` is the
-//!   generic steps' to answer, but most reads of a Storage are of its own members, `length`, `getItem`: names it has not.
+//!   [LegacyOverrideBuiltIns] - a Storage - and V8 asks its interceptor before it looks there. Most reads of a Storage are of
+//!   its own members, `length`, `getItem`: names it has not. Of one it has, `storage.token`, V8 is asked whether the object or
+//!   its chain has it too.
 //!
 //! The browsers: Blink's named getters are its generated ones over the same two V8 modes (bind_gen/interface.py), each
 //! read converting the name to an AtomicString and wrapping the result; WebKit's getOwnPropertySlot asks the collection,
@@ -47,15 +48,15 @@ const checks = builtin.mode == .debug;
 pub const Named = enum { answered, no_such_name, ask_generic };
 
 /// What the object's own answer for a name is to [[GetOwnProperty]]: the whole of it, by what V8 asked before (the module's
-/// comment); the whole of it unless an own property of script's has the name; or the whole of it only when it is no: what the
-/// object has may be hidden, and what it has not is not there whoever is asked.
-pub const Whole = enum { always, unless_own, when_no };
+/// comment); the whole of it unless an own property of script's has the name; or unless a property of its own or of its prototype
+/// chain does.
+pub const Whole = enum { always, unless_own, unless_there };
 
 /// `overrides` is [LegacyOverrideBuiltIns], `masks` whether V8 asks the interceptor before the object's own properties,
 /// `setter` whether the interface has a named setter.
 pub fn answers(comptime overrides: bool, comptime masks: bool, comptime setter: bool) Whole {
     if (!masks) return .always;
-    if (!overrides) return .when_no;
+    if (!overrides) return .unless_there;
     return if (setter) .always else .unless_own;
 }
 
@@ -82,13 +83,19 @@ pub inline fn answer(comptime Interface: type, comptime Definer: type, comptime 
         protocol_agents.countReadPath(isolate, "direct_named_misses");
         return .no_such_name;
     };
-    if (comptime whole == .when_no) return .ask_generic;
-    if (comptime whole == .unless_own) if (dom.node_base.ofState(state).child_facts.own_names) {
-        if (ffi.v8_PropertyCallbackInfo_HolderHasOwn(info, name)) return .no_such_name;
-    };
+    if (isHidden(whole, state, name, info)) return .no_such_name;
     if (!setValue(isolate, info, value)) return .ask_generic;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return .answered;
+}
+
+/// Whether a property that V8 has not looked for hides the name `name`, which the object whose State is `state` has.
+pub inline fn isHidden(comptime whole: Whole, state: anytype, name: *const ffi.Name, info: *const ffi.PropertyCallbackInfo) bool {
+    return switch (whole) {
+        .always => false,
+        .unless_own => dom.node_base.ofState(state).child_facts.own_names and ffi.v8_PropertyCallbackInfo_HolderHasOwn(info, name),
+        .unless_there => ffi.v8_PropertyCallbackInfo_HolderHasReal(info, name),
+    };
 }
 
 /// Answer the named interceptor's write of `value` to `name` that `info` is - [[Set]] (WebIDL 3.9.2) step 1.2, of the object
@@ -137,5 +144,5 @@ test "an object's answer is the whole answer unless script can have hidden the n
     // A form: an own property of script's.
     try testing.expectEqual(Whole.unless_own, answers(true, true, false));
     // A Storage: a property of the prototype chain, which a masking interceptor is asked before.
-    try testing.expectEqual(Whole.when_no, answers(false, true, true));
+    try testing.expectEqual(Whole.unless_there, answers(false, true, true));
 }

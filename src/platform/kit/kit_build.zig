@@ -140,6 +140,24 @@ pub fn linkTimeOptimization(target: std.Target) ?std.zig.LtoMode {
     };
 }
 
+/// Whether an unoptimized program for `target` is compiled with a section for
+/// each of its functions (GitHub #935). A list of the targets that need it.
+///
+/// The compiler writes all functions of a program into one section, and LLVM's
+/// assembler puts the distance into a call inside a section itself. An arm64
+/// call reaches 128 MiB either way, so once the unoptimized code of a program
+/// is larger than that, the compile ends with "fixup value out of range" and
+/// names no place. Between two sections a call is left to the linker, which
+/// puts a longer jump on the way where one is needed (LLD's range extension
+/// thunks).
+///
+/// - x86_64: no. A call reaches 2 GiB.
+/// - macOS: no. In Mach-O each function is a piece of its own to the linker,
+///   sections or not, and every call between two of them is left to it.
+pub fn sectionPerFunction(target: std.Target) bool {
+    return target.ofmt == .elf and target.cpu.arch == .aarch64;
+}
+
 /// -Dsystem-curl: the kit's system-library option, by name, and as a
 /// command-line flag (the root build's check-configure-cache configures with
 /// it).
@@ -640,6 +658,19 @@ test "the targets that are optimized at link time: x86_64 Linux, and no other th
     }) |expected| {
         const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
         try testing.expectEqual(expected.lto, linkTimeOptimization(target));
+    }
+}
+
+test "the targets whose unoptimized programs get a section for each function: arm64 ELF alone (GitHub #935)" {
+    const Expected = struct { target: []const u8, sections: bool };
+    for ([_]Expected{
+        .{ .target = "aarch64-linux-gnu.2.31", .sections = true },
+        .{ .target = "x86_64-linux-gnu.2.31", .sections = false },
+        .{ .target = "aarch64-macos.13.0", .sections = false },
+        .{ .target = "x86_64-macos.13.0", .sections = false },
+    }) |expected| {
+        const target = try std.zig.system.resolveTargetQuery(testing.io, try std.Target.Query.parse(.{ .arch_os_abi = expected.target }));
+        try testing.expectEqual(expected.sections, sectionPerFunction(target));
     }
 }
 

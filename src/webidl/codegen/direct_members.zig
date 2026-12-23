@@ -14,6 +14,9 @@
 //!     fn (node: *const NodeBase, index: u32) T                     an operation with one `unsigned long` argument
 //!     fn (node: *const NodeBase, options: dom.Omitted) T           an operation with one optional argument, called without it
 //!     fn (node: *const NodeBase, text: *dom.CallText, options: dom.Omitted) T   one with an optional argument after a string
+//!     fn (state: *const State, input: dom.CallBytes, options: dom.Omitted) T   one whose first argument is a buffer or a view of one
+//!     fn (object: *const runtime.Instance, data: dom.CallCharacters) T         one that reads its `DOMString`'s characters, not its text:
+//!                                                                  T writes itself where the binding has room (dom.CallCharacters)
 //!     fn (node: *const NodeBase, list: *dom.TextList) void         an operation with no argument whose result is a
 //!                                                                  `sequence<DOMString>`, which the member writes
 //!     fn (node: *NodeBase, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, flag: bool) void
@@ -110,12 +113,15 @@
 //! A CONSTRUCTOR whose one required argument is a string is answered so too when its interface is in `constructors`: its impl
 //! declares
 //!
-//!     fn (realm: runtime.Context, text: *dom.CallText) error{AskGeneric}!*runtime.Instance
+//!     fn (realm: runtime.Context, text: *dom.CallText, init: ?*const Init) error{AskGeneric}!*runtime.Instance
 //!
 //! `direct_constructor`, which makes the object the constructor steps make with no other argument passed, or answers
-//! `error.AskGeneric` with nothing made. The binding ties the object V8 made to it as the call's last step.
+//! `error.AskGeneric` with nothing made. The binding ties the object V8 made to it as the call's last step. `Init` is the
+//! dictionary its second, optional argument converts to, all of whose members are booleans, numbers and `any`s; null when it
+//! was not passed. What an `any` holds is lent for the call.
 //!
-//! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`) or
+//! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`),
+//! `dom.NewBytes`, of which the binding makes a new Uint8Array, a `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
 //! nothing, or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
 //! call, a result's from the node, whose bytes the binding hands to script before anything else runs. It is given
 //! nothing to make an object or run script with. A member with an
@@ -293,17 +299,19 @@ pub const entries = [_]Entry{
     of("NodeIterator", &.{ "root", "referenceNode", "pointerBeforeReferenceNode", "nextNode", "previousNode" }) ++
     of("XPathResult", &.{ "resultType", "numberValue", "stringValue", "booleanValue", "singleNodeValue", "invalidIteratorState", "snapshotLength", "iterateNext", "snapshotItem" }) ++
     // What a page asks of its window, its document, its history and its clock.
-    of("Window", &.{ "name", "innerWidth", "innerHeight", "outerWidth", "outerHeight", "screenX", "screenY", "screenLeft", "screenTop", "scrollX", "scrollY", "pageXOffset", "pageYOffset", "devicePixelRatio" }) ++
-    of("Document", &.{ "URL", "documentURI", "compatMode", "characterSet", "charset", "inputEncoding", "contentType", "referrer", "readyState", "title", "hidden", "visibilityState", "hasFocus" }) ++
+    of("Window", &.{ "name", "innerWidth", "innerHeight", "outerWidth", "outerHeight", "screenX", "screenY", "screenLeft", "screenTop", "scrollX", "scrollY", "pageXOffset", "pageYOffset", "devicePixelRatio", "location", "parent", "top", "length", "history", "navigation", "customElements", "event", "getSelection" }) ++
+    of("Document", &.{ "URL", "documentURI", "compatMode", "characterSet", "charset", "inputEncoding", "contentType", "referrer", "readyState", "title", "hidden", "visibilityState", "hasFocus", "defaultView", "getSelection" }) ++
     of("DocumentOrShadowRoot", &.{"activeElement"}) ++
-    of("History", &.{"length"}) ++
+    of("History", &.{ "length", "state" }) ++
     of("Performance", &.{ "now", "timeOrigin" }) ++
+    of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{"encode"}) ++ of("WindowOrWorkerGlobalScope", &.{ "atob", "btoa" }) ++
     of("MediaQueryList", &.{ "media", "matches" }) ++
     of("Location", &.{ "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash" }) ++
     of("Navigator", &.{"maxTouchPoints"}) ++
     of("NavigatorCookies", &.{"cookieEnabled"}) ++
     of("NavigatorID", &.{ "appCodeName", "appName", "appVersion", "platform", "product", "productSub", "userAgent", "vendor", "vendorSub", "oscpu" }) ++
     of("NavigatorOnLine", &.{"onLine"}) ++
+    of("CustomElementRegistry", &.{"get"}) ++
     // What a page reads of a form's controls.
     of("HTMLButtonElement", &.{ "form", "type" }) ++
     of("HTMLFieldSetElement", &.{"form"}) ++
@@ -339,10 +347,12 @@ pub const entries = [_]Entry{
     of("AnimationEvent", &.{ "animationName", "pseudoElement" }) ++
     of("CloseEvent", &.{"reason"}) ++
     of("CompositionEvent", &.{"data"}) ++
+    of("CustomEvent", &.{"detail"}) ++
     of("ErrorEvent", &.{ "message", "filename", "lineno", "colno" }) ++
     of("FocusEvent", &.{"relatedTarget"}) ++
     of("HashChangeEvent", &.{ "oldURL", "newURL" }) ++
     of("InputEvent", &.{ "data", "isComposing", "inputType" }) ++
+    of("MessageEvent", &.{"data"}) ++
     of("KeyboardEvent", &.{ "key", "code", "location", "ctrlKey", "shiftKey", "altKey", "metaKey", "repeat", "isComposing", "charCode", "keyCode" }) ++
     of("MouseEvent", &.{"relatedTarget"}) ++
     of("StorageEvent", &.{ "key", "oldValue", "newValue", "url", "storageArea" }) ++
@@ -419,13 +429,14 @@ const result_types = [_][]const u8{
     "i16",                                    "i32",                 "u32",
     "f64",                                    "DOMHighResTimeStamp", "*runtime.Instance",
     "runtime.DOMString",                      "runtime.USVString",   "CSSOMString",
-    "BooleanOrUnrestrictedDoubleOrDOMString", enumeration,
+    "BooleanOrUnrestrictedDoubleOrDOMString", enumeration,           "runtime.JSValue",
+    "WindowProxy",                            "EventOrUndefined",
 };
 
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
 /// The direct member of an operation that returns a union returns an object of it.
-const operation_result_types = [_][]const u8{ "boolean", "unsigned short", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined" };
+const operation_result_types = [_][]const u8{ "boolean", "unsigned short", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -484,7 +495,8 @@ pub fn setterStepsRefusal(attr: types.Attribute) ?[]const u8 {
 pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
-    if (refusedAttribute(op.extAttrs) != null) return "its extended attribute asks for a step the direct path does not run";
+    // [NewObject] says of an array of bytes what the binding does with a `dom.NewBytes`.
+    if (refusedAttribute(op.extAttrs)) |name| if (!std.mem.eql(u8, name, "NewObject") or !std.mem.eql(u8, op.idlType.type, "Uint8Array")) return "its extended attribute asks for a step the direct path does not run";
     // A second one, optional, after a string: the member's is the call that leaves it out.
     const one_more = op.arguments.len == 2 and op.arguments[1].optional and !op.arguments[1].variadic;
     if (dispatches(op)) return null;
@@ -492,10 +504,12 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         const argument = op.arguments[0];
         const plain = !argument.idlType.nullable and argument.extAttrs.len == 0;
         const string = takesText(argument) or (plain and isString(argument.idlType.type));
-        if (one_more and !string) return "it takes a second argument after one that is no string";
+        // Its member is given the bytes: TextDecoder.decode.
+        const buffer = plain and std.mem.eql(u8, argument.idlType.type, "AllowSharedBufferSource");
+        if (one_more and !string and !buffer) return "it takes a second argument after one that is neither a string nor a buffer";
         const index = plain and std.mem.eql(u8, argument.idlType.type, "unsigned long");
         // An optional argument's member is the call's that leaves it out, or is told so; one of any number is the call's that passes one.
-        const taken = if (argument.variadic) takesText(argument) or takesNodeOrText(argument) else argument.optional or takesNode(argument) or string or index;
+        const taken = if (argument.variadic) takesText(argument) or takesNodeOrText(argument) else argument.optional or takesNode(argument) or string or index or buffer;
         if (!taken) return "its argument is not optional, nor a `Node`, a string or an `unsigned long`, nor any number of `DOMString`s or of `(Node or DOMString)`s";
     } else if (op.arguments.len == 2) {
         const first = op.arguments[0];
@@ -707,7 +721,14 @@ test "an attribute that is a boolean, an integer, a node or a string can be a di
     var reactions = [_]types.ExtendedAttribute{.{ .name = "CEReactions" }};
     const plain: types.Attribute = .{ .name = "a", .idlType = .{ .type = "Node" }, .readonly = true };
     for (result_types) |name| try testing.expectEqual(@as(?[]const u8, null), refusal(plain, name));
-    try testing.expect(refusal(plain, "runtime.JSValue") != null);
+    // An event handler is looked for among its object's listeners.
+    try testing.expect(refusal(plain, "EventHandler") != null);
+    // A value that a script gave the object, `event.detail`, is answered; not one that a step of codegen's keeps for it, nor one that an
+    // operation makes.
+    const detail: types.Attribute = .{ .name = "detail", .idlType = .{ .type = "any" }, .readonly = true };
+    try testing.expectEqual(@as(?[]const u8, null), refusal(detail, "runtime.JSValue"));
+    try testing.expect(refusal(.{ .name = "detail", .idlType = .{ .type = "any" }, .extAttrs = &same_object }, "runtime.JSValue") != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "any" } }, 1) != null);
     try testing.expect(refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .static = true }, "bool") != null);
     try testing.expect(refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &same_object }, "*runtime.Instance") != null);
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "DOMString" }, .extAttrs = &reflect }, "runtime.DOMString"));
@@ -736,7 +757,7 @@ test "a [SameObject] attribute can be a direct member where its value is a node 
     const attributes = [_]types.Attribute{.{ .name = "target", .idlType = .{ .type = "Node" }, .readonly = true, .extAttrs = &same_object }};
     const node: Typed = .{ .answer = "*runtime.Instance" };
     try check("MutationRecord", &attributes, &.{}, &.{.{ .definer = "MutationRecord", .member = "target" }}, node);
-    try testing.expectError(error.DirectMember, check("MutationRecord", &attributes, &.{}, &.{.{ .definer = "MutationRecord", .member = "target" }}, Typed{ .answer = "runtime.JSValue" }));
+    try testing.expectError(error.DirectMember, check("MutationRecord", &attributes, &.{}, &.{.{ .definer = "MutationRecord", .member = "target" }}, Typed{ .answer = "EventHandler" }));
     try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "target" }}, node));
 }
 
@@ -788,6 +809,11 @@ test "an operation can be a direct member with no argument, a `Node`, a string o
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .extAttrs = &reactions }, 1));
     var new_object = [_]types.ExtendedAttribute{.{ .name = "NewObject" }};
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Element" }, .extAttrs = &new_object }, 1) != null);
+    // But for new bytes, which the binding makes an array of: TextEncoder.encode.
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "Uint8Array" }, .extAttrs = &new_object }, 1));
+    // The bytes of a buffer, with nothing after it or with something left out: TextDecoder.decode.
+    var buffer = [_]types.Argument{ .{ .name = "input", .idlType = .{ .type = "AllowSharedBufferSource" }, .optional = true }, .{ .name = "options", .idlType = .{ .type = "TextDecodeOptions" }, .optional = true } };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "USVString" }, .arguments = &buffer }, 1));
     // Two texts, one of them a union's member: setAttribute.
     var two = [_]types.Argument{ string[0], .{ .name = "value", .idlType = .{ .type = "TrustedTypeOrDOMString" } } };
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &two }, 1));
@@ -950,10 +976,10 @@ test "an entry is checked against its definer's own member, and one that names n
     };
     const list = [_]Entry{.{ .definer = "Box", .member = "nodeType" }};
     try check("Box", &attributes, &.{}, &list, Typed{ .answer = "u16" });
-    try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &list, Typed{ .answer = "runtime.JSValue" }));
+    try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &list, Typed{ .answer = "EventHandler" }));
     try check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "missing" }}, Typed{ .answer = "u16" });
     // A mixin's member is listed under the mixin, and checked there.
-    try check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "firstElementChild" }}, Typed{ .answer = "runtime.JSValue" });
+    try check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "firstElementChild" }}, Typed{ .answer = "EventHandler" });
     // Another definer's entries are not this one's.
     try check("Box", &attributes, &.{}, &.{.{ .definer = "Other", .member = "missing" }}, Typed{ .answer = "u16" });
 }

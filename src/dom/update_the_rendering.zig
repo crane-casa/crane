@@ -150,8 +150,8 @@ pub const Loop = struct {
     /// refresh grid of `realm`'s event loop: a document timeline's time
     /// before its document's first rendering opportunity.
     latest_refresh: ?*const fn (realm: runtime.Context) ?i64 = null,
-    /// Whether `document`'s event loop has a rendering opportunity armed or
-    /// its rendering task queued: Long Animation Frames §3.2.1 "record task
+    /// Whether `document`'s own tab has a rendering opportunity armed or its
+    /// rendering task queued: Long Animation Frames §3.2.1 "record task
     /// end time" step 7, "the user agent believes that updating the
     /// rendering of document's node navigable would have" a visible effect -
     /// for a task a script entry point or an event firing started

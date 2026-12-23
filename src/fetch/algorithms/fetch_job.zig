@@ -740,7 +740,11 @@ pub const FetchJob = struct {
     fn observeWillSend(self: *FetchJob) void {
         const o = self.observer() orelse return;
         if (self.depth == 0) if (o.bypass_cache) |bypass| {
-            if (bypass(o.context, self.request)) self.request.cache_mode = .no_store;
+            switch (bypass(o.context, self.request)) {
+                .none => {},
+                .no_store => self.request.cache_mode = .no_store,
+                .reload => self.request.cache_mode = .reload,
+            }
         };
         const will_send = o.will_send_request orelse return;
         const id = will_send(o.context, self.request);
@@ -796,13 +800,8 @@ pub const FetchJob = struct {
     pub fn promptFor(self: *FetchJob, head: *const NetworkResponse) Allocator.Error!?OwnedChallenge {
         if (self.network_request_is_preflight) return null;
         const found = (try http_fetch.wouldPrompt(self.allocator, self.params, self.networkOrCacheOptions(), head.status, head.headers)) orelse return null;
-        const origin = origins.serializedOriginOf(self.allocator, self.request.currentUrl()) catch |err| {
-            self.allocator.free(found.realm);
-            return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                else => null,
-            };
-        };
+        errdefer self.allocator.free(found.realm);
+        const origin = try origins.serializedOriginOf(self.allocator, self.request.currentUrl());
         return .{ .source = if (found.source == .proxy) .proxy else .server, .origin = origin, .realm = found.realm };
     }
 

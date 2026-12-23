@@ -201,7 +201,7 @@ pub const OfflineAudioCompletionEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_renderedBuffer = false, // OfflineAudioCompletionEventImpl.get_renderedBuffer is a NotImplemented stub
+        .get_renderedBuffer = @hasDecl(OfflineAudioCompletionEventImpl, "get_renderedBuffer"),
         .call_constructor = @hasDecl(OfflineAudioCompletionEventImpl, "call_constructor"),
     };
 };

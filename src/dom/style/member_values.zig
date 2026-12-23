@@ -34,7 +34,7 @@ pub fn inlineValue(element: *runtime.Instance, property: Property) Allocator.Err
     if (property == .longhand) {
         const declared = block.get(property.longhand) orelse return .initEmpty();
         if (css.properties.wordOf(property.longhand, declared.value)) |word| {
-            if (builtin.mode == .debug) try checkWord(block, property, word);
+            if (builtin.mode == .debug) try checkWord(element, block, property, word);
             return .initInterned(word);
         }
     }
@@ -73,10 +73,13 @@ pub fn answer(text: *const std.ArrayList(u8)) runtime.DOMString {
     return if (text.items.len == 0) .initEmpty() else .initInterned(text.items);
 }
 
-/// Debug builds: the word is what the declaration is serialized to.
-fn checkWord(block: *const DeclarationBlock, property: Property, word: []const u8) Allocator.Error!void {
-    var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(block.allocator);
-    try block.supportedValue(property, &out);
-    if (!std.mem.eql(u8, out.items, word)) invariant.fail(@src(), "a value's own word is not what it is serialized to");
+/// Debug builds: the word is what the declaration is serialized to. In the
+/// buffer of a member that answers no word: a read allocates nothing there
+/// either.
+fn checkWord(element: *runtime.Instance, block: *const DeclarationBlock, property: Property, word: []const u8) Allocator.Error!void {
+    var own: std.ArrayList(u8) = .empty;
+    defer own.deinit(block.allocator);
+    const text = bufferFor(element, block) orelse &own;
+    try block.supportedValue(property, text);
+    if (!std.mem.eql(u8, text.items, word)) invariant.fail(@src(), "a value's own word is not what it is serialized to");
 }

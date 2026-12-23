@@ -48,12 +48,38 @@ pub const Frames = struct {
     /// Navigables come and go (infra.tombstones).
     records_guard: @import("infra").tombstones.TombstoneGuard = .{},
     next_synthetic: u64 = 1,
+    /// The tabs' pages that the back/forward cache may show again, as they
+    /// were left: a restore gives a document its loader id and its inspector
+    /// group back. (A frame of such a page keeps its navigable, and so its
+    /// record above.)
+    kept: std.ArrayListUnmanaged(Kept) = .empty,
+    /// What the last commit in a tab did to its inspector groups.
+    turn: Turn = .{},
 
     const Record = struct {
         document: ?*anyopaque,
         generation: u64,
         loader: u64,
+        /// A tab's page: the number of its inspector group among the tab's
+        /// (Browser.inspectorGroup).
+        group: u16 = 0,
+        /// A frame's document: the execution context of its main world, 0
+        /// until the inspector knows it (contexts.zig).
+        context: i64 = 0,
+
+        fn is(self: Record, document: *anyopaque, generation: u64) bool {
+            return self.document == document and self.generation == generation;
+        }
     };
+
+    const Kept = struct { tab: u64, record: Record };
+
+    /// A commit in tab `tab`: its page has inspector group `shown` now, and
+    /// the page it left had `left`. The same one: the page that was left is
+    /// gone, and the next one goes on in its group. Else the left page is
+    /// kept by the back/forward cache in its group (`left_is_kept`), or the
+    /// tab's page is one that was kept so.
+    pub const Turn = struct { tab: u64 = 0, left: u16 = 0, shown: u16 = 0, left_is_kept: bool = false };
 
     pub fn init(allocator: Allocator) Frames {
         return .{ .allocator = allocator };
@@ -61,44 +87,116 @@ pub const Frames = struct {
 
     pub fn deinit(self: *Frames) void {
         self.records.deinit(self.allocator);
+        self.kept.deinit(self.allocator);
     }
 
-    /// A navigation committed `document` in `navigable` (the navigation
-    /// observer's `committed`): its loader id is the navigation's. Asked by
-    /// every session that hears the milestone: the same answer each time.
-    pub fn noteCommitted(self: *Frames, navigable_id: u64, document: *anyopaque, generation: u64, navigation_id: u64) void {
-        if (navigation_id == 0) {
-            // An initial about:blank: an id of its own, given once.
-            if (self.records.get(navigable_id)) |record| {
-                if (record.document == document and record.generation == generation) return;
-            }
-            self.records_guard.beforeInsert(&self.records);
-            self.records.put(self.allocator, navigable_id, .{ .document = document, .generation = generation, .loader = self.synthetic() }) catch {};
-            return;
+    /// `committed`, the navigation observer's for navigation
+    /// `navigation_id`, in `navigable_id`, a tab when `is_tab`: its document's
+    /// loader id is the navigation's - an initial about:blank's one of its
+    /// own, and a document's that the back/forward cache shows again the one
+    /// it had. The execution context that the document a frame left had, if
+    /// it had one.
+    pub fn noteCommitted(self: *Frames, navigable_id: u64, is_tab: bool, navigation_id: u64, committed: anytype) ?i64 {
+        const document = committed.document.document;
+        const generation = committed.document.generation;
+        const left = self.records.get(navigable_id);
+        // Another side of the Browser has told already.
+        if (left) |known| if (known.is(document, generation)) return null;
+        var record: Record = .{ .document = document, .generation = generation, .loader = 0 };
+        if (is_tab) {
+            if (left) |page| record.group = page.group;
+            // Its unload has kept the page that is left, or destroyed it.
+            const left_is_kept = left != null and isKept(left.?) and
+                if (self.kept.append(self.allocator, .{ .tab = navigable_id, .record = left.? })) |_| true else |_| false;
+            if (if (committed.restored) self.takeKept(navigable_id, document, generation) else null) |page| {
+                record = page;
+            } else if (left_is_kept) record.group = self.freeGroup(navigable_id);
+            self.turn = .{ .tab = navigable_id, .left = if (left) |page| page.group else 0, .shown = record.group, .left_is_kept = left_is_kept };
         }
+        if (record.loader == 0) record.loader = if (navigation_id == 0 or committed.restored) self.synthetic() else navigation_id;
         self.records_guard.beforeInsert(&self.records);
-        self.records.put(self.allocator, navigable_id, .{ .document = document, .generation = generation, .loader = navigation_id }) catch {};
+        self.records.put(self.allocator, navigable_id, record) catch {};
+        if (is_tab) return null;
+        const context = if (left) |known| known.context else 0;
+        return if (context != 0) context else null;
     }
 
-    /// The navigable is gone.
-    pub fn forget(self: *Frames, navigable_id: u64) void {
-        if (self.records.remove(navigable_id)) self.records_guard.noteRemoval(&self.records);
+    /// The main world of `bc`'s document, a frame's, has execution context
+    /// `context`.
+    pub fn noteContext(self: *Frames, bc: *BrowsingContext, context: i64) void {
+        _ = self.loaderOf(bc);
+        if (self.records.getPtr(bc.id)) |record| record.context = context;
+    }
+
+    /// Whether the back/forward cache keeps, or is about to keep, the page of
+    /// `record`. (The document is not read when its slot is another's now.)
+    fn isKept(record: Record) bool {
+        const document: *runtime.Instance = @ptrCast(@alignCast(record.document orelse return false));
+        return runtime.SlabAllocator.generationOf(document) == record.generation and dom.bfcache.isKept(document);
+    }
+
+    fn takeKept(self: *Frames, tab: u64, document: *anyopaque, generation: u64) ?Record {
+        for (self.kept.items, 0..) |page, i| {
+            if (page.tab == tab and page.record.is(document, generation)) return self.kept.orderedRemove(i).record;
+        }
+        return null;
+    }
+
+    /// A number that no kept page of `tab` has for its inspector group.
+    fn freeGroup(self: *const Frames, tab: u64) u16 {
+        var number: u16 = 0;
+        search: while (true) : (number += 1) {
+            for (self.kept.items) |page| if (page.tab == tab and page.record.group == number) continue :search;
+            return number;
+        }
+    }
+
+    /// The number of `tab`'s page's inspector group.
+    pub fn groupOf(self: *const Frames, tab: u64) u16 {
+        return if (self.records.get(tab)) |record| record.group else 0;
+    }
+
+    /// The pages that the back/forward cache has let go since, or every one
+    /// of the tab `gone`, are put out of `kept`: the inspector group of each,
+    /// one at a time, until null.
+    pub fn nextGone(self: *Frames, gone: ?u64) ?struct { tab: u64, group: u16 } {
+        for (self.kept.items, 0..) |page, i| {
+            if (isKept(page.record) and (gone == null or gone.? != page.tab)) continue;
+            _ = self.kept.orderedRemove(i);
+            return .{ .tab = page.tab, .group = page.record.group };
+        }
+        return null;
+    }
+
+    /// The navigable is gone. The execution context that its document had, a
+    /// frame's, if it had one.
+    pub fn forget(self: *Frames, navigable_id: u64) ?i64 {
+        const gone = self.records.fetchRemove(navigable_id) orelse return null;
+        self.records_guard.noteRemoval(&self.records);
+        return if (gone.value.context != 0) gone.value.context else null;
     }
 
     /// The loader id of `bc`'s active document.
     pub fn loaderOf(self: *Frames, bc: *BrowsingContext) u64 {
         const document = bc.getActiveDocument() orelse return 0;
         const generation = runtime.SlabAllocator.generationOf(@as(*runtime.Instance, @ptrCast(@alignCast(document))));
-        if (self.records.get(bc.id)) |record| {
-            if (record.document == document and record.generation == generation) return record.loader;
-        }
+        const known = self.records.get(bc.id);
+        if (known) |record| if (record.is(document, generation)) return record.loader;
         const loader = self.synthetic();
         self.records_guard.beforeInsert(&self.records);
-        self.records.put(self.allocator, bc.id, .{ .document = document, .generation = generation, .loader = loader }) catch {};
+        self.records.put(self.allocator, bc.id, .{ .document = document, .generation = generation, .loader = loader, .group = if (known) |record| record.group else 0 }) catch {};
         return loader;
     }
 
-    fn synthetic(self: *Frames) u64 {
+    /// The document that `bc` shows has another loader id from here: a frame
+    /// that stays at its initial about:blank (domains/page.zig `tellStays`).
+    pub fn renewLoader(self: *Frames, bc: *BrowsingContext) void {
+        _ = self.loaderOf(bc);
+        if (self.records.getPtr(bc.id)) |record| record.loader = self.synthetic();
+    }
+
+    /// A loader id that no navigation of the Browser's has.
+    pub fn synthetic(self: *Frames) u64 {
         defer self.next_synthetic += 1;
         return synthetic_bit | self.next_synthetic;
     }
@@ -106,7 +204,25 @@ pub const Frames = struct {
 
 /// The Browser's records, made on first use.
 pub fn of(browser: *host_bridge.Browser) ?*Frames {
-    return browser.scope.of(Frames) catch null;
+    return ofScope(browser.scope);
+}
+
+/// The records of the Browser whose scope is `scope`.
+pub fn ofScope(scope: *runtime.BrowserScope) ?*Frames {
+    return scope.of(Frames) catch null;
+}
+
+/// Whether `navigable` is a top-level traversable: a tab.
+pub fn isTab(scope: *runtime.BrowserScope, navigable_id: u64) bool {
+    const navigables = dom.browser_state.existingNavigablesIn(scope) orelse return false;
+    const bc = navigables.byId(navigable_id) orelse return false;
+    return bc.parent == null;
+}
+
+/// The inspector group that `tab`'s page has in the Browser of `scope`
+/// (contexts.zig).
+pub fn inspectorGroupOf(scope: *runtime.BrowserScope, tab: u64) u64 {
+    return host_bridge.Browser.inspectorGroup(tab, if (ofScope(scope)) |records| records.groupOf(tab) else 0);
 }
 
 /// CDP's loaderId (Network.LoaderId) for loader id `loader` of the session's

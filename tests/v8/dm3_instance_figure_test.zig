@@ -15,11 +15,13 @@
 //! 2. What a full collection found dead left V8's count in its PROLOGUE - for an incremental collection that is
 //!    when marking starts - not where the dead are known. The figure falls now at the end of marking, in the
 //!    collection's atomic pause, before V8 computes its next limits and before any finalizer runs.
-//! 3. What a young collection dropped was right to stay counted, and still does (the user's ruling of 2026-11-15,
-//!    after the first form of this batch took it out at the drop and four perf rows read 11% to 19% higher): in
-//!    Blink the object behind a dropped wrapper stays on the C++ heap until a full collection, and V8 counts it.
-//!    The record's share leaves the figure at the drop and is told to V8 as "dead since the last full collection"
-//!    until the next full collection forgets it.
+//! 3. What a young collection dropped stayed in V8's count until the next full collection. That is right for what V8
+//!    was told of: in Blink the object behind a dropped wrapper stays on the C++ heap until a full collection, and V8
+//!    counts it. The record's share leaves the figure at the drop and is told as "dead since the last full collection"
+//!    until the next full collection forgets it. But V8 was told of every instance as its wrapper was made, and most
+//!    die in the short collection after: 1.2 million events made and dropped had 24 full collections, and 2 in Chrome
+//!    160. Since lane node650 (GitHub #837's rule for nodes, #650) what an instance holds is as young as its wrapper:
+//!    V8 hears of what the next collection leaves, and of the rest nothing.
 //!
 //! The figure is read through the adapter's own reads (v8_Debug_WrappedInstanceBytes: the figure, and what V8
 //! holds of it) and V8's total (v8_Isolate_GetExternalMemory). The collections are V8's own. The file shares
@@ -261,49 +263,90 @@ test "what a full collection finds dead leaves V8's count inside the collection,
     try testing.expect(page.told() <= told_after);
 }
 
-test "what a young collection drops stays in what V8 is told until the next full collection, and leaves it there" {
-    // The user's ruling of 2026-11-15, after the first form of this batch was measured: a dead instance stays
-    // counted until the next full collection, as Blink's heap looks to V8. In Blink a young collection that drops
-    // a wrapper only clears the reference to it (BlinkRootsHandler::ResetRoot, Chromium 157 platform/heap/
-    // thread_state.cc:38-66): the object stays on V8's C++ heap, counted, until a full collection finds it dead,
-    // so a loop of short-lived objects asks for full collections at the rate of what it allocates. Crane frees
-    // the instance at the young collection; if its bytes left V8's count there too, nothing would ask for the
-    // full collection that sweeps what a dropped wrapper leaves in V8 itself (its pointer-table entry): four
-    // rows of the attributes page read 11% to 19% higher that way. So the record's share leaves the FIGURE at the
-    // drop (it is no live wrapper's), and stays in what V8 is TOLD - as "dead since the last full collection" -
-    // until the next full collection's weak processing, which forgets it with its own dead.
+/// A young-generation collection with no safe point after it, `n` times.
+fn minorGC(page: Page, n: u32) void {
+    const entered = page.enter();
+    defer page.leave(entered);
+    ffi.v8_test_Isolate_MinorGC(page.isolate(), n);
+}
+
+fn minorCollections(page: Page) !i64 {
+    const entered = page.enter();
+    defer page.leave(entered);
+    const counters = try protocol.diagnosticCounters(testing.allocator);
+    defer testing.allocator.free(counters);
+    for (counters) |counter| if (std.mem.eql(u8, counter.name, "minor_gc_count")) return counter.value;
+    return error.CounterMissing;
+}
+
+test "what a young collection takes with the objects made since the last one was never told to V8" {
     const page = try Page.open();
     defer page.close();
     const n = 20000;
-    const held = try page.heldBy(traced_shape);
+    inline for (.{ traced_shape, weak_shape }) |shape| {
+        const held = try page.heldBy(shape);
+        var attempt: usize = 0;
+        while (attempt < 4) : (attempt += 1) {
+            page.fullGC();
+            const base = page.figure();
+            const told_base = page.told();
+            try testing.expect(told_base < base + step);
+            const full_before = page.fullCollections();
+            var source: [200]u8 = undefined;
+            // Nothing keeps them: the next young collection takes each wrapper.
+            try page.run(try std.fmt.bufPrint(&source, "for (let i = 0; i < {d}; i++) void {s}; 0", .{ n, shape }));
+            page.safePoint();
+            const told_made = page.told();
+            minorGC(page, 2);
+            page.safePoint();
+            // A full collection meanwhile would have settled it all: read again.
+            if (page.fullCollections() != full_before) continue;
+            const left = page.figure() -| base;
+            std.debug.print("{d} dropped `{s}` of {d} B, no full collection: V8 held {d} B before them, {d} B once they were made, {d} B after the young collections; {d} B are still in the figure, {d} B counted as dead\n", .{ n, shape, held, told_base, told_made, page.told(), left, page.deadCounted() });
+            // Made and not yet collected: they wait. (V8's own young collections in the loop tell the few that lived.)
+            try testing.expect(told_made < told_base + n * held / 10 + step);
+            try testing.expect(left < n * held / 10);
+            // Gone, and V8 heard of nearly none of them.
+            try testing.expect(page.deadCounted() < n * held / 10);
+            try testing.expect(page.told() < told_base + n * held / 10 + step);
+            break;
+        } else {
+            std.debug.print("a full collection ran in each of {d} attempts: nothing was read\n", .{attempt});
+            return error.TestInconclusive;
+        }
+    }
+}
 
+test "what lived through a collection is told to V8, and stays told when a young one takes it, until the next full collection" {
+    const page = try Page.open();
+    defer page.close();
+    const n = 6000;
+    const held = try page.heldBy(traced_shape);
     var attempt: usize = 0;
     while (attempt < 4) : (attempt += 1) {
         page.fullGC();
         const base = page.figure();
-        const told_base = page.told();
-        try testing.expect(told_base < base + step);
         const full_before = page.fullCollections();
-        var source: [200]u8 = undefined;
-        // Nothing keeps them: V8 drops each wrapper in a young collection (an unmodified API object).
-        try page.run(try std.fmt.bufPrint(&source, "for (let i = 0; i < {d}; i++) void {s}; 0", .{ n, traced_shape }));
-        {
-            const entered = page.enter();
-            defer page.leave(entered);
-            ffi.v8_test_Isolate_MinorGC(page.isolate(), 2);
-        }
+        const minor_before = try minorCollections(page);
+        var source: [240]u8 = undefined;
+        try page.run(try std.fmt.bufPrint(&source, "globalThis.keep = []; for (let i = 0; i < {d}; i++) keep.push({s}); 0", .{ n, traced_shape }));
+        try testing.expect(page.figure() >= base + n * held);
+        // One young collection that keeps them: V8 hears of them at the safe point after it.
+        minorGC(page, 1);
         page.safePoint();
-        // A full collection V8 chose to run meanwhile would have forgotten them all: read again.
-        if (page.fullCollections() != full_before) continue;
-        const left = page.figure() -| base;
-        const dead = page.deadCounted();
-        std.debug.print("{d} dropped URLSearchParams of {d} B, no full collection: {d} B of {d} are still in the figure, {d} B are counted as dead, V8 holds {d} B\n", .{ n, held, left, n * held, dead, page.told() });
-        // All but the last few (made after the last young collection of the loop began) have left the figure...
-        try testing.expect(left < n * held / 10);
-        // ...and V8 still holds every one of them: the dropped ones as dead, the rest as live.
-        try testing.expect(dead >= n * held - n * held / 10);
-        try testing.expect(page.told() + step > base + n * held);
-
+        const told_kept = page.told();
+        // Dropped before they are old: the next young collection finds them dead - and no slot of the array that had them,
+        // which may be old itself by now, still names them.
+        try page.run("keep.fill(0); globalThis.keep = null; 0");
+        minorGC(page, 1);
+        page.safePoint();
+        // One of V8's own on the way made some of them old, or told of them all: read again.
+        if (page.fullCollections() != full_before or try minorCollections(page) != minor_before + 2) continue;
+        std.debug.print("{d} kept and dropped URLSearchParams of {d} B: V8 held {d} B of them while they lived, {d} B after a young collection took them, {d} B as dead\n", .{ n, held, told_kept -| base, page.told() -| base, page.deadCounted() });
+        try testing.expect(told_kept + step > base + n * held);
+        try testing.expect(page.figure() < base + n * held / 10);
+        try testing.expect(page.deadCounted() + step > n * held);
+        try testing.expect(page.told() + step > page.figure() + page.deadCounted());
         // The next full collection forgets the dead: V8 holds the figure again.
         page.fullGC();
         try testing.expectEqual(@as(u64, 0), page.deadCounted());
@@ -311,8 +354,31 @@ test "what a young collection drops stays in what V8 is told until the next full
         try testing.expect(page.told() < page.figure() + step);
         return;
     }
-    std.debug.print("a full collection ran in each of {d} attempts: nothing was read\n", .{attempt});
+    std.debug.print("a collection of V8's own ran in each of {d} attempts: nothing was read\n", .{attempt});
     return error.TestInconclusive;
+}
+
+test "no more than ExternalMemory.untold_most of what instances hold waits for a collection" {
+    const page = try Page.open();
+    defer page.close();
+    const most = runtime.gc.ExternalMemory.untold_most;
+    const held = try page.heldBy(weak_shape);
+    page.fullGC();
+    const collections = page.fullCollections();
+    var source: [240]u8 = undefined;
+    var round: usize = 0;
+    // Kept, a thousand at a time, until twice what may wait was made.
+    try page.run("globalThis.keep = []; 0");
+    while (round * 1000 * held < 2 * most) : (round += 1) {
+        try page.run(try std.fmt.bufPrint(&source, "for (let i = 0; i < 1000; i++) keep.push({s}); 0", .{weak_shape}));
+        page.safePoint();
+        try testing.expect(page.figure() -| page.told() <= most + 2 * step);
+    }
+    std.debug.print("{d} kept events of {d} B: the figure is {d} B, V8 holds {d} B; {d} full collections\n", .{ round * 1000, held, page.figure(), page.told(), page.fullCollections() - collections });
+    // Whatever collections V8 ran on the way, one more leaves nothing waiting.
+    minorGC(page, 1);
+    page.safePoint();
+    try testing.expect(page.figure() < page.told() + step);
 }
 
 test "a record takes out of the figure exactly what it put in" {

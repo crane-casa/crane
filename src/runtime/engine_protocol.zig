@@ -2444,9 +2444,10 @@ pub inline fn inspectorConnectWithState(agent: *Agent, group: InspectorGroup, ch
 /// What `session` would take up again in another agent
 /// (`inspectorConnectWithState`): its domains' state - what is enabled,
 /// breakpoints, settings - as the engine keeps it (V8: V8InspectorSession::
-/// state(), CBOR). OWNED by `allocator`. Runs no script: callable while the
-/// agent ends, its script stopped for good (GH #420: a crashed renderer's
-/// session).
+/// state(), CBOR, and beside it the breakpoints by URL, which V8 leaves to its
+/// embedder; GitHub #900). OWNED by `allocator`. Runs no script: callable
+/// while the agent ends, its script stopped for good (GH #420: a crashed
+/// renderer's session).
 pub inline fn inspectorSessionState(session: *InspectorSession, allocator: std.mem.Allocator) Error![]u8 {
     comptime gate(.inspector_protocol, "inspectorSessionState");
     return impl.inspectorSessionState(session, allocator);
@@ -4042,6 +4043,13 @@ pub inline fn borrowBufferSourceBytes(realm: Context, value: JSValue) ?[]const u
 /// WebIDL sequence<any>. OWNED slice of OWNED values.
 pub inline fn convertToSequence(realm: Context, value: JSValue, allocator: std.mem.Allocator) Error![]Owned {
     return impl.convertToSequence(realm, value, allocator);
+}
+
+/// WebIDL bigint: ToBigInt - a number is a TypeError, a boolean 0n or 1n, an
+/// object what its primitive value converts to. What script threw is left
+/// pending (ExceptionPending). OWNED.
+pub inline fn convertToBigInt(realm: Context, value: JSValue) Error!Owned {
+    return impl.convertToBigInt(realm, value);
 }
 
 /// A sequence of string pairs, each of exactly two (URLSearchParams, Headers

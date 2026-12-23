@@ -253,6 +253,38 @@ test "a hold recorded for a freed instance is not inherited by its slot's next o
     try std.testing.expect(wasFreed(second));
 }
 
+test "what waited for the wrapper of an object that is gone does not wait for the next one at its address" {
+    // An object that no script saw may be freed with something still waiting for its wrapper: an ErrorEvent keeps the error for
+    // its own, and `onerror` is given the error and not the event. The next object at the address is another one, and a
+    // constructor's (plain_object_wrap.zig `takeReceiver`) is wrapped with nothing to draw.
+    defer test_agent.close();
+    try setup();
+    const cache = test_cache.?;
+    const scope = runtime.BrowserScope.standalone().?;
+    inline for (.{ "a keep", "an edge" }, 0..) |what, case| {
+        errdefer std.debug.print("{s}\n", .{what});
+        const first = try unwrapped();
+        if (comptime case == 0) {
+            try v8.worker_realm.keepPlatformObjectAlive(first.instance);
+        } else {
+            const child = ffi.v8_Object_New(test_isolate.?) orelse return error.ObjectFailed;
+            try cache.deferEdge(first.instance, "error", @ptrCast(child));
+        }
+        try std.testing.expect(cache.wrapWaits(first.instance));
+        scope.slab.free(first.instance);
+        var next = try freed_slot.next(scope, first.instance);
+        defer next.release();
+        const second = try unwrapped();
+        try std.testing.expectEqual(first.instance, second.instance);
+        try std.testing.expect(!cache.wrapWaits(second.instance));
+        try std.testing.expect(!cache.constructedWaits(second.instance));
+        try wrap(second);
+        try std.testing.expect(!isStrong(second));
+        collect();
+        try std.testing.expect(wasFreed(second));
+    }
+}
+
 // The protocol's operations are the table's: `engine` here names the table,
 // so the facade is `protocol`.
 const protocol = @import("engine");

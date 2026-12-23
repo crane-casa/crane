@@ -254,6 +254,16 @@ pub fn get_tabIndex(instance: *runtime.Instance) anyerror!i32 {
     return direct_tabIndex(dom.node_base.ofState(instance.state));
 }
 
+/// Whether `name`, one in the HTML namespace, is one of `tags`: names of HTML's own table, each of which has ONE record for every element
+/// of that name with no prefix.
+inline fn isOneOf(name: *const dom.element_name.ElementName, comptime tags: []const []const u8) bool {
+    const intern = @import("html_core").tag_name_intern.internElementName;
+    inline for (tags) |tag| if (name == comptime intern(html_namespace, null, tag).?) return true;
+    if (name.is_static) return false;
+    inline for (tags) |tag| if (std.mem.eql(u8, name.local_name, tag)) return true;
+    return false;
+}
+
 /// `tabIndex`, a direct member (codegen/direct_members.zig).
 pub fn direct_tabIndex(element: *const dom.NodeBase) i32 {
     const data = element_data.ofElement(element);
@@ -271,11 +281,9 @@ pub fn direct_tabIndex(element: *const dom.NodeBase) i32 {
     // default to 0). Step 4: return -1.
     const namespace = data.namespaceSlice() orelse return -1;
     const name = data.localName();
-    if (std.mem.eql(u8, namespace, html_namespace)) {
-        inline for (.{ "a", "area", "button", "frame", "iframe", "input", "object", "select", "textarea" }) |tag| {
-            if (std.mem.eql(u8, name, tag)) return 0;
-        }
-        if (std.mem.eql(u8, name, "summary")) {
+    if (data.name.namespace == .html) {
+        if (isOneOf(data.name, &.{ "a", "area", "button", "frame", "iframe", "input", "object", "select", "textarea" })) return 0;
+        if (isOneOf(data.name, &.{"summary"})) {
             const parent = element.parent_node orelse return -1;
             const parent_data = element_data.ofNode(parent) orelse return -1;
             if (!std.mem.eql(u8, parent_data.namespaceSlice() orelse "", html_namespace) or

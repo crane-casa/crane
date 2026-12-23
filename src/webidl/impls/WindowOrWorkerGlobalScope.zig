@@ -175,12 +175,22 @@ pub fn call_atob(instance: *runtime.Instance, data: runtime.DOMString) anyerror!
     return html_core.base64_utility.atobBytes(instance.ctx.allocator, data.asSlice());
 }
 
+/// The binding's `atob()` of a String of characters below U+0100 (codegen direct_members.zig): another has one that base64 has not.
+pub fn direct_atob(_: *const runtime.Instance, data: dom.CallCharacters) error{AskGeneric}!html_core.base64_utility.Decoded {
+    return .{ .characters = data.characters };
+}
+
 /// Operation: btoa
 ///
 /// Spec: https://html.spec.whatwg.org/multipage/webappapis.html#dom-btoa
 pub fn call_btoa(instance: *runtime.Instance, data: runtime.DOMString) anyerror!runtime.DOMString {
     // Freed by the binding.
     return runtime.DOMString.initOwned(try html_core.base64_utility.btoa(instance.ctx.allocator, data.asSlice()));
+}
+
+/// The binding's `btoa()` of a String of characters below U+0100: of another it throws.
+pub fn direct_btoa(_: *const runtime.Instance, data: dom.CallCharacters) error{AskGeneric}!html_core.base64_utility.Encoded {
+    return .{ .characters = data.characters };
 }
 
 /// Operation: createImageBitmap(image, options) - HTML 8.11.2.
@@ -1522,10 +1532,11 @@ pub fn call_fetch(instance: *runtime.Instance, input: typedefs.RequestInfo, init
 
     // Step 4: If requestObject's signal is aborted, abort the fetch() call
     // with p, request, null, and the signal's abort reason, and return p.
-    const signal = try interfaces.Request.get_signal(request_object);
-    if (try interfaces.AbortSignal.get_aborted(signal)) {
+    // (Null: one that nothing can abort.)
+    const signal = fetch_objects.requestSignal(request_object);
+    if (signal) |given| if (try interfaces.AbortSignal.get_aborted(given)) {
         // The getter's result is a hold of ours; the Value takes its own.
-        const reason_value: engine.Owned = .{ .value = try interfaces.AbortSignal.get_reason(signal) };
+        const reason_value: engine.Owned = .{ .value = try interfaces.AbortSignal.get_reason(given) };
         defer reason_value.release();
         const reason = try realm.fromRuntime(reason_value.value);
         defer streams_js.dispose(reason);
@@ -1534,7 +1545,7 @@ pub fn call_fetch(instance: *runtime.Instance, input: typedefs.RequestInfo, init
         engine.rejectPromise(&capability, reason.value) catch {};
         if (fetch_objects.requestBodyStream(request_object)) |stream| fetch_body.cancelStream(realm, stream, reason);
         return p.take();
-    }
+    };
 
     // Steps 5-6: no ServiceWorkerGlobalScope exists here.
     // Steps 9-11 are added to requestObject's signal below, once the fetch -
@@ -1650,20 +1661,20 @@ pub fn call_fetch(instance: *runtime.Instance, input: typedefs.RequestInfo, init
 
     // Step 11: Add the abort steps to requestObject's signal. Without them
     // the call still settles; it just cannot be aborted.
-    if (abort_algorithms.add(signal, .{ .ctx = call, .run = Call.aborted })) {
+    if (signal) |given| if (abort_algorithms.add(given, .{ .ctx = call, .run = Call.aborted })) {
         // A signal the call could not keep is not followed (lane traceerr1),
         // as one whose abort steps could not be added: the call settles, and
         // cannot be aborted.
-        if (call.signal_pin.hold(signal)) |_| {
-            call.signal = signal;
-            call.signal_generation = runtime.SlabAllocator.generationOf(signal);
+        if (call.signal_pin.hold(given)) |_| {
+            call.signal = given;
+            call.signal_generation = runtime.SlabAllocator.generationOf(given);
         } else |err| {
-            abort_algorithms.remove(signal, call);
+            abort_algorithms.remove(given, call);
             std.log.scoped(.fetch).warn("fetch(): the signal not kept: {s}", .{@errorName(err)});
         }
     } else |err| {
         std.log.scoped(.fetch).warn("fetch(): abort steps not added: {s}", .{@errorName(err)});
-    }
+    };
 
     // Read the body to send. It may be read - and the fetch started, or p
     // rejected and the call freed - before this returns: `call` is not

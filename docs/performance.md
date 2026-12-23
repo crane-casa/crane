@@ -178,8 +178,17 @@ has to end right before the samples.)
 | `dom.event-ctor-dict` | `new Event('x', {bubbles, cancelable})` (a dictionary argument) | dict-loop |
 | `dom.set-get-attribute` | `setAttribute` then `getAttribute` | |
 | `dom.class-list` | `classList.toggle` | |
+| `dom.dataset` | `el.dataset.state = ...`, then two reads by name, over 16 elements in turn (GitHub #563) | |
 | `dom.first-class-list`, `dom.first-dataset`, `dom.first-attributes`, `dom.first-style`, `dom.first-child-nodes`, `dom.first-children`, `dom.first-by-tag`, `dom.first-by-class` | the first read of an object that an element keeps, on an element just made, with the end of both: `classList`, `dataset`, `attributes`, `style`, `childNodes`, `children`, `getElementsByTagName('b')`, `getElementsByClassName('x')` (GitHub #945; workloads/first-reads.html) | |
 | `dom.first-class-add`, `dom.first-dataset-set`, `dom.first-style-set` | the same with what the first read is mostly for: `classList.add('x')`, `dataset.x = '1'`, `style.color = 'red'` | |
+| `once.create` | `document.createElement('div')`: the others are this and one thing more, done to an element just made, with the end of both (GitHub #945; workloads/once-each.html) | |
+| `once.listener`, `once.listener-options`, `once.onclick`, `once.click`, `once.dispatch`, `once.dispatch-custom`, `once.composed-path` | a listener, one with options, `onclick`, and what is sent to an element that has just got one | |
+| `once.expando`, `once.weak-map` | a property of the page's own, and a place in a `WeakMap` | |
+| `once.set-attribute`, `once.class-name`, `once.id`, `once.aria`, `once.hidden`, `once.tab-index`, `once.popover`, `once.svg-attribute` | one attribute written, by its method or its property | |
+| `once.text`, `once.inner-html`, `once.insert-html`, `once.outer-html`, `once.append-child`, `once.append-text`, `once.insert-remove`, `once.fragment`, `once.shadow`, `once.shadow-html`, `once.template-clone`, `once.template-content` | one thing put into it, or it into the page and out again | |
+| `once.text-node`, `once.text-child-nodes`, `once.comment`, `once.empty-fragment`, `once.svg`, `once.clone`, `once.custom`, `once.custom-new`, `once.custom-lively` | another kind of node made | |
+| `once.input-value`, `once.input-type`, `once.input-checked`, `once.input-labels`, `once.table-rows`, `once.link-path`, `once.link-rel-list`, `once.part-add`, `once.img-alt`, `once.canvas-width` | a control, a table, a link, an image, and one read or write of it | |
+| `once.observe-mutations`, `once.observe-sight`, `once.observe-size`, `once.computed-style`, `once.rect`, `once.rects`, `once.offset-width`, `once.animate` | an observer of it, what it looks like, where it is, and an animation that is taken back | |
 | `dom.create-element-used` | `dom.create-element` in a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, and dropped objects wait for their end all the time (GitHub #650; workloads/used-page-nodes.html) | |
 | `dom.create-element-kinds-used` | the same with forty kinds of elements in turn | |
 | `dom.parse-walk-used` | an `innerHTML` of 1,000 elements and script's first look at each by `nextSibling`, in that page | |
@@ -410,6 +419,13 @@ has to end right before the samples.)
 | `xhr.loopback-small` | 1 KB from loopback through an asynchronous `XMLHttpRequest`, one after another: the XHR side of `fetch.loopback-small` (from crane/xw1-xhr-async-cost.html) | |
 | `url.anchor-href-set` | `a.href =` a URL: the URL parser through a reflected URL attribute (from crane/subtest-cost.html and throw-cost.html) | |
 | `url.anchor-search-get` | `a.search` over 16 anchors in turn (from crane/subtest-cost.html) | |
+| `url.construct` | `new URL(reference, base)` over eight references in turn, one with a space and an accent, and its `href` read (GitHub #829) | |
+| `url.search-params` | `new URL(url).searchParams.get(name)`: the query object made and its list read (GitHub #829) | |
+| `fetch.request-construct` | `new Request('/api/orders?page=' + n)` and its `url` read, as every `fetch()` makes one (GitHub #920) | |
+| `encoding.decode-view` | `decoder.decode(memory.subarray(from, to))` of eight short strings in turn, out of a WebAssembly memory (GitHub #906) | |
+| `encoding.encode-text` | `encoder.encode(text)` of eight short strings in turn (GitHub #906) | |
+| `encoding.base64-decode` | `atob(text)` of 60,000 bytes, as a page carries a font or a WebAssembly program | |
+| `encoding.base64-encode` | `btoa(text)` of the same 60,000 characters | |
 | `storage.local-set-get` | `localStorage.setItem` then `getItem` of one key, each value new (from crane/partition1-storage-blob-cost.html) | |
 | `storage.cookie-set-get` | `document.cookie =` a pair, then read back; the service worker container reached first, so the jar tells its manager of each change (from crane/sw1b9-cookie-cost.https.html) | |
 | `storage.local-set-listened` | `localStorage.setItem` with a same-origin srcdoc frame listening: a sample ends when the frame has its last `storage` event (from crane/bc2-storage-loop-cost.html) | |

@@ -1045,6 +1045,64 @@ fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
     }
 }
 
+/// Fail `check` for each compile that compiles one C file twice: two of its
+/// modules name it, or one does so twice (GitHub #899). With the same flags
+/// both have the same cache entry, and the compiler keeps a shared lock on the
+/// entry of every C file until it ends. When the file changed while another
+/// compile still had the entry, both look-ups wait to have it alone. The first
+/// gets it, compiles the file and keeps the entry; the second waits for its own
+/// process to end, and the build stands still, using no CPU. What two modules
+/// both need is a module that both import. Walks what the top-level steps
+/// reach. A library that the program links is a compile of its own.
+fn checkCFilesOncePerCompile(b: *std.Build, check: *std.Build.Step) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const compile = step.cast(std.Build.Step.Compile) orelse continue;
+        var modules: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+        var pending: std.ArrayList(*std.Build.Module) = .empty;
+        pending.append(b.allocator, compile.root_module) catch @panic("OOM");
+        // How often each file is named, and by which module first.
+        const Named = struct { times: usize, by: *std.Build.Module };
+        var files: std.StringArrayHashMapUnmanaged(Named) = .empty;
+        while (pending.pop()) |module| {
+            if ((modules.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
+            pending.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+            for (module.link_objects.items) |object| {
+                var one = [_][]const u8{""};
+                const root: std.Build.LazyPath, const names: []const []const u8 = switch (object) {
+                    .c_source_file => |c| .{ c.file, &one },
+                    .c_source_files => |c| .{ c.root, c.files },
+                    else => continue,
+                };
+                for (names) |name| {
+                    const entry = files.getOrPutValue(b.allocator, sourceFileName(b, root, name), .{ .times = 0, .by = module }) catch @panic("OOM");
+                    entry.value_ptr.times += 1;
+                }
+            }
+        }
+        for (files.keys(), files.values()) |file, named| if (named.times > 1) check.dependOn(&b.addFail(b.fmt(
+            "'{s}' compiles {s} {d} times, first for {s}: name it in one module that the others import (GitHub #899; the compiler waits for its own lock on the file's cache entry)",
+            .{ compile.name, file, named.times, moduleRootName(b, named.by) },
+        )).step);
+    }
+}
+
+/// `path` with `name` under it, as text that is the same for the same file.
+fn sourceFileName(b: *std.Build, path: std.Build.LazyPath, name: []const u8) []const u8 {
+    const under, const own = switch (path) {
+        .src_path => |p| .{ b.fmt("{f}", .{p.owner.root}), p.sub_path },
+        .dependency => |p| .{ b.fmt("{f}", .{p.dependency.builder.root}), p.sub_path },
+        .generated => |p| .{ b.fmt("generated {any}, {d} up", .{ p.index, p.up }), p.sub_path },
+        .relative => |p| .{ @tagName(p.base), p.sub_path },
+        .cwd_relative => |p| .{ "", p },
+    };
+    return b.pathJoin(&.{ under, own, name });
+}
+
 /// -Dstrip-tests: every test executable whose root module is its own is built
 /// without debug information, and its run is told so. A root that is also part
 /// of another program keeps its own: the graph's `interfaces` is
@@ -1073,6 +1131,25 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch) void {
         if (imported.contains(test_exe.root_module)) continue;
         test_exe.root_module.strip = true;
         run.addArg("--stripped");
+    }
+}
+
+/// Every unoptimized program of the build whose target needs it is compiled
+/// with a section for each of its functions (kit_build.zig
+/// `sectionPerFunction`, GitHub #935): the test executables, and the programs
+/// that share their code. Called once every program exists.
+fn giveFunctionsTheirSections(b: *std.Build) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const compile = step.cast(std.Build.Step.Compile) orelse continue;
+        const root = compile.root_module;
+        if ((root.optimize orelse .debug) != .debug) continue;
+        const target = root.resolved_target orelse continue;
+        if (kit_build.sectionPerFunction(target.result)) compile.link_function_sections = true;
     }
 }
 
@@ -8463,6 +8540,11 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(one_target_step);
         test_step.dependOn(&baseline_check.step);
     }
+    // No program compiles one C file twice (GitHub #899): part of the whole
+    // test run.
+    const c_files_step = b.step("check-c-files", "Check that no program compiles one C file twice, which can make a build wait for itself for ever (configures only; nothing is built)");
+    checkCFilesOncePerCompile(b, c_files_step);
+    if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) test_step.dependOn(c_files_step);
 
     // The kit's system library: whatever is built, its WebSocket check
     // runs with it, as the configure-time warning it replaces did - but for
@@ -8472,6 +8554,7 @@ pub fn build(b: *std.Build) void {
     };
 
     if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch);
+    giveFunctionsTheirSections(b);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
@@ -9359,9 +9442,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     const url_internal_path_mod = b.createModule(.{
         .root_source_file = b.path("src/url/internal/path.zig"),
         .target = target,
-        .imports = &.{
-            .{ .name = "infra", .module = infra_mod },
-        },
     });
 
     const url_blob_url_mod = b.createModule(.{
@@ -9389,23 +9469,18 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .target = target,
     });
     url_host_serializer_mod.addImport("host", url_internal_host_mod);
-    url_host_serializer_mod.addImport("infra", infra_mod);
 
     const url_path_serializer_mod = b.createModule(.{
         .root_source_file = b.path("src/url/serialization/url_path_serializer.zig"),
         .target = target,
     });
     url_path_serializer_mod.addImport("url_record", url_internal_url_record_mod);
-    url_path_serializer_mod.addImport("infra", infra_mod);
 
     const url_serializer_mod = b.createModule(.{
         .root_source_file = b.path("src/url/serialization/url_serializer.zig"),
         .target = target,
     });
     url_serializer_mod.addImport("url_record", url_internal_url_record_mod);
-    url_serializer_mod.addImport("path_serializer", url_path_serializer_mod);
-    url_serializer_mod.addImport("host_serializer", url_host_serializer_mod);
-    url_serializer_mod.addImport("infra", infra_mod);
 
     const url_basic_parser_mod = b.createModule(.{
         .root_source_file = b.path("src/url/parser/basic_url_parser.zig"),
@@ -9463,7 +9538,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .target = target,
     });
     url_form_parser_mod.addImport("infra", infra_mod);
-    url_form_parser_mod.addImport("percent_encoding", url_percent_encoding_mod);
 
     const url_form_serializer_mod = b.createModule(.{
         .root_source_file = b.path("src/url/form_urlencoded/serializer.zig"),
@@ -9479,26 +9553,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .root_source_file = b.path("src/url/validation.zig"),
         .target = target,
     });
-
-    const url_ipv4_serializer_mod = b.createModule(.{
-        .root_source_file = b.path("src/url/serialization/ipv4_serializer.zig"),
-        .target = target,
-        .imports = &[_]std.Build.Module.Import{
-            .{ .name = "infra", .module = infra_mod },
-        },
-    });
-
-    const url_ipv6_serializer_mod = b.createModule(.{
-        .root_source_file = b.path("src/url/serialization/ipv6_serializer.zig"),
-        .target = target,
-        .imports = &[_]std.Build.Module.Import{
-            .{ .name = "infra", .module = infra_mod },
-        },
-    });
-
-    // Add serializer dependencies to host_serializer (needed after ipv4/ipv6 serializers are defined)
-    url_host_serializer_mod.addImport("ipv4_serializer", url_ipv4_serializer_mod);
-    url_host_serializer_mod.addImport("ipv6_serializer", url_ipv6_serializer_mod);
 
     const url_ipv4_parser_mod = b.createModule(.{
         .root_source_file = b.path("src/url/parser/ipv4_parser.zig"),
@@ -9613,8 +9667,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     url_mod.addImport("ipv6_parser", url_ipv6_parser_mod);
     url_mod.addImport("idna", url_idna_mod);
     url_mod.addImport("host_parser", url_host_parser_mod);
-    url_mod.addImport("ipv4_serializer", url_ipv4_serializer_mod);
-    url_mod.addImport("ipv6_serializer", url_ipv6_serializer_mod);
     url_mod.addImport("helpers", url_helpers_mod);
     url_mod.addImport("origin", url_origin_mod_internal);
     url_mod.addImport("blob_url", url_blob_url_mod);

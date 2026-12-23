@@ -67,13 +67,14 @@ pub const InternalState = struct {
 
     /// history.state for the entry it was deserialized from: HTML "restore
     /// the history object state" keeps one value per entry, so reading it
-    /// twice gives the same object. Kept by an edge from the History's
-    /// wrapper (`state_slot`, engine.traceValue), never a root; false: the
-    /// next read deserializes the entry's state. (Every state ever
-    /// deserialized used to be held, as roots, until the History went: an
-    /// event or script that still holds an earlier one keeps it itself.)
+    /// twice gives the same object. A traced hold (`traceHeldNodes`), never
+    /// a root; `has_state` false: the next read deserializes the entry's
+    /// state. (Every state ever deserialized used to be held, as roots, until
+    /// the History went: an event or script that still holds an earlier one
+    /// keeps it itself.)
     state_entry: u64 = 0,
     has_state: bool = false,
+    state_value: engine.TracedValueHold = .null,
 
     /// How deeply this History's pushState()/replaceState() calls are
     /// nested: a navigate event handler that calls them fires another
@@ -82,13 +83,22 @@ pub const InternalState = struct {
     /// History on the thread let one page's nesting refuse another's calls.
     push_replace_depth: u32 = 0,
 
-    pub fn deinit(self: *InternalState) void {
-        _ = self;
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the collector keeps the state while the History is reached.
+    pub fn traceHeldNodes(history: *runtime.Instance, tracer: *engine.Tracer) void {
+        if (getInternal(history)) |internal| internal.state_value.trace(tracer);
+    }
+
+    /// Let the state go.
+    fn releaseState(self: *InternalState, history: *runtime.Instance) void {
+        self.has_state = false;
+        const held = self.state_value;
+        self.state_value = .null;
+        if (held != .traced) return;
+        // A History freed before script saw it is on its realm's list of owners without a wrapper.
+        engine.forgetUnwrappedTracedOwner(history);
+        held.release();
     }
 };
-
-/// Where a History keeps its state value.
-const state_slot: engine.TracedSlot = .{ .name = "state" };
 
 /// Get internal state from instance using shared accessor
 const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
@@ -156,10 +166,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
-        // A History freed before script saw it lets its state go.
-        if (internal.has_state) engine.forgetTracedChild(instance, state_slot);
-        internal.has_state = false;
-        internal.deinit();
+        internal.releaseState(instance);
         internal.allocator.destroy(internal);
         state.own._internal = null;
     }
@@ -252,16 +259,25 @@ pub fn get_state(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return (try stateValue(instance, internal, entry)).take();
 }
 
+/// `state`, a direct member (codegen direct_members.zig), of an entry whose state was read before: the History's own hold of it.
+pub fn direct_state(state: *const State) error{AskGeneric}!runtime.JSValue {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    if (!internal.has_state) return error.AskGeneric;
+    const navigable = activeNavigable(internal) orelse return error.AskGeneric;
+    const history = navigable.knownHistory() orelse return error.AskGeneric;
+    const entry = history.currentEntry(navigable.id) orelse return error.AskGeneric;
+    return if (entry.id == internal.state_entry) internal.state_value.value() else error.AskGeneric;
+}
+
 /// The deserialized state of `entry`, kept by `history` for as long as it is
 /// the entry: a hold of the caller's own.
 fn stateValue(history: *runtime.Instance, internal: *InternalState, entry: *joint_history.Entry) !engine.Owned {
-    if (internal.has_state and internal.state_entry == entry.id) {
-        if (engine.tracedValue(history, state_slot)) |value| return value;
-    }
+    if (internal.has_state and internal.state_entry == entry.id) return engine.retainValue(history.ctx, internal.state_value.value());
     // Restored in the History's relevant realm - its window's.
     const owned = try navigation_entries.deserialize(internal.window.?.ctx, entry.state);
     errdefer owned.release();
-    try engine.traceValueChecked(history, owned.value, state_slot);
+    internal.releaseState(history);
+    internal.state_value = try engine.keepValueTracedFor(history, history.ctx, owned.value);
     internal.state_entry = entry.id;
     internal.has_state = true;
     return owned;
@@ -533,9 +549,9 @@ fn initialDocumentAwaitsNavigation(window: *runtime.Instance, bc: *BrowsingConte
 /// document's declarative refresh comes due as (Document.refreshComesDue):
 /// "apply the reload history step" aborts the document once beforeunload
 /// lets it go on, as the navigate the refresh stands for does.
-fn reloadWindowForDeclarativeRefresh(window: *runtime.Instance) void {
+fn reloadWindowForDeclarativeRefresh(window: *runtime.Instance, of_meta: bool) void {
     const bc = @import("dom").browser_state.browsingContextOf(window) orelse return;
-    reloadNavigable(window, bc, .declarative_refresh);
+    reloadNavigable(window, bc, .{ .declarative_refresh = if (of_meta) .meta else .header });
 }
 
 /// dom.history_traversal: navigation.reload()'s borrowed serialized state.
@@ -575,8 +591,8 @@ fn resumeTraversalOfWindow(window: *runtime.Instance, step: u32) void {
 
 /// dom.history_traversal: the URL and history update steps for `window`'s
 /// document - committing an intercepted push or replace navigate event.
-/// `serialized` is BORROWED.
-fn urlAndHistoryUpdateOfWindow(window: *runtime.Instance, url: []const u8, serialized: ?joint_history.SerializedState, handling: joint_history.HistoryHandling) void {
+/// `serialized` is BORROWED. `opened`: for document.open().
+fn urlAndHistoryUpdateOfWindow(window: *runtime.Instance, url: []const u8, serialized: ?joint_history.SerializedState, handling: joint_history.HistoryHandling, opened: bool) void {
     const history_instance = interfaces.Window.get_history(window) catch return;
     const internal = getInternal(history_instance) orelse return;
     const bc = activeNavigable(internal) orelse return;
@@ -586,7 +602,7 @@ fn urlAndHistoryUpdateOfWindow(window: *runtime.Instance, url: []const u8, seria
     // both the old serialized state and the History object's cached value.
     const given: joint_history.SerializedState = serialized orelse active.state;
     const data = given.clone(internal.allocator) catch return;
-    urlAndHistoryUpdate(internal, bc, window, url, data, handling, serialized != null) catch |err| {
+    urlAndHistoryUpdate(internal, bc, window, url, data, handling, serialized != null, opened) catch |err| {
         log.debug("history: the URL and history update steps failed: {s}", .{@errorName(err)});
     };
 }
@@ -707,7 +723,7 @@ fn sharedPushReplaceState(instance: *runtime.Instance, data: runtime.JSValue, ur
     // Step 10: "Run the URL and history update steps given document and
     // newURL, with serializedData set to serializedData and historyHandling
     // set to historyHandling."
-    try urlAndHistoryUpdate(internal, still, window, new_url, serialized, handling, true);
+    try urlAndHistoryUpdate(internal, still, window, new_url, serialized, handling, true, false);
 }
 
 /// HTML "URL and history update steps" given the History's document and
@@ -725,6 +741,7 @@ fn urlAndHistoryUpdate(
     serialized: joint_history.SerializedState,
     handling: joint_history.HistoryHandling,
     restore_state: bool,
+    opened: bool,
 ) !void {
     // Step 4: "If document's is initial about:blank is true, then set
     // historyHandling to "replace"." - pushState() on an initial about:blank
@@ -766,7 +783,7 @@ fn urlAndHistoryUpdate(
         .replace => .replace,
     };
     const intercepted = @import("dom").navigation_api.takeInterceptedUrlChange(window, api_kind);
-    html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = new_url, .kind = if (intercepted) .intercept else switch (effective) {
+    html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = new_url, .kind = if (opened) .open else if (intercepted) .intercept else switch (effective) {
         .push => .push,
         .replace => .replace,
     } } } });
@@ -946,7 +963,7 @@ fn applySameDocumentEntry(window: *runtime.Instance, old_url: []const u8, entry:
     // event's commit resumed it (commit step 7.2, "traverse"; GitHub #533).
     if (@import("dom").browser_state.browsingContextOf(window)) |bc| {
         const intercepted = @import("dom").navigation_api.takeInterceptedUrlChange(window, .traverse);
-        html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = new_url, .kind = if (intercepted) .intercept else .traverse } } });
+        html_core.navigation.observer.notify(bc.navigables, .{ .navigable_id = bc.id, .event = .{ .same_document = .{ .url = new_url, .kind = if (intercepted) .intercept else .traverse, .traverses = true } } });
     }
     // 6.3: "Restore the history object state given document and entry."
     internal.has_state = false;

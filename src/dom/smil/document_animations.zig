@@ -484,6 +484,9 @@ fn markValuesDirty(node: *runtime.Instance) void {
     const state = documentState(document, false) orelse return;
     state.values_dirty = true;
     state.classes_dirty = true;
+    // An element that has a style of the animations' is read again: nothing
+    // of its own says that they changed, and the animation may be anywhere.
+    if (state.styles.items.len != 0 or state.computed.items.len != 0) if (style_hooks.engineOf(document)) |engine| engine.animatedOverrideStyleChanged();
     // animVal and a style ask for the values when they are read. A selector
     // asks nobody: the next frame gives the elements their classes.
     if (state.classes.items.len != 0 or animatesClass(node)) update_the_rendering.requestFrame(document);

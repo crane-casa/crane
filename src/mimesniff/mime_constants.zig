@@ -118,6 +118,46 @@ pub const VIDEO_AVI = mime_type.MimeType{
     .allocator = undefined,
 };
 
+pub const AUDIO_FLAC = mime_type.MimeType{
+    .type = &.{ 'a', 'u', 'd', 'i', 'o' },
+    .subtype = &.{ 'f', 'l', 'a', 'c' },
+    .parameters = empty_params,
+    .owned = false,
+    .allocator = undefined,
+};
+
+pub const AUDIO_AAC = mime_type.MimeType{
+    .type = &.{ 'a', 'u', 'd', 'i', 'o' },
+    .subtype = &.{ 'a', 'a', 'c' },
+    .parameters = empty_params,
+    .owned = false,
+    .allocator = undefined,
+};
+
+pub const VIDEO_MATROSKA = mime_type.MimeType{
+    .type = &.{ 'v', 'i', 'd', 'e', 'o' },
+    .subtype = &.{ 'm', 'a', 't', 'r', 'o', 's', 'k', 'a' },
+    .parameters = empty_params,
+    .owned = false,
+    .allocator = undefined,
+};
+
+pub const VIDEO_MP2T = mime_type.MimeType{
+    .type = &.{ 'v', 'i', 'd', 'e', 'o' },
+    .subtype = &.{ 'm', 'p', '2', 't' },
+    .parameters = empty_params,
+    .owned = false,
+    .allocator = undefined,
+};
+
+pub const APPLICATION_VND_APPLE_MPEGURL = mime_type.MimeType{
+    .type = &.{ 'a', 'p', 'p', 'l', 'i', 'c', 'a', 't', 'i', 'o', 'n' },
+    .subtype = &.{ 'v', 'n', 'd', '.', 'a', 'p', 'p', 'l', 'e', '.', 'm', 'p', 'e', 'g', 'u', 'r', 'l' },
+    .parameters = empty_params,
+    .owned = false,
+    .allocator = undefined,
+};
+
 pub const APPLICATION_OGG = mime_type.MimeType{
     .type = &.{ 'a', 'p', 'p', 'l', 'i', 'c', 'a', 't', 'i', 'o', 'n' },
     .subtype = &.{ 'o', 'g', 'g' },

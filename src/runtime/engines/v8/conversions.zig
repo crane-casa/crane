@@ -1718,7 +1718,7 @@ pub fn fromArgumentRead(
         if (bytes.len == 0) return &[_]u8{};
         // USVString (and ByteString, which shares the Zig type): lone
         // surrogates become U+FFFD.
-        replaceLoneSurrogates(bytes);
+        if (mayHoldSurrogate(bytes)) replaceLoneSurrogates(bytes);
         return bytes;
     }
     if (comptime type_info == .@"enum") {
@@ -1802,16 +1802,18 @@ pub inline fn quickArgument(
     return null;
 }
 
-/// Whether an operation argument of type `T` - a DOMString, a nullable or
-/// optional one, or a union whose String arm is a DOMString - may BORROW its
-/// string from the binding's frame (`borrowedArgument`). The binding frees
-/// every owned argument when the operation returns
+/// Whether an operation argument of type `T` - a DOMString or a USVString, a
+/// nullable or optional one, or a union whose String arm is one of them - may
+/// BORROW its string from the binding's frame (`borrowedArgument`). The
+/// binding frees every owned argument when the operation returns
 /// (interface.freeConvertedArg), so no impl keeps an argument's bytes past
 /// the call: one that keeps the string copies it, which
-/// tests/html/qperf1_binding_string_args_test.zig holds every storing
-/// operation it calls to. A USVString or ByteString (`[]const u8`) is not
-/// borrowed: its lone surrogates are rewritten in place and the binding
-/// frees its slice.
+/// tests/html/qperf1_binding_string_args_test.zig and
+/// bind621_borrowed_texts_test.zig hold the storing operations they call to.
+/// A USVString is a slice, which does not say whose it is: the binding frees
+/// one unless it stands in its frame (`standsIn`). A ByteString has the same
+/// Zig type, and is not borrowed (interface.argBorrows): its characters are
+/// checked against the value.
 pub fn argReadBorrows(comptime T: type) bool {
     return comptime blk: {
         const info = @typeInfo(T);
@@ -1819,25 +1821,38 @@ pub fn argReadBorrows(comptime T: type) bool {
         // A struct is webidl.Opt here: argReadBorrows is asked only of a type
         // argReadConverts admitted (interface.argBorrows), which probes it.
         if (info == .@"struct") break :blk argReadBorrows(@FieldType(T, "value"));
-        if (T == runtime.DOMString) break :blk true;
+        if (T == runtime.DOMString or T == []const u8) break :blk true;
         if (T == typedefs.BufferSource or T == typedefs.ArrayBufferView or T == typedefs.AllowSharedBufferSource) break :blk false;
         if (info == .@"union" and info.@"union".tag_type != null) {
             const arm = unionStringArm(T) orelse break :blk false;
-            break :blk @FieldType(T, arm) == runtime.DOMString;
+            break :blk @FieldType(T, arm) == runtime.DOMString or @FieldType(T, arm) == []const u8;
         }
         break :blk false;
     };
 }
 
+/// Whether `argument` (`argReadBorrows`), converted by a call that had `buffer` for its text, is a slice of it: nothing to free. A
+/// DOMString says so itself (`.interned`).
+pub inline fn standsIn(comptime T: type, argument: T, buffer: []const u8) bool {
+    const info = @typeInfo(T);
+    if (comptime T == runtime.DOMString) return false;
+    if (comptime T == []const u8) return @intFromPtr(argument.ptr) -% @intFromPtr(buffer.ptr) < buffer.len;
+    if (comptime info == .optional) return if (argument) |one| standsIn(info.optional.child, one, buffer) else false;
+    // webidl.Opt.
+    if (comptime info == .@"struct") return argument.was_passed and standsIn(@FieldType(T, "value"), argument.value, buffer);
+    const arm = comptime unionStringArm(T).?;
+    return std.meta.activeTag(argument) == @field(std.meta.Tag(T), arm) and standsIn(@FieldType(T, arm), @field(argument, arm), buffer);
+}
+
 /// An argument of type `T` (`argReadBorrows`) that is a String which fit
 /// `buffer`, as a DOMString that BORROWS `buffer`'s bytes (`.interned`: the
-/// binding frees nothing of it) - Gecko's binding_detail::FakeString
-/// (dom/bindings/FakeString.h), a string argument on the binding's stack
-/// with no heap copy. `buffer` must live until the operation's result is
-/// converted: the caller's frame owns it (interface.callMethodWithArgs).
-/// Null for any other value (not a String, too long, a null or undefined):
-/// `fromArgumentRead` converts it as before.
-pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []const u8) ?T {
+/// binding frees nothing of it) or a USVString that is a slice of them -
+/// Gecko's binding_detail::FakeString (dom/bindings/FakeString.h), a string
+/// argument on the binding's stack with no heap copy. `buffer` must live
+/// until the operation's result is converted: the caller's frame owns it
+/// (interface.callMethodWithArgs). Null for any other value (not a String,
+/// too long, a null or undefined): `fromArgumentRead` converts it as before.
+pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []u8) ?T {
     if (read.kind != .string or !read.fits) return null;
     const info = @typeInfo(T);
     if (comptime info == .optional) {
@@ -1852,6 +1867,12 @@ pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []c
         if (read.length <= 0) return runtime.DOMString.empty;
         return runtime.DOMString.initInterned(buffer[0..@intCast(read.length)]);
     }
+    if (comptime T == []const u8) {
+        if (read.length <= 0) return &[_]u8{};
+        const text = buffer[0..@intCast(read.length)];
+        if (mayHoldSurrogate(text)) replaceLoneSurrogates(text);
+        return text;
+    }
     if (comptime info == .@"union") {
         const arm = comptime unionStringArm(T).?;
         const converted = borrowedArgument(@FieldType(T, arm), read, buffer) orelse return null;
@@ -1860,10 +1881,25 @@ pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []c
     @compileError("borrowedArgument: not an argReadBorrows type: " ++ @typeName(T));
 }
 
+/// Whether the WTF-8 `text` has the byte that a surrogate begins with, as few texts have: Hangul does too, and some more.
+inline fn mayHoldSurrogate(text: []const u8) bool {
+    const Block = @Vector(16, u8);
+    const lead: Block = @splat(0xED);
+    if (text.len < 16) {
+        for (text) |byte| if (byte == 0xED) return true;
+        return false;
+    }
+    var at: usize = 0;
+    const last = text.len - 16;
+    while (at < last) : (at += 16) if (@reduce(.Or, @as(Block, text[at..][0..16].*) == lead)) return true;
+    return @reduce(.Or, @as(Block, text[last..][0..16].*) == lead);
+}
+
 /// A String argument's WTF-8, copied into an allocation the caller owns: from
 /// `buffer` when it fit, else read again straight into one of its length.
 fn argumentStringBytes(allocator: std.mem.Allocator, info: *const v8.FunctionCallbackInfo, index: c_int, read: *const ArgumentRead, buffer: []const u8) ConversionError![]u8 {
     if (read.length <= 0) return @constCast(&[_]u8{});
+    @import("protocol_agents.zig").countReadPath(@import("v8_layout.zig").isolateOf(info), "argument_text_copies");
     const length: usize = @intCast(read.length);
     if (read.fits) return try allocator.dupe(u8, buffer[0..length]);
     const bytes = try allocator.alloc(u8, length);
@@ -2692,6 +2728,65 @@ pub fn dictionaryArgument(
         return T.passed(try dictionaryFrom(D, Interface, allocator, &reader, 0));
     }
     return dictionaryFrom(D, Interface, allocator, &reader, 0);
+}
+
+/// Room for what `plainDictionaryArgument` reads of a dictionary of type `T`.
+pub fn PlainReads(comptime T: type) type {
+    return [dictionaryMemberCount(T)]v8.MemberRead;
+}
+
+/// Argument `index` of the call as its dictionary type `T`, for a caller that has done nothing yet: null, and nothing done,
+/// for an argument the page's script may run for, or that may be refused (v8_FunctionCallbackInfo_ReadPlainDictionary).
+/// Booleans, numbers, `any`s, enumerations and members of an interface type convert here; an object that gives a member of
+/// another type - a text, a list, a function - is answered null, as is one that gives a string that is none of an
+/// enumeration's values, a number out of its range, an object of another interface or an isolated world's, or that lacks a
+/// required member. An `any` member's value is lent, its handle's word in `reads`: good as long as both the call and `reads`.
+pub fn plainDictionaryArgument(comptime T: type, info: *const v8.FunctionCallbackInfo, index: c_int, reads: *PlainReads(T)) ?T {
+    if (!v8.v8_FunctionCallbackInfo_ReadPlainDictionary(info, index, &DictionaryTable(T).dictionary, reads)) return null;
+    return plainDictionaryFrom(T, v8.v8_layout.isolateOf(info), reads, 0) catch null;
+}
+
+/// The enumeration that dictionary member `field` is of, or null: a nullable one is none, whose null is a value.
+fn enumerationOf(comptime T: type, comptime field: Zig017Field) ?type {
+    const Payload = if (@typeInfo(field.type) == .optional) @typeInfo(field.type).optional.child else field.type;
+    return if (@typeInfo(Payload) == .@"enum" and !isNullableMember(T, field.name)) Payload else null;
+}
+
+inline fn plainDictionaryFrom(comptime T: type, isolate: *v8.Isolate, reads: [*]v8.MemberRead, comptime first: usize) error{AskGeneric}!T {
+    var result: T = undefined;
+    inline for (comptime dictionaryMemberOrder(T), 0..) |field, field_index| {
+        const at = first + comptime dictionaryMemberOffset(T, field_index);
+        if (comptime isInheritedDictionaryField(field)) {
+            @field(result, field.name) = try plainDictionaryFrom(field.type, isolate, reads, at);
+            continue;
+        }
+        const read = &reads[at];
+        const out = &@field(result, field.name);
+        if (read.state == .undefined) {
+            if (comptime isRequiredMember(field)) return error.AskGeneric;
+            if (comptime !isRequiredMember(field)) out.* = comptime memberDefault(field);
+        } else if (comptime scalarMemberRead(T, field) != .none) {
+            // A state of its kind: what refuses it is its range alone.
+            out.* = scalarMemberFrom(T, field, read.*) catch return error.AskGeneric;
+            if (comptime isRestrictedMember(T, field.name)) requireFinite(field.type, out.*) catch return error.AskGeneric;
+        } else if (comptime isAnyMember(T, field.name)) {
+            out.* = switch (read.state) {
+                .null => runtime.JSValue.jsNull,
+                .false, .true => runtime.JSValue.fromBoolean(read.state == .true),
+                .number => runtime.JSValue.fromNumber(read.value.number),
+                else => .{ .handle = .{ .ptr = @ptrCast(&read.value.lent) } },
+            };
+        } else if (comptime enumerationOf(T, field)) |E| {
+            if (read.state != .lent) return error.AskGeneric;
+            const text = v8.v8_layout.oneByteText(read.value.lent) orelse return error.AskGeneric;
+            out.* = enumFromIdlValue(E, text) orelse return error.AskGeneric;
+        } else if (comptime memberInterface(T, field.name)) |Interface| {
+            if (read.state != .lent) return error.AskGeneric;
+            const object = @import("direct_members.zig").lentObject(Interface, isolate, read.value.lent) orelse return error.AskGeneric;
+            out.* = if (comptime isOptValue(field.type)) .passed(object) else object;
+        } else return error.AskGeneric;
+    }
+    return result;
 }
 
 /// WebIDL 3.2.18 step 4: dictionary `T` from the members `reader` reads, its

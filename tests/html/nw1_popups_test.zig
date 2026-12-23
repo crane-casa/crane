@@ -96,13 +96,13 @@ fn popupOutlivesOpenersLoad() !void {
     // The popup lives on, and its opener is the navigable's WindowProxy -
     // the new Window.
     try expectEval(page, "[heldPopup.closed, heldPopup.marker, heldPopup.opener === window].join()", "false,popup,true");
-    // Its first document replaces its initial about:blank one and keeps the
-    // Window (step 6); the next needs a new realm, made from the popup's own
-    // current one - nothing of its opener's old realm is read.
+    // The document that replaces the about:blank it stayed at needs a new
+    // realm (GitHub #889), and so does the next: each is made from the
+    // popup's own current one - nothing of its opener's old realm is read.
     try page.runScript("heldPopup.location.href = 'javascript:\"<p id=p>next</p>\"';");
     try until(browser, "heldPopup.document.getElementById('p') !== null");
-    try expectEval(page, "typeof heldPopup.marker", "string");
-    try page.runScript("heldPopup.location.href = 'javascript:\"<p id=q>after</p>\"';");
+    try expectEval(page, "[typeof heldPopup.marker, heldPopup.opener === window].join()", "undefined,true");
+    try page.runScript("heldPopup.marker = 'next'; heldPopup.location.href = 'javascript:\"<p id=q>after</p>\"';");
     try until(browser, "heldPopup.document.getElementById('q') !== null");
     try expectEval(page, "[typeof heldPopup.marker, heldPopup.opener === window].join()", "undefined,true");
 }

@@ -143,7 +143,7 @@ test "GH321: telling the engine the same storage twice adds nothing, and an obje
     try testing.expect(wrapper_cache.instanceHeldBytes(bare) > nodes * link_bytes);
 }
 
-test "GH321: dropping large live lists makes the engine collect" {
+test "GH321: a page that asks for large live lists and drops them keeps few of their arrays" {
     var page = try fixture.Page.make();
     defer page.end();
     try fixture.ok(page.realm, make("i", "e.className = 'c'"));
@@ -151,19 +151,26 @@ test "GH321: dropping large live lists makes the engine collect" {
 
     // 8,000 lists of the same 1,000 elements, each for a spelling of the
     // class's name no one asked before (the white space after it), read once
-    // and dropped: over 128 MB of arrays, and about 5 MB of what V8 was told
-    // before. V8 has a limit of its own for memory an embedder tells it (64
-    // MB before a first full collection): told the arrays, it collects
-    // before the page is done.
+    // and dropped: 128 MB of arrays, on 2 MB of V8's own heap. A young
+    // collection takes them, and V8 hears of an array at the first one its
+    // list outlives; of what is made between two collections past
+    // `untold_most` it hears at once (node650, GitHub #650), and has a limit
+    // of its own for what an embedder tells it: 64 MB before a first full
+    // collection. So never more than the two waits.
+    const most = runtime.gc.ExternalMemory.untold_most + 64 * 1024 * 1024;
+    comptime std.debug.assert(8_000 * nodes * link_bytes > most + most / 4);
     const before = try fullCollections();
-    for (0..40) |_| try fixture.ok(page.realm,
-        \\for (let i = 0; i < 200; i++) {
-        \\  const name = 'c' + (++asked).toString(2).replace(/0/g, ' ').replace(/1/g, '\t');
-        \\  if (document.getElementsByClassName(name).length !== 1000) throw new Error(name);
-        \\}
-        \\'ok'
-    );
-    const ran = try fullCollections() - before;
-    std.debug.print("GH321: 8,000 dropped lists of {d} elements: V8 ran {d} full collections, {d} B are still behind live wrappers\n", .{ nodes, ran, try figure() });
-    try testing.expect(ran >= 1);
+    var peak: u64 = 0;
+    for (0..40) |_| {
+        try fixture.ok(page.realm,
+            \\for (let i = 0; i < 200; i++) {
+            \\  const name = 'c' + (++asked).toString(2).replace(/0/g, ' ').replace(/1/g, '\t');
+            \\  if (document.getElementsByClassName(name).length !== 1000) throw new Error(name);
+            \\}
+            \\'ok'
+        );
+        peak = @max(peak, try figure());
+    }
+    std.debug.print("GH321: 8,000 dropped lists of {d} elements: V8 ran {d} full collections, never more than {d} B were behind live wrappers\n", .{ nodes, try fullCollections() - before, peak });
+    try testing.expect(peak < most);
 }

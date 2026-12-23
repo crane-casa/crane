@@ -196,8 +196,7 @@ pub const History = struct {
     }
 
     pub fn get_state(instance: *runtime.Instance) anyerror!runtime.JSValue {
-        if (comptime !implemented.get_state) @compileError("HistoryImpl declares no get_state: History.state is not implemented");
-        return try HistoryImpl.get_state(instance);
+        return if (comptime @hasDecl(HistoryImpl, "get_state")) try HistoryImpl.get_state(instance) else try @import("dom").direct_getter.value(runtime.JSValue, instance, direct_state);
     }
 
     pub fn call_forward(instance: *runtime.Instance) anyerror!void {
@@ -231,6 +230,7 @@ pub const History = struct {
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
     pub const direct_length = HistoryImpl.direct_length;
+    pub const direct_state = HistoryImpl.direct_state;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
@@ -240,7 +240,7 @@ pub const History = struct {
         .get_length = true,
         .get_scrollRestoration = @hasDecl(HistoryImpl, "get_scrollRestoration"),
         .set_scrollRestoration = @hasDecl(HistoryImpl, "set_scrollRestoration"),
-        .get_state = @hasDecl(HistoryImpl, "get_state"),
+        .get_state = true,
         .call_forward = @hasDecl(HistoryImpl, "call_forward"),
         .call_replaceState = @hasDecl(HistoryImpl, "call_replaceState"),
         .call_pushState = @hasDecl(HistoryImpl, "call_pushState"),

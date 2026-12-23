@@ -1290,8 +1290,7 @@ pub const Window = struct {
 
     /// Extended attributes: [PutForwards=href], [LegacyUnforgeable]
     pub fn get_location(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_location) @compileError("WindowImpl declares no get_location: Window.location is not implemented");
-        return try WindowImpl.get_location(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_location")) try WindowImpl.get_location(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_location);
     }
 
     /// Extended attributes: [PutForwards=href], [LegacyUnforgeable]
@@ -1306,14 +1305,12 @@ pub const Window = struct {
     }
 
     pub fn get_history(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_history) @compileError("WindowImpl declares no get_history: Window.history is not implemented");
-        return try WindowImpl.get_history(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_history")) try WindowImpl.get_history(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_history);
     }
 
     /// Extended attributes: [Replaceable]
     pub fn get_navigation(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_navigation) @compileError("WindowImpl declares no get_navigation: Window.navigation is not implemented");
-        return try WindowImpl.get_navigation(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_navigation")) try WindowImpl.get_navigation(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_navigation);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1325,8 +1322,7 @@ pub const Window = struct {
     }
 
     pub fn get_customElements(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_customElements) @compileError("WindowImpl declares no get_customElements: Window.customElements is not implemented");
-        return try WindowImpl.get_customElements(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_customElements")) try WindowImpl.get_customElements(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_customElements);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1444,8 +1440,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_length) @compileError("WindowImpl declares no get_length: Window.length is not implemented");
-        return try WindowImpl.get_length(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_length")) try WindowImpl.get_length(instance) else try @import("dom").direct_getter.value(u32, instance, direct_length);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1458,8 +1453,7 @@ pub const Window = struct {
 
     /// Extended attributes: [LegacyUnforgeable]
     pub fn get_top(instance: *runtime.Instance) anyerror!?WindowProxy {
-        if (comptime !implemented.get_top) @compileError("WindowImpl declares no get_top: Window.top is not implemented");
-        return try WindowImpl.get_top(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_top")) try WindowImpl.get_top(instance) else try @import("dom").direct_getter.value(?WindowProxy, instance, direct_top);
     }
 
     pub fn get_opener(instance: *runtime.Instance) anyerror!runtime.JSValue {
@@ -1474,8 +1468,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_parent(instance: *runtime.Instance) anyerror!?WindowProxy {
-        if (comptime !implemented.get_parent) @compileError("WindowImpl declares no get_parent: Window.parent is not implemented");
-        return try WindowImpl.get_parent(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_parent")) try WindowImpl.get_parent(instance) else try @import("dom").direct_getter.value(?WindowProxy, instance, direct_parent);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1824,8 +1817,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_event(instance: *runtime.Instance) anyerror!EventOrUndefined {
-        if (comptime !implemented.get_event) @compileError("WindowImpl declares no get_event: Window.event is not implemented");
-        return try WindowImpl.get_event(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_event")) try WindowImpl.get_event(instance) else try @import("dom").direct_getter.value(EventOrUndefined, instance, direct_event);
     }
 
     /// Extended attributes: [Replaceable]
@@ -2759,6 +2751,13 @@ pub const Window = struct {
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
     pub const direct_name = WindowImpl.direct_name;
+    pub const direct_location = WindowImpl.direct_location;
+    pub const direct_history = WindowImpl.direct_history;
+    pub const direct_navigation = WindowImpl.direct_navigation;
+    pub const direct_customElements = WindowImpl.direct_customElements;
+    pub const direct_length = WindowImpl.direct_length;
+    pub const direct_top = WindowImpl.direct_top;
+    pub const direct_parent = WindowImpl.direct_parent;
     pub const direct_innerWidth = WindowImpl.direct_innerWidth;
     pub const direct_innerHeight = WindowImpl.direct_innerHeight;
     pub const direct_scrollX = WindowImpl.direct_scrollX;
@@ -2772,7 +2771,11 @@ pub const Window = struct {
     pub const direct_outerWidth = WindowImpl.direct_outerWidth;
     pub const direct_outerHeight = WindowImpl.direct_outerHeight;
     pub const direct_devicePixelRatio = WindowImpl.direct_devicePixelRatio;
+    pub const direct_event = WindowImpl.direct_event;
     pub const direct_matchMedia = WindowImpl.direct_matchMedia;
+    pub const direct_getSelection = WindowImpl.direct_getSelection;
+    pub const direct_btoa = mixins.WindowOrWorkerGlobalScope.direct_btoa;
+    pub const direct_atob = mixins.WindowOrWorkerGlobalScope.direct_atob;
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
@@ -2851,12 +2854,12 @@ pub const Window = struct {
         .get_document = @hasDecl(WindowImpl, "get_document"),
         .get_name = true,
         .set_name = @hasDecl(WindowImpl, "set_name"),
-        .get_location = @hasDecl(WindowImpl, "get_location"),
-        .set_location = @hasDecl(WindowImpl, "get_location"),
-        .get_history = @hasDecl(WindowImpl, "get_history"),
-        .get_navigation = @hasDecl(WindowImpl, "get_navigation"),
-        .set_navigation = @hasDecl(WindowImpl, "get_navigation"),
-        .get_customElements = @hasDecl(WindowImpl, "get_customElements"),
+        .get_location = true,
+        .set_location = true,
+        .get_history = true,
+        .get_navigation = true,
+        .set_navigation = true,
+        .get_customElements = true,
         .get_locationbar = @hasDecl(WindowImpl, "get_locationbar"),
         .set_locationbar = @hasDecl(WindowImpl, "get_locationbar"),
         .get_menubar = @hasDecl(WindowImpl, "get_menubar"),
@@ -2874,13 +2877,13 @@ pub const Window = struct {
         .get_closed = @hasDecl(WindowImpl, "get_closed"),
         .get_frames = @hasDecl(WindowImpl, "get_frames"),
         .set_frames = @hasDecl(WindowImpl, "get_frames"),
-        .get_length = @hasDecl(WindowImpl, "get_length"),
-        .set_length = @hasDecl(WindowImpl, "get_length"),
-        .get_top = @hasDecl(WindowImpl, "get_top"),
+        .get_length = true,
+        .set_length = true,
+        .get_top = true,
         .get_opener = @hasDecl(WindowImpl, "get_opener"),
         .set_opener = @hasDecl(WindowImpl, "set_opener"),
-        .get_parent = @hasDecl(WindowImpl, "get_parent"),
-        .set_parent = @hasDecl(WindowImpl, "get_parent"),
+        .get_parent = true,
+        .set_parent = true,
         .get_frameElement = @hasDecl(WindowImpl, "get_frameElement"),
         .get_navigator = @hasDecl(WindowImpl, "get_navigator"),
         .get_clientInformation = @hasDecl(WindowImpl, "get_clientInformation"),
@@ -2925,8 +2928,8 @@ pub const Window = struct {
         .get_devicePixelRatio = true,
         .set_devicePixelRatio = true,
         .get_documentPictureInPicture = false, // WindowImpl.get_documentPictureInPicture is a NotImplemented stub
-        .get_event = @hasDecl(WindowImpl, "get_event"),
-        .set_event = @hasDecl(WindowImpl, "get_event"),
+        .get_event = true,
+        .set_event = true,
         .get_fence = @hasDecl(WindowImpl, "get_fence"),
         .get_external = @hasDecl(WindowImpl, "get_external"),
         .set_external = @hasDecl(WindowImpl, "get_external"),
