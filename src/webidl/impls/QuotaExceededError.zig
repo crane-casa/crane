@@ -16,26 +16,8 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
+/// It has none of its own beside DOMException's.
 pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    return interfaces.DOMException.initWithState(allocator, StateType, vtable, ctx);
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    interfaces.DOMException.deinit(instance);
-}
 
 /// Constructor implementation
 /// This is called when the interface is constructed from JavaScript

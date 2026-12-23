@@ -324,6 +324,10 @@ pub const OfflineAudioContext = struct {
         return try OfflineAudioContextImpl.call_close(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_oncomplete = event_handlers.directSetter("oncomplete", @hasDecl(OfflineAudioContextImpl, "set_oncomplete"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_oncomplete"};
 

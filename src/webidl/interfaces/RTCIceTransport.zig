@@ -398,6 +398,14 @@ pub const RTCIceTransport = struct {
         return try RTCIceTransportImpl.call_getLocalCandidates(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onstatechange = event_handlers.directSetter("onstatechange", @hasDecl(RTCIceTransportImpl, "set_onstatechange"));
+    pub const direct_set_ongatheringstatechange = event_handlers.directSetter("ongatheringstatechange", @hasDecl(RTCIceTransportImpl, "set_ongatheringstatechange"));
+    pub const direct_set_onselectedcandidatepairchange = event_handlers.directSetter("onselectedcandidatepairchange", @hasDecl(RTCIceTransportImpl, "set_onselectedcandidatepairchange"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(RTCIceTransportImpl, "set_onerror"));
+    pub const direct_set_onicecandidate = event_handlers.directSetter("onicecandidate", @hasDecl(RTCIceTransportImpl, "set_onicecandidate"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onstatechange", "set_ongatheringstatechange", "set_onselectedcandidatepairchange", "set_onerror", "set_onicecandidate" };
 

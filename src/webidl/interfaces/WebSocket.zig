@@ -372,6 +372,13 @@ pub const WebSocket = struct {
         return try WebSocketImpl.call_close(instance, code, reason);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onopen = event_handlers.directSetter("onopen", @hasDecl(WebSocketImpl, "set_onopen"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(WebSocketImpl, "set_onerror"));
+    pub const direct_set_onclose = event_handlers.directSetter("onclose", @hasDecl(WebSocketImpl, "set_onclose"));
+    pub const direct_set_onmessage = event_handlers.directSetter("onmessage", @hasDecl(WebSocketImpl, "set_onmessage"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onopen", "set_onerror", "set_onclose", "set_onmessage" };
 

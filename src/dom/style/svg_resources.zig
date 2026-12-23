@@ -88,8 +88,12 @@ fn target(document: *runtime.Instance, fragment: []const u8, kind: TargetKind) ?
     return if (targetAllowed(data.namespaceSlice(), data.localName(), kind)) element else null;
 }
 
-/// One immutable subresource document. The consuming Document traces the
-/// parsed Document: neither the cache nor a pending callback is a GC root.
+/// One immutable subresource document. The cache is the consuming Document's
+/// and holds the parsed Document by its count. No script sees a node of it
+/// (`parse`), so it has no wrapper, and nothing of it is named to the
+/// collector: whatever hands one of its elements to script - SVGElement's
+/// correspondingElement would - has the consuming Document's `traceHeldNodes`
+/// name the hold.
 /// Like WebKit's CachedSVGDocument, clients observe one shared download.
 pub const Resource = struct {
     allocator: Allocator,
@@ -99,21 +103,13 @@ pub const Resource = struct {
     owner_generation: u64,
     handle: ?*fetch.algorithms.AsyncFetch = null,
     status: enum { pending, complete, failed } = .pending,
-    parsed: ?*runtime.Instance = null,
-    parsed_generation: u64 = 0,
-    /// The resource's counted reference on its parsed document (refcount
-    /// step 5i, H-RC8-SVG-DOC; WebKit's CachedSVGDocument keeps
-    /// `RefPtr<SVGDocument> m_document`): it takes the document's born
-    /// reference over at the parse, and lets go when the resource goes.
-    /// Counted only: the owner's traced edge keeps the document from the
-    /// collector until step 7.
-    parsed_ref: @import("../node_holds.zig").CountedRef = .{},
+    /// The resource's counted hold on its parsed document (WebKit's
+    /// CachedSVGDocument keeps `RefPtr<SVGDocument> m_document`): it takes the
+    /// document's born reference over at the parse, and lets go when the
+    /// resource goes.
+    parsed: @import("../node_holds.zig").RefHold = .{},
     clients: std.ArrayList(*UseLoad) = .empty,
     abort_marked: bool = false,
-
-    fn slot(self: *const Resource, buffer: []u8) engine.TracedSlot {
-        return .{ .name = std.fmt.bufPrint(buffer, "CSSSVG:document:{x}", .{@intFromPtr(self)}) catch unreachable };
-    }
 
     fn ownerLive(self: *const Resource) bool {
         return self.realm.hasEngine() and runtime.SlabAllocator.generationOf(self.owner) == self.owner_generation;
@@ -175,8 +171,8 @@ pub const Resource = struct {
         var result = outcome catch return self.complete(false);
         defer result.deinit();
         var parse_context = ParseContext{ .resource = self, .response = result.response };
-        // The parser and wrapper tracing require the resource's realm,
-        // without a script checkpoint inside Fetch's completion callback.
+        // The parser requires the resource's realm, without a script
+        // checkpoint inside Fetch's completion callback.
         engine.runInRealm(self.realm, ParseContext.run, &parse_context) catch {};
         self.complete(parse_context.valid);
     }
@@ -214,13 +210,8 @@ pub const Resource = struct {
         try internals.setURL(document, response.url() orelse self.key.url);
         lifecycle.markReadyForPostLoadTasks(document);
         if (!try hooks.svgParseResourceDocument(document, bytes, content_type)) return false;
-        var buffer: [64]u8 = undefined;
-        @import("objects.zig").keepFrom(self.owner, document, self.slot(&buffer));
-        self.parsed = document;
-        self.parsed_generation = runtime.SlabAllocator.generationOf(document);
-        const base = @import("../instance_bridge.zig").getNodeBase(@ptrCast(document));
-        self.parsed_ref.take(document, base);
-        if (base) |node| @import("../refcount.zig").takeOverCreatorReference(node);
+        self.parsed.set(document);
+        if (@import("../instance_bridge.zig").getNodeBase(@ptrCast(document))) |node| @import("../refcount.zig").takeOverCreatorReference(node);
         adopted = true;
         return true;
     }
@@ -235,9 +226,7 @@ pub const Resource = struct {
 
     pub fn lookup(self: *const Resource, fragment: []const u8, kind: TargetKind) ?*runtime.Instance {
         if (!self.ownerLive()) return null;
-        const document = self.parsed orelse return null;
-        if (runtime.SlabAllocator.generationOf(document) != self.parsed_generation) return null;
-        return target(document, fragment, kind);
+        return target(self.parsed.get() orelse return null, fragment, kind);
     }
 
     fn removeClient(self: *Resource, client: *UseLoad) void {
@@ -267,11 +256,7 @@ pub const Resource = struct {
     fn destroy(self: *Resource) void {
         self.cancel();
         self.clients.deinit(self.allocator);
-        if (self.parsed != null and self.ownerLive()) {
-            var buffer: [64]u8 = undefined;
-            engine.forgetTracedChild(self.owner, self.slot(&buffer));
-        }
-        if (self.parsed) |document| self.parsed_ref.release(document);
+        self.parsed.release();
         self.key.deinit(self.allocator);
         self.allocator.destroy(self);
     }

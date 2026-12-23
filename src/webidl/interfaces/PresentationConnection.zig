@@ -334,6 +334,13 @@ pub const PresentationConnection = struct {
         } },
     };
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onconnect = event_handlers.directSetter("onconnect", @hasDecl(PresentationConnectionImpl, "set_onconnect"));
+    pub const direct_set_onclose = event_handlers.directSetter("onclose", @hasDecl(PresentationConnectionImpl, "set_onclose"));
+    pub const direct_set_onterminate = event_handlers.directSetter("onterminate", @hasDecl(PresentationConnectionImpl, "set_onterminate"));
+    pub const direct_set_onmessage = event_handlers.directSetter("onmessage", @hasDecl(PresentationConnectionImpl, "set_onmessage"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onconnect", "set_onclose", "set_onterminate", "set_onmessage" };
 

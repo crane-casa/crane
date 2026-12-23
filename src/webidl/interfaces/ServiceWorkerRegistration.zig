@@ -429,6 +429,10 @@ pub const ServiceWorkerRegistration = struct {
         return try ServiceWorkerRegistrationImpl.call_showNotification(instance, title, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onupdatefound = event_handlers.directSetter("onupdatefound", @hasDecl(ServiceWorkerRegistrationImpl, "set_onupdatefound"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onupdatefound"};
 

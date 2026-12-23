@@ -69,11 +69,11 @@ pub fn call_getRandomValues(instance: *runtime.Instance, array: typedefs.ArrayBu
     // WebCrypto §10.1.1 step 1: only the nine integer typed array types.
     switch (array) {
         .int8_array, .uint8_array, .uint8_clamped_array, .int16_array, .uint16_array, .int32_array, .uint32_array, .bigint64_array, .biguint64_array => {},
-        else => return domException(instance.ctx, "TypeMismatchError"),
+        else => return domException(instance.ctx, "TypeMismatchError", "Invalid random-value destination"),
     }
     if (array.jsHandle()) |handle| {
         const value = runtime.JSValue.fromAnyopaque(handle);
-        const description = engine.describeArrayBufferView(instance.ctx, value) orelse return domException(instance.ctx, "TypeMismatchError");
+        const description = engine.describeArrayBufferView(instance.ctx, value) orelse return domException(instance.ctx, "TypeMismatchError", "Invalid random-value destination");
         // Steps 2-4: the quota concerns the current view, not its backing buffer.
         if (description.byte_length > 65536) return quotaExceeded(instance.ctx);
         if (description.byte_length != 0) {
@@ -107,8 +107,8 @@ pub fn call_randomUUID(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return runtime.DOMString.initOwned(text);
 }
 
-fn domException(realm: runtime.Context, name: []const u8) anyerror {
-    const exception = engine.createDOMException(realm, name, "Invalid random-value destination") catch |err| return err;
+fn domException(realm: runtime.Context, name: []const u8, message: []const u8) anyerror {
+    const exception = engine.createDOMException(realm, name, message) catch |err| return err;
     defer exception.release();
     engine.throwValue(realm, exception.borrow()) catch |err| return err;
     return error.ExceptionPending;
@@ -116,8 +116,5 @@ fn domException(realm: runtime.Context, name: []const u8) anyerror {
 
 fn quotaExceeded(realm: runtime.Context) anyerror {
     // WebCrypto §10.1.1 step 4: the WebIDL derived exception, with null amounts.
-    const exception = interfaces.QuotaExceededError.call_constructor(realm, .{ .was_passed = false, .value = undefined }, .{ .was_passed = false, .value = undefined }) catch |err| return err;
-    defer if (!engine.hasWrapper(exception)) runtime.Instance.deinit(exception);
-    engine.throwValue(realm, .{ .instance = exception }) catch |err| return err;
-    return error.ExceptionPending;
+    return domException(realm, "QuotaExceededError", "The array is longer than the 65536 bytes that may be asked for at once");
 }

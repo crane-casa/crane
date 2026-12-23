@@ -500,6 +500,13 @@ pub const HTMLGeolocationElement = struct {
     pub const direct_set_autolocate = reflection.directSetter(bool, .{ .name = "autolocate" }, @hasDecl(HTMLGeolocationElementImpl, "set_autolocate"));
     pub const direct_set_watch = reflection.directSetter(bool, .{ .name = "watch" }, @hasDecl(HTMLGeolocationElementImpl, "set_watch"));
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onlocation = event_handlers.directSetter("onlocation", @hasDecl(HTMLGeolocationElementImpl, "set_onlocation"));
+    pub const direct_set_onvalidationstatuschange = mixins.ActivationBlockersMixin.direct_set_onvalidationstatuschange;
+    pub const direct_set_onpromptaction = mixins.PowerfulFeatureObserver.direct_set_onpromptaction;
+    pub const direct_set_onpromptdismiss = mixins.PowerfulFeatureObserver.direct_set_onpromptdismiss;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onlocation", "set_onvalidationstatuschange", "set_onpromptaction", "set_onpromptdismiss" };
 

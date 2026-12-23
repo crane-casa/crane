@@ -127,7 +127,7 @@ pub const ScannedIds = struct {
 /// of an element whose definition observes the name (HTML 4.13.6, "enqueue a custom element callback reaction").
 pub const Writer = enum {
     /// A direct member (codegen's direct_members.zig): no [CEReactions] scope is open for it, and its own exit runs the reaction
-    /// (custom_elements.oweCallback).
+    /// (custom_elements.oweReaction).
     member,
     /// A step of an algorithm: the reaction waits where any other of that algorithm's does.
     algorithm,

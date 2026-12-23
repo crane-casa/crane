@@ -255,6 +255,12 @@ pub const VideoTrackList = struct {
         return try VideoTrackListImpl.call_getTrackById(instance, id);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onchange = event_handlers.directSetter("onchange", @hasDecl(VideoTrackListImpl, "set_onchange"));
+    pub const direct_set_onaddtrack = event_handlers.directSetter("onaddtrack", @hasDecl(VideoTrackListImpl, "set_onaddtrack"));
+    pub const direct_set_onremovetrack = event_handlers.directSetter("onremovetrack", @hasDecl(VideoTrackListImpl, "set_onremovetrack"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onchange", "set_onaddtrack", "set_onremovetrack" };
 

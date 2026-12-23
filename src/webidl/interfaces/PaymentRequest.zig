@@ -332,6 +332,12 @@ pub const PaymentRequest = struct {
         return try PaymentRequestImpl.call_static_securePaymentConfirmationAvailability(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onshippingaddresschange = event_handlers.directSetter("onshippingaddresschange", @hasDecl(PaymentRequestImpl, "set_onshippingaddresschange"));
+    pub const direct_set_onshippingoptionchange = event_handlers.directSetter("onshippingoptionchange", @hasDecl(PaymentRequestImpl, "set_onshippingoptionchange"));
+    pub const direct_set_onpaymentmethodchange = event_handlers.directSetter("onpaymentmethodchange", @hasDecl(PaymentRequestImpl, "set_onpaymentmethodchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onshippingaddresschange", "set_onshippingoptionchange", "set_onpaymentmethodchange" };
 

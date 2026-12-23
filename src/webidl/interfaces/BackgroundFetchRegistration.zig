@@ -284,6 +284,10 @@ pub const BackgroundFetchRegistration = struct {
         return try BackgroundFetchRegistrationImpl.call_matchAll(instance, request, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onprogress = event_handlers.directSetter("onprogress", @hasDecl(BackgroundFetchRegistrationImpl, "set_onprogress"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onprogress"};
 

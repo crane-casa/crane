@@ -310,6 +310,12 @@ pub const IDBTransaction = struct {
         return try IDBTransactionImpl.call_commit(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onabort = event_handlers.directSetter("onabort", @hasDecl(IDBTransactionImpl, "set_onabort"));
+    pub const direct_set_oncomplete = event_handlers.directSetter("oncomplete", @hasDecl(IDBTransactionImpl, "set_oncomplete"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(IDBTransactionImpl, "set_onerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onabort", "set_oncomplete", "set_onerror" };
 
