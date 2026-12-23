@@ -245,6 +245,7 @@ pub const entries = [_]Entry{
     of("DocumentOrShadowRoot", &.{"activeElement"}) ++
     of("History", &.{"length"}) ++
     of("Performance", &.{ "now", "timeOrigin" }) ++
+    of("MediaQueryList", &.{ "media", "matches" }) ++
     of("Location", &.{ "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash" }) ++
     of("Navigator", &.{"maxTouchPoints"}) ++
     of("NavigatorCookies", &.{"cookieEnabled"}) ++
