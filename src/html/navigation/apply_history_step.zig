@@ -484,9 +484,9 @@ pub const ApplyItem = struct {
         // navigable's document keeps reading the history it saw until its
         // "update document for history step application", every other one
         // until its step 18: all views are held.
+        history.holdAllViews();
         history.beginApply(self.token(), target);
         for (self.changes.items) |c| history.setCurrentEntry(c.navigable, c.target_entry);
-        history.holdAllViews();
         // Step 8.4: "Set navigable's ongoing navigation to "traversal"" -
         // for every changing navigable before any step-12 task runs
         // (integrator, 2026-10-28: a navigate handler of an earlier navigable
@@ -1073,9 +1073,9 @@ pub fn beginPushReplace(navigable: *BrowsingContext, waiter: dom.navigables.Trav
     const history = top.joint_history orelse return;
     item.target_step = listed.step;
     if (item.changeOf(navigable.id)) |c| c.target_entry = listed.entry;
+    history.holdAllViews();
     history.beginApply(waiter.token, listed.step);
     history.setCurrentEntry(navigable.id, listed.entry);
-    history.holdAllViews();
 }
 
 /// The session history traversal steps appended to `navigable`'s

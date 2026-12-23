@@ -22,14 +22,16 @@ const navigables = [_]u64{ top, frame_a, frame_b, nested };
 const parents = [_]?u64{ null, top, top, frame_a };
 
 fn scanById(h: *joint.JointHistory, id: u64) ?*joint.Entry {
-    for (h.entries.items) |*entry| {
+    var all = h.entries.all();
+    while (all.next()) |entry| {
         if (entry.id == id) return entry;
     }
     return null;
 }
 
 fn scanByKey(h: *joint.JointHistory, navigable: u64, key: *const [36]u8) ?*joint.Entry {
-    for (h.entries.items) |*entry| {
+    var all = h.entries.all();
+    while (all.next()) |entry| {
         if (entry.navigable == navigable and std.mem.eql(u8, &entry.api_key, key)) return entry;
     }
     return null;
@@ -37,7 +39,8 @@ fn scanByKey(h: *joint.JointHistory, navigable: u64, key: *const [36]u8) ?*joint
 
 fn scanEntryAt(h: *joint.JointHistory, navigable: u64, step: u32) ?*joint.Entry {
     var best: ?*joint.Entry = null;
-    for (h.entries.items) |*entry| {
+    var all = h.entries.all();
+    while (all.next()) |entry| {
         if (entry.navigable != navigable or entry.pending or entry.step > step) continue;
         if (entry.until) |last| if (step > last) continue;
         if (best == null or entry.step >= best.?.step) best = entry;
@@ -46,18 +49,18 @@ fn scanEntryAt(h: *joint.JointHistory, navigable: u64, step: u32) ?*joint.Entry 
 }
 
 fn scanLastPending(h: *joint.JointHistory, navigable: u64) ?*joint.Entry {
-    var i = h.entries.items.len;
-    while (i > 0) {
-        i -= 1;
-        const entry = &h.entries.items[i];
-        if (entry.pending and entry.navigable == navigable) return entry;
+    var last: ?*joint.Entry = null;
+    var all = h.entries.all();
+    while (all.next()) |entry| {
+        if (entry.pending and entry.navigable == navigable) last = entry;
     }
-    return null;
+    return last;
 }
 
 fn expectIndexesAgree(h: *joint.JointHistory) !void {
     // Every entry is found by its id, and ids are unique.
-    for (h.entries.items) |*entry| {
+    var all = h.entries.all();
+    while (all.next()) |entry| {
         try testing.expectEqual(scanById(h, entry.id), h.entryById(entry.id));
         try testing.expectEqual(entry.pending, h.isPending(entry.id));
     }
@@ -70,7 +73,8 @@ fn expectIndexesAgree(h: *joint.JointHistory) !void {
     try h.usedSteps(testing.allocator, &used);
     var scanned: std.ArrayListUnmanaged(u32) = .empty;
     defer scanned.deinit(testing.allocator);
-    for (h.entries.items) |entry| {
+    all = h.entries.all();
+    while (all.next()) |entry| {
         if (entry.pending) continue;
         if (std.mem.indexOfScalar(u32, scanned.items, entry.step) == null) try scanned.append(testing.allocator, entry.step);
     }
@@ -81,7 +85,8 @@ fn expectIndexesAgree(h: *joint.JointHistory) !void {
         var count: usize = 0;
         var listed = false;
         var pending = false;
-        for (h.entries.items) |entry| {
+        all = h.entries.all();
+        while (all.next()) |entry| {
             if (entry.navigable != navigable) continue;
             count += 1;
             if (entry.pending) pending = true else listed = true;
@@ -106,6 +111,14 @@ fn expectIndexesAgree(h: *joint.JointHistory) !void {
             try testing.expectEqual(scanByKey(h, navigable, &entry.api_key), h.entryByKey(navigable, &entry.api_key));
         }
     }
+}
+
+/// One of the entries, whichever.
+fn anyEntry(h: *joint.JointHistory, random: std.Random) ?*joint.Entry {
+    if (h.entries.len() == 0) return null;
+    var all = h.entries.all();
+    for (0..random.uintLessThan(usize, h.entries.len())) |_| _ = all.next();
+    return all.next();
 }
 
 /// One random change, the pending kinds included: everything
@@ -156,8 +169,8 @@ fn randomChange(h: *joint.JointHistory, random: std.Random, pending: *std.ArrayL
             if (steps.items.len > 0) h.setCurrentStep(steps.items[random.uintLessThan(usize, steps.items.len)]);
         },
         9 => h.clearForward(),
-        10 => if (h.entries.items.len > 0) {
-            const entry = h.entries.items[random.uintLessThan(usize, h.entries.items.len)];
+        10 => {
+            const entry = anyEntry(h, random) orelse return;
             try h.keepActiveEntry(entry.navigable, entry.id);
         },
         else => if (navigable != top) {
@@ -201,7 +214,8 @@ test "clearing a long forward history removes every entry past the current step 
     h.setCurrentStep(50);
     const kept_ids = blk: {
         var ids: std.ArrayListUnmanaged(u64) = .empty;
-        for (h.entries.items) |entry| {
+        var all = h.entries.all();
+        while (all.next()) |entry| {
             if (entry.step <= 50) try ids.append(testing.allocator, entry.id);
         }
         break :blk ids;
@@ -209,8 +223,9 @@ test "clearing a long forward history removes every entry past the current step 
     var kept = kept_ids;
     defer kept.deinit(testing.allocator);
     h.clearForward();
-    try testing.expectEqual(kept.items.len, h.entries.items.len);
-    for (h.entries.items, kept.items) |entry, id| try testing.expectEqual(id, entry.id);
+    try testing.expectEqual(kept.items.len, h.entries.len());
+    var left = h.entries.all();
+    for (kept.items) |id| try testing.expectEqual(id, left.next().?.id);
     try testing.expectEqual(@as(u32, 51), h.lengthAndIndex().length);
     try expectIndexesAgree(&h);
     // A push after it is the next step, with its navigable's entries found.

@@ -54,7 +54,8 @@ const Whole = struct {
         defer arena_state.deinit();
         const arena = arena_state.allocator();
         var entries: std.ArrayListUnmanaged(*Entry) = .empty;
-        for (h.entries.items) |*entry| try entries.append(arena, entry);
+        var all = h.entries.all();
+        while (all.next()) |entry| try entries.append(arena, entry);
 
         const base = h.viewStep();
         var pushes = false;

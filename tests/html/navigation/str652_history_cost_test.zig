@@ -95,3 +95,25 @@ test "a frame's first navigation costs the history as much with 1,000 entries be
         try testing.expect(many < 2 * few);
     }
 }
+
+/// How many entries, and nested histories, one frame's coming has the history
+/// look at one after another: all but those that it finds in a map.
+fn visitsOf(count: usize, behind: Behind) !u64 {
+    var h = JointHistory.init(testing.allocator);
+    defer h.deinit();
+    try tabWith(&h, count, behind);
+    var document: u8 = 0;
+    const before = h.entries.visits;
+    try frameComes(&h, 100_000, 0, &document);
+    return h.entries.visits - before;
+}
+
+test "a frame's first navigation looks at as many entries with 1,000 behind the page as with 10" {
+    for (std.enums.values(Behind)) |behind| {
+        const few = try visitsOf(12, behind);
+        const many = try visitsOf(1000, behind);
+        errdefer std.debug.print("{t}: {d} entries with 12 behind the page, {d} with 1,000\n", .{ behind, few, many });
+        try testing.expect(few > 0);
+        try testing.expectEqual(few, many);
+    }
+}
