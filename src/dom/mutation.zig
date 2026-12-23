@@ -37,6 +37,7 @@ const mutation_observer = @import("mutation_observer_algorithms.zig");
 const document_internals = @import("document_internals.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const refcount = @import("refcount.zig");
+const refcount_audit = @import("refcount_audit.zig");
 const style_engine = @import("style/engine.zig");
 const engine = @import("engine");
 const node_document = @import("node_document.zig");
@@ -2102,6 +2103,8 @@ const Coming = struct {
         if (self.ranges == .counting) if (self.counted.alone) self.counted.count(parent, self.child.?, .in) else runLiveRangeInsertSteps(parent, self.child.?, 1);
         linkInserted(node, parent, self.child, around);
         if (self.leaf) leafJoins(node, parent, self.connected, self.attributes) else subtreeJoins(node, parent, self.connected);
+        // Steps 7.4 to 7.6 signal slots, whose event is a task's: no script runs here.
+        if (around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, around);
         // CDP's DOM agents hear of it where "insert" tells them (stepsBeforeInsertion): a probe runs no script and changes
         // no tree (inspector_probes.VTable), and an agent that drives a page has one enabled for as long as it does.
         if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
@@ -2175,6 +2178,8 @@ const Going = struct {
         if (self.ranges == .counting) if (self.counted.alone) self.counted.count(parent, node, .out) else runLiveRangePreRemoveSteps(node);
         unlinkRemoved(node, parent, around, .none);
         if (self.leaf) leafLeaves(node, parent, self.attributes) else subtreeLeaves(node, parent);
+        // Steps 8 to 10, which signal slots.
+        if (around.seen.shadow_trees_seen) removingSlotSteps(node, parent, around);
         // Steps 13, 14 and 17.
         if (self.own == .quiet) _ = if (self.leaf) runRemovingStepsFor(node, self.attributes, parent, self.connected, around.seen) else runRemovingStepsOf(node, parent, self.connected, around);
         if (self.children == .quiet and !self.another_comes) runQuietSteps(parent, .removed, around);
@@ -2329,6 +2334,7 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
     for (nodes) |node| {
         linkInserted(node, parent, child, &around);
         subtreeJoins(node, parent, connected);
+        if (around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, &around);
         if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
         if (own == .quiet and runInsertionStepsOf(node, &around)) {
             acted = true;
@@ -2363,7 +2369,7 @@ const Change = enum {
 /// a named property of the document.
 noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around, read: *Read) node_steps.Telling {
     var answer: node_steps.Telling = .none;
-    var has_slot = around.seen.shadow_trees_seen and slot_helpers.isSlot(parent);
+    var has_slot = false;
     var designated = false;
     // What the nodes share is read once, and nearly every node has no step (node_steps.Due).
     var due: node_steps.Due(if (change == .removal) .removing else .insertion) = .init(node, connected, false, if (change == .removal) null else parent, around.seen);
@@ -2409,7 +2415,8 @@ noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *No
         .telling => return .telling,
     };
     if (!around.seen.shadow_trees_seen) return answer;
-    if (parent.is_shadow_host) return .telling;
+    // The slot of a host's child, where HTML's assign() gives it one: those steps can fail (`leafTellsNobody`).
+    if (parent.is_shadow_host and shadow_dom_algorithms.slotStepsWrite(node, parent)) return .telling;
     if (has_slot) {
         var root = parent;
         while (root.parent_node) |above| root = above;
@@ -2600,10 +2607,10 @@ inline fn parentTellsNobody(parent: *NodeBase, comptime change: Change, around: 
     return !around.seen.mutation_observers_seen or !mutation_observer.observesChildren(parent, change == .removal);
 }
 
-/// Whether `node`, a leaf that comes to `parent` or goes from it, tells nobody but its tree on its own account: no slot, and
-/// no named property of the document, which the engine keeps.
+/// Whether `node`, a leaf that comes to `parent` or goes from it, tells nobody but its tree on its own account: no slot of a
+/// tree that HTML's assign() fills, whose steps can fail, and no named property of the document, which the engine keeps.
 inline fn leafTellsNobody(node: *NodeBase, parent: *NodeBase, attributes: element_data.Attributes, connected: bool, around: *const Around) bool {
-    if (around.seen.shadow_trees_seen and shadow_dom_algorithms.slotStepsApply(node, parent)) return false;
+    if (around.seen.shadow_trees_seen and shadow_dom_algorithms.slotStepsWrite(node, parent)) return false;
     return !connected or attributes == .none or !tree_ordered_map.mayNameDocument(element_data.ofElement(node));
 }
 
@@ -2711,8 +2718,8 @@ const CountedRange = struct {
 
 /// Debug: every step of "insert" that a direct insertion left out finds nothing to do.
 fn auditInserted(node: *NodeBase, parent: *NodeBase, children: node_steps.Telling, around: *const Around) void {
-    // "Insert" steps 7.4 to 7.6. The agents were told.
-    insertionSlotSteps(node, parent, around);
+    // "Insert" steps 7.4 to 7.6, where the document says that no slot is there. The agents were told.
+    if (!around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, around);
     var at: ?*NodeBase = node;
     while (at) |each| : (at = nextInSubtree(each, node)) {
         invariant.assert(each.is_connected == parent.is_connected, @src());
@@ -2726,7 +2733,8 @@ fn auditInserted(node: *NodeBase, parent: *NodeBase, children: node_steps.Tellin
 
 /// Debug: every step of "remove" that a direct removal left out finds nothing to do.
 fn auditRemoved(node: *NodeBase, parent: *NodeBase, parent_connected: bool, own: node_steps.Telling, children: node_steps.Telling, around: *const Around) void {
-    stepsBeforeRemoving(node, parent, around);
+    formSubtreeMovedIn(around.seen.form_owners_seen, node, parent, null);
+    if (!around.seen.shadow_trees_seen) removingSlotSteps(node, parent, around);
     if (own == .none) invariant.assert(!runRemovingStepsOf(node, parent, parent_connected, around), @src());
     if (children == .none) invariant.assert(!node_steps.runChildrenChangedIn(parent, .removed, around.seen), @src());
     around.stands();
@@ -3833,136 +3841,185 @@ fn adoptHeld(
     errdefer refcount.endRemovalHold(@ptrCast(node));
 
     // Step 3: If document is not oldDocument
-    if (@as(?*NodeBase, document) != oldDocument) {
-        // Step 3.1: Collect the shadow-including inclusive descendants in
-        // tree order, including closed shadow roots and their descendants.
-        var descendants = try tree_helpers.getShadowIncludingInclusiveDescendants(node.allocator(), node);
-        defer descendants.deinit();
-
-        // The node document is also held by each node's Node state, which
-        // the ownerDocument getter and everything outside src/dom read; the
-        // node_document hook keeps that copy - and through it this one - in
-        // step.
-        const document_instance: ?*runtime.Instance = if (instance_bridge.getInstance(document)) |opaque_instance|
-            @ptrCast(@alignCast(opaque_instance))
-        else
-            null;
-
-        // What the old document has seen, the new one has from now on (once per adoption, not per
-        // descendant): the moved nodes may have a headingoffset attribute, be a <use> element or
-        // what one references, carry a registered or transient observer, a shadow root, a style
-        // state or a kept form owner, and a range or iterator may point into them.
-        carryDocumentBits(oldDocument, document);
-
-        // Step 3.1: For each shadow-including inclusive descendant in tree order
-        for (0..descendants.len) |idx| {
-            const desc = descendants.get(idx) orelse continue;
-
-            // Step 3.1.1: Set node document to document: by the
-            // node_document hook below (the Node impl's setter, which also
-            // moves the node between the documents' counts and must see the
-            // OLD document still named: the word is one, since lane nm1).
-            // (Until lane wb1 an owner-less node's word was written here, as
-            // the document's bare NodeBase.)
-            if (document_instance) |doc_instance| {
-                if (instance_bridge.getInstance(desc)) |desc_opaque| {
-                    const desc_instance: *runtime.Instance = @ptrCast(@alignCast(desc_opaque));
-                    node_document.set(desc_instance, doc_instance) catch {};
-                    // DOM adopt 3.2–3.3: scoped associations survive; global
-                    // associations follow the new document's effective global.
-                    const target_registry = interfaces.Document.get_customElementRegistry(doc_instance) catch null;
-                    if (desc_instance.stateAs(interfaces.ShadowRoot.State) != null) {
-                        const old_registry = interfaces.ShadowRoot.get_customElementRegistry(desc_instance) catch null;
-                        const replace_registry = if (old_registry) |value| !custom_elements.isScoped(value) else !custom_elements.shadowKeepsRegistryNull(desc_instance);
-                        if (replace_registry) custom_elements.setShadowRegistry(desc_instance, custom_elements.effectiveGlobal(target_registry)) catch {};
-                    } else if (desc.node_type == ELEMENT_NODE) {
-                        const old_registry = interfaces.Element.get_customElementRegistry(desc_instance) catch null;
-                        if (old_registry == null or !custom_elements.isScoped(old_registry.?)) {
-                            var registry = target_registry;
-                            if (old_registry == null) {
-                                if (desc.parent_node) |parent| {
-                                    if (instance_bridge.getInstance(parent)) |parent_opaque| {
-                                        const parent_instance: *runtime.Instance = @ptrCast(@alignCast(parent_opaque));
-                                        if (parent.node_type == ELEMENT_NODE) registry = interfaces.Element.get_customElementRegistry(parent_instance) catch null else if (parent_instance.stateAs(interfaces.ShadowRoot.State) != null) registry = interfaces.ShadowRoot.get_customElementRegistry(parent_instance) catch null;
-                                    }
-                                }
-                            }
-                            custom_elements.setElementRegistry(desc_instance, custom_elements.effectiveGlobal(registry)) catch {};
-                        } else custom_elements.associateDocument(old_registry.?, doc_instance) catch {};
-                    }
-                }
-            }
-
-            // Step 3.1.2: If element, update attribute node documents
-            if (desc.node_type == ELEMENT_NODE) {
-                if (document_instance) |doc_instance| {
-                    // A platform element keeps its attributes in its own
-                    // state and makes an Attr node only when script asks for
-                    // one: each it made follows it (its document edge with
-                    // it, so the old document is let go), and an attribute
-                    // with none gets none - adopting a tree allocates nothing
-                    // for attributes script never touched.
-                    //
-                    // (Lane wb1: a second branch here recovered an
-                    // ElementWithBase from an element no Instance owned and
-                    // walked its attribute list. No such element exists.)
-                    const element = desc.instance();
-                    for (0..element_attributes.count(element)) |attr_idx| {
-                        const attr = element_attributes.existingNodeAt(element, attr_idx) orelse continue;
-                        node_document.set(attr, doc_instance) catch {};
-                    }
-                }
-            }
-        }
-
-        // Blink's Document::DidMoveTreeToNewDocument: each of the old
-        // document's live ranges re-checks which document it belongs to, so
-        // a range whose boundary moved with the tree follows it.
-        if (oldDocument) |old_document| {
-            if (instance_bridge.getInstance(old_document)) |old_opaque| {
-                moveLiveRangesAfterAdoption(@ptrCast(@alignCast(old_opaque)));
-            }
-        }
-
-        // Step 3.2.3: adoptedCallback receives the old and new documents in
-        // shadow-including tree order. Queued arguments retain both documents.
-        if (oldDocument) |old_document| {
-            if (instance_bridge.getInstance(old_document)) |old_opaque| {
-                if (document_instance) |new_document| {
-                    for (descendants.toSlice()) |descendant| enqueueCustomElementCallback(descendant, .adopted, .{
-                        .adopted = .{ .old_document = @ptrCast(@alignCast(old_opaque)), .new_document = new_document },
-                    });
-                }
-            }
-        }
-
-        // DOM adopt, step 3.4: template contents are a separate hosted tree,
-        // so updating the ordinary descendants above does not reach them.
-        for (descendants.toSlice()) |desc| {
-            if (instance_bridge.getInstance(desc)) |opaque_instance| {
-                @import("template_contents.zig").adopted(@ptrCast(@alignCast(opaque_instance))) catch |err| {
-                    return if (err == error.OutOfMemory) error.OutOfMemory else error.NotSupportedError;
-                };
-            }
-        }
-
-        // DOM adopt, step 3.4: "Run the adopting steps with
-        // inclusiveDescendant and oldDocument" - the other types' (an img's
-        // is a relevant mutation that updates its image data), once every
-        // node document has changed. They schedule work; none runs script.
-        const old_document_instance: ?*runtime.Instance = if (oldDocument) |old_document|
-            if (instance_bridge.getInstance(@ptrCast(@alignCast(old_document)))) |old_opaque| @ptrCast(@alignCast(old_opaque)) else null
-        else
-            null;
-        for (descendants.toSlice()) |desc| {
-            if (desc.node_type != ELEMENT_NODE) continue;
-            if (instance_bridge.getInstance(desc)) |opaque_instance| {
-                @import("adopting_steps.zig").run(@ptrCast(@alignCast(opaque_instance)), old_document_instance);
-            }
-        }
-    }
+    if (@as(?*NodeBase, document) != oldDocument) try adoptTree(@ptrCast(node), oldDocument, document);
 
     if (refcount.treeChecksOn()) refcount.checkAround(@ptrCast(node));
+}
+
+/// "Adopt" step 3 for `root`, which is in no tree but its own, and its shadow-including descendants: `document` is their
+/// node document from now on, and it is not the one they had, `old_document` (null: none that is alive).
+///
+/// Nearly every node takes along nothing but itself (`adoptsPlainly`): the word that names its document, an element's
+/// registry, which is its document's or its parent's, and its place in the two documents' books, which are given once for
+/// all of them. That is what a page that clones a template into itself adopts, on every use of it. The others go through
+/// every step. One loop over the links, that takes no memory: the steps that wait for every node to name its new document
+/// are run by walks of their own, over a tree with a node that has such a step - none of them changes the tree.
+///
+/// Blink moves a tree the same way (TreeScopeAdopter::MoveTreeToNewScope and MoveNodeToNewDocument), WebKit in
+/// TreeScopeAdopter::moveTreeToNewScopeSlowCase / moveNodeToNewDocument, Gecko in nsINode::Adopt, node by node.
+fn adoptTree(root: *NodeBase, old_document: ?*NodeBase, document: *NodeBase) DOMException!void {
+    // What the old document has seen, the new one has from now on (once per adoption, not per
+    // descendant): the moved nodes may have a headingoffset attribute, be a <use> element or
+    // what one references, carry a registered or transient observer, a shadow root, a style
+    // state or a kept form owner, and a range or iterator may point into them.
+    carryDocumentBits(old_document, document);
+    const instance = document.registeredInstance() orelse return;
+    const old_instance = if (old_document) |old| old.registeredInstance() else null;
+    const old_counts = if (old_document) |old| refcount.countsOfDocumentNode(old) else null;
+    const new_counts = refcount.countsOfDocumentNode(document);
+    // DOM: "a document's effective global custom element registry".
+    const registry = custom_elements.effectiveGlobal(interfaces.Document.get_customElementRegistry(instance) catch null);
+
+    // Step 3.1: For each shadow-including inclusive descendant, set its node document, registry and attributes.
+    var plain: u32 = 0;
+    var custom = false;
+    var stepped = false;
+    var walk = tree_helpers.ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| {
+        if (old_counts != null and new_counts != null and adoptsPlainly(node) and adoptPlainly(node, instance, registry)) {
+            plain += 1;
+            if (node == root) refcount.rootChangedDocument(root, old_counts, new_counts, old_document);
+            continue;
+        }
+        adoptNode(node, instance);
+        custom = custom or isCustom(node);
+        stepped = true;
+    }
+    if (plain != 0) {
+        refcount.nodesChangedDocument(root, plain, old_counts, new_counts);
+        // The style side of the two version moves: the nodes are out of every tree, so neither document's cached
+        // styles read them (GitHub #427).
+        style_engine.nodeDocumentChanged(root, old_instance, instance);
+    }
+
+    // Blink's Document::DidMoveTreeToNewDocument: each of the old
+    // document's live ranges re-checks which document it belongs to, so
+    // a range whose boundary moved with the tree follows it.
+    const old = old_instance orelse {
+        if (stepped) try runAdoptingSteps(root, null);
+        return;
+    };
+    if (old_document.?.documentBits().live_ranges_seen) moveLiveRangesAfterAdoption(old);
+
+    // Step 3.2: "For each inclusiveDescendant in node's shadow-including
+    // inclusive descendants that is custom, enqueue a custom element
+    // callback reaction with inclusiveDescendant, callback name
+    // "adoptedCallback", and « oldDocument, document »." The arguments keep
+    // both documents.
+    if (custom) {
+        var again = tree_helpers.ShadowIncludingWalk.init(root);
+        while (again.next()) |node| enqueueCustomElementCallback(node, .adopted, .{ .adopted = .{ .old_document = old, .new_document = instance } });
+    }
+    if (stepped) try runAdoptingSteps(root, old);
+}
+
+/// Step 3.4: "Run the adopting steps with inclusiveDescendant and oldDocument", once every node document has changed.
+/// They schedule work, and none runs script. A template's contents are a separate hosted tree, so the walk does not reach
+/// them: its step adopts them.
+fn runAdoptingSteps(root: *NodeBase, old_document: ?*runtime.Instance) DOMException!void {
+    var walk = tree_helpers.ShadowIncludingWalk.init(root);
+    while (walk.next()) |node| {
+        if (node.node_type != ELEMENT_NODE or adoptsPlainly(node)) continue;
+        const instance = node.registeredInstance() orelse continue;
+        if (isTemplate(instance)) @import("template_contents.zig").adopted(instance) catch |err| {
+            return if (err == error.OutOfMemory) error.OutOfMemory else error.NotSupportedError;
+        };
+        if (node_steps.ofInstance(instance)) |steps| if (steps.adopting) |run| run(instance, old_document);
+        @import("adopting_steps.zig").run(instance, old_document);
+    }
+}
+
+inline fn isTemplate(instance: *const runtime.Instance) bool {
+    return instance.vtable == &interfaces.HTMLTemplateElement.vtable;
+}
+
+/// Whether `node` has nothing for "adopt" step 3 but the word that names its document, its registry and its place in the
+/// books: character data; an element that is not custom, has no shadow root, no Attr node and no registry of its own (all
+/// of them its rare data's), no style state, whose background is its document's, and no adopting steps of its kind.
+inline fn adoptsPlainly(node: *const NodeBase) bool {
+    switch (node.node_type) {
+        TEXT_NODE, COMMENT_NODE => return true,
+        ELEMENT_NODE => {},
+        else => return false,
+    }
+    if (node.rare.block != null or node.is_shadow_host or node.child_facts.styled or isCustom(node) or node.element.registry_place == .rare) return false;
+    const instance = node.registeredInstance() orelse return false;
+    if (isTemplate(instance)) return false;
+    return if (node_steps.ofInstance(instance)) |steps| steps.adopting == null else true;
+}
+
+/// Step 3.1 for `node`, for which `adoptsPlainly` is true, but for the books, which are its tree's (`adoptTree`). False,
+/// and nothing changed, for one whose registry is a parent's that keeps its own.
+inline fn adoptPlainly(node: *NodeBase, document: *runtime.Instance, registry: ?*runtime.Instance) bool {
+    var place = node.element.registry_place;
+    if (node.node_type == ELEMENT_NODE and (place == .none or registry == null)) {
+        // It has none in its new document: its parent's (`adoptNode`), or the document's for the tree's root.
+        place = if (node.parent_node) |parent| switch (parent.node_type) {
+            ELEMENT_NODE => parent.element.registry_place,
+            DOCUMENT_FRAGMENT_NODE => if (parent.rc_flags.hosted) .rare else placeOf(registry),
+            else => placeOf(registry),
+        } else placeOf(registry);
+        if (place == .rare) return false;
+    }
+    if (refcount_audit.on()) refcount_audit.checkRead(node, .node_document, @returnAddress());
+    node.setDocumentInstance(document, true);
+    if (node.node_type != ELEMENT_NODE) return true;
+    if (builtin.mode == .debug) {
+        const expected = custom_elements.effectiveGlobal(registryToAdopt(node, document));
+        node.element.registry_place = place;
+        invariant.assert((interfaces.Element.get_customElementRegistry(node.instance()) catch null) == expected, @src());
+    }
+    node.element.registry_place = place;
+    return true;
+}
+
+/// Where an element keeps `registry`, its document's effective global one (custom_elements.RegistryPlace.of).
+inline fn placeOf(registry: ?*runtime.Instance) custom_elements.RegistryPlace {
+    return if (registry == null) .none else .node_document;
+}
+
+/// The registry "adopt" steps 3.2-3.3 give `element`, whose registry is null or a global one and whose document is
+/// `document` already, before its effective global one is taken: the document's, or, for an element that has none, its
+/// parent's.
+fn registryToAdopt(element: *NodeBase, document: *runtime.Instance) ?*runtime.Instance {
+    const of_document = interfaces.Document.get_customElementRegistry(document) catch null;
+    if ((interfaces.Element.get_customElementRegistry(element.instance()) catch null) != null) return of_document;
+    const parent = element.parent_node orelse return of_document;
+    const parent_instance = parent.registeredInstance() orelse return of_document;
+    if (parent.node_type == ELEMENT_NODE) return interfaces.Element.get_customElementRegistry(parent_instance) catch null;
+    if (parent_instance.stateAs(interfaces.ShadowRoot.State) != null) return interfaces.ShadowRoot.get_customElementRegistry(parent_instance) catch null;
+    return of_document;
+}
+
+/// Step 3.1 for one node, every part of it: its node document, its registry and its Attr nodes.
+fn adoptNode(node: *NodeBase, document: *runtime.Instance) void {
+    const instance = node.registeredInstance() orelse return;
+    // Step 3.1.1: Set node document to document: by the node_document hook (the Node impl's setter, which also moves
+    // the node between the documents' counts and must see the OLD document still named: the word is one, since lane
+    // nm1).
+    node_document.set(instance, document) catch {};
+    // DOM adopt 3.2–3.3: scoped associations survive; global
+    // associations follow the new document's effective global.
+    if (instance.stateAs(interfaces.ShadowRoot.State) != null) {
+        const old_registry = interfaces.ShadowRoot.get_customElementRegistry(instance) catch null;
+        const replace_registry = if (old_registry) |value| !custom_elements.isScoped(value) else !custom_elements.shadowKeepsRegistryNull(instance);
+        if (replace_registry) custom_elements.setShadowRegistry(instance, custom_elements.effectiveGlobal(interfaces.Document.get_customElementRegistry(document) catch null)) catch {};
+    }
+    if (node.node_type != ELEMENT_NODE) return;
+    const old_registry = interfaces.Element.get_customElementRegistry(instance) catch null;
+    if (old_registry == null or !custom_elements.isScoped(old_registry.?)) {
+        custom_elements.setElementRegistry(instance, custom_elements.effectiveGlobal(registryToAdopt(node, document))) catch {};
+    } else custom_elements.associateDocument(old_registry.?, document) catch {};
+    // Step 3.1.2: its attributes' node documents. A platform element keeps its attributes in its own
+    // state and makes an Attr node only when script asks for
+    // one: each it made follows it (its document edge with
+    // it, so the old document is let go), and an attribute
+    // with none gets none - adopting a tree allocates nothing
+    // for attributes script never touched.
+    for (0..element_attributes.count(instance)) |index| {
+        const attr = element_attributes.existingNodeAt(instance, index) orelse continue;
+        node_document.set(attr, document) catch {};
+    }
 }
 
 // "a callback registered twice runs once": tests/dom/wb1_moved_from_src_test.zig

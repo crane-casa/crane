@@ -4972,6 +4972,15 @@ pub const TracedSlot = struct {
     /// that holds undefined holds nothing.
     field: ?u8 = null,
 
+    /// `traceChildFromWrappers` alone: the walk of the owner's tree names the
+    /// child to the collector itself (`traceWrapperOf`), wherever it visits the
+    /// owner. So an engine with such a walk draws no edge from the wrapper the
+    /// owner has in its relevant realm: it makes the child's wrapper, and notes
+    /// that the pair is tied, for the binding's next read of a [SameObject]
+    /// attribute. A wrapper with no edge is one the collector may drop in a
+    /// young collection.
+    by_walk: bool = false,
+
     /// Why this slot's edge keeps a NODE. An object that keeps a node for
     /// script holds it by a counted hold its `traceHeldNodes` names to the
     /// collector (dom.node_holds): an edge to it writes a private property at
@@ -5014,7 +5023,7 @@ pub const TracedSlot = struct {
 
 // What a slot says of a node costs the shipped build nothing.
 comptime {
-    const Shipped = struct { name: []const u8, same_object: bool, field: ?u8 };
+    const Shipped = struct { name: []const u8, same_object: bool, field: ?u8, by_walk: bool };
     if (@import("builtin").mode != .debug and @sizeOf(TracedSlot) != @sizeOf(Shipped)) @compileError("a TracedSlot says why its edge keeps a node in Debug alone");
 }
 
@@ -5159,7 +5168,7 @@ pub const TracedFrom = enum {
 /// `error.OutOfMemory` when the child's wrapper could not be recorded,
 /// before any edge is drawn - then NOTHING changed. Must not run while the
 /// collector does. JavaScriptCore and QuickJS: `.none` (no edges, no
-/// worlds).
+/// worlds). With `slot.by_walk` nothing is drawn from the relevant realm's.
 pub inline fn traceChildFromWrappers(owner: *Instance, child: *Instance, slot: TracedSlot) Error!TracedFrom {
     slot.expectAdmits(owner, child);
     return impl.traceChildFromWrappers(owner, child, slot);

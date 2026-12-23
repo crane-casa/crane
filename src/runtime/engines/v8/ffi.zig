@@ -4778,6 +4778,10 @@ pub extern fn v8_Object_LinkSameObject(isolate: *Isolate, owner: *Object, owner_
 /// child's platform anchor); false for a node's wrapper, a primitive, or a
 /// wrapper linked to another owner last. Inside an API callback only.
 pub extern fn v8_Value_SameObjectLinkedTo(isolate: *Isolate, child: *Value, owner_instance: *const anyopaque) bool;
+/// `child`'s wrapper is kept by the walk of `owner_instance`'s tree
+/// (engine.TracedSlot.by_walk): it is noted as tied to that owner, and no edge
+/// is drawn. The handle is not taken over.
+pub extern fn v8_Value_NoteSameObjectOwner(isolate: *Isolate, child: *Value, owner_instance: *const anyopaque) void;
 /// The [SameObject] edges v8_Object_LinkSameObject has drawn in `isolate`,
 /// each direction one. For tests.
 pub extern fn v8_Isolate_GetSameObjectEdgeWrites(isolate: *Isolate) u64;

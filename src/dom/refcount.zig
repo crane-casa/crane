@@ -1861,21 +1861,35 @@ pub fn hostGone(hosted_root: *NodeBase) void {
 /// while it lives, queued again if its free was waiting for that tree.
 pub fn nodeDocumentChanged(node: *NodeBase, old: ?*DocumentCounts, new: ?*DocumentCounts, old_document: ?*NodeBase) void {
     if (node.node_type == NodeBase.DOCUMENT_NODE) return;
+    nodesChangedDocument(node, 1, old, new);
+    rootChangedDocument(node, old, new, old_document);
+}
+
+/// The books of `nodes` nodes of one tree, `node` one of them, that went from the
+/// document counted by `old` to the one counted by `new`: a reference each, and
+/// one move of each document's tree version for all of them. (`node`'s own part
+/// as a detached root: `rootChangedDocument`.)
+pub fn nodesChangedDocument(node: *NodeBase, nodes: u32, old: ?*DocumentCounts, new: ?*DocumentCounts) void {
     // Adoption takes a node out of its tree first (DOM "adopt" step 2), so
     // it is in none of a query's lists.
     const lists: QueryChange = if (node.isConnected()) .all else .none;
     if (old) |counts| {
-        addTo(&counts.referencing_nodes, -1, "referencing_nodes");
+        addTo(&counts.referencing_nodes, -@as(i64, nodes), "referencing_nodes");
         counts.formsMoved();
         bumpTreeVersion(counts, .{ .node = node }, .tree, lists);
     }
     if (new) |counts| {
-        addTo(&counts.referencing_nodes, 1, "referencing_nodes");
+        addTo(&counts.referencing_nodes, nodes, "referencing_nodes");
         if (old != null) {
             counts.formsMoved();
             bumpTreeVersion(counts, .{ .node = node }, .tree, lists);
         }
     }
+}
+
+/// `node`, whose document changed as `nodesChangedDocument` says: a detached root
+/// takes its holds along, and its place among the detached trees of its document.
+pub fn rootChangedDocument(node: *NodeBase, old: ?*DocumentCounts, new: ?*DocumentCounts, old_document: ?*NodeBase) void {
     if (node.parent_node != null or node.rc_flags.hosted) return;
     const held: i64 = @intFromBool(node.subtree_holds != 0);
     const was_foreign = node.rc_flags.foreign;

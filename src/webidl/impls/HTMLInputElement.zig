@@ -190,7 +190,7 @@ const Registry = runtime.InstanceRegistry(.html_input_element, InternalState);
 pub const InternalState = struct {
     /// The input's insertion and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .adopting = &imageAdoptingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
@@ -521,7 +521,6 @@ pub fn installHooks() void {
     // (dom.orphan_states, lane orphanleak). Its validity object, made only
     // where an engine traces it, is the collector's.
     dom.orphan_states.installRegistrySweep(Registry);
-    dom.adopting_steps.install(&imageAdoptingSteps);
     dom.document_fetches.install(.{ .discard = discardImageRealm, .prepare_abort = prepareImageAbort, .abort = abortImageDocument });
 }
 

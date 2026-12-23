@@ -83,6 +83,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const NodeBase = @import("node_base.zig").NodeBase;
+const node_rare_data = @import("node_rare_data.zig");
 const refcount = @import("refcount.zig");
 
 /// runtime.lifetime's `traceTree` hook (installed by dom.refcount at process
@@ -126,12 +127,14 @@ pub fn connectedDocument(node: *NodeBase) ?*NodeBase {
 
 /// `node` holds for script itself (`NodeBase.traces_held`): its event
 /// listener list's traced values, the MutationObservers its registered
-/// observer list names, and the nodes its type's `trace_held_nodes` names.
+/// observer list names, the live lists of its children, and the nodes its type's
+/// `trace_held_nodes` names.
 fn traceHolderNode(node: *NodeBase, tracer: *engine.Tracer) void {
     const instance = node.registeredInstance() orelse return;
     // A node whose teardown began holds nothing any more.
     if (runtime.instance_lifecycle.isCleanupStarted(instance)) return;
     traceNodeValues(node, tracer);
+    if (node.traces_held.child_lists) traceChildLists(node, tracer);
     const trace = instance.vtable.trace_held_nodes orelse return;
     trace(instance, tracer);
 }
@@ -189,6 +192,19 @@ fn traceNodeValues(node: *NodeBase, tracer: *engine.Tracer) void {
         if (runtime.SlabAllocator.generationOf(observer) != registered.observer_generation) continue;
         engine.traceWrapperOf(tracer, observer);
     }
+}
+
+/// The wrappers of `node`'s childNodes and children lists, which its rare data
+/// names: `node.childNodes` is one object for as long as script can reach the
+/// node, and what script put on it is there at the next read. Each list holds
+/// its node (its wrapper traces it: `traceHeld`), so the walk visits a node with
+/// one. Blink: Node::Trace -> NodeRareData -> NodeListsNodeData's
+/// `Member<NodeList> child_node_list_` and `Member<HTMLCollection>`. Until lane
+/// ins653 the pair was tied by edges, which made both wrappers objects V8 will
+/// not drop in a young collection: a node whose list was read once stayed, with
+/// its whole tree, until a full one.
+fn traceChildLists(node: *NodeBase, tracer: *engine.Tracer) void {
+    inline for (.{ .child_nodes, .children }) |field| if (node_rare_data.get(node.rare, field)) |list| engine.traceWrapperOf(tracer, list);
 }
 
 /// The roots of the trees `node` keeps: its host-including tree's, and its

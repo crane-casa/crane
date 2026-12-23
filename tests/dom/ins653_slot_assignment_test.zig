@@ -1,6 +1,8 @@
-//! GitHub #653 (lane ins653 D13): one child joining, leaving or renamed in a shadow host changes
-//! its slot's assigned nodes by itself alone - the list the standard's "assign slottables" writes,
-//! without writing it again from every child of the host.
+//! GitHub #653 (lane ins653): in a shadow tree whose slot assignment is "named" a slot's assigned
+//! nodes are the children of the host that have its name, if it is the first slot of that name. So
+//! a child keeps nothing for its slot, a change of either writes no list, and the list a reader
+//! asks for is the one the standard's "assign slottables" would have written at once. What is
+//! signaled, and when: tests/html/ins653_named_slots_test.zig.
 const std = @import("std");
 const dom = @import("dom");
 const runtime = @import("runtime");
@@ -69,6 +71,32 @@ fn setAttribute(target: *runtime.Instance, name: []const u8, value: []const u8) 
     try interfaces.Element.call_setAttribute(target, runtime.DOMString.initInterned(name), .{ .domstring = runtime.DOMString.initInterned(value) });
 }
 
+/// What "find slottables" finds for `s` by the standard's own words: every child of the host in tree
+/// order, and for each the first slot of the shadow tree, by a walk, that has its name.
+fn slottablesByTheBook(f: *Fixture, s: *runtime.Instance, found: *std.ArrayListUnmanaged(*runtime.Instance)) !void {
+    var child = nodeOf(f.host).firstChild();
+    while (child) |c| : (child = c.next_sibling) {
+        if (!slots.isSlottable(c)) continue;
+        if (slotByTheBook(nodeOf(f.shadow), textOf(c, "slot")) == nodeOf(s)) try found.append(std.testing.allocator, c.instance());
+    }
+}
+
+/// The text of `node`'s attribute `name`, which names a slot or what a slot has; empty for none.
+fn textOf(node: *dom.NodeBase, name: []const u8) []const u8 {
+    const view = dom.element_data.of(node.instance()) orelse return "";
+    return view.findValue(null, name) orelse "";
+}
+
+/// The first slot named `name` below `at`, in tree order.
+fn slotByTheBook(at: *dom.NodeBase, name: []const u8) ?*dom.NodeBase {
+    var child = at.firstChild();
+    while (child) |c| : (child = c.next_sibling) {
+        if (slots.isSlot(c) and std.mem.eql(u8, textOf(c, "name"), name)) return c;
+        if (slotByTheBook(c, name)) |below| return below;
+    }
+    return null;
+}
+
 fn nodeOf(instance: *runtime.Instance) *dom.NodeBase {
     return dom.instance_bridge.getNodeBase(instance).?;
 }
@@ -117,34 +145,161 @@ test "a child that leaves its shadow host and comes back writes no slot's whole 
 fn expectAsTheStandard(f: *Fixture, all_slots: []const *runtime.Instance, children: []const *runtime.Instance) !void {
     const allocator = std.testing.allocator;
     for (all_slots) |s| {
-        var found: std.ArrayListUnmanaged(slots.NodeRef) = .empty;
+        var found: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
         defer found.deinit(allocator);
-        try algorithms.findSlottables(allocator, nodeOf(s), &found);
+        try slottablesByTheBook(f, s, &found);
         const assigned = try algorithms.assignedNodes(allocator, s, false, false);
         defer allocator.free(assigned);
-        try std.testing.expectEqual(found.items.len, assigned.len);
-        for (found.items, assigned) |ref, node| try std.testing.expectEqual(ref.instance, node);
+        try std.testing.expectEqualSlices(*runtime.Instance, found.items, assigned);
     }
     for (children) |child| {
-        const expected: ?*runtime.Instance = if (algorithms.findSlot(nodeOf(child), false)) |s| s.registeredInstance() else null;
+        const in_host = nodeOf(child).parent_node == nodeOf(f.host);
+        const expected: ?*runtime.Instance = if (!in_host) null else if (slotByTheBook(nodeOf(f.shadow), textOf(nodeOf(child), "slot"))) |s| s.instance() else null;
         try std.testing.expectEqual(expected, algorithms.assignedSlotOf(child));
+        try std.testing.expectEqual(expected, if (algorithms.findSlot(nodeOf(child), false)) |s| s.registeredInstance() else null);
     }
-    _ = f;
 }
 
-test "after any run of changes each slot has the nodes the standard finds, in tree order" {
+test "a child that a named slot has costs no memory and keeps nothing for it" {
+    var counting = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var f: Fixture = undefined;
+    try f.init(counting.allocator());
+    defer f.deinit();
+    const named = try f.slot("a");
+    const default = try f.slot("");
+    try append(f.shadow, named);
+    try append(f.shadow, default);
+    var children: [6]*runtime.Instance = undefined;
+    for (&children, 0..) |*c, i| {
+        c.* = if (i % 3 == 2) try f.text("t") else try f.element("p");
+        if (i % 3 == 1) try setAttribute(c.*, "slot", "a");
+    }
+    const before = counting.allocations;
+    for (children) |c| try append(f.host, c);
+    try std.testing.expectEqual(before, counting.allocations);
+    for (children) |c| try std.testing.expect(nodeOf(c).rare.block == null);
+    try std.testing.expectEqual(@as(?*runtime.Instance, named), algorithms.assignedSlotOf(children[1]));
+    try std.testing.expectEqual(@as(?*runtime.Instance, default), algorithms.assignedSlotOf(children[2]));
+}
+
+test "a slot's list is made by the first read after a change, and kept until the next one" {
+    var counting = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var f: Fixture = undefined;
+    try f.init(counting.allocator());
+    defer f.deinit();
+    const named = try f.slot("a");
+    const default = try f.slot("");
+    try append(f.shadow, named);
+    try append(f.shadow, default);
+    var children: [6]*runtime.Instance = undefined;
+    for (&children, 0..) |*c, i| {
+        c.* = if (i % 3 == 2) try f.text("t") else try f.element("p");
+        if (i % 3 == 1) try setAttribute(c.*, "slot", "a");
+        try append(f.host, c.*);
+    }
+    try std.testing.expect(slots.ownSlotState(nodeOf(default)).?.stale and slots.ownSlotState(nodeOf(named)).?.stale);
+    try std.testing.expectEqual(@as(usize, 4), slots.slotState(nodeOf(default)).?.assigned_nodes.items.len);
+    try std.testing.expect(!slots.ownSlotState(nodeOf(default)).?.stale);
+    try std.testing.expect(slots.ownSlotState(nodeOf(named)).?.stale);
+    const made = counting.allocations;
+    try std.testing.expectEqual(@as(usize, 4), slots.slotState(nodeOf(default)).?.assigned_nodes.items.len);
+    try std.testing.expectEqual(made, counting.allocations);
+    // One child's change makes one list stale.
+    try remove(f.host, children[1]);
+    try std.testing.expect(!slots.ownSlotState(nodeOf(default)).?.stale);
+    try expectAsTheStandard(&f, &.{ named, default }, &children);
+}
+
+test "a slot below other elements, one inside another slot, and slots of a name that come before and after" {
     var f: Fixture = undefined;
     try f.init(std.testing.allocator);
     defer f.deinit();
-    const names = [_][]const u8{ "", "a", "b" };
+    const child = try f.element("p");
+    try append(f.host, child);
+    const text = try f.text("t");
+    try append(f.host, text);
+    const children = [_]*runtime.Instance{ child, text };
 
+    // A whole subtree of slots comes at once: the first of the name in tree order is the one below the section.
+    const section = try f.element("section");
+    const inner = try f.slot("");
+    const nested = try f.slot("");
+    const last = try f.slot("");
+    try append(inner, nested);
+    try append(section, inner);
+    try append(section, last);
+    try append(f.shadow, section);
+    try expectAsTheStandard(&f, &.{ inner, nested, last }, &children);
+    // One comes before it, and leaves again.
+    const early = try f.slot("");
+    _ = try interfaces.Node.call_insertBefore(f.shadow, early, section);
+    try expectAsTheStandard(&f, &.{ early, inner, nested, last }, &children);
+    try setAttribute(early, "name", "other");
+    try expectAsTheStandard(&f, &.{ early, inner, nested, last }, &children);
+    try remove(f.shadow, early);
+    try expectAsTheStandard(&f, &.{ inner, nested, last }, &children);
+    // The subtree goes with its slots: none of them has anything, and nothing has the children.
+    try remove(f.shadow, section);
+    for ([_]*runtime.Instance{ inner, nested, last }) |s| {
+        try std.testing.expect(!slots.slotState(nodeOf(s)).?.hasAssignedNodes());
+        try std.testing.expect(!slots.ownSlotState(nodeOf(s)).?.first);
+    }
+    try std.testing.expectEqual(@as(?*runtime.Instance, null), algorithms.assignedSlotOf(child));
+    try append(f.shadow, section);
+    try expectAsTheStandard(&f, &.{ inner, nested, last }, &children);
+}
+
+test "a slot moves between a named tree and one whose assignment is HTML's assign()" {
+    var f: Fixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    const s = try f.slot("");
+    try append(f.shadow, s);
+    const child = try f.element("p");
+    try append(f.host, child);
+
+    const other = try f.element("div");
+    try append(f.body, other);
+    const manual = try interfaces.Element.call_attachShadow(other, .{ .mode = ._open_, .slotAssignment = ._manual_ });
+    const given = try f.element("i");
+    try append(other, given);
+    try append(manual, s);
+    try std.testing.expect(!slots.slotState(nodeOf(s)).?.hasAssignedNodes());
+    try std.testing.expectEqual(@as(?*runtime.Instance, null), algorithms.assignedSlotOf(child));
+    try std.testing.expectEqual(@as(?*runtime.Instance, null), algorithms.assignedSlotOf(given));
+    try algorithms.assign(std.testing.allocator, s, &.{given});
+    try std.testing.expectEqual(@as(?*runtime.Instance, s), algorithms.assignedSlotOf(given));
+    // And back: it has the first host's child again, and the other's no more.
+    try append(f.shadow, s);
+    try std.testing.expectEqual(@as(?*runtime.Instance, null), algorithms.assignedSlotOf(given));
+    try expectAsTheStandard(&f, &.{s}, &.{child});
+    try append(manual, s);
+    try std.testing.expectEqual(@as(?*runtime.Instance, s), algorithms.assignedSlotOf(given));
+}
+
+test "after any run of changes each slot has the nodes the standard finds, in tree order" {
     // Two slots for each name: the first of a name in tree order has its nodes.
-    var all_slots: [6]*runtime.Instance = undefined;
+    try anyRunOfChanges(&.{ "", "a", "b" }, 6, 12, 400);
+}
+
+test "and so it is in a tree with more names than one bucket of the index holds" {
+    @setEvalBranchQuota(20_000);
+    comptime var names: []const []const u8 = &.{ "", "a", "b" };
+    inline for (3..30) |i| names = names ++ &[_][]const u8{std.fmt.comptimePrint("n{d}", .{i})};
+    try anyRunOfChanges(names, 40, 45, 150);
+}
+
+fn anyRunOfChanges(comptime names: []const []const u8, comptime slot_count: usize, comptime child_count: usize, changes: usize) !void {
+    var f: Fixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+
+    var all_slots: [slot_count]*runtime.Instance = undefined;
     for (&all_slots, 0..) |*s, i| {
-        s.* = try f.slot(names[i % 3]);
+        s.* = try f.slot(names[i % names.len]);
         try append(f.shadow, s.*);
     }
-    var children: [12]*runtime.Instance = undefined;
+    var children: [child_count]*runtime.Instance = undefined;
     for (&children, 0..) |*c, i| {
         c.* = if (i % 4 == 3) try f.text("t") else try f.element("span");
         try append(f.host, c.*);
@@ -153,7 +308,7 @@ test "after any run of changes each slot has the nodes the standard finds, in tr
 
     var prng = std.Random.DefaultPrng.init(653);
     const random = prng.random();
-    for (0..400) |_| {
+    for (0..changes) |_| {
         const child = children[random.uintLessThan(usize, children.len)];
         const s = all_slots[random.uintLessThan(usize, all_slots.len)];
         const before = if (random.boolean()) (try interfaces.Node.get_firstChild(f.host)) else null;
@@ -189,7 +344,7 @@ test "after any run of changes each slot has the nodes the standard finds, in tr
     try expectAsTheStandard(&f, &all_slots, &children);
 }
 
-test "a slot that ran out of memory is given the standard's steps when it next changes" {
+test "a slot whose list there was no memory for is read again whole" {
     var f: Fixture = undefined;
     try f.init(std.testing.allocator);
     defer f.deinit();
@@ -200,26 +355,20 @@ test "a slot that ran out of memory is given the standard's steps when it next c
         c.* = try f.element("span");
         try append(f.host, c.*);
     }
-    try std.testing.expect(slots.slotState(nodeOf(s)).?.exact);
+    try std.testing.expectEqual(children.len, slots.slotState(nodeOf(s)).?.assigned_nodes.items.len);
 
-    // Another slot with its name comes before it, with no memory for its list: that slot is given
-    // nothing, and its list is no longer known to be exact.
+    // Another slot with its name comes before it: the insertion needs no memory for either list,
+    // and a read with none sees no node.
     const first = try f.slot("");
-    const state = slots.slotState(nodeOf(first)).?;
+    const state = slots.ownSlotState(nodeOf(first)).?;
     const satellite = state.satellite;
     state.satellite = std.testing.failing_allocator;
     _ = try interfaces.Node.call_insertBefore(f.shadow, first, s);
+    try std.testing.expectEqual(@as(?*runtime.Instance, first), algorithms.assignedSlotOf(children[0]));
+    try std.testing.expect(!slots.slotState(nodeOf(first)).?.hasAssignedNodes());
+    try std.testing.expect(state.stale);
     state.satellite = satellite;
-    try std.testing.expect(!state.exact);
-    try std.testing.expect(!state.hasAssignedNodes());
-    try std.testing.expectEqual(@as(?*runtime.Instance, null), algorithms.assignedSlotOf(children[0]));
-
-    // The next change writes the whole list.
-    try append(f.body, children[3]);
-    try append(f.host, children[3]);
-    try std.testing.expect(state.exact);
     try expectAsTheStandard(&f, &.{ first, s }, &children);
-    try append(f.body, children[3]);
 }
 
 test "a slot that leaves its shadow tree and comes back makes no list of the nodes it finds" {
@@ -249,4 +398,56 @@ test "a slot that leaves its shadow tree and comes back makes no list of the nod
     try append(f.shadow, all_slots[0]);
     try std.testing.expectEqual(before, counting.allocations);
     try expectAsTheStandard(&f, &all_slots, &children);
+}
+
+/// What six changes look at, among the slots and the nodes of the shadow tree, to find who has whom: a child comes to the
+/// host, takes another name and leaves it; a slot leaves the tree, takes another name and comes back.
+fn looksOfChanges(f: *Fixture, child: *runtime.Instance, s: *runtime.Instance) ![6]u64 {
+    var count: u64 = 0;
+    const counting = slots.looks.overrideForTest(&count);
+    defer counting.restore();
+    var found: [6]u64 = undefined;
+    const parent = (try interfaces.Node.get_parentNode(s)).?;
+    try append(f.host, child);
+    found[0] = count;
+    try setAttribute(child, "slot", "n2");
+    found[1] = count - found[0];
+    try remove(f.host, child);
+    found[2] = count - found[0] - found[1];
+    count = 0;
+    try remove(parent, s);
+    found[3] = count;
+    count = 0;
+    try setAttribute(s, "name", "another");
+    found[4] = count;
+    count = 0;
+    try append(parent, s);
+    found[5] = count;
+    return found;
+}
+
+test "a child, and a slot, that comes, goes or takes another name costs no walk of a tree with many slots" {
+    var f: Fixture = undefined;
+    try f.init(std.testing.allocator);
+    defer f.deinit();
+    // A grid: a row an element, a cell a slot of its own, for a child of the host each.
+    var name_buffer: [16]u8 = undefined;
+    var last: *runtime.Instance = undefined;
+    for (0..40) |r| {
+        const row = try f.element("p");
+        for (0..10) |c| {
+            const name = try std.fmt.bufPrint(&name_buffer, "n{d}", .{r * 10 + c});
+            last = try f.slot(name);
+            try append(row, last);
+            const cell = try f.element("i");
+            try setAttribute(cell, "slot", name);
+            try append(f.host, cell);
+        }
+        try append(f.shadow, row);
+    }
+    const child = try f.element("b");
+    try setAttribute(child, "slot", "n1");
+    const looked_at = try looksOfChanges(&f, child, last);
+    errdefer std.debug.print("looked at {any}\n", .{looked_at});
+    for (looked_at) |count| try std.testing.expect(count <= 24);
 }

@@ -212,13 +212,15 @@ test "an element with ONE rare field of any kind pays at most 32 bytes of rare b
     try interfaces.Element.set_ariaActiveDescendantElement(e, page.div);
     try expectAtMost("element reference", 32, rareBlockBytes(e));
 
-    // A slottable a slot assigns: its state is a block of its own.
+    // A slottable that assign() gave to a slot: its state is a block of its own.
     const host = try page.element("div");
     _ = try interfaces.Node.call_appendChild(page.div, host);
-    const shadow = try interfaces.Element.call_attachShadow(host, .{ .mode = ._open_ });
-    _ = try interfaces.Node.call_appendChild(shadow, try page.element("slot"));
+    const shadow = try interfaces.Element.call_attachShadow(host, .{ .mode = ._open_, .slotAssignment = ._manual_ });
+    const slot = try page.element("slot");
+    _ = try interfaces.Node.call_appendChild(shadow, slot);
     const f = try page.element("span");
     _ = try interfaces.Node.call_appendChild(host, f);
+    try dom.shadow_dom_algorithms.assign(testing.allocator, slot, &.{f});
     try testing.expect(dom.shadow_dom_algorithms.assignedSlotOf(f) != null);
     try expectAtMost("slottable", 32, rareBlockBytes(f));
 }

@@ -73,6 +73,9 @@ pub const PostConnection = *const fn (node: *NodeBase) bool;
 pub const Moving = *const fn (node: *NodeBase, old_parent: ?*NodeBase) bool;
 /// DOM cloning steps, given the node, its copy and subtree ("clone a node" step 3).
 pub const Cloning = *const fn (node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool;
+/// DOM adopting steps, given the node, which names its new node document, and the old one ("adopt" step 3.4). They
+/// schedule work, and run no script (dom.mutation adoptTree). Those that are no kind's: dom.adopting_steps.
+pub const Adopting = *const fn (node: *runtime.Instance, old_document: ?*runtime.Instance) void;
 /// Insertion steps for a node whose PARENT is of the declaring kind (the parent's kind decides).
 pub const ChildInsertion = *const fn (child: *NodeBase, parent: *NodeBase) bool;
 /// Removing steps for the removal's subtree root, removed from a parent of the declaring kind.
@@ -104,6 +107,8 @@ pub const Steps = struct {
     post_connection: ?PostConnection = null,
     moving: ?Moving = null,
     cloning: ?Cloning = null,
+    /// One level of a chain declares it, at most, as `attribute_changed`.
+    adopting: ?Adopting = null,
     child_insertion: ?ChildInsertion = null,
     child_removing: ?ChildRemoving = null,
     child_moving: ?ChildMoving = null,
@@ -137,8 +142,8 @@ pub const Steps = struct {
                 @field(out, name) = switch (list.len) {
                     0 => null,
                     1 => list[0],
-                    else => if (std.mem.eql(u8, name, "attribute_changed"))
-                        @compileError("node_steps: two levels of one type declare attribute_changed")
+                    else => if (std.mem.eql(u8, name, "attribute_changed") or std.mem.eql(u8, name, "adopting"))
+                        @compileError("node_steps: two levels of one type declare " ++ name)
                     else
                         &Composed(name, list[0..list.len].*).run,
                 };

@@ -1,5 +1,5 @@
 //! Lane ins653 (GitHub #653): a node that comes to an element, or goes from it, with a few nodes under it at most, where
-//! nobody is told - no observer, no custom element, no slot, no step of a node's kind - is inserted or removed by the binding's
+//! nobody is told - no observer, no custom element, no step of a node's kind - is inserted or removed by the binding's
 //! direct path (engines/v8 direct_members.zig; the list is codegen's): `appendChild`, `insertBefore`, `removeChild`,
 //! `replaceChild` and `remove`, and with one node for an argument `append`, `prepend`, `before`, `after`, `replaceWith` and
 //! `replaceChildren`.
@@ -112,7 +112,7 @@ const elsewhere =
     \\watch.observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] }); watch.observe(doc.body, { childList: true });
     \\beside.insertAdjacentHTML('beforeend', '<svg><g id=drawing><circle /></g><use href=#drawing /></svg>');
     \\globalThis.shadow = beside.children[2].attachShadow({ mode: 'open' }); shadow.innerHTML = '<div><b></b></div><slot></slot>';
-    \\globalThis.shadowed = shadow.firstChild;
+    \\globalThis.shadowed = shadow.firstChild; globalThis.hosting = shadow.host; globalThis.slot = shadow.lastChild;
     \\'ok'
 ;
 
@@ -124,6 +124,10 @@ const direct_beside = [_]Direct{
     .{ "const f = doc.createDocumentFragment(); f.append(doc.createElement('i')); f.append(doc.createElement('b')); range.setStart(el, 1); range.setEnd(el, 3); el.insertBefore(f, span); const grown = range.startOffset === 3 && range.endOffset === 5; el.firstChild.remove(); el.firstChild.remove(); if (grown && range.startOffset === 1 && range.endOffset === 3) k++; range.selectNodeContents(away);", 5 },
     // In a shadow tree, under a parent that is no slot.
     .{ "const n = doc.createElement('i'); shadowed.insertBefore(n, shadowed.firstChild); if (n.getRootNode() === shadow && shadowed.firstChild === n && n.isConnected) k++; n.remove();", 2 },
+    // A shadow host's child, which a slot has; a slot's own, which it shows; and a slot that takes the one another had.
+    .{ "const n = doc.createElement('i'); hosting.appendChild(n); if (n.assignedSlot === slot && slot.assignedNodes().at(-1) === n) k++; n.remove(); if (n.assignedSlot || slot.assignedNodes().length !== 1) k--;", 2 },
+    .{ "const n = doc.createElement('i'); slot.appendChild(n); if (slot.firstChild === n && n.isConnected) k++; slot.removeChild(n);", 2 },
+    .{ "const n = doc.createElement('slot'); shadowed.appendChild(n); if (slot.assignedNodes().length === 0 && n.assignedNodes().length === 1) k++; n.remove(); if (slot.assignedNodes().length !== 1 || n.assignedNodes().length) k--;", 2 },
     .{ "const n = model.cloneNode(true); n.firstChild.id = 'in-shadow'; shadowed.append(n); const there = shadow.getElementById('in-shadow') === n.firstChild && !doc.getElementById('in-shadow'); n.remove(); if (there && !shadow.getElementById('in-shadow')) k++;", 3 },
     // A slot that comes to a tree that is no shadow tree is an element.
     .{ "const n = doc.createElement('p'); n.innerHTML = '<slot></slot>'; el.append(n); if (n.firstChild.isConnected) k++; n.remove();", 2 },
@@ -400,9 +404,9 @@ const generic_documents = [_]Generic{
         .change = "const n = doc.createElement('x-w' + i); customElements.define('x-w' + i, class extends HTMLElement { constructor() { super(); heard++; } }); el.appendChild(n); if (heard === i + 1) k++; el.replaceChildren(...first);",
     },
     .{
-        .what = "a shadow host's child, and a slot's",
-        .setup = "globalThis.root = doc.body.appendChild(doc.createElement('section')).attachShadow({ mode: 'open' }); root.innerHTML = '<slot></slot>'; globalThis.slot = root.firstChild;",
-        .change = "const n = doc.createElement('i'), m = doc.createElement('b'); root.host.appendChild(n); const there = n.assignedSlot === slot && slot.assignedNodes()[0] === n; n.remove(); slot.appendChild(m); if (there && n.assignedSlot === null && slot.assignedNodes({ flatten: true })[0] === m) k++; m.remove();",
+        .what = "a child of a shadow host whose slots assign() fills, and such a slot",
+        .setup = "globalThis.root = doc.body.appendChild(doc.createElement('section')).attachShadow({ mode: 'open', slotAssignment: 'manual' }); root.innerHTML = '<slot></slot>'; globalThis.slot = root.firstChild; globalThis.given = doc.createElement('i'); slot.assign(given);",
+        .change = "root.host.appendChild(given); const there = given.assignedSlot === slot && slot.assignedNodes()[0] === given; given.remove(); const gone = !given.assignedSlot && !slot.assignedNodes().length; slot.remove(); root.appendChild(slot); if (there && gone && slot.parentNode === root) k++;",
     },
     .{
         .what = "a range that starts in the node that goes",
