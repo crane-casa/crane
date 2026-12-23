@@ -61,6 +61,10 @@ const direct = [_]Case{
     .{ "const p = kept[i], c = a[i]; p.append(c); told.length = 0; p.textContent = 'text'; if (is('a-falsenone') && p.firstChild.data === 'text') k++; p.textContent = '';", 3 },
     // Out of a fragment.
     .{ "const f = doc.createDocumentFragment(), c = a[i]; f.append(c, make('i')); el.append(f); const there = is('a+true5'); c.remove(); el.lastChild.remove(); if (there && is('a-falsenone')) k++;", 4 },
+    // One that has a style, alone and under another, whose removal has a step of its own: it is told once all the same.
+    .{ "const c = a[i]; el.append(c); getComputedStyle(c).color; told.length = 0; c.remove(); if (is('a-falsenone')) k++;", 2 },
+    .{ "const p = boxes[i]; el.append(p); for (const e of [p, ...p.querySelectorAll('*')]) getComputedStyle(e).color; told.length = 0; p.remove(); if (is('a-false3', 'b-false3', 'a-false1')) k++;", 2 },
+    .{ "const p = kept[i], c = a[i]; p.append(c); getComputedStyle(c).color; told.length = 0; p.textContent = ''; if (is('a-falsenone')) k++;", 2 },
     // In a tree that is in no document nobody is told.
     .{ "const c = a[i], p = make('p'); p.append(c); c.remove(); if (is()) k++;", 2 },
     // One without the callback that is due, and one without any.
@@ -170,6 +174,8 @@ const two_documents =
     \\  for (let i = 0; i < steps; i++) {
     \\    const what = pick(16), n = nodes[pick(nodes.length)], m = nodes[pick(nodes.length)], to = nodes[pick(nodes.length)], where = pick(3);
     \\    const into = where ? to.shadowRoot ?? to : d.body;
+    \\    // An element that has a style has a step of its own where it goes.
+    \\    if (pick(3) === 0 && to.nodeType === 1) heard[at].push(d.defaultView.getComputedStyle(to).color);
     \\    try {
     \\      if (what < 3) into.appendChild(n);
     \\      else if (what < 5) into.insertBefore(n, where ? into.firstChild : into.childNodes[1] ?? null);

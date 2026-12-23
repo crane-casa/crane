@@ -2553,10 +2553,10 @@ const Going = struct {
         // Steps 8 to 10, which signal slots.
         if (around.seen.shadow_trees_seen) removingSlotSteps(node, parent, around);
         // Steps 13, 14 and 17.
-        if (self.own == .quiet) _ = if (self.leaf) runRemovingStepsFor(node, self.attributes, parent, self.connected, around.seen) else runRemovingStepsOf(node, parent, self.connected, around);
+        if (self.own == .quiet) _ = if (self.leaf) node_steps.runRemovingFor(node, parent, self.attributes, around.seen) else runRemovingStepsOf(node, parent, around);
         if (self.children == .quiet and !self.another_comes) runQuietSteps(parent, .removed, around);
         if (self.customs) oweReactions(node, .disconnected);
-        if (node_steps.auditingNow()) auditRemoved(node, parent, self.connected, self.own, self.children, around);
+        if (node_steps.auditingNow()) auditRemoved(node, parent, self.own, self.children, around);
         if (refcount.treeChecksOn()) {
             refcount.checkAround(parent);
             refcount.checkAround(node);
@@ -3043,7 +3043,7 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
         unlinkRemoved(node, fragment, &within, null, .remover);
         if (left == .quiet) runQuietSteps(fragment, .removed, &within);
-        if (node_steps.auditingNow()) auditRemoved(node, fragment, false, .none, left, &within);
+        if (node_steps.auditingNow()) auditRemoved(node, fragment, .none, left, &within);
     }
     if (left == .quiet) {
         // What a step has just given the old document goes along like every other fact.
@@ -3301,12 +3301,13 @@ noinline fn runInsertionStepsOf(node: *NodeBase, around: *const Around) bool {
 }
 
 /// The quiet removing steps of `node`, just unlinked from `parent`, and of each node under it, in shadow-including tree order.
-/// Whether one acted.
-noinline fn runRemovingStepsOf(node: *NodeBase, parent: *NodeBase, parent_connected: bool, around: *const Around) bool {
+/// Not what a custom element is told before its own ("remove" steps 12 and 14.1; `runRemovingStepsFor`), which a direct writer
+/// owes (`oweReactions`). Whether one acted.
+noinline fn runRemovingStepsOf(node: *NodeBase, parent: *NodeBase, around: *const Around) bool {
     var acted = false;
     var walk: SteadyWalk = .init(node);
     while (walk.at) |each| : (walk.go(each)) {
-        if (runRemovingStepsFor(each, .of(each), parent, parent_connected, if (acted) null else around.seen)) acted = true;
+        if (node_steps.runRemovingFor(each, parent, .of(each), if (acted) null else around.seen)) acted = true;
     }
     return acted;
 }
@@ -3361,7 +3362,7 @@ fn putText(parent: *NodeBase, place: *const TextPlace, text: *NodeBase) void {
         leftTree(old, parent);
         leafLeaves(old, parent, .none);
         if (place.children == .quiet and !node_steps.oneChildrenRunDoes(parent)) runQuietSteps(parent, .removed, around);
-        if (node_steps.auditingNow()) auditRemoved(old, parent, connected, .none, place.children, around);
+        if (node_steps.auditingNow()) auditRemoved(old, parent, .none, place.children, around);
         if (refcount.treeChecksOn()) refcount.checkAround(old);
     }
     invariant.assert(around.isNamedBy(text) and text.parent_node == null, @src());
@@ -3576,10 +3577,10 @@ fn auditInserted(node: *NodeBase, parent: *NodeBase, children: node_steps.Tellin
 }
 
 /// Debug: every step of "remove" that a direct removal left out finds nothing to do.
-fn auditRemoved(node: *NodeBase, parent: *NodeBase, parent_connected: bool, own: node_steps.Telling, children: node_steps.Telling, around: *const Around) void {
+fn auditRemoved(node: *NodeBase, parent: *NodeBase, own: node_steps.Telling, children: node_steps.Telling, around: *const Around) void {
     formSubtreeMovedIn(around.seen.form_owners_seen, node, parent, null);
     if (!around.seen.shadow_trees_seen) removingSlotSteps(node, parent, around);
-    if (own == .none) invariant.assert(!runRemovingStepsOf(node, parent, parent_connected, around), @src());
+    if (own == .none) invariant.assert(!runRemovingStepsOf(node, parent, around), @src());
     if (children == .none) invariant.assert(!node_steps.runChildrenChangedIn(parent, .removed, around.seen), @src());
     around.stands();
 }
