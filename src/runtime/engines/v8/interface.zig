@@ -4769,16 +4769,17 @@ pub fn V8Interface(comptime Interface: type) type {
 
                 /// Whether this operation's template has the interface's as
                 /// its v8::Signature (`signs_receivers`; registerMethod).
-                /// Not where the interface has named properties: V8's
-                /// optimizing compiler infers no map for an object with a
-                /// named interceptor (compiler/access-info.cc
+                /// Not where the interface's objects have a named
+                /// interceptor - all with named properties but a Document
+                /// (`shadows_as_own_properties`): V8's optimizing compiler
+                /// infers no map for one (compiler/access-info.cc
                 /// CanInlinePropertyAccess), so where such an object is asked
                 /// it has a builtin look through the object's templates at
                 /// each call (JSCallReducer::ReduceCallApiFunction,
                 /// CallFunctionTemplate_CheckCompatibleReceiver). That is 71
                 /// instructions of `collection.item(0)`; the member's own
                 /// question is 33.
-                pub const signed = signs_receivers and direct and !isUnforgeableMember(operation_name) and !has_named_getter;
+                pub const signed = signs_receivers and direct and !isUnforgeableMember(operation_name) and (!has_named_getter or shadows_as_own_properties);
 
                 /// The operation's fast call (direct_members.fastOf), if it has one.
                 pub const fast: ?direct_members.FastCall = if (signed) direct_members.fastOf(Interface, @field(Interface, direct_members.declarationName(operation_name))) else null;

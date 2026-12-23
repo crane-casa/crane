@@ -83,6 +83,8 @@ test "an operation of an object with named properties asks for itself: V8 would 
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(objects);
+    // An attribute's node is made where it is first asked for.
+    try fixture.expectOk("attrs.item(0) !== null ? 'ok' : 'none'");
     inline for (.{ "if (coll.item(0) !== null) k++;", "if (options.item(0) !== null) k++;", "if (attrs.item(0) !== null) k++;", "if (attrs.getNamedItem('id') !== null) k++;" }) |body| {
         const direct = try fixture.counter("direct_member_calls");
         const asked = try fixture.counter("receiver_type_checks");
