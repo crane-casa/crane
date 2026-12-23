@@ -16381,22 +16381,28 @@ static Local<Object> preparedObject(Isolate* isolate, IsolateData* record, Local
 
 /// The realm's prepared object of `tpl`, the template of an interface's objects with no native half (held_objects.zig): an heir of `own`, the
 /// interface's, so that V8 takes such an object for one of the interface where a member's v8::Signature asks
-/// (FunctionTemplateInfo::IsTemplateFor goes along the parents). An heir's objects have a prototype object of their own, below the
-/// interface's, where script is to find the interface's itself: the prepared object is given that one before any is copied from it. (A
-/// template whose prototype provider is `own` gives it of itself, but cannot have a parent too.) False when either could not be made.
+/// (FunctionTemplateInfo::IsTemplateFor goes along the parents). False when it could not be made.
+///
+/// An heir's function makes its objects below a prototype object of its own, where script is to find the interface's itself; a template whose
+/// prototype provider is `own` gives them that one, but cannot have a parent too (V8's FunctionTemplate::Inherit). So the function is given
+/// the interface's prototype object as its `prototype` before it makes the first of them. Not the object: V8 drops a wrapper in a young
+/// collection only while it still has the map its function starts its objects with (JSObject::IsUnmodifiedApiObject), and
+/// Object::SetPrototype would give the prepared object, and with it every copy, another one.
 extern "C" bool v8_FunctionTemplate_PrepareHeir(Global<FunctionTemplate>* tpl, Global<FunctionTemplate>* own, Global<Context>* context, uint16_t interface_index) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Context> ctx = context->Get(isolate);
     IsolateData* record = g_snapshot_mode ? nullptr : isolateData(isolate);
     if (!record) return false;
+    Local<String> name = String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized);
     // An interface object's `prototype` is neither writable nor configurable (WebIDL 3.7.1): what the template gave it.
     Local<Function> interface_object;
     Local<Value> prototype;
     if (!own->Get(isolate)->GetFunction(ctx).ToLocal(&interface_object)) return false;
-    if (!interface_object->Get(ctx, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&prototype) || !prototype->IsObject()) return false;
-    Local<Object> prepared = preparedObject(isolate, record, ctx, tpl, interface_index);
-    return !prepared.IsEmpty() && prepared->SetPrototypeV2(ctx, prototype).FromMaybe(false);
+    if (!interface_object->Get(ctx, name).ToLocal(&prototype) || !prototype->IsObject()) return false;
+    Local<Function> maker;
+    if (!tpl->Get(isolate)->GetFunction(ctx).ToLocal(&maker) || !maker->Set(ctx, name, prototype).FromMaybe(false)) return false;
+    return !preparedObject(isolate, record, ctx, tpl, interface_index).IsEmpty();
 }
 
 Global<Object>* v8_FunctionTemplate_NewWrapper(Global<FunctionTemplate>* tpl, Global<Context>* context, uint16_t interface_index) {
