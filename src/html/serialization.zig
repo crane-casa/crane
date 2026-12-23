@@ -263,9 +263,9 @@ const Writer = struct {
             // HTML fragment step 4: a shadow host's shadow root, when asked
             // for. innerHTML and outerHTML ask for none, and look nothing up.
             if (self.serializable_shadow_roots or self.shadow_roots.len != 0) open.shadow = dom.shadow_hosts.rootForHost(parent);
-            open.next = try interfaces.Node.get_firstChild(try dom.template_contents.insertionTarget(parent));
+            open.next = if (dom.template_contents.readTarget(parent)) |target| try interfaces.Node.get_firstChild(target) else null;
         } else {
-            open.next = try interfaces.Node.get_firstChild(try dom.template_contents.insertionTarget(parent));
+            open.next = if (dom.template_contents.readTarget(parent)) |target| try interfaces.Node.get_firstChild(target) else null;
         }
         open.close = closing;
         try self.open.append(self.allocator, open);

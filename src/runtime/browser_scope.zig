@@ -266,7 +266,7 @@ pub const BrowserScope = struct {
         /// html.window.Navigables: every browsing context of the Browser,
         /// read by every navigable lookup (dom.browser_state).
         navigables,
-        /// HTMLTextAreaElement's state, kept by value.
+        /// HTMLTextAreaElement's state.
         textarea_states,
         /// runtime.InstanceRegistry's tables, one per impl that keeps one
         /// (its InternalState). The node types read on every DOM call and
@@ -344,6 +344,9 @@ pub const BrowserScope = struct {
         /// documents, which an idle loop and a system short of memory free
         /// ([ruling sel667-49]).
         query_indexes,
+        /// dom.hyperlink_url.Recent: the urls that the Browser's links were
+        /// asked for last, parsed (GitHub #963).
+        link_urls,
     };
     const table_count = @typeInfo(Table).@"enum".field_names.len;
 

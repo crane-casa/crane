@@ -400,8 +400,7 @@ pub const HTMLTemplateElement = struct {
     }
 
     pub fn get_content(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_content) @compileError("HTMLTemplateElementImpl declares no get_content: HTMLTemplateElement.content is not implemented");
-        return try HTMLTemplateElementImpl.get_content(instance);
+        return if (comptime @hasDecl(HTMLTemplateElementImpl, "get_content")) try HTMLTemplateElementImpl.get_content(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_content);
     }
 
     const reflection = @import("dom").reflection;
@@ -528,6 +527,10 @@ pub const HTMLTemplateElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "shadowrootcustomelementregistry" }, value);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_content = HTMLTemplateElementImpl.direct_content;
+
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
     pub const direct_set_htmlFor = reflection.directSetter(runtime.DOMString, .{ .name = "for" }, @hasDecl(HTMLTemplateElementImpl, "set_htmlFor"));
@@ -555,7 +558,7 @@ pub const HTMLTemplateElement = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_content = @hasDecl(HTMLTemplateElementImpl, "get_content"),
+        .get_content = true,
         .get_htmlFor = true,
         .set_htmlFor = true,
         .get_shadowRootMode = @hasDecl(HTMLTemplateElementImpl, "get_shadowRootMode"),
