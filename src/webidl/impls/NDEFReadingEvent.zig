@@ -1,61 +1,38 @@
 //! Implementation for NDEFReadingEvent interface
+//!
+//! https://w3c-cg.github.io/web-nfc/#the-ndefreadingevent-interface
 
-const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
-const NDEFReadingEvent = interfaces.NDEFReadingEvent;
+const interfaces = @import("interfaces");
+const dictionary_event = @import("dom").dictionary_event;
+const NDEFReadingEvent = @import("interfaces").NDEFReadingEvent;
 
 pub const State = NDEFReadingEvent.State;
+/// What the attributes are initialized to: the message made from the dictionary's.
+const Members = struct { base: dictionaries.EventInit, serialNumber: runtime.DOMString, message: *runtime.Instance };
+pub const InternalState = dictionary_event.DictionaryEvent(NDEFReadingEvent, Members);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// The event constructing steps (Web NFC, "The NDEFReadingEvent interface").
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, readingEventInitDict: dictionaries.NDEFReadingEventInit) !void {
-    _ = instance;
-    _ = @"type";
-    _ = readingEventInitDict;
-    // TODO: Implement constructor logic with parameters
+    const given = readingEventInitDict.serialNumber;
+    var made: dictionary_event.MadeObjects(1) = .{};
+    errdefer made.release();
+    try InternalState.construct(instance, @"type", Members{
+        .base = readingEventInitDict.base,
+        // 1. serialNumber: the member, or the empty string when it is not present or is null.
+        .serialNumber = (if (given.was_passed) given.value else null) orelse .initEmpty(),
+        // 2-3. message: a new NDEFMessage, made from the dictionary's by its constructor's own steps, whose failure is this one's.
+        .message = made.add(try interfaces.NDEFMessage.call_constructor(instance.ctx, readingEventInitDict.message)),
+    });
 }
 
-/// Getter for serialNumber
 pub fn get_serialNumber(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .serialNumber);
 }
 
-/// Getter for message
 pub fn get_message(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .message);
 }
