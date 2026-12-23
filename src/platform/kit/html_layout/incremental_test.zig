@@ -1569,6 +1569,53 @@ test "how far a scroll container scrolls follows its last child, its lines and i
     try testing.expectEqual(@as(f64, 45), height(&f, other));
 }
 
+test "a box that becomes right-to-left is scrolled to the left from then on, and follows its children's changes there; one that is no longer so is scrolled to the right (GitHub #895)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = sized(test_tree.block(), 200, 40);
+    style.overflow_x = .hidden;
+    style.overflow_y = .hidden;
+    const box = try f.tree.element(body, "div", style);
+    const wide = try f.tree.element(box, "div", sized(test_tree.block(), 300, 20));
+    var off_right = sized(test_tree.block(), 10, 10);
+    off_right.position = .relative;
+    off_right.inset[3] = LayoutLength.fixed(400);
+    const beyond = try f.tree.element(box, "div", off_right);
+    try f.start();
+    const width = struct {
+        fn of(fixture: *Fixture, node: u64) f64 {
+            return fixture.layout.layoutBox(TestTree.document, .{ .id = node }).?.scroll_width;
+        }
+    }.of;
+    try testing.expectEqual(@as(f64, 410), width(&f, box));
+    f.tree.at(box).style.direction = .rtl;
+    f.restyled(box);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 300), width(&f, box));
+    f.tree.at(wide).style.width = LayoutLength.fixed(350);
+    f.restyled(wide);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 350), width(&f, box));
+    // More boxes than the tree had when it got its first one.
+    var last: u64 = 0;
+    for (0..40) |i| {
+        last = try f.tree.create(.{ .kind = .element, .name = "div", .style = sized(test_tree.block(), @floatFromInt(300 + 10 * i), 1) });
+        try f.tree.insertBefore(box, last, beyond);
+        f.inserted(box, last);
+    }
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 690), width(&f, box));
+    f.tree.remove(last);
+    f.removed(box, last);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 680), width(&f, box));
+    f.tree.at(box).style.direction = .ltr;
+    f.restyled(box);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 680), width(&f, box));
+}
+
 test "where the content ends is kept for the boxes that are lower than it, and for no other: one of 3,000 rows in a scroller (GitHub #839)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -1718,7 +1765,8 @@ const Fuzz = struct {
     /// resolves while a pass reads it, to a layout that keeps few reports; 8:
     /// from one that numbers its styles, which few of the elements have to
     /// themselves; 9: a third of the boxes clip or scroll, by the axis, and a
-    /// third are lower than what is in them).
+    /// third are lower than what is in them; 10: and a third are
+    /// right-to-left).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -1822,6 +1870,8 @@ const Fuzz = struct {
             s.margin[2] = LayoutLength.fixed(@floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 60))) - 20));
         }
         if (r.uintLessThan(u8, 16) == 0) s.margin_trim_block_end = true;
+        if (self.version < 10) return s;
+        if (r.uintLessThan(u8, 3) == 0) s.direction = .rtl;
         return s;
     }
 
@@ -2129,6 +2179,11 @@ test "fuzz (version 9): boxes that scroll and boxes that clip, by the axis, lowe
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 9);
 }
 
+test "fuzz (version 10): the same boxes, a third of them right-to-left: every box's overflow to its left is the whole layout's (GitHub #895)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x895);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 10);
+}
+
 /// A relatively positioned box of `style` whose left and right insets are both
 /// set: the containing block's direction says which one moves it (CSS 2 9.4.3) -
 /// 10px to the right in an ltr one, 30px to the left in an rtl one.
@@ -2142,6 +2197,13 @@ fn movedBySide(style: LayoutStyle) LayoutStyle {
 
 test "a fuzz round that once differed (version 9): an inline box that was laid out as a block and is an inline box again keeps no end of its content (GitHub #839)" {
     try fuzzRound(0x85eadef650e342f8, 9);
+}
+
+test "fuzz rounds that once differed (versions 4, 5, 7 and 10): a right-to-left inline box is scrolled nowhere (GitHub #895)" {
+    try fuzzRound(0x1e427fff57587ce8, 4);
+    try fuzzRound(0x39d3e5788f4bd44b, 5);
+    try fuzzRound(0x9a0e2ae87c1b5111, 7);
+    try fuzzRound(0x45247b06879eb40, 10);
 }
 
 test "a relatively positioned inline-block with both sides set, in an inline box, is moved by the other one when its block's direction changes (GitHub #647)" {

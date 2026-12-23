@@ -1747,6 +1747,126 @@ test "a box with overflow: clip on an axis adds nothing past its padding box the
     try expectScrollSize(&f, around, 310, 160);
 }
 
+/// `style` in a right-to-left element: what inherits its direction has it too.
+fn rightToLeft(style: platform.LayoutStyle) platform.LayoutStyle {
+    var s = style;
+    s.direction = .rtl;
+    return s;
+}
+
+test "a right-to-left box is scrolled to what reaches out of it to the left, to the end of its content there, and to nothing on its right (CSS Overflow 3 3.3 `unreachable scrollable overflow region`; as Chrome 159, Firefox 161 and Safari 27.3; GitHub #895)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const Case = struct {
+        what: []const u8,
+        part: Part,
+        /// The scroll width of a hidden box, 200 wide with 10 of padding, and
+        /// of a visible one.
+        scrolls: f64,
+        visible: f64,
+    };
+    const plain = rightToLeft(test_tree.block());
+    var absolute = sized(plain, 20, 20);
+    absolute.position = .absolute;
+    var off_left = absolute;
+    off_left.inset[3] = fixed(-80);
+    var off_right = absolute;
+    off_right.inset[1] = fixed(-80);
+    var hides = sized(test_tree.block(), 300, 20);
+    hides.overflow_x = .hidden;
+    hides.overflow_y = .hidden;
+    var clips = sized(plain, 100, 10);
+    clips.overflow_x = .clip;
+    clips.overflow_y = .clip;
+    var no_wrap = rightToLeft(lineHeight(test_tree.inlineBox(), 0));
+    no_wrap.text_wrap_mode = .nowrap;
+    const cases = [_]Case{
+        .{ .what = "a block, a margin to its left", .scrolls = 370, .visible = 310, .part = .{ .style = withMargins(sized(plain, 300, 20), .{ 0, 0, 0, 50 }) } },
+        .{ .what = "a block, a margin to its right", .scrolls = 370, .visible = 360, .part = .{ .style = withMargins(sized(plain, 300, 20), .{ 0, 50, 0, 0 }) } },
+        .{ .what = "a block in the box", .scrolls = 200, .visible = 200, .part = .{ .style = sized(plain, 100, 20) } },
+        .{ .what = "an absolutely positioned one past the left edge", .scrolls = 280, .visible = 280, .part = .{ .style = off_left } },
+        .{ .what = "an absolutely positioned one past the right edge", .scrolls = 200, .visible = 200, .part = .{ .style = off_right } },
+        .{ .what = "a grandchild", .scrolls = 310, .visible = 310, .part = .{ .style = sized(plain, 50, 20), .parts = &.{.{ .style = sized(plain, 300, 20) }} } },
+        .{ .what = "a block moved to the left", .scrolls = 260, .visible = 260, .part = .{ .style = relative(sized(plain, 150, 20), .{ null, null, null, fixed(-100) }) } },
+        .{ .what = "a left-to-right scroll container", .scrolls = 320, .visible = 310, .part = .{ .style = hides, .parts = &.{.{ .style = sized(test_tree.block(), 900, 5) }} } },
+        .{ .what = "what reaches out of a left-to-right child", .scrolls = 200, .visible = 200, .part = .{ .style = sized(test_tree.block(), 50, 20), .parts = &.{.{ .style = sized(test_tree.block(), 300, 5) }} } },
+        .{ .what = "a box that clips", .scrolls = 200, .visible = 200, .part = .{ .style = clips, .parts = &.{.{ .style = sized(plain, 300, 20) }} } },
+        .{ .what = "a float to the right", .scrolls = 350, .visible = 310, .part = .{ .style = floated(withMargins(sized(plain, 300, 20), .{ 0, 0, 0, 30 }), .right) } },
+        .{ .what = "a float to the left", .scrolls = 200, .visible = 200, .part = .{ .style = floated(withMargins(sized(plain, 300, 20), .{ 0, 30, 0, 0 }), .left) } },
+        .{ .what = "an inline-block", .scrolls = 390, .visible = 380, .part = .{ .name = "b", .style = withMargins(sized(rightToLeft(test_tree.inlineBlock()), 300, 10), .{ 0, 30, 0, 40 }) } },
+        .{ .what = "text that does not wrap", .scrolls = 320, .visible = 310, .part = .{ .name = "span", .style = no_wrap, .parts = &.{.{ .text = "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXX" }} } },
+    };
+    const overflows = [_]platform.LayoutStyle.Overflow{ .hidden, .auto, .visible, .clip };
+    var boxes: [cases.len][overflows.len]u64 = undefined;
+    for (cases, &boxes) |case, *row| for (overflows, row) |overflow, *box| {
+        var style = rightToLeft(lineHeight(relative(sized(test_tree.block(), 200, 100), .{ null, null, null, null }), 0));
+        style.box_sizing = .border_box;
+        style.padding = @splat(fixed(10));
+        style.margin[2] = fixed(900);
+        style.overflow_x = overflow;
+        style.overflow_y = overflow;
+        box.* = try f.tree.element(body, "div", style);
+        try case.part.add(&f.tree, box.*);
+    };
+    f.start();
+    var wrong: usize = 0;
+    for (cases, boxes) |case, row| for (overflows, row) |overflow, box| {
+        expectScrollSize(&f, box, if (overflow == .visible or overflow == .clip) case.visible else case.scrolls, 100) catch {
+            std.debug.print("  {s}, overflow {t}\n", .{ case.what, overflow });
+            wrong += 1;
+        };
+    };
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "a page scrolls to the left when its body is right-to-left, whatever its html is (CSS Writing Modes 4 8, the principal writing mode; as Chrome 159 and Firefox 161, and Safari 27.3 where the two are the same; GitHub #895)" {
+    const Direction = platform.LayoutStyle.Direction;
+    for ([_]struct { Direction, Direction, f64 }{
+        .{ .rtl, .rtl, 900 },
+        .{ .ltr, .rtl, 900 },
+        .{ .rtl, .ltr, 950 },
+        .{ .ltr, .ltr, 950 },
+    }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        f.tree.at(html).style.direction = case[0];
+        f.tree.at(body).style.direction = case[1];
+        var wide = withMargins(sized(test_tree.block(), 900, 20), .{ 0, 0, 0, 50 });
+        wide.direction = case[1];
+        _ = try f.tree.element(body, "div", wide);
+        f.start();
+        errdefer std.debug.print("html {t}, body {t}\n", .{ case[0], case[1] });
+        try expectScrollSize(&f, html, case[2], 600);
+        // The body is the viewport's width, its own scroll size its own.
+        try testing.expectEqual(case[2], f.layout.layoutBox(TestTree.document, .{ .id = body }).?.scroll_width);
+    }
+}
+
+test "a right-to-left page's scroll positions run from 0 to the left, as far as it has something there; a left-to-right one's to the right (CSSOM View 6 `scroll an element`; GitHub #895)" {
+    for ([_]struct { platform.LayoutStyle.Direction, [3]f64 }{ .{ .rtl, .{ -50, 0, -100 } }, .{ .ltr, .{ 0, 50, 0 } } }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        const html, const body = try test_tree.page(&f.tree);
+        f.tree.at(html).style.direction = case[0];
+        f.tree.at(body).style.direction = case[0];
+        var wide = sized(test_tree.block(), 900, 2000);
+        wide.direction = case[0];
+        const box = try f.tree.element(body, "div", wide);
+        f.start();
+        const at_rest = (try f.rect(box)).x;
+        for ([_]f64{ -50, 50, -500 }, case[1]) |to, expected| {
+            errdefer std.debug.print("{t}, scrolled to {d}\n", .{ case[0], to });
+            f.layout.setScrollPosition(TestTree.document, TestTree.document, .{ .x = to, .y = 10 }, .instant);
+            const position = f.layout.scrollPosition(TestTree.document, TestTree.document);
+            try testing.expectEqual(expected, position.x);
+            try testing.expectEqual(@as(f64, 10), position.y);
+            try testing.expectEqual(at_rest - expected, (try f.rect(box)).x);
+        }
+    }
+}
+
 /// One paragraph of a line test: 180 wide, its lines 20 high, its text 10.
 const Paragraph = struct {
     what: []const u8,
