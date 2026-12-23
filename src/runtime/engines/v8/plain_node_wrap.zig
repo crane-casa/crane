@@ -307,3 +307,10 @@ pub fn learn(cache: *WrapperCache, instance: *runtime.Instance, index: u16, isol
     table.next_open = registry.open_tables;
     registry.open_tables = table;
 }
+
+test "an interface's place in a realm's table is its name's, wherever its vtable lies" {
+    const none = struct {};
+    const interface: runtime.VTable = .{ .name = "HTMLDivElement", .interface_key = runtime.interfaceKey("HTMLDivElement"), .deinit = null, .methods_ptr = &none };
+    const builds: [5]runtime.VTable = @splat(interface);
+    for ([_]u32{ 15, 31, 63, 127 }) |mask| for (&builds) |*vtable| try std.testing.expectEqual(Table.placeOf(&builds[0], mask), Table.placeOf(vtable, mask));
+}
