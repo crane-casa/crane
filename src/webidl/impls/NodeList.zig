@@ -1,50 +1,22 @@
-//! Implementation for NodeList interface
+//! DOM 4.2.10.1 NodeList: nodes in tree order that a page reads by number.
 //!
-//! Spec: https://dom.spec.whatwg.org/#interface-nodelist
-//! WHATWG DOM Standard §4.2.6
-//!
-//! A NodeList object is a collection of nodes, usually returned by
-//! properties such as Node.childNodes and methods such as
-//! document.querySelectorAll().
-//!
-//! ## Live vs Static Collections
-//!
-//! Per spec (https://dom.spec.whatwg.org/#concept-collection):
-//! - A collection can be either **live** or **static**
-//! - If a collection is live, the attributes and methods operate on the
-//!   **actual underlying data**, not a snapshot
-//! - Node.childNodes returns a **live** NodeList
-//! - document.querySelectorAll() returns a **static** NodeList
-//!
-//! ## [SameObject] Semantics
-//!
-//! The `childNodes` attribute has [SameObject] extended attribute, meaning
-//! the same NodeList object must be returned on every access. This is
-//! achieved by caching the NodeList in Node's internal state.
-//!
-//! ## Implementation
-//!
-//! Live NodeLists query their root on demand. Tree-only filters
-//! may reuse an indexed cursor when the node document and its mutation version
-//! still match. Association-dependent lists are recomputed on every read.
+//! Two kinds (DOM 4.2.10, "live" and "static"): a static list is the nodes that were found when it was made, querySelectorAll()'s; a live
+//! one is asked of the tree at each read - an element's childNodes and labels, a document's getElementsByName(), the controls or images
+//! of a form that have one name.
 
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
-const infra = @import("infra");
-const invariant = @import("invariant");
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 const engine = @import("engine");
-const NodeList = interfaces.NodeList;
 const dom = @import("dom");
-const node_holds = dom.node_holds;
 const live_collections = dom.live_collections;
+const form_associated = @import("html").form_associated;
+const Holder = dom.node_holds.Holder;
+const MemberHold = dom.node_holds.MemberHold;
+const NodeMemberHold = dom.node_holds.NodeMemberHold;
 
-pub const State = NodeList.State;
+pub const State = interfaces.NodeList.State;
+const Own = runtime.OwnState(State, InternalState);
 
 pub const ImplError = error{
     NotImplemented,
@@ -52,502 +24,377 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
-/// Type of live collection filter
-pub const LiveCollectionType = enum {
-    labels,
-    named_controls,
-    named_form_images,
-    elements_by_name,
-    /// Match all direct children (for Node.childNodes)
-    children,
-    /// Match elements by tag name (for getElementsByTagName)
-    elements_by_tag,
-    /// Match elements by class name (for getElementsByClassName)
-    elements_by_class,
-    /// Match elements by namespace and local name
-    elements_by_ns,
+pub const InternalState = struct {
+    /// In the list's own State (runtime.OwnState): a page that reads what is in its elements makes a list for each of them, and in a long
+    /// page each block that a read of one goes through is one more that is not in the cache (GitHub #864).
+    pub const embedded_in_state = true;
+
+    items: Items,
+
+    /// runtime.VTable.trace_held_nodes (the wrapper redesign's P6, design
+    /// 4.4 "Holders"): a static list's nodes (Blink's StaticNodeTypeList::
+    /// Trace visits nodes_, core/dom/static_node_list.h, Chromium
+    /// 131.0.6778.0) and the node a live list is of (LiveNodeListBase traces its
+    /// owner node), in the collector's atomic pause. Makes no wrapper.
+    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
+        const self = Own.get(instance) orelse return;
+        switch (self.items) {
+            .fixed => |*held| held.trace(tracer),
+            .children, .labels => |*of| of.trace(tracer),
+            .elements_by_name => |list| list.document.trace(tracer),
+            .of_form => |list| list.of.trace(tracer),
+        }
+    }
 };
 
-/// Internal state for NodeList implementation
-/// NodeList can be either live (reflecting DOM changes) or static (snapshot)
-pub const InternalState = struct {
-    allocator: std.mem.Allocator,
-
-    /// A static list's nodes, which it HOLDS for as long as it lives,
+/// What a list's items are.
+///
+/// A live list HOLDS the node that it is of (refcount design 5h; WebKit's LiveNodeList keeps `Ref<ContainerNode> m_ownerNode`, its
+/// ChildNodeList `Ref<ContainerNode> m_parent`): one counted reference for its life, and its wrapper keeps the node's opaque root
+/// (`live_collections.root_slot`).
+const Items = union(enum) {
+    /// The nodes that the list was given: a static list. It HOLDS them for as long as it lives,
     /// whatever happens to the trees they came from: Blink's StaticNodeList
     /// holds HeapVector<Member<Node>> (core/dom/static_node_list.h), WebKit's
     /// Vector<Ref<Node>>. Counted holds, no wrapper per node, traced while
     /// the list's wrapper is kept (`traceHeldNodes`; the wrapper redesign's
     /// P6, src/dom/node_holds.zig). Held as bare pointers, a node whose
     /// detached tree was collected was freed under the list
-    /// (crane/ed-static-nodelist-gc.html). Live lists query on demand and
-    /// hold nothing here.
-    held: node_holds.Holder,
+    /// (crane/ed-static-nodelist-gc.html).
+    fixed: Holder,
+    /// The children of this node: childNodes. It keeps their count and a place among them itself (dom.child_index).
+    children: NodeMemberHold,
+    /// The labels of this element.
+    labels: NodeMemberHold,
+    elements_by_name: *ElementsByName,
+    of_form: *OfForm,
 
-    /// Whether this is a live NodeList (reflects DOM changes) or static
-    is_live: bool = false,
-
-    /// For live NodeLists, the root node to query from
-    root: ?*runtime.Instance = null,
-    root_generation: u64 = 0,
-    /// A live list HOLDS its root (refcount design 5h; WebKit's
-    /// LiveNodeList keeps `Ref<ContainerNode> m_ownerNode`, its
-    /// ChildNodeList `Ref<ContainerNode> m_parent`): one counted reference
-    /// for its life, and its wrapper keeps the root's opaque root
-    /// (`live_collections.root_slot`). A RadioNodeList's root is a
-    /// collection, kept but not counted.
-    root_hold: node_holds.MemberHold = .{},
-    /// A named list's name (getElementsByName, a form's named controls and
-    /// images) and, for getElementsByName, its index cache and the items its
-    /// count walked (`Named`). Out of line: a list with no name - every
-    /// childNodes list, whose count and cursor its parent keeps
-    /// (dom.child_index), and every static list - pays one pointer.
-    named: NamedPart = .{},
-
-    /// Type of live collection (determines what nodes match)
-    live_type: LiveCollectionType = .children,
-
-    /// Filter parameters for live collections
-    /// For elements_by_tag: the tag name to match
-    /// For elements_by_class: the class name to match
-    filter_name: ?[]const u8 = null,
-
-    /// Namespace URI for elements_by_ns filter
-    filter_namespace: ?[]const u8 = null,
-
-    pub fn init(allocator: std.mem.Allocator) InternalState {
-        return .{
-            .allocator = allocator,
-            .held = node_holds.Holder.init(allocator),
+    /// What the list keeps beside its State, which the collector is told with its wrapper (the V8 adapter's interface_bindings
+    /// `StateBlock.outside`), and again when an array of items grew (`liveLength`).
+    pub fn outsideBytes(self: *const Items) usize {
+        return switch (self.*) {
+            .fixed => |*held| held.outsideBytes(),
+            .children, .labels => 0,
+            .elements_by_name => |list| @sizeOf(ElementsByName) + list.name.len + list.items.outsideBytes(),
+            .of_form => |list| @sizeOf(OfForm) + list.name.len,
         };
     }
-
-    /// runtime.VTable.trace_held_nodes (the wrapper redesign's P6, design
-    /// 4.4 "Holders"): a static list's nodes (Blink's StaticNodeTypeList::
-    /// Trace visits nodes_, core/dom/static_node_list.h, Chromium
-    /// 131.0.6778.0) and a live list's root (LiveNodeListBase traces its
-    /// owner node), in the collector's atomic pause. Makes no wrapper.
-    pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        const self = Accessor.get(instance) orelse return;
-        self.held.trace(tracer);
-        self.root_hold.trace(tracer);
-    }
-
-    pub fn deinit(self: *InternalState, list: *runtime.Instance) void {
-        self.held.release();
-        self.root_hold.release(list, live_collections.root_slot);
-        if (self.named.block) |named| {
-            named.items.deinit(self.allocator);
-            self.allocator.free(named.name);
-            self.allocator.destroy(named);
-        }
-        // Note: filter_name and filter_namespace are slices into
-        // other owned memory, don't free them here
-    }
 };
 
-/// The list's own pointer to its out-of-line state (`InternalState.named`),
-/// freed with it. Its type says what that state keeps, so the collector is
-/// told it with the list's wrapper (the V8 adapter's interface_bindings
-/// `StateBlock.outside`), and again when the array of the items grew
-/// (`getLiveLength`).
-const NamedPart = struct {
-    block: ?*Named = null,
-
-    pub fn outsideBytes(self: *const NamedPart) usize {
-        const named = self.block orelse return 0;
-        return @sizeOf(Named) + named.name.len + named.items.outsideBytes();
-    }
-};
-
-/// A named list's out-of-line state (`InternalState.named`).
-const Named = struct {
+/// HTML 3.1.3 getElementsByName().
+const ElementsByName = struct {
     name: []const u8,
+    document: NodeMemberHold = .{},
     cache: live_collections.IndexCache = .{},
-    /// The items the count walked (GitHub #552), valid with `cache`.
+    /// The items that the count walked (GitHub #552), valid with `cache`.
     items: live_collections.ItemList = .{},
-
-    fn make(allocator: std.mem.Allocator, name: []const u8) !*Named {
-        const named = try allocator.create(Named);
-        errdefer allocator.destroy(named);
-        named.* = .{ .name = try allocator.dupe(u8, name) };
-        return named;
-    }
 };
 
-/// Get internal state from instance using shared accessor
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
+/// What more than one control or image of a form that has a name is read as (HTML 2.6.4.2, a RadioNodeList; 4.10.3).
+const OfForm = struct {
+    name: []const u8,
+    what: enum { controls, images },
+    /// The HTMLCollection whose controls they are, which is no node: kept, and not counted. The form itself, whose images they are: a
+    /// temporary backing HTMLCollection would have no native owner, codex-lpo Q6.
+    of: MemberHold = .{},
+};
 
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Accessor.get(instance);
+pub fn initOwn(list: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, _: anytype) !void {
+    Own.createFor(StateType, list).* = .{ .items = .{ .fixed = .init(allocator) } };
 }
+
+pub fn deinitOwn(list: *runtime.Instance) void {
+    const internal = Own.get(list) orelse return;
+    const allocator = runtime.allocatorOf(list);
+    switch (internal.items) {
+        .fixed => |*held| held.release(),
+        .children => |*of| {
+            // The node caches its list raw: it lets go of it now.
+            if (of.get()) |parent| dom.refcount.childNodesFreed(parent, list);
+            of.release(list, live_collections.root_slot);
+        },
+        .labels => |*of| of.release(list, live_collections.root_slot),
+        .elements_by_name => |named| {
+            named.document.release(list, live_collections.root_slot);
+            named.items.deinit(allocator);
+            allocator.free(named.name);
+            allocator.destroy(named);
+        },
+        .of_form => |named| {
+            named.of.release(list, live_collections.root_slot);
+            allocator.free(named.name);
+            allocator.destroy(named);
+        },
+    }
+    Own.remove(list);
+}
+
+// ============================================================================
+// What a list is made (dom.node_lists)
+// ============================================================================
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
 pub fn installHooks() void {
-    // Other impls fill a static list they created (an element's labels).
-    @import("dom").node_lists.install(.{ .set_static = &setStaticNodes, .set_static_bases = &setStaticBases, .labels = &makeLabels, .named_controls = &makeNamedControls, .named_form_images = &makeNamedFormImages, .elements_by_name = &makeElementsByName, .child_nodes = &makeChildNodes });
+    dom.node_lists.install(.{
+        .set_static = &setStaticNodes,
+        .set_static_bases = &setStaticBases,
+        .labels = &makeLabels,
+        .named_controls = &makeNamedControls,
+        .named_form_images = &makeNamedFormImages,
+        .elements_by_name = &makeElementsByName,
+        .child_nodes = &makeChildNodes,
+    });
 }
 
-fn makeElementsByName(list: *runtime.Instance, document: *runtime.Instance, name: []const u8) !void {
-    const internal = getInternal(list) orelse return error.InvalidState;
-    internal.named.block = try Named.make(internal.allocator, name);
-    internal.is_live = true;
-    internal.root = document;
-    internal.root_generation = runtime.SlabAllocator.generationOf(document);
-    internal.root_hold.take(list, document, live_collections.root_slot);
-    internal.live_type = .elements_by_name;
+/// `list`, just made and empty, to be of something.
+fn emptyList(list: *runtime.Instance) error{InvalidState}!*InternalState {
+    const internal = Own.get(list) orelse return error.InvalidState;
+    return if (internal.items == .fixed and internal.items.fixed.holds.len == 0) internal else error.InvalidState;
 }
 
-fn makeNamedControls(list: *runtime.Instance, collection: *runtime.Instance, name: []const u8) !void {
-    const internal = getInternal(list) orelse return error.InvalidState;
-    internal.named.block = try Named.make(internal.allocator, name);
-    // The same retained root mechanism serves a collection as a labels target.
-    try makeLabels(list, collection);
-    internal.live_type = .named_controls;
-}
-
-fn namedControlAt(internal: *InternalState, wanted: ?u32, count: *u32) ?*runtime.Instance {
-    const collection = internal.root orelse return null;
-    if (runtime.SlabAllocator.generationOf(collection) != internal.root_generation or runtime.instance_lifecycle.isCleanedUp(collection)) return null;
-    const name = (internal.named.block orelse return null).name;
-    const length = interfaces.HTMLCollection.get_length(collection) catch return null;
-    var index: u32 = 0;
-    while (index < length) : (index += 1) {
-        const element = (interfaces.HTMLCollection.call_item(collection, index) catch null) orelse continue;
-        if (!@import("html").form_associated.hasControlName(element, name)) continue;
-        if (wanted) |target| if (count.* == target) return element;
-        count.* += 1;
-    }
-    return null;
-}
-
-fn makeNamedFormImages(list: *runtime.Instance, form: *runtime.Instance, name: []const u8) !void {
-    const internal = getInternal(list) orelse return error.InvalidState;
-    internal.named.block = try Named.make(internal.allocator, name);
-    // Hold the form directly: a temporary backing HTMLCollection would have
-    // no native owner (MemberHold only counts nodes), codex-lpo Q6.
-    try makeLabels(list, form);
-    internal.live_type = .named_form_images;
-}
-
-fn namedFormImageAt(internal: *InternalState, wanted: ?u32, count: *u32) ?*runtime.Instance {
-    const form = internal.root orelse return null;
-    if (runtime.SlabAllocator.generationOf(form) != internal.root_generation or runtime.instance_lifecycle.isCleanedUp(form)) return null;
-    const name = (internal.named.block orelse return null).name;
-    const forms = @import("html").form_associated;
-    // HTML form named getter step 2: image candidates in tree order. Query
-    // association on every read, as names and owners can change independently.
-    var held = forms.heldBy(form);
-    while (held.next()) |element| {
-        if (element.stateAs(interfaces.HTMLImageElement.State) == null) continue;
-        if (!forms.hasControlName(element, name)) continue;
-        if (wanted) |target| if (count.* == target) return element;
-        count.* += 1;
-    }
-    return null;
-}
-
-fn makeLabels(list: *runtime.Instance, element: *runtime.Instance) !void {
-    const internal = getInternal(list) orelse return error.InvalidState;
-    internal.is_live = true;
-    internal.live_type = .labels;
-    internal.root = element;
-    internal.root_generation = runtime.SlabAllocator.generationOf(element);
-    internal.root_hold.take(list, element, live_collections.root_slot);
-}
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-
-    // Initialize internal state
-    const state = instance.getState(State);
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = InternalState.init(allocator);
-    state.own._internal = internal;
-
-    // Initialize length to 0
-    state.own.length = 0;
-
-    return instance;
-}
-
-/// dom.node_lists: make an empty list the static list of `nodes`, held.
-/// `within`: a node they all descend from (no longer needed: the list's
-/// trace finds their trees in the collector's pause).
+/// The static list of `nodes`, held. `within`: a node they all descend from (no longer needed: the list's trace finds their trees in the
+/// collector's pause).
 fn setStaticNodes(list: *runtime.Instance, nodes: []const *runtime.Instance, within: ?*runtime.Instance) anyerror!void {
     _ = within;
-    clear(list);
-    const internal = getInternal(list) orelse return error.InvalidState;
-    try internal.held.hold(*runtime.Instance, nodes);
-    list.getState(State).own.length = @intCast(internal.held.holds.len);
+    try (try emptyList(list)).items.fixed.hold(*runtime.Instance, nodes);
 }
 
-/// dom.node_lists: `setStaticNodes`, given the tree nodes, all descendants
-/// of `within`.
-fn setStaticBases(list: *runtime.Instance, nodes: []const *@import("dom").NodeBase, within: *@import("dom").NodeBase) anyerror!void {
+/// `setStaticNodes`, given the tree nodes, all descendants of `within`.
+fn setStaticBases(list: *runtime.Instance, nodes: []const *dom.NodeBase, within: *dom.NodeBase) anyerror!void {
     _ = within;
-    clear(list);
-    const internal = getInternal(list) orelse return error.InvalidState;
-    try internal.held.hold(*@import("dom").NodeBase, nodes);
-    list.getState(State).own.length = @intCast(internal.held.holds.len);
+    try (try emptyList(list)).items.fixed.hold(*dom.NodeBase, nodes);
 }
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        // A childNodes list's owner caches it raw: it lets go of it now.
-        if (internal.is_live and internal.live_type == .children) {
-            if (internal.root_hold.get()) |owner| @import("dom").refcount.childNodesFreed(owner, instance);
-        }
-        internal.deinit(instance);
-
-        // Return the block itself, not just what it points to.
-        // `internal.deinit()` releases the strings and lists the state
-        // OWNS; without this the state struct stays allocated for the
-        // life of the process - measured at 208 bytes per discarded
-        // element across the impls still doing it this way.
-        runtime.arenaOf(instance).destroy(InternalState, internal);
-        state.own._internal = null;
-    }
-    // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
+/// DOM 4.4 childNodes: "a NodeList rooted at this matching only children".
+fn makeChildNodes(list: *runtime.Instance, parent: *runtime.Instance) anyerror!void {
+    const internal = try emptyList(list);
+    internal.items = .{ .children = .{} };
+    internal.items.children.take(list, parent, live_collections.root_slot);
 }
 
-/// Getter for length
-/// Spec: https://dom.spec.whatwg.org/#dom-nodelist-length
-/// Returns the number of nodes in the collection.
-/// For live collections, queries the root node on-demand.
-pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-    const internal = getInternal(instance) orelse return 0;
-
-    // For live collections, query on-demand
-    if (internal.is_live) {
-        return getLiveLength(instance, internal);
-    }
-
-    // For static collections, the held nodes
-    return @intCast(internal.held.holds.len);
+fn makeLabels(list: *runtime.Instance, element: *runtime.Instance) anyerror!void {
+    const internal = try emptyList(list);
+    internal.items = .{ .labels = .{} };
+    internal.items.labels.take(list, element, live_collections.root_slot);
 }
 
-// The lists the direct members give an item of (codegen direct_members.zig): a static one, whose nodes it holds; a node's
-// childNodes, whose parent keeps the count and a place (dom.child_index); and getElementsByName's, while nothing has
-// changed since its items were counted. The other live lists' are the generic callback's. `inline`: "an
-// item, no item, or ask the generic callback" is three answers, which a function returns through memory.
+fn makeElementsByName(list: *runtime.Instance, document: *runtime.Instance, name: []const u8) anyerror!void {
+    const internal = try emptyList(list);
+    const allocator = runtime.allocatorOf(list);
+    const named = try allocator.create(ElementsByName);
+    errdefer allocator.destroy(named);
+    named.* = .{ .name = try allocator.dupe(u8, name) };
+    internal.items = .{ .elements_by_name = named };
+    named.document.take(list, document, live_collections.root_slot);
+}
 
-/// `get_length`, a direct member. It answers for every list, so V8's optimized code calls it with no callback of the binding's
+fn makeNamedControls(list: *runtime.Instance, collection: *runtime.Instance, name: []const u8) anyerror!void {
+    try makeOfForm(list, collection, name, .controls);
+}
+
+fn makeNamedFormImages(list: *runtime.Instance, form: *runtime.Instance, name: []const u8) anyerror!void {
+    try makeOfForm(list, form, name, .images);
+}
+
+fn makeOfForm(list: *runtime.Instance, of: *runtime.Instance, name: []const u8, what: @FieldType(OfForm, "what")) !void {
+    const internal = try emptyList(list);
+    const allocator = runtime.allocatorOf(list);
+    const named = try allocator.create(OfForm);
+    errdefer allocator.destroy(named);
+    named.* = .{ .name = try allocator.dupe(u8, name), .what = what };
+    internal.items = .{ .of_form = named };
+    named.of.take(list, of, live_collections.root_slot);
+}
+
+// ============================================================================
+// Direct members (codegen direct_members.zig)
+// ============================================================================
+
+// The lists that the direct members give an item of: a static one, whose nodes it holds; a node's childNodes, whose parent keeps the count
+// and a place (dom.child_index); and getElementsByName's, while nothing has changed since its items were counted. The other live lists'
+// are the generic callback's. `inline`: "an item, no item, or ask the generic callback" is three answers, which a function returns
+// through memory.
+
+/// `length`. It answers for every list, so V8's optimized code calls it with no callback of the binding's
 /// (engines/v8 direct_members.fastOf). What it does for a list that is walked - the walk, the array of what it found, the note of that
 /// array's size, a number added to another (engine.instanceStorageChanged) - reaches nothing of V8's.
 pub inline fn direct_length(list: dom.WithState(State)) u32 {
-    const internal = list.state.own._internal orelse return 0;
-    if (!internal.is_live) return @intCast(internal.held.holds.len);
-    if (internal.live_type == .children) return dom.child_index.lengthHere(internal.root_hold.liveBase() orelse return 0);
-    return walkedLength(list.instance, internal);
+    const internal = Own.ofState(list.state) orelse return 0;
+    return switch (internal.items) {
+        .fixed => |*held| @intCast(held.holds.len),
+        .children => |*of| dom.child_index.lengthHere(of.treeNode() orelse return 0),
+        else => walkedLength(list.instance),
+    };
 }
 
-noinline fn walkedLength(list: *const runtime.Instance, internal: *InternalState) u32 {
-    return getLiveLength(@constCast(list), internal);
-}
-
-/// `call_item`, a direct member.
+/// `item(index)`, and `list[index]`.
 pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const dom.NodeBase {
     dom.work_counts.add(.list_items);
-    const internal = state.own._internal orelse return error.AskGeneric;
-    if (!internal.is_live) return internal.held.baseAt(index);
-    if (internal.live_type == .children) return dom.child_index.itemHere(internal.root_hold.liveBase() orelse return null, index);
-    const counted = countedItems(internal) orelse return error.AskGeneric;
-    const items = counted.items.items;
-    if (index >= items.len) return null;
-    if (items[index].get()) |item| return dom.node_base.ofState(item.state);
-    return error.AskGeneric;
+    const internal = Own.ofState(state) orelse return error.AskGeneric;
+    switch (internal.items) {
+        .fixed => |*held| return held.baseAt(index),
+        .children => |*of| return dom.child_index.itemHere(of.treeNode() orelse return null, index),
+        else => {
+            const items = countedItems(internal) orelse return error.AskGeneric;
+            if (index >= items.len) return null;
+            if (items[index].get()) |item| return dom.node_base.ofState(item.state);
+            return error.AskGeneric;
+        },
+    }
 }
 
 /// The items from `from` on, for who takes them all (codegen direct_members.zig `Entry.whole`): as many as `nodes` has room for, and how
 /// many there were; none past the end, and none of a list that is to be asked for each.
 pub fn direct_item_run(state: *const State, from: u32, nodes: []*const dom.NodeBase) u32 {
-    const internal = state.own._internal orelse return 0;
-    if (!internal.is_live) return internal.held.run(from, nodes);
-    if (internal.live_type == .children) return dom.child_index.run(internal.root_hold.liveBase() orelse return 0, from, nodes);
-    return live_collections.runOf((countedItems(internal) orelse return 0).items.items, from, nodes);
+    const internal = Own.ofState(state) orelse return 0;
+    return switch (internal.items) {
+        .fixed => |*held| held.run(from, nodes),
+        .children => |*of| dom.child_index.run(of.treeNode() orelse return 0, from, nodes),
+        else => live_collections.runOf(countedItems(internal) orelse return 0, from, nodes),
+    };
 }
 
 /// The first index from `from` on whose item is `node`, or null where the list has none (`Entry.whole`). A child of the list's parent
 /// knows its own place there, so nothing is compared with the items before it.
 pub fn direct_item_place(state: *const State, node: *const dom.NodeBase, from: u32) error{AskGeneric}!?u32 {
-    const internal = state.own._internal orelse return error.AskGeneric;
-    if (!internal.is_live) return internal.held.placeOf(node, from);
-    if (internal.live_type == .children) {
-        const parent = internal.root_hold.liveBase() orelse return null;
-        if (node.parent_node != parent) return null;
-        const place = dom.child_index.indexOf(parent, @constCast(node));
-        return if (place < from) null else place;
+    const internal = Own.ofState(state) orelse return error.AskGeneric;
+    switch (internal.items) {
+        .fixed => |*held| return held.placeOf(node, from),
+        .children => |*of| {
+            const parent = of.treeNode() orelse return null;
+            if (node.parent_node != parent) return null;
+            const place = dom.child_index.indexOf(parent, @constCast(node));
+            return if (place < from) null else place;
+        },
+        else => return live_collections.placeOf(countedItems(internal) orelse return error.AskGeneric, node, from),
     }
-    return live_collections.placeOf((countedItems(internal) orelse return error.AskGeneric).items.items, node, from);
 }
 
 /// The items of a getElementsByName list as its count walked them, when they are the tree's still: `prepareCache`'s first
-/// test, `getLiveItem`'s kept list. Null: the generic callback walks.
-inline fn countedItems(internal: *const InternalState) ?*const live_collections.ItemList {
-    if (internal.live_type != .elements_by_name) return null;
-    const named = internal.named.block orelse return null;
-    const root = internal.root_hold.liveBase() orelse return null;
-    return if (named.items.complete and named.cache.fresh(root)) &named.items else null;
+/// test, `liveItem`'s kept list. Null: the generic callback walks.
+inline fn countedItems(internal: *const InternalState) ?[]const live_collections.Link {
+    if (internal.items != .elements_by_name) return null;
+    const named = internal.items.elements_by_name;
+    const document = named.document.treeNode() orelse return null;
+    return if (named.items.complete and named.cache.fresh(document)) named.items.items.items else null;
 }
 
-/// Operation: item(index)
-/// Spec: https://dom.spec.whatwg.org/#dom-nodelist-item
-/// Returns the node at the given index, or null if out of bounds.
-/// For live collections, queries the root node on-demand.
+pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
+    return direct_length(.{ .instance = instance, .state = instance.getState(State) });
+}
+
+/// `item(index)`: the node at `index`, or null where the list has none.
 pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
-    const internal = getInternal(instance) orelse return null;
-
-    // For live collections, query on-demand
-    if (internal.is_live) {
-        return getLiveItem(internal, index);
-    }
-
-    // For static collections, the held node; null out of bounds, per spec.
-    return internal.held.get(index);
+    const internal = Own.get(instance) orelse return null;
+    return switch (internal.items) {
+        .fixed => |*held| held.get(index),
+        .children => |*of| (dom.child_index.item(of.treeNode() orelse return null, index) orelse return null).registeredInstance(),
+        .labels => |*of| {
+            const allocator = runtime.allocatorOf(instance);
+            const labels = labelsNow(allocator, of);
+            defer allocator.free(labels);
+            return if (index < labels.len) labels[index] else null;
+        },
+        .elements_by_name => |named| {
+            var walk = NameWalk.init(prepareCache(named) orelse return null, named.name);
+            return named.items.item(&named.cache, &walk, index);
+        },
+        .of_form => |named| {
+            var count: u32 = 0;
+            return itemOfForm(named, index, &count);
+        },
+    };
 }
 
 // ============================================================================
-// Internal helper functions (for DOM implementation)
+// Live lists whose items are walked
 // ============================================================================
 
-/// Clear all nodes from the list, letting go of its holds.
-pub fn clear(instance: *runtime.Instance) void {
-    const internal = getInternal(instance) orelse return;
-    internal.held.release();
-
-    // Update length in state
-    const state = instance.getState(State);
-    state.own.length = 0;
-}
-
-// ============================================================================
-// Live Collection Support
-// ============================================================================
-
-/// `dom.node_lists.childNodes`: make `instance` - just created, empty - the
-/// live NodeList of `root`'s children that Node.childNodes returns.
-/// This is a live collection that reflects changes to the DOM tree
-/// Spec: https://dom.spec.whatwg.org/#concept-collection-live
-fn makeChildNodes(instance: *runtime.Instance, root: *runtime.Instance) !void {
-    const internal = getInternal(instance) orelse return error.InvalidState;
-
-    // Configure as a live collection
-    internal.is_live = true;
-    internal.root = root;
-    internal.root_generation = runtime.SlabAllocator.generationOf(root);
-    internal.root_hold.take(instance, root, live_collections.root_slot);
-    internal.live_type = .children;
-}
-
-/// Get the length of a live collection by querying the root node
-/// For .children type, counts direct children of root
-fn getLiveLength(list: *runtime.Instance, internal: *InternalState) u32 {
-    const root = internal.root orelse return 0;
-
-    switch (internal.live_type) {
-        .elements_by_name => {
-            const named = internal.named.block orelse return 0;
-            if (!prepareCache(internal, named)) return 0;
-            var walk = NameWalk.init(root, named.name);
+noinline fn walkedLength(of: *const runtime.Instance) u32 {
+    const list = @constCast(of);
+    const internal = Own.get(list) orelse return 0;
+    switch (internal.items) {
+        .fixed => |*held| return @intCast(held.holds.len),
+        .children => |*parent| return dom.child_index.length(parent.treeNode() orelse return 0),
+        .labels => |*element| {
+            const allocator = runtime.allocatorOf(list);
+            const labels = labelsNow(allocator, element);
+            defer allocator.free(labels);
+            return @intCast(labels.len);
+        },
+        .elements_by_name => |named| {
+            var walk = NameWalk.init(prepareCache(named) orelse return 0, named.name);
             const kept = named.items.outsideBytes();
-            const length = named.items.count(&named.cache, internal.allocator, &walk);
+            const length = named.items.count(&named.cache, runtime.allocatorOf(list), &walk);
             // The array the count filled grew: the engine counts what this
             // list's wrapper keeps alive again (GitHub #321).
             if (named.items.outsideBytes() != kept) engine.instanceStorageChanged(list);
             return length;
         },
-        .named_controls => {
-            // Form-owner association needs invalidation beyond tree versions.
+        .of_form => |named| {
             var count: u32 = 0;
-            _ = namedControlAt(internal, null, &count);
+            _ = itemOfForm(named, null, &count);
             return count;
         },
-        .named_form_images => {
-            var count: u32 = 0;
-            _ = namedFormImageAt(internal, null, &count);
-            return count;
-        },
-        .labels => {
-            // Label association needs invalidation beyond tree versions.
-            if (runtime.SlabAllocator.generationOf(root) != internal.root_generation or runtime.instance_lifecycle.isCleanedUp(root)) return 0;
-            const labels = @import("html").form_associated.labelsOf(internal.allocator, root) catch return 0;
-            defer internal.allocator.free(labels);
-            return @intCast(labels.len);
-        },
-        // The parent keeps the count and moves it with each change.
-        .children => return dom.child_index.length(internal.root_hold.liveBase() orelse return 0),
-        // Other live collection types can be added here
-        else => return 0,
     }
 }
 
-/// Get the nth item from a live collection by querying the root node
-/// For .children type, returns the nth direct child
-fn getLiveItem(internal: *InternalState, index: u32) ?*runtime.Instance {
-    const root = internal.root orelse return null;
-
-    switch (internal.live_type) {
-        .elements_by_name => {
-            const named = internal.named.block orelse return null;
-            if (!prepareCache(internal, named)) return null;
-            var walk = NameWalk.init(root, named.name);
-            return named.items.item(&named.cache, &walk, index);
-        },
-        .named_controls => {
-            // Form-owner association needs invalidation beyond tree versions.
-            var count: u32 = 0;
-            return namedControlAt(internal, index, &count);
-        },
-        .named_form_images => {
-            var count: u32 = 0;
-            return namedFormImageAt(internal, index, &count);
-        },
-        .labels => {
-            // Label association needs invalidation beyond tree versions.
-            if (runtime.SlabAllocator.generationOf(root) != internal.root_generation or runtime.instance_lifecycle.isCleanedUp(root)) return null;
-            const labels = @import("html").form_associated.labelsOf(internal.allocator, root) catch return null;
-            defer internal.allocator.free(labels);
-            return if (index < labels.len) labels[index] else null;
-        },
-        .children => {
-            const parent = internal.root_hold.liveBase() orelse return null;
-            return (dom.child_index.item(parent, index) orelse return null).registeredInstance();
-        },
-        // Other live collection types can be added here
-        else => return null,
-    }
+/// The labels of the element that `of` holds, the caller's to free. Asked at each read: which element a label is for can change with no
+/// change of the tree.
+fn labelsNow(allocator: std.mem.Allocator, of: *const NodeMemberHold) []*runtime.Instance {
+    return form_associated.labelsOf(allocator, of.get() orelse return &.{}) catch &.{};
 }
 
-/// Whether a named list's `cache` may be read: its document still lives.
-/// Begins it again, and drops the items counted under it, when the tree
-/// version moved or the root was adopted.
-fn prepareCache(internal: *InternalState, named: *Named) bool {
-    const root = internal.root orelse return false;
-    // Nothing changed since the last full check: one registry read.
-    const root_base = internal.root_hold.liveBase();
-    if (root_base) |base| if (named.cache.fresh(base)) return true;
-    const link = live_collections.Link{ .instance = root, .generation = internal.root_generation };
-    if (link.get() == null) {
+/// Item `wanted` of a list of what a form names, or null after a look at each, which `count` counts. Asked at each read: a name and a form
+/// owner can change with no change of the tree.
+fn itemOfForm(named: *const OfForm, wanted: ?u32, count: *u32) ?*runtime.Instance {
+    const of = named.of.get() orelse return null;
+    if (runtime.instance_lifecycle.isCleanedUp(of)) return null;
+    switch (named.what) {
+        .controls => {
+            const length = interfaces.HTMLCollection.get_length(of) catch return null;
+            for (0..length) |index| {
+                const element = (interfaces.HTMLCollection.call_item(of, @intCast(index)) catch null) orelse continue;
+                if (isWanted(element, named.name, wanted, count)) return element;
+            }
+        },
+        // HTML form named getter step 2: image candidates in tree order.
+        .images => {
+            var held = form_associated.heldBy(of);
+            while (held.next()) |element| {
+                if (element.stateAs(interfaces.HTMLImageElement.State) == null) continue;
+                if (isWanted(element, named.name, wanted, count)) return element;
+            }
+        },
+    }
+    return null;
+}
+
+/// Whether `element` is item `wanted` of those with the name `name`, of which `count` came before it.
+fn isWanted(element: *runtime.Instance, name: []const u8, wanted: ?u32, count: *u32) bool {
+    if (!form_associated.hasControlName(element, name)) return false;
+    if (count.* == wanted) return true;
+    count.* += 1;
+    return false;
+}
+
+/// The document of `named` while it stands, with the cache one that may be read: begun again, and the items that were counted under it
+/// dropped, when the version of the document's tree moved.
+fn prepareCache(named: *ElementsByName) ?*runtime.Instance {
+    const document = named.document.get() orelse {
         named.cache = .{};
         named.items.drop();
-        return false;
-    }
-    const document = live_collections.nodeDocument(root);
-    const version = if (document) |doc| live_collections.treeVersion(doc) else null;
-    if (!named.cache.begin(link, document, version)) named.items.drop();
-    if (root_base) |base| named.cache.keyDocument(base);
-    return true;
+        return null;
+    };
+    const base = dom.node_base.ofState(document.state);
+    // Nothing changed since the last full check.
+    if (named.cache.fresh(base)) return document;
+    const of = live_collections.nodeDocument(document);
+    const version = if (of) |one| live_collections.treeVersion(one) else null;
+    if (!named.cache.begin(.to(document), of, version)) named.items.drop();
+    named.cache.keyDocument(base);
+    return document;
 }
 
 /// HTML 3.1.3 getElementsByName: "all the HTML elements in that document
