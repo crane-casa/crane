@@ -2859,17 +2859,17 @@ test "a read proof holds an element at its epoch alone, and as many read in turn
 
 test "a read proof's slot in an element is another document's word for nothing" {
     var state: ElementStyle = .{ .allocator = std.testing.allocator };
-    var others: [3]ElementStyle = @splat(.{ .allocator = std.testing.allocator });
+    var other: ElementStyle = .{ .allocator = std.testing.allocator };
     var here: ReadProof = .{};
     var there: ReadProof = .{};
     _ = here.check(test_stamp);
     _ = there.check(test_stamp);
     // The same epoch and the same slot, and another element's.
-    try std.testing.expectEqual(here.prove(&state).?, there.prove(&others[0]).?);
+    try std.testing.expectEqual(here.prove(&state).?, there.prove(&other).?);
     try std.testing.expect(here.has(&state) and !there.has(&state));
-    // Proven there, it has another slot: the first document asks for it again.
-    try std.testing.expect(there.prove(&state).? != here.prove(&others[1]).?);
-    try std.testing.expect(there.has(&state) and there.has(&others[0]));
+    // Proven there, it has a slot of that document's: the first asks for it again.
+    try std.testing.expect(there.prove(&state).? != there.slotOf(&other).?);
+    try std.testing.expect(there.has(&state) and there.has(&other) and !here.has(&state));
 }
 
 test "a read proof knows a walk's root from an element read alone, and which walks need a reader" {

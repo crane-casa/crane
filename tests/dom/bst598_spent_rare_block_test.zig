@@ -59,7 +59,7 @@ test "a style object's hold is the holder's word while it is alone, and the bloc
         try testing.expectEqual(@as(usize, 0), memory.live);
         // The other field's block has it, and the block's place is its own from there on.
         try rare_data.reserve(context, &holder, field);
-        try testing.expect(rare_data.get(holder, .style_object).? == second and rare_data.get(holder, field) == null);
+        try testing.expect(rare_data.get(holder, .style_object).? == second and rare_data.has(holder, field));
         try testing.expectEqual(rare_data.blockBytesFor(2), memory.live);
         rare_data.putReserved(&holder, .style_object, first);
         try testing.expect(rare_data.get(holder, .style_object).? == first);
