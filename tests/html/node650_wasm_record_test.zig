@@ -10,29 +10,13 @@ const testing = std.testing;
 const engine = @import("engine");
 const browser_mod = @import("browser");
 const http = @import("module1_http_server.zig");
+const asks = @import("node650_wasm_asks.zig");
 
 const Browser = browser_mod.Browser;
 
-/// What every document here has: `asks()` says 'own', or names what its WebAssembly gave that is not its realm's own. A
-/// function's realm is the one whose Array.prototype it falls back to as a NewTarget with no prototype (GetFunctionRealm;
-/// a bound function has none of its own). A document asks when its parent says so, and says what it found.
-const script =
-    \\<script>
-    \\globalThis.asks = () => {
-    \\  const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]), F = function () {}; F.prototype = 1;
-    \\  const isOwn = (C) => Object.getPrototypeOf(Reflect.construct(Array, [], Function.prototype.bind.call(C))) === Array.prototype;
-    \\  const { Module, Memory } = WebAssembly;
-    \\  const found = {
-    \\    'Module': isOwn(Module), "Module.prototype's constructor": Module.prototype.constructor === Module,
-    \\    'Memory': isOwn(Memory), "Memory.prototype's constructor": Memory.prototype.constructor === Memory,
-    \\    'the prototype for a NewTarget with none': Object.getPrototypeOf(Reflect.construct(Module, [bytes], F)) === Module.prototype,
-    \\    'new Module()': Object.getPrototypeOf(new Module(bytes)) === Module.prototype,
-    \\  };
-    \\  return Object.keys(found).filter((name) => !found[name]).join(', ') || 'own';
-    \\};
-    \\addEventListener('message', () => parent.postMessage(name + ': ' + asks(), '*'));
-    \\</script>
-;
+/// What every document here has: `asks()`, which says 'own' or names what is not (node650_wasm_asks.zig). A document asks when
+/// its parent says so, and says what it found.
+const script = "<script>" ++ asks.source ++ "addEventListener('message', () => parent.postMessage(name + ': ' + asks(), '*'));</script>";
 const quiet = "<!doctype html><p>a page that has not asked</p>" ++ script ++ "<script>parent.postMessage('here', '*')</script>";
 const used = "<!doctype html><p>a page that has asked</p>" ++ script ++ "<script>asks(); parent.postMessage('here', '*')</script>";
 

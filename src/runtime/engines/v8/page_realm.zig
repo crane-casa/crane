@@ -104,6 +104,7 @@ pub fn invokeCallbackFunction(
         .undefined => null,
         // Context::Global is the global proxy: a Window realm's WindowProxy.
         .global_this => blk: {
+            // realm-global: the callback's `this` is the WindowProxy itself
             global_proxy = ffi.v8_Context_Global(context) orelse return EngineError.OperationFailed;
             break :blk @ptrCast(global_proxy.?);
         },
@@ -229,6 +230,7 @@ pub fn installWindowOperations(realm: runtime.Context, operations: *const runtim
     // ([ruling bfh1-4]; tests/v8/gs3_frame_window_operations_test.zig).
     const entered = try realm_entry.enter(realm);
     defer entered.leave();
+    // realm-global: the host installs them once the realm is made, before its first script
     const global = ffi.v8_Context_Global(context) orelse return EngineError.OperationFailed;
     // Owned, and a handle to the global keeps the page alive.
     defer ffi.v8_Object_Dispose(global);
@@ -270,6 +272,7 @@ fn defineNatives(context: *ffi.Context, global: *ffi.Object, natives: []const *c
 pub fn defineOnFrame(context: *ffi.Context, realm: runtime.Context, parent: runtime.Context) void {
     const operations = parent.window_operations orelse return;
     realm.window_operations = operations;
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = ffi.v8_Context_Global(context) orelse return;
     // Owned, and a handle to the global keeps the frame alive.
     defer ffi.v8_Object_Dispose(global);

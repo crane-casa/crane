@@ -1860,11 +1860,14 @@ pub const ValueDeserializer = opaque {};
 /// (its wrapper, BORROWED), its deserializer delegate calls `read` where one
 /// was written. `write` returns false, and `read` null, with an exception
 /// pending. `read` returns the new object's wrapper as a Global the caller
-/// disposes. `data` is handed back to both.
+/// disposes. `refuse` throws the "DataCloneError" DOMException for a value that
+/// V8 itself cannot clone, `length` bytes of UTF-8 its message (BORROWED).
+/// `data` is handed back to all three.
 pub const HostObjectSteps = extern struct {
     write: *const fn (data: ?*anyopaque, object: *Value, serializer: *ValueSerializer) callconv(.c) bool,
     read: *const fn (data: ?*anyopaque, deserializer: *ValueDeserializer) callconv(.c) ?*Value,
     data: ?*anyopaque,
+    refuse: *const fn (data: ?*anyopaque, message: [*]const u8, length: usize) callconv(.c) void,
 };
 
 // The primitives HostObjectSteps write and read a record with - only inside
@@ -1883,9 +1886,6 @@ pub extern fn v8_ValueDeserializer_ReadUint64(deserializer: *ValueDeserializer, 
 pub extern fn v8_ValueDeserializer_ReadDouble(deserializer: *ValueDeserializer, value: *f64) bool;
 pub extern fn v8_ValueDeserializer_ReadRawBytes(deserializer: *ValueDeserializer, length: usize, data: *?*const anyopaque) bool;
 pub extern fn v8_ValueDeserializer_ReadValue(deserializer: *ValueDeserializer) ?*Value;
-/// Throw a "DataCloneError" DOMException with `message` in the current
-/// context. Serialization only: it runs the DOMException constructor.
-pub extern fn v8_ThrowDataCloneError(message: [*]const u8, length: usize) void;
 /// Abort a deserialization with `message`, running no script (V8
 /// deserializes inside a DisallowJavascriptExecutionScope); the caller of the
 /// deserialization reports the failure.
