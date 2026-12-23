@@ -183,4 +183,6 @@ test "node650: a debugger's query for an interface's objects answers the page's 
     try queryAnswersThePagesOwn("HTMLMeterElement.prototype", "globalThis.kept = [document.createElement('meter'), document.createElement('meter')];");
     // An interface whose objects have no state (stateless_objects.zig): nothing but the object says that it is the page's.
     try queryAnswersThePagesOwn("XMLSerializer.prototype", "new XMLSerializer(); for (let i = 0; i < 50; i++) globalThis.kept = [new XMLSerializer(), new XMLSerializer()];");
+    // One whose objects' state is numbers of their own (number_objects.zig).
+    try queryAnswersThePagesOwn("DOMPoint.prototype", "new DOMPoint(); for (let i = 0; i < 50; i++) globalThis.kept = [new DOMPoint(i), new DOMPoint(i, 0.5)];");
 }
