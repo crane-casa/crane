@@ -28,6 +28,9 @@ fn round(comptime made: []const u8) []const u8 {
 
 const event = "new Event('x')";
 
+/// Several of them, for objects of the engine's own, and then a safe point: the loop calls nothing of the browser's.
+const young_collections = "globalThis.last = []; (function () { for (let i = 0; i < 3000000; i++) last = [last.length, i]; })(); document.createElement('i');";
+
 fn scopeOf(page: h.Page) !*runtime.BrowserScope {
     return runtime.BrowserScope.ofInstance((try page.node("document")).instance());
 }
@@ -211,14 +214,20 @@ fn goes() !void {
     try page.run("for (let i = 0; i < 10; i++) new Event('x'); TestUtils.gc();");
     try testing.expectEqual(@as(usize, 0), objects.resting());
 
-    // The safe point after the next collection, a full one or a young one, that finds no dead object of these kinds.
+    // The safe point after the next collection, a full one or a young one, that finds no dead object of these kinds, though the
+    // last one's may have ended a slice at a time, after the safe point that followed it.
     try twice(page, event);
     try testing.expect(objects.resting() >= round_size - 100);
     try page.run("TestUtils.gc();");
     try testing.expectEqual(@as(usize, 0), objects.resting());
     try twice(page, event);
     try testing.expect(objects.resting() >= round_size - 100);
-    try page.run("globalThis.last = []; (function () { for (let i = 0; i < 3000000; i++) last = [last.length, i]; })(); document.createElement('i');");
+    try page.run(young_collections);
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+    // One safe point after several collections, of which the first alone found some: they wait like any other's.
+    try page.run(comptime round(event) ++ young_collections);
+    try testing.expect(objects.resting() >= 1000);
+    try page.run(young_collections);
     try testing.expectEqual(@as(usize, 0), objects.resting());
 
     // An idle event loop.

@@ -205,7 +205,7 @@ pub fn collectionOver(isolate: *ffi.Isolate) void {
     const collection = ffi.v8_Isolate_CollectionSerial(isolate);
     if (collection == storage.external_collection) return;
     storage.external_collection = collection;
-    if (storage.deferred_teardown) |queue| queue.dead_objects.collectionOver();
+    if (storage.deferred_teardown) |queue| queue.dead_objects.collectionOver(collection);
     const memory = storage.external_memory orelse return;
     memory.collected();
 }
