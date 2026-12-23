@@ -5068,9 +5068,9 @@ pub const Context = struct {
 
     /// What the verify `it`, at an earlier tree of a train, still says though
     /// it failed (GitHub #852): when every test that failed in it is of a file
-    /// corrected since (`Near.changed`), or passes its own run of the same kind
-    /// at the train's tree (what was wrong was no test's), the other files
-    /// passed there, and this is the line that says so. A program that did not
+    /// corrected since (`Near.changed`), or passes the newest run of its kind that
+    /// stands (what was wrong was no test's), the other files passed there, and
+    /// this is the line that says so. A program that did not
     /// compile there leaves out the files of its directory, a test file of which
     /// has changed since (GitHub #944). Null when it says nothing.
     fn correctedSince(c: *Context, n: *const Near, it: Item) !?[]const u8 {
@@ -5095,11 +5095,12 @@ pub const Context = struct {
                 continue;
             }
             var own: std.ArrayList(u8) = .empty;
-            for (files) |p| switch (try c.verifiedAt(n.train, p, it.kind, it.os orelse return null)) {
-                .file => |f| try own.print(c.arena, "{s}{s}", .{ if (own.items.len > 0) ", " else "", f }),
-                .none => return null,
-            };
-            try how.print(c.arena, "; {s} failed there, of {s}, which passes its own run at the train's tree ({s})", .{ name, names, own.items });
+            for (files) |p| {
+                const later = (try c.newestVerify(n, p, it)) orelse return null;
+                if (later.problem != null) return null;
+                try own.print(c.arena, "{s}{s}", .{ if (own.items.len > 0) ", " else "", later.file });
+            }
+            try how.print(c.arena, "; {s} failed there, of {s}, which passes a later run ({s})", .{ name, names, own.items });
         }
         return how.items;
     }
@@ -5132,7 +5133,7 @@ pub const Context = struct {
         switch (it.kind) {
             .smoke, .cross_links, .wpt_runner => {},
             .verify_plain, .verify_tsan => if (n.tests.len > 0) try own.print(c.arena, " (which this run does not cover: {s})", .{try mem.join(c.arena, ", ", n.tests)}),
-            .test_all, .test_browser => for (n.tests) |t| switch (try c.verifiedAt(n.train, t, .verify_plain, it.os.?)) {
+            .test_all, .test_browser => for (n.tests) |t| switch (try c.verifiedAt(n.train, t, it.os.?)) {
                 .file => |f| try own.print(c.arena, "{s} {s}, verified at the train's tree on {t} ({s})", .{ if (own.items.len > 0) "," else ":", t, it.os.?, f }),
                 .none => |why| return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, and {s} changed since: {s}", .{ from, to, t, why }), .how = "" },
             },
@@ -5144,13 +5145,35 @@ pub const Context = struct {
         };
     }
 
-    /// The test-verify of `kind` (plain, or thread-checked) that ran the test
-    /// file `path` at the train `t`'s own tree on `os` and passed - the newest
-    /// that names it decides - or why there is none.
-    fn verifiedAt(c: *Context, t: *const TrainStanding, path: []const u8, kind: NativeKind, os: Os) !union(enum) { file: []const u8, none: []const u8 } {
+    /// The newest verify after `failed`, of its kind and on its OS, that names the
+    /// test file `path` and ran it as the train has it: at the train's tree, or at
+    /// an earlier one since which the file is the same. Null when there is none.
+    fn newestVerify(c: *Context, n: *const Near, path: []const u8, failed: Item) !?Item {
         var newest: ?Item = null;
         for (c.items) |it| {
-            if (it.kind != kind or it.shape != null or it.os != os) continue;
+            if (it.kind != failed.kind or it.shape != null or it.os != failed.os or !runNewer(it, failed)) continue;
+            const names_it = for (it.verify_files) |v| {
+                if (mem.eql(u8, v, path)) break true;
+            } else false;
+            if (!names_it) continue;
+            const at_train = if (try c.trainAt(it.tree)) |t| t == n.train else false;
+            if (!at_train) {
+                const near = (try c.trainNear(it.tree)) orelse continue;
+                if (near.train != n.train or near.changed(path)) continue;
+            }
+            if (newest) |x| if (!runNewer(it, x)) continue;
+            newest = it;
+        }
+        return newest;
+    }
+
+    /// The plain test-verify that ran the test file `path` at the train
+    /// `t`'s own tree on `os` and passed - the newest that names it decides -
+    /// or why there is none.
+    fn verifiedAt(c: *Context, t: *const TrainStanding, path: []const u8, os: Os) !union(enum) { file: []const u8, none: []const u8 } {
+        var newest: ?Item = null;
+        for (c.items) |it| {
+            if (it.kind != .verify_plain or it.shape != null or it.os != os) continue;
             const at = (try c.trainAt(it.tree)) orelse continue;
             if (at != t) continue;
             const names_it = for (it.verify_files) |v| {
