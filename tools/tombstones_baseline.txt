@@ -8,13 +8,11 @@
 # `zig build lint-tombstones -- --update`. Never raise it by hand.
 src/dom/agent_cluster_keys.zig HistoricalKeys.groups 1
 src/dom/document_state.zig InternalState.module_map 1
-src/dom/mutation_observer_algorithms.zig MutationObserverAgent.signal_slot_set 1
 src/dom/refcount.zig Ledger.gc_reachable 1
 src/fetch/network/auth_entries.zig AuthEntries.entries 1
 src/fetch/network/connection_pool.zig ConnectionPool.active_handles 1
 src/fs/bucket.zig BucketManager.buckets 1
 src/fs/entry.zig DirectoryEntry.children 1
-src/html/custom_elements.zig ElementReactionQueues.queues 1
 src/html/custom_elements/form_observers.zig FormIdObservers.by_element 1
 src/html/custom_elements/form_observers.zig FormIdObservers.by_id 1
 src/html/module_script.zig AsyncModuleLoader.pending 1

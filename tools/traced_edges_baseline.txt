@@ -26,7 +26,6 @@ src/dom/view_transitions.zig newSlot to_node 1 | drawn once for each element a v
 src/dom/view_transitions.zig setActive traceChild 1 | state.active is a generation Link (Link.get answers null once the transition is freed), so a lost edge loses the active transition, never reads freed memory
 src/html/geolocation.zig GeolocationSlot.setCache traceChild 1 | the cached position is read only while its slab generation is cached_position_generation, so a lost edge never reads a freed position
 src/runtime/engines/v8/wrapper_cache.zig keepOpaqueRoot traceChild 1 | engine.keepOpaqueRoot's one caller, node_holds.keepMemberOf, names a member that is not a node only by its slab generation (MemberHold.get answers null once it is freed), so a lost edge never reads a freed member
-src/webidl/impls/AbortSignal.zig keepReason traceValue 1 | the reason is read back only through the edge (tracedValue), never by a native pointer, so a lost edge reads as no reason
 src/webidl/impls/Attr.zig element_slot to_node 1 | the element keeps its Attr nodes, by an edge that is a strong hold while it has no wrapper: a count back is a cycle
 src/webidl/impls/Attr.zig keepElement traceChild 1 | the element is read only through liveElement, which checks its slab generation, so a lost edge reads as no element, never a freed one
 src/webidl/impls/CanvasRenderingContext2D.zig InternalState to_node 1 | the canvas keeps its context, by an edge that is a strong hold while it has no wrapper: a count back is a cycle
