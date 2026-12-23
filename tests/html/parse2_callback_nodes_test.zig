@@ -99,10 +99,11 @@ fn ignore(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 const helpers =
     \\// A young collection of the engine's own: arrays that nobody keeps, until one has run.
     \\globalThis.collectYoung = () => { const at = minorCollections(); let last; while (minorCollections() === at) last = new Array(1 << 14).fill(0); return last.length; };
-    \\// A member that returns to script, where what a collection found is let go of. Its value is always as long: its bytes are in
-    \\// the figure.
-    \\globalThis.returns = 10000;
-    \\globalThis.return_ = () => { document.body.title = 'x' + ++returns; };
+    \\// A member that returns to script, where what a collection found is let go of. Two values in turn: one that no element has
+    \\// any more waits for a while among the last 256 of them (dom.attribute_values), and its record is in the figure.
+    \\globalThis.returns = 0;
+    \\globalThis.return_ = () => { document.body.title = ++returns % 2 ? 'one title' : 'the other'; };
+    \\return_(); return_();
     \\globalThis.kinds = {
     \\  div: (d) => d.createElement('div'), span: (d) => d.createElement('span'), p: (d) => d.createElement('p'), li: (d) => d.createElement('li'),
     \\  text: (d) => d.createTextNode('a text longer than a word'), comment: (d) => d.createComment('a comment longer than a word'), fragment: (d) => d.createDocumentFragment(),
