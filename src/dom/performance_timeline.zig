@@ -2117,18 +2117,6 @@ pub fn timelineOfPerformanceFor(performance: *Instance) ?*Timeline {
     return timelineOfPerformance(performance);
 }
 
-/// `entry`'s name (PerformanceEntry's), or "".
-pub fn entryName(entry: *Instance) []const u8 {
-    const data = dataOf(entry) orelse return "";
-    return data.name;
-}
-
-/// `entry`'s startTime, or 0.
-pub fn entryStartTime(entry: *Instance) f64 {
-    const data = dataOf(entry) orelse return 0;
-    return data.start_time;
-}
-
 /// `entry`'s duration becomes `duration` exactly (EntryData.fixed_duration;
 /// its end time with it).
 pub fn setEntryDuration(entry: *Instance, duration: f64) void {
@@ -2137,31 +2125,13 @@ pub fn setEntryDuration(entry: *Instance, duration: f64) void {
     data.end_time = data.start_time + duration;
 }
 
-/// What a new PerformanceEventTiming is made with (Event Timing 3.7 steps
-/// 2-8; a "first-input" copy's entryType is its own).
-pub const EventTimingInit = struct {
-    name: []const u8,
-    entry_type: EntryType,
-    start_time: f64,
-    processing_start: f64,
-    cancelable: bool,
-    interaction_id: u64,
-};
-
 /// What PerformanceEventTiming supplies (Event Timing).
 pub const EventTimings = struct {
     /// A new PerformanceEventTiming in `realm` (the event's relevant
-    /// realm), its PerformanceEntry part initialized and its duration
-    /// unset. The caller's until the engine wraps it.
-    create: *const fn (realm: runtime.Context, init: EventTimingInit) anyerror!*Instance,
-    /// `entry`'s Event Timing fields, or null for another instance.
-    record: *const fn (entry: *Instance) ?*event_timing.Record,
-    /// Event Timing 3.8 steps 6-7: `entry`'s eventTarget (held from here)
-    /// and its targetSelector (copied).
-    set_target: *const fn (entry: *Instance, target: *Instance, selector: []const u8) anyerror!void,
-    /// A copy of `entry` whose entryType is `entry_type` (3.9 step 6.1).
+    /// realm) called `name`, an event's type, and of `entry_type` ("event",
+    /// or "first-input" for 3.9 step 6.1's copy): what `entry` says, copied.
     /// The caller's until the engine wraps it.
-    copy: *const fn (entry: *Instance, entry_type: EntryType) anyerror!*Instance,
+    create: *const fn (realm: runtime.Context, name: []const u8, entry_type: EntryType, entry: *const event_timing.Entry) anyerror!*Instance,
 };
 
 /// What EventCounts supplies (Event Timing 2.2).
@@ -2174,27 +2144,9 @@ pub const EventCountsHooks = struct {
 };
 
 /// A new PerformanceEventTiming (EventTimings.create).
-pub fn createEventTiming(realm: runtime.Context, init: EventTimingInit) !*Instance {
+pub fn createEventTiming(realm: runtime.Context, name: []const u8, entry_type: EntryType, entry: *const event_timing.Entry) !*Instance {
     const impl = hooks.read().event_timings orelse return error.NotSupported;
-    return impl.create(realm, init);
-}
-
-/// `entry`'s Event Timing fields, or null.
-pub fn eventTimingRecord(entry: *Instance) ?*event_timing.Record {
-    const impl = hooks.read().event_timings orelse return null;
-    return impl.record(entry);
-}
-
-/// `entry`'s eventTarget and targetSelector (EventTimings.set_target).
-pub fn setEventTimingTarget(entry: *Instance, target: *Instance, selector: []const u8) !void {
-    const impl = hooks.read().event_timings orelse return error.NotSupported;
-    return impl.set_target(entry, target, selector);
-}
-
-/// A copy of `entry` of `entry_type` (EventTimings.copy).
-pub fn copyEventTiming(entry: *Instance, entry_type: EntryType) !*Instance {
-    const impl = hooks.read().event_timings orelse return error.NotSupported;
-    return impl.copy(entry, entry_type);
+    return impl.create(realm, name, entry_type, entry);
 }
 
 /// A new EventCounts (EventCountsHooks.create).

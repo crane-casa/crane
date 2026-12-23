@@ -16,11 +16,17 @@
 //! (dom.browser_object_lists), which the rendering step walks: a document
 //! with none makes no Performance.
 //!
-//! The PerformanceEventTiming objects are made through
+//! What §3.7 and §3.8 put in a PerformanceEventTiming is kept as it is
+//! (`Entry`) until §3.9 queues one, which is when script can first see it:
+//! then the object is made (`queue`), through
 //! `performance_timeline.EventTimings`, which PerformanceEventTiming
-//! installs; each is kept from its Window's Performance by a traced edge
-//! (`performance_timeline.holdEntry`) while the Window's lists name it, and
-//! by its timeline buffer's or an observer's once queued.
+//! installs. Most never are: an event whose page is painted within 16 ms is
+//! counted and let go. Each had an object, a wrapper and an edge from its
+//! Window's Performance, which kept it until the next rendering update
+//! (GitHub #947). WebKit keeps a PerformanceEventTimingCandidate the same way
+//! (page/LocalDOMWindow.cpp initializeEventTiming, WebKit main 2026-12-23);
+//! Blink and Gecko make the object at each event, which costs either one
+//! allocation of its own heap.
 //!
 //! lint-impls: hook for PerformanceEventTiming, EventCounts
 
@@ -31,6 +37,9 @@ const performance_timeline = @import("performance_timeline.zig");
 const browser_object_lists = @import("browser_object_lists.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 const document_activity = @import("document_activity.zig");
+const element_data = @import("element_data.zig");
+const instance_bridge = @import("instance_bridge.zig");
+const WeakNode = @import("refcount.zig").WeakRef(@import("node_base.zig").NodeBase);
 
 const Instance = runtime.Instance;
 const log = std.log.scoped(.event_timing);
@@ -72,8 +81,7 @@ pub fn typeIndex(name: []const u8) ?usize {
 const user_interaction_value_increment = 7;
 
 /// A PerformanceEventTiming's Event Timing fields (§2.1), which its impl
-/// keeps and this module writes: the processing model sets them after the
-/// entry is made.
+/// keeps.
 pub const Record = struct {
     processing_start: f64,
     processing_end: f64 = 0,
@@ -84,22 +92,39 @@ pub const Record = struct {
     duration: f64 = 0,
 };
 
-/// A Window's Event Timing state (§3.2). Its lists name entries the
-/// Window's Performance keeps by a traced edge.
+/// What the processing model knows of one event: a PerformanceEventTiming
+/// that no script has seen, whose object is made if it is queued (`queue`).
+pub const Entry = struct {
+    /// Its name: `supported_types[type_index]`.
+    type_index: usize,
+    start_time: f64,
+    record: Record,
+    /// eventTarget (§3.8 step 6), weak, as the object's is.
+    target: ?WeakNode = null,
+    /// targetSelector (§3.8 step 7), OWNED by the timeline's allocator.
+    selector: []const u8 = &.{},
+
+    fn deinit(self: *Entry, allocator: std.mem.Allocator) void {
+        if (self.selector.len > 0) allocator.free(self.selector);
+        self.selector = &.{};
+    }
+};
+
+/// A Window's Event Timing state (§3.2).
 pub const WindowState = struct {
     /// entries to be queued.
-    entries_to_be_queued: std.ArrayListUnmanaged(*Instance) = .empty,
+    entries_to_be_queued: std.ArrayListUnmanaged(Entry) = .empty,
     /// has dispatched input event.
     has_dispatched_input_event: bool = false,
     /// user interaction value: a random integer between 100 and 10000 at
     /// first.
     user_interaction_value: u64,
     /// pending key downs: keyCode -> entry.
-    pending_key_downs: std.AutoArrayHashMapUnmanaged(u32, *Instance) = .empty,
+    pending_key_downs: std.AutoArrayHashMapUnmanaged(u32, Entry) = .empty,
     /// pointer interaction value map: pointerId -> interaction value.
     pointer_interaction_value_map: std.AutoArrayHashMapUnmanaged(i32, u64) = .empty,
     /// pending pointer downs: pointerId -> entry.
-    pending_pointer_downs: std.AutoArrayHashMapUnmanaged(i32, *Instance) = .empty,
+    pending_pointer_downs: std.AutoArrayHashMapUnmanaged(i32, Entry) = .empty,
     /// is contextmenu triggered.
     is_contextmenu_triggered: bool = false,
     /// eventCounts: one count per `supported_types` entry, 0 at first.
@@ -117,9 +142,10 @@ pub const WindowState = struct {
         return .{ .user_interaction_value = random.intRangeAtMost(u64, 100, 10000) };
     }
 
-    /// The lists. The entries they name are the Performance's, through
-    /// traced edges that go with its wrapper.
     pub fn deinit(self: *WindowState, allocator: std.mem.Allocator) void {
+        for (self.entries_to_be_queued.items) |*entry| entry.deinit(allocator);
+        for (self.pending_key_downs.values()) |*entry| entry.deinit(allocator);
+        for (self.pending_pointer_downs.values()) |*entry| entry.deinit(allocator);
         self.entries_to_be_queued.deinit(allocator);
         self.pending_key_downs.deinit(allocator);
         self.pointer_interaction_value_map.deinit(allocator);
@@ -130,16 +156,11 @@ pub const WindowState = struct {
     /// entries to be queued, or a pending down whose duration is unset.
     fn hasWork(self: *const WindowState) bool {
         if (self.entries_to_be_queued.items.len > 0) return true;
-        for (self.pending_pointer_downs.values()) |entry| if (durationUnset(entry)) return true;
-        for (self.pending_key_downs.values()) |entry| if (durationUnset(entry)) return true;
+        for (self.pending_pointer_downs.values()) |entry| if (entry.record.duration == 0) return true;
+        for (self.pending_key_downs.values()) |entry| if (entry.record.duration == 0) return true;
         return false;
     }
 };
-
-fn durationUnset(entry: *Instance) bool {
-    const record = performance_timeline.eventTimingRecord(entry) orelse return false;
-    return record.duration == 0;
-}
 
 /// §3.5 "increase interaction count" on `state`'s Window.
 fn increaseInteractionCount(state: *WindowState) void {
@@ -149,10 +170,11 @@ fn increaseInteractionCount(state: *WindowState) void {
     state.interaction_count += 1;
 }
 
-/// What DOM dispatch asks of an event: its type and its timeline, once.
-const Dispatching = struct {
-    timeline: *performance_timeline.Timeline,
+/// What a dispatch keeps of its event's timing from its start to its end.
+pub const Started = struct {
     type_index: usize,
+    processing_start: f64,
+    interaction_id: u64,
 };
 
 // ============================================================================
@@ -162,10 +184,10 @@ const Dispatching = struct {
 /// DOM dispatch, right after step 1: "Let interactionId be the result of
 /// computing interactionId given event" and "Let timingEntry be the result
 /// of initializing event timing given event, the current high resolution
-/// time, and interactionId". `trusted` is the event's isTrusted. The entry
-/// is OWNED by the Window's Performance (a traced edge) and BORROWED here
-/// until `endDispatch`; null when the event is not considered.
-pub inline fn beginDispatch(event: *Instance, trusted: bool, event_type: []const u8) ?*Instance {
+/// time, and interactionId" (§3.7), whose other steps read of the event what
+/// no listener can change: they are `endDispatch`'s. `trusted` is the
+/// event's isTrusted. Null when the event is not considered.
+pub inline fn beginDispatch(event: *Instance, trusted: bool, event_type: []const u8) ?Started {
     // §1.4 step 1 and §3.6 step 1: an untrusted event is neither considered
     // nor part of an interaction - the one branch every script dispatch
     // pays.
@@ -173,7 +195,7 @@ pub inline fn beginDispatch(event: *Instance, trusted: bool, event_type: []const
     return beginTrustedDispatch(event, event_type);
 }
 
-fn beginTrustedDispatch(event: *Instance, event_type: []const u8) ?*Instance {
+fn beginTrustedDispatch(event: *Instance, event_type: []const u8) ?Started {
     // §1.4 step 2: considered only for a listed type. §3.6's types are all
     // listed, so an event of any other type has interactionId 0 and no
     // entry: nothing below runs for it.
@@ -183,24 +205,18 @@ fn beginTrustedDispatch(event: *Instance, event_type: []const u8) ?*Instance {
     const realm = event.ctx;
     if (!realm.isWindow()) return null;
     const timeline = performance_timeline.timelineOf(realm) orelse return null;
-    const dispatching: Dispatching = .{ .timeline = timeline, .type_index = type_index };
     // "Let interactionId be the result of computing interactionId given
     // event."
-    const interaction_id = computeInteractionId(dispatching, event, event_type);
-    // "Let timingEntry be the result of initializing event timing given
-    // event, the current high resolution time, and interactionId."
+    const interaction_id = computeInteractionId(timeline, event, event_type);
+    // The current high resolution time.
     const processing_start = performance_timeline.now(realm) orelse return null;
-    return initializeEventTiming(dispatching, event, event_type, processing_start, interaction_id) catch |err| {
-        log.warn("an event's timing entry was not made: {s}", .{@errorName(err)});
-        return null;
-    };
+    return .{ .type_index = type_index, .processing_start = processing_start, .interaction_id = interaction_id };
 }
 
 /// DOM dispatch, right before it returns: "Finalize event timing passing
 /// timingEntry, event, target, and the current high resolution time".
-pub inline fn endDispatch(timing_entry: ?*Instance, event: *Instance, target: *Instance) void {
-    const entry = timing_entry orelse return;
-    finalizeEventTiming(entry, event, target);
+pub inline fn endDispatch(timing: ?Started, event: *Instance, target: *Instance) void {
+    finalizeEventTiming(timing orelse return, event, target);
 }
 
 // ============================================================================
@@ -212,7 +228,7 @@ fn pointerIdOf(event: *Instance) i32 {
     return interfaces.PointerEvent.get_pointerId(event) catch 0;
 }
 
-fn computeInteractionId(dispatching: Dispatching, event: *Instance, event_type: []const u8) u64 {
+fn computeInteractionId(timeline: *performance_timeline.Timeline, event: *Instance, event_type: []const u8) u64 {
     // 1. Not trusted: 0 (the caller's check).
     // 2-3. type: one of keyup, compositionstart, input, pointercancel,
     // pointerup, click or contextmenu; else 0.
@@ -220,7 +236,6 @@ fn computeInteractionId(dispatching: Dispatching, event: *Instance, event_type: 
     const kind = std.meta.stringToEnum(Kind, event_type) orelse return 0;
     // 4-7. The Window's pending key downs, pointer interaction value map
     // and pending pointer downs.
-    const timeline = dispatching.timeline;
     const state = &timeline.event_timing;
     const allocator = timeline.allocator;
     switch (kind) {
@@ -230,27 +245,23 @@ fn computeInteractionId(dispatching: Dispatching, event: *Instance, event_type: 
             if (interfaces.KeyboardEvent.get_isComposing(event) catch false) return 0;
             // 8.2-8.4. The pending keydown of its keyCode, or 0.
             const code = interfaces.KeyboardEvent.get_keyCode(event) catch return 0;
-            const entry = state.pending_key_downs.get(code) orelse return 0;
+            // 8.9. It is removed from the pending key downs.
+            var entry = (state.pending_key_downs.fetchSwapRemove(code) orelse return 0).value;
             // 8.5. Increase interaction count.
             increaseInteractionCount(state);
             // 8.6-8.7. The keydown's interactionId is the user interaction
             // value.
             const interaction_id = state.user_interaction_value;
-            if (performance_timeline.eventTimingRecord(entry)) |record| record.interaction_id = interaction_id;
-            // 8.8. Add entry to the entries to be queued (8.9 removes it
-            // from the pending key downs: the hold moves with it).
-            appendToBeQueued(timeline, entry) catch releaseUnqueued(timeline, entry);
-            // 8.9.
-            _ = state.pending_key_downs.swapRemove(code);
+            entry.record.interaction_id = interaction_id;
+            // 8.8. Add entry to the entries to be queued.
+            appendToBeQueued(timeline, entry);
             // 8.10.
             return interaction_id;
         },
         // 9.
         .compositionstart => {
             // 9.1. Every pending keydown to the entries to be queued.
-            for (state.pending_key_downs.values()) |entry| {
-                appendToBeQueued(timeline, entry) catch releaseUnqueued(timeline, entry);
-            }
+            for (state.pending_key_downs.values()) |entry| appendToBeQueued(timeline, entry);
             // 9.2. Clear the pending key downs. 9.3. 0.
             state.pending_key_downs.clearRetainingCapacity();
             return 0;
@@ -275,8 +286,9 @@ fn computeInteractionId(dispatching: Dispatching, event: *Instance, event_type: 
                 _ = state.pointer_interaction_value_map.swapRemove(pointer_id);
                 return value;
             }
-            // 11.4. No pending pointerdown for the pointer.
-            const pointer_down_entry = state.pending_pointer_downs.get(pointer_id) orelse {
+            // 11.4. No pending pointerdown for the pointer. (11.9: it is
+            // removed from the pending pointer downs.)
+            var pointer_down_entry = if (state.pending_pointer_downs.fetchSwapRemove(pointer_id)) |removed| removed.value else {
                 // 11.4.1.
                 if (kind == .contextmenu) return state.user_interaction_value;
                 // 11.4.2.
@@ -292,12 +304,10 @@ fn computeInteractionId(dispatching: Dispatching, event: *Instance, event_type: 
             if (kind == .pointerup or kind == .contextmenu) {
                 increaseInteractionCount(state);
                 state.pointer_interaction_value_map.put(allocator, pointer_id, state.user_interaction_value) catch {};
-                if (performance_timeline.eventTimingRecord(pointer_down_entry)) |record| record.interaction_id = state.user_interaction_value;
+                pointer_down_entry.record.interaction_id = state.user_interaction_value;
             }
             // 11.8. Append pointerDownEntry to the entries to be queued.
-            appendToBeQueued(timeline, pointer_down_entry) catch releaseUnqueued(timeline, pointer_down_entry);
-            // 11.9.
-            _ = state.pending_pointer_downs.swapRemove(pointer_id);
+            appendToBeQueued(timeline, pointer_down_entry);
             // 11.10.
             if (kind == .contextmenu) state.is_contextmenu_triggered = true;
             // 11.11.
@@ -309,122 +319,77 @@ fn computeInteractionId(dispatching: Dispatching, event: *Instance, event_type: 
 }
 
 // ============================================================================
-// §3.7 Initialize event timing, §3.8 Finalize event timing
+// §3.8 Finalize event timing
 // ============================================================================
 
-/// §3.7 for a considered event (step 1 is the caller's): a new
-/// PerformanceEventTiming of the event's relevant realm, kept from the
-/// Window's Performance.
-fn initializeEventTiming(dispatching: Dispatching, event: *Instance, event_type: []const u8, processing_start: f64, interaction_id: u64) !*Instance {
-    const timeline = dispatching.timeline;
-    // 2-8. A new PerformanceEventTiming with event's relevant realm: name
-    // the event's type, entryType "event", startTime its timeStamp,
-    // processingStart, cancelable and interactionId.
-    const entry = try performance_timeline.createEventTiming(event.ctx, .{
-        .name = supported_types[dispatching.type_index],
-        .entry_type = .event,
-        .start_time = interfaces.Event.get_timeStamp(event) catch processing_start,
-        .processing_start = processing_start,
-        .cancelable = interfaces.Event.get_cancelable(event) catch false,
-        .interaction_id = interaction_id,
-    });
-    _ = event_type;
-    // Kept from the Performance while the Window's lists name it (the edge
-    // makes its wrapper: from here it is the wrapper cache's).
-    performance_timeline.holdEntry(timeline.owner, entry) catch |err| {
-        entry.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(entry));
-        return err;
-    };
-    // 9.
-    return entry;
-}
-
-/// §3.8, `entry` BORROWED (the Performance's).
-fn finalizeEventTiming(entry: *Instance, event: *Instance, target: *Instance) void {
-    // 2-3. The target's relevant global must be a Window.
+/// §3.8, with the steps of §3.7 that read the event (`beginDispatch`).
+fn finalizeEventTiming(timing: Started, event: *Instance, target: *Instance) void {
+    // 2-3. The target's relevant global must be a Window. (The event is of
+    // its realm: the user agent fires it there.)
     const realm = target.ctx;
-    const timeline = (if (realm.isWindow()) performance_timeline.timelineOf(realm) else null) orelse {
-        dropEntry(entry);
-        return;
-    };
+    const timeline = (if (realm.isWindow()) performance_timeline.timelineOf(realm) else null) orelse return;
     const state = &timeline.event_timing;
-    const record = performance_timeline.eventTimingRecord(entry) orelse return;
-    // 4. processingEnd.
-    record.processing_end = performance_timeline.now(realm) orelse record.processing_start;
+    var entry: Entry = .{
+        .type_index = timing.type_index,
+        // §3.7 steps 4 and 6-8: startTime the event's timeStamp, cancelable
+        // and interactionId.
+        .start_time = interfaces.Event.get_timeStamp(event) catch timing.processing_start,
+        .record = .{
+            .processing_start = timing.processing_start,
+            // 4. processingEnd.
+            .processing_end = performance_timeline.now(realm) orelse timing.processing_start,
+            .cancelable = interfaces.Event.get_cancelable(event) catch false,
+            .interaction_id = timing.interaction_id,
+        },
+    };
     // 5. Assert: target is a Node - every considered type targets one. One
     // that does not (a script's dispatch cannot reach here: untrusted) has
     // no eventTarget and no selector.
-    if (target.stateAs(interfaces.Node.State) != null) {
+    if (instance_bridge.getNodeBase(@ptrCast(target))) |base| {
         // 6-7. eventTarget and targetSelector.
-        const selector = generateSelector(timeline.allocator, target) catch "";
-        defer if (selector.len > 0) timeline.allocator.free(selector);
-        performance_timeline.setEventTimingTarget(entry, target, selector) catch {};
+        entry.target = .of(base);
+        entry.selector = generateSelector(timeline.allocator, target) catch "";
     }
-    const event_type = performance_timeline.entryName(entry);
+    const event_type = supported_types[timing.type_index];
     if (std.mem.eql(u8, event_type, "pointerdown")) {
         // 8.1-8.2.
         const pointer_id = pointerIdOf(event);
         // 8.3. A previous pending pointerdown of the pointer is queued.
-        if (state.pending_pointer_downs.get(pointer_id)) |previous| {
-            appendToBeQueued(timeline, previous) catch releaseUnqueued(timeline, previous);
-        }
+        if (state.pending_pointer_downs.fetchSwapRemove(pointer_id)) |previous| appendToBeQueued(timeline, previous.value);
         // 8.4.
-        state.pending_pointer_downs.put(timeline.allocator, pointer_id, entry) catch {
-            releaseUnqueued(timeline, entry);
-            return;
-        };
+        state.pending_pointer_downs.put(timeline.allocator, pointer_id, entry) catch return entry.deinit(timeline.allocator);
         // 8.5.
         state.is_contextmenu_triggered = false;
-    } else if (std.mem.eql(u8, event_type, "keydown")) {
-        // 9.1. Composing: queued now.
-        if (interfaces.KeyboardEvent.get_isComposing(event) catch false) {
-            appendToBeQueued(timeline, entry) catch releaseUnqueued(timeline, entry);
-            noteWork(timeline);
-            return;
-        }
-        // 9.2-9.3.
+    } else if (std.mem.eql(u8, event_type, "keydown") and !(interfaces.KeyboardEvent.get_isComposing(event) catch false)) {
+        // 9.2-9.3. (9.1. Composing: queued now, below.)
         const code = interfaces.KeyboardEvent.get_keyCode(event) catch 0;
         // 9.4. A previous pending keydown of the code.
-        if (state.pending_key_downs.get(code)) |previous| {
+        if (state.pending_key_downs.fetchSwapRemove(code)) |kv| {
+            var previous = kv.value;
             // 9.4.2. Not 229 (an IME's): a new interaction for it.
             if (code != 229) {
                 state.user_interaction_value += user_interaction_value_increment;
-                if (performance_timeline.eventTimingRecord(previous)) |previous_record| previous_record.interaction_id = state.user_interaction_value;
+                previous.record.interaction_id = state.user_interaction_value;
             }
             // 9.4.3.
-            appendToBeQueued(timeline, previous) catch releaseUnqueued(timeline, previous);
+            appendToBeQueued(timeline, previous);
         }
         // 9.5.
-        state.pending_key_downs.put(timeline.allocator, code, entry) catch {
-            releaseUnqueued(timeline, entry);
-            return;
-        };
+        state.pending_key_downs.put(timeline.allocator, code, entry) catch return entry.deinit(timeline.allocator);
     } else {
-        // 10.1.
-        appendToBeQueued(timeline, entry) catch {
-            releaseUnqueued(timeline, entry);
-            return;
-        };
+        // 9.1, 10.1.
+        appendToBeQueued(timeline, entry);
     }
     noteWork(timeline);
 }
 
-/// Append `entry` (the Performance's) to the entries to be queued.
-fn appendToBeQueued(timeline: *performance_timeline.Timeline, entry: *Instance) !void {
-    try timeline.event_timing.entries_to_be_queued.append(timeline.allocator, entry);
-}
-
-/// An entry no list names any more and no buffer took: the Performance lets
-/// it go (its wrapper goes with the next collection).
-fn releaseUnqueued(timeline: *performance_timeline.Timeline, entry: *Instance) void {
-    performance_timeline.releaseEntry(timeline.owner, entry);
-}
-
-/// An entry made for a dispatch whose target's global is not a Window: its
-/// Performance lets it go.
-fn dropEntry(entry: *Instance) void {
-    const timeline = performance_timeline.timelineOf(entry.ctx) orelse return;
-    releaseUnqueued(timeline, entry);
+/// Append `entry`, OWNED, to the entries to be queued. One with no room is
+/// let go.
+fn appendToBeQueued(timeline: *performance_timeline.Timeline, entry: Entry) void {
+    timeline.event_timing.entries_to_be_queued.append(timeline.allocator, entry) catch {
+        var dropped = entry;
+        dropped.deinit(timeline.allocator);
+    };
 }
 
 /// The Window has work for "dispatch pending Event Timing entries": its
@@ -462,24 +427,16 @@ pub fn timelineEnded(timeline: *performance_timeline.Timeline) void {
 
 /// "generate a CSS selector" given `target` (a Node): its nodeName, with
 /// `#id` or `[src=...]` for an Element that has one. OWNED by `allocator`.
-fn generateSelector(allocator: std.mem.Allocator, target: *Instance) ![]u8 {
+fn generateSelector(allocator: std.mem.Allocator, target: *Instance) ![]const u8 {
     // 1.1.
     var node_name = try interfaces.Node.get_nodeName(target);
     defer node_name.deinit(target.ctx.allocator);
     // 1.2. An Element.
-    if (target.stateAs(interfaces.Element.State) != null) {
+    if (element_data.of(target)) |element| {
         // 1.2.1. Its id attribute.
-        if (try interfaces.Element.call_getAttribute(target, runtime.DOMString.initInterned("id"))) |id_value| {
-            var id = id_value;
-            defer id.deinit(target.ctx.allocator);
-            return std.mem.concat(allocator, u8, &.{ node_name.asSlice(), "#", id.asSlice() });
-        }
+        if (element.findAttribute(null, "id")) |id| return std.mem.concat(allocator, u8, &.{ node_name.asSlice(), "#", id.value });
         // 1.2.2. Its src attribute.
-        if (try interfaces.Element.call_getAttribute(target, runtime.DOMString.initInterned("src"))) |src_value| {
-            var src = src_value;
-            defer src.deinit(target.ctx.allocator);
-            return std.mem.concat(allocator, u8, &.{ node_name.asSlice(), "[src=", src.asSlice(), "]" });
-        }
+        if (element.findAttribute(null, "src")) |src| return std.mem.concat(allocator, u8, &.{ node_name.asSlice(), "[src=", src.value, "]" });
     }
     // 1.3.
     return allocator.dupe(u8, node_name.asSlice());
@@ -513,28 +470,40 @@ fn dispatchPendingFor(timeline: *performance_timeline.Timeline) !void {
     // an empty list.
     var taken = state.entries_to_be_queued;
     state.entries_to_be_queued = .empty;
-    defer taken.deinit(timeline.allocator);
-    for (taken.items) |timing_entry| {
+    defer {
+        for (taken.items) |*entry| entry.deinit(timeline.allocator);
+        taken.deinit(timeline.allocator);
+    }
+    for (taken.items) |*timing_entry| {
         // 3.1.
         setDuration(timing_entry, rendering_timestamp);
         countWhenQueued(state, timing_entry);
         firstInput(timeline, timing_entry);
-        // 3.2. 16 ms or more: queued; the timeline's buffer, an observer's,
-        // keep it from here. Every entry leaves the Window's lists, and
-        // with them the Performance's own edge - unless the buffer took it
-        // (the buffer's edge is that same edge).
-        const record = performance_timeline.eventTimingRecord(timing_entry) orelse continue;
-        var buffered = false;
-        if (record.duration >= 16) buffered = performance_timeline.queueEntryBuffered(timeline, timing_entry) catch false;
-        if (!buffered) releaseUnqueued(timeline, timing_entry);
+        // 3.2. 16 ms or more: queued.
+        if (timing_entry.record.duration >= 16) queue(timeline, timing_entry, .event) catch |err| log.warn("an event's timing entry was not made: {s}", .{@errorName(err)});
     }
     // 4. Empty the entries to be queued (taken above).
     // 5. Each pending pointerdown's duration.
-    for (state.pending_pointer_downs.values()) |entry| setDuration(entry, rendering_timestamp);
+    for (state.pending_pointer_downs.values()) |*entry| setDuration(entry, rendering_timestamp);
     // 6. Each pending keydown's duration.
-    for (state.pending_key_downs.values()) |entry| setDuration(entry, rendering_timestamp);
+    for (state.pending_key_downs.values()) |*entry| setDuration(entry, rendering_timestamp);
     // Nothing left to dispatch: off the Browser's list until new work.
     if (!state.hasWork()) timelineEnded(timeline);
+}
+
+/// "Queue the PerformanceEntry" that `entry` is, as one of `entry_type`: its
+/// object is made (§3.7 step 2: of the event's relevant realm), and kept from
+/// here by the timeline's buffer or an observer's.
+fn queue(timeline: *performance_timeline.Timeline, entry: *const Entry, entry_type: performance_timeline.EntryType) !void {
+    const made = try performance_timeline.createEventTiming(timeline.owner.ctx, supported_types[entry.type_index], entry_type, entry);
+    // The Performance keeps it while it is queued, and after that when its
+    // buffer took it: the buffer's edge is that same edge.
+    performance_timeline.holdEntry(timeline.owner, made) catch |err| {
+        made.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(made));
+        return err;
+    };
+    const buffered = performance_timeline.queueEntryBuffered(timeline, made) catch false;
+    if (!buffered) performance_timeline.releaseEntry(timeline.owner, made);
 }
 
 /// "set event timing entry duration" steps 1-3 given `entry` and
@@ -542,14 +511,11 @@ fn dispatchPendingFor(timeline: *performance_timeline.Timeline) !void {
 /// rendering timestamp, rounded to the nearest 8 ms ("with granularity of
 /// 8ms or less"; WPT's verifyEvent reads it as rounded to the nearest 8 ms,
 /// as Chrome rounds).
-fn setDuration(entry: *Instance, rendering_timestamp: f64) void {
-    const record = performance_timeline.eventTimingRecord(entry) orelse return;
+fn setDuration(entry: *Entry, rendering_timestamp: f64) void {
     // 1. Nonzero: set already.
-    if (record.duration != 0) return;
+    if (entry.record.duration != 0) return;
     // 2-3.
-    const start = performance_timeline.entryStartTime(entry);
-    record.duration = @max(0, @round((rendering_timestamp - start) / 8) * 8);
-    performance_timeline.setEntryDuration(entry, record.duration);
+    entry.record.duration = @max(0, @round((rendering_timestamp - entry.start_time) / 8) * 8);
 }
 
 /// [ruling bindfix2-6] (the user, 2026-11-29: eventCounts timing) - "set
@@ -570,32 +536,24 @@ fn setDuration(entry: *Instance, rendering_timestamp: f64) void {
 /// timing entry duration", which steps 5-6 also run for the pending downs.
 /// Each read, not copied (golden rule 2: the browsers split; the user
 /// followed the majority on the mechanism).
-fn countWhenQueued(state: *WindowState, entry: *Instance) void {
+fn countWhenQueued(state: *WindowState, entry: *const Entry) void {
     // 5.1-5.3. eventCounts[name] + 1 (5.2: it contains name - every entry's
     // name is a supported type).
-    const index = typeIndex(performance_timeline.entryName(entry)) orelse return;
+    const index = entry.type_index;
     state.event_counts[index] += 1;
     if (state.event_counts_object) |counts| performance_timeline.setEventCount(counts, supported_types[index], state.event_counts[index]);
 }
 
 /// "set event timing entry duration" step 6: the first entry with an
 /// interaction becomes "first-input" - a copy, queued.
-fn firstInput(timeline: *performance_timeline.Timeline, entry: *Instance) void {
+fn firstInput(timeline: *performance_timeline.Timeline, entry: *const Entry) void {
     const state = &timeline.event_timing;
     if (state.has_dispatched_input_event) return;
-    const record = performance_timeline.eventTimingRecord(entry) orelse return;
-    if (record.interaction_id == 0) return;
-    // 6.1-6.2. A copy, entryType "first-input".
-    const first = performance_timeline.copyEventTiming(entry, .@"first-input") catch return;
-    // A copy the Performance could not keep is not queued (lane traceerr1),
-    // as one with no memory to copy.
-    performance_timeline.holdEntry(timeline.owner, first) catch {
-        first.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(first));
-        return;
-    };
-    // 6.3. Queued.
-    const buffered = performance_timeline.queueEntryBuffered(timeline, first) catch false;
-    if (!buffered) releaseUnqueued(timeline, first);
+    if (entry.record.interaction_id == 0) return;
+    // 6.1-6.3. A copy, entryType "first-input", queued. One there is no
+    // memory for, or that the Performance could not keep (lane traceerr1), is
+    // none.
+    queue(timeline, entry, .@"first-input") catch return;
     // 6.4.
     state.has_dispatched_input_event = true;
 }
