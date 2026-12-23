@@ -634,8 +634,8 @@ const ListFilter = struct {
     table: ?*attribute_values.Table,
     /// The table's `operand_frees` when `classes` were read (parser.ClassOperand).
     frees: u64,
-    /// For the names met, by address, and the class values met, by id, the selectors they leave: the last met of those
-    /// that share a place.
+    /// For the names met, each in its own place (element_name.ElementName.place), and the class values met, by id, the
+    /// selectors they leave: the last met of those that share a place.
     names: [name_places]usize,
     of_names: [name_places]Set,
     values: [value_places]u32,
@@ -651,8 +651,7 @@ const ListFilter = struct {
 
     /// No attribute's value is `.none`.
     const any_value: u32 = @backingInt(attribute_values.ValueId.none);
-    const name_bits = 6;
-    const name_places = 1 << name_bits;
+    const name_places = @import("element_name.zig").places;
     const value_places = 16;
 
     /// Reads `list`, for a query of `matcher`.
@@ -762,9 +761,8 @@ const ListFilter = struct {
     }
 
     inline fn ofName(self: *ListFilter, data: ElementData) Set {
-        const address = @intFromPtr(data.name);
-        const place: usize = @intCast((@as(u64, address) *% 0x9E3779B97F4A7C15) >> (64 - name_bits));
-        return if (self.names[place] == address) self.of_names[place] else self.askName(place, data);
+        const place: usize = data.name.place;
+        return if (self.names[place] == @intFromPtr(data.name)) self.of_names[place] else self.askName(place, data);
     }
 
     noinline fn askName(self: *ListFilter, place: usize, data: ElementData) Set {

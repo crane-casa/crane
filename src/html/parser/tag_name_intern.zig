@@ -465,3 +465,23 @@ test "every static element name is distinct, interns to its own record, and only
     try std.testing.expectEqualStrings("FOREIGNOBJECT", internElementName(svg, null, "foreignObject").?.qualified_name_upper);
     try std.testing.expect(internElementName(mathml, null, "mrow").?.namespace == .mathml);
 }
+
+test "each of the common names has a static record, in a place no other of them has" {
+    for (dom.element_name.common_names, 0..) |name, place| {
+        const record = internElementName(switch (name[0]) {
+            .html => infra.namespaces.HTML_NAMESPACE,
+            .svg => infra.namespaces.SVG_NAMESPACE,
+            else => return error.NotOfThese,
+        }, null, name[1]) orelse return error.NoStaticName;
+        // A name listed twice would have its first place.
+        try std.testing.expectEqual(place, record.place);
+    }
+    // Any other is in the half of the rarer ones.
+    for (html_tag_names) |name| {
+        const record = internElementName(infra.namespaces.HTML_NAMESPACE, null, name).?;
+        const common = for (dom.element_name.common_names) |one| {
+            if (one[0] == .html and std.mem.eql(u8, one[1], name)) break true;
+        } else false;
+        try std.testing.expect(common or record.place >= dom.element_name.places / 2);
+    }
+}

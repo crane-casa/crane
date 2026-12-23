@@ -15,7 +15,8 @@ const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
-const ElementName = @import("element_name.zig").ElementName;
+const element_name = @import("element_name.zig");
+const ElementName = element_name.ElementName;
 const attribute_names = @import("attribute_names.zig");
 const attribute_values = @import("attribute_values.zig");
 const element_data = @import("element_data.zig");
@@ -88,8 +89,8 @@ pub fn Judged(comptime Filter: type) type {
         const Self = @This();
 
         filter: *const Filter,
-        /// The names asked about, each in the place its address gives it or in the next free one, with the answer in the
-        /// address's low bit. 0 for none.
+        /// The names asked about, each record's address in the name's own place (`ElementName.place`) or in the next free one,
+        /// with the answer in its low bit. 0 for none.
         kept: [places]usize = @splat(0),
         /// How many times the filter was asked.
         asked: usize = 0,
@@ -97,16 +98,15 @@ pub fn Judged(comptime Filter: type) type {
         looks: if (debug_checks) usize else void = if (debug_checks) 0 else {},
 
         /// A page has a few dozen names. A walk that meets more than `most` asks about the rest at each element.
-        const places = 64;
-        const place_shift = 58;
+        const places = element_name.places;
         const most = 48;
         comptime {
-            std.debug.assert(places == 1 << (64 - place_shift) and @alignOf(ElementName) > 1);
+            std.debug.assert(places == 64 and @alignOf(ElementName) > 1);
         }
 
         pub inline fn passes(self: *Self, name: *const ElementName) bool {
             const address = @intFromPtr(name);
-            var place: usize = @intCast((@as(u64, address) *% 0x9E3779B97F4A7C15) >> place_shift);
+            var place: usize = name.place;
             // Ends: a place in four is free.
             while (true) : (place = (place + 1) % places) {
                 if (debug_checks) self.looks += 1;
@@ -149,7 +149,6 @@ test "a filter is asked of each name once, and of those past the last kept at ea
             return std.mem.eql(u8, name.qualified_name, self.wanted);
         }
     };
-    const element_name = @import("element_name.zig");
     var scope = runtime.BrowserScope.init(std.testing.allocator);
     defer scope.deinit();
     var records: [60]*const ElementName = undefined;

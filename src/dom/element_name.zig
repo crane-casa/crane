@@ -221,6 +221,23 @@ pub const NamedType = enum(u8) {
     }
 };
 
+/// Where a name is in the table of names a walk keeps, one of `places`.
+pub const Place = u6;
+pub const places = std.math.maxInt(Place) + 1;
+
+/// The names most pages are made of, the commonest first, by a count of ten pages (tmp/redesign/nodedata/crane-layout.md P2) and
+/// what every page has: as many as there are places, and each has its own (`ElementName.place`).
+pub const common_names = [places]struct { Namespace, []const u8 }{
+    .{ .html, "div" },      .{ .html, "span" },     .{ .html, "a" },       .{ .html, "li" },    .{ .html, "p" },      .{ .html, "td" },     .{ .html, "img" },   .{ .html, "script" },
+    .{ .svg, "path" },      .{ .svg, "svg" },       .{ .html, "ul" },      .{ .html, "tr" },    .{ .html, "button" }, .{ .html, "input" },  .{ .html, "i" },     .{ .html, "link" },
+    .{ .html, "option" },   .{ .html, "b" },        .{ .html, "strong" },  .{ .html, "br" },    .{ .html, "html" },   .{ .html, "head" },   .{ .html, "body" },  .{ .html, "meta" },
+    .{ .html, "code" },     .{ .html, "em" },       .{ .html, "h2" },      .{ .html, "h3" },    .{ .html, "style" },  .{ .html, "source" }, .{ .svg, "g" },      .{ .html, "label" },
+    .{ .html, "picture" },  .{ .html, "section" },  .{ .html, "article" }, .{ .html, "h1" },    .{ .html, "h4" },     .{ .html, "th" },     .{ .html, "dt" },    .{ .html, "dd" },
+    .{ .html, "dl" },       .{ .html, "form" },     .{ .html, "table" },   .{ .html, "tbody" }, .{ .html, "header" }, .{ .html, "footer" }, .{ .html, "nav" },   .{ .html, "ol" },
+    .{ .html, "small" },    .{ .html, "title" },    .{ .html, "select" },  .{ .svg, "use" },    .{ .html, "figure" }, .{ .html, "main" },   .{ .html, "aside" }, .{ .html, "iframe" },
+    .{ .html, "textarea" }, .{ .html, "noscript" }, .{ .html, "pre" },     .{ .html, "thead" }, .{ .svg, "rect" },    .{ .svg, "circle" },  .{ .svg, "line" },   .{ .svg, "defs" },
+};
+
 /// One element qualified name. Its names are immutable once made; shared by
 /// every element of the name (in its Browser, for an interned one; by every
 /// Browser, for a static one). Borrowed slices: valid while an element that
@@ -265,6 +282,11 @@ pub const ElementName = struct {
     /// static: a custom element may be a control (HTML 4.13.3), and a prefix
     /// gives a control's name a record of its own.
     of_forms: bool,
+    /// Where the name is in the table a walk keeps what it knows of names in (descendant_elements.Judged, selector_matching.
+    /// ListFilter): the name's own number, and not one worked out from the record's address, so that what a walk costs does not
+    /// depend on where the heap put a record (GitHub #865). No two of `common_names` share one. A Browser's own names take theirs
+    /// from the other end, in the order they are made: the first of them meet the rarest.
+    place: Place,
 
     /// Whether this is an element in the HTML namespace.
     pub fn isHtml(self: *const ElementName) bool {
@@ -321,7 +343,16 @@ pub const ElementName = struct {
             .styling = comptime .of(namespaceOf(namespace_uri), local_name),
             .named_type = comptime .of(namespaceOf(namespace_uri), local_name),
             .of_forms = comptime namespaceOf(namespace_uri) == .html and isFormName(local_name),
+            .place = comptime placeOf(namespaceOf(namespace_uri), local_name),
         };
+    }
+
+    /// A common name's is its own; any other's is by its bytes, among the rarer half of the common ones'.
+    fn placeOf(comptime namespace: Namespace, comptime local_name: []const u8) Place {
+        for (common_names, 0..) |name, place| if (name[0] == namespace and std.mem.eql(u8, name[1], local_name)) return place;
+        var hash: u32 = 0;
+        for (local_name) |byte| hash = hash *% 31 +% byte;
+        return places / 2 + hash % (places / 2);
     }
 
     fn isFormName(comptime local_name: []const u8) bool {
@@ -351,6 +382,7 @@ pub const unnamed: ElementName = .{
     .namespace = .none,
     .is_static = true,
     .of_forms = false,
+    .place = 0,
 };
 
 fn eqlBytes(a: []const u8, b: []const u8) bool {
@@ -431,6 +463,8 @@ const KeyAdapter = struct {
 pub const Table = struct {
     allocator: std.mem.Allocator,
     records: Map = .empty,
+    /// How many records were made: a new one's place comes from it (`ElementName.place`).
+    made: u32 = 0,
     /// When to drop the tombstones removals leave (infra.tombstones): a
     /// table whose names come and go would otherwise walk them on every
     /// miss.
@@ -482,7 +516,8 @@ pub const Table = struct {
         }
         self.tombstones.beforeInsert(&self.records);
         try self.records.ensureUnusedCapacity(self.allocator, 1);
-        const record = try create(self.allocator, namespace_uri, prefix, local_name);
+        const record = try create(self.allocator, namespace_uri, prefix, local_name, ~@as(Place, @truncate(self.made)));
+        self.made +%= 1;
         self.records.putAssumeCapacityNoClobber(record, {});
         if (record.isHtml() and prefix != null) self.prefixed_html += 1;
         return record;
@@ -565,7 +600,7 @@ fn retain(record: *const ElementName) void {
 /// `allocator.alloc(u8, ...)`): allocator-hardening design 3.1 / batch B2
 /// item 4 (no page-chosen bytes share a block with pointers). Its one
 /// reference is the caller's.
-fn create(allocator: std.mem.Allocator, namespace_uri: ?[]const u8, prefix: ?[]const u8, local_name: []const u8) error{OutOfMemory}!*const ElementName {
+fn create(allocator: std.mem.Allocator, namespace_uri: ?[]const u8, prefix: ?[]const u8, local_name: []const u8, place: Place) error{OutOfMemory}!*const ElementName {
     const static_namespace: ?[]const u8 = if (namespace_uri) |ns| internNamespace(ns) else null;
     const namespace_bytes: usize = if (namespace_uri) |ns| (if (static_namespace == null) ns.len else 0) else 0;
     const prefix_bytes: usize = if (prefix) |p| p.len else 0;
@@ -612,6 +647,7 @@ fn create(allocator: std.mem.Allocator, namespace_uri: ?[]const u8, prefix: ?[]c
         .styling = .of(namespaceOf(own_namespace), local),
         .named_type = .of(namespaceOf(own_namespace), local),
         .of_forms = namespaceOf(own_namespace) == .html,
+        .place = place,
     };
     if (debug_checks and stringBytes(record) != string_bytes) @panic("an element name record's string bytes do not follow from its names");
     return record;
