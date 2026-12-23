@@ -18,7 +18,7 @@
 //!   label begins with a digit, for it may be an IPv4 address; an empty one;
 //! - a port of more than five digits or of a number above 65,535;
 //! - more segments than fit its list;
-//! - text that is not UTF-8, and a query that has more than ASCII on a page of another encoding;
+//! - text that is not UTF-8, and a query on a page of another encoding that has more than ASCII, or a byte that shifts ISO-2022-JP;
 //! - in a URL with an opaque path, a byte that would be encoded.
 //!
 //! For the rest it does what the states do: it drops the space around the input and a scheme's default port, takes a "\" of a path for a
@@ -295,7 +295,9 @@ fn parseRest(allocator: std.mem.Allocator, input: []const u8, at: usize, comptim
         const start = i;
         var other = false;
         rest.encodes_query = pass(.query, input, &i, &other);
-        if (other and !utf8) return null;
+        // The query is encoded in the page's encoding first. Each encoder leaves ASCII what it is but ISO-2022-JP's, which refuses the three
+        // bytes that shift it (Encoding 12.2.2).
+        if (!utf8 and (other or rest.encodes_query and std.mem.indexOfAny(u8, input[start..i], "\x0e\x0f\x1b") != null)) return null;
         wide = wide or other;
         if (i < input.len and input[i] != '#') return null;
         rest.query = input[start..i];

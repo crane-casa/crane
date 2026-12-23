@@ -406,6 +406,44 @@ test "a query of another encoding is the states' to encode, but for one that is 
     }
 }
 
+/// Each encoding a document can have, by its name (Encoding 4.2).
+const encodings = [_][]const u8{
+    "utf-8",        "ibm866",       "iso-8859-2",   "iso-8859-3",   "iso-8859-4",     "iso-8859-5",   "iso-8859-6",   "iso-8859-7",
+    "iso-8859-8",   "iso-8859-8-i", "iso-8859-10",  "iso-8859-13",  "iso-8859-14",    "iso-8859-15",  "iso-8859-16",  "koi8-r",
+    "koi8-u",       "macintosh",    "windows-874",  "windows-1250", "windows-1251",   "windows-1252", "windows-1253", "windows-1254",
+    "windows-1255", "windows-1256", "windows-1257", "windows-1258", "x-mac-cyrillic", "gbk",          "gb18030",      "big5",
+    "euc-jp",       "iso-2022-jp",  "shift_jis",    "euc-kr",       "replacement",    "utf-16be",     "utf-16le",     "x-user-defined",
+};
+
+test "whatever a document's encoding is, a query of each ASCII byte is what the states make of it" {
+    var answered: usize = 0;
+    for (encodings) |name| {
+        const of = encoding.getEncoding(name).?;
+        const utf8 = encoding.getOutputEncoding(of) == encoding.getEncoding("utf-8").?;
+        for (0..0x80) |byte| {
+            errdefer std.debug.print("{s}, {x}\n", .{ name, byte });
+            var input = "https://a.test/?x.y".*;
+            input[input.len - 2] = @intCast(byte);
+            var other = try parser.parseByStates(A, &input, null, null, null, of);
+            defer other.deinit();
+            var one = try plain.parse(A, &input, null, utf8) orelse continue;
+            defer one.deinit();
+            answered += 1;
+            try testing.expectEqualStrings(other.text, one.text);
+            try testing.expect(one.same(&other));
+        }
+    }
+    try testing.expect(answered > 100 * encodings.len);
+    // ISO-2022-JP's encoder refuses the three bytes that shift it (Encoding 12.2.2), and what is refused is a reference to U+FFFD.
+    for ([_]u8{ 0x0e, 0x0f, 0x1b }) |byte| {
+        var input = "https://a.test/?.A".*;
+        input[input.len - 2] = byte;
+        var record = try parser.parseWithEncoding(A, &input, null, encoding.getEncoding("iso-2022-jp").?);
+        defer record.deinit();
+        try testing.expectEqualStrings("https://a.test/?%26%2365533%3BA", record.text);
+    }
+}
+
 test "a space at the end of an opaque path is encoded, whatever else the URL has" {
     for ([_][2][]const u8{ .{ "data:a  ?b", "data:a %20?b" }, .{ "data:\u{e9}  ?b", "data:%C3%A9 %20?b" }, .{ "data:\u{e9} #b", "data:%C3%A9%20#b" }, .{ "data:\u{e9} b ", "data:%C3%A9 b" } }) |of| {
         errdefer std.debug.print("of '{s}'\n", .{of[0]});

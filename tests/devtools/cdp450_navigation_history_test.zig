@@ -573,7 +573,11 @@ test "Page.navigate to a page's own URL once its frame has made steps is a new e
             _ = try p.until(try std.fmt.allocPrint(p.arena, child, .{""}), "true");
             try p.run("history.back", "history.back()", .{ .value = .{ try std.fmt.allocPrint(p.arena, child, .{"2"}), "true" } });
             try p.run("history.back again", "history.back()", .{ .value = .{ try std.fmt.allocPrint(p.arena, child, .{""}), "true" } });
-            try p.run("history.go(2)", "history.go(2)", .none);
+            // The page that it shows, and not the index alone, which is the
+            // target's as soon as the traversal begins: a navigation that
+            // comes before the page is there is dropped (HTML "navigate"
+            // step 18).
+            try p.run("history.go(2)", "history.go(2)", .load);
             try p.navigate("Page.navigate one", "{site}/one.html", null, .load);
         }
     }.steps);
