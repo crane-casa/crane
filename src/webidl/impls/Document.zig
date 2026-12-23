@@ -4044,7 +4044,7 @@ pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.
 pub fn direct_createTreeWalker(document: *const NodeBase, root: *NodeBase, what_to_show: traversal.WhatToShow, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
     const walker = interfaces.TreeWalker.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    traversal.setUpTreeWalker(walker, root, @backingInt(what_to_show), null) catch {
+    traversal.setUpTreeWalker(walker, root, what_to_show.value(), null) catch {
         runtime.gc.releaseOwned(walker);
         return error.AskGeneric;
     };
@@ -4055,7 +4055,7 @@ pub fn direct_createNodeIterator(document: *const NodeBase, root: *NodeBase, wha
     const instance = document.instance();
     const root_document = (root.getNodeDocument() orelse return error.AskGeneric).instance();
     const iterator = interfaces.NodeIterator.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    traversal.setUpNodeIterator(iterator, root, @backingInt(what_to_show), null, root_document) catch {
+    traversal.setUpNodeIterator(iterator, root, what_to_show.value(), null, root_document) catch {
         runtime.gc.releaseOwned(iterator);
         return error.AskGeneric;
     };

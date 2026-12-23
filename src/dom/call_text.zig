@@ -217,6 +217,19 @@ pub const CallText = extern struct {
 /// leaves it out - `node.getRootNode()` - and the generic callback any other.
 pub const Omitted = enum { omitted };
 
+/// An optional `unsigned long` of a direct member that makes an object, `default` where the call gives none or undefined. A number, and no
+/// `?u32`: that one was put together in memory from two words and read back as one, which the processor waits for.
+pub fn NumberOr(comptime default: u32) type {
+    return enum(u32) {
+        given_none = default,
+        _,
+
+        pub inline fn value(self: @This()) u32 {
+            return @backingInt(self);
+        }
+    };
+}
+
 /// The one argument of a direct member that reads bytes: an ArrayBuffer, or a view of one, whose memory is this agent's alone and which
 /// script cannot resize; any other is the generic callback's. BORROWED until V8 allocates next: the member makes nothing before it is done
 /// with them, and a text it answers with may stand in them.
