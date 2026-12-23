@@ -1973,6 +1973,12 @@ pub extern fn v8_FunctionCallbackInfo_ReadDictionary(info: *const FunctionCallba
 /// The reads `isolate` made (v8_Dictionary_Read and
 /// v8_FunctionCallbackInfo_ReadDictionary; tests: one for a whole dictionary).
 pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;
+/// The members `isolate` asked an object for one at a time (tests, in the
+/// builds that count: none for a plain object of a type read often).
+pub extern fn v8_Debug_DictionaryMemberGets(isolate: *Isolate) u64;
+/// The dictionary readers `isolate` made (tests: one a type, and none for a
+/// page that converts few).
+pub extern fn v8_Debug_DictionaryReadersMade(isolate: *Isolate) u64;
 /// The dictionary member keys `isolate` made (tests: a key is made once).
 pub extern fn v8_Debug_DictionaryKeysMade(isolate: *Isolate) u64;
 pub extern fn v8_Object_HasOwnProperty(object: *Object, context: *Context, key: *Value) bool;

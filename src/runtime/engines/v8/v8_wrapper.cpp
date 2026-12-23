@@ -5695,6 +5695,9 @@ struct IsolateData {
     /// The reads readDictionary made: the tests' proof that a dictionary's
     /// members are read in one call (v8_Debug_DictionaryReads).
     uint64_t dictionary_reads = 0;
+    /// The members it asked an object for one at a time, each a Get of V8's
+    /// (v8_Debug_DictionaryMemberGets, for tests; COUNT_FOR_TESTS).
+    uint64_t dictionary_member_gets = 0;
     /// The template of each function the binding has installed on a realm's
     /// objects in this isolate, made once and used by every realm
     /// (memberFunction; node650, GitHub #650). The isolate's thread only.
@@ -13261,6 +13264,7 @@ static int readDictionary(Isolate* isolate, Local<Context> context, Local<Value>
             return i + 1;
         }
         Local<Value> got;
+        if (record) COUNT_FOR_TESTS(record->dictionary_member_gets, 1);
         if (!object->Get(context, key).ToLocal(&got)) {
             read.state = kMemberThrew;
             return i + 1;
@@ -13338,6 +13342,17 @@ int v8_FunctionCallbackInfo_ReadDictionary(const FunctionCallbackInfo<Value>* in
 uint64_t v8_Debug_DictionaryReads(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     return record ? record->dictionary_reads : 0;
+}
+
+/// The members read one at a time (IsolateData.dictionary_member_gets).
+uint64_t v8_Debug_DictionaryMemberGets(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->dictionary_member_gets : 0;
+}
+
+/// The dictionary readers this isolate made (GitHub #843): none yet.
+uint64_t v8_Debug_DictionaryReadersMade(Isolate*) {
+    return 0;
 }
 
 /// The dictionary member keys this isolate made (DictionaryKeys::made).
