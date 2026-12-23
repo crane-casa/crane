@@ -2093,7 +2093,10 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
     // then does the path hold them (refcount step 5g), until step 9 empties
     // it. The capturing pass begins at the last item with a list, whatever
     // step 6.12 does: it runs no script.
-    var i = if (visits_all) path.len else endOfHeard(path, path.len);
+    // (The passes read the items by index below the path's length, as every
+    // index here is by how it is made: no length is asked at each.)
+    const items = path.ptr;
+    var i = if (visits_all) path.len else endOfHeard(items, path.len);
     const heard = i != 0;
     if (heard or activation_target != null) dispatch_path.hold();
 
@@ -2106,7 +2109,7 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
     // "capturing".
     while (i > 0) {
         i -= 1;
-        const item = &path[i];
+        const item = &items[i];
         // Steps 6.13.1-6.13.2.
         state.phase = if (item.has_shadow_adjusted_target)
             event_dispatch.Phase.at_target
@@ -2114,7 +2117,7 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
             event_dispatch.Phase.capturing;
         // Step 6.13.3.
         invoke(active, item, event, state, .capturing, did_throw, type_key, local_step);
-        if (!visits_all) i = endOfHeard(path, i);
+        if (!visits_all) i = endOfHeard(items, i);
     }
 
     // Step 6.14: for each item of event's path, in order, invoke with
@@ -2168,12 +2171,12 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
     return !state.canceled_flag;
 }
 
-/// How many of the first `end` items of `path` are left when the last ones,
+/// How many of the first `end` items of a path are left when the last ones,
 /// whose targets have no event listener list, are taken off: the capturing
-/// pass goes on at the last of them.
-inline fn endOfHeard(path: []const dom_module.event_dispatch.PathItem, end: usize) usize {
+/// pass goes on at the last of them. The path has `end` items or more.
+inline fn endOfHeard(items: [*]const dom_module.event_dispatch.PathItem, end: usize) usize {
     var i = end;
-    while (i > 0 and hasNoList(&path[i - 1])) i -= 1;
+    while (i > 0 and hasNoList(&items[i - 1])) i -= 1;
     return i;
 }
 
