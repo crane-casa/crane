@@ -69,6 +69,9 @@ pub const RunnerModes = struct {
     /// fault at address 0, not a trap; the bug-finding build still names the
     /// check.
     engine_headers_checked: bool = true,
+    /// The release crane as a counting console (`countingConsole`): it carries
+    /// no debug information, and its modes file calls it one.
+    counting_console: bool = false,
 
     /// Whether the runner needs C libraries of its own. The shared graph's
     /// are built in `optimize` (-Doptimize's mode) at Zig's default sanitizer
@@ -361,6 +364,25 @@ pub fn releaseLibrary(shipped: RunnerModes) RunnerModes {
     return modes;
 }
 
+/// What a counting console is called in its modes file, and so in all that
+/// reads one: the performance suite's pins and journals (tools/perf_bench/
+/// journal.zig `counting_console`), the release tool, the merge gate.
+pub const counting_console_name = "counting console";
+
+/// The release crane, `shipped`, as a COUNTING CONSOLE (`-Dcounting-console`,
+/// GitHub #805): what a lane builds twice, its base and its tip, to count the
+/// instructions of its own change, many times a day. The same code in the
+/// same modes, every check in place, without the two things that make the
+/// release build long and a count does not need: the optimization at link
+/// time and the debug information. It is never what ships, a cost pair's
+/// side, a smoke or a published number, and it says so by its name.
+pub fn countingConsole(shipped: RunnerModes) RunnerModes {
+    var modes = shipped;
+    modes.link_time_optimized = false;
+    modes.counting_console = true;
+    return modes;
+}
+
 /// `-Dwpt-runner-release` and `-Dwpt-runner-release-fast`: the release build
 /// they name, or none. Both at once name two builds, which build.zig refuses
 /// rather than choosing one.
@@ -443,9 +465,11 @@ pub fn runnerBuild(build: RunnerBuild, release: ?Release, runner_option: ?Mode, 
 /// ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc".
 /// build.zig installs it beside the release crane, as the `optimize` line of
 /// zig-out/bin/crane.modes (`writeModesFile`), so the pin is written from
-/// what was built.
+/// what was built. A counting console's begin with its name, so that nothing
+/// takes them for the release build's.
 pub fn describe(buf: []u8, modes: RunnerModes) error{NoSpaceLeft}![]const u8 {
-    return std.fmt.bufPrint(buf, "root {s}, Crane modules {s}, C libraries {s}, sanitize_c {s}, {s}", .{
+    return std.fmt.bufPrint(buf, "{s}root {s}, Crane modules {s}, C libraries {s}, sanitize_c {s}, {s}", .{
+        if (modes.counting_console) counting_console_name ++ ", never a release: " else "",
         modeName(modes.root),
         modeName(modes.crane_modules),
         modeName(modes.c_libraries),
@@ -811,6 +835,31 @@ test "the release crane and the production runner are optimized at link time, as
         try testing.expectEqual(@as(?std.zig.LtoMode, null), runnerBuild(.bug_finding, release, null, .Debug, false).modes.linkTimeOptimization(.full));
     }
     try testing.expectEqual(@as(?std.zig.LtoMode, null), runnerModes(.ReleaseFast, .ReleaseFast, true).linkTimeOptimization(.full));
+}
+
+test "a counting console is the release crane's code, not optimized at link time, and its modes begin with its name (#805)" {
+    for ([_]Release{ .safe, .fast }) |release| {
+        const crane = releaseCrane(release).modes;
+        const counting = countingConsole(crane);
+        try testing.expect(counting.counting_console);
+        try testing.expectEqual(@as(?std.zig.LtoMode, null), counting.linkTimeOptimization(.full));
+        // Every check the release crane has, and its allocator.
+        var same = counting;
+        same.counting_console = false;
+        same.link_time_optimized = crane.link_time_optimized;
+        try testing.expectEqual(crane, same);
+    }
+    var buf: [160]u8 = undefined;
+    try testing.expectEqualStrings(
+        "counting console, never a release: root ReleaseSafe, Crane modules ReleaseSafe, C libraries ReleaseSafe, sanitize_c trap, libc malloc",
+        try describe(&buf, countingConsole(releaseRunner(.safe))),
+    );
+    // No build is one unless asked: neither the release crane, the runners
+    // nor the library.
+    try testing.expect(!releaseCrane(.safe).modes.counting_console);
+    try testing.expect(!runnerBuild(.production, null, null, .Debug, false).modes.counting_console);
+    try testing.expect(!runnerBuild(.bug_finding, null, null, .Debug, false).modes.counting_console);
+    try testing.expect(!releaseLibrary(releaseCrane(.safe).modes).counting_console);
 }
 
 test "the link-time check names each executable that is not linked as its modes say, in both directions" {
