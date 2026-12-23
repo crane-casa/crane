@@ -107,6 +107,23 @@ pub fn keepHandedOff(isolate: *v8.Isolate, instance: *const runtime.Instance, ha
     storage.call_roots.keepHandedOff(storage.allocator, instance, handle);
 }
 
+/// `keepHandedOff` of `instance`'s wrapper in its relevant realm before it is
+/// handed to anybody, for a dispatch that then says at every listener that the
+/// event is kept (engine.keepInNativeFrame). The wrapper is made if there is
+/// none. False when no frame keeps it.
+pub fn keepWrapper(isolate: *v8.Isolate, instance: *runtime.Instance) bool {
+    const support = @import("protocol_support.zig");
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
+    const roots = &storage.call_roots;
+    if (roots.frames == 0) return false;
+    if (roots.handedOff(instance) != null) return true;
+    const wrapper = support.relevantWrapperIn(isolate, instance, @import("engine").main_world) catch return false;
+    roots.keepHandedOff(storage.allocator, instance, wrapper);
+    // Not for an object with no interface to wrap it with, whose handle is
+    // undefined's, nor when the roots had no memory.
+    return roots.handedOff(instance) != null and support.lentWrapper(instance) != null;
+}
+
 /// The Global the call roots keep of `instance`'s wrapper since a recent
 /// hand-off of it, BORROWED until the frame that kept it returns
 /// (CallRoots.handedOff) - a callback argument or `this` converted in the

@@ -882,6 +882,10 @@ pub fn beginNativeFrame(_: *Agent) usize {
     return 0;
 }
 pub fn endNativeFrame(_: *Agent, _: usize) void {}
+/// None is kept, so no caller may say that one is (engine.keepInNativeFrame).
+pub fn keepInNativeFrame(_: *Instance) bool {
+    return false;
+}
 /// Nothing is wrapped, so nothing is collected: there is no edge to draw.
 /// With QuickJS linked this is the owner class's `gc_mark` marking the
 /// child's object (JS_MarkValue) - QuickJS traces.

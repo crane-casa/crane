@@ -2415,6 +2415,10 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
     // The dispatch is about to run its first listener: before that no script
     // ran, and nothing made the event a wrapper, since script asked for it.
     if (active.event_kept == .unasked) active.event_kept = if (callerKeepsEvent(current_target, event)) .yes else .no;
+    // An event that the browser made: the engine keeps it for the algorithm
+    // that did, from its first listener on. Said once, every listener's call is
+    // the short one, as for an event script passed.
+    if (active.event_kept == .no and engine.keepInNativeFrame(event)) active.event_kept = .in_frame;
     // Step 8 of "invoke": "Let listeners be a clone of event's currentTarget
     // attribute value's event listener list." The clone copies nothing: it
     // is the listeners in the list now, walked by id, and every step below
@@ -2649,9 +2653,12 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
     // for the walk. Any other target of script's own dispatch is that call's
     // receiver, which the engine keeps in the calling frame as it keeps the
     // event (`callerKeepsEvent`): the path's first item, not the transaction
-    // and the database behind an IndexedDB request.
-    const arguments_rooted = active.event_kept == .yes;
-    const this_rooted = node != null or (arguments_rooted and item == &active.path.constItems()[0]) or windowOfRealm(realm) == current_target;
+    // and the database behind an IndexedDB request. Those, and the target of
+    // an event the browser made, are kept as that event is.
+    const arguments_rooted = active.event_kept != .no;
+    const this_rooted = node != null or windowOfRealm(realm) == current_target or
+        (active.event_kept == .yes and item == &active.path.constItems()[0]) or
+        (arguments_rooted and engine.keepInNativeFrame(current_target));
     if (is_handler) return processEventHandler(current_target, event, &.{
         .function = .{ .value = object },
         .context = listener.context,

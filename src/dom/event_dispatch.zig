@@ -483,9 +483,11 @@ pub const ActiveDispatch = struct {
     /// this_rooted, arguments_rooted). No trace of this root
     /// would do: an Event has an own property from birth (isTrusted), so its
     /// wrapper is held by a weak handle, which a young collection takes too.
-    /// `.no` for an event the user agent fires, and for one that an isolated
-    /// world's script dispatches: the engine's own hold keeps those from the
-    /// first listener on (V8: dom_algorithm.keepHandedOff). Script's
+    /// `.in_frame` for an event the user agent fires: the engine keeps it for
+    /// the algorithm that fired it, from the first listener on, and any target
+    /// that is no node with it (engine.keepInNativeFrame). `.no` where that says
+    /// no - one that an isolated world's script dispatches is so - and each call
+    /// keeps what it hands over (V8: dom_algorithm.keepHandedOff). Script's
     /// dispatchEvent leaves it `.unasked`, for inner invoke to answer before
     /// the dispatch's first listener: a dispatch no listener hears - most of a
     /// component library's own events - asks nothing.
@@ -511,7 +513,7 @@ pub const ActiveDispatch = struct {
     /// The queue the root is on, while it is: `begin` to `end`.
     queue: ?*runtime.gc.DeferredTeardown = null,
 
-    pub const EventKept = enum { no, unasked, yes };
+    pub const EventKept = enum { no, unasked, yes, in_frame };
 
     /// The dispatch at `target` begins: on its agent's stack roots. An
     /// agent with no queue (an engine-less test's) has no collector to ask.
