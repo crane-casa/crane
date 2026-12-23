@@ -260,38 +260,31 @@ pub const XPathResult = struct {
     }
 
     pub fn get_resultType(instance: *runtime.Instance) anyerror!u16 {
-        if (comptime !implemented.get_resultType) @compileError("XPathResultImpl declares no get_resultType: XPathResult.resultType is not implemented");
-        return try XPathResultImpl.get_resultType(instance);
+        return if (comptime @hasDecl(XPathResultImpl, "get_resultType")) try XPathResultImpl.get_resultType(instance) else try @import("dom").direct_getter.value(u16, instance, direct_resultType);
     }
 
     pub fn get_numberValue(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_numberValue) @compileError("XPathResultImpl declares no get_numberValue: XPathResult.numberValue is not implemented");
-        return try XPathResultImpl.get_numberValue(instance);
+        return if (comptime @hasDecl(XPathResultImpl, "get_numberValue")) try XPathResultImpl.get_numberValue(instance) else try @import("dom").direct_getter.value(f64, instance, direct_numberValue);
     }
 
     pub fn get_stringValue(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_stringValue) @compileError("XPathResultImpl declares no get_stringValue: XPathResult.stringValue is not implemented");
-        return try XPathResultImpl.get_stringValue(instance);
+        return if (comptime @hasDecl(XPathResultImpl, "get_stringValue")) try XPathResultImpl.get_stringValue(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_stringValue);
     }
 
     pub fn get_booleanValue(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_booleanValue) @compileError("XPathResultImpl declares no get_booleanValue: XPathResult.booleanValue is not implemented");
-        return try XPathResultImpl.get_booleanValue(instance);
+        return if (comptime @hasDecl(XPathResultImpl, "get_booleanValue")) try XPathResultImpl.get_booleanValue(instance) else try @import("dom").direct_getter.value(bool, instance, direct_booleanValue);
     }
 
     pub fn get_singleNodeValue(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_singleNodeValue) @compileError("XPathResultImpl declares no get_singleNodeValue: XPathResult.singleNodeValue is not implemented");
-        return try XPathResultImpl.get_singleNodeValue(instance);
+        return if (comptime @hasDecl(XPathResultImpl, "get_singleNodeValue")) try XPathResultImpl.get_singleNodeValue(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_singleNodeValue);
     }
 
     pub fn get_invalidIteratorState(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_invalidIteratorState) @compileError("XPathResultImpl declares no get_invalidIteratorState: XPathResult.invalidIteratorState is not implemented");
-        return try XPathResultImpl.get_invalidIteratorState(instance);
+        return if (comptime @hasDecl(XPathResultImpl, "get_invalidIteratorState")) try XPathResultImpl.get_invalidIteratorState(instance) else try @import("dom").direct_getter.value(bool, instance, direct_invalidIteratorState);
     }
 
     pub fn get_snapshotLength(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_snapshotLength) @compileError("XPathResultImpl declares no get_snapshotLength: XPathResult.snapshotLength is not implemented");
-        return try XPathResultImpl.get_snapshotLength(instance);
+        return if (comptime @hasDecl(XPathResultImpl, "get_snapshotLength")) try XPathResultImpl.get_snapshotLength(instance) else try @import("dom").direct_getter.value(u32, instance, direct_snapshotLength);
     }
 
     pub fn call_iterateNext(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -305,18 +298,30 @@ pub const XPathResult = struct {
         return try XPathResultImpl.call_snapshotItem(instance, index);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_resultType = XPathResultImpl.direct_resultType;
+    pub const direct_numberValue = XPathResultImpl.direct_numberValue;
+    pub const direct_stringValue = XPathResultImpl.direct_stringValue;
+    pub const direct_booleanValue = XPathResultImpl.direct_booleanValue;
+    pub const direct_singleNodeValue = XPathResultImpl.direct_singleNodeValue;
+    pub const direct_invalidIteratorState = XPathResultImpl.direct_invalidIteratorState;
+    pub const direct_snapshotLength = XPathResultImpl.direct_snapshotLength;
+    pub const direct_iterateNext = XPathResultImpl.direct_iterateNext;
+    pub const direct_snapshotItem = XPathResultImpl.direct_snapshotItem;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_resultType = @hasDecl(XPathResultImpl, "get_resultType"),
-        .get_numberValue = @hasDecl(XPathResultImpl, "get_numberValue"),
-        .get_stringValue = @hasDecl(XPathResultImpl, "get_stringValue"),
-        .get_booleanValue = @hasDecl(XPathResultImpl, "get_booleanValue"),
-        .get_singleNodeValue = @hasDecl(XPathResultImpl, "get_singleNodeValue"),
-        .get_invalidIteratorState = @hasDecl(XPathResultImpl, "get_invalidIteratorState"),
-        .get_snapshotLength = @hasDecl(XPathResultImpl, "get_snapshotLength"),
+        .get_resultType = true,
+        .get_numberValue = true,
+        .get_stringValue = true,
+        .get_booleanValue = true,
+        .get_singleNodeValue = true,
+        .get_invalidIteratorState = true,
+        .get_snapshotLength = true,
         .call_iterateNext = @hasDecl(XPathResultImpl, "call_iterateNext"),
         .call_snapshotItem = @hasDecl(XPathResultImpl, "call_snapshotItem"),
     };

@@ -78,15 +78,7 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(ui_init));
 
     // Initialize MouseEvent attributes (in state.base.own)
-    const screenX: i32 = mouse_init.screenX orelse 0;
-    const screenY: i32 = mouse_init.screenY orelse 0;
-    const clientX: i32 = mouse_init.clientX orelse 0;
-    const clientY: i32 = mouse_init.clientY orelse 0;
-
-    state.base.own.screenX = screenX;
-    state.base.own.screenY = screenY;
-    state.base.own.clientX = clientX;
-    state.base.own.clientY = clientY;
+    event_construction.setMouseCoordinates(&state.base.own, mouse_init);
     state.base.own.ctrlKey = modifier_init.ctrlKey orelse false;
     state.base.own.shiftKey = modifier_init.shiftKey orelse false;
     state.base.own.altKey = modifier_init.altKey orelse false;
@@ -98,16 +90,6 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // The rest of the modifier state, for getModifierState() (UI Events
     // 3.5.3), kept by MouseEvent as its own constructor keeps it.
     try event_construction.setMouseModifierState(instance, @import("dom").modifier_state.fromInit(modifier_init));
-    state.base.own.movementX = mouse_init.movementX orelse 0.0;
-    state.base.own.movementY = mouse_init.movementY orelse 0.0;
-    state.base.own.pageX = @floatFromInt(clientX);
-    state.base.own.pageY = @floatFromInt(clientY);
-    state.base.own.x = @floatFromInt(clientX);
-    state.base.own.y = @floatFromInt(clientY);
-    state.base.own.offsetX = @floatFromInt(clientX);
-    state.base.own.offsetY = @floatFromInt(clientY);
-    state.base.own.layerX = clientX;
-    state.base.own.layerY = clientY;
 
     // Initialize PointerEvent-specific attributes (in state.own)
     state.own.pointerId = event_init.pointerId orelse 0;

@@ -28,6 +28,7 @@ const Allocator = std.mem.Allocator;
 const values = @import("style_values.zig");
 const substitution = @import("substitution.zig");
 const tokenizer_mod = @import("tokenizer.zig");
+const value_text = @import("value_text.zig");
 const Pending = @import("pending_values.zig").Pending;
 
 /// Reference-counted token text: a custom property's name or value. The
@@ -222,9 +223,19 @@ const ReadValue = struct {
     names_url: bool = false,
 
     fn of(text: []const u8) ReadValue {
-        const read = if (tokenizer_mod.onlyToken(text)) |only| ofOne(text, only) else ofTokens(text);
+        const read = if (tokenizer_mod.onlyToken(text)) |only| ofOne(text, only) else if (value_text.Plain.of(text)) |plain| ofPlain(text, plain) else ofTokens(text);
         if (builtin.mode == .debug) read.check(text);
         return read;
+    }
+
+    /// `0 1px 2px rgb(1, 2, 3)`: what its functions are is known, and nothing
+    /// ends it early or stands open at its end.
+    fn ofPlain(text: []const u8, plain: value_text.Plain) ReadValue {
+        return .{
+            .source = std.mem.trim(u8, text, " \t\n\r\x0c"),
+            .substitutes = plain.substitution,
+            .names_url = plain.images,
+        };
     }
 
     /// One plain token opens nothing and names no function.

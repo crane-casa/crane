@@ -182,6 +182,8 @@ has to end right before the samples.)
 | `dom.set-get-attribute` | `setAttribute` then `getAttribute` | |
 | `dom.class-list` | `classList.toggle` | |
 | `dom.dataset` | `el.dataset.state = ...`, then two reads by name, over 16 elements in turn (GitHub #563) | |
+| `dom.first-class-list`, `dom.first-dataset`, `dom.first-attributes`, `dom.first-style`, `dom.first-child-nodes`, `dom.first-children`, `dom.first-by-tag`, `dom.first-by-class` | the first read of an object that an element keeps, on an element just made, with the end of both: `classList`, `dataset`, `attributes`, `style`, `childNodes`, `children`, `getElementsByTagName('b')`, `getElementsByClassName('x')` (GitHub #945; workloads/first-reads.html) | |
+| `dom.first-class-add`, `dom.first-dataset-set`, `dom.first-style-set` | the same with what the first read is mostly for: `classList.add('x')`, `dataset.x = '1'`, `style.color = 'red'` | |
 | `dom.create-element-used` | `dom.create-element` in a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, and dropped objects wait for their end all the time (GitHub #650; workloads/used-page-nodes.html) | |
 | `dom.create-element-kinds-used` | the same with forty kinds of elements in turn | |
 | `dom.parse-walk-used` | an `innerHTML` of 1,000 elements and script's first look at each by `nextSibling`, in that page | |
@@ -395,16 +397,19 @@ has to end right before the samples.)
 | `dom.tree-walker-filter-object` | the same with a filter object, whose `acceptNode` is read at each call | |
 | `dom.tree-walker-set-current` | `walker.currentNode = node` | |
 | `dom.node-iterator-next` | a NodeIterator's `nextNode()` | |
+| `dom.tree-walker-texts` | a TreeWalker made over one paragraph, and each of its five texts read (this row to `dom.range-select-node`: workloads/ranges.html, GitHub #785) | |
+| `dom.range-around-word` | a range made, its start and its end set in a text | |
+| `dom.range-move` | the start and the end of one range set in another text | |
+| `dom.range-select-node` | `range.selectNode(node)` of one range | |
 | `dom.attribute-observed` | `setAttribute()` of an attribute that the custom element observes, with its `attributeChangedCallback` (GitHub #880; workloads/reactions.html) | |
 | `dom.attribute-unobserved` | `setAttribute()` of one that it does not | |
 | `dom.dialog-modal` | `showModal()` then `close()` of one `<dialog>`: the top layer, inertness and `:modal` (from crane/dl1-modal-cost.html, lane perfmove1, 2026-12-03) | |
 | `dom.slot-assignment` | 1,000 shadow hosts built from a template with a named and a default slot, filled, a child moved between slots by renaming, a slot removed and re-inserted, the hosts removed; time per host (from crane/sl-shadow-heavy-1000-hosts.html) | |
 | `dom.attach-shadow` | a div and its empty shadow root, made and dropped (this and the one below: `workloads/components.html`, GitHub #921) | |
 | `dom.component-drop` | the same with a clone of a template's content in the shadow root: a component that script makes and never puts in the page | |
-| `dom.element-drop` | `document.createElement('div')`, looked at and dropped, 200,000 in one go, outside any callback, as every other row's loop runs (this and the six below: `workloads/callbacks.html`, GitHub #680; one op is one node) | |
+| `dom.element-drop` | `document.createElement('div')`, looked at and dropped, 200,000 in one go, outside any callback, as every other row's loop runs (this and the four below: `workloads/callbacks.html`, GitHub #680; one op is one node) | |
 | `dom.element-drop-in-timer`, `dom.element-drop-in-listener` | the same loop in a timer's callback, and in the listener of a message. So many are made that the collections come in the middle of the callback; an engine that treats what the callback itself dropped like any other garbage reads as in the row above | |
 | `dom.text-drop`, `dom.text-drop-in-listener` | `document.createTextNode('some text')`, outside a callback and in a listener | |
-| `dom.listened-drop`, `dom.listened-drop-in-listener` | a div that is given one listener, 100,000 of them, outside a callback and in a listener | |
 | `observers.mutation-construct` | `new MutationObserver(fn)`, `observe` and `disconnect`: a callback converted and kept per op (from lane bind1, 2026-11-23) | |
 | `observers.mutation-deliver` | 20,000 MutationObserver deliveries one after another, each callback making the next mutation | |
 | `dom.tree-walker-filter` | one `nextNode()` of a tree walker over 10,000 elements, called by a message listener, whose filter makes one object a node: the callbacks of one native loop, inside which no script is back in the listener (GitHub #874; workloads/native-loops.html); one op is one node | |

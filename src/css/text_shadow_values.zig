@@ -5,6 +5,7 @@ const properties = @import("properties.zig");
 const values = @import("style_values.zig");
 const tokens = @import("tokenizer.zig");
 const Number = @import("numeric_values.zig").Number;
+const owned_room = @import("owned_room.zig");
 const Allocator = std.mem.Allocator;
 const Value = values.Value;
 const Color = values.Color;
@@ -40,9 +41,8 @@ pub const Shadows = struct {
     computed: bool,
 
     pub fn create(allocator: Allocator, items: []const Shadow, computed: bool) Allocator.Error!*Shadows {
-        const owned = try allocator.dupe(Shadow, items);
-        errdefer allocator.free(owned);
-        const self = try allocator.create(Shadows);
+        const self, const owned = try Block.create(allocator, items.len);
+        @memcpy(owned, items);
         self.* = .{ .allocator = allocator, .items = owned, .computed = computed };
         for (owned) |item| item.retain();
         return self;
@@ -53,9 +53,11 @@ pub const Shadows = struct {
     pub fn unref(self: *Shadows) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         for (self.items) |item| item.release();
-        self.allocator.free(self.items);
-        self.allocator.destroy(self);
+        Block.destroy(self.allocator, self, self.items.len);
     }
+
+    const Block = owned_room.WithItems(Shadows, Shadow);
+
     pub fn eql(self: *const Shadows, other: *const Shadows) bool {
         if (self == other) return true;
         if (self.computed != other.computed or self.items.len != other.items.len) return false;
@@ -166,15 +168,17 @@ pub fn parse(options: properties.ParseOptions, stream: *Stream) Allocator.Error!
         _ = stream.next();
         return Value.kw(.none);
     }
+    var room: owned_room.Scratch(4 * @sizeOf(Shadow)) = .init();
+    const scratch = room.over(options.allocator);
     var items: std.ArrayList(Shadow) = .empty;
     defer {
         for (items.items) |item| item.release();
-        items.deinit(options.allocator);
+        items.deinit(scratch);
     }
     while (true) {
         const item = try shadow(options, stream) orelse return null;
         errdefer item.release();
-        try items.append(options.allocator, item);
+        try items.append(scratch, item);
         if (stream.atEnd()) break;
         if (stream.next().token_type != .comma) return null;
     }

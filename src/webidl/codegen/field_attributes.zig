@@ -30,8 +30,8 @@ pub const entries = [_]Entry{
     .{ .definer = "IntersectionObserverEntry", .attributes = &.{ "time", "isIntersecting", "isVisible", "intersectionRatio" } },
     .{ .definer = "MediaQueryListEvent", .attributes = &.{"matches"} },
     .{ .definer = "MouseEvent", .attributes = &.{
-        "screenX", "screenY", "clientX", "clientY", "layerX", "layerY", "ctrlKey", "shiftKey", "altKey",    "metaKey",
-        "button",  "buttons", "pageX",   "pageY",   "x",      "y",      "offsetX", "offsetY",  "movementX", "movementY",
+        "screenX", "screenY", "clientX", "clientY", "ctrlKey", "shiftKey", "altKey",    "metaKey",
+        "button",  "buttons", "pageX",   "pageY",   "x",       "y",        "movementX", "movementY",
     } },
     .{ .definer = "PageTransitionEvent", .attributes = &.{"persisted"} },
     .{ .definer = "PointerEvent", .attributes = &.{

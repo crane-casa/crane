@@ -2380,6 +2380,9 @@ const Read = struct {
     range_point: bool = false,
     /// One of them is a custom element that is told of the change by a reaction (`toldByReaction`).
     customs: bool = false,
+    /// One of them is a slot, in the tree of the node that comes or goes: not in the shadow tree of a host there. Read in a
+    /// document with a shadow tree alone.
+    slots: bool = false,
 };
 
 /// A node that comes to `parent`, and nobody is told: `ask` finds out, and `do` does it.
@@ -2403,6 +2406,8 @@ const Coming = struct {
     children: node_steps.Telling,
     /// It is a custom element that is told, or has one under it (`Read.customs`).
     customs: bool,
+    /// It is a slot, or has one under it (`Read.slots`).
+    slots: bool,
 
     /// `parent`'s own questions are asked (`parentTellsNobody`), and `children` is what its children changed steps are.
     /// `leaving`: the child that goes first, `parent`'s or, where it is `node`, any parent's.
@@ -2439,9 +2444,11 @@ const Coming = struct {
             self.own = subtreeTelling(.insertion, node, parent, self.connected, around, &read);
             if (self.own == .telling) return error.AskGeneric;
             self.customs = read.customs;
+            self.slots = read.slots;
             if (comptime builtin.mode == .debug) invariant.assert(!isHostIncludingInclusiveAncestor(node, parent), @src());
             return;
         }
+        self.slots = isSlotIn(node, around);
         // A node that has no child, no shadow root and no template contents is an ancestor of nothing but itself.
         if (node == parent or hostsTemplateContents(node)) return error.AskGeneric;
 
@@ -2462,9 +2469,9 @@ const Coming = struct {
         if (self.ranges == .counting) if (self.counted.alone) self.counted.count(parent, self.child.?, .in) else runLiveRangeInsertSteps(parent, self.child.?, 1);
         if (self.old_document) |old| adoptPlainTree(node, old, around);
         linkInserted(node, parent, self.child, around, null);
-        if (self.leaf) leafJoins(node, parent, self.connected, self.attributes) else subtreeJoins(node, parent, self.connected);
+        if (self.leaf) leafJoins(node, parent, self.connected, self.attributes) else subtreeJoins(node, parent, self.connected, around);
         // Steps 7.4 to 7.6 signal slots, whose event is a task's: no script runs here.
-        if (around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, around);
+        if (slotsMayHear(node, parent, self.slots, around)) insertionSlotSteps(node, parent, around);
         // CDP's DOM agents hear of it where "insert" tells them (stepsBeforeInsertion): a probe runs no script and changes
         // no tree (inspector_probes.VTable), and an agent that drives a page has one enabled for as long as it does.
         if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
@@ -2493,8 +2500,9 @@ const Going = struct {
     attributes: element_data.Attributes,
     own: node_steps.Telling,
     children: node_steps.Telling,
-    /// As `Coming.customs`.
+    /// As `Coming.customs`, and as `Coming.slots`.
     customs: bool,
+    slots: bool,
     /// A node comes to the same parent at once, whose children changed steps then run for both.
     another_comes: bool = false,
 
@@ -2526,10 +2534,12 @@ const Going = struct {
             self.own = subtreeTelling(.removal, node, parent, self.connected, around, &read);
             if (self.own == .telling or (dead and (self.own != .none or read.customs))) return error.AskGeneric;
             self.customs = read.customs;
+            self.slots = read.slots;
             if (around.seen.live_ranges_seen) self.ranges = .of(around.document.?, parent, node, read.range_point, &self.counted);
             if (self.ranges == .told) return error.AskGeneric;
             return;
         }
+        self.slots = isSlotIn(node, around);
         // Step 12, disconnectedCallback, and the form owner of a control that is a custom element.
         if (isCustom(node)) {
             if (dead or !toldByReaction(node)) return error.AskGeneric;
@@ -2549,9 +2559,9 @@ const Going = struct {
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
         if (self.ranges == .counting) if (self.counted.alone) self.counted.count(parent, node, .out) else runLiveRangePreRemoveSteps(node);
         unlinkRemoved(node, parent, around, styles, .none);
-        if (self.leaf) leafLeaves(node, parent, self.attributes) else subtreeLeaves(node, parent);
+        if (self.leaf) leafLeaves(node, parent, self.attributes) else subtreeLeaves(node, parent, around);
         // Steps 8 to 10, which signal slots.
-        if (around.seen.shadow_trees_seen) removingSlotSteps(node, parent, around);
+        if (slotsMayHear(node, parent, self.slots, around)) removingSlotSteps(node, parent, around);
         // Steps 13, 14 and 17.
         if (self.own == .quiet) _ = if (self.leaf) node_steps.runRemovingFor(node, parent, self.attributes, around.seen) else runRemovingStepsOf(node, parent, around);
         if (self.children == .quiet and !self.another_comes) runQuietSteps(parent, .removed, around);
@@ -2563,6 +2573,20 @@ const Going = struct {
         }
     }
 };
+
+/// Whether `node`, with nothing under it, is a slot, in a document that has seen a shadow tree.
+inline fn isSlotIn(node: *NodeBase, around: *const Around) bool {
+    return around.seen.shadow_trees_seen and slot_helpers.isSlot(node);
+}
+
+/// Whether a slot may hear of `node`, which comes to `parent` or goes from it ("insert" steps 7.4 to 7.6, "remove" steps 8 to
+/// 10): `parent` is a shadow host or a slot, or `slots`, there is one in the tree of `node`. Any other node, in a page with a
+/// component somewhere, costs these questions, and not the way to the root of `parent`.
+inline fn slotsMayHear(node: *NodeBase, parent: *NodeBase, slots: bool, around: *const Around) bool {
+    if (!around.seen.shadow_trees_seen) return false;
+    if (node_steps.auditingNow()) invariant.assert(slots or !shadow_dom_algorithms.hasInclusiveDescendantSlot(node), @src());
+    return slots or parent.is_shadow_host or slot_helpers.isSlot(parent);
+}
 
 /// The children changed steps of `parent` that tell nobody (`node_steps.Telling.quiet`), run by a direct writer.
 inline fn runQuietSteps(parent: *NodeBase, change: ChildrenChange, around: *const Around) void {
@@ -2737,7 +2761,7 @@ noinline fn severalDirectly(given: *const CallNodes, parent: *NodeBase, referenc
     const ranges: RangesOf = if (child != null and around.seen.live_ranges_seen) .of(around.document.?, parent, null, false, null) else .elsewhere;
     if (ranges == .told) return error.AskGeneric;
     if (given.texts != 0) try makeTexts(given, parent, connected, &around, &listed);
-    placeNodes(@ptrCast(nodes), parent, child, connected, ranges, listed.own, children, null, listed.read.customs, around);
+    placeNodes(@ptrCast(nodes), parent, child, connected, ranges, listed.own, children, null, listed.read, around);
 }
 
 /// The most children that go from their parents in one direct call.
@@ -2801,7 +2825,7 @@ fn severalMovingWith(buffer: *[most_going]Going, given: *const CallNodes, parent
         var again: Listed = .{};
         for (nodes) |node| again.ask(node.?, parent, parent.is_connected, &around) catch invariant.fail(@src(), "a node that could come to its parent cannot, now that others went");
     }
-    placeNodes(@ptrCast(nodes), parent, reference.in(parent), parent.is_connected, .elsewhere, listed.own, children, null, listed.read.customs, around);
+    placeNodes(@ptrCast(nodes), parent, reference.in(parent), parent.is_connected, .elsewhere, listed.own, children, null, listed.read, around);
 }
 
 /// The children that go in one direct call, in order.
@@ -2913,8 +2937,8 @@ fn rootOf(node: *NodeBase) *NodeBase {
 
 /// "Insert" steps 5, 7 and 9 of `nodes`, none of which has a parent by now, as a direct writer's questions found them:
 /// `ranges` of `parent`, `own` steps of theirs, `children` changed steps of `parent`. `from`: the document each is adopted
-/// from, where it is another. `customs`: `Read.customs`.
-fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, connected: bool, ranges: RangesOf, own: node_steps.Telling, children: node_steps.Telling, from: ?*NodeBase, customs: bool, given: Around) void {
+/// from, where it is another. `read`: what was read of them all.
+fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, connected: bool, ranges: RangesOf, own: node_steps.Telling, children: node_steps.Telling, from: ?*NodeBase, read: Read, given: Around) void {
     var around = given;
     if (ranges == .counting) runLiveRangeInsertSteps(parent, child.?, nodes.len);
     // Step 7.
@@ -2923,8 +2947,8 @@ fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, co
     for (nodes) |node| {
         if (from) |old_document| adoptPlainTree(node, old_document, &around);
         linkInserted(node, parent, child, &around, if (styles) |*list| list else null);
-        subtreeJoins(node, parent, connected);
-        if (around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, &around);
+        subtreeJoins(node, parent, connected, &around);
+        if (slotsMayHear(node, parent, read.slots, &around)) insertionSlotSteps(node, parent, &around);
         if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
         if (own == .quiet and runInsertionStepsOf(node, &around)) {
             acted = true;
@@ -2941,7 +2965,7 @@ fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, co
             runQuietSteps(parent, .inserted, &around);
         } else if (node_steps.auditingNow()) invariant.assert(!node_steps.runChildrenChangedIn(parent, .inserted, around.seen), @src());
     }
-    if (customs) for (nodes) |node| oweReactions(node, .connected);
+    if (read.customs) for (nodes) |node| oweReactions(node, .connected);
     if (refcount.treeChecksOn()) refcount.checkAround(parent);
 }
 
@@ -2975,6 +2999,9 @@ pub fn replaceAllDirectly(node: ?*NodeBase, parent: *NodeBase) error{AskGeneric}
 /// "insert" for the node that has a parent, which "adopt" takes it from, and the one that removes the child itself.
 fn exchange(from: *NodeBase, old: ?*NodeBase, parent: *NodeBase, new: ?*NodeBase, reference: ?*NodeBase, algorithm: enum { insert, replace }) error{AskGeneric}!void {
     var around: Around = .of(parent);
+    // What is asked below of `from` and of what goes from it is asked with what `parent`'s document has seen, so one that is in
+    // another document is the generic member's: that one may have a shadow tree in it where `parent`'s never had any.
+    if (from != parent and !around.isNamedBy(from)) return error.AskGeneric;
     const left = askParent(from, .removal, &around) catch return error.AskGeneric;
     const children = if (from == parent) left else askParent(parent, .insertion, &around) catch return error.AskGeneric;
     var going: Going = undefined;
@@ -3062,7 +3089,7 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
         if (foreign) carryDocumentBits(within.document, around.document.?);
         around = .of(parent);
     }
-    placeNodes(nodes, parent, child, connected, ranges, own, children, if (foreign) within.document.? else null, read.customs, around);
+    placeNodes(nodes, parent, child, connected, ranges, own, children, if (foreign) within.document.? else null, read, around);
     if (refcount.treeChecksOn()) refcount.checkAround(fragment);
 }
 
@@ -3115,60 +3142,71 @@ noinline fn adoptPlainTree(root: *NodeBase, old: *NodeBase, around: *const Aroun
 
 /// The shadow-including inclusive descendants of `root` in shadow-including tree order, while nothing of the tree changes: the
 /// shadow tree of a host just after it, before its children. tree_helpers.ShadowIncludingWalk is for steps that may change
-/// more than the node they are given, and reads ahead; here a node that is no host, in a tree with none, costs what it does in
-/// a walk that knows of no shadow tree.
-const SteadyWalk = struct {
-    root: *NodeBase,
-    at: ?*NodeBase,
-    /// How many shadow trees below `root` the node is in: its tree scope is that one's, whatever tree `root` is in.
-    shadows: u32 = 0,
+/// more than the node they are given, and reads ahead. `hosts`: whether the document has seen a shadow tree
+/// (NodeBase.DocumentBits.shadow_trees_seen). In one that has not, no node is a host, and none is asked.
+fn SteadyWalk(comptime hosts: bool) type {
+    return struct {
+        const Walk = @This();
 
-    inline fn init(root: *NodeBase) SteadyWalk {
-        return .{ .root = root, .at = root };
-    }
+        root: *NodeBase,
+        at: ?*NodeBase,
+        /// How many shadow trees below `root` the node is in: its tree scope is that one's, whatever tree `root` is in.
+        shadows: u32 = 0,
 
-    /// From `node`, where the walk is, to the one after it.
-    inline fn go(self: *SteadyWalk, node: *NodeBase) void {
-        if (node.is_shadow_host) {
-            @branchHint(.unlikely);
-            if (tree_helpers.shadowRootForHost(node)) |shadow| {
-                self.shadows += 1;
-                self.at = shadow;
+        inline fn init(root: *NodeBase) Walk {
+            return .{ .root = root, .at = root };
+        }
+
+        /// Whether the node is in a shadow tree below `root`.
+        inline fn inShadow(self: *const Walk) bool {
+            return hosts and self.shadows != 0;
+        }
+
+        /// From `node`, where the walk is, to the one after it.
+        inline fn go(self: *Walk, node: *NodeBase) void {
+            if (hosts and node.is_shadow_host) {
+                @branchHint(.unlikely);
+                if (tree_helpers.shadowRootForHost(node)) |shadow| {
+                    self.shadows += 1;
+                    self.at = shadow;
+                    return;
+                }
+            }
+            if (!hosts and builtin.mode == .debug) invariant.assert(!node.is_shadow_host, @src());
+            if (node.firstChild()) |child| {
+                self.at = child;
                 return;
             }
+            var at = node;
+            self.at = while (at != self.root) {
+                if (at.next_sibling) |next| break next;
+                at = at.parent_node orelse {
+                    @branchHint(.unlikely);
+                    if (!hosts) break null;
+                    // A shadow root that the walk entered from its host, whose children follow.
+                    const host = refcount.hostIncludingParent(at) orelse break null;
+                    self.shadows -= 1;
+                    if (host.firstChild()) |child| break child;
+                    at = host;
+                    continue;
+                };
+            } else null;
         }
-        if (node.firstChild()) |child| {
-            self.at = child;
-            return;
-        }
-        var at = node;
-        self.at = while (at != self.root) {
-            if (at.next_sibling) |next| break next;
-            at = at.parent_node orelse {
-                @branchHint(.unlikely);
-                // A shadow root that the walk entered from its host, whose children follow.
-                const host = refcount.hostIncludingParent(at) orelse break null;
-                self.shadows -= 1;
-                if (host.firstChild()) |child| break child;
-                at = host;
-                continue;
-            };
-        } else null;
-    }
 
-    /// Whether a walk of `root` that is at `at`, below `shadows` shadow trees, has no more than `most` nodes left, that one among
-    /// them. Given its parts: a walk that is given away by its address is written to memory at each step from then on, and what
-    /// was read of a node is read again after it.
-    noinline fn endsWithin(root: *NodeBase, at: *NodeBase, shadows: u32, most: usize) bool {
-        var walk: SteadyWalk = .{ .root = root, .at = at, .shadows = shadows };
-        var left = most;
-        while (walk.at) |node| : (walk.go(node)) {
-            if (left == 0) return false;
-            left -= 1;
+        /// Whether a walk of `root` that is at `at`, below `shadows` shadow trees, has no more than `most` nodes left, that one
+        /// among them. Given its parts: a walk that is given away by its address is written to memory at each step from then on,
+        /// and what was read of a node is read again after it.
+        noinline fn endsWithin(root: *NodeBase, at: *NodeBase, shadows: u32, most: usize) bool {
+            var walk: Walk = .{ .root = root, .at = at, .shadows = shadows };
+            var left = most;
+            while (walk.at) |node| : (walk.go(node)) {
+                if (left == 0) return false;
+                left -= 1;
+            }
+            return true;
         }
-        return true;
-    }
-};
+    };
+}
 
 const Change = enum {
     insertion,
@@ -3183,25 +3221,30 @@ const Change = enum {
 /// account: a custom element that has more than a reaction due (`toldByReaction`; `Read.customs` says that there is one that
 /// has none more), a shadow root whose registry is its own, a template, a slot that goes from a shadow tree, a named
 /// property of the document.
-noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around, read: *Read) node_steps.Telling {
+inline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around, read: *Read) node_steps.Telling {
+    return if (around.seen.shadow_trees_seen) tellingOf(change, true, node, parent, connected, around, read) else tellingOf(change, false, node, parent, connected, around, read);
+}
+
+/// `hosts`: `SteadyWalk`'s.
+noinline fn tellingOf(comptime change: Change, comptime hosts: bool, node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around, read: *Read) node_steps.Telling {
     var answer: node_steps.Telling = .none;
     var has_slot = false;
     var designated = false;
     // What the nodes share is read once, and nearly every node has no step (node_steps.Due).
     var due: node_steps.Due(if (change == .removal) .removing else .insertion) = .init(node, connected, false, if (change == .removal) null else parent, around.seen);
     const names = if (connected) element_data.NodeReader.of(runtime.BrowserScope.ofInstance(parent.instance())) else null;
-    var walk: SteadyWalk = .init(node);
+    var walk: SteadyWalk(hosts) = .init(node);
     while (walk.at) |each| : (walk.go(each)) {
         read.nodes += 1;
         if (each.child_facts.range_point) read.range_point = true;
-        if (read.nodes == asked_at_once and !SteadyWalk.endsWithin(node, each, walk.shadows, most_direct_nodes - asked_at_once + 1)) return .telling;
+        if (read.nodes == asked_at_once and !SteadyWalk(hosts).endsWithin(node, each, walk.shadows, most_direct_nodes - asked_at_once + 1)) return .telling;
         if (read.nodes > most_direct_nodes) return .telling;
         const instance = each.registeredInstance() orelse return .telling;
         switch (each.node_type) {
             ELEMENT_NODE => {
                 if (instance.vtable == &interfaces.HTMLTemplateElement.vtable) return .telling;
                 // One in the shadow tree of a host that comes or goes stays in the tree it is in.
-                if (instance.vtable == &interfaces.HTMLSlotElement.vtable and walk.shadows == 0) has_slot = around.seen.shadow_trees_seen;
+                if (hosts and instance.vtable == &interfaces.HTMLSlotElement.vtable and !walk.inShadow()) has_slot = true;
                 if (each.element.customElementState() == .custom) {
                     // Out of a fragment too: the form owner of a control that is one.
                     if ((connected or change != .insertion) and !toldByReaction(each)) return .telling;
@@ -3210,11 +3253,11 @@ noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *No
             },
             TEXT_NODE, COMMENT_NODE => {},
             // A shadow root, just after its host.
-            DOCUMENT_FRAGMENT_NODE => if (!each.rc_flags.hosted or (change != .removal and connected and remembersDocument(instance))) return .telling,
+            DOCUMENT_FRAGMENT_NODE => if (!hosts or !each.rc_flags.hosted or (change != .removal and connected and remembersDocument(instance))) return .telling,
             else => return .telling,
         }
         const attributes: element_data.Attributes = .of(each);
-        if (connected and attributes != .none and walk.shadows == 0 and tree_ordered_map.mayNameDocument(if (names) |reader| reader.viewOf(each) else element_data.ofElement(each))) return .telling;
+        if (connected and attributes != .none and !walk.inShadow() and tree_ordered_map.mayNameDocument(if (names) |reader| reader.viewOf(each) else element_data.ofElement(each))) return .telling;
         designated = designated or each.child_facts.designated;
         // The root's removing steps are asked for last: some look for a node in the whole of what goes.
         if (change == .removal and each == node) continue;
@@ -3235,12 +3278,13 @@ noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *No
         .quiet => answer = .quiet,
         .telling => return .telling,
     };
-    if (!around.seen.shadow_trees_seen) return answer;
+    if (!hosts) return answer;
     // The slot of a host's child, where HTML's assign() gives it one: those steps can fail (`leafTellsNobody`).
     if (parent.is_shadow_host and shadow_dom_algorithms.slotStepsWrite(node, parent)) return .telling;
     // A slot that comes to a shadow tree takes the host's children of its name, and may signal ("insert" step 7.6, which
     // `insertionSlotSteps` runs); one that goes from it, or a tree that assign() fills, is the generic member's.
     if (has_slot) {
+        read.slots = true;
         var root = parent;
         while (root.parent_node) |above| root = above;
         if (root.rc_flags.hosted and (change == .removal or !shadow_dom_algorithms.isNamedShadowRoot(root))) return .telling;
@@ -3268,7 +3312,7 @@ noinline fn toldByReaction(node: *const NodeBase) bool {
 /// shadow-including tree order: the exit of the call runs them (custom_elements.oweCallback). HTML [CEReactions] steps 2 and
 /// 3: by then the result of the call is there, and all that it changes.
 noinline fn oweReactions(node: *NodeBase, kind: custom_elements.CallbackType) void {
-    var walk: SteadyWalk = .init(node);
+    var walk: SteadyWalk(true) = .init(node);
     while (walk.at) |each| : (walk.go(each)) {
         if (!isCustom(each)) continue;
         const definition = node_rare_data.get(each.rare, .custom_element_definition) orelse continue;
@@ -3285,29 +3329,37 @@ noinline fn remembersDocument(shadow: *runtime.Instance) bool {
 
 /// `leafJoins` for a node with others under it, in its tree or in the shadow tree of a host there, whose own tree scope is no
 /// other for that.
-noinline fn subtreeJoins(node: *NodeBase, parent: *NodeBase, connected: bool) void {
+inline fn subtreeJoins(node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around) void {
+    if (around.seen.shadow_trees_seen) joinsIn(true, node, parent, connected) else joinsIn(false, node, parent, connected);
+}
+
+noinline fn joinsIn(comptime hosts: bool, node: *NodeBase, parent: *NodeBase, connected: bool) void {
     var maps: tree_ordered_map.Subtree = .of(parent);
-    var walk: SteadyWalk = .init(node);
+    var walk: SteadyWalk(hosts) = .init(node);
     while (walk.at) |each| : (walk.go(each)) {
         if (connected) each.is_connected = true;
-        if (walk.shadows == 0) maps.joins(each, .of(each));
+        if (!walk.inShadow()) maps.joins(each, .of(each));
     }
 }
 
 /// `leafLeaves` for a node with others under it, as `subtreeJoins`.
-noinline fn subtreeLeaves(node: *NodeBase, parent: *NodeBase) void {
+inline fn subtreeLeaves(node: *NodeBase, parent: *NodeBase, around: *const Around) void {
+    if (around.seen.shadow_trees_seen) leavesIn(true, node, parent) else leavesIn(false, node, parent);
+}
+
+noinline fn leavesIn(comptime hosts: bool, node: *NodeBase, parent: *NodeBase) void {
     var maps: tree_ordered_map.Subtree = .of(parent);
-    var walk: SteadyWalk = .init(node);
+    var walk: SteadyWalk(hosts) = .init(node);
     while (walk.at) |each| : (walk.go(each)) {
         each.is_connected = false;
-        if (walk.shadows == 0) maps.leaves(each, .of(each));
+        if (!walk.inShadow()) maps.leaves(each, .of(each));
     }
 }
 
 /// The quiet insertion steps of `node` and of each node under it, in shadow-including tree order. Whether one acted.
 noinline fn runInsertionStepsOf(node: *NodeBase, around: *const Around) bool {
     var acted = false;
-    var walk: SteadyWalk = .init(node);
+    var walk: SteadyWalk(true) = .init(node);
     while (walk.at) |each| : (walk.go(each)) {
         if (node_steps.runInsertionFor(each, .of(each), if (acted) null else around.seen)) acted = true;
     }
@@ -3319,7 +3371,7 @@ noinline fn runInsertionStepsOf(node: *NodeBase, around: *const Around) bool {
 /// owes (`oweReactions`). Whether one acted.
 noinline fn runRemovingStepsOf(node: *NodeBase, parent: *NodeBase, around: *const Around) bool {
     var acted = false;
-    var walk: SteadyWalk = .init(node);
+    var walk: SteadyWalk(true) = .init(node);
     while (walk.at) |each| : (walk.go(each)) {
         if (node_steps.runRemovingFor(each, parent, .of(each), if (acted) null else around.seen)) acted = true;
     }
@@ -3707,12 +3759,32 @@ pub fn convertNodesIntoNode(nodes: anytype, document: *runtime.Instance) !*runti
 /// ends.
 /// One node is the caller's own, or a Text node its insertion took over.
 pub fn dropConvertedNode(node: *runtime.Instance, count: usize) void {
-    if (count == 1) return;
-    const base = instance_bridge.getNodeBase(node) orelse return;
-    if (base.firstChild() == null and base.parent_node == null) {
-        @import("node_creation.zig").releaseIfUnwrapped(node, runtime.SlabAllocator.generationOf(node));
-    } else refcount.releaseCreatorReference(base);
+    if (count != 1) OwnFragment.of(node).drop();
 }
+
+/// A DocumentFragment that a step makes for itself: "converting nodes into a node" does, and a live range's steps (DOM 5.5,
+/// impls/Range.zig). The step drops it at each of its ends, as the end of a `Ref<DocumentFragment>`'s scope does in WebKit
+/// (dom/Range.cpp); Blink's is found by the next collection. One that stays is held by the reference it was born with, and keeps its
+/// document past its realm's end (GitHub #972).
+pub const OwnFragment = struct {
+    node: *runtime.Instance,
+    /// Its slab generation when it was made: script that a reaction ran may have had it by a live range, and dropped it.
+    generation: u64,
+
+    pub fn of(fragment: *runtime.Instance) OwnFragment {
+        return .{ .node = fragment, .generation = runtime.SlabAllocator.generationOf(fragment) };
+    }
+
+    /// The step is done with it, whether its nodes have moved out of it or an error left them in. It goes with that, unless something else
+    /// holds it or what is in it: script a node of it, a live range the place that a node left.
+    pub fn drop(self: OwnFragment) void {
+        if (runtime.SlabAllocator.generationOf(self.node) != self.generation) return;
+        const base = instance_bridge.getNodeBase(self.node) orelse return;
+        if (base.firstChild() == null and base.parent_node == null) {
+            @import("node_creation.zig").releaseIfUnwrapped(self.node, self.generation);
+        } else refcount.releaseCreatorReference(base);
+    }
+};
 
 /// A node of a "converting nodes into a node" list: the node itself, or a new
 /// Text node holding the string, whose node document is `document`.

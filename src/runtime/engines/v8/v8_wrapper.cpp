@@ -18245,7 +18245,11 @@ void v8_PropertyCallbackInfo_SetReturnValue(const PropertyCallbackInfo<Value>* i
 /// An indexed interceptor's `iterable_to_list` answers with an Array of the current realm: the holder's `length` items, or with
 /// `length` -1 as many as reading its `length` says. `wrappers` writes where the wrappers of the items from `from` on are - each a
 /// TracedReference, a node's slot or a wrapper record's - at most `room` of them, and says how many: none from the first on that it
-/// has none for, which is read here as script reads it. It makes nothing, so no collection comes between a place and its handle.
+/// has none for, which is read here as script reads it. No collection comes between a place and its handle: it makes a wrapper for
+/// the first item alone, and then names no other.
+///
+/// It is asked for more items at a time while all of them have a wrapper, and for one after an item that had none: of a list that
+/// script never saw most have none.
 ///
 /// The handles are the scope's, a word an item, as Blink's are (a LocalVector, bind_gen/interface.py): Array::New takes them all at once.
 void v8_PropertyCallbackInfo_ReturnList(const PropertyCallbackInfo<Value>* info, int64_t length, uint32_t (*wrappers)(const PropertyCallbackInfo<Value>* info, uint32_t from, const TracedReference<Value>** places, uint32_t room)) {
@@ -18260,20 +18264,22 @@ void v8_PropertyCallbackInfo_ReturnList(const PropertyCallbackInfo<Value>* info,
         if (!said->Uint32Value(context).To(&count)) return;
         length = count;
     }
-    LocalVector<Value> items(isolate);
-    items.reserve(static_cast<size_t>(length));
+    const uint32_t count = static_cast<uint32_t>(length);
+    LocalVector<Value> items(isolate, count);
     const TracedReference<Value>* places[64];
-    while (items.size() < static_cast<size_t>(length)) {
-        const uint32_t from = static_cast<uint32_t>(items.size());
-        const uint32_t room = std::min<uint32_t>(static_cast<uint32_t>(length) - from, 64);
-        const uint32_t named = wrappers ? wrappers(info, from, places, room) : 0;
-        for (uint32_t i = 0; i < named; i++) items.push_back(places[i]->Get(isolate));
-        if (named == room) continue;
+    uint32_t room = 8;
+    for (uint32_t at = 0; at < count;) {
+        const uint32_t asked = std::min(count - at, room);
+        const uint32_t named = wrappers ? wrappers(info, at, places, asked) : 0;
+        for (uint32_t i = 0; i < named; i++) items[at + i] = places[i]->Get(isolate);
+        at += named;
+        room = named == asked ? std::min<uint32_t>(2 * asked, 64) : 1;
+        if (named != 0) continue;
         Local<Value> item;
-        if (!list->Get(context, from + named).ToLocal(&item)) return;
-        items.push_back(item);
+        if (!list->Get(context, at).ToLocal(&item)) return;
+        items[at++] = item;
     }
-    info->GetReturnValue().Set(Array::New(isolate, items.data(), items.size()));
+    info->GetReturnValue().Set(Array::New(isolate, items.data(), count));
 }
 
 // PropertyCallbackInfo - set return value to undefined
@@ -28086,24 +28092,27 @@ static void WasmConstructorConstruct(const FunctionCallbackInfo<Value>& info) {
     // arguments first (step 7, overload resolution), then internally create
     // the object (step 8, the Get above). The browsers split by interface
     // (probe tmp/probes/conf4 wasm-order-diag, 2026-12-11; GH #246):
-    // - Exception (index 7; 5/6 held 13.1's JSPI Promise intrinsics: empty):
+    // - Exception (index 7):
     //   Firefox 161 reads the payload, options.traceStack, then the prototype;
     //   Safari (WebKit 22625) the payload, then the prototype (it has no
     //   traceStack); Chrome 157 the prototype first. Golden rule 2: the
     //   majority, which is the spec - arguments first ([ruling conf4-2]).
+    // - Tag (index 5): Firefox 161 and Safari read `parameters`, then the
+    //   prototype, and the tag has it: the spec. Chrome 157 reads the
+    //   prototype first and does not use it (GitHub #401).
     // - Memory, Table, Global: Chrome 157 and Safari read the prototype
     //   before the descriptor, Firefox 161 after it. Golden rule 2: the
     //   majority, prototype first (tests/v8/wj1_wasm_constructor_test "reads
     //   NewTarget prototype once before argument getters").
     // - Module and Instance convert nothing observable.
-    const bool arguments_first = index == 7;
+    const bool arguments_first = index == 7 || index == 5;
     Local<Object> made;
     // Memory's and Table's descriptors go to V8 as they are: it reads
     // `address` itself since 13.3 (see the section comment).
     if (arguments_first) {
         if (!original->NewInstance(context, static_cast<int>(args.size()), args.data()).ToLocal(&made)) return;
         // At once, before the prototype Get can run script.
-        if (!wasmCaptureExceptionStack(context, made)) return;
+        if (index == 7 && !wasmCaptureExceptionStack(context, made)) return;
     }
     Local<Value> prototype;
     if (!wasmConstructorPrototype(isolate, context, new_target, index).ToLocal(&prototype)) return;
@@ -28138,13 +28147,16 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
     Local<Value> wasm_value;
     if (!preparation->Get(context, kWasmNamespace).ToLocal(&wasm_value)) return false;
     Local<Object> wasm = wasm_value.As<Object>();
-    const char* const names[] = {"Module", "Instance", "Memory", "Table", "Global", "Exception"};
-    Local<Function> originals[6];
-    Local<Value> prototypes[6];
-    Local<Function> replacements[6];
+    constexpr uint32_t kAdapted = 7;
+    const char* const names[kAdapted] = {"Module", "Instance", "Memory", "Table", "Global", "Exception", "Tag"};
+    // Each one's slot in the realm's intrinsic prototypes, below.
+    constexpr uint32_t slots[kAdapted] = {0, 1, 2, 3, 4, 7, 5};
+    Local<Function> originals[kAdapted];
+    Local<Value> prototypes[kAdapted];
+    Local<Function> replacements[kAdapted];
     // These prototype-realm wrappers for Module, Instance, Memory, Table,
-    // Global and Exception exist ONLY because V8 13.1 picks the wrong
-    // prototype realm. RE-CHECK at EVERY V8 upgrade: delete the wrappers
+    // Global, Exception and Tag exist ONLY because V8 picks the wrong
+    // prototype realm (and, for a Tag, no other prototype than its own). RE-CHECK at EVERY V8 upgrade: delete the wrappers
     // when V8 supplies the native NewTarget-realm fallback. The independent
     // Memory/Table address and Exception stack adaptations need their own
     // upgrade checks; they are not reasons to retain prototype wrapping.
@@ -28191,15 +28203,14 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
         !fast_factory->IsFunction()) return false;
     // Prepare everything before publishing a replacement. The original
     // functions preserve name, length, statics and call-without-new errors.
-    for (uint32_t i = 0; i < 6; ++i) {
+    for (uint32_t i = 0; i < kAdapted; ++i) {
         Local<String> name = String::NewFromUtf8(isolate, names[i]).ToLocalChecked();
         Local<Value> original;
         if (!wasm->Get(context, name).ToLocal(&original) || !original->IsFunction()) return false;
         originals[i] = original.As<Function>();
         if (!originals[i]->Get(context, String::NewFromUtf8Literal(isolate, "prototype")).ToLocal(&prototypes[i]) || !prototypes[i]->IsObject()) return false;
         Local<Function> construct;
-        const uint32_t intrinsic_index = i == 5 ? 7 : i;
-        if (!Function::New(context, WasmConstructorConstruct, Integer::NewFromUnsigned(isolate, intrinsic_index), 3, ConstructorBehavior::kThrow).ToLocal(&construct)) return false;
+        if (!Function::New(context, WasmConstructorConstruct, Integer::NewFromUnsigned(isolate, slots[i]), 3, ConstructorBehavior::kThrow).ToLocal(&construct)) return false;
         Local<Value> factory_args[] = {originals[i], construct, Integer::NewFromUnsigned(isolate, i)};
         Local<Value> replacement;
         if (!fast_factory.As<Function>()->Call(context, Undefined(isolate), 3, factory_args).ToLocal(&replacement) || !replacement->IsFunction()) return false;
@@ -28210,14 +28221,15 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
     // running-script attribution below, without retaining a native handle.
     // Slots 10/11 also serve a cloned Module/Memory's lazy constructor. They
     // must not consult the mutable namespace after initialization.
-    // Slots 5/6 held V8 13.1's JSPI Promise intrinsics and slot 8 its address
-    // descriptor factory: kept empty, so the slots after them keep their indices.
-    Local<Value> intrinsic_values[] = {prototypes[0], prototypes[1], prototypes[2], prototypes[3], prototypes[4], Undefined(isolate), Undefined(isolate), prototypes[5], Undefined(isolate),
+    // Slot 5 is Tag's. Slot 6 held a JSPI Promise intrinsic of V8 13.1's and
+    // slot 8 its address descriptor factory: kept empty, so the slots after
+    // them keep their indices.
+    Local<Value> intrinsic_values[] = {prototypes[0], prototypes[1], prototypes[2], prototypes[3], prototypes[4], prototypes[6], Undefined(isolate), prototypes[5], Undefined(isolate),
         Integer::New(isolate, fast_script->GetUnboundScript()->ScriptId()), replacements[0], replacements[2]};
     Local<Array> intrinsics = Array::New(isolate, intrinsic_values, 12);
     if (!intrinsics->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return false;
     context->SetEmbedderDataV2(kWasmIntrinsicsIndex, intrinsics);
-    for (uint32_t i = 0; i < 6; ++i) {
+    for (uint32_t i = 0; i < kAdapted; ++i) {
         // A received Module/Memory can expose its prototype before namespace
         // access. Leave its lazy constructor alone: its getter returns the
         // private replacement, and any user overwrite/deletion must survive.
@@ -28254,14 +28266,13 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
     // enumerability; Safari has no member. With no enumerability majority,
     // follow the spec's enumerable getter (exception-handling PR 218, 2022).
     Local<Object> exception_prototype = prototypes[5].As<Object>();
-    Local<Value> is_exception, tag_constructor;
-    if (!exception_prototype->Get(context, String::NewFromUtf8Literal(isolate, "is")).ToLocal(&is_exception) || !is_exception->IsFunction() ||
-        !wasm->Get(context, String::NewFromUtf8Literal(isolate, "Tag")).ToLocal(&tag_constructor) || !tag_constructor->IsFunction()) return false;
+    Local<Value> is_exception;
+    if (!exception_prototype->Get(context, String::NewFromUtf8Literal(isolate, "is")).ToLocal(&is_exception) || !is_exception->IsFunction()) return false;
     Local<Name> tag_names[] = {String::NewFromUtf8Literal(isolate, "parameters")};
     Local<Value> tag_values[] = {Array::New(isolate)};
     Local<Value> tag_descriptor = Object::New(isolate, Null(isolate), tag_names, tag_values, 1);
     Local<Object> brand_tag;
-    if (!tag_constructor.As<Function>()->NewInstance(context, 1, &tag_descriptor).ToLocal(&brand_tag)) return false;
+    if (!originals[6]->NewInstance(context, 1, &tag_descriptor).ToLocal(&brand_tag)) return false;
     Local<Value> brand_values[] = {is_exception, brand_tag};
     Local<Array> brand = Array::New(isolate, brand_values, 2);
     if (!brand->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return false;

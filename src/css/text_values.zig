@@ -43,9 +43,8 @@ pub const Components = struct {
 
     /// Borrows its input and retains it only after all allocations succeed.
     pub fn create(allocator: Allocator, property: properties.Longhand, items: []const Value) Allocator.Error!*Components {
-        const owned = try allocator.dupe(Value, items);
-        errdefer allocator.free(owned);
-        const self = try allocator.create(Components);
+        const self, const owned = try Block.create(allocator, items.len);
+        @memcpy(owned, items);
         self.* = .{ .allocator = allocator, .property = property, .items = owned };
         for (owned) |item| item.retain();
         return self;
@@ -56,9 +55,11 @@ pub const Components = struct {
     pub fn unref(self: *Components) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
         for (self.items) |item| item.release();
-        self.allocator.free(self.items);
-        self.allocator.destroy(self);
+        Block.destroy(self.allocator, self, self.items.len);
     }
+
+    const Block = @import("owned_room.zig").WithItems(Components, Value);
+
     pub fn eql(self: *const Components, other: *const Components) bool {
         if (self == other) return true;
         if (self.property != other.property or self.items.len != other.items.len) return false;

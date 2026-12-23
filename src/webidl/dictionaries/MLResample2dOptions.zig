@@ -26,4 +26,7 @@ pub const MLResample2dOptions = struct {
     pub const member_defaults = .{
         .{ "mode", .{ .string = "nearest-neighbor" } },
     };
+
+    /// [EnforceRange] members: converted with that branch of ConvertToInt.
+    pub const enforce_range_members = .{ "sizes", "axes" };
 };

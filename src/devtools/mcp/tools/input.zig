@@ -9,8 +9,8 @@
 //! Chrome event order, focus, `:hover`/`:active`, activation) through local-only
 //! Browser-thread `Input` handlers, refusing elements that computed style or
 //! HTML state says cannot be hit (`visibility: hidden`, `pointer-events:
-//! none`, `inert`). `clientX`/`clientY` are 0, nothing scrolls first, and
-//! overlays never intercept.
+//! none`, `inert`). The events are at the element's in-view centre, nothing
+//! scrolls first, and overlays never intercept.
 //!
 //! What Puppeteer's locator waits for, Crane waits for the same way (`Locator`
 //! below; main's rulings (a), 2026-11-27 7:59 PM ET, and 9:27 PM ET for

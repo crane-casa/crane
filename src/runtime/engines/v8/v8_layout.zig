@@ -46,6 +46,7 @@ pub const heapObjectArgument = reads.heapObjectArgument;
 pub const argumentHandle = reads.argumentHandle;
 pub const sameObject = reads.sameObject;
 pub const oneByteArgument = reads.oneByteArgument;
+pub const isString = reads.isString;
 pub const oneByteText = reads.oneByteText;
 pub const lentWrapped = reads.lentWrapped;
 pub const isFlatOneByte = reads.isFlatOneByte;

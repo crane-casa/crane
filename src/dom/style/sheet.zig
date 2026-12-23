@@ -70,7 +70,7 @@ pub const ParseMode = struct {
 pub const UrlResolver = css.properties.UrlResolver;
 
 /// What a url() in a sheet is resolved with: the sheet's base URL, and an
-/// object of the realm to run the URL parser in.
+/// object of its realm, whose document's base URL it may be.
 pub const UrlContext = struct {
     instance: *runtime.Instance,
     base: []const u8,
@@ -84,13 +84,8 @@ pub const UrlContext = struct {
 /// 4.5.1); null when it does not parse (it stays as written).
 fn resolveUrl(context: *const anyopaque, allocator: Allocator, url: []const u8) ?[]u8 {
     const ctx: *const UrlContext = @ptrCast(@alignCast(context));
-    const webidl = @import("webidl");
-    const base_arg = if (ctx.base.len > 0) webidl.Opt(runtime.USVString).passed(ctx.base) else webidl.Opt(runtime.USVString).notPassed();
-    const parsed = (interfaces.URL.call_static_parse(ctx.instance, url, base_arg) catch null) orelse return null;
-    defer runtime.Instance.deinit(parsed);
-    const href = interfaces.URL.get_href(parsed) catch return null;
-    defer ctx.instance.ctx.allocator.free(href);
-    return allocator.dupe(u8, href) catch null;
+    const href = (@import("../encoding_parse.zig").parseAndSerializeAgainst(allocator, ctx.instance, url, ctx.base) catch null) orelse return null;
+    return @constCast(href);
 }
 
 pub const SheetRecord = struct {

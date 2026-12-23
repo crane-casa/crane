@@ -202,15 +202,6 @@ pub const dom_tree_adapter = @import("dom_tree_adapter.zig");
 pub const DomTreeAdapter = dom_tree_adapter.DomTreeAdapter;
 pub const DomTreeAdapterError = dom_tree_adapter.DomTreeAdapterError;
 
-/// External script loader for loading external scripts during parsing.
-/// Handles parser-blocking, async, and deferred scripts.
-pub const external_script_loader = @import("external_script_loader.zig");
-pub const ExternalScriptLoader = external_script_loader.ExternalScriptLoader;
-pub const PendingScript = external_script_loader.PendingScript;
-pub const ExternalScriptType = external_script_loader.ScriptType;
-pub const ScriptExecutor = external_script_loader.ScriptExecutor;
-pub const ScriptLoaderFn = external_script_loader.ScriptLoaderFn;
-
 /// HTML "hyperlink auditing": the pings an a or area element's hyperlink
 /// sends when it is followed.
 pub const hyperlink_auditing = @import("hyperlink_auditing.zig");
@@ -335,6 +326,7 @@ pub const pseudo_classes = @import("pseudo_classes.zig");
 /// The events a user's pointer and keyboard produce, and their default
 /// actions (UI Events, Pointer Events, Input Events).
 pub const user_input = @import("user_input.zig");
+pub const pointer_point = @import("pointer_point.zig");
 
 // ============================================================================
 // Re-exports for Testing Convenience

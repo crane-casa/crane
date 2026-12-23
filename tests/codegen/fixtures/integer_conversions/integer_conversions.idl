@@ -4,6 +4,9 @@ dictionary Ranged {
   [EnforceRange] unsigned long count;
   [Clamp] octet level;
   unsigned long plain;
+  sequence<[EnforceRange] unsigned long> shape;
+  sequence<[Clamp] octet> levels;
+  sequence<unsigned long> rest;
 };
 
 [Exposed=Window]
@@ -14,4 +17,6 @@ interface Counter {
   undefined slice(optional [Clamp] long long start, optional [Clamp] long long end);
   static undefined timeout([EnforceRange] unsigned long long milliseconds);
   undefined plain(unsigned long n);
+  undefined reshape(DOMString name, sequence<[EnforceRange] unsigned long> newShape);
+  undefined pad(sequence<sequence<[Clamp] octet>> rows, sequence<unsigned long> rest);
 };

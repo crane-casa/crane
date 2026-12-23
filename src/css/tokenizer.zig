@@ -151,12 +151,6 @@ pub const Token = struct {
     /// For hash tokens: is this an ID type hash (valid identifier)?
     is_id: bool = false,
 
-    /// Line number (1-based).
-    line: usize = 1,
-
-    /// Column number (1-based).
-    column: usize = 1,
-
     /// Check if this is a specific identifier.
     pub fn isIdent(self: *const Token, name: []const u8) bool {
         return self.token_type == .ident and
@@ -208,12 +202,6 @@ pub const Tokenizer = struct {
     /// Current position in input.
     pos: usize = 0,
 
-    /// Current line number (1-based).
-    line: usize = 1,
-
-    /// Current column number (1-based).
-    column: usize = 1,
-
     const Self = @This();
 
     /// Create a new tokenizer.
@@ -226,20 +214,13 @@ pub const Tokenizer = struct {
     /// Reset tokenizer to beginning.
     pub fn reset(self: *Self) void {
         self.pos = 0;
-        self.line = 1;
-        self.column = 1;
     }
 
     /// "Consume a token".
     pub fn next(self: *Self) Token {
         // "Consume comments."
         self.consumeComments();
-        const start_line = self.line;
-        const start_column = self.column;
-        var token = self.consumeToken();
-        token.line = start_line;
-        token.column = start_column;
-        return token;
+        return self.consumeToken();
     }
 
     /// "Consume a token", after the comments.
@@ -310,17 +291,9 @@ pub const Tokenizer = struct {
 
     /// Peek at the next token without consuming it.
     pub fn peek(self: *Self) Token {
-        const saved_pos = self.pos;
-        const saved_line = self.line;
-        const saved_column = self.column;
-
-        const token = self.next();
-
-        self.pos = saved_pos;
-        self.line = saved_line;
-        self.column = saved_column;
-
-        return token;
+        const saved = self.pos;
+        defer self.pos = saved;
+        return self.next();
     }
 
     /// Skip whitespace, and the comments between it.
@@ -347,23 +320,13 @@ pub const Tokenizer = struct {
         return if (i < self.input.len) self.input[i] else 0;
     }
 
-    /// Consume one byte. A newline - LF, CR not followed by LF, FF - moves to
-    /// the next line; a CR followed by LF waits for its LF.
+    /// Consume one byte, or nothing at the end.
     fn advance(self: *Self) void {
-        if (self.pos >= self.input.len) return;
-        const c = self.input[self.pos];
-        const newline = c == '\n' or c == 0x0C or (c == '\r' and self.peekByte(1) != '\n');
-        if (newline) {
-            self.line += 1;
-            self.column = 1;
-        } else if (c != '\r') {
-            self.column += 1;
-        }
-        self.pos += 1;
+        if (self.pos < self.input.len) self.pos += 1;
     }
 
     fn advanceBy(self: *Self, n: usize) void {
-        for (0..n) |_| self.advance();
+        self.pos = @min(self.pos + n, self.input.len);
     }
 
     /// Consume one code point: a UTF-8 sequence, or one byte that starts
@@ -438,7 +401,7 @@ pub const Tokenizer = struct {
         var is_integer: bool = undefined;
         var numeric_value: f64 = undefined;
         if (Decimal.at(self.input[start..])) |decimal| {
-            self.advanceOnLine(decimal.len);
+            self.pos += decimal.len;
             is_integer = decimal.is_integer;
             numeric_value = decimal.value;
             if (builtin.mode == .debug) self.checkDecimal(start, decimal);
@@ -502,12 +465,6 @@ pub const Tokenizer = struct {
 
     fn digitAt(self: *const Self, offset: usize) bool {
         return !self.atEnd(offset) and isDigit(self.peekByte(offset));
-    }
-
-    /// Consume `n` bytes that hold no newline.
-    inline fn advanceOnLine(self: *Self, n: usize) void {
-        self.pos += n;
-        self.column += n;
     }
 
     /// Debug: `decimal`, just consumed at `start`, is what "consume a number"
@@ -618,7 +575,7 @@ pub const Tokenizer = struct {
         // Most names are plain, and in one step.
         var end = self.pos;
         while (end < self.input.len and plain_name_bytes[self.input[end]]) end += 1;
-        self.advanceOnLine(end - self.pos);
+        self.pos = end;
         while (!self.atEnd(0)) {
             if (isNameChar(self.input[self.pos])) {
                 self.advance();
@@ -755,14 +712,13 @@ pub const Only = struct { token: Token, start: usize, end: usize };
 /// MaybeParseValue), but with a second, smaller grammar for each kind of value;
 /// here the grammars stay the only ones, and only the token's making is new.
 pub fn onlyToken(text: []const u8) ?Only {
-    // A newline would move the line the token is on.
     var start: usize = 0;
-    while (start < text.len and (text[start] == ' ' or text[start] == '\t')) start += 1;
+    while (start < text.len and isWhitespace(text[start])) start += 1;
     var end = text.len;
     while (end > start and isWhitespace(text[end - 1])) end -= 1;
     if (start == end) return null;
     const word = text[start..end];
-    var token: Token = switch (word[0]) {
+    const token: Token = switch (word[0]) {
         'a'...'z', 'A'...'Z', '_' => if (isPlainName(word)) .{ .token_type = .ident, .value = word } else return null,
         '#' => if (word.len > 1 and isPlainName(word[1..])) .{ .token_type = .hash, .value = word, .is_id = startsPlainIdent(word[1..]) } else return null,
         '0'...'9', '.', '+', '-' => number: {
@@ -778,13 +734,12 @@ pub fn onlyToken(text: []const u8) ?Only {
         },
         else => return null,
     };
-    token.column = start + 1;
     if (builtin.mode == .debug) checkOnly(text, token);
     return .{ .token = token, .start = start, .end = end };
 }
 
 /// Whether `word` is all ASCII ident code points: a name with no escape in it.
-fn isPlainName(word: []const u8) bool {
+pub fn isPlainName(word: []const u8) bool {
     for (word) |c| if (!plain_name_bytes[c]) return false;
     return true;
 }
@@ -903,6 +858,54 @@ pub fn nameEql(raw: []const u8, name: []const u8) bool {
     if (raw.len < name.len) return false;
     if (raw[0] != '\\' and (name.len == 0 or raw[0] | 0x20 != name[0] | 0x20)) return false;
     return std.mem.indexOfScalar(u8, raw, '\\') != null and escapedNameEql(raw, name);
+}
+
+/// The names of `Named`'s fields, for a `NameTable`.
+pub fn namesOf(comptime Named: type) [@typeInfo(Named).@"enum".field_names.len]struct { []const u8, Named } {
+    comptime {
+        var list: [@typeInfo(Named).@"enum".field_names.len]struct { []const u8, Named } = undefined;
+        for (&list, @typeInfo(Named).@"enum".field_names) |*entry, name| entry.* = .{ name, @field(Named, name) };
+        return list;
+    }
+}
+
+/// What each of a list of CSS's own names stands for - functions, units -
+/// asked as `nameEql` compares: in any ASCII case, an escape read. A grammar
+/// asks each function and each unit of a value what it is, among twenty or fifty.
+pub fn NameTable(comptime V: type, comptime names: []const struct { []const u8, V }) type {
+    return struct {
+        const longest = blk: {
+            var most: usize = 0;
+            for (names) |entry| most = @max(most, entry[0].len);
+            break :blk most;
+        };
+
+        const by_name = blk: {
+            @setEvalBranchQuota(200_000);
+            var lower: [names.len]struct { []const u8, V } = undefined;
+            for (&lower, names) |*entry, named| {
+                var spelled: [named[0].len]u8 = undefined;
+                _ = std.ascii.lowerString(&spelled, named[0]);
+                const kept = spelled;
+                entry.* = .{ &kept, named[1] };
+            }
+            break :blk std.StaticStringMap(V).initComptime(lower);
+        };
+
+        pub fn get(name: []const u8) ?V {
+            if (name.len <= longest) {
+                var buffer: [longest]u8 = undefined;
+                if (by_name.get(std.ascii.lowerString(&buffer, name))) |value| return value;
+            }
+            if (std.mem.indexOfScalar(u8, name, '\\') == null) return null;
+            return ofEscaped(name);
+        }
+
+        noinline fn ofEscaped(name: []const u8) ?V {
+            for (names) |entry| if (escapedNameEql(name, entry[0])) return entry[1];
+            return null;
+        }
+    };
 }
 
 noinline fn escapedNameEql(raw: []const u8, name: []const u8) bool {
@@ -1256,18 +1259,13 @@ test "numbers: the integer flag, exponents, and units" {
     try std.testing.expectEqual(TokenType.percentage, token.token_type);
 }
 
-test "preprocessing: CR, CRLF and FF are one newline each; NUL decodes to U+FFFD" {
+test "preprocessing: CR, CRLF and FF are white space as a newline is; NUL decodes to U+FFFD" {
     var t = Tokenizer.init("a\r\nb\rc\x0Cd");
-    _ = t.next();
-    _ = t.next();
-    const b = t.next();
-    try std.testing.expectEqual(@as(usize, 2), b.line);
-    _ = t.next();
-    const c = t.next();
-    try std.testing.expectEqual(@as(usize, 3), c.line);
-    _ = t.next();
-    const d = t.next();
-    try std.testing.expectEqual(@as(usize, 4), d.line);
+    for ([_]struct { TokenType, []const u8 }{ .{ .ident, "a" }, .{ .whitespace, "\r\n" }, .{ .ident, "b" }, .{ .whitespace, "\r" }, .{ .ident, "c" }, .{ .whitespace, "\x0C" }, .{ .ident, "d" }, .{ .eof, "" } }) |want| {
+        const token = t.next();
+        try std.testing.expectEqual(want[0], token.token_type);
+        try std.testing.expectEqualStrings(want[1], token.value);
+    }
     // NUL is U+FFFD, an ident code point.
     t = Tokenizer.init("a\x00b");
     const token = t.next();
@@ -1302,6 +1300,7 @@ test "a text that is one plain word, number or # name is read whole, and any oth
     const plain = [_]struct { []const u8, TokenType, []const u8 }{
         .{ "red", .ident, "red" },
         .{ " \t Red \n", .ident, "Red" },
+        .{ "\n\r\x0c red", .ident, "red" },
         .{ "-webkit-box", .ident, "-webkit-box" },
         .{ "--x", .ident, "--x" },
         .{ "_a", .ident, "_a" },
@@ -1323,7 +1322,7 @@ test "a text that is one plain word, number or # name is read whole, and any oth
     }
     try std.testing.expectEqual(@as(?f64, -1500), onlyToken("-1.5e3").?.token.numeric_value);
     try std.testing.expect(onlyToken("#a1").?.token.is_id and !onlyToken("#1a").?.token.is_id);
-    for ([_][]const u8{ "", " ", "\nred", "red blue", "red,", "rgb(0,0,0)", "url(x)", "'x'", "red/**/", "/**/red", "r\\65 d", "#", "-", "+", ".", "-->", "10px 0", "10px/2", "5%%", "1.5.5", "#a.b", "@x", "a:b", "caf\u{e9}", "a\x00b" }) |text|
+    for ([_][]const u8{ "", " ", "\n", "red blue", "red,", "rgb(0,0,0)", "url(x)", "'x'", "red/**/", "/**/red", "r\\65 d", "#", "-", "+", ".", "-->", "10px 0", "10px/2", "5%%", "1.5.5", "#a.b", "@x", "a:b", "caf\u{e9}", "a\x00b" }) |text|
         if (onlyToken(text) != null) return error.TestUnexpectedResult;
 }
 
@@ -1348,7 +1347,7 @@ test "whatever the text, its only token is the tokenizer's, and every one of pla
         // A comment is passed over as white space is (`.9/*#`), and is no plain byte's.
         if (std.mem.indexOf(u8, text, "/*") != null) continue;
         var tokens = Tokenizer.init(text);
-        while (tokens.pos < text.len and (text[tokens.pos] == ' ' or text[tokens.pos] == '\t')) tokens.advance();
+        while (tokens.pos < text.len and isWhitespace(text[tokens.pos])) tokens.advance();
         const start = tokens.pos;
         const first = tokens.next();
         const end = tokens.pos;
@@ -1418,4 +1417,29 @@ test "a number of up to 15 digits is the double its text says" {
     try std.testing.expectEqual(@as(usize, 1), Decimal.at("1em").?.len);
     try std.testing.expectEqual(@as(usize, 1), Decimal.at("1.").?.len);
     try std.testing.expectEqual(@as(usize, 3), Decimal.at("-.5e").?.len);
+}
+
+test "a table of names answers as each name compared does" {
+    const table = NameTable(u8, &.{ .{ "rgb", 1 }, .{ "translateX", 2 }, .{ "-webkit-gradient", 3 }, .{ "x", 4 } });
+    for ([_]struct { []const u8, ?u8 }{
+        .{ "rgb", 1 },
+        .{ "RGB", 1 },
+        .{ "translatex", 2 },
+        .{ "TranslateX", 2 },
+        .{ "-webkit-gradient", 3 },
+        .{ "X", 4 },
+        .{ "r\\67 b", 1 },
+        .{ "\\72gb", 1 },
+        .{ "\\78", 4 },
+        .{ "-webkit-gradien\\74", 3 },
+        .{ "rgba", null },
+        .{ "", null },
+        .{ "translateXY", null },
+        .{ "a-name-longer-than-any-of-them", null },
+        .{ "r\\67 ba", null },
+        .{ "\u{e9}", null },
+    }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        try std.testing.expectEqual(row[1], table.get(row[0]));
+    }
 }

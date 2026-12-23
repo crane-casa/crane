@@ -38,10 +38,6 @@ pub const Options = struct {
     /// leaves it (domparsing/DOMParser-parseFromString-xml-scripting-support-
     /// disabled.html, xhr/responseXML-xml-scripting-support-disabled.html).
     scripting: bool = false,
-    /// With scripting: the embedder's loader for the external classic
-    /// scripts the parser prepares (as the HTML parser's; the WPT runner
-    /// serves testharness.js through it).
-    script_loader: ?script_execution.ParserScriptLoader = null,
     /// The XML fragment parsing algorithm's context element's node
     /// document: the parse runs in a document of its own (step 3), and its
     /// elements share attribute blocks through the cache of the document
@@ -207,21 +203,21 @@ const Builder = struct {
     /// "the user agent must perform a microtask checkpoint, and then prepare
     /// the script element. If this causes there to be a pending
     /// parsing-blocking script", block the parser until it is ready, then
-    /// execute it. The embedder's loader answers an external script at its
-    /// fetch step, so a parsing-blocking script is ready here or never.
+    /// execute it. This parser is on the native stack: an external script is
+    /// fetched as it is prepared, and is ready here or never.
     fn runScript(self: *Builder, element: *runtime.Instance) !void {
         const document = self.document;
         // Trusted Types 4.1.2.6: the script text is its child text content.
         try dom.script_elements.setScriptTextToChildTextContent(self.allocator, element);
         if (isSvgElement(element)) {
-            script_execution.processSvgScriptElementWithLoader(self.allocator, element, self.options.script_loader);
+            script_execution.processSvgScriptElement(self.allocator, element);
             return;
         }
         const realm = document.ctx;
         if (realm.agent) |agent| {
             if (realm.hasEngine() and !engine.hasRunningScript(agent)) engine.performMicrotaskCheckpoint(agent) catch {};
         }
-        _ = script_execution.prepareScriptElementWithLoader(self.allocator, element, self.options.script_loader) catch |err| switch (err) {
+        _ = script_execution.prepareParsersScriptElement(self.allocator, element, .blocks) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {},
         };

@@ -48,7 +48,7 @@ const mb = 1024 * 1024;
 const memory_limit = 48 * mb;
 /// The crash case's runaway, as a command in flight at the crash
 /// (crash420_reload_after_crash_test.zig's).
-const runaway_params = "{\"expression\":\"function step() { return Promise.resolve().then(step) } step(); 1; new Promise(() => {})\",\"awaitPromise\":true}";
+const runaway_params = "{\"expression\":\"function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step(); 1; new Promise(() => {})\",\"awaitPromise\":true}";
 
 /// How many times a step reads the history before it takes what it has
 /// (each read 20 ms after the last): the give-up limit of a step whose
