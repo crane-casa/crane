@@ -51,6 +51,7 @@ const slot_helpers = @import("slot_helpers.zig");
 const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
 const node_steps = @import("node_steps.zig");
+const work_counts = @import("work_counts.zig");
 
 // Interface types needed for mutation observer integration
 const interfaces = @import("interfaces");
@@ -1726,6 +1727,7 @@ fn writeOnlyText(parent: *NodeBase, text: *NodeBase, string: []const u8) error{O
     refcount.characterDataChanged(instance);
     style_engine.characterDataChanged(text);
     // "Replace all" ends with insert's step 9: "Run the children changed steps for parent."
+    work_counts.add(.children_steps);
     _ = node_steps.runChildrenChanged(parent, .inserted);
 }
 
@@ -2098,9 +2100,10 @@ const Coming = struct {
         if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
         // Steps 7.7.3 and 9. An insertion step that acted may have given the document what a children changed step is for.
         if (self.own == .quiet and if (self.leaf) node_steps.runInsertionFor(node, self.attributes, around.seen) else runInsertionStepsOf(node, around)) {
+            work_counts.add(.children_steps);
             _ = node_steps.runChildrenChanged(parent, .inserted);
         } else {
-            if (self.children == .quiet) _ = node_steps.runChildrenChangedIn(parent, .inserted, around.seen);
+            if (self.children == .quiet) runQuietSteps(parent, .inserted, around);
             if (node_steps.auditingNow()) auditInserted(node, parent, self.children, around);
         }
         if (refcount.treeChecksOn()) refcount.checkAround(parent);
@@ -2160,7 +2163,7 @@ const Going = struct {
         if (self.leaf) leafLeaves(node, parent, self.attributes) else subtreeLeaves(node, parent);
         // Steps 13, 14 and 17.
         if (self.own == .quiet) _ = if (self.leaf) runRemovingStepsFor(node, self.attributes, parent, self.connected, around.seen) else runRemovingStepsOf(node, parent, self.connected, around);
-        if (self.children == .quiet) _ = node_steps.runChildrenChangedIn(parent, .removed, around.seen);
+        if (self.children == .quiet) runQuietSteps(parent, .removed, around);
         if (node_steps.auditingNow()) auditRemoved(node, parent, self.connected, self.own, self.children, around);
         if (refcount.treeChecksOn()) {
             refcount.checkAround(parent);
@@ -2168,6 +2171,12 @@ const Going = struct {
         }
     }
 };
+
+/// The children changed steps of `parent` that tell nobody (`node_steps.Telling.quiet`), run by a direct writer.
+inline fn runQuietSteps(parent: *NodeBase, change: ChildrenChange, around: *const Around) void {
+    work_counts.add(.children_steps);
+    _ = node_steps.runChildrenChangedIn(parent, change, around.seen);
+}
 
 /// What `parent`'s children changed steps are, once its own questions are asked.
 inline fn askParent(parent: *NodeBase, comptime change: Change, around: *const Around) error{AskGeneric}!node_steps.Telling {
@@ -2295,7 +2304,7 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
     for (nodes) |node| {
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
         unlinkRemoved(node, fragment, &around, .remover);
-        if (left == .quiet) _ = node_steps.runChildrenChangedIn(fragment, .removed, around.seen);
+        if (left == .quiet) runQuietSteps(fragment, .removed, &around);
         if (node_steps.auditingNow()) auditRemoved(node, fragment, false, .none, left, &around);
     }
     if (left == .quiet) around = .of(parent);
@@ -2314,9 +2323,10 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
     // Step 9.
     if (nodes.len != 0) {
         if (acted) {
+            work_counts.add(.children_steps);
             _ = node_steps.runChildrenChanged(parent, .inserted);
         } else if (children == .quiet) {
-            _ = node_steps.runChildrenChangedIn(parent, .inserted, around.seen);
+            runQuietSteps(parent, .inserted, &around);
         } else if (node_steps.auditingNow()) invariant.assert(!node_steps.runChildrenChangedIn(parent, .inserted, around.seen), @src());
     }
     if (refcount.treeChecksOn()) {
@@ -2487,7 +2497,7 @@ pub fn putText(parent: *NodeBase, place: *const TextPlace, text: *NodeBase) void
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(old);
         unlinkRemoved(old, parent, around, .none);
         leafLeaves(old, parent, .none);
-        if (place.children == .quiet) _ = node_steps.runChildrenChangedIn(parent, .removed, around.seen);
+        if (place.children == .quiet) runQuietSteps(parent, .removed, around);
         if (node_steps.auditingNow()) auditRemoved(old, parent, connected, .none, place.children, around);
         if (refcount.treeChecksOn()) refcount.checkAround(old);
     }
@@ -2495,7 +2505,7 @@ pub fn putText(parent: *NodeBase, place: *const TextPlace, text: *NodeBase) void
     linkInserted(text, parent, null, around);
     leafJoins(text, parent, connected, .none);
     if (inspector_probes.active()) inspector_probes.didInsertDOMNode(text);
-    if (place.children == .quiet) _ = node_steps.runChildrenChangedIn(parent, .inserted, around.seen);
+    if (place.children == .quiet) runQuietSteps(parent, .inserted, around);
     if (node_steps.auditingNow()) auditInserted(text, parent, place.children, around);
     if (refcount.treeChecksOn()) refcount.checkAround(parent);
 }
@@ -2516,7 +2526,7 @@ pub fn setDataDirectly(node: *NodeBase, string: []const u8) error{AskGeneric}!vo
     character_data.setData(instance, string) catch return error.AskGeneric;
     refcount.characterDataChanged(instance);
     style_engine.characterDataChanged(node);
-    if (children == .quiet) _ = node_steps.runChildrenChangedIn(node.parent_node.?, .replaced_data, around.seen);
+    if (children == .quiet) runQuietSteps(node.parent_node.?, .replaced_data, &around);
     // CDP's DOM agents, last, as the generic setter tells them.
     if (inspector_probes.active()) inspector_probes.characterDataModified(instance);
     if (node_steps.auditingNow()) {
@@ -2569,6 +2579,7 @@ const RangesOf = enum {
         const container = parent.registeredInstance();
         var answer: RangesOf = .elsewhere;
         while (pass.walk.nextEntry()) |range| {
+            work_counts.add(.ranges);
             const points = pass.live.points(range) orelse continue;
             for ([_]?*runtime.Instance{ points.start_container, points.end_container }) |boundary| {
                 if (boundary == null) continue;
@@ -2593,6 +2604,7 @@ const RangesOf = enum {
         const container = if (parent) |node| node.registeredInstance() else null;
         var answer: RangesOf = .elsewhere;
         while (pass.walk.nextEntry()) |range| {
+            work_counts.add(.ranges);
             const points = pass.live.points(range) orelse continue;
             for ([_]?*runtime.Instance{ points.start_container, points.end_container }) |boundary| {
                 const at = boundary orelse continue;

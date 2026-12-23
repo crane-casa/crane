@@ -100,6 +100,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const work_counts = @import("../work_counts.zig");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -2554,6 +2555,7 @@ const TextReaders = union(enum) {
 };
 
 fn textReaders(parent: *NodeBase) TextReaders {
+    work_counts.add(.text_readers);
     const found = textReadersByName(parent);
     if (audits and !std.meta.eql(found, textReadersByText(parent))) invariant.fail(@src(), "who reads the text under an element is not what the names of its ancestors as text say");
     return found;
