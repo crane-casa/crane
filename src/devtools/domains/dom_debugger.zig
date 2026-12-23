@@ -138,34 +138,37 @@ fn getEventListenersLive(session: *PageSession, params: DD.getEventListeners.Par
 }
 
 /// Blink `InspectorDOMAgent::CollectNodes`: visit `node`, decrement `depth`,
-/// stop when `depth <= 0`; otherwise recurse into local iframe
+/// stop when `depth <= 0`; otherwise go into local iframe
 /// `contentDocument` and `ShadowRoot` (when `pierce`) and light-DOM children.
+/// A loop over a list of the nodes still to visit, the next one last, where
+/// Blink's calls itself: the tree is as deep as the page's script made it
+/// (GitHub #796).
 fn collectNodes(
     session: *PageSession,
     allocator: Allocator,
-    node: *runtime.Instance,
+    root: *runtime.Instance,
     depth_in: i64,
     pierce: bool,
     out: *std.ArrayListUnmanaged(*runtime.Instance),
 ) Allocator.Error!void {
-    try out.append(allocator, node);
-    const next_depth = depth_in - 1;
-    if (next_depth <= 0) return;
+    const Pending = struct { node: *runtime.Instance, depth: i64 };
+    var pending: std.ArrayListUnmanaged(Pending) = .empty;
+    defer pending.deinit(allocator);
+    try pending.append(allocator, .{ .node = root, .depth = depth_in });
+    while (pending.pop()) |at| {
+        const node = at.node;
+        try out.append(allocator, node);
+        const next_depth = at.depth - 1;
+        if (next_depth <= 0) continue;
 
-    const node_type = interfaces.Node.get_nodeType(node) catch 0;
-    if (pierce and node_type == 1) {
-        if (contentDocumentOf(session, node)) |doc| {
-            try collectNodes(session, allocator, doc, next_depth, pierce, out);
-        }
-        if (dom.shadow_hosts.rootForHost(node)) |shadow_root| {
-            try collectNodes(session, allocator, shadow_root, next_depth, pierce, out);
-        }
-    }
+        var child = interfaces.Node.get_lastChild(node) catch null;
+        while (child) |c| : (child = interfaces.Node.get_previousSibling(c) catch null) try pending.append(allocator, .{ .node = c, .depth = next_depth });
 
-    var child = interfaces.Node.get_firstChild(node) catch null;
-    while (child) |c| {
-        try collectNodes(session, allocator, c, next_depth, pierce, out);
-        child = interfaces.Node.get_nextSibling(c) catch null;
+        const node_type = interfaces.Node.get_nodeType(node) catch 0;
+        if (pierce and node_type == 1) {
+            if (dom.shadow_hosts.rootForHost(node)) |shadow_root| try pending.append(allocator, .{ .node = shadow_root, .depth = next_depth });
+            if (contentDocumentOf(session, node)) |doc| try pending.append(allocator, .{ .node = doc, .depth = next_depth });
+        }
     }
 }
 

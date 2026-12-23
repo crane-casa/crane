@@ -243,7 +243,11 @@ const Slottables = struct {
     /// Steps 2 to 4, and which of 5 and 6 it is.
     fn of(slot: *NodeBase, state: *const slot_helpers.SlotState) Slottables {
         // Step 2: "Let root be slot's root."
-        const root = rootOf(slot);
+        return in(rootOf(slot), slot, state);
+    }
+
+    /// `of` for a slot whose root the caller knows.
+    fn in(root: *NodeBase, slot: *NodeBase, state: *const slot_helpers.SlotState) Slottables {
         // Step 3: "If root is not a shadow root, then return result."
         if (!isShadowRoot(root)) return .{};
         // Step 4: "Let host be root's host."
@@ -306,36 +310,62 @@ pub fn findSlottables(allocator: Allocator, slot: *NodeBase, result: *std.ArrayL
 pub fn findFlattenedSlottables(allocator: Allocator, slot: *NodeBase, result: *std.ArrayListUnmanaged(NodeRef)) Error!void {
     // Step 1: "Let result be « »." (The caller's list.)
     // Step 2: "If slot's root is not a shadow root, then return result."
-    if (!isShadowRoot(rootOf(slot))) return;
+    const root = rootOf(slot);
+    if (!isShadowRoot(root)) return;
+    // The slottables still to look at, the next one last: one loop, with no
+    // frame for a slot in a slot, of which a page's script makes as many as it
+    // likes (GitHub #796).
+    var pending: std.ArrayListUnmanaged(Pending) = .empty;
+    defer pending.deinit(allocator);
+    try pushSlottables(allocator, root, slot, &pending);
+    // Step 5: "For each node of slottables":
+    while (pending.pop()) |next| {
+        const node = next.ref.get() orelse continue;
+        // Step 5.1: "If node is a slot whose root is a shadow root": append
+        // each slottable of "the result of finding flattened slottables
+        // given node", in order, to result.
+        if (slot_helpers.isSlot(node)) {
+            const own_root = next.root orelse rootOf(node);
+            if (isShadowRoot(own_root)) {
+                try pushSlottables(allocator, own_root, node, &pending);
+                continue;
+            }
+        }
+        // Step 5.2: "Otherwise, append node to result."
+        try result.append(allocator, next.ref);
+    }
+    // Step 6: "Return result."
+}
+
+/// A slottable `findFlattenedSlottables` has still to look at.
+const Pending = struct {
+    ref: NodeRef,
+    /// Its root where it is known: a slot's own child is in the slot's tree,
+    /// and finding it from the child costs a step for every ancestor.
+    root: ?*NodeBase,
+};
+
+/// Steps 3 and 4 for `slot`, a slot in the tree of `root`: its slottables onto
+/// `pending`, the first of them last.
+fn pushSlottables(allocator: Allocator, root: *NodeBase, slot: *NodeBase, pending: *std.ArrayListUnmanaged(Pending)) Error!void {
+    const before = pending.items.len;
     // Step 3: "Let slottables be the result of finding slottables given
     // slot."
-    var slottables: std.ArrayListUnmanaged(NodeRef) = .empty;
-    defer slottables.deinit(allocator);
-    try findSlottables(allocator, slot, &slottables);
+    if (slot_helpers.slotState(slot)) |state| {
+        var found: Slottables = .in(root, slot, state);
+        while (found.next()) |ref| try pending.append(allocator, .{ .ref = ref, .root = null });
+    }
     // Step 4: "If slottables is the empty list, then append each slottable
     // child of slot, in tree order, to slottables."
-    if (slottables.items.len == 0) {
+    if (pending.items.len == before) {
         var child = slot.firstChild();
         while (child) |c| : (child = c.next_sibling) {
             if (!slot_helpers.isSlottable(c)) continue;
             const ref = NodeRef.to(c) orelse continue;
-            try slottables.append(allocator, ref);
+            try pending.append(allocator, .{ .ref = ref, .root = root });
         }
     }
-    // Step 5: "For each node of slottables":
-    for (slottables.items) |ref| {
-        const node = ref.get() orelse continue;
-        // Step 5.1: "If node is a slot whose root is a shadow root": append
-        // each slottable of "the result of finding flattened slottables
-        // given node", in order, to result.
-        if (slot_helpers.isSlot(node) and isShadowRoot(rootOf(node))) {
-            try findFlattenedSlottables(allocator, node, result);
-            continue;
-        }
-        // Step 5.2: "Otherwise, append node to result."
-        try result.append(allocator, ref);
-    }
-    // Step 6: "Return result."
+    std.mem.reverse(Pending, pending.items[before..]);
 }
 
 // ============================================================================

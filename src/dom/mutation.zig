@@ -32,6 +32,7 @@ const DOCUMENT_FRAGMENT_NODE = NodeBase.DOCUMENT_FRAGMENT_NODE;
 
 // Local DOM modules
 const tree_helpers = @import("tree_helpers.zig");
+const retarget = @import("retarget.zig");
 const shadow_dom_algorithms = @import("shadow_dom_algorithms.zig");
 const mutation_observer = @import("mutation_observer_algorithms.zig");
 const document_internals = @import("document_internals.zig");
@@ -2898,7 +2899,10 @@ pub fn move(node: *NodeBase, new_parent: *NodeBase, child: ?*NodeBase) DOMExcept
     // shadow-including root, then throw a HierarchyRequestError
     // DOMException." (So a move is only performed when newParent's
     // connected is node's connected.)
-    if (shadowIncludingRoot(new_parent) != shadowIncludingRoot(node)) return error.HierarchyRequestError;
+    // A template's contents is a fragment with a host too, but no shadow root,
+    // so it is a root here. Gecko's MoveBefore step 1 compares
+    // GetRootNode({composed: true}).
+    if (retarget.shadowIncludingRootOf(new_parent) != retarget.shadowIncludingRootOf(node)) return error.HierarchyRequestError;
     // 2. "If node is a host-including inclusive ancestor of newParent, then
     // throw a HierarchyRequestError DOMException."
     if (isHostIncludingInclusiveAncestor(node, new_parent)) return error.HierarchyRequestError;
@@ -3068,28 +3072,6 @@ fn removingSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around) 
     shadow_dom_algorithms.runRemovingSlotSteps(parent.allocator(), node, parent) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after removal failed: {}", .{err});
     };
-}
-
-/// DOM "shadow-including root": "its root's host's shadow-including root, if
-/// the object's root is a shadow root; otherwise its root." Through
-/// ShadowRoot's host only: a template's contents is a
-/// fragment with a host too, but not a shadow root, so it is a root here.
-/// Gecko's MoveBefore step 1 compares GetRootNode({composed: true}).
-fn shadowIncludingRoot(node: *NodeBase) *NodeBase {
-    var current = node;
-    // A chain of shadow roots is a handful deep; the bound only stops a
-    // corrupt tree from looping.
-    var depth: usize = 0;
-    while (depth < 1024) : (depth += 1) {
-        var root = current;
-        while (root.parent_node) |parent| root = parent;
-        if (root.node_type != DOCUMENT_FRAGMENT_NODE) return root;
-        const root_instance = instanceOfNode(root) orelse return root;
-        if (root_instance.stateAs(interfaces.ShadowRoot.State) == null) return root;
-        const host = interfaces.ShadowRoot.get_host(root_instance) catch return root;
-        current = instance_bridge.getNodeBase(host) orelse return root;
-    }
-    return current;
 }
 
 /// Helper: Check if node is a host-including inclusive ancestor of other

@@ -198,6 +198,20 @@ fn isContained(node: *Instance, bounds: Bounds) !bool {
 pub fn isEffectivelyContained(node: *Instance, bounds: Bounds) anyerror!bool {
     // "if range is not collapsed, and at least one of the following holds"
     if (bounds.collapsed()) return false;
+    // A node is by itself, or by all its children: each node under `node` that
+    // is not by itself must have children, which come next - one loop, with no
+    // frame a level (GitHub #796).
+    var at: ?*Instance = node;
+    while (at) |current| {
+        const itself = try isEffectivelyContainedItself(current, bounds);
+        if (!itself and !try mayBeByItsChildren(current, bounds)) return false;
+        at = try common.nextWithin(node, current, if (itself) .past else .into);
+    }
+    return true;
+}
+
+/// Whether `node` is effectively contained whatever its children are.
+fn isEffectivelyContainedItself(node: *Instance, bounds: Bounds) !bool {
     // "node is contained in range."
     if (try isContained(node, bounds)) return true;
     // "node is range's start node, it is a Text node, and its length is
@@ -205,7 +219,11 @@ pub fn isEffectivelyContained(node: *Instance, bounds: Bounds) anyerror!bool {
     if (node == bounds.start.node and common.isText(node) and (try common.nodeLength(node)) != bounds.start.offset) return true;
     // "node is range's end node, it is a Text node, and range's end offset
     // is not 0."
-    if (node == bounds.end.node and common.isText(node) and bounds.end.offset != 0) return true;
+    return node == bounds.end.node and common.isText(node) and bounds.end.offset != 0;
+}
+
+/// Whether `node` is effectively contained if all its children are.
+fn mayBeByItsChildren(node: *Instance, bounds: Bounds) !bool {
     // "node has at least one child; and all its children are effectively
     // contained in range; and either range's start node is not a
     // descendant of node or is not a Text node or range's start offset is
@@ -214,10 +232,6 @@ pub fn isEffectivelyContained(node: *Instance, bounds: Bounds) anyerror!bool {
     if (!try common.hasChildren(node)) return false;
     if (common.isDescendantOf(bounds.start.node, node) and common.isText(bounds.start.node) and bounds.start.offset != 0) return false;
     if (common.isDescendantOf(bounds.end.node, node) and common.isText(bounds.end.node) and bounds.end.offset != try common.nodeLength(bounds.end.node)) return false;
-    var child = try common.firstChild(node);
-    while (child) |c| : (child = try common.nextSibling(c)) {
-        if (!try isEffectivelyContained(c, bounds)) return false;
-    }
     return true;
 }
 
@@ -945,10 +959,26 @@ fn childrenToForce(edit: *Edit, node: *Instance, command: Command, new_value: []
 
 /// "force the value" of `node` for `command` to `new_value_in`.
 pub fn forceValue(edit: *Edit, node: *Instance, command: Command, new_value_in: Value) anyerror!void {
-    // Step 2: "If node's parent is null, abort this algorithm."
-    if ((try common.parent(node)) == null) return;
     // Step 3: "If new value is null, abort this algorithm."
     const new_value = new_value_in orelse return;
+    // The nodes still to force, the next one last. Steps 7 and 21 force a
+    // node's children in its place: they go on this list, not into a frame for
+    // each level of the tree (GitHub #796).
+    var pending: std.ArrayList(*Instance) = .empty;
+    defer pending.deinit(edit.allocator);
+    try pending.append(edit.allocator, node);
+    while (pending.pop()) |next| {
+        const children = try forceValueOf(edit, next, command, new_value);
+        try pending.appendSlice(edit.allocator, children);
+        std.mem.reverse(*Instance, pending.items[pending.items.len - children.len ..]);
+    }
+}
+
+/// "force the value" of `node`, but for its children: those whose value is to
+/// be forced after it (steps 7 and 21), in order.
+fn forceValueOf(edit: *Edit, node: *Instance, command: Command, new_value: []const u8) anyerror![]const *Instance {
+    // Step 2: "If node's parent is null, abort this algorithm."
+    if ((try common.parent(node)) == null) return &.{};
     // Step 4: an allowed child of span joins a matching sibling.
     if (try isAllowedChildOfName(node, "span")) {
         // A link beside the node keeps its structure: its one styled child
@@ -972,16 +1002,13 @@ pub fn forceValue(edit: *Edit, node: *Instance, command: Command, new_value_in: 
         _ = try wrap_mod.wrap(edit, &.{node}, ForceCriteria{ .edit = edit, .command = command, .new_value = new_value, .name = name });
     }
     // Step 5: "If node is invisible, abort this algorithm."
-    if (try common.isInvisible(node)) return;
+    if (try common.isInvisible(node)) return &.{};
     // Step 6: already the value.
-    if (areLooselyEquivalent(edit, command, try effectiveValue(edit, node, command), new_value)) return;
+    if (areLooselyEquivalent(edit, command, try effectiveValue(edit, node, command), new_value)) return &.{};
     // Step 7: not an allowed child of span - force its children instead.
-    if (!try isAllowedChildOfName(node, "span")) {
-        for (try childrenToForce(edit, node, command, new_value)) |child| try forceValue(edit, child, command, new_value);
-        return;
-    }
+    if (!try isAllowedChildOfName(node, "span")) return try childrenToForce(edit, node, command, new_value);
     // Step 8.
-    if (areLooselyEquivalent(edit, command, try effectiveValue(edit, node, command), new_value)) return;
+    if (areLooselyEquivalent(edit, command, try effectiveValue(edit, node, command), new_value)) return &.{};
     const css_styling = try overrides.cssStylingFlag(edit);
     // Before steps 9-20 make a new parent, a <font> or style-only <span>
     // that wraps exactly this node takes the value itself, as all three
@@ -993,11 +1020,11 @@ pub fn forceValue(edit: *Edit, node: *Instance, command: Command, new_value_in: 
     // ApplyStyleCommand::ApplyInlineStyleChange sets the font attributes on
     // the run's font element and the CSS on its style container instead of
     // surrounding the run. Golden rule 2, no newer spec.
-    if (try valueOntoWrapper(edit, node, command, new_value, css_styling)) return;
+    if (try valueOntoWrapper(edit, node, command, new_value, css_styling)) return &.{};
     // Steps 9-16: check parent before allocating the new wrapper, set initial
     // attributes directly on the brand-new uninserted element, and destroy it
     // if setup or insertBefore fails.
-    const node_parent = (try common.parent(node)) orelse return;
+    const node_parent = (try common.parent(node)) orelse return &.{};
     var new_parent: ?*Instance = null;
     var wrapper: *Instance = undefined;
     {
@@ -1095,11 +1122,12 @@ pub fn forceValue(edit: *Edit, node: *Instance, command: Command, new_value_in: 
     // non-inline style rule, say) goes back out, and its children are
     // forced instead.
     if (common.isElement(node) and !areLooselyEquivalent(edit, command, try effectiveValue(edit, node, command), new_value)) {
-        const wrapper_parent = (try common.parent(wrapper)) orelse return;
+        const wrapper_parent = (try common.parent(wrapper)) orelse return &.{};
         try edit.movePreservingRanges(node, wrapper_parent, try common.indexOf(wrapper));
         try edit.removeNode(wrapper);
-        for (try childrenToForce(edit, node, command, new_value)) |child| try forceValue(edit, child, command, new_value);
+        return try childrenToForce(edit, node, command, new_value);
     }
+    return &.{};
 }
 
 /// Force the value's browser step before its new parent (see forceValue):

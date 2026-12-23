@@ -1105,7 +1105,7 @@ const html_namespace = "http://www.w3.org/1999/xhtml";
 pub fn cueTextFragment(owner: *runtime.Instance, list: *const CueNode) !*runtime.Instance {
     const fragment = try interfaces.Document.call_createDocumentFragment(owner);
     errdefer dom.node_creation.destroyUninserted(fragment);
-    try appendCueNodes(owner, fragment, list);
+    try appendCueNodes(owner, dom.instance_bridge.getNodeBase(fragment) orelse return error.InvalidStateError, list);
     return fragment;
 }
 
@@ -1122,18 +1122,32 @@ pub fn emptyCueTextFragment(owner: *runtime.Instance) !*runtime.Instance {
     return fragment;
 }
 
-fn appendCueNodes(owner: *runtime.Instance, parent: *runtime.Instance, node: *const CueNode) !void {
-    const parent_base = dom.instance_bridge.getNodeBase(parent) orelse return error.InvalidStateError;
-    for (node.children.items) |child| {
+/// The children of `list`, and all under them, made as DOM nodes under
+/// `fragment`: a loop over a list of the nodes begun, since a cue's text nests
+/// its tags as deep as a page's script writes them (GitHub #796).
+fn appendCueNodes(owner: *runtime.Instance, fragment: *dom.NodeBase, list: *const CueNode) !void {
+    const allocator = owner.ctx.allocator;
+    const Begun = struct { made: *dom.NodeBase, node: *const CueNode, next: usize = 0 };
+    var begun: std.ArrayListUnmanaged(Begun) = .empty;
+    defer begun.deinit(allocator);
+    try begun.append(allocator, .{ .made = fragment, .node = list });
+    while (begun.items.len != 0) {
+        const parent = &begun.items[begun.items.len - 1];
+        if (parent.next == parent.node.children.items.len) {
+            _ = begun.pop();
+            continue;
+        }
+        const child = parent.node.children.items[parent.next];
+        parent.next += 1;
         const made = try cueDomNode(owner, child);
+        const base = dom.instance_bridge.getNodeBase(made) orelse return error.InvalidStateError;
         {
-            const base = dom.instance_bridge.getNodeBase(made) orelse return error.InvalidStateError;
             errdefer if (base.parent_node == null) dom.node_creation.destroyUninserted(made);
-            _ = try dom.mutation.append(base, parent_base);
+            _ = try dom.mutation.append(base, parent.made);
         }
         // The child is in the tree now: a failure below goes with the
         // fragment.
-        if (child.children.items.len != 0) try appendCueNodes(owner, made, child);
+        if (child.children.items.len != 0) try begun.append(allocator, .{ .made = base, .node = child });
     }
 }
 

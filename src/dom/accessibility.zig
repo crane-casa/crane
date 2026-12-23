@@ -427,7 +427,26 @@ pub fn nameFromContent(role_name: []const u8) bool {
     return oneOf(role_name, .{ "button", "cell", "checkbox", "columnheader", "gridcell", "heading", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "radio", "row", "rowheader", "switch", "tab", "tooltip", "treeitem", "html-summary" });
 }
 
-const Walk = struct { relation: bool = false, native_label: bool = false, include_hidden: bool = false, recursive: bool = false };
+const Walk = struct {
+    relation: bool = false,
+    native_label: bool = false,
+    include_hidden: bool = false,
+    recursive: bool = false,
+    /// How many nodes' texts this one is taken for (`max_name_depth`).
+    depth: u16 = 0,
+};
+
+/// How deep a name goes: a node takes no text from one this many levels under
+/// it, each label, caption or relation on the way counted as one. AccName sets
+/// no bound, and its steps are written as a call for each child, so a page's
+/// script could make a name of any depth (GitHub #796). Blink stops after 100
+/// nodes, whatever their depth (third_party/blink/renderer/modules/
+/// accessibility/ax_node_object.cc, TextFromDescendants,
+/// kMaxDescendantsForTextAlternativeComputation), so every name Chrome
+/// computes is within this. Each node also asks its ancestors whether they
+/// hide it: a name without a bound costs the square of its depth.
+const max_name_depth = 256;
+
 const Name = struct {
     allocator: Allocator,
     root: *Instance,
@@ -479,8 +498,13 @@ const Name = struct {
         return false;
     }
 
-    fn collectOwners(self: *Name, node: *Instance) anyerror!void {
-        if (data.of(node) != null and (attribute(node, "aria-owns") != null or custom.attachedInternals(node) != null)) {
+    /// The owners in the tree of `scope`, a host's shadow tree before its
+    /// children. One loop over the links, no frame a level (GitHub #796).
+    fn collectOwners(self: *Name, scope: *Instance) anyerror!void {
+        var walk = @import("tree_helpers.zig").ShadowIncludingWalk.init(bridge.getNodeBase(scope) orelse return);
+        while (walk.next()) |current| {
+            const node = instance(current) orelse continue;
+            if (data.of(node) == null or (attribute(node, "aria-owns") == null and custom.attachedInternals(node) == null)) continue;
             // ARIA #1839: hidden owners cannot relocate children. A target's
             // rendering visibility still follows its DOM ancestry; only its
             // inherited aria-hidden state changes with ownership.
@@ -490,19 +514,16 @@ const Name = struct {
                 try self.owners.put(self.allocator, target, node);
             };
         }
-        if (shadows.rootForHost(node)) |shadow| try self.collectOwners(shadow);
-        const base = bridge.getNodeBase(node) orelse return;
-        var at = base.firstChild();
-        while (at) |current| : (at = current.next_sibling) {
-            if (instance(current)) |element| try self.collectOwners(element);
-        }
     }
 
     fn text(self: *Name, node: *Instance, walk: Walk) anyerror![]const u8 {
         if (node == self.root and walk.native_label) return "";
+        if (walk.depth > max_name_depth) return "";
         const entry = try self.seen.getOrPut(self.allocator, node);
         if (entry.found_existing) return "";
-        return self.alternative(node, walk);
+        var under = walk;
+        under.depth += 1;
+        return self.alternative(node, under);
     }
 
     fn alternative(self: *Name, node: *Instance, walk: Walk) anyerror![]const u8 {
@@ -528,7 +549,7 @@ const Name = struct {
             const targets = try related(self.allocator, node, .labelledby);
             var labelled: std.ArrayList(u8) = .empty;
             for (targets) |target| {
-                const relation_walk: Walk = .{ .relation = true, .include_hidden = try self.hidden(target) };
+                const relation_walk: Walk = .{ .relation = true, .include_hidden = try self.hidden(target), .depth = walk.depth };
                 const text_value = if (target == node) blk: {
                     // AccName 2D example 5 permits one self reference to
                     // obtain its own aria-label without following 2B again.
@@ -695,7 +716,7 @@ const Name = struct {
                     // hidden label", wpt.fyi 4786307730243584,
                     // 4877168468033536; Safari 27.2 names it).
                     if (try self.hidden(label)) continue;
-                    const label_text = try self.text(label, .{ .native_label = true, .relation = walk.relation });
+                    const label_text = try self.text(label, .{ .native_label = true, .relation = walk.relation, .depth = walk.depth });
                     try self.append(&out, label_text, true);
                 }
                 if (std.mem.trim(u8, out.items, spaces).len > 0) return out.items;
@@ -741,13 +762,13 @@ const Name = struct {
             // it unnamed (Chrome and Safari give ""; Firefox names it from
             // the hidden one). Together: Chrome's result.
             if (eq(tag, "table")) if (try firstVisibleChildNamed(self, node, "caption")) |caption| {
-                const value = try self.text(caption, .{ .native_label = true, .relation = walk.relation });
+                const value = try self.text(caption, .{ .native_label = true, .relation = walk.relation, .depth = walk.depth });
                 if (std.mem.trim(u8, value, spaces).len > 0) {
                     return value;
                 }
             };
             if (eq(tag, "fieldset")) if (firstChildNamed(node, "legend")) |legend| if (!try self.hidden(legend)) {
-                const value = try self.text(legend, .{ .native_label = true, .relation = walk.relation });
+                const value = try self.text(legend, .{ .native_label = true, .relation = walk.relation, .depth = walk.depth });
                 if (std.mem.trim(u8, value, spaces).len > 0) {
                     return value;
                 }
@@ -759,7 +780,7 @@ const Name = struct {
             // 157, Firefox 160 and Safari 27.2 all name an <a xlink:title>
             // from it; Blink NativeTextAlternative's SVG branch).
             if (firstChildNamed(node, "title")) |title| {
-                const value = try self.text(title, .{ .native_label = true, .include_hidden = true });
+                const value = try self.text(title, .{ .native_label = true, .include_hidden = true, .depth = walk.depth });
                 if (value.len > 0) return value;
             }
             if (eq(tag, "a") and isSvgElement(node)) {
@@ -776,23 +797,27 @@ const Name = struct {
             const figure = instance(ancestor) orelse continue;
             if (!isHtml(figure) or !eq(localName(figure), "figure")) continue;
             const caption = firstChildNamed(figure, "figcaption") orelse return null;
-            if (try self.otherFlowContent(ancestor, node, caption)) return null;
-            return try self.text(caption, .{ .native_label = true, .relation = walk.relation, .include_hidden = try self.hidden(caption) });
+            if (try otherFlowContent(ancestor, node, caption)) return null;
+            return try self.text(caption, .{ .native_label = true, .relation = walk.relation, .include_hidden = try self.hidden(caption), .depth = walk.depth });
         }
         return null;
     }
 
-    fn otherFlowContent(self: *Name, base: *NodeBase, image: *Instance, caption: *Instance) anyerror!bool {
-        var at = base.firstChild();
-        while (at) |current| : (at = current.next_sibling) {
-            const node = instance(current) orelse continue;
-            if (node == image or node == caption) continue;
-            if (current.node_type == NodeBase.TEXT_NODE or current.node_type == NodeBase.CDATA_SECTION_NODE) {
-                var value = try interfaces.CharacterData.get_data(node);
-                defer value.deinit(node.ctx.allocator);
-                if (std.mem.trim(u8, value.asSlice(), spaces).len > 0) return true;
-            } else if (isFlowWithinFigure(node)) return true;
-            if (try self.otherFlowContent(current, image, caption)) return true;
+    /// Whether the figure `base` holds flow content besides `image` and
+    /// `caption` and what is in them. One loop, no frame a level (GitHub #796).
+    fn otherFlowContent(base: *NodeBase, image: *Instance, caption: *Instance) anyerror!bool {
+        var at = nextUnder(base, base, .into);
+        while (at) |current| {
+            const node = instance(current);
+            const left_out = node == null or node == image or node == caption;
+            if (!left_out) {
+                if (current.node_type == NodeBase.TEXT_NODE or current.node_type == NodeBase.CDATA_SECTION_NODE) {
+                    var value = try interfaces.CharacterData.get_data(node.?);
+                    defer value.deinit(node.?.ctx.allocator);
+                    if (std.mem.trim(u8, value.asSlice(), spaces).len > 0) return true;
+                } else if (isFlowWithinFigure(node.?)) return true;
+            }
+            at = nextUnder(base, current, if (left_out) .past else .into);
         }
         return false;
     }
@@ -868,7 +893,7 @@ const Name = struct {
                 if (visitor.multiple) {
                     if (!(try interfaces.HTMLOptionElement.get_selected(option))) return;
                 } else if (visitor.selected_index < 0 or index != @as(usize, @intCast(visitor.selected_index))) return;
-                const value = try visitor.name.text(option, .{ .recursive = true, .relation = visitor.walk.relation, .include_hidden = visitor.walk.include_hidden });
+                const value = try visitor.name.text(option, .{ .recursive = true, .relation = visitor.walk.relation, .include_hidden = visitor.walk.include_hidden, .depth = visitor.walk.depth });
                 try visitor.name.append(visitor.out, value, true);
             }
         };
@@ -882,16 +907,31 @@ const Name = struct {
         try @import("html").forms.options.forEach(select, &visitor, Visitor.visit);
     }
 
+    /// The text of each selected option under `node`, but for one in another.
     fn selectedOptions(self: *Name, node: *Instance, out: *std.ArrayList(u8), walk: Walk) anyerror!void {
         const base = bridge.getNodeBase(node) orelse return;
-        var at = base.firstChild();
-        while (at) |current| : (at = current.next_sibling) if (instance(current)) |element| {
-            if (eq(try role(self.allocator, element, self.options), "option") and std.ascii.eqlIgnoreCase(attribute(element, "aria-selected") orelse "", "true")) {
-                try self.append(out, try self.text(element, .{ .recursive = true, .relation = walk.relation, .include_hidden = walk.include_hidden }), true);
-            } else try self.selectedOptions(element, out, walk);
-        };
+        var at = nextUnder(base, base, .into);
+        while (at) |current| {
+            const element = instance(current);
+            const selected = element != null and eq(try role(self.allocator, element.?, self.options), "option") and
+                std.ascii.eqlIgnoreCase(attribute(element.?, "aria-selected") orelse "", "true");
+            if (selected) try self.append(out, try self.text(element.?, .{ .recursive = true, .relation = walk.relation, .include_hidden = walk.include_hidden, .depth = walk.depth }), true);
+            at = nextUnder(base, current, if (selected or element == null) .past else .into);
+        }
     }
 };
+
+/// The node after `node` in tree order under `root`: under it first, or `past`
+/// everything under it.
+fn nextUnder(root: *NodeBase, node: *NodeBase, way: enum { into, past }) ?*NodeBase {
+    if (way == .into) return @import("refcount.zig").nextInTree(root, node);
+    var current = node;
+    while (current != root) {
+        if (current.next_sibling) |sibling| return sibling;
+        current = current.parent_node orelse return null;
+    }
+    return null;
+}
 
 /// A Text's characters with its parent element's text-transform applied:
 /// each Text maps its own code points, capitalize at each word start within

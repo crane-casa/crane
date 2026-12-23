@@ -336,7 +336,7 @@ pub fn extractKeyOwned(
             if (multi_entry) {
                 return convertToMultiEntryKeyOwned(allocator, v);
             } else {
-                return convertToKeyOwned(allocator, v);
+                return convertToKeyOwned(allocator, v, 0);
             }
         },
     }
@@ -346,8 +346,9 @@ pub fn extractKeyOwned(
 /// https://w3c.github.io/IndexedDB/#convert-a-value-to-a-key
 ///
 /// This creates deep copies of string/binary data and properly allocates
-/// array keys so the resulting key owns all its data.
-fn convertToKeyOwned(allocator: std.mem.Allocator, value: ExtractedValue) IDBError!OwnedExtractionResult {
+/// array keys so the resulting key owns all its data. `arrays`: how many
+/// arrays the value is in (key.max_nesting).
+fn convertToKeyOwned(allocator: std.mem.Allocator, value: ExtractedValue, arrays: usize) IDBError!OwnedExtractionResult {
     return switch (value) {
         .number => |n| {
             // NaN is invalid
@@ -358,6 +359,7 @@ fn convertToKeyOwned(allocator: std.mem.Allocator, value: ExtractedValue) IDBErr
         .string => |s| .{ .key = try IDBKey.stringOwned(allocator, s) },
         .binary => |b| .{ .key = try IDBKey.binaryOwned(allocator, b) },
         .array => |arr| {
+            if (arrays >= key_mod.max_nesting) return .invalid;
             // Convert array elements to owned keys
             var keys: std.ArrayListUnmanaged(IDBKey) = .empty;
             errdefer {
@@ -368,7 +370,7 @@ fn convertToKeyOwned(allocator: std.mem.Allocator, value: ExtractedValue) IDBErr
             }
 
             for (arr) |elem| {
-                const result = try convertToKeyOwned(allocator, elem);
+                const result = try convertToKeyOwned(allocator, elem, arrays + 1);
                 switch (result) {
                     .key => |k| {
                         var child = k;
@@ -413,7 +415,7 @@ fn convertToMultiEntryKeyOwned(allocator: std.mem.Allocator, value: ExtractedVal
             }
 
             for (arr) |elem| {
-                const result = try convertToKeyOwned(allocator, elem);
+                const result = try convertToKeyOwned(allocator, elem, 1);
                 switch (result) {
                     .key => |k| {
                         // Skip duplicates
@@ -448,7 +450,7 @@ fn convertToMultiEntryKeyOwned(allocator: std.mem.Allocator, value: ExtractedVal
         },
         else => {
             // Non-arrays use regular conversion
-            return convertToKeyOwned(allocator, value);
+            return convertToKeyOwned(allocator, value, 0);
         },
     }
 }

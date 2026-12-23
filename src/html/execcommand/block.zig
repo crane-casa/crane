@@ -215,20 +215,18 @@ pub fn lastIsAncestorOf(list: []const *Instance, node: *Instance) bool {
 
 /// Whether `node` has an editable descendant.
 pub fn hasEditableDescendants(node: *Instance) !bool {
-    var child = try common.firstChild(node);
-    while (child) |c| : (child = try common.nextSibling(c)) {
+    var at = try common.nextWithin(node, node, .into);
+    while (at) |c| : (at = try common.nextWithin(node, c, .into)) {
         if (try common.isEditable(c)) return true;
-        if (try hasEditableDescendants(c)) return true;
     }
     return false;
 }
 
 /// Whether `node` is an ancestor of a prohibited paragraph child.
 pub fn isAncestorOfProhibitedParagraphChild(node: *Instance) !bool {
-    var child = try common.firstChild(node);
-    while (child) |c| : (child = try common.nextSibling(c)) {
+    var at = try common.nextWithin(node, node, .into);
+    while (at) |c| : (at = try common.nextWithin(node, c, .into)) {
         if (try common.isProhibitedParagraphChild(c)) return true;
-        if (try isAncestorOfProhibitedParagraphChild(c)) return true;
     }
     return false;
 }

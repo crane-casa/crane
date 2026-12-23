@@ -71,10 +71,6 @@ noinline fn flushSlotsOfHost(host: *NodeBase) void {
     inspector_probes.flushSlotDistribution(shadow_root, false);
 }
 
-/// Guard against a cycle in parent pointers turning dispatch into a hang.
-/// No real tree is anywhere near this deep.
-pub const max_event_path_length: usize = 8192;
-
 /// What the path depends on besides the target and the event's state.
 pub const Input = struct {
     /// The event's type: Document's get the parent returns null for "load".
@@ -325,7 +321,6 @@ pub fn build(state: *EventState, path: *DispatchPath, target: *runtime.Instance,
 
     // Step 6.9: "While parent is non-null".
     while (walk.parentOf(current, current_node)) |parent| {
-        if (path.len >= max_event_path_length) break;
         var slot_in_closed_tree = false;
         switch (parent.move) {
             .tree => {},

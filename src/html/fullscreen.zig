@@ -304,11 +304,7 @@ fn containerOf(document: *Instance) ?*Instance {
 /// `document`'s node navigable's top-level traversable's active document.
 fn topLevelDocumentOf(document: *Instance) *Instance {
     var current = document;
-    var depth: usize = 0;
-    while (depth < 64) : (depth += 1) {
-        const container = containerOf(current) orelse return current;
-        current = nodeDocumentOf(container) orelse return current;
-    }
+    while (containerOf(current)) |container| current = nodeDocumentOf(container) orelse return current;
     return current;
 }
 
@@ -435,7 +431,7 @@ fn requestInParallel(this: *Instance, pending_doc: *Instance, payload: *RequestP
     try elements.append(this.ctx.allocator, .{});
     elements.items[0].take(this);
     var last = this;
-    while (elements.items.len < 64) {
+    while (true) {
         const doc = nodeDocumentOf(last) orelse break;
         const container = containerOf(doc) orelse break;
         try elements.append(this.ctx.allocator, .{});
@@ -634,7 +630,7 @@ fn collectDocumentsToUnfullscreen(doc: *Instance) std.ArrayListUnmanaged(*Instan
     var docs: std.ArrayListUnmanaged(*Instance) = .empty;
     docs.append(allocator, doc) catch return docs;
     // 2. "While true:"
-    while (docs.items.len < 64) {
+    while (true) {
         // 1. "Let lastDoc be docs's last document."
         const last_doc = docs.items[docs.items.len - 1];
         // 2. "Assert: lastDoc's fullscreen element is not null."
@@ -648,8 +644,8 @@ fn collectDocumentsToUnfullscreen(doc: *Instance) std.ArrayListUnmanaged(*Instan
         if (layer.ofDocument(container_doc, false) catch null) |state| {
             if (state.fullscreenEntry(container)) |entry| if (entry.iframe_fullscreen) break;
         }
-        // 7. "Append container's node document to docs."
-        if (contains(docs.items, container_doc)) break;
+        // 7. "Append container's node document to docs." No document is there
+        // already: each is the one its last one's navigable is in.
         docs.append(allocator, container_doc) catch break;
     }
     // 3. "Return docs."
@@ -765,8 +761,7 @@ fn fullscreenLeafOf(top: *Instance) ?*Instance {
     var element = fullscreenElementOf(current) orelse return null;
     var descendants = dom.navigables.inclusiveDescendantDocuments(top, top.ctx.allocator);
     defer descendants.deinit(top.ctx.allocator);
-    var depth: usize = 0;
-    outer: while (depth < 64) : (depth += 1) {
+    outer: while (true) {
         for (descendants.items) |entry| {
             if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation) continue;
             if (entry.document == current) continue;

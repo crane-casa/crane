@@ -378,11 +378,7 @@ fn referrerMetadataName(element: *runtime.Instance) void {
 /// Whether `node`'s root is a document: it is in a document tree.
 fn inDocumentTree(node: *NodeBase) bool {
     var root = node;
-    var depth: usize = 0;
-    while (root.parent_node) |parent| : (depth += 1) {
-        if (depth > 4096) return false;
-        root = parent;
-    }
+    while (root.parent_node) |parent| root = parent;
     return root.node_type == 9;
 }
 
