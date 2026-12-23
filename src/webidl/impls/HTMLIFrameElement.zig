@@ -470,9 +470,12 @@ fn createDocumentForIframe(runtime_ctx_ptr: ?*anyopaque, browsing_ctx_ptr: *html
         dom_module.document_browsing_context.setWindow(document_instance, window_instance);
         // An initial about:blank document (navigation 0), or the empty
         // document of a commit with no realm to parse in: committed, then
-        // the host's document-start scripts.
+        // the host's document-start scripts, for which a frame's initial
+        // about:blank waits. A popup's does not: open() is about to give its
+        // Window to script.
         reportCommitted(browsing_ctx_ptr, document_instance, "text/html");
-        runDocumentStart(browsing_ctx_ptr, document_instance);
+        const initial = if (integrationOfBrowsingContext(browsing_ctx_ptr)) |integration| integration.committing_kind == .initialization else false;
+        runDocumentStart(browsing_ctx_ptr, document_instance, initial and browsing_ctx_ptr.parent != null);
     }
 
     return document_instance;
@@ -666,7 +669,7 @@ fn createNavigationDocument(
         // before its parser runs: the navigation observer's `committed`,
         // then the host's document-start scripts.
         reportCommitted(browsing_ctx_ptr, document_instance, content_type);
-        runDocumentStart(browsing_ctx_ptr, document_instance);
+        runDocumentStart(browsing_ctx_ptr, document_instance, false);
     } else {
         log.debug("[createNavigationDocument] BC={*} WARNING: No active window, document {*} will NOT be linked!", .{ browsing_ctx_ptr, document_instance });
     }
@@ -5865,19 +5868,25 @@ fn reportCommitted(browsing_context: *html_core.BrowsingContext, document: *runt
 /// Window realm is set up and whose parser has not run - Blink's
 /// probe::DidCreateMainWorldContext point (document_start.zig). They may run
 /// script: what they change, the commit goes on with.
-fn runDocumentStart(browsing_context: *html_core.BrowsingContext, document: *runtime.Instance) void {
+///
+/// `wait`: a frame's initial about:blank, which most often is one that no
+/// script ever sees (BrowsingContext.waiting_start; GitHub #887).
+fn runDocumentStart(browsing_context: *html_core.BrowsingContext, document: *runtime.Instance, wait: bool) void {
     const list = browsing_context.navigables orelse return;
     if (list.document_start == null) return;
     const integration = integrationOfBrowsingContext(browsing_context);
     const navigation_id: u64 = if (integration) |i| i.committing_navigation_id else 0;
     const url: []const u8 = if (navigation_id != 0) (if (integration.?.loaded_url) |u| u else "about:blank") else "about:blank";
-    html_core.navigation.document_start.run(list, .{
+    const start: html_core.navigation.document_start.Start = .{
         .navigable_id = browsing_context.id,
         .navigation_id = navigation_id,
         .realm = @ptrCast(document.ctx),
         .document = .{ .document = document, .generation = runtime.SlabAllocator.generationOf(document) },
         .url = url,
-    });
+    };
+    if (wait) {
+        browsing_context.waiting_start = start;
+    } else html_core.navigation.document_start.run(list, start);
 }
 
 /// html_core.navigation.observer `committed` for a document the back/forward
@@ -7827,9 +7836,16 @@ const InitialAboutBlank = struct {
         };
     }
 
-    /// Whether the frame is there still, for its load event steps.
-    fn load(self: InitialAboutBlank) bool {
-        return document_lifecycle.loadInitialAboutBlank(self.document orelse return true);
+    /// Whether the frame is there still, for its load event steps. The host's
+    /// document-start scripts, which waited to know that the frame stays
+    /// here, come first (BrowsingContext.waiting_start).
+    fn load(self: InitialAboutBlank, integration: *IFrameIntegration) bool {
+        const document = self.document orelse return true;
+        if (integration.browsing_context) |bc| if (bc.waiting_start != null) {
+            bc.startWaitingDocument();
+            if ((self.had_engine and !self.realm.?.hasEngine()) or runtime.SlabAllocator.generationOf(document) != self.generation) return false;
+        };
+        return document_lifecycle.loadInitialAboutBlank(document);
     }
 
     fn show(self: InitialAboutBlank) void {
@@ -8345,7 +8361,7 @@ fn processIframeAttributes(element: *runtime.Instance, initial_insertion: bool) 
     if (navigate_steps.matchesAboutBlank(url) and initial_insertion and internal.integration.staysOnInitialDocument()) {
         settleInsertionAboutBlank(internal.integration, url);
         const initial = InitialAboutBlank.of(internal.integration);
-        if (!initial.load()) return;
+        if (!initial.load(internal.integration)) return;
         runIframeLoadEventSteps(element);
         initial.show();
         return;
@@ -8674,7 +8690,7 @@ fn processFrameAttributes(element: *runtime.Instance, integration: *IFrameIntegr
     if (navigate_steps.matchesAboutBlank(url) and initial_insertion and integration.staysOnInitialDocument()) {
         settleInsertionAboutBlank(integration, url);
         const initial = InitialAboutBlank.of(integration);
-        if (!initial.load()) return;
+        if (!initial.load(integration)) return;
         dom_module.navigables.containerLoadEventSteps(element, integration);
         initial.show();
         return;
@@ -8947,6 +8963,9 @@ pub fn get_contentWindow(instance: *runtime.Instance) anyerror!?typedefs.WindowP
             // the child's Window: a host announces its context now
             // (BrowsingContext.touchedByScript).
             if (internal.integration.browsing_context) |bc| bc.touchedByScript();
+            // The host's script that this may have run (BrowsingContext.
+            // waiting_start) can take the frame away.
+            if (internal.integration.state == .discarded) return null;
             // WindowProxy typedef is *runtime.Instance
             return window;
         }

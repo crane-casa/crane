@@ -48,6 +48,8 @@ pub const State = struct {
     /// Page.addScriptToEvaluateOnNewDocument's scripts, in the order added.
     scripts: std.ArrayListUnmanaged(Script) = .empty,
     next_script: u64 = 1,
+    /// Where they ran (`Started`), by navigable.
+    started: std.ArrayListUnmanaged(Started) = .empty,
     /// Page.navigate calls waiting for their navigation to be ready to
     /// commit (or to end).
     pending: std.ArrayListUnmanaged(Pending) = .empty,
@@ -76,6 +78,16 @@ const Script = struct {
     source: []u8,
     /// OWNED; null: the main world.
     world_name: ?[]u8,
+};
+
+/// The Window of a navigable that the session's new-document scripts ran in last, and the last of them that did. A page that
+/// takes over the Window of the about:blank before it has had them (GitHub #887): Blink runs them as it makes a main world's
+/// context, once (InspectorPageAgent::DidCreateMainWorldContext). A script added since then has not.
+const Started = struct {
+    navigable: u64,
+    /// By its slab generation.
+    window: u64,
+    through: u64,
 };
 
 const Pending = struct {
@@ -207,6 +219,7 @@ pub fn sessionEnded(session: *PageSession) void {
     const s = state(session);
     for (s.scripts.items) |script| freeScript(session.allocator, script);
     s.scripts.deinit(session.allocator);
+    s.started.deinit(session.allocator);
     for (s.pending.items) |pending| pending.reply.drop();
     s.pending.deinit(session.allocator);
     for (s.deferred.items) |d| session.allocator.free(d.url);
@@ -835,6 +848,10 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
         .aborted => return answerPending(session, milestone.navigation_id, .network_error, "net::ERR_ABORTED"),
         .navigable_destroyed => {
             if (frames.of(session.browser.?)) |f| f.forget(navigable);
+            for (s.started.items, 0..) |started, i| if (started.navigable == navigable) {
+                _ = s.started.swapRemove(i);
+                break;
+            };
             if (s.enabled and navigable != session.tab and frames.inTab(session, navigable)) {
                 const frame_id = session.frameId(navigable);
                 session.emit(P.frameDetached, .{ .frameId = frame_id.slice(), .reason = .remove });
@@ -984,12 +1001,44 @@ fn answerPending(session: *PageSession, navigation_id: u64, outcome: @import("ht
 // ============================================================================
 
 /// Run the session's new-document scripts in the document whose main world
-/// realm is `main`, each in its world.
+/// realm is `main`, each in its world, and once in each Window (`Started`).
 fn runNewDocumentScriptsIn(session: *PageSession, bc: *frames.BrowsingContext, main: runtime.Context) void {
-    for (state(session).scripts.items) |script| runScript(session, bc, main, script);
+    const s = state(session);
+    // A frame that stays at its initial about:blank: its context is made
+    // known before a script runs in it, as Blink's is.
+    if (bc.inspector_pending) {
+        bc.inspector_pending = false;
+        contexts.registerNavigable(session, bc);
+    }
+    const had = startedThrough(session, bc);
+    noteStarted(session, bc, s.next_script - 1);
+    for (s.scripts.items) |script| if (script.identifier > had) runScript(session, bc, main, script);
+}
+
+/// The last of the session's new-document scripts that ran in `bc`'s Window, by its identifier; 0 when none did.
+fn startedThrough(session: *PageSession, bc: *frames.BrowsingContext) u64 {
+    const window = frames.windowOf(bc) orelse return 0;
+    const generation = runtime.SlabAllocator.generationOf(window);
+    for (state(session).started.items) |started| if (started.navigable == bc.id and started.window == generation) return started.through;
+    return 0;
+}
+
+/// They have run there up to `through`. Out of memory forgets it: a page that takes the Window over has them again.
+fn noteStarted(session: *PageSession, bc: *frames.BrowsingContext, through: u64) void {
+    const window = frames.windowOf(bc) orelse return;
+    const s = state(session);
+    const now: Started = .{ .navigable = bc.id, .window = runtime.SlabAllocator.generationOf(window), .through = through };
+    for (s.started.items) |*started| if (started.navigable == bc.id) {
+        started.* = now;
+        return;
+    };
+    s.started.append(session.allocator, now) catch {};
 }
 
 fn runScriptInTree(session: *PageSession, bc: *frames.BrowsingContext, script: Script) void {
+    // It runs with the others in a frame whose scripts wait (BrowsingContext.waiting_start).
+    if (bc.waiting_start != null) return;
+    if (startedThrough(session, bc) + 1 == script.identifier) noteStarted(session, bc, script.identifier);
     if (frames.mainRealmOf(bc)) |main| runScript(session, bc, main, script);
     for (bc.children.items) |child| {
         if (child.is_closed or child.active_window == null) continue;
