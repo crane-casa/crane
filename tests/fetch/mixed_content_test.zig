@@ -33,13 +33,11 @@ test "mixed content: URL authentication is not a scheme prefix test" {
     }
 }
 
-test "mixed content: any authenticated ancestor prohibits mixed security contexts" {
-    const allocator = std.testing.allocator;
-    try std.testing.expect(try mixed.doesSettingsProhibitMixedSecurityContexts(allocator, "https://child.test", &.{"http://parent.test"}));
-    try std.testing.expect(try mixed.doesSettingsProhibitMixedSecurityContexts(allocator, "null", &.{ "null", "https://parent.test" }));
-    try std.testing.expect(try mixed.doesSettingsProhibitMixedSecurityContexts(allocator, "http://127.0.0.1", &.{}));
-    try std.testing.expect(!try mixed.doesSettingsProhibitMixedSecurityContexts(allocator, "null", &.{}));
-    try std.testing.expect(!try mixed.doesSettingsProhibitMixedSecurityContexts(allocator, "http://child.test", &.{ "null", "http://parent.test" }));
+test "mixed content: an origin restricts it by its scheme, however trustworthy it is" {
+    try std.testing.expect(mixed.originRestrictsMixedContent("https://example.test"));
+    try std.testing.expect(mixed.originRestrictsMixedContent("https://127.0.0.1:8443"));
+    inline for (.{ "http://example.test", "http://localhost", "http://127.0.0.1", "file://", "null", "" }) |origin|
+        try std.testing.expect(!mixed.originRestrictsMixedContent(origin));
 }
 
 test "mixed content: upgradeable destinations preserve URL components and normalized ports" {
