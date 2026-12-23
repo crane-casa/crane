@@ -10,7 +10,7 @@ const helpers = @import("edges_node_holders_helpers.zig");
 /// padding of 10 and 20 and a border of 5.
 const script =
     \\document.body.style = 'margin:0;font:10px/12px monospace';
-    \\globalThis.sets = { flow: 'width height margin-top margin-right margin-bottom margin-left padding-top padding-right padding-bottom padding-left', inset: 'top right bottom left' };
+    \\globalThis.sets = { flow: 'width height margin-top margin-right margin-bottom margin-left padding-top padding-right padding-bottom padding-left', sides: 'top right bottom left' };
     \\globalThis.read = (markup, names, pseudo) => {
     \\  document.body.innerHTML = '<div style="position:relative;width:400px;height:200px;padding:10px 20px;border:5px solid">' + markup + '</div>';
     \\  const style = getComputedStyle(document.getElementById('t'), pseudo);
@@ -66,26 +66,26 @@ test "the size, margins and paddings of a box are used values in px (CSSOM 9; Gi
         .{ "<div id=t style='width:33.333%;margin-left:7.77%'></div>", "width margin-left", "133.332px | 31.08px" },
         .{ "<div id=t style='width:50%;height:20px;margin:10%;padding:1%'></div>", "inline-size block-size margin-inline-start margin-block-end padding-inline-end padding-block-start", "200px | 20px | 40px | 40px | 4px | 4px" },
         .{ "<table id=t style='width:50%;margin:auto'><tr><td>a</table>", "width margin-left", "200px | 100px" },
-        .{ "<div id=t style='top:10%;left:25%'></div>", "inset", "10% | auto | auto | 25%" },
+        .{ "<div id=t style='top:10%;left:25%'></div>", "sides", "10% | auto | auto | 25%" },
     }, "null");
 }
 
 test "the insets of a positioned box are used values, against the padding box, the content box or the scroller they are measured in" {
     try expectValues(&.{
-        .{ "<div id=t style='position:relative;top:10%;left:25%'></div>", "inset", "20px | -100px | -20px | 100px" },
-        .{ "<div id=t style='position:relative;bottom:10%;right:25%'></div>", "inset", "-20px | 100px | 20px | -100px" },
-        .{ "<div id=t style='position:relative;top:10%;left:25%;bottom:50%;right:7px'></div>", "inset", "20px | 7px | 100px | 100px" },
-        .{ "<div id=t style='position:relative'></div>", "inset", "0px | 0px | 0px | 0px" },
-        .{ "<div><div id=t style='position:relative;top:10%;height:20px'></div></div>", "inset", "0px | 0px | 0px | 0px" },
-        .{ "<div id=t style='position:absolute;top:10%;left:25%;width:10px;height:10px'></div>", "inset", "22px | 320px | 188px | 110px" },
-        .{ "<div id=t style='position:absolute;top:10%;left:25%;width:10px;height:10px;margin:5%'></div>", "inset flow", "22px | 276px | 144px | 110px | 10px | 10px | 22px | 22px | 22px | 22px | 0px | 0px | 0px | 0px" },
-        .{ "<div id=t style='position:absolute'></div>", "inset", "10px | 420px | 210px | 20px" },
-        .{ "<div id=t style='position:absolute;inset:10% 5%'></div>", "inset width height", "22px | 22px | 22px | 22px | 396px | 176px" },
-        .{ "<div id=t style='position:absolute;inset:10% 5%;width:10px;height:10px'></div>", "inset", "22px | 22px | 22px | 22px" },
-        .{ "<div id=t style='position:absolute;inset:0;width:100px;height:50px;margin:auto'></div>", "inset margin-top margin-left margin-right", "0px | 0px | 0px | 0px | 85px | 170px | 170px" },
-        .{ "<span id=t style='position:relative;top:50%;left:75%'>X</span>", "inset", "100px | -300px | -100px | 300px" },
-        .{ "<div style='overflow:hidden;width:200px;height:100px;padding:10px'><div id=t style='position:sticky;top:10%;left:25%'></div></div>", "inset", "10px | auto | auto | 50px" },
-        .{ "<div id=t style='position:sticky;left:auto;right:7px'></div>", "inset", "auto | 7px | auto | auto" },
+        .{ "<div id=t style='position:relative;top:10%;left:25%'></div>", "sides", "20px | -100px | -20px | 100px" },
+        .{ "<div id=t style='position:relative;bottom:10%;right:25%'></div>", "sides", "-20px | 100px | 20px | -100px" },
+        .{ "<div id=t style='position:relative;top:10%;left:25%;bottom:50%;right:7px'></div>", "sides", "20px | 7px | 100px | 100px" },
+        .{ "<div id=t style='position:relative'></div>", "sides", "0px | 0px | 0px | 0px" },
+        .{ "<div><div id=t style='position:relative;top:10%;height:20px'></div></div>", "sides", "0px | 0px | 0px | 0px" },
+        .{ "<div id=t style='position:absolute;top:10%;left:25%;width:10px;height:10px'></div>", "sides", "22px | 320px | 188px | 110px" },
+        .{ "<div id=t style='position:absolute;top:10%;left:25%;width:10px;height:10px;margin:5%'></div>", "sides flow", "22px | 276px | 144px | 110px | 10px | 10px | 22px | 22px | 22px | 22px | 0px | 0px | 0px | 0px" },
+        .{ "<div id=t style='position:absolute'></div>", "sides", "10px | 420px | 210px | 20px" },
+        .{ "<div id=t style='position:absolute;inset:10% 5%'></div>", "sides width height", "22px | 22px | 22px | 22px | 396px | 176px" },
+        .{ "<div id=t style='position:absolute;inset:10% 5%;width:10px;height:10px'></div>", "sides", "22px | 22px | 22px | 22px" },
+        .{ "<div id=t style='position:absolute;inset:0;width:100px;height:50px;margin:auto'></div>", "sides margin-top margin-left margin-right", "0px | 0px | 0px | 0px | 85px | 170px | 170px" },
+        .{ "<span id=t style='position:relative;top:50%;left:75%'>X</span>", "sides", "100px | -300px | -100px | 300px" },
+        .{ "<div style='overflow:hidden;width:200px;height:100px;padding:10px'><div id=t style='position:sticky;top:10%;left:25%'></div></div>", "sides", "10px | auto | auto | 50px" },
+        .{ "<div id=t style='position:sticky;left:auto;right:7px'></div>", "sides", "auto | 7px | auto | auto" },
     }, "null");
 }
 
@@ -130,7 +130,7 @@ test "a percentage height is of the block around an anonymous box and around an 
         .{ "x<img id=t style='height:50%;width:10px'><p></p>", "height", "100px" },
         .{ "x<i id=t style='display:inline-block;height:50%'></i><p></p>", "height", "100px" },
         .{ "<span><b><div id=t style='height:50%'></div></b></span>", "height", "100px" },
-        .{ "<span><div id=t style='position:relative;top:50%'></div></span>", "inset", "100px | 0px | -100px | 0px" },
+        .{ "<span><div id=t style='position:relative;top:50%'></div></span>", "sides", "100px | 0px | -100px | 0px" },
     }, "null");
 }
 

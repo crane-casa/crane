@@ -62,10 +62,11 @@ fn fullscreenStyles() !void {
     html.user_activation.notifyActivation(document(page));
     try page.run("frame.requestFullscreen()");
     try pumpUntil(page, "changed === 1 && document.fullscreenElement === frame", 400);
-    // Fullscreen 5.2's values, every !important one, the object-fit default,
+    // Fullscreen 5.2's values, every !important one (100% of the viewport wide
+    // and high, used values), the object-fit default,
     // and iframe:fullscreen's border and padding.
     try expectValue(page, "styleOf(frame)", "position=fixed;top=0px;right=0px;bottom=0px;left=0px;margin-top=0px;box-sizing=border-box;min-width=0px;max-width=none;" ++
-        "min-height=0px;max-height=none;width=100%;height=100%;transform=none;object-fit=contain;border-top-style=none;padding-top=0px");
+        "min-height=0px;max-height=none;width=1024px;height=768px;transform=none;object-fit=contain;border-top-style=none;padding-top=0px");
     try expectValue(page, "getComputedStyle(frame, '::backdrop').backgroundColor", "rgb(0, 0, 0)");
     try std.testing.expect(dom.style.engine.matchesFullscreenSheet(document(page)));
     // An author rule loses to the !important ones and wins over object-fit.
