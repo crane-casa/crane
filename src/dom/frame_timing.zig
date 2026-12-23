@@ -561,10 +561,10 @@ pub fn recordTaskStartTimeFound(document: *Instance, unsafe_task_start_ns: i64) 
 /// `unsafe_task_end_ns` and `document` - HTML 8.1.7.3 step 4.4, for a task
 /// whose document is `document`. `rendering_expected`: the user agent
 /// believes updating the rendering of `document`'s node navigable would have
-/// a visible effect - a frame is armed or its rendering task queued (the
-/// window event loop knows: src/browser/event_loop.zig `frameArmed`); with
-/// none, the frame ends with the task (step 7). Read-only when no frame
-/// timing info is active.
+/// a visible effect - its tab has a frame armed or its rendering task queued
+/// (src/browser/rendering.zig `renderingExpectedOf`); with none, the frame
+/// ends with the task (step 7). Read-only when no frame timing info is
+/// active.
 pub fn recordTaskEndTime(document: *Instance, unsafe_task_end_ns: i64, rendering_expected: bool) void {
     const state = runtime.BrowserScope.ofInstance(document).existingTable(.frame_timing, State) orelse return;
     if (state.active.items.len == 0) return;
