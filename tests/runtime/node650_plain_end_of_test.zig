@@ -141,34 +141,46 @@ test "node650: a level with a block of its own answers for an object that never 
     var block: BlockInternal = .{};
     state.own._internal = &block;
     try testing.expect(!try ends(Blocked, &state));
+    // Of a level above it too: the block is what the chain frees.
+    const Above = runtime.FlattenedState(Blocked, &.{}, Own(DerivedInternal));
+    var above = std.mem.zeroes(Above);
+    try testing.expect(try ends(Above, &above));
+    above.base.own._internal = &block;
+    try testing.expect(!try ends(Above, &above));
+    above.base.own._internal = null;
+    above._embedded.kept = 1;
+    try testing.expect(!try ends(Above, &above));
     const Mixin = struct { list: ?*runtime.Instance = null };
     try testing.expectEqual(null, vtableOf(runtime.FlattenedState(RootState, &.{Mixin}, Own(EmptyInternal))).ends_plainly);
 }
 
-test "node650: a counted type is its counts', and is never asked" {
-    const TargetInternal = struct {
-        pub const embedded_in_state = true;
-        pub const may_be_absent = true;
-        listeners: usize = 0,
+/// What `runtime.HoldsNothing` answers for: values, a text that is another's, and what its impl keeps in the State.
+const ValuesInternal = struct {
+    pub const embedded_in_state = true;
+    limit: f64 = 0,
+    at: ?u32 = null,
+    corners: [2]struct { x: f64, y: f64 } = @splat(.{ .x = 0, .y = 0 }),
 
-        pub fn endsPlainly(_: anytype) bool {
-            return true;
-        }
-    };
-    const NodeInternal = struct {
-        pub const embedded_in_state = true;
-        pub const omits_base_state = true;
-        pub const LiveBits = u8;
-        live: u8 = 0,
+    pub const endsPlainly = runtime.HoldsNothing(&.{"label"}).endsPlainly;
+};
+/// One whose impl keeps a block now and then, beside values.
+const SeldomInternal = struct {
+    extra: u32 = 0,
 
-        pub fn liveBits(self: *@This()) *u8 {
-            return &self.live;
-        }
+    pub const endsPlainly = runtime.HoldsNothing(&.{}).endsPlainly;
+};
 
-        pub fn endsPlainly(_: anytype) bool {
-            return true;
-        }
-    };
-    const TargetState = runtime.FlattenedState(null, &.{}, Own(TargetInternal));
-    try testing.expectEqual(null, vtableOf(runtime.FlattenedState(TargetState, &.{}, Own(NodeInternal))).ends_plainly);
+test "node650: a level of values holds nothing, whatever they are" {
+    const Kind = enum { one, two };
+    const Values = runtime.FlattenedState(null, &.{}, struct { label: []const u8 = "", ratio: f64 = 0, kind: Kind = .one, on: bool = false, _internal: ?*ValuesInternal = null });
+    var values = std.mem.zeroes(Values);
+    values.own = .{ .label = "somebody else's", .ratio = 3, .kind = .two, .on = true };
+    values._embedded = .{ .limit = 5, .at = 7 };
+    try testing.expect(try ends(Values, &values));
+    const Seldom = runtime.FlattenedState(Values, &.{}, struct { count: u32 = 0, _internal: ?*SeldomInternal = null });
+    var seldom = std.mem.zeroes(Seldom);
+    try testing.expect(try ends(Seldom, &seldom));
+    var extra: SeldomInternal = .{};
+    seldom.own._internal = &extra;
+    try testing.expect(!try ends(Seldom, &seldom));
 }

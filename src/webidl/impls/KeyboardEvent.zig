@@ -30,7 +30,8 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const event_construction = @import("dom").event_construction;
+const dom = @import("dom");
+const event_construction = dom.event_construction;
 const KeyboardEvent = interfaces.KeyboardEvent;
 
 pub const State = KeyboardEvent.State;
@@ -41,15 +42,15 @@ pub const ImplError = error{
 
 /// The event's modifier state and its getModifierState(), shared with
 /// MouseEvent (dom.modifier_state, where the per-key browser majority is).
-const modifier_state = @import("dom").modifier_state;
+const modifier_state = dom.modifier_state;
 const Modifier = modifier_state.Modifier;
 
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
-    /// Owned.
-    key: []u8 = &.{},
-    /// Owned.
-    code: []u8 = &.{},
+    /// Kept by value in this interface's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
+
+    key: dom.KeptText = .{},
+    code: dom.KeptText = .{},
     location: u32 = 0,
     repeat: bool = false,
     is_composing: bool = false,
@@ -58,62 +59,49 @@ pub const InternalState = struct {
     /// The event's modifier state (dom.modifier_state).
     modifiers: modifier_state.Set = .{},
 
-    fn setKey(self: *InternalState, value: []const u8) !void {
-        const copy = try self.allocator.dupe(u8, value);
-        self.allocator.free(self.key);
-        self.key = copy;
-    }
-
-    fn setCode(self: *InternalState, value: []const u8) !void {
-        const copy = try self.allocator.dupe(u8, value);
-        self.allocator.free(self.code);
-        self.code = copy;
+    /// runtime.VTable.ends_plainly: the texts are here unless they are longer than the name of any key.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "key", "code", "location", "repeat", "is_composing", "char_code", "key_code", "modifiers" });
+        }
+        return state._embedded.key.isInPlace() and state._embedded.code.isInPlace();
     }
 };
 
+const Own = runtime.OwnState(State, InternalState);
+
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
+    return Own.get(instance);
 }
 
-/// Initialize instance: the UIEvent part, then KeyboardEvent's own state.
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try interfaces.UIEvent.initWithState(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-    const internal = try allocator.create(InternalState);
-    internal.* = .{ .allocator = allocator };
-    instance.getState(StateType).own._internal = internal;
-    return instance;
+/// Construction: the UIEvent part is made (the generated chain); KeyboardEvent's own state.
+pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    _ = allocator;
+    _ = args;
+    Own.createFor(StateType, instance).* = .{};
 }
 
-/// Deinitialize instance: its own state, then the UIEvent part.
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.allocator.free(internal.key);
-        internal.allocator.free(internal.code);
-        internal.allocator.destroy(internal);
-        state.own._internal = null;
-    }
-    interfaces.UIEvent.deinit(instance);
+/// Its texts, where they are longer than the object has room for; the UIEvent part's end follows.
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const internal = getInternal(instance) orelse return;
+    internal.key.deinit(instance.ctx.allocator);
+    internal.code.deinit(instance.ctx.allocator);
+    Own.remove(instance);
 }
 
 /// Constructor: inner event creation steps, the UIEventInit members, then
 /// EventModifierInit's and KeyboardEventInit's.
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.KeyboardEventInit)) !void {
-    const dict: dictionaries.KeyboardEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{ .base = .{ .base = .{} } } };
-    const modifier_init = dict.base;
-    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(modifier_init.base.base));
-    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(modifier_init.base));
+    const dict = event_construction.optionsOf(&eventInitDict);
+    const modifier_init = &dict.base;
+    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(&modifier_init.base.base));
+    event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(&modifier_init.base));
 
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    try internal.setKey(if (dict.key) |k| k.asSlice() else "");
-    try internal.setCode(if (dict.code) |c| c.asSlice() else "");
+    const allocator = instance.ctx.allocator;
+    if (dict.key) |key| try internal.key.set(allocator, key.asSlice());
+    if (dict.code) |code| try internal.code.set(allocator, code.asSlice());
     internal.location = dict.location orelse 0;
     internal.repeat = dict.repeat orelse false;
     internal.is_composing = dict.isComposing orelse false;
@@ -123,22 +111,22 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
 }
 
 fn hasModifier(state: *const State, modifier: Modifier) bool {
-    return if (state.own._internal) |internal| internal.modifiers.contains(modifier) else false;
+    return if (Own.ofState(state)) |internal| internal.modifiers.contains(modifier) else false;
 }
 
 // The attributes: what the event was initialized to, each a direct member (codegen direct_members.zig) and nothing more - the
 // getter is the same read. charCode and keyCode are legacy, and were initialized too.
 
 pub fn direct_key(state: *const State) []const u8 {
-    return if (state.own._internal) |internal| internal.key else "";
+    return if (Own.ofState(state)) |internal| internal.key.slice() else "";
 }
 
 pub fn direct_code(state: *const State) []const u8 {
-    return if (state.own._internal) |internal| internal.code else "";
+    return if (Own.ofState(state)) |internal| internal.code.slice() else "";
 }
 
 pub fn direct_location(state: *const State) u32 {
-    return if (state.own._internal) |internal| internal.location else 0;
+    return if (Own.ofState(state)) |internal| internal.location else 0;
 }
 
 pub fn direct_ctrlKey(state: *const State) bool {
@@ -158,19 +146,19 @@ pub fn direct_metaKey(state: *const State) bool {
 }
 
 pub fn direct_repeat(state: *const State) bool {
-    return if (state.own._internal) |internal| internal.repeat else false;
+    return if (Own.ofState(state)) |internal| internal.repeat else false;
 }
 
 pub fn direct_isComposing(state: *const State) bool {
-    return if (state.own._internal) |internal| internal.is_composing else false;
+    return if (Own.ofState(state)) |internal| internal.is_composing else false;
 }
 
 pub fn direct_charCode(state: *const State) u32 {
-    return if (state.own._internal) |internal| internal.char_code else 0;
+    return if (Own.ofState(state)) |internal| internal.char_code else 0;
 }
 
 pub fn direct_keyCode(state: *const State) u32 {
-    return if (state.own._internal) |internal| internal.key_code else 0;
+    return if (Own.ofState(state)) |internal| internal.key_code else 0;
 }
 
 /// Operation: getModifierState
@@ -193,7 +181,7 @@ pub fn call_initKeyboardEvent(instance: *runtime.Instance, typeArg: runtime.DOMS
     if (event_construction.dispatchFlag(instance)) return;
     try interfaces.UIEvent.call_initUIEvent(instance, typeArg, bubblesArg, cancelableArg, viewArg, webidl.Opt(i32).notPassed());
     const internal = getInternal(instance) orelse return;
-    try internal.setKey(if (keyArg.was_passed) keyArg.value.asSlice() else "");
+    try internal.key.set(instance.ctx.allocator, if (keyArg.was_passed) keyArg.value.asSlice() else "");
     internal.location = locationArg.getOrDefault(0);
     var set: modifier_state.Set = .{};
     if (ctrlKey.getOrDefault(false)) set.insert(.Control);

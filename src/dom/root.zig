@@ -257,6 +257,8 @@ pub const svg_animation_values = @import("svg_animation_values.zig");
 /// An element's attribute list, ID, classes and qualified name, read in
 /// place by the tree's own algorithms (WebKit's ElementData).
 pub const element_data = @import("element_data.zig");
+/// A text an object keeps for itself, in the object while it is short.
+pub const KeptText = @import("kept_text.zig").KeptText;
 pub const CallText = @import("call_text.zig").CallText;
 pub const call_lists = @import("call_lists.zig");
 pub const CallNodes = call_lists.CallNodes;

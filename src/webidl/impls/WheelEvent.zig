@@ -19,25 +19,11 @@ pub const ImplError = error{
     NotImplemented,
 };
 
-/// Internal state for implementation-specific data
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // MouseEvent's teardown (the related target it keeps), then Event's.
-    interfaces.MouseEvent.deinit(instance);
-}
+/// WheelEvent keeps nothing but its four attributes, which its State has.
+pub const InternalState = struct {
+    /// Nothing to end (runtime.VTable.ends_plainly).
+    pub const endsPlainly = runtime.HoldsNothing(&.{}).endsPlainly;
+};
 
 /// Constructor implementation
 /// Spec: https://w3c.github.io/uievents/#dom-wheelevent-wheelevent
@@ -45,21 +31,12 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // Its state: the UIEvent, MouseEvent and own attributes are set below
     const state = instance.getState(State);
 
-    // Build default dictionary chain
-    // WheelEventInit extends MouseEventInit extends EventModifierInit extends UIEventInit extends EventInit
-    const default_event_init = dictionaries.EventInit{};
-    const default_ui_init = dictionaries.UIEventInit{ .base = default_event_init };
-    const default_modifier_init = dictionaries.EventModifierInit{ .base = default_ui_init };
-    const default_mouse_init = dictionaries.MouseEventInit{ .base = default_modifier_init };
-    const default_wheel_init = dictionaries.WheelEventInit{ .base = default_mouse_init };
-
-    const event_init = if (eventInitDict.was_passed) eventInitDict.value else default_wheel_init;
-
-    // Access nested base fields for inherited dictionary properties
-    const mouse_init = event_init.base;
-    const modifier_init = mouse_init.base;
-    const ui_init = modifier_init.base;
-    const base_init = ui_init.base;
+    // WheelEventInit inherits MouseEventInit, EventModifierInit, UIEventInit and EventInit.
+    const event_init = event_construction.optionsOf(&eventInitDict);
+    const mouse_init = &event_init.base;
+    const modifier_init = &mouse_init.base;
+    const ui_init = &modifier_init.base;
+    const base_init = &ui_init.base;
 
     // DOM "inner event creation steps" and the constructor's step 2 - Event's
     // part: its internal state, the initialized flag, the timeStamp,

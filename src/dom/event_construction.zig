@@ -50,6 +50,25 @@ pub fn eventInitFrom(dictionary: anytype) EventInit {
     };
 }
 
+/// The options that an event's constructor was given (`argument`: the address of its `webidl.Opt` of a dictionary), read where
+/// they stand: such a dictionary is some two hundred bytes, the ones it inherits from inside it, and a copy for each of those
+/// was a seventh of what `el.click()` costs. Without options, the dictionary that none of its members was given. BORROWED from
+/// the argument.
+pub inline fn optionsOf(argument: anytype) *const @FieldType(@typeInfo(@TypeOf(argument)).pointer.child, "value") {
+    return if (argument.was_passed) &argument.value else noOptions(@FieldType(@typeInfo(@TypeOf(argument)).pointer.child, "value"));
+}
+
+/// The dictionary of type `Init` that no member was given.
+pub fn noOptions(comptime Init: type) *const Init {
+    return &struct {
+        const none: Init = withNoMember(Init);
+    }.none;
+}
+
+fn withNoMember(comptime Init: type) Init {
+    return if (comptime @hasField(Init, "base")) .{ .base = withNoMember(@FieldType(Init, "base")) } else .{};
+}
+
 /// A UIEventInit dictionary's own members (view, detail, which), defaults
 /// applied.
 pub fn uiEventInitFrom(dictionary: anytype) UIEventInit {
