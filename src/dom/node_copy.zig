@@ -12,13 +12,20 @@
 //! the copy from the source's own name object; Gecko's also skips the name's lookup of the class,
 //! since the source's class makes it, as here.
 //!
-//! WHICH copies (`Destination.kindOf`): the source is in the document the copy is for, and it is a
-//! Text or a Comment, or an element that is "uncustomized" - so no definition matched when it was
-//! made, and none can: DOM "create an element" step 6 gives an HTML element with a valid custom
-//! element name or an is value the state "undefined" - whose registry is its document's or none,
-//! and whose kind has no cloning steps. Every other copy (another document, importNode's and a
-//! template's among them, a scoped registry, a custom element name, a template, an input) goes
+//! WHICH copies (`Destination.kindOf`): the source is a Text, a Comment or a DocumentFragment, or an
+//! element that is "uncustomized" - so no definition matched when it was made, and none can: DOM
+//! "create an element" step 6 gives an HTML element with a valid custom element name or an is value
+//! the state "undefined" - whose registry is its document's or none, and whose kind has no cloning
+//! steps. Every other copy (a scoped registry, a custom element name, a template, an input) goes
 //! through "create an element" as before.
+//!
+//! The copies may be for another document than the sources' (`Destination.forClone`): the contents of
+//! a template are in an inert document of their own, and importNode is how a page puts a copy of them
+//! into its own - what a library that keeps its markup in templates does for each use. Such a copy
+//! differs from its source in two things: its node document, and where it keeps its registry (DOM
+//! "clone a single node" steps 2.1 to 2.3). Everything else of the source is its Browser's, or its
+//! own, and says nothing of a document: the name record, the attribute list, the data. Blink's, WebKit's
+//! and Gecko's importNode run their cloneNode with another Document, too.
 //!
 //! A PARSER'S LIST is the second user (GitHub #651, lane parse2). The fast fragment parser's scan
 //! lists the nodes of simple markup before any of them is made (html_core.parser.fast_fragment):
@@ -36,6 +43,7 @@ const attribute_change_steps = @import("attribute_change_steps.zig");
 const custom_elements = @import("custom_elements.zig");
 const element_data = @import("element_data.zig");
 const element_name = @import("element_name.zig");
+const heading_offsets = @import("heading_offsets.zig");
 const inspector_probes = @import("inspector_probes.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const interfaces = @import("interfaces");
@@ -43,6 +51,7 @@ const node_base = @import("node_base.zig");
 const node_steps = @import("node_steps.zig");
 const refcount = @import("refcount.zig");
 const NodeBase = node_base.NodeBase;
+const RegistryPlace = custom_elements.RegistryPlace;
 
 /// Makes `source`'s copy: its interface's construction chain, given a `Birth`. Null when it failed,
 /// with the error in `destination.failure`: a pointer and no error union, which a call through a
@@ -55,13 +64,13 @@ pub const Birth = struct {
     /// The source's NodeBase: a live node the clone reached through its tree.
     source: *NodeBase,
 
-    /// The copy's NodeBase, as Node's own construction step writes it: a new node's, with the node
-    /// document, the custom element state and the registry's place its source has. `live` is its
-    /// chain's live bits so far.
+    /// The copy's NodeBase, as Node's own construction step writes it: a new node's, with its
+    /// destination's node document, the custom element state its source has and the registry's place
+    /// `kindOf` found. `live` is its chain's live bits so far.
     pub inline fn nodeBase(self: Birth, node_type: u16, live: u8) NodeBase {
         return self.destination.newNode(node_type, live, if (node_type != NodeBase.ELEMENT_NODE) .{} else .{
             .custom_element_state = self.source.element.custom_element_state,
-            .registry_place = self.source.element.registry_place,
+            .registry_place = self.destination.registry_place,
         });
     }
 
@@ -109,12 +118,22 @@ pub const Destination = struct {
     /// The document as a node names it (NodeBase.document_word, `document_generation`).
     word: usize,
     generation: u64,
+    /// The sources' document, named the same way.
+    source_word: usize,
+    source_generation: u64,
     /// Where an element's data is from its NodeBase.
     reader: element_data.NodeReader,
     interfaces: *const Interfaces,
-    /// Whether an element whose registry is its document's keeps one: the document's registry is a
-    /// global one (DOM "clone a single node" steps 2.1.1-2.1.2 then give the copy the same).
+    /// Whether the document's registry is a global one, its effective one: an element with it keeps it
+    /// as its document's (`own_place`).
     has_registry: bool,
+    /// Whether the sources' document has one.
+    sources_have_registry: bool,
+    /// Where the copy of an element with no registry keeps the clone's fallback one (DOM "clone a
+    /// single node" steps 2.2 and 2.3); null where that is a scoped one, which "create an element" gives it.
+    fallback_place: ?RegistryPlace = .none,
+    /// Where the copy made next keeps its registry: `kindOf`'s, read by its `Birth`.
+    registry_place: RegistryPlace = .none,
     /// Whether some cloning step is for a source with no rare data.
     plain_cloning_steps: bool,
     /// What the attribute change steps of the copies ask of the document.
@@ -135,20 +154,58 @@ pub const Destination = struct {
         // Node's own construction step asserts this of each node it makes: once for all, here.
         if (!runtime.isScopeAllocator(document, ctx.allocator)) return null;
         const scope = runtime.BrowserScope.ofInstance(document);
-        const registry = interfaces.Document.get_customElementRegistry(document) catch null;
+        const has_registry = hasGlobalRegistry(document);
+        const generation = runtime.SlabAllocator.generationOf(document);
         return .{
             .ctx = ctx,
             .scope = scope,
             .bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return null,
             .counts = refcount.documentCounts(document) orelse return null,
             .word = @intFromPtr(document),
-            .generation = runtime.SlabAllocator.generationOf(document),
+            .generation = generation,
+            .source_word = @intFromPtr(document),
+            .source_generation = generation,
             .reader = element_data.NodeReader.of(scope) orelse return null,
             .interfaces = custom_elements.copyMakers() orelse return null,
-            .has_registry = custom_elements.effectiveGlobal(registry) != null,
+            .has_registry = has_registry,
+            .sources_have_registry = has_registry,
             .plain_cloning_steps = node_steps.cloningMayActOnPlain(base),
             .copies = .{ .document = document },
         };
+    }
+
+    /// `of` for the copies that "clone a node" makes in `document` of `source` and of the nodes under
+    /// it, which are in one document, this one or another. `fallback_registry` is the clone's.
+    pub fn forClone(document: *runtime.Instance, source: *const NodeBase, fallback_registry: ?*runtime.Instance) ?Destination {
+        if (source.node_type == NodeBase.DOCUMENT_NODE) return null;
+        var destination = of(document) orelse return null;
+        if (fallback_registry) |registry| destination.fallback_place = if (custom_elements.isScoped(registry)) null else destination.ownPlace();
+        if (source.document_word != destination.word or source.document_generation != destination.generation) destination.takeFrom(source);
+        return destination;
+    }
+
+    /// `source`, and every node under it, is in another document.
+    noinline fn takeFrom(self: *Destination, source: *const NodeBase) void {
+        self.source_word = source.document_word;
+        self.source_generation = source.document_generation;
+        self.plain_cloning_steps = node_steps.cloningMayActOnPlain(source);
+        const from = if (source.documentIsLive()) source.documentInstance() else null;
+        self.sources_have_registry = if (from) |document| hasGlobalRegistry(document) else false;
+        // The one fact of a document about its elements that their copies bring along: a headingoffset or
+        // headingreset attribute is in the list they share (dom.heading_offsets). One whose document is
+        // gone may have either.
+        const document = node_base.ofLiveNode(self.copies.document) orelse return;
+        const seen = if (from) |instance| if (node_base.ofLiveNode(instance)) |base| heading_offsets.seen(base) else true else true;
+        if (seen) heading_offsets.note(document);
+    }
+
+    fn hasGlobalRegistry(document: *runtime.Instance) bool {
+        return custom_elements.effectiveGlobal(interfaces.Document.get_customElementRegistry(document) catch null) != null;
+    }
+
+    /// Where an element of the document keeps the document's effective global registry.
+    inline fn ownPlace(self: *const Destination) RegistryPlace {
+        return if (self.has_registry) .node_document else .none;
     }
 
     /// The NodeBase of a node made in the document: a new node's, `element` an element's flags.
@@ -197,20 +254,23 @@ pub const Destination = struct {
     }
 
     /// What makes the copy of `source` from it, or null when "create an element", or the type's own
-    /// construction, does. `fallback_registry` is "clone a node"'s, for an element with none.
-    pub inline fn kindOf(self: *const Destination, source: *const NodeBase, fallback_registry: ?*runtime.Instance) ?*const InterfaceKind {
-        if (source.document_word != self.word or source.document_generation != self.generation) return null;
+    /// construction, does. `in_shadow_tree`: in one of a host the clone copies, which "clone a node"
+    /// step 6.7 gives no fallback registry.
+    pub inline fn kindOf(self: *Destination, source: *const NodeBase, in_shadow_tree: bool) ?*const InterfaceKind {
+        if (source.document_word != self.source_word or source.document_generation != self.source_generation) return null;
         switch (source.node_type) {
             NodeBase.ELEMENT_NODE => {
                 if (source.element.customElementState() != .uncustomized) return null;
-                switch (source.element.registry_place) {
-                    // Step 2.1.1 takes the fallback for an element with no registry.
-                    .none => if (fallback_registry != null) return null,
-                    .node_document => if (!self.has_registry) return null,
+                // Steps 2.1 to 2.3: its own registry, or the fallback for one that has none; and for a global one
+                // the document's.
+                const fallback: ?RegistryPlace = if (in_shadow_tree) .none else self.fallback_place;
+                self.registry_place = switch (source.element.registry_place) {
+                    .none => fallback orelse return null,
+                    .node_document => if (self.sources_have_registry) self.ownPlace() else fallback orelse return null,
                     .rare => return null,
-                }
+                };
             },
-            NodeBase.TEXT_NODE, NodeBase.COMMENT_NODE => {},
+            NodeBase.TEXT_NODE, NodeBase.COMMENT_NODE, NodeBase.DOCUMENT_FRAGMENT_NODE => {},
             else => return null,
         }
         return self.interfaces.find(source.instance().vtable.interface_key);

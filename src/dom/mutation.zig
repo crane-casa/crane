@@ -1112,12 +1112,20 @@ pub const DetachedCopies = struct {
 
     const Traits = node_steps.CopyTraits;
 
-    /// For the copies of the descendants of `root`'s source, made in `document`, whose copy is
-    /// `root`; or null where appendClonedChild links them: a copy with a place in a document or in
-    /// a tree scope (a document's own copy, a root given a connected parent), a DOM agent that
-    /// is told of each node, an insertion step that may be for any detached node.
+    /// For the nodes made in `document` that come under `root`, a node script may have; null where a DOM agent
+    /// may have given it to a client, whom it tells of them, and where `ofNew` is.
     pub fn of(root: *NodeBase, document: *runtime.Instance) ?DetachedCopies {
-        if (root.is_connected or root.node_type == DOCUMENT_NODE or inspector_probes.active()) return null;
+        return if (inspector_probes.active()) null else ofNew(root, document);
+    }
+
+    /// For the copies of the descendants of `root`'s source, made in `document`, whose copy is
+    /// `root`, made just now: no client was given it, so no agent tells of what comes under it
+    /// (inspector_probes.recordsNewNodes, which their node_copy.Destination has asked). Null where
+    /// appendClonedChild links them: a copy with a place in a document or in a tree scope (a
+    /// document's own copy, a root given a connected parent), an insertion step that may be for any
+    /// detached node.
+    pub fn ofNew(root: *NodeBase, document: *runtime.Instance) ?DetachedCopies {
+        if (root.is_connected or root.node_type == DOCUMENT_NODE) return null;
         const named = root.documentBase() orelse return null;
         if (named.registeredInstance() != document or tree_ordered_map.inScope(root)) return null;
         const due: node_steps.Due(.insertion) = .init(root, false, false, null, null);
@@ -2040,6 +2048,8 @@ const Coming = struct {
     parent: *NodeBase,
     /// The child it comes before; null for the end.
     child: ?*NodeBase,
+    /// The document it is adopted from; null where it is in `parent`'s.
+    old_document: ?*NodeBase,
     connected: bool,
     /// It has no child.
     leaf: bool,
@@ -2066,8 +2076,11 @@ const Coming = struct {
         }
         if (child) |reference| if (reference.parent_node != parent) return error.AskGeneric;
 
-        // "Insert" step 7.1, adopt: a node with no parent, by then, that names the document already, as all under it do.
-        if ((node.parent_node != null and node != leaving) or !around.isNamedBy(node)) return error.AskGeneric;
+        // "Insert" step 7.1, adopt: a node with no parent, by then. Most name the document already, as all under them do; a copy
+        // of a template's contents names the template's.
+        if (node.parent_node != null and node != leaving) return error.AskGeneric;
+        self.old_document = null;
+        if (!around.isNamedBy(node)) self.old_document = adoptsFrom(node, around) orelse return error.AskGeneric;
 
         // Step 5, the live ranges with a boundary in parent.
         self.ranges = if (child != null and around.seen.live_ranges_seen) .of(around.document.?, parent, null, false, &self.counted) else .elsewhere;
@@ -2101,6 +2114,7 @@ const Coming = struct {
         const node = self.node;
         const parent = self.parent;
         if (self.ranges == .counting) if (self.counted.alone) self.counted.count(parent, self.child.?, .in) else runLiveRangeInsertSteps(parent, self.child.?, 1);
+        if (self.old_document) |old| adoptPlainTree(node, old, around);
         linkInserted(node, parent, self.child, around);
         if (self.leaf) leafJoins(node, parent, self.connected, self.attributes) else subtreeJoins(node, parent, self.connected);
         // Steps 7.4 to 7.6 signal slots, whose event is a task's: no script runs here.
@@ -2294,10 +2308,15 @@ fn insertChildrenDirectly(fragment: *NodeBase, parent: *NodeBase, child: ?*NodeB
 fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase, parent: *NodeBase, child: ?*NodeBase) error{AskGeneric}!void {
     var around: Around = .of(parent);
     const children = askParent(parent, .insertion, &around) catch return error.AskGeneric;
+    // A copy of a template's contents is in the document of the template's, from which its children are adopted (step 7.1). It
+    // stays there itself.
+    const foreign = !around.isNamedBy(fragment);
+    const within: Around = if (foreign) .of(fragment) else around;
+    if (foreign and !leavesNoFact(&within, &around)) return error.AskGeneric;
     // The fragment's children go from it, which an observer of it hears ("insert" step 4.2). An iterator may be in it.
-    const left = askParent(fragment, .removal, &around) catch return error.AskGeneric;
+    const left = askParent(fragment, .removal, &within) catch return error.AskGeneric;
     if (node_steps.removesDetached()) return error.AskGeneric;
-    if (!around.isNamedBy(fragment) or around.seen.node_iterators_seen) return error.AskGeneric;
+    if (around.seen.node_iterators_seen) return error.AskGeneric;
     if (child) |reference| if (reference.parent_node != parent) return error.AskGeneric;
     const connected = parent.is_connected;
     if (!connected and tree_helpers.isInclusiveDescendant(fragment, parent)) return error.AskGeneric;
@@ -2312,6 +2331,7 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
             .quiet => own = .quiet,
             .telling => return error.AskGeneric,
         }
+        if (foreign and !adoptsPlainlyWhole(node)) return error.AskGeneric;
         buffer[count] = node;
         count += 1;
     }
@@ -2323,15 +2343,20 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
     // Step 4.1. The remover's hold keeps each until its link ends it.
     for (nodes) |node| {
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
-        unlinkRemoved(node, fragment, &around, .remover);
-        if (left == .quiet) runQuietSteps(fragment, .removed, &around);
-        if (node_steps.auditingNow()) auditRemoved(node, fragment, false, .none, left, &around);
+        unlinkRemoved(node, fragment, &within, .remover);
+        if (left == .quiet) runQuietSteps(fragment, .removed, &within);
+        if (node_steps.auditingNow()) auditRemoved(node, fragment, false, .none, left, &within);
     }
-    if (left == .quiet) around = .of(parent);
+    if (left == .quiet) {
+        // What a step has just given the old document goes along like every other fact.
+        if (foreign) carryDocumentBits(within.document, around.document.?);
+        around = .of(parent);
+    }
     if (ranges == .counting) runLiveRangeInsertSteps(parent, child.?, nodes.len);
     // Step 7.
     var acted = false;
     for (nodes) |node| {
+        if (foreign) adoptPlainTree(node, within.document.?, &around);
         linkInserted(node, parent, child, &around);
         subtreeJoins(node, parent, connected);
         if (around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, &around);
@@ -2354,6 +2379,53 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
         refcount.checkAround(parent);
         refcount.checkAround(fragment);
     }
+}
+
+/// The document that `node`, which has no parent, is adopted from into the one `around` is of, where a direct change can do
+/// that: "adopt" step 3 changes no more of any node of its tree than `adoptPlainTree` does, and brings the new document no
+/// fact it has not. Or null.
+noinline fn adoptsFrom(node: *NodeBase, around: *const Around) ?*NodeBase {
+    // One with a parent goes from there first, in a document of its own: the generic member's.
+    if (node.parent_node != null) return null;
+    const from: Around = .of(node);
+    if (!leavesNoFact(&from, around) or !adoptsPlainlyWhole(node)) return null;
+    return from.document;
+}
+
+/// Whether a node that goes from the document `from` is of to the one `to` is of takes no fact along that the new one has not
+/// (`carryDocumentBits`), and no live range (`moveLiveRangesAfterAdoption`): what `to` says still stands then.
+inline fn leavesNoFact(from: *const Around, to: *const Around) bool {
+    if (from.document == null or from.counts == null or to.document == null or to.counts == null) return false;
+    return !from.seen.live_ranges_seen and NodeBase.DocumentBits.carriedBy(from.seen, to.seen);
+}
+
+/// Whether `adoptsPlainly` is true of `root` and of each node under it, `most_direct_nodes` of them at most.
+noinline fn adoptsPlainlyWhole(root: *NodeBase) bool {
+    var read: usize = 0;
+    var at: ?*NodeBase = root;
+    while (at) |node| : (at = nextInSubtree(node, root)) {
+        read += 1;
+        if (read > most_direct_nodes or !adoptsPlainly(node)) return false;
+    }
+    return true;
+}
+
+/// "Adopt" step 3 for `root`, a node with no parent, for whose tree `adoptsPlainlyWhole` is true, from the document `old` into
+/// the one `around` is of: `adoptTree`, with nothing left to find out.
+noinline fn adoptPlainTree(root: *NodeBase, old: *NodeBase, around: *const Around) void {
+    const document = around.document.?.instance();
+    const registry = custom_elements.effectiveGlobal(interfaces.Document.get_customElementRegistry(document) catch null);
+    const old_counts = refcount.countsOfDocumentNode(old);
+    var nodes: u32 = 0;
+    var at: ?*NodeBase = root;
+    while (at) |node| : (at = nextInSubtree(node, root)) {
+        const adopted = adoptPlainly(node, document, registry);
+        if (builtin.mode == .debug) invariant.assert(adopted, @src());
+        nodes += 1;
+    }
+    refcount.rootChangedDocument(root, old_counts, around.counts, old);
+    refcount.nodesChangedDocument(root, nodes, old_counts, around.counts);
+    style_engine.nodeDocumentChanged(root, old.registeredInstance(), document);
 }
 
 const Change = enum {

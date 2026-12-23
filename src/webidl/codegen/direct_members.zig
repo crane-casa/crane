@@ -45,6 +45,15 @@
 //! nothing was done, and the generic callback does all of it. A String is the one value whose conversion to a text runs no
 //! script, so an argument that is any other is the generic callback's (`(TrustedType or DOMString)`'s first half too).
 //!
+//! An operation that MAKES a node after another says so (`Entry.makes`), and declares
+//!
+//!     fn (node: *const NodeBase, given: bool) error{AskGeneric}!*NodeBase                         one optional `boolean`, false
+//!                                                                                                 where the call has none
+//!     fn (node: *const NodeBase, other: *const NodeBase, given: bool) error{AskGeneric}!*NodeBase    ... after a `Node`
+//!
+//! which answers the node it made, or `error.AskGeneric` with nothing made. The binding gives the node its wrapper as the
+//! call's last step.
+//!
 //! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`) or
 //! nothing, or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
 //! call, a result's from the node, whose bytes the binding hands to script before anything else runs. It is given
@@ -70,6 +79,8 @@ pub const Entry = struct {
     member: []const u8,
     /// The attribute's setter, `direct_set_<member>`; its getter is an entry of its own.
     setter: bool = false,
+    /// The member is an operation that makes the node it answers.
+    makes: bool = false,
 };
 
 pub const entries = [_]Entry{
@@ -93,6 +104,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Node", .member = "insertBefore" },
     .{ .definer = "Node", .member = "removeChild" },
     .{ .definer = "Node", .member = "replaceChild" },
+    .{ .definer = "Node", .member = "cloneNode", .makes = true },
     .{ .definer = "CharacterData", .member = "data" },
     .{ .definer = "CharacterData", .member = "data", .setter = true },
     .{ .definer = "ChildNode", .member = "remove" },
@@ -128,6 +140,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "documentElement" },
     .{ .definer = "Document", .member = "head" },
     .{ .definer = "Document", .member = "body" },
+    .{ .definer = "Document", .member = "importNode", .makes = true },
     .{ .definer = "Document", .member = "getElementsByName" },
     .{ .definer = "Document", .member = "getElementsByTagName" },
     .{ .definer = "Document", .member = "getElementsByClassName" },
@@ -287,6 +300,31 @@ fn changesListeners(op: types.Operation) bool {
         options.optional and !options.variadic;
 }
 
+/// The types an optional argument may have that a maker is given as a boolean, by the names argument_unions.zig gives them: a
+/// `boolean`, and the union whose other member, a dictionary, is the generic callback's.
+const flag_types = [_][]const u8{ "boolean", "BooleanOrImportNodeOptions" };
+
+/// Why the operation `op` cannot be a direct member that makes the node it answers (`Entry.makes`), or null when it can.
+pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
+    if (op.static) return "it is static";
+    if (overloads != 1) return "it is overloaded";
+    var new_object = false;
+    for (op.extAttrs) |ext| {
+        if (std.mem.eql(u8, ext.name, "NewObject")) new_object = true;
+        if (std.mem.eql(u8, ext.name, "LegacyLenientThis")) return "its extended attribute asks for a step the direct path does not run";
+    }
+    if (!new_object) return "it makes no [NewObject]";
+    if (!std.mem.eql(u8, op.idlType.type, "Node") or op.idlType.nullable) return "its result is not a node";
+    const flag = switch (op.arguments.len) {
+        1 => op.arguments[0],
+        2 => if (takesNode(op.arguments[0]) and !op.arguments[0].idlType.nullable and !op.arguments[0].optional) op.arguments[1] else return "its first argument is not a required `Node`",
+        else => return "it takes no optional `boolean`, or more than a `Node` before it",
+    };
+    if (!flag.optional or flag.variadic or flag.idlType.nullable or flag.extAttrs.len != 0) return "its last argument is not an optional `boolean`";
+    for (flag_types) |name| if (std.mem.eql(u8, flag.idlType.type, name)) return null;
+    return "its last argument is not an optional `boolean`";
+}
+
 /// The types whose value a String is the text of: `DOMString`, and the union with a member of it that a direct member
 /// takes, by the name argument_unions.zig gives it.
 const text_types = [_][]const u8{ "DOMString", "TrustedTypeOrDOMString" };
@@ -348,7 +386,8 @@ fn refusalOf(entry: Entry, own_attributes: []const types.Attribute, every_operat
         overloads += 1;
     }
     if (entry.setter and found != null) return "it is no attribute";
-    return operationRefusal(found orelse return null, overloads);
+    const op = found orelse return null;
+    return if (entry.makes) makerRefusal(op, overloads) else operationRefusal(op, overloads);
 }
 
 // ============================================================================
@@ -472,6 +511,28 @@ test "any number of texts, or of nodes and texts, can be a direct member's argum
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = nothing, .arguments = &numbers }, 1) != null);
     var mixed = [_]types.Argument{.{ .name = "mixed", .idlType = .{ .type = "(Node or long)", .unionTypes = &others }, .variadic = true }};
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = nothing, .arguments = &mixed }, 1) != null);
+}
+
+test "an operation that makes a node can be a direct member when it takes an optional `boolean`, after a node or alone" {
+    var made = [_]types.ExtendedAttribute{ .{ .name = "CEReactions" }, .{ .name = "NewObject" } };
+    var flag = [_]types.Argument{.{ .name = "subtree", .idlType = .{ .type = "boolean" }, .optional = true }};
+    var required = [_]types.Argument{.{ .name = "subtree", .idlType = .{ .type = "boolean" } }};
+    var after_node = [_]types.Argument{ .{ .name = "node", .idlType = .{ .type = "Node" } }, .{ .name = "options", .idlType = .{ .type = "BooleanOrImportNodeOptions" }, .optional = true } };
+    var after_null = [_]types.Argument{ .{ .name = "node", .idlType = .{ .type = "Node", .nullable = true } }, flag[0] };
+    var after_text = [_]types.Argument{ .{ .name = "name", .idlType = .{ .type = "DOMString" } }, flag[0] };
+    const node: types.IDLType = .{ .type = "Node" };
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &flag }, 1));
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &after_node }, 1));
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &required }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &after_null }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &after_text }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &flag }, 2) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .arguments = &flag }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &flag, .static = true }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Range" }, .extAttrs = &made, .arguments = &flag }, 1) != null);
+    // An entry that does not say that it makes one is a reader's, or a writer's.
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &flag }, 1) != null);
 }
 
 test "a setter can be a direct member when its value is a `DOMString` with no conversion but a String's" {

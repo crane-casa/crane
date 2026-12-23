@@ -146,8 +146,9 @@ pub fn installHooks() void {
     // For a document that has had an expect link (document_rendering.blockExpectLink): the step
     // processes the document's own set of them, which is empty in every other document.
     dom_module.node_steps.registerInsertion(.{ .run = &htmlInsertionSteps, .filter = .{ .elements = true, .connected = true, .expect_links_seen = true }, .phase = .after_kind });
-    // Of a document in which an expect link waits: `expect_links_seen`.
-    const indicator: dom_module.attribute_change_steps.AttributeSteps = .{ .change = &indicatorAttributeChanged, .only_where = .{ .expect_links_seen = true } };
+    // Of a document in which an expect link waits: `expect_links_seen`. And of an element in it (document_rendering.
+    // canBeIndicated): a copy has nothing to indicate before it is inserted.
+    const indicator: dom_module.attribute_change_steps.AttributeSteps = .{ .change = &indicatorAttributeChanged, .only_where = .{ .expect_links_seen = true }, .in_document_alone = true };
     dom_module.attribute_change_steps.installForAttribute(html_namespace, "id", indicator);
     dom_module.attribute_change_steps.installForAttribute(svg_namespace, "id", indicator);
     dom_module.attribute_change_steps.installForAttribute(html_namespace, "name", indicator);

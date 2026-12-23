@@ -673,6 +673,7 @@ pub const Node = struct {
     pub const direct_textContent = NodeImpl.direct_textContent;
     pub const direct_set_textContent = NodeImpl.direct_set_textContent;
     pub const direct_hasChildNodes = NodeImpl.direct_hasChildNodes;
+    pub const direct_cloneNode = NodeImpl.direct_cloneNode;
     pub const direct_isSameNode = NodeImpl.direct_isSameNode;
     pub const direct_contains = NodeImpl.direct_contains;
     pub const direct_insertBefore = NodeImpl.direct_insertBefore;

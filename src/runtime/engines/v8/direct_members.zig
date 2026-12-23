@@ -41,6 +41,15 @@
 //! not seen, and a query run again to answer the same is the dearest read there is. Like a string's, that step is the last
 //! thing the call does.
 //!
+//! A member that MAKES a node after another (`node.cloneNode(true)`, `document.importNode(content, true)`; lane ins653, GitHub
+//! #758) is direct too, by its type:
+//!
+//!     fn (node: *const NodeBase, subtree: bool) AskGeneric!*NodeBase                             with an optional `boolean`
+//!     fn (document: *const NodeBase, node: *const NodeBase, subtree: bool) AskGeneric!*NodeBase  ... after a required `Node`
+//!
+//! whose answer is no node's to be null: the node it made, whole, held by its creator's reference, or `error.AskGeneric` with
+//! nothing made. The wrapper's reference is the creator's, taken over.
+//!
 //! A string argument is what the argument table keeps of it (string_caches.zig), or is read into the table first; a
 //! longer one is the generic callback's. A string result is found among the kept Strings by its text, or made: the one
 //! thing on this path that allocates in V8's heap, and the last thing the call does. The text is the node's own, and
@@ -109,8 +118,37 @@ pub fn declarationName(comptime member: []const u8) []const u8 {
 
 /// Answer the call `info` is with `read`, `Interface`'s direct member. False with nothing done when it cannot.
 pub inline fn answer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) bool {
-    tryAnswer(Interface, read, info) catch return false;
+    if (comptime makesNode(@TypeOf(read))) {
+        tryAnswerMade(Interface, read, info) catch return false;
+    } else tryAnswer(Interface, read, info) catch return false;
     return true;
+}
+
+/// Whether a direct member makes the node it answers: its result is a node it may write, and never null.
+fn makesNode(comptime Read: type) bool {
+    const Result = @typeInfo(Read).@"fn".return_type.?;
+    return @typeInfo(Result) == .error_union and @typeInfo(Result).error_union.payload == *NodeBase;
+}
+
+/// Answer the call `info` is, of an operation of `Interface` that makes a node after its object, or after an argument, with
+/// `make`. The wrapper is the last thing the call makes, by the generic callback's own conversion; one that has no memory
+/// takes the node with it, and the generic callback throws what it throws.
+inline fn tryAnswerMade(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    // A test gives every one to the generic callback, to compare with what that makes.
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    const takes = @typeInfo(@TypeOf(make)).@"fn".param_types;
+    const receiver = try nodeReceiver(Interface, isolate, info);
+    const node = try if (comptime takes.len == 2)
+        make(receiver, try optionalBoolean(isolate, info, 0) orelse false)
+    else
+        make(receiver, try nodeToWrite(isolate, info, 0), try optionalBoolean(isolate, info, 1) orelse false);
+    if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
+        dom.node_creation.destroyUninserted(node.instance());
+        return error.AskGeneric;
+    }
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    protocol_agents.countReadPath(isolate, "direct_makes");
 }
 
 inline fn tryAnswer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {

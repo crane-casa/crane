@@ -331,6 +331,9 @@ pub const AttributeSteps = struct {
     /// Whether the change has anything to do for a copy that "clone a node" has just made
     /// (`actsOnCopy`), given the copied attribute's value; null when it may have for any.
     acts_on_copy: ?*const fn (copies: *Copies, value: []const u8) bool = null,
+    /// The step is for an element in a document's tree alone, so it has nothing to do for a copy, whatever its value: a copy
+    /// is in none, and when it comes to one the insertion steps are its.
+    in_document_alone: bool = false,
     /// The facts (NodeBase.DocumentBits) one of which the element's node document must have for the
     /// step to have anything to do: a change in any other document skips it. None: it may in every one.
     only_where: DocumentBits = .{},
@@ -408,7 +411,14 @@ const Tables = struct {
             self.tells_in[@backingInt(id)] |= entry.steps.onlyWhere();
             if (entry.steps.namespaced) self.namespaced |= bit;
         }
-        for (&self.on_copy, own_on_copy, self.by_name) |*acts, own, installed| acts.* = if (own == .no and installed != 0) .asks else own;
+        for (&self.on_copy, own_on_copy, self.by_name) |*acts, own, installed| acts.* = if (own == .no and self.anyForCopies(installed)) .asks else own;
+    }
+
+    /// Whether one of the entries `installed` is for more than an element in a document's tree.
+    fn anyForCopies(self: *const Tables, installed: EntryMask) bool {
+        var bits = installed;
+        while (bits != 0) : (bits &= bits - 1) if (!self.attributes.slice()[@ctz(bits)].steps.in_document_alone) return true;
+        return false;
     }
 
     inline fn entriesOf(self: *const Tables, key: Key) EntryMask {
@@ -475,7 +485,7 @@ fn installedActOnCopy(copies: *Copies, element: *const element_name.ElementName,
     var bits = tables.by_name[index];
     while (bits != 0) : (bits &= bits - 1) {
         const entry = &tables.attributes.slice()[@ctz(bits)];
-        if (!entry.takes(element.namespace, element.namespace_uri)) continue;
+        if (entry.steps.in_document_alone or !entry.takes(element.namespace, element.namespace_uri)) continue;
         const acts = entry.steps.acts_on_copy orelse return true;
         if (acts(copies, value)) return true;
     }
@@ -494,6 +504,7 @@ fn auditCopySkip(copies: *Copies, element: *const element_name.ElementName, name
             .background, .event_handler, .style => false,
             .installed => for (entries.read().attributes.slice()) |entry| {
                 if (@as(*const anyopaque, @ptrCast(entry.steps.change)) != step.run) continue;
+                if (entry.steps.in_document_alone) break true;
                 const acts = entry.steps.acts_on_copy orelse break false;
                 break !acts(copies, value);
             } else false,
