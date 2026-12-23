@@ -281,12 +281,36 @@ fn setCustomElementRegistry(instance: *runtime.Instance, registry: ?*runtime.Ins
     try internal.registry_edge.setForNode(instance, registry, document_registry);
 }
 
+/// DOM "attach a shadow root" steps 5 to 14: a new shadow root for `host`, an element, which keeps it as the caller's next step.
 fn createForHost(host: *runtime.Instance, options: dictionaries.ShadowRootInit, registry: ?*runtime.Instance) !*runtime.Instance {
-    const shadow = try create(host.ctx.allocator, host.ctx, host, options.mode, options.delegatesFocus orelse false, options.slotAssignment orelse ._named_, options.clonable orelse false, options.serializable orelse false);
-    errdefer @import("dom").node_creation.destroyUninserted(shadow);
-    // Attach-a-shadow-root steps 9 and 14.
-    const state = @import("dom").custom_elements.get(host);
-    setAvailableToElementInternals(shadow, if (state) |value| value.state == .precustomized or value.state == .custom else false);
+    const dom = @import("dom");
+    // Step 5: "Let shadow be the result of creating a node that implements ShadowRoot, given element's node document": born
+    // with it, but where somebody is told of each new node.
+    const element = dom.node_base.ofState(host.state);
+    const document = element.documentBase();
+    const born = if (document) |node| dom.node_copy.newUnplaced(ShadowRoot, node, host.ctx, .{}) else null;
+    const shadow = if (born) |node| node.instance() else try ShadowRoot.init(host.ctx.allocator, host.ctx);
+    errdefer dom.node_creation.destroyUninserted(shadow);
+    if (born == null) try dom.node_document.set(shadow, element.documentInstance());
+
+    const internal = getInternal(shadow) orelse return error.InvalidStateError;
+    if (document) |node| internal.tree_scope_serial = dom.tree_scope.nextForDocument(node.instance());
+    // Steps 6 to 13; its declarative is false.
+    internal.host = host;
+    internal.shadow_mode = options.mode;
+    internal.delegates_focus_flag = options.delegatesFocus orelse false;
+    internal.slot_assignment_mode = options.slotAssignment orelse ._named_;
+    internal.clonable_flag = options.clonable orelse false;
+    internal.serializable_flag = options.serializable orelse false;
+    const state = element.element.customElementState();
+    internal.available_to_element_internals = state == .precustomized or state == .custom;
+    // Step 14. Nearly every shadow root's is its document's own global one, which draws no edge.
+    if (registry) |given| if (document) |node| {
+        if (given == (try interfaces.Document.get_customElementRegistry(node.instance())) and !dom.custom_elements.isScoped(given)) {
+            internal.registry_edge.kept = dom.custom_elements.KeptInstance.of(given);
+            return shadow;
+        }
+    };
     try setCustomElementRegistry(shadow, registry);
     return shadow;
 }
@@ -305,58 +329,6 @@ fn cloneFlags(source: *runtime.Instance, copy: *runtime.Instance) void {
 
 fn keepsRegistryNull(instance: *runtime.Instance) bool {
     return (getInternal(instance) orelse return false).keep_custom_element_registry_null;
-}
-
-// ============================================================================
-// Factory function for creating ShadowRoots
-// ============================================================================
-
-/// What a shadow root is made with: the element it is for, in whose document's storage of dead shadow roots it is written
-/// (dom.prepared_elements; runtime.Instance.initFor). A page that drops a component makes another.
-const Attached = struct {
-    host: *runtime.Instance,
-
-    pub inline fn deadStorage(self: Attached, vtable: *const runtime.VTable, comptime StateType: type) ?*runtime.Instance {
-        const dom = @import("dom");
-        const document = (dom.node_base.ofLiveNode(self.host) orelse return null).documentBase() orelse return null;
-        const storage = dom.prepared_elements.storageForCopies(document, vtable) orelse return null;
-        return storage.take(StateType);
-    }
-};
-
-/// The construction arguments this level takes (`Attached`).
-pub const construction_args = .{"attached"};
-
-/// Create a new ShadowRoot attached to a host element
-/// Called by Element.attachShadow()
-pub fn create(
-    allocator: std.mem.Allocator,
-    ctx: runtime.Context,
-    host: *runtime.Instance,
-    mode: enums.ShadowRootMode,
-    delegates_focus: bool,
-    slot_assignment: enums.SlotAssignmentMode,
-    clonable: bool,
-    serializable: bool,
-) !*runtime.Instance {
-    const instance = try ShadowRoot.initWith(allocator, ctx, .{ .attached = Attached{ .host = host } });
-    errdefer ShadowRoot.deinit(instance);
-
-    // DOM attach-a-shadow-root step 5: create with the host's node document.
-    // For an element, ownerDocument is its node document.
-    const document = try interfaces.Node.get_ownerDocument(host);
-    try @import("dom").node_document.set(instance, document);
-
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    if (document) |owner| internal.tree_scope_serial = @import("dom").tree_scope.nextForDocument(owner);
-    internal.host = host;
-    internal.shadow_mode = mode;
-    internal.delegates_focus_flag = delegates_focus;
-    internal.slot_assignment_mode = slot_assignment;
-    internal.clonable_flag = clonable;
-    internal.serializable_flag = serializable;
-
-    return instance;
 }
 
 // ============================================================================

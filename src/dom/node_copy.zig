@@ -109,8 +109,8 @@ pub const ScannedBirth = struct {
     }
 };
 
-/// What a Text, a Comment or a fragment is born with that script asks for: its document, as the document's nodes name it, the
-/// storage of a dead node of its kind there (dom.prepared_elements), and what counts the document's nodes and its Browser's.
+/// What a Text, a Comment, a fragment or a shadow root is born with that script asks for: its document, as the document's nodes
+/// name it, the storage of a dead node of its kind there (dom.prepared_elements), and what counts the document's nodes and its Browser's.
 /// One made by itself asks the heap for its storage, finds its Browser's tables, and then its document, each through a type
 /// check and a look-up.
 pub const NewNode = struct {
@@ -173,16 +173,21 @@ pub const NewNode = struct {
 /// Document's node, and nobody's child: what `createTextNode`, `createComment` and `createDocumentFragment` answer. Null, and
 /// nothing made, where the caller has to take its steps one by one.
 pub fn newIn(comptime Interface: type, document: *NodeBase, given: anytype) ?*NodeBase {
+    const node = newUnplaced(Interface, document, document.instance().ctx, given) orelse return null;
+    refcount.copyStandsAlone(node, refcount.countsOfDocumentNode(document).?);
+    return node;
+}
+
+/// `newIn` of a node made in the realm `ctx` that gets a place at once - a shadow root its host's (refcount.hostAttached): it
+/// is none of its document's detached trees.
+pub fn newUnplaced(comptime Interface: type, document: *NodeBase, ctx: runtime.Context, given: anytype) ?*NodeBase {
     const counts = refcount.countsOfDocumentNode(document) orelse return null;
-    var in: NewNode = .in(document, counts, &Interface.vtable) orelse return null;
-    const ctx = document.instance().ctx;
+    var in = NewNode.in(document, counts, &Interface.vtable) orelse return null;
     const made = (if (comptime @hasField(@TypeOf(given), "data"))
         Interface.initWith(ctx.allocator, ctx, .{ .scanned = in.birth(), .data = given.data })
     else
         Interface.initWith(ctx.allocator, ctx, .{ .scanned = in.birth() })) catch return null;
-    const node = node_base.ofState(made.state);
-    refcount.copyStandsAlone(node, counts);
-    return node;
+    return node_base.ofState(made.state);
 }
 
 /// A new Text node with `string` in `document`, `parent`'s, whose counts are `counts`, for a place within `parent`.

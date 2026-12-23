@@ -3918,7 +3918,7 @@ pub fn call_getAttributeNames(instance: *runtime.Instance) anyerror!runtime.JSVa
 ///
 /// DOM attachShadow steps 1–5.
 pub fn call_attachShadow(instance: *runtime.Instance, init_data: dictionaries.ShadowRootInit) anyerror!*runtime.Instance {
-    const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return error.InvalidStateError;
+    const document = (dom.node_base.ofLiveNode(instance) orelse return error.InvalidStateError).documentInstance() orelse return error.InvalidStateError;
     const document_registry = try interfaces.Document.get_customElementRegistry(document);
     // Steps 1–2: an omitted member uses the document's registry; null stays null.
     const registry = init_data.customElementRegistry.getOrDefault(document_registry);
@@ -3951,19 +3951,24 @@ fn attachShadow(instance: *runtime.Instance, init_data: dictionaries.ShadowRootI
     // given a shadow root - and every one of them tears down through
     // Element.deinit, which is what releases it.
     const local_name = internal.data.name.local_name;
-    if (!isValidShadowHostName(local_name)) return error.NotSupportedError;
+    // A custom element's name has a hyphen, and none of the others does.
+    const may_be_custom = std.mem.indexOfScalar(u8, local_name, '-') != null;
+    if (!(if (may_be_custom) dom.names.isValidCustomElementName(local_name) else isPlainShadowHostName(local_name))) return error.NotSupportedError;
 
     // Step 3: "If element's local name is a valid custom element name, or
     // element's is value is non-null": if its definition's disable shadow is
     // true, throw a NotSupportedError DOMException.
-    if (dom.custom_elements.lookup(customElementRegistryOf(instance, internal), namespace, local_name, isValueOf(internal))) |definition| {
-        if (definition.disable_shadow) return error.NotSupportedError;
+    const is_value = isValueOf(internal);
+    if (may_be_custom or is_value != null) {
+        if (dom.custom_elements.lookup(customElementRegistryOf(instance, internal), namespace, local_name, is_value)) |definition| {
+            if (definition.disable_shadow) return error.NotSupportedError;
+        }
     }
 
     return attachShadowRootSteps(instance, internal, init_data, registry);
 }
 
-/// DOM "attach a shadow root" steps 4-14, after the checks that guard only
+/// DOM "attach a shadow root" steps 4-15, after the checks that guard only
 /// script's attachShadow (steps 1-3): shared by attachShadow and
 /// attachUserAgentShadow.
 fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, init_data: dictionaries.ShadowRootInit, registry: ?*runtime.Instance) anyerror!*runtime.Instance {
@@ -3989,7 +3994,7 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     // Steps 5–14: create and initialize through the shadow root's owner.
     const shadow_root = try dom.custom_elements.createShadow(instance, init_data, registry);
 
-    // Step 13: "Set element's shadow root to shadow." The element keeps it
+    // Step 15: "Set element's shadow root to shadow." The element keeps it
     // for its whole life, natively. In place, through the holder read now
     // (making the shadow root may have grown the block).
     rare_data.keptSet(internal.rareHolder(), .shadow_root, shadow_root);
@@ -4002,7 +4007,7 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     // The shadow root's holds count in its host's chain (refcount, step 3).
     // Here, in the step itself, so every attach - scripted and declarative -
     // runs it.
-    dom.shadow_hosts.attached(instance, shadow_root);
+    dom.shadow_hosts.attached(host_base, dom.node_base.ofState(shadow_root.state));
     // The two keep each other from here on: script routinely holds only the
     // shadow root (`document.createElement("div").attachShadow(...)`), whose
     // `host` answers for its whole life. They are one host-including tree,
@@ -4018,7 +4023,7 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
 
 /// A user-agent shadow root for `host`, whatever its name (Blink
 /// Element::CreateUserAgentShadowRoot; WebKit Element::
-/// ensureUserAgentShadowRoot): DOM "attach a shadow root" steps 4-14 with
+/// ensureUserAgentShadowRoot): DOM "attach a shadow root" steps 4-15 with
 /// mode closed - not clonable, not serializable, no focus delegation, named
 /// slot assignment - and none of steps 1-3, which only script's attachShadow
 /// is held to. SVG 2 5.5.1's use-element shadow tree is the one user
@@ -4031,9 +4036,9 @@ fn attachUserAgentShadow(instance: *runtime.Instance) anyerror!*runtime.Instance
 
 /// DOM: "A valid shadow host name is: a valid custom element name; "article",
 /// "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4",
-/// "h5", "h6", "header", "main", "nav", "p", "section", or "span"."
-fn isValidShadowHostName(local_name: []const u8) bool {
-    if (dom.names.isValidCustomElementName(local_name)) return true;
+/// "h5", "h6", "header", "main", "nav", "p", "section", or "span"." The names
+/// after the first kind.
+fn isPlainShadowHostName(local_name: []const u8) bool {
     const names = [_][]const u8{
         "article", "aside", "blockquote", "body",   "div",  "footer", "h1", "h2",      "h3",
         "h4",      "h5",    "h6",         "header", "main", "nav",    "p",  "section", "span",

@@ -1897,6 +1897,18 @@ pub fn unlinkForTeardown(node: *NodeBase) void {
 /// A shadow root is attached to `host`, or a template's contents get their
 /// template (`root` is parentless): held, it is one thing below its host.
 pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
+    // As it was made, none of its document's detached trees (dom.node_copy.newUnplaced), its creator's reference all that
+    // holds it: that ends as its place begins, as a copy's does (`linkCopy`), and nothing of it reaches the host's chain.
+    const made: NodeBase.RcFlags = .{ .creator = true };
+    if (@as(u8, @bitCast(hosted_root.rc_flags)) == @as(u8, @bitCast(made)) and hosted_root.rc == NodeBase.rc_one and hosted_root.subtree_holds == 1) {
+        if (builtin.mode == .debug) invariant.assert(hosted_root.parent_node == null and host.registeredInstance() != null, @src());
+        hosted_root.rc_flags = .{ .hosted = true, .creator = false };
+        hosted_root.rc = 0;
+        hosted_root.subtree_holds = 0;
+        const counts = countsOfDocumentNode(host.documentBase() orelse return) orelse return;
+        if (counts.version.layout_watch) @import("layout_source.zig").changedNode(host, .tree);
+        return;
+    }
     if (hosted_root.parent_node != null) violate(null, "hostAttached: node {*} has a parent", .{hosted_root});
     // The host takes it over: its creator's reference ends (refcount7).
     endCreatorReferenceForLink(hosted_root, null);

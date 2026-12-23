@@ -255,3 +255,41 @@ fn isANewOne() !void {
 test "a component made where a dead one was is a new one" {
     try h.onFreshThread(isANewOne);
 }
+
+/// A shadow root is born with its host's document and is its host's at once: what the steps of "attach a shadow root" leave.
+fn isAttached() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    try page.run(page_start);
+    try page.run(
+        \\(function () {
+        \\  const wrong = [], inert = document.implementation.createHTMLDocument('');
+        \\  for (let i = 0; i < 300; i++) for (const d of [document, inert]) {
+        \\    const n = d.createElement('div'), s = n.attachShadow({ mode: 'open', delegatesFocus: true, slotAssignment: 'manual', clonable: true, serializable: true });
+        \\    if (s.ownerDocument !== d || s.host !== n || n.shadowRoot !== s || s.isConnected || s.parentNode || s.getRootNode() !== s || s.getRootNode({ composed: true }) !== n) wrong.push('new');
+        \\    if (!s.delegatesFocus || s.slotAssignment !== 'manual' || !s.clonable || !s.serializable || s.mode !== 'open') wrong.push('options');
+        \\    if (s.customElementRegistry !== (d === document ? customElements : null)) wrong.push('registry');
+        \\    s.innerHTML = '<p id="p">x</p>';
+        \\    place.append(n);
+        \\    if (s.ownerDocument !== document || s.firstChild.ownerDocument !== document || !s.isConnected || !s.firstChild.isConnected || s.getElementById('p') !== s.firstChild) wrong.push('adopted and connected');
+        \\    n.remove();
+        \\    if (s.isConnected || s.firstChild.isConnected || s.host !== n) wrong.push('removed');
+        \\  }
+        \\  const n = place.appendChild(document.createElement('div')), s = n.attachShadow({ mode: 'closed' });
+        \\  if (!s.isConnected || n.shadowRoot || s.host !== n) wrong.push('of a connected host');
+        \\  for (const [name, throws] of [['span', false], ['x-plain', false], ['x-made', true], ['a', true], ['font-face', true], ['ul', true]]) {
+        \\    let threw = false;
+        \\    try { document.createElement(name).attachShadow({ mode: 'open' }); } catch (e) { threw = e.name === 'NotSupportedError'; }
+        \\    if (threw !== throws) wrong.push('name ' + name);
+        \\  }
+        \\  if (wrong.length) throw new Error([...new Set(wrong)].join('; '));
+        \\})();
+    );
+    try dom.refcount.verifyTree(try page.node("document"));
+    try settle(page);
+    try dom.refcount.verifyTree(try page.node("document"));
+}
+
+test "a shadow root that is born with its host's document is attached as the steps attach one" {
+    try h.onFreshThread(isAttached);
+}
