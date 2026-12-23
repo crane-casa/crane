@@ -2189,7 +2189,7 @@ fn styleSetHook(write: *const dom.element_attributes.StyleWrite, plain: bool) do
         if (old != .unwritten) old = try data.setValueAt(scope, index, .unwritten);
     } else {
         // "Append an attribute" step 1.
-        try data.appendAttribute(scope, .{ .name = name, .value = .unwritten });
+        try data.appendStyle(scope);
     }
     // The record of the value it had, if it had one, is these steps' until
     // they are done.

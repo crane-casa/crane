@@ -91,7 +91,7 @@ pub const Edit = struct {
     /// Null for an instance with no style state.
     pub fn begin(element: *runtime.Instance) Allocator.Error!?Edit {
         const waits = element_attributes.styleWrite(element);
-        const state = (if (waits) |write| write.style.* else null) orelse element_style.of(element) orelse return null;
+        const state = (if (waits) |write| write.style.* else null) orelse element_style.ofWritten(element) orelse return null;
         const block = try blockIn(element, state) orelse return null;
         // The value that a change left for its first reader: this one's steps
         // are.

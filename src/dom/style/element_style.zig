@@ -279,11 +279,10 @@ pub const ElementStyle = struct {
     /// CSSOM "declaration block's updating flag": the block is being
     /// written into the attribute, whose change steps must not parse it.
     updating: bool = false,
-    /// True when this ElementStyle block itself was allocated in its
-    /// Browser's cage `.satellite` partition (`createForElement`); fits in
-    /// existing alignment padding next to `updating` (`@sizeOf(ElementStyle)`
-    /// stays pinned at 272 bytes).
-    in_satellite: bool = false,
+    /// Where this ElementStyle's own block is from; fits in existing alignment
+    /// padding next to `updating` (`@sizeOf(ElementStyle)` stays pinned at 272
+    /// bytes).
+    storage: Storage = .{},
     /// Where HTML update the rendering 16.2.1's next style update walks
     /// after changes the style invalidation handled (invalidation.zig,
     /// engine.recalculateStyles): WebKit's needsStyleRecalc and
@@ -479,6 +478,22 @@ pub const ElementStyle = struct {
         blocked,
     };
 
+    pub const Storage = packed struct(u8) {
+        /// Its Browser's cage `.satellite` partition (`createForElement`).
+        satellite: bool = false,
+        /// It is the state of a `Roomy`.
+        roomy: bool = false,
+        _: u6 = 0,
+    };
+
+    /// A style state with the place of its inline block's first declaration
+    /// beside it (GitHub #766): one block for a new element that script gives a
+    /// style, where the list of that one declaration was a second.
+    const Roomy = struct {
+        state: ElementStyle,
+        first: [1]css.declarations.Entry,
+    };
+
     pub fn create(allocator: Allocator) Allocator.Error!*ElementStyle {
         const self = try allocator.create(ElementStyle);
         self.* = .{ .allocator = allocator };
@@ -488,15 +503,24 @@ pub const ElementStyle = struct {
     /// Allocate an ElementStyle for a live Element in its Browser's cage
     /// `.satellite` partition (allocator-hardening batch B2, item 3). Sub-
     /// allocations (`pseudo` names, hints, animations) keep `element.ctx.allocator`.
-    pub fn createForElement(element: *runtime.Instance) Allocator.Error!*ElementStyle {
-        const scope = runtime.BrowserScope.ofInstance(element);
-        if (scope.existingHeapEngine()) |eng| {
-            const mem = try eng.allocSatellite(@sizeOf(ElementStyle), @alignOf(ElementStyle), @returnAddress());
-            const self: *ElementStyle = @ptrCast(@alignCast(mem));
-            self.* = .{ .allocator = element.ctx.allocator, .in_satellite = true };
-            return self;
-        }
-        return create(element.ctx.allocator);
+    /// `styled`: it is made to have a declaration put in its inline block.
+    fn createForElement(element: *runtime.Instance, comptime styled: bool) Allocator.Error!*ElementStyle {
+        const Block = if (styled) Roomy else ElementStyle;
+        const allocator = element.ctx.allocator;
+        const satellite = runtime.BrowserScope.ofInstance(element).existingHeapEngine();
+        const made: *Block = if (satellite) |eng|
+            @ptrCast(@alignCast(try eng.allocSatellite(@sizeOf(Block), @alignOf(Block), @returnAddress())))
+        else
+            try allocator.create(Block);
+        const self: *ElementStyle = if (styled) &made.state else made;
+        self.* = .{ .allocator = allocator, .storage = .{ .satellite = satellite != null, .roomy = styled } };
+        if (styled) self.inline_block = .initIn(allocator, &made.first);
+        return self;
+    }
+
+    /// The bytes of its own block.
+    pub fn bytes(self: *const ElementStyle) usize {
+        return if (self.storage.roomy) @sizeOf(Roomy) else @sizeOf(ElementStyle);
     }
 
     pub fn destroy(self: *ElementStyle) void {
@@ -507,11 +531,13 @@ pub const ElementStyle = struct {
         self.dropCache();
         self.pseudo.deinit(self.allocator);
         if (self.animations) |animations| animations.destroy(self.allocator);
-        if (self.in_satellite) {
-            runtime.heap.Engine.freeSatelliteOf(self, @sizeOf(ElementStyle), @alignOf(ElementStyle));
-        } else {
-            self.allocator.destroy(self);
-        }
+        if (self.storage.roomy) return self.freeAs(Roomy, @alignCast(@fieldParentPtr("state", self)));
+        self.freeAs(ElementStyle, self);
+    }
+
+    fn freeAs(self: *ElementStyle, comptime Block: type, block: *Block) void {
+        if (!self.storage.satellite) return self.allocator.destroy(block);
+        runtime.heap.Engine.freeSatelliteOf(block, @sizeOf(Block), @alignOf(Block));
     }
 
     /// The element's transitions and CSS animations, made on first use.
@@ -695,9 +721,19 @@ pub const ElementStyle = struct {
 /// `element`'s style state, made on first use; null for an instance that
 /// is not an Element (or before Element installed its hook).
 pub fn of(element: *runtime.Instance) ?*ElementStyle {
+    return stateOf(element, false);
+}
+
+/// `of`, for a write of the element's inline block: a state that is made for
+/// it has room for one declaration (`ElementStyle.Roomy`).
+pub fn ofWritten(element: *runtime.Instance) ?*ElementStyle {
+    return stateOf(element, true);
+}
+
+fn stateOf(element: *runtime.Instance, comptime styled: bool) ?*ElementStyle {
     const slot = hooks.elementStyleSlot(element) orelse return null;
     if (slot.*) |found| return found;
-    const made = ElementStyle.createForElement(element) catch return null;
+    const made = ElementStyle.createForElement(element, styled) catch return null;
     slot.* = made;
     // Its removal has something to end from here (css_transitions.removingSteps).
     if (instance_bridge.getNodeBase(element)) |base| {

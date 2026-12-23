@@ -171,15 +171,14 @@ fn satelliteBytesOf(instance: *runtime.Instance) usize {
     var total: usize = node.rare.blockBytes() + node.eventListeners().allocatedBytes();
     if (node.node_type == dom.NodeBase.ELEMENT_NODE) {
         if (dom.element_data.of(instance)) |view| {
-            if (view.data.attrs) |attrs| {
+            // Not the one that is the program's (AttributeList.styled).
+            if (view.data.attrs) |attrs| if (attrs != dom.element_data.AttributeList.styled) {
                 const raw = @sizeOf(dom.element_data.AttributeList) + attrs.capacity() * @sizeOf(dom.element_data.Entry);
                 const holders: usize = @max(@as(usize, attrs.holders), 1);
                 total += raw / holders;
-            }
+            };
         }
-        if (dom.style.element_style.existingOf(instance) != null) {
-            total += @sizeOf(dom.style.ElementStyle);
-        }
+        if (dom.style.element_style.existingOf(instance)) |state| total += state.bytes();
     }
     return total;
 }

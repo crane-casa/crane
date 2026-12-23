@@ -79,11 +79,9 @@ pub const Entry = union(enum) {
 
 pub const DeclarationBlock = struct {
     allocator: Allocator,
-    /// Anchor Position 1 §6.4 limits position-try descriptors at every
-    /// entry point, including later CSSOM mutation. Ordinary blocks keep
-    /// their existing property and unsupported-descriptor behavior.
-    context: Context = .style,
-    /// CSSOM "declarations", in order.
+    kind: Kind = .{},
+    /// CSSOM "declarations", in order. Grown through `makeRoom`, freed through
+    /// `freeEntries`: the first one's place may be its owner's (`initIn`).
     entries: std.ArrayList(Entry) = .empty,
     /// The number of custom property declarations: the cascade looks for
     /// them only in a block that has some.
@@ -108,7 +106,18 @@ pub const DeclarationBlock = struct {
     /// whose hash is read; Debug builds recompute every cached hash read.
     pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "setProperty", "setSupportedProperty", "setPlain", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
 
-    pub const Context = enum {
+    pub const Kind = packed struct(u8) {
+        /// Anchor Position 1 §6.4 limits position-try descriptors at every
+        /// entry point, including later CSSOM mutation. Ordinary blocks keep
+        /// their existing property and unsupported-descriptor behavior.
+        context: Context = .style,
+        /// `entries` is the one place that the block's owner has beside it
+        /// (`initIn`), no memory of `allocator`.
+        in_place: bool = false,
+        _: u4 = 0,
+    };
+
+    pub const Context = enum(u3) {
         style,
         position_try,
         keyframe,
@@ -160,9 +169,41 @@ pub const DeclarationBlock = struct {
         return .{ .allocator = allocator };
     }
 
+    /// `init` for a block whose owner has a place for its first declaration
+    /// beside it, `room`, good for as long as the block: a script that sets one
+    /// property of a new element's style takes no memory for a list of one
+    /// (GitHub #766). With the second declaration the list has memory of its own.
+    pub fn initIn(allocator: Allocator, room: *[1]Entry) DeclarationBlock {
+        return .{ .allocator = allocator, .kind = .{ .in_place = true }, .entries = .initBuffer(room) };
+    }
+
     pub fn deinit(self: *DeclarationBlock) void {
         self.clear();
-        self.entries.deinit(self.allocator);
+        self.freeEntries();
+    }
+
+    /// Room for `more` declarations than there are.
+    fn makeRoom(self: *DeclarationBlock, more: usize) Allocator.Error!void {
+        if (!self.kind.in_place) return self.entries.ensureUnusedCapacity(self.allocator, more);
+        const count = self.entries.items.len;
+        if (self.entries.capacity - count >= more) return;
+        var own: std.ArrayList(Entry) = .empty;
+        try own.ensureTotalCapacity(self.allocator, count + more);
+        own.appendSliceAssumeCapacity(self.entries.items);
+        self.entries = own;
+        self.kind.in_place = false;
+    }
+
+    fn append(self: *DeclarationBlock, entry: Entry) Allocator.Error!void {
+        try self.makeRoom(1);
+        self.entries.appendAssumeCapacity(entry);
+    }
+
+    /// The list's memory, its entries freed or another's by now.
+    fn freeEntries(self: *DeclarationBlock) void {
+        if (!self.kind.in_place) self.entries.deinit(self.allocator);
+        self.entries = .empty;
+        self.kind.in_place = false;
     }
 
     /// Empty the declarations.
@@ -208,7 +249,7 @@ pub const DeclarationBlock = struct {
         if (builtin.mode == .debug and !(declaresAsTokens(options.allocator, plain) catch true))
             std.debug.panic("a plain text does not declare what its tokens do: {s}", .{plain.text});
         var block = DeclarationBlock.init(options.allocator);
-        block.context = context;
+        block.kind.context = context;
         errdefer block.deinit();
         var declarations = plain;
         while (declarations.next()) |d| {
@@ -257,7 +298,7 @@ pub const DeclarationBlock = struct {
 
     pub fn fromDeclarationsInContext(options: properties.ParseOptions, parsed: []const rules.Declaration, context: Context) Allocator.Error!DeclarationBlock {
         var block = DeclarationBlock.init(options.allocator);
-        block.context = context;
+        block.kind.context = context;
         errdefer block.deinit();
         for (parsed) |d| try block.addParsed(options, d.name, d.value, d.important);
         return block;
@@ -280,10 +321,10 @@ pub const DeclarationBlock = struct {
         self.contentChanged();
         if (self.customName(name)) |key| return self.addCustom(options, key, value_text, important);
         // CSS Mixins 1 §2.1.2: "Unknown descriptors are invalid and ignored".
-        if (self.context == .function) return;
+        if (self.kind.context == .function) return;
         const property = properties.lookup(name) orelse {
-            if (self.context == .position_try) return;
-            if (self.context == .keyframe and (important or !keyframePropertyAllowed(name))) return;
+            if (self.kind.context == .position_try) return;
+            if (self.kind.context == .keyframe and (important or !keyframePropertyAllowed(name))) return;
             // CSSOM "parse a CSS declaration block" drops what the CSS specs
             // ignore - an unknown property's declaration, as Chrome, Firefox
             // and Safari do (css/cssom/style-set-cssText.html). Crane keeps
@@ -294,7 +335,7 @@ pub const DeclarationBlock = struct {
             try self.setUnparsed(name, value_text, important);
             return;
         };
-        if (!self.context.allows(property, important)) return;
+        if (!self.kind.context.allows(property, important)) return;
         // A longhand's is one declaration, with no list of them.
         if (property == .longhand) {
             const value = try properties.parseLonghandDeclaration(options, property.longhand, value_text) orelse return;
@@ -319,7 +360,7 @@ pub const DeclarationBlock = struct {
             var old = self.entries.orderedRemove(i);
             self.freeEntry(&old);
         }
-        try self.entries.append(self.allocator, .{ .typed = .{ .longhand = l, .value = value, .important = important } });
+        try self.append(.{ .typed = .{ .longhand = l, .value = value, .important = important } });
     }
 
     fn setUnparsed(self: *DeclarationBlock, name: []const u8, value_text: []const u8, important: bool) Allocator.Error!void {
@@ -335,7 +376,7 @@ pub const DeclarationBlock = struct {
             var old = self.entries.orderedRemove(i);
             self.freeEntry(&old);
         }
-        try self.entries.append(self.allocator, .{ .unparsed = .{ .name = name_copy, .value = value_copy, .important = important } });
+        try self.append(.{ .unparsed = .{ .name = name_copy, .value = value_copy, .important = important } });
     }
 
     /// A parsed custom property declaration (CSS Variables 1 §2). Invalid
@@ -348,7 +389,7 @@ pub const DeclarationBlock = struct {
     fn addCustom(self: *DeclarationBlock, options: properties.ParseOptions, name: []const u8, value_text: []const u8, important: bool) Allocator.Error!void {
         self.contentChanged();
         if (!self.customAllowed(name)) return;
-        switch (self.context) {
+        switch (self.kind.context) {
             .style => {},
             .position_try => return,
             // CSS Mixins 1: "!important invalidates declarations in function
@@ -362,7 +403,7 @@ pub const DeclarationBlock = struct {
         errdefer value.release();
         const name_text = try custom_properties.Text.create(self.allocator, name);
         errdefer name_text.release();
-        try self.entries.ensureUnusedCapacity(self.allocator, 1);
+        try self.makeRoom(1);
         if (self.indexOfCustom(name)) |i| {
             var old = self.entries.orderedRemove(i);
             self.freeEntry(&old);
@@ -376,7 +417,7 @@ pub const DeclarationBlock = struct {
     /// importance. True when the block changed.
     fn setCustom(self: *DeclarationBlock, options: properties.ParseOptions, name: []const u8, value_text: []const u8, important: bool) Allocator.Error!bool {
         if (!self.customAllowed(name)) return false;
-        switch (self.context) {
+        switch (self.kind.context) {
             .style => {},
             .position_try => return false,
             .keyframe, .function => if (important) return false,
@@ -388,7 +429,7 @@ pub const DeclarationBlock = struct {
     /// value that is one plain token, `only` of `value_text`
     /// (tokenizer.onlyToken). An element's own block.
     pub fn setPlainCustom(self: *DeclarationBlock, name: []const u8, value_text: []const u8, only: css_tokenizer.Only) Allocator.Error!bool {
-        invariant.assert(self.context == .style, @src());
+        invariant.assert(self.kind.context == .style, @src());
         if (!self.customAllowed(name)) return false;
         return self.putCustom(name, try custom_properties.ofOneToken(self.allocator, value_text, only), false);
     }
@@ -410,7 +451,7 @@ pub const DeclarationBlock = struct {
         errdefer value.release();
         const name_text = try custom_properties.Text.create(self.allocator, name);
         errdefer name_text.release();
-        try self.entries.append(self.allocator, .{ .custom = .{ .name = name_text, .value = value, .important = important } });
+        try self.append(.{ .custom = .{ .name = name_text, .value = value, .important = important } });
         self.contentChanged();
         self.custom_count += 1;
         return true;
@@ -431,13 +472,13 @@ pub const DeclarationBlock = struct {
     /// descriptor names are. Null for every other name.
     fn customName(self: *const DeclarationBlock, name: []const u8) ?[]const u8 {
         if (std.mem.startsWith(u8, name, "--")) return name;
-        if (self.context == .function and std.ascii.eqlIgnoreCase(name, "result")) return "result";
+        if (self.kind.context == .function and std.ascii.eqlIgnoreCase(name, "result")) return "result";
         return null;
     }
 
     /// Whether `name` (a `customName` result) can be declared here.
     fn customAllowed(self: *const DeclarationBlock, name: []const u8) bool {
-        if (self.context == .function and std.mem.eql(u8, name, "result")) return true;
+        if (self.kind.context == .function and std.mem.eql(u8, name, "result")) return true;
         return custom_properties.isName(name);
     }
 
@@ -595,8 +636,8 @@ pub const DeclarationBlock = struct {
     pub fn setSupportedProperty(self: *DeclarationBlock, options: properties.ParseOptions, property: Property, value_text: []const u8, important: bool) Allocator.Error!bool {
         // CSS Mixins 1 §7.2: a function body's descriptors are `result` and
         // custom properties alone (Blink CSSFunctionDescriptors::IsPropertyValid).
-        if (self.context == .function) return false;
-        if (!self.context.allows(property, important)) return false;
+        if (self.kind.context == .function) return false;
+        if (!self.kind.context.allows(property, important)) return false;
         // 5. "Let component value list be the result of parsing value for
         //    property property. If component value list is null, then return."
         // CSSOM "parse a CSS value": value is the whole input, so its open
@@ -627,7 +668,7 @@ pub const DeclarationBlock = struct {
     /// look (`plain_values.read`): from its step 6. An element's own block,
     /// which allows every property.
     pub fn setPlain(self: *DeclarationBlock, l: Longhand, value: values.Value) Allocator.Error!bool {
-        invariant.assert(self.context == .style, @src());
+        invariant.assert(self.kind.context == .style, @src());
         return self.setDeclaration(l, .{ .value = value }, false);
     }
 
@@ -636,7 +677,7 @@ pub const DeclarationBlock = struct {
     /// The existing CSSOM mutation algorithm preserves position and observes
     /// logical-group ordering; all allocation precedes the first mutation.
     pub fn setValidatedProperty(self: *DeclarationBlock, property: Property, assignments: []const Assignment) (Allocator.Error || error{Invalid})!bool {
-        if (!self.context.allows(property, false)) return error.Invalid;
+        if (!self.kind.context.allows(property, false)) return error.Invalid;
         const longhands: []const Longhand = switch (property) {
             .longhand => |l| &.{l},
             .shorthand => |s| s.longhands(),
@@ -652,7 +693,7 @@ pub const DeclarationBlock = struct {
             };
             if (!found) return error.Invalid;
         }
-        try self.entries.ensureUnusedCapacity(self.allocator, assignments.len);
+        try self.makeRoom(assignments.len);
         for (copy[0..assignments.len]) |assignment| assignment.value.retain();
         var changed = false;
         for (copy[0..assignments.len]) |assignment| {
@@ -666,7 +707,7 @@ pub const DeclarationBlock = struct {
     /// Typed OM's custom-property form; a borrowed, parsed Specified value.
     /// Q57 keeps CSS declaration tokenization separate from string names.
     pub fn setValidatedCustom(self: *DeclarationBlock, name: []const u8, value: custom_properties.Specified) (Allocator.Error || error{Invalid})!bool {
-        if (!custom_properties.isName(name) or self.context == .position_try) return error.Invalid;
+        if (!custom_properties.isName(name) or self.kind.context == .position_try) return error.Invalid;
         if (self.indexOfCustom(name)) |i| {
             const existing = &self.entries.items[i].custom;
             if (!existing.important and existing.value.eql(value)) return false;
@@ -679,7 +720,7 @@ pub const DeclarationBlock = struct {
         }
         const name_text = try custom_properties.Text.create(self.allocator, name);
         errdefer name_text.release();
-        try self.entries.ensureUnusedCapacity(self.allocator, 1);
+        try self.makeRoom(1);
         self.contentChanged();
         value.retain();
         self.entries.appendAssumeCapacity(.{ .custom = .{ .name = name_text, .value = value, .important = false } });
@@ -714,7 +755,7 @@ pub const DeclarationBlock = struct {
             self.freeEntry(&old);
         }
         errdefer value.release();
-        try self.entries.append(self.allocator, .{ .typed = .{ .longhand = l, .value = value, .important = important } });
+        try self.append(.{ .typed = .{ .longhand = l, .value = value, .important = important } });
         self.contentChanged();
         return true;
     }
@@ -808,10 +849,10 @@ pub const DeclarationBlock = struct {
     /// the empty list, insert the items in the list into the declarations,
     /// in specified order."
     pub fn setCssText(self: *DeclarationBlock, options: properties.ParseOptions, text: []const u8) Allocator.Error!void {
-        var parsed = try parseInContext(options, text, self.context);
+        var parsed = try parseInContext(options, text, self.kind.context);
         // clear() resets the content hash.
         self.clear();
-        self.entries.deinit(self.allocator);
+        self.freeEntries();
         self.entries = parsed.entries;
         self.custom_count = parsed.custom_count;
         parsed.entries = .empty;
@@ -962,7 +1003,7 @@ pub const DeclarationBlock = struct {
         // Serializing a value allocates; the hash is computed once per change.
         const scratch = self.allocator;
         var h = std.hash.Wyhash.init(0x6f776e);
-        hashScalar(&h, @backingInt(self.context));
+        hashScalar(&h, @backingInt(self.kind.context));
         for (self.entries.items) |*e| switch (e.*) {
             // Kept for read-back only: the cascade never reads it.
             .unparsed => {},
@@ -1014,7 +1055,7 @@ pub const DeclarationBlock = struct {
     /// one's type, audited by b4 (computed_style.interchangeable).
     pub fn interchangeable(a: *const DeclarationBlock, b: *const DeclarationBlock) bool {
         if (a == b) return true;
-        if (a.context != b.context) return false;
+        if (a.kind.context != b.kind.context) return false;
         var i: usize = 0;
         var j: usize = 0;
         while (true) {
@@ -1047,7 +1088,7 @@ pub const DeclarationBlock = struct {
     /// the entry as it was. `allocator` owns the copy (deinit releases it).
     pub fn snapshot(self: *const DeclarationBlock, allocator: Allocator) Allocator.Error!DeclarationBlock {
         var copy = DeclarationBlock.init(allocator);
-        copy.context = self.context;
+        copy.kind.context = self.kind.context;
         copy.content_hash = self.content_hash;
         try copy.entries.ensureTotalCapacity(allocator, self.entries.items.len);
         for (self.entries.items) |e| switch (e) {
@@ -1641,12 +1682,44 @@ test "page-break repair preserves every preferred shorthand in its original orde
 // Lane style1 b5: content identity (contentHash, interchangeable, snapshot).
 // ---------------------------------------------------------------------------
 
+test "a block with the place of its first declaration in its owner keeps every declaration and frees what is its own" {
+    const Owner = struct { first: [1]Entry = undefined, block: DeclarationBlock = undefined };
+    for (0..5) |more| {
+        var owner: Owner = .{};
+        owner.block = .initIn(testing.allocator, &owner.first);
+        const block = &owner.block;
+        defer block.deinit();
+        try testing.expectEqual(@as(usize, 0), block.length());
+        try testing.expect(try block.setProperty(testOptions(), "color", "red", ""));
+        try testing.expect(block.kind.in_place and block.entries.items.ptr == &owner.first);
+        // Changed, removed and set again where it stands.
+        try testing.expect(try block.setProperty(testOptions(), "color", "blue", ""));
+        var old: std.ArrayList(u8) = .empty;
+        defer old.deinit(testing.allocator);
+        try testing.expect(try block.removeProperty("color", &old));
+        try testing.expectEqualStrings("blue", old.items);
+        try testing.expect(try block.setProperty(testOptions(), "background-image", "url(a), url(b)", ""));
+        try testing.expect(block.kind.in_place);
+        const names = [_][]const u8{ "left", "--x", "unknown-name", "margin", "top" };
+        for (names[0..more]) |name| _ = try block.setProperty(testOptions(), name, "1px", "");
+        try testing.expectEqual(more == 0, block.kind.in_place);
+        try expectValue(block, "background-image", "url(\"a\"), url(\"b\")");
+        // A copy has a list of its own.
+        var copy = try block.snapshot(testing.allocator);
+        defer copy.deinit();
+        try testing.expect(!copy.kind.in_place);
+        try testing.expect(copy.interchangeable(block));
+        if (more == 4) try block.setCssText(testOptions(), "opacity: 0.5");
+        if (more == 4) try expectCssText(block, "opacity: 0.5;");
+    }
+}
+
 test "a block's content hash costs no memory: DeclarationBlock and an optional one keep their sizes" {
     // The fields before the hash (main 11e1c6a8b86): an ElementStyle keeps a
     // ?DeclarationBlock by value, so a bigger block is a bigger element.
     const Before = struct {
         allocator: Allocator,
-        context: DeclarationBlock.Context,
+        context: enum(u8) { _ },
         entries: std.ArrayList(Entry),
         custom_count: u32,
     };

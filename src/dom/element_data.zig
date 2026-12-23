@@ -248,7 +248,11 @@ fn namesLocal(tables: Tables, id: NameId, comptime static: NameId) bool {
 /// header's spare one, and a block at `max_holders` takes no more - the next
 /// sharer gets a new block, which the cache (`SharingCache.share`) or the
 /// clone's source (`ElementData.shareFrom`) holds from then on in its place.
-pub const AttributeList = struct {
+///
+/// ONE shared block is no Browser's and counts no holder: `styled`, the list
+/// of every element whose only attribute is a style that CSSOM set and nobody
+/// has read. It is a constant of the program; nothing may write it.
+pub const AttributeList = extern struct {
     len: u32,
     /// The capacity: 1 to 128 is that many entries (exact, as parse and
     /// clone reserve), k > 128 is 128 << (k - 128).
@@ -270,6 +274,21 @@ pub const AttributeList = struct {
     pub const max_holders: u8 = std.math.maxInt(u8);
 
     const exact_classes = 128;
+
+    /// The list of an element whose one attribute is a style that CSSOM set
+    /// and nobody has read yet (`ValueId.unwritten`): a script that styles the
+    /// elements it makes takes no block for that, whose bytes would be the same
+    /// for each (GitHub #766). The first reader of the value, and every writer,
+    /// gives its element a list of its own (`ElementData.unshare`). Blink and
+    /// WebKit put no style attribute in the list until somebody asks, and say
+    /// so by a flag (ElementData::style_attribute_is_dirty_); here a reader of
+    /// names alone finds it where any attribute is.
+    pub const styled: *const AttributeList = &styled_block.list;
+
+    const styled_block: extern struct { list: AttributeList, entry: Entry } align(@alignOf(usize)) = .{
+        .list = .{ .len = 1, .cap_class = 1, .holders = max_holders },
+        .entry = .{ .name = attribute_names.comptimeLocalId("style"), .value = .unwritten },
+    };
 
     comptime {
         std.debug.assert(@sizeOf(AttributeList) == 8);
@@ -375,6 +394,7 @@ pub const AttributeList = struct {
     /// element's own list: the last holder releases the entries' references
     /// and frees the block.
     fn drop(list: *const AttributeList, scope: *runtime.BrowserScope) void {
+        if (list == styled) return;
         const mutable = @constCast(list);
         if (list.holders > 1) {
             mutable.holders -= 1;
@@ -651,10 +671,14 @@ pub const ElementData = struct {
     /// (nsAttrValue::ToString of an eCSSDeclaration).
     ///
     /// The entry changes in place, in a list this element alone has, so a slice
-    /// of `stored` a caller holds stays good. Without memory for the text the
-    /// reader is given "", and the next one asks again.
+    /// of `stored` a caller holds stays good. The list that all elements with
+    /// nothing but such an attribute have (`AttributeList.styled`) stays as it
+    /// is, and this one has its own from here: a slice of that list says for
+    /// good that the value is not written. Without memory for the text, or for
+    /// the list, the reader is given "", and the next one asks again.
     noinline fn writeOut(self: *const ElementData, scope: *runtime.BrowserScope, index: usize) Entry {
         @branchHint(.cold);
+        if (self.attrs.? == AttributeList.styled) _ = @constCast(self).unshare(scope, AttributeList.styled, 0) catch return .{ .name = self.stored()[index].name, .value = .empty };
         const entry = &@constCast(self.attrs.?).mutableItems()[index];
         invariant.assert(entry.value == .unwritten and !self.attrs.?.isShared(), @src());
         const value = @import("style/inline_style.zig").serializedValue(self.nodeOf().instance(), scope) catch return .{ .name = entry.name, .value = .empty };
@@ -727,7 +751,7 @@ pub const ElementData = struct {
         copy.id_index = list.id_index;
         copy.class_index = list.class_index;
         for (entries) |entry| retainEntry(scope, entry);
-        mutable.holders -= 1;
+        if (list != AttributeList.styled) mutable.holders -= 1;
         self.attrs = copy;
         return copy;
     }
@@ -767,6 +791,8 @@ pub const ElementData = struct {
     /// It gave every further copy a list of its own before (#759).
     pub fn shareFrom(self: *ElementData, scope: *runtime.BrowserScope, source: *ElementData) error{OutOfMemory}!void {
         invariant.assert(self.attrs == null, @src());
+        // The source has its own list, and its value a record, before they share.
+        if (source.attrs == AttributeList.styled) _ = try source.view(scope).writtenAt(0);
         const list = source.attrs orelse return;
         if (!list.isShared()) {
             // A shared block's values are records: each of its elements reads
@@ -791,6 +817,17 @@ pub const ElementData = struct {
         list.slots()[position] = entry;
         list.len += 1;
         list.appended(Tables.of(scope), position, entry.name);
+    }
+
+    /// `appendAttribute` of a style attribute that CSSOM set, whose value waits
+    /// for its first reader: an element that had no attribute has the list of
+    /// all such elements.
+    pub fn appendStyle(self: *ElementData, scope: *runtime.BrowserScope) error{OutOfMemory}!void {
+        if (self.attrs == null) {
+            self.attrs = AttributeList.styled;
+            return;
+        }
+        return self.appendAttribute(scope, AttributeList.styled_block.entry);
     }
 
     /// Remove the attribute at `index` and hand its entry - its references
@@ -1103,7 +1140,8 @@ pub const View = struct {
     pub fn equals(self: View, other: View) bool {
         if (self.name != other.name and !(std.mem.eql(u8, self.name.local_name, other.name.local_name) and
             attribute_names.optionalEql(self.name.namespace_uri, other.name.namespace_uri) and attribute_names.optionalEql(self.name.prefix, other.name.prefix))) return false;
-        if (self.data.attrs == other.data.attrs) return true;
+        // One list has one set of values, but for the list of the elements whose style nobody has read.
+        if (self.data.attrs == other.data.attrs and self.data.attrs != AttributeList.styled) return true;
         const count = self.getAttributeCount();
         if (count != other.getAttributeCount()) return false;
         for (0..count) |at| {
