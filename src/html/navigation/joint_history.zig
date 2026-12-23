@@ -805,8 +805,10 @@ pub const JointHistory = struct {
     change_depth: u32 = 0,
     /// The navigables whose views are held (`holdView`): a traversal is
     /// changing their entries, and their documents keep reading what they
-    /// read before until their target document is made active.
-    held: std.ArrayListUnmanaged(u64) = .empty,
+    /// read before until their target document is made active. (Asked for
+    /// each navigable as the views are written: a list of them cost a page
+    /// the square of its frames for each frame's navigation.)
+    held: std.AutoArrayHashMapUnmanaged(u64, void) = .empty,
     /// The "apply the history step" that is running, from its step 8 to its
     /// step 20 (`beginApply`, `endApply`): null when none is.
     apply: ?Apply = null,
@@ -1106,10 +1108,10 @@ pub const JointHistory = struct {
         self.apply = null;
         self.current_step = apply.target;
         var i: usize = 0;
-        while (i < self.held.items.len) {
-            if (apply.current.contains(self.held.items[i])) {
+        while (i < self.held.count()) {
+            if (apply.current.contains(self.held.keys()[i])) {
                 i += 1;
-            } else _ = self.held.swapRemove(i);
+            } else self.held.swapRemoveAt(i);
         }
         apply.deinit(self.allocator);
     }
@@ -3077,8 +3079,7 @@ pub const JointHistory = struct {
     /// navigate, pageswap, pagehide and unload handlers. Out of memory, it is
     /// not held.
     pub fn holdView(self: *JointHistory, navigable: u64) void {
-        if (std.mem.indexOfScalar(u64, self.held.items, navigable) != null) return;
-        self.held.append(self.allocator, navigable) catch {};
+        self.held.put(self.allocator, navigable, {}) catch {};
     }
 
     /// "Apply the history step" begins: every navigable's view is held, and
@@ -3093,21 +3094,19 @@ pub const JointHistory = struct {
     /// `navigable`'s target entry's document is active: its view is written
     /// again, from the history as it is now.
     pub fn releaseView(self: *JointHistory, navigable: u64) void {
-        const index = std.mem.indexOfScalar(u64, self.held.items, navigable) orelse return;
-        _ = self.held.swapRemove(index);
-        self.updateViews();
+        if (self.held.swapRemove(navigable)) self.updateViews();
     }
 
     /// Every held view is written again: the traversal that held them ended.
     pub fn releaseAllViews(self: *JointHistory) void {
-        if (self.held.items.len == 0) return;
+        if (self.held.count() == 0) return;
         self.held.clearRetainingCapacity();
         self.updateViews();
     }
 
     /// Whether `navigable`'s view is held.
     pub fn isViewHeld(self: *const JointHistory, navigable: u64) bool {
-        return std.mem.indexOfScalar(u64, self.held.items, navigable) != null;
+        return self.held.contains(navigable);
     }
 
     /// `navigable`'s view, when the views are current and it has one.
@@ -3443,7 +3442,7 @@ pub const JointHistory = struct {
     /// gone, or its document's.
     fn forgetNavigable(self: *JointHistory, navigable: u64) void {
         _ = self.update_only.remove(navigable);
-        if (std.mem.indexOfScalar(u64, self.held.items, navigable)) |index| _ = self.held.swapRemove(index);
+        _ = self.held.swapRemove(navigable);
         if (self.apply) |*apply| _ = apply.current.swapRemove(navigable);
         if (self.views.fetchSwapRemove(navigable)) |kv| {
             var view = kv.value;
