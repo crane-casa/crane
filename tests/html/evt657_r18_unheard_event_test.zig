@@ -1,9 +1,10 @@
 //! Lane evt657 round 18 (GitHub #947): a simple event that the browser fires - the `input` and the `change` of a clicked checkbox -
 //! is made only when somebody can hear it.
 //!
-//! Each was made, sent along its path and freed, whoever listened: 10,000 of the 32,000 instructions of a checkbox's click. The
-//! firer asks first now whether a target on the event's path has a listener for its type (dom.event_path `mayBeHeard`). The tests
-//! hold that to every place a listener can be, a slot's tree and the Window among them, and to the count that
+//! Each was made, sent along its path and freed, whoever listened. The firer asks first now whether a target on the event's path
+//! has a listener for its type (dom.event_path `mayBeHeard`). With that, and with no performance entry for a click that is let go
+//! (evt657_r18_event_entries_test.zig), a checkbox's click() is 12,800 instructions and was 31,400 (x86-64, release build). The
+//! tests hold it to every place a listener can be, a slot's tree and the Window among them, and to the count that
 //! `performance.eventCounts` keeps of such events, heard or not.
 
 const std = @import("std");
