@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
 
@@ -76,8 +77,8 @@ test "a local link's attach is a flat session: auto-attach announces the page, a
     var session_id: ?[]u8 = null;
     defer if (session_id) |s| allocator.free(s);
     var answered = false;
-    var waited: u32 = 0;
-    while ((session_id == null or !answered) and waited < 5000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while ((session_id == null or !answered) and waiting.on("the answer and the session")) {
         const message = link.receive(10 * std.time.ns_per_ms) orelse continue;
         defer allocator.free(message);
         const parsed = try std.json.parseFromSlice(std.json.Value, allocator, message, .{});

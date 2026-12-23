@@ -7,6 +7,7 @@
 //! JSON check are pinned beside it.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const fetch = @import("fetch");
 const orb = fetch.algorithms.orb;
 const InternalRequest = fetch.internal.InternalRequest;
@@ -740,8 +741,8 @@ test "orb1 safelist step 15 streaming: twenty bodies at once - never more stream
         if (try c.answer() == null) try c.endOfBody();
     }
     var settled = false;
-    var turns: usize = 0;
-    while (!settled and turns < 100) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (!settled and waiting.on("the answer")) {
         settled = true;
         for (&checks) |*c| {
             if (try c.answer() == null) settled = false;

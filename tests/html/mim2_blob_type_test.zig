@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 
 /// Run `steps`, the body of an async function with `same(actual, expected, what)`,
@@ -32,7 +33,8 @@ fn runSteps(comptime steps: []const u8) !void {
                 \\})().then(() => { answer = "pass"; }, error => { answer = String(error); });
             );
             started.release();
-            for (0..1000) |_| {
+            const waiting: give_up.Deadline = .default();
+            while (waiting.on("answer")) {
                 const answer = try context.evaluateScriptToString("answer", allocator);
                 defer allocator.free(answer);
                 if (!std.mem.eql(u8, answer, "pending")) return testing.expectEqualStrings("pass", answer);

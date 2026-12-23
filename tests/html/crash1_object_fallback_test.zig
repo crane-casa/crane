@@ -17,14 +17,15 @@
 //! holds. A data or type attribute change still re-determines it (the
 //! spec's trigger, unchanged).
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 /// Pump the page's loop until `condition` evaluates to "true": at most
 /// `turns` loop turns of at most 5 ms each. A false condition at the end
 /// fails the test.
-fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(page: helpers.Page, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try page.browser.runEventLoopBlocking(5);
         const value = try page.evaluate(condition);
         defer std.testing.allocator.free(value);
@@ -65,7 +66,7 @@ test "an object whose load failed fires error once, and moving it fetches nothin
             const page = try helpers.Page.open();
             defer page.close();
             try page.run(setup);
-            try pumpUntil(page, "errors === 1", 200);
+            try pumpUntil(page, "errors === 1");
             // Three moves: removed from and inserted into the document each
             // time.
             try page.run(
@@ -93,7 +94,7 @@ test "an error handler that moves its object does not loop: the document's load 
                 \\o.onerror = () => { errors++; document.getElementById('x3').insertAdjacentElement('beforebegin', o); };
                 \\o.data = 'invalid-url';
             );
-            try pumpUntil(page, "errors >= 1", 200);
+            try pumpUntil(page, "errors >= 1");
             try pump(page, 40);
             try expectValue(page, "errors", "1");
         }
@@ -106,9 +107,9 @@ test "a data attribute change after a failed load re-determines the object" {
             const page = try helpers.Page.open();
             defer page.close();
             try page.run(setup);
-            try pumpUntil(page, "errors === 1", 200);
+            try pumpUntil(page, "errors === 1");
             try page.run("o.data = 'still-invalid';");
-            try pumpUntil(page, "errors === 2", 200);
+            try pumpUntil(page, "errors === 2");
         }
     }.run);
 }

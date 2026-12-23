@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const clock = @import("clock");
 const fetch = @import("fetch");
 const network = fetch.network;
@@ -108,8 +109,8 @@ test "two network contexts' shares lock independently: holding one's connection 
     };
     var other: Other = .{ .server = server, .network = &second };
     const thread = try std.Thread.spawn(.{}, Other.run, .{&other});
-    var waited: usize = 0;
-    while (!other.done.load(.acquire) and waited < 5_000) : (waited += 1) clock.sleep(std.time.ns_per_ms);
+    const waiting: give_up.Deadline = .default();
+    while (!other.done.load(.acquire) and waiting.on("other.done")) clock.sleep(std.time.ns_per_ms);
     const finished = other.done.load(.acquire);
     held.release(.connect);
     released = true;

@@ -3,6 +3,7 @@
 //! Workers also fetch a cookie-setting response while their creator starts
 //! the other worker. All jar accesses use Fetch's locking cookie APIs.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
@@ -78,9 +79,9 @@ const Shared = struct {
 
     fn meet(self: *Shared, round: u32) !void {
         _ = self.arrived.fetchAdd(1, .acq_rel);
-        var spins: usize = 0;
-        while (self.arrived.load(.acquire) < round * 2) : (spins += 1) {
-            if (self.failed.load(.acquire) or spins > 20_000_000) return error.OtherBrowserDidNotArrive;
+        const waiting: give_up.Deadline = .default();
+        while (self.arrived.load(.acquire) < round * 2) {
+            if (self.failed.load(.acquire) or !waiting.on("the other Browser")) return error.OtherBrowserDidNotArrive;
             std.Thread.yield() catch {};
         }
     }
@@ -111,6 +112,7 @@ const Shared = struct {
         try browser.navigateWithOptions(url, .window, .{ .skip_load = true });
         const page = browser.current_context orelse return error.NoPage;
         try page.loadHTML("<!doctype html><body>", .{ .base_url = url });
+        // counted wait: a round is a pair of workers.
         for (1..7) |round| {
             try self.meet(@intCast(round));
             const source = try std.fmt.allocPrint(allocator,
@@ -128,7 +130,8 @@ const Shared = struct {
             defer allocator.free(started);
             try std.testing.expectEqualStrings("started", started);
             var complete = false;
-            for (0..500) |_| {
+            const waiting: give_up.Deadline = .default();
+            while (waiting.on("workerError || String(answers)")) {
                 _ = try browser.runEventLoopBlocking(10);
                 const answer = try page.evaluateScriptToString("workerError || String(answers)", allocator);
                 defer allocator.free(answer);
@@ -201,7 +204,8 @@ fn rootCredentials() !void {
                 // "fetch a module worker script graph" passes it through.
                 const include = std.mem.eql(u8, worker_type, "classic") or !std.mem.eql(u8, credentials, "omit");
                 var complete = false;
-                for (0..500) |_| {
+                const waiting: give_up.Deadline = .default();
+                while (waiting.on("credentialAnswer")) {
                     _ = try browser.runEventLoopBlocking(10);
                     const answer = try page.evaluateScriptToString("credentialAnswer", allocator);
                     defer allocator.free(answer);

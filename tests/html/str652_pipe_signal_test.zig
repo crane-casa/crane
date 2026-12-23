@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 
 fn onFreshThread(comptime body: fn () anyerror!void) !void {
@@ -67,7 +68,8 @@ fn endedInsideTheWalk() !void {
         \\pipe('third', { abort(e) { told.push('third aborted ' + e.name); } });
         \\signal.onabort = () => { told.push('abort event'); setTimeout(() => { pending = false; }, 0); };
     );
-    for (0..200) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(pending)")) {
         _ = try browser.runEventLoopBlocking(5);
         const page = browser.current_context orelse return error.NoPage;
         const pending = try page.evaluateScriptToString("String(pending)", testing.allocator);

@@ -15,6 +15,7 @@
 //! same type take the freed slots, and reads again: the entry must answer
 //! with its own objects - the same identity, expandos intact.
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 const onFreshThread = helpers.onFreshThread;
 const Page = helpers.Page;
@@ -99,7 +100,8 @@ fn observedEntryKeepsItsRectsAndTarget() !void {
         \\observer.observe(document.body.appendChild(document.createElement('article')));
     );
     var delivered = false;
-    for (0..50) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(typeof globalThis.got)")) {
         try page.turn();
         const answer = try page.evaluate("String(typeof globalThis.got)");
         defer std.testing.allocator.free(answer);

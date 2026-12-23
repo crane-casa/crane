@@ -13,6 +13,7 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -125,8 +126,8 @@ pub const Fixture = struct {
         const count_before = self.browser.traversableIds(&before);
         const host = try self.hostTab();
         try self.run(host, source);
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             var now: [16]u64 = undefined;
             const count = self.browser.traversableIds(&now);
             for (now[0..@min(count, now.len)]) |id| {
@@ -170,8 +171,8 @@ pub const Fixture = struct {
 
     /// Turn the loop until `source`, in tab `bc`, answers true.
     pub fn waitFor(self: *Fixture, bc: *BrowsingContext, source: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(source)) {
             const realm = activeRealm(bc) orelse return error.NoRealm;
             if (try isTrue(realm, source)) return;
             try self.turn(10);
@@ -184,7 +185,8 @@ pub const Fixture = struct {
     /// browsing context freed - every Window that showed it has ended.
     pub fn waitUntilGone(self: *Fixture, id: u64) !void {
         var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the tab's Windows to end")) : (turns += 1) {
             const navigables = dom.browser_state.existingNavigablesIn(self.browser.scope) orelse return;
             if (navigables.byId(id) == null) return;
             try self.turn(10);

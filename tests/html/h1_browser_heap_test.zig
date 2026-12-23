@@ -17,6 +17,7 @@ const runtime = @import("runtime");
 const platform = @import("platform");
 
 const testing = std.testing;
+const give_up = @import("give_up");
 const BrowserScope = runtime.BrowserScope;
 const Heap = BrowserScope.Heap;
 
@@ -285,12 +286,12 @@ test "Linux RLIMIT_AS: at 96 GiB a heap still reserves; at a few GiB a smaller c
     // Its wait is bounded: a child that deadlocks fails this test by name,
     // killed, and never holds its batch to the launcher's timeout.
     var status: c_int = 0;
-    var waited_ms: usize = 0;
-    while (true) : (waited_ms += 1) {
+    const waiting: give_up.Deadline = .start(limited_child_ms);
+    while (true) {
         const reaped = std.c.waitpid(pid, &status, std.c.W.NOHANG);
         if (reaped == pid) break;
         if (reaped < 0) return error.WaitFailed;
-        if (waited_ms >= limited_child_ms) {
+        if (!waiting.on("the limited child to end")) {
             std.debug.print("the limited child hung at: {s} - killed after {d} s\n", .{ stepName(@fromBackingInt(at.*)), limited_child_ms / 1000 });
             _ = std.c.kill(pid, .KILL);
             _ = std.c.waitpid(pid, &status, 0);

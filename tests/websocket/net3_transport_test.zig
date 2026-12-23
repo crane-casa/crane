@@ -7,6 +7,7 @@
 //! with a Pong of the same payload (RFC 6455 5.5.2).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const io = testing.io;
 const websocket = @import("websocket");
 const fetch = @import("fetch");
@@ -96,16 +97,16 @@ const Scripted = struct {
 
 fn connect(transport: *Transport) !void {
     try transport.startConnect();
-    var turns: usize = 0;
-    while (!try transport.pollConnect()) : (turns += 1) {
-        if (turns > 1000) return error.Timeout;
+    const waiting: give_up.Deadline = .default();
+    while (!try transport.pollConnect()) {
+        if (!waiting.on("the connection")) return error.Timeout;
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     }
 }
 
 fn next(transport: *Transport, buffer: []u8) !Transport.ReceivedChunk {
-    var turns: usize = 0;
-    while (turns < 1000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("bytes from the server")) {
         return transport.receive(buffer) catch |err| switch (err) {
             error.WouldBlock => {
                 std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
@@ -134,8 +135,8 @@ test "the opening handshake request is RFC 6455 4.1's, with the caller's fields"
     // The server answers no subprotocol, so the handshake itself fails above
     // the platform (WebSockets 2.2 step 11.2); the request is what is checked.
     connect(transport) catch {};
-    var waited: usize = 0;
-    while (server.request_len.load(.acquire) == 0 and waited < 400) : (waited += 1) std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
+    const waiting: give_up.Deadline = .default();
+    while (server.request_len.load(.acquire) == 0 and waiting.on("server.request_len")) std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     const request = server.request[0..server.request_len.load(.acquire)];
     try testing.expect(std.mem.startsWith(u8, request, "GET /chat?room=1 HTTP/1.1\r\n"));
     var host: [64]u8 = undefined;
@@ -199,8 +200,8 @@ test "frames are decoded from any split of the reads, and a Ping is answered wit
     }
     try testing.expectEqualStrings("hello", text.items);
 
-    var waited: usize = 0;
-    while (server.client_len.load(.acquire) == 0 and waited < 400) : (waited += 1) std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
+    const waiting: give_up.Deadline = .default();
+    while (server.client_len.load(.acquire) == 0 and waiting.on("server.client_len")) std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     const pong = server.client[0..server.client_len.load(.acquire)];
     try testing.expectEqual(@as(usize, 9), pong.len);
     try testing.expectEqual(@as(u8, 0x8A), pong[0]); // FIN, Pong
@@ -238,8 +239,8 @@ test "permessage-deflate is offered and, when accepted, messages are compressed 
     try testing.expect(!chunk.more_fragments);
 
     try testing.expectEqual(@as(usize, 5), try transport.sendPart("Hello", .text));
-    var waited: usize = 0;
-    while (server.client_len.load(.acquire) == 0 and waited < 400) : (waited += 1) std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
+    const waiting: give_up.Deadline = .default();
+    while (server.client_len.load(.acquire) == 0 and waiting.on("server.client_len")) std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     const frame = server.client[0..server.client_len.load(.acquire)];
     try testing.expectEqual(@as(usize, 13), frame.len);
     try testing.expectEqual(@as(u8, 0xC1), frame[0]); // FIN, RSV1, text
@@ -296,8 +297,8 @@ test "the handshake's fields leave in Chrome 157's order, with Fetch Metadata as
     });
     defer transport.deinit();
     connect(transport) catch {};
-    var waited: usize = 0;
-    while (server.request_len.load(.acquire) == 0 and waited < 400) : (waited += 1) std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
+    const waiting: give_up.Deadline = .default();
+    while (server.request_len.load(.acquire) == 0 and waiting.on("server.request_len")) std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     const request = server.request[0..server.request_len.load(.acquire)];
     var names: [2048]u8 = undefined;
     var n: usize = 0;

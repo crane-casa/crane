@@ -1,5 +1,6 @@
 //! currentScript is chosen at execution entry and restored after nested scripts.
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 fn currentScript() !void {
@@ -32,12 +33,12 @@ fn currentScript() !void {
     // Both data: scripts load and run, however the loop's turns fall (a
     // rendering opportunity may end a turn early): pump until they have, at
     // most 2 s.
-    var turns: usize = 0;
-    while (true) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (true) {
         const loaded = try page.evaluate("String(sc1Loaded === 2)");
         defer std.testing.allocator.free(loaded);
         if (std.mem.eql(u8, loaded, "true")) break;
-        if (turns == 200) return error.ScriptsNeverLoaded;
+        if (!waiting.on("the scripts")) return error.ScriptsNeverLoaded;
         _ = try page.browser.runEventLoopBlocking(10);
     }
     const result = try page.evaluate("sc1Loaded + ':' + sc1Log.join(',') + ':' + (document.currentScript === null)");

@@ -1,5 +1,6 @@
 //! SVG scripts use HTML's currentScript document-tree-only rule.
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 /// Run the event loop until `count` SVG scripts have run (`sc1SvgLoaded`),
@@ -7,8 +8,8 @@ const helpers = @import("edges_node_holders_helpers.zig");
 fn runUntilLoaded(page: helpers.Page, count: u32) !void {
     var expected_buf: [16]u8 = undefined;
     const expected = try std.fmt.bufPrint(&expected_buf, "{d}", .{count});
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(sc1SvgLoaded)")) {
         const loaded = try page.evaluate("String(sc1SvgLoaded)");
         defer std.testing.allocator.free(loaded);
         if (std.mem.eql(u8, loaded, expected)) return;

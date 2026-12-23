@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
@@ -156,7 +157,8 @@ fn manySameHostImagesReachLoad() !void {
     // Run the loop until the window's load event has fired, for at most
     // about 30 s of turns (the 120 images take well under one).
     var loaded = false;
-    for (0..3000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(globalThis.atLoad)")) {
         const at_load = try evaluate(ctx, "String(globalThis.atLoad)");
         defer testing.allocator.free(at_load);
         if (!std.mem.eql(u8, at_load, "-1")) {
