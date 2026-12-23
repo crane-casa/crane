@@ -298,9 +298,10 @@ fn replaceDataInternal(instance: *runtime.Instance, internal: Data, offset: u32,
     // mutation of the document.
     dom.refcount.characterDataChanged(instance);
     // The style invalidation's decision for that move (a text's data
-    // reaches a style only through a dir=auto element or a textarea:
+    // reaches a style only through a dir=auto element or a textarea, and
+    // through :empty when it is the first data or the last:
     // dom/style/invalidation.zig characterDataChanged).
-    if (dom.instance_bridge.getNodeBase(instance)) |base| dom.style.engine.characterDataChanged(base);
+    if (dom.instance_bridge.getNodeBase(instance)) |base| dom.style.engine.characterDataChanged(base, length == 0);
 
     // Steps 8-11: the live ranges whose boundary points are in node, moved
     // by data's length in code units.
