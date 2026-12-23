@@ -398,7 +398,7 @@ pub const looks = if (builtin.is_test) struct {
 /// What HTMLSlotElement and ShadowRoot supply, each its own. Each reads only
 /// the instance it is given.
 pub const Implementation = struct {
-    /// A slot's state, null for any other instance.
+    /// The state of a live HTMLSlotElement, null for one without. Called with no other instance (`ownSlotState`).
     slot_state: ?*const fn (slot: *runtime.Instance) ?*SlotState = null,
     /// What a shadow root says of its tree's slots, null for any other instance.
     slot_tree: ?*const fn (shadow: *runtime.Instance) ?SlotTree = null,

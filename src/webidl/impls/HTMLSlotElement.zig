@@ -77,10 +77,12 @@ fn sweepRemaining(scope: *runtime.BrowserScope) void {
     Registry.deinitAllAndClear(scope);
 }
 
-/// `dom.slot_helpers`: the slot's state.
+/// `dom.slot_helpers`: the slot's state. Asked only of a live HTMLSlotElement (`ownSlotState` compared its vtable), and four
+/// times for each slot that comes or goes, so its State is taken as what it is.
 fn slotStateOf(instance: *runtime.Instance) ?*dom.slot_helpers.SlotState {
-    const internal = getInternal(instance) orelse return null;
-    return &internal.slot;
+    const internal = Registry.ofState(@ptrCast(@alignCast(instance.state)));
+    if (@import("builtin").mode == .debug) std.debug.assert(internal == getInternal(instance));
+    return &@constCast(internal orelse return null).slot;
 }
 
 /// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
