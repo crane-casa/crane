@@ -162,94 +162,177 @@ pub const Available = struct {
     quirk_height: ?f64 = null,
 };
 
-/// A block formatting context's floats (CSS 2 9.5): their margin boxes, in
-/// the coordinates of the context root's content box. Blink LayoutNG keeps
-/// them as an NGExclusionSpace of exclusion rects queried for a layout
-/// opportunity, Gecko as nsFloatManager's float list with band queries
-/// (GetFlowArea), WebKit (LayoutNG-era) as a FloatingObjects set per
-/// formatting context: all three hold rects per context and answer "the
-/// band at y"; a list of rects is that design at this approximation's
-/// scale (read for the design; no code taken).
+/// A block formatting context's floats (CSS 2 9.5), as the line each side's
+/// draw, in the coordinates of the context root's content box: its stretches
+/// from the top down, and how far in the floats reach there. A float is never
+/// higher than the one before it (9.5.1 rule 5), so a new one changes its
+/// side's line below its own top alone; every float so far has begun there, so
+/// the stretches reach in less the lower they are, and those it covers are
+/// done with. A question is a search by halves and the stretches of its
+/// height, whatever the page has above it.
+///
+/// The browsers keep the floats. Gecko's nsFloatManager::GetFlowArea walks back
+/// from the last until the lowest bottom so far is above the band, WebKit's
+/// FloatingContext (its Iterator::set) from the last of a side to one that is
+/// at the position, and Blink's ExclusionSpaceInternal::DerivedGeometry keeps
+/// the room beside them as "shelves" and goes over those for each new float
+/// (Add). A float as tall as the page has the first two read every other one
+/// to find that it is there. (Read for the design; no code taken.)
 pub const FloatContext = struct {
-    items: std.ArrayList(Float) = .empty,
-    /// Debug: how many floats the answers so far looked at, for the tests.
+    left: Edge = .{},
+    right: Edge = .{},
+    /// How many there are, those that are beside nothing too.
+    count: usize = 0,
+    /// The top of the last one, the lowest top.
+    last_top: f64 = -std.math.inf(f64),
+    /// Debug: how many stretches the answers so far looked at, for the tests.
     looked: Looked = if (counts_floats) 0 else {},
 
     const Looked = if (counts_floats) usize else void;
 
     pub const Side = enum { left, right };
-    pub const Float = struct { side: Side, x0: f64, x1: f64, y0: f64, y1: f64 };
 
-    /// The room between the floats beside [y0, y1), within [left, right).
-    pub fn band(self: *const FloatContext, y0: f64, y1: f64, left_edge: f64, right_edge: f64) struct { f64, f64 } {
-        var l = left_edge;
-        var r = right_edge;
-        self.look(self.items.items.len);
-        for (self.items.items) |f| {
-            if (!(f.y0 < y1 and f.y1 > y0)) continue;
-            switch (f.side) {
-                .left => l = @max(l, f.x1),
-                .right => r = @min(r, f.x0),
+    /// One side's floats.
+    const Edge = struct {
+        stretches: std.ArrayList(Stretch) = .empty,
+        /// The lowest bottom margin edge of them.
+        bottom: ?f64 = null,
+
+        /// From `y0` down to `y1` the floats reach in to `inner`: their right
+        /// margin edge on the left side, on the right side their left one
+        /// negated, so that more is further in on both.
+        const Stretch = struct {
+            y0: f64,
+            y1: f64,
+            inner: f64,
+
+            fn isAbove(y: f64, stretch: Stretch) bool {
+                return stretch.y1 <= y;
             }
+        };
+
+        /// The first stretch that is not above `y`.
+        fn at(self: *const Edge, y: f64) usize {
+            return std.sort.partitionPoint(Stretch, self.stretches.items, y, Stretch.isAbove);
         }
-        return .{ l, r };
+
+        /// How far in a float reaches within [y0, y1); null when none is there.
+        fn innermost(self: *const Edge, context: *const FloatContext, y0: f64, y1: f64) ?f64 {
+            const bottom_edge = self.bottom orelse return null;
+            if (bottom_edge <= y0) return null;
+            var inner: ?f64 = null;
+            for (self.stretches.items[self.at(y0)..]) |stretch| {
+                context.look(1);
+                if (stretch.y0 >= y1) break;
+                inner = @max(inner orelse stretch.inner, stretch.inner);
+            }
+            return inner;
+        }
+
+        /// A float from `y0`, which no float before it is below, to `y1`.
+        fn add(self: *Edge, allocator: Allocator, context: *const FloatContext, y0: f64, y1: f64, inner: f64) Allocator.Error!void {
+            const stretches = self.stretches.items;
+            // Those that reach in as far as it does stay, and are the first.
+            var from = self.at(y0);
+            var begin = y0;
+            while (from < stretches.len and stretches[from].inner >= inner) : (from += 1) {
+                context.look(1);
+                begin = stretches[from].y1;
+            }
+            if (begin >= y1) return;
+            // Those it covers go; what is left of one above it and of one
+            // below it stays.
+            var to = from;
+            while (to < stretches.len and stretches[to].y1 <= y1) to += 1;
+            context.look(to - from);
+            var made: [3]Stretch = undefined;
+            var count: usize = 0;
+            if (from < stretches.len and stretches[from].y0 < begin) {
+                made[count] = .{ .y0 = stretches[from].y0, .y1 = begin, .inner = stretches[from].inner };
+                count += 1;
+            }
+            made[count] = .{ .y0 = begin, .y1 = y1, .inner = inner };
+            count += 1;
+            if (to < stretches.len) {
+                made[count] = .{ .y0 = y1, .y1 = stretches[to].y1, .inner = stretches[to].inner };
+                count += 1;
+                to += 1;
+            }
+            try self.stretches.replaceRange(allocator, from, to - from, made[0..count]);
+        }
+    };
+
+    pub fn deinit(self: *FloatContext, allocator: Allocator) void {
+        self.left.stretches.deinit(allocator);
+        self.right.stretches.deinit(allocator);
+    }
+
+    /// The room between the floats beside [y0, y1), within [left, right). One
+    /// with no height is beside nothing: a line box is next to a float when a
+    /// position is below the float's top margin edge and above its bottom one
+    /// (CSS 2 9.5, which adds "floats with zero outer height or negative outer
+    /// height do not move line boxes"). Firefox and Safari do so; in Chrome one
+    /// within a line's height moves the line.
+    pub fn band(self: *const FloatContext, y0: f64, y1: f64, left_edge: f64, right_edge: f64) struct { f64, f64 } {
+        const l = self.left.innermost(self, y0, y1) orelse left_edge;
+        const r = self.right.innermost(self, y0, y1) orelse -right_edge;
+        return .{ @max(left_edge, l), @min(right_edge, -r) };
     }
 
     /// CSS 2 9.5.1: a float of margin box `w` x `h` placed as high as it
     /// can be (no higher than `y_min` nor an earlier float's top), then as
     /// far to its side as it can, below the floats it does not fit beside.
-    pub fn deinit(self: *FloatContext, allocator: Allocator) void {
-        self.items.deinit(allocator);
-    }
-
     pub fn place(self: *FloatContext, allocator: Allocator, side: Side, w: f64, h: f64, y_min: f64, left_edge: f64, right_edge: f64) Allocator.Error!struct { f64, f64 } {
-        var y = y_min;
-        self.look(self.items.items.len);
-        for (self.items.items) |f| y = @max(y, f.y0);
-        var tries: usize = 0;
+        var y = @max(y_min, self.last_top);
         var x: f64 = undefined;
-        while (true) : (tries += 1) {
+        while (true) {
             const l, const r = self.band(y, y + @max(h, 0.01), left_edge, right_edge);
             x = if (side == .left) l else r - w;
-            if (r - l >= w - 0.001 or tries > self.items.items.len) break;
-            // Down to the next float bottom beside it.
-            var next: ?f64 = null;
-            self.look(self.items.items.len);
-            for (self.items.items) |f| {
-                if (f.y0 < y + @max(h, 0.01) and f.y1 > y) next = if (next) |n| @min(n, f.y1) else f.y1;
-            }
-            y = next orelse break;
+            if (r - l >= w - 0.001) break;
+            y = self.widerBelow(y) orelse break;
         }
-        try self.items.append(allocator, .{ .side = side, .x0 = x, .x1 = x + w, .y0 = y, .y1 = y + h });
+        const edge = switch (side) {
+            .left => &self.left,
+            .right => &self.right,
+        };
+        // One with no width takes no room from a line (Blink and Gecko leave
+        // it out of theirs too); where the next may begin, it says.
+        if (w > 0 and h > 0) try edge.add(allocator, self, y, y + h, if (side == .left) x + w else -x);
+        edge.bottom = @max(edge.bottom orelse y + h, y + h);
+        self.last_top = y;
+        self.count += 1;
         return .{ x, y };
+    }
+
+    /// The first position below `y`, which no float begins below, where there
+    /// is more room; null when no float is beside it.
+    fn widerBelow(self: *const FloatContext, y: f64) ?f64 {
+        var next: ?f64 = null;
+        for ([_]*const Edge{ &self.left, &self.right }) |edge| {
+            const index = edge.at(y);
+            self.look(1);
+            if (index < edge.stretches.items.len) next = @min(next orelse edge.stretches.items[index].y1, edge.stretches.items[index].y1);
+        }
+        return next;
     }
 
     /// The bottom a box with `clear` must clear (CSS 2 9.5.2); null when
     /// no float of those sides is placed.
     pub fn clearance(self: *const FloatContext, clear: LayoutStyle.Clear) ?f64 {
-        var y: ?f64 = null;
-        self.look(self.items.items.len);
-        for (self.items.items) |f| {
-            const applies = switch (clear) {
-                .none => false,
-                .left => f.side == .left,
-                .right => f.side == .right,
-                .both => true,
-            };
-            if (applies) y = if (y) |v| @max(v, f.y1) else f.y1;
-        }
-        return y;
+        return switch (clear) {
+            .none => null,
+            .left => self.left.bottom,
+            .right => self.right.bottom,
+            .both => if (self.left.bottom) |l| @max(l, self.right.bottom orelse l) else self.right.bottom,
+        };
     }
 
     pub fn lowest(self: *const FloatContext) ?f64 {
-        var y: ?f64 = null;
-        self.look(self.items.items.len);
-        for (self.items.items) |f| y = if (y) |v| @max(v, f.y1) else f.y1;
-        return y;
+        return self.clearance(.both);
     }
 
-    inline fn look(self: *const FloatContext, floats: usize) void {
-        if (counts_floats) @constCast(self).looked += floats;
+    inline fn look(self: *const FloatContext, stretches: usize) void {
+        if (counts_floats) @constCast(self).looked += stretches;
     }
 };
 
@@ -341,7 +424,7 @@ fn cacheHit(ctx: *const Context, index: Index, available: Available, mode: Width
     // A box in its parent's formatting context, beside floats or placing
     // some: where they are moves it.
     if (available.floats) |floats| if (!establishesBfc(ctx.tree, box)) {
-        if (floats.items.items.len > 0 or box.flags.placed_floats or box.flags.beside_floats) return false;
+        if (floats.count > 0 or box.flags.placed_floats or box.flags.beside_floats) return false;
     };
     return true;
 }
@@ -482,7 +565,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     var own_floats: FloatContext = .{};
     defer own_floats.deinit(ctx.allocator);
     const shares = !bfc and available.floats != null;
-    const floats_before = if (shares) available.floats.?.items.items.len else 0;
+    const floats_before = if (shares) available.floats.?.count else 0;
     const definite_height = if (specified_height orelse ratio_height) |h| style_mod.clamp(h, style.min_height, style.max_height, height_basis, extra_v) else null;
     const child_available: Available = .{
         .width = content_width,
@@ -568,9 +651,9 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     if (quirkFill(ctx, index, available)) |fill| content_height = @max(content_height, fill - frame_v);
     box.height = content_height + frame_v;
     if (box.height > 0 or frame_v > 0) result.collapses_through = false;
-    box.flags.placed_floats = shares and available.floats.?.items.items.len > floats_before;
+    box.flags.placed_floats = shares and available.floats.?.count > floats_before;
     box.flags.beside_floats = shares and floats_before > 0;
-    box.flags.bfc_floats = bfc and own_floats.items.items.len > 0;
+    box.flags.bfc_floats = bfc and own_floats.count > 0;
     box.flags.laid_out = true;
     box.flags.needs_layout = false;
     box.flags.overflow_valid = false;
@@ -686,7 +769,7 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
         // float in its context: what it answered (cacheHit's test, the
         // common case of a parent laid out again around one changed child -
         // a thousand siblings' worth per read in layout.thrash-1000).
-        const no_floats = if (available.floats) |floats| floats.items.items.len == 0 else true;
+        const no_floats = if (available.floats) |floats| floats.count == 0 else true;
         const hit = no_floats and quickHit(ctx, c, available);
         // Its place alone when nothing collapses or trims around it: below
         // the content so far and the margins pending, as the general steps
@@ -712,7 +795,7 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
             child_available.bfc_y = available.bfc_y + estimated;
             // CSS 2 9.5: a box that establishes a formatting context does
             // not overlap the floats beside it: its room shrinks to the band.
-            if (available.floats) |floats| if (floats.items.items.len > 0 and establishesBfc(tree, c)) {
+            if (available.floats) |floats| if (floats.count > 0 and establishesBfc(tree, c)) {
                 const l, const r = floats.band(child_available.bfc_y, child_available.bfc_y + 1, available.bfc_x, available.bfc_x + available.width);
                 shift = l - available.bfc_x;
                 child_available.width = @max(0, r - l);

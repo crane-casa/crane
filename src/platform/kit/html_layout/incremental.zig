@@ -1375,7 +1375,7 @@ const Pass = struct {
             _ = try block.layoutBlockLevel(&self.ctx, x, available, if (box.flags.mode_shrink) .shrink else .normal);
             // It placed floats in its context, which had none: the context's
             // root lays them out.
-            if (floats.items.items.len > 0) {
+            if (floats.count > 0) {
                 x = try self.upTo(x, self.contextRoot(tree.get(x).parent));
                 continue;
             }
