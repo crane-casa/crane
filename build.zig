@@ -1134,6 +1134,25 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch) void {
     }
 }
 
+/// Every unoptimized program of the build whose target needs it is compiled
+/// with a section for each of its functions (kit_build.zig
+/// `sectionPerFunction`, GitHub #935): the test executables, and the programs
+/// that share their code. Called once every program exists.
+fn giveFunctionsTheirSections(b: *std.Build) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const compile = step.cast(std.Build.Step.Compile) orelse continue;
+        const root = compile.root_module;
+        if ((root.optimize orelse .debug) != .debug) continue;
+        const target = root.resolved_target orelse continue;
+        if (kit_build.sectionPerFunction(target.result)) compile.link_function_sections = true;
+    }
+}
+
 /// `module` as a program built for the host imports it (GitHub #458): the
 /// module itself when it is built for the host already or names no target
 /// (then it takes its importer's), else a copy built for the host whose
@@ -8535,6 +8554,7 @@ pub fn build(b: *std.Build) void {
     };
 
     if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch);
+    giveFunctionsTheirSections(b);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.
