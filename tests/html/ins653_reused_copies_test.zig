@@ -6,7 +6,9 @@
 //! read from main memory each time. An element that `createElement` makes was spared that before (GitHub #650,
 //! tests/html/node650_reused_elements_test.zig). What this file pins, beside that one and
 //! tests/runtime/node650_dead_storage_test.zig:
-//! - it engages, for cloneNode, importNode and the nodes of a small tree that is dropped whole, a Text as an element;
+//! - it engages, for cloneNode, importNode and the nodes of a small tree that is dropped whole, a Text as an element, and for
+//!   what a script makes by itself that is no element: the Texts of `textContent`, `append` and `createTextNode`, a Comment,
+//!   a fragment;
 //! - a copy made in it is the copy that is made without, whatever the dead node was;
 //! - it is free memory, goes to a node of its own interface in its own document alone, and goes back when nobody takes it;
 //! - a document that copies nothing keeps none.
@@ -78,6 +80,11 @@ const rounds = [_]Round{
     .{ .what = "a row, put nowhere", .make = "row.cloneNode(true).nodeType;", .nodes = 4, .interfaces = 3 },
     .{ .what = "a row, put in the page and taken out", .make = "const n = row.cloneNode(true); place.append(n); n.remove();", .nodes = 4, .interfaces = 3 },
     .{ .what = "a template's contents, put in the page and taken out", .make = "place.append(document.importNode(pattern.content, true)); place.lastChild.remove();", .nodes = 5, .interfaces = 4 },
+    .{ .what = "a Text that script made", .make = "document.createTextNode('text').nodeType;", .nodes = 1, .interfaces = 1 },
+    .{ .what = "the Text of an element's text", .make = "const n = document.createElement('p'); n.textContent = 'text';", .nodes = 2, .interfaces = 2 },
+    .{ .what = "the Texts of strings among nodes", .make = "const n = document.createElement('p'); n.append('one', 'two'); n.prepend('three');", .nodes = 4, .interfaces = 2 },
+    .{ .what = "a Comment", .make = "document.createComment('comment').nodeType;", .nodes = 1, .interfaces = 1 },
+    .{ .what = "a fragment", .make = "document.createDocumentFragment().nodeType;", .nodes = 1, .interfaces = 1 },
 };
 
 fn script(allocator: std.mem.Allocator, make: []const u8) ![]u8 {
@@ -176,6 +183,43 @@ fn ignore(_: ?*anyopaque, _: *const h.engine.ErrorInfo) void {}
 
 test "a copy made in a dead node's storage is the copy that is made without, whatever the dead node was" {
     try h.onFreshThread(isTheSameCopy);
+}
+
+/// A node that is born with its document is the one the steps make and give theirs to.
+fn isTheSameNode() !void {
+    const page = try openPage();
+    defer page.close();
+    // In a dead one's storage or in the heap's, in the page's document and in another; and one that was told of each.
+    try page.run(
+        \\(function () {
+        \\  const wrong = [], one = document.createElement('p');
+        \\  for (let round = 0; round < 3; round++) {
+        \\    for (let i = 0; i < 1500; i++) {
+        \\      for (const d of [document, inert]) {
+        \\        const t = d.createTextNode('text' + i), c = d.createComment('comment' + i), f = d.createDocumentFragment();
+        \\        for (const n of [t, c, f]) if (n.ownerDocument !== d || n.parentNode || n.firstChild || n.isConnected || n.nextSibling || n.previousSibling || n.getRootNode() !== n || n.baseURI !== d.baseURI) wrong.push('a new node ' + n.nodeName);
+        \\        if (t.data !== 'text' + i || c.data !== 'comment' + i || t.nodeType !== 3 || c.nodeType !== 8 || f.nodeType !== 11 || !(t instanceof Text) || !(c instanceof Comment) || !(f instanceof DocumentFragment)) wrong.push('what it is');
+        \\        f.append(t, c, 'more'); t.appendData(' longer than a node has room for in its own words'); c.data = '';
+        \\        if (f.childNodes.length !== 3 || f.textContent !== 'text' + i + ' longer than a node has room for in its own wordsmore' || c.length !== 0) wrong.push('what it becomes');
+        \\        // Adopted by the other document, and in the page.
+        \\        one.replaceChildren(f);
+        \\        if (t.ownerDocument !== document || one.lastChild.ownerDocument !== document || f.firstChild) wrong.push('adopted');
+        \\        if (i % 100 === 0) { place.append(one); if (!t.isConnected || one.isConnected !== t.isConnected) wrong.push('connected'); one.remove(); }
+        \\      }
+        \\    }
+        \\    TestUtils.gc();
+        \\  }
+        \\  if (wrong.length) throw new Error(wrong.slice(0, 5).join('; '));
+        \\})();
+    );
+    // Its document goes with the last of them, as it did: they are counted.
+    try page.run("globalThis.inert = null;");
+    try page.collect();
+    try dom.refcount.verifyTree(try page.node("document"));
+}
+
+test "a Text, a Comment and a fragment that script makes are those that are made without, in either document" {
+    try h.onFreshThread(isTheSameNode);
 }
 
 fn staysInItsDocument() !void {
