@@ -365,17 +365,16 @@ fn allowed() bool {
 pub const Slice = struct {
     scope: *runtime.BrowserScope,
     allowed: bool,
-    /// Nodes freed the plain way.
+    /// Nodes freed the plain way: the one count kept for each. The Browser counts those past `settled` still, with `bytes`,
+    /// their storage and the texts' blocks; the last one's document, those past `left`.
     plain: usize = 0,
-    /// Of those, the ones - and the bytes of their storage - the Browser still counts.
-    unsettled: usize = 0,
+    settled: usize = 0,
     bytes: usize = 0,
-    /// The node document of the last one, by its slab generation (0 for none), its counts while
-    /// it lives, and how many of the nodes just freed it still counts.
+    /// The node document of the last one, by its slab generation (0 for none), and its counts while it lives.
     document: u64 = 0,
     counts: ?*refcount.DocumentCounts = null,
-    referencing: u32 = 0,
-    /// Of those, the ones that were detached trees of it, held until now (`freeLone`), and its own
+    left: usize = 0,
+    /// Of its nodes, the ones that were detached trees of it, held until now (`freeLone`), and its own
     /// node, which may have waited for them.
     lone: u32 = 0,
     document_node: ?*NodeBase = null,
@@ -406,20 +405,23 @@ pub const Slice = struct {
     }
 
     /// Free `node`, `parent`'s last child, of the walk's tree, with no children left, the plain
-    /// way; false, and nothing changed, when it has to go through its chain.
-    pub inline fn free(self: *Slice, parent: *NodeBase, node: *NodeBase, instance: *runtime.Instance) bool {
-        if (!self.allowed) return false;
+    /// way. Answers where the walk goes on: at the child before it, or at `parent`, which has none
+    /// now. Null, and nothing changed, when the node has to go through its chain.
+    pub inline fn free(self: *Slice, parent: *NodeBase, node: *NodeBase, instance: *runtime.Instance) ?*NodeBase {
+        if (!self.allowed) return null;
         const plain = plainOf(node, instance, flags_mask) orelse {
             if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() != 0, @src());
-            return false;
+            return null;
         };
         if (builtin.mode == .debug) invariant.assert(refusedBy(node).count() == 0, @src());
-        self.owe(node, plain);
-        parent.unlinkChild(node);
-        if (audits) refcount.unlinkForTeardown(node);
-        releaseContent(node, plain, self.scope);
+        const before = parent.unlinkDead(node);
+        if (audits) {
+            node.previous_or_last = null;
+            refcount.unlinkForTeardown(node);
+        }
+        self.owe(node, plain.storage_bytes + releaseContent(node, plain, self.scope));
         self.freeNode(instance);
-        return true;
+        return before orelse parent;
     }
 
     /// Free `node`, `instance`'s, a detached tree of its own that one reference holds and that
@@ -436,12 +438,16 @@ pub const Slice = struct {
             return false;
         };
         if (builtin.mode == .debug) invariant.assert(node.wrapper.isEmpty() and node.parent_node == null and refusedBy(node).count() == 0, @src());
-        self.owe(node, plain);
+        self.owe(node, plain.storage_bytes);
         self.lone += @intFromBool(node.rc_flags.foreign);
         self.alike = false;
         const nothing = self.holdsNothing(node, plain);
         // The Debug audit wants every level's teardown run.
-        if (audits or !nothing) releaseContent(node, plain, self.scope);
+        if (audits or !nothing) {
+            const held = releaseContent(node, plain, self.scope);
+            // The node's storage was predicted dead, or was not (ExternalMemory.freeDead): its text's block is taken off by itself.
+            if (held != 0) self.scope.dom_memory.sub(held);
+        }
         if (instance.vtable != self.kept_type) {
             self.kept_type = instance.vtable;
             self.kept_in = if (self.document_node) |document| @import("prepared_elements.zig").storageIn(document, instance.vtable) else null;
@@ -469,11 +475,9 @@ pub const Slice = struct {
         else
             self.freeWhileAlike(plain, dead, &keeper, places, false);
         storage.kept(keeper);
-        self.referencing += @intCast(freed);
-        self.lone += @intCast(freed);
-        self.unsettled += freed;
-        self.bytes += freed * plain.storage_bytes;
         self.plain += freed;
+        self.bytes += freed * plain.storage_bytes;
+        self.lone += @intCast(freed);
         self.in_a_loop += freed;
         self.alike = false;
         return freed;
@@ -539,7 +543,7 @@ pub const Slice = struct {
                 invariant.assert(node.wrapper.isEmpty() and node.parent_node == null, @src());
                 setCounts(node, 0);
                 invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0 and self.holdsNothing(node, plain), @src());
-                releaseContent(node, plain, self.scope);
+                invariant.assert(releaseContent(node, plain, self.scope) == 0, @src());
             }
             if (comptime known) keeper.keepOf(@sizeOf(Most.State), @alignCast(wrapper.instance)) else keeper.keep(@alignCast(wrapper.instance));
             left = at;
@@ -576,13 +580,11 @@ pub const Slice = struct {
         return true;
     }
 
-    /// What the free of `node`, about to be made, owes the books.
-    inline fn owe(self: *Slice, node: *const NodeBase, plain: *const Plain) void {
+    /// What the free of `node` owes the books: `bytes` of the Browser's DOM memory.
+    inline fn owe(self: *Slice, node: *const NodeBase, bytes: usize) void {
         if (node.document_generation != self.document) self.changeDocument(node);
-        self.referencing += 1;
-        self.unsettled += 1;
-        self.bytes += plain.storage_bytes;
         self.plain += 1;
+        self.bytes += bytes;
     }
 
     /// The storage of a node whose content is released.
@@ -610,22 +612,23 @@ pub const Slice = struct {
     fn leaveDocument(self: *Slice) void {
         // A document freed before its nodes took its counts with it.
         if (self.counts) |counts| {
-            refcount.nodesFreed(counts, self.referencing);
+            refcount.nodesFreed(counts, @intCast(self.plain - self.left));
             if (self.lone != 0) refcount.loneTreesFreed(counts, self.document_node, self.lone);
         }
-        self.referencing = 0;
+        self.left = self.plain;
         self.lone = 0;
     }
 
     /// Bring the books up to date with every node freed so far. Before anything reads them: a
     /// node freed through its own chain, the root's teardown, the walk's end.
     pub fn settle(self: *Slice) void {
-        if (self.unsettled == 0) return;
+        const nodes = self.plain - self.settled;
+        if (nodes == 0) return;
         self.freeStorage();
         // The figure before the document, whose own tree may be dead with these.
-        if (self.whole_trees) instance_bridge.loneNodesFreed(self.scope, self.unsettled, self.bytes) else instance_bridge.nodesFreed(self.scope, self.unsettled, self.bytes);
+        if (self.whole_trees) instance_bridge.loneNodesFreed(self.scope, nodes, self.bytes) else instance_bridge.nodesFreed(self.scope, nodes, self.bytes);
         self.leaveDocument();
-        self.unsettled = 0;
+        self.settled = self.plain;
         self.bytes = 0;
     }
 
@@ -654,9 +657,9 @@ pub fn freeRoot(root: *NodeBase) bool {
     const plain = plainOf(root, instance, root_mask) orelse return false;
     if (builtin.mode == .debug) invariant.assert(root.parent_node == null and refusedBy(root).count() == 0, @src());
     const scope = runtime.BrowserScope.ofInstance(instance);
-    releaseContent(root, plain, scope);
+    const bytes = plain.storage_bytes + releaseContent(root, plain, scope);
     refcount.nodeFreed(root, documentCountsOf(root));
-    instance_bridge.nodesFreed(scope, 1, plain.storage_bytes);
+    instance_bridge.nodesFreed(scope, 1, bytes);
     SlabAllocator.markTornDown(instance);
     SlabAllocator.freeTornDown(&.{instance});
     return true;
@@ -669,17 +672,15 @@ fn documentCountsOf(node: *const NodeBase) ?*refcount.DocumentCounts {
     return refcount.documentCounts(document);
 }
 
-/// Release what a plain node holds beside its storage, as its levels' teardowns do.
-inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.BrowserScope) void {
+/// Release what a plain node holds beside its storage, as its levels' teardowns do. Answers what its Browser's DOM memory
+/// counts of it still: a text's block. The words that name what went go with the node's storage, so they are written for the
+/// audit alone.
+inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.BrowserScope) usize {
+    var held: usize = 0;
     switch (plain.content) {
         .text => {
             const text = character_data.Data.ofLeaf(node);
-            const held = text.countedBytes();
-            if (held != 0) {
-                text.deinit(scope.allocator);
-                scope.dom_memory.sub(held);
-            }
-            // The words that say so go with the node's storage.
+            held = text.release(scope.allocator);
             if (audits) text.reset();
         },
         .element => |fields| {
@@ -689,7 +690,7 @@ inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.B
                 style.* = null;
             }
             const data: *ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
-            data.deinit(scope);
+            if (audits) data.deinit(scope) else data.release(scope);
             if (node.rare.block != null) {
                 fields.release_kept(&node.rare);
                 rare_data.freeSpent(rare_data.contextOfScope(scope, &scope.dom_memory), &node.rare);
@@ -697,6 +698,7 @@ inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.B
         },
     }
     if (audits) audit(node);
+    return held;
 }
 
 // ----------------------------------------------------------------------------

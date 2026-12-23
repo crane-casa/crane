@@ -716,9 +716,14 @@ pub fn mayNameHtml(scope: *runtime.BrowserScope, local_name: []const u8) bool {
 /// table is asked first: once `scope`'s tables have ended (its end), the
 /// table's end freed every record still in it, so a record is read only
 /// while its table lives.
-pub fn release(scope: *runtime.BrowserScope, record: *const ElementName) void {
+///
+/// In line but for a counted record: of most elements' names there is nothing to drop.
+pub inline fn release(scope: *runtime.BrowserScope, record: *const ElementName) void {
     const table = scope.existingTable(.element_names, Table) orelse return;
-    if (record.is_static) return;
+    if (!record.is_static) releaseCounted(scope, table, record);
+}
+
+noinline fn releaseCounted(scope: *runtime.BrowserScope, table: *Table, record: *const ElementName) void {
     checkOwnerThread(scope);
     table.release(record);
 }

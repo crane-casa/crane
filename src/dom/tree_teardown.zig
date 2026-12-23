@@ -54,8 +54,8 @@ const SlabAllocator = runtime.SlabAllocator;
 /// (html.AgentHost).
 pub const DeferredTeardown = runtime.gc.DeferredTeardown;
 
-/// Where the last slice stopped: the node to descend from next (an ancestor
-/// of everything freed so far, or the root), by slab generation.
+/// Where the last slice stopped: the node to descend from next (the child
+/// before the last one freed, or its parent), by slab generation.
 pub const Position = DeferredTeardown.Position;
 
 /// What a walk freed.
@@ -132,7 +132,7 @@ fn treeInside(host: *NodeBase) ?*NodeBase {
 
 const Walk = struct {
     freed: Freed = .{},
-    /// Where the walk stopped: an ancestor of everything freed, or `root`.
+    /// Where the walk goes on: the child before the last one freed, or its parent.
     at: *NodeBase,
 };
 
@@ -161,17 +161,20 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
             continue;
         };
         const instance = at.registeredInstance();
-        if (instance == null or !slice.free(parent, at, instance.?)) {
-            if (instance != null) if (treeInside(at)) |inside| {
-                at = inside;
-                continue;
-            };
-            unlinkLastChild(parent, at);
-            if (instance) |chained| {
-                slice.settle();
-                free(chained);
-                slice.chainRan();
-            }
+        if (instance) |standing| if (slice.free(parent, at, standing)) |next| {
+            freed += 1;
+            at = next;
+            continue;
+        };
+        if (instance != null) if (treeInside(at)) |inside| {
+            at = inside;
+            continue;
+        };
+        unlinkLastChild(parent, at);
+        if (instance) |chained| {
+            slice.settle();
+            free(chained);
+            slice.chainRan();
         }
         freed += 1;
         at = parent;

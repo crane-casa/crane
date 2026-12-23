@@ -374,14 +374,14 @@ pub const AttributeList = struct {
     /// Let go of one holder's `list` - a shared block's holder, or an
     /// element's own list: the last holder releases the entries' references
     /// and frees the block.
-    fn drop(list: *const AttributeList, scope: *runtime.BrowserScope) void {
-        const mutable = @constCast(list);
-        if (list.holders > 1) {
-            mutable.holders -= 1;
-            return;
-        }
+    inline fn drop(list: *const AttributeList, scope: *runtime.BrowserScope) void {
+        if (list.holders <= 1) return list.dropLast(scope);
+        @constCast(list).holders -= 1;
+    }
+
+    noinline fn dropLast(list: *const AttributeList, scope: *runtime.BrowserScope) void {
         for (list.items()) |entry| ElementData.releaseEntry(scope, entry);
-        mutable.destroy(scope);
+        @constCast(list).destroy(scope);
     }
 
     /// An empty list of class `class`, its header written. A block of
@@ -604,6 +604,12 @@ pub const ElementData = struct {
             self.attrs = null;
             list.drop(scope);
         }
+    }
+
+    /// `deinit` of an element whose storage goes next, so nobody reads this again (dom.plain_teardown).
+    pub inline fn release(self: *const ElementData, scope: *runtime.BrowserScope) void {
+        element_name.release(scope, self.name);
+        if (self.attrs) |list| list.drop(scope);
     }
 
     /// Take a reference on each of an entry's records: its name's and its

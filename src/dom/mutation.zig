@@ -1174,7 +1174,7 @@ pub const DetachedCopies = struct {
     /// Link `copy`, a copy no step is for (`appendsPlain`), after `parent`'s other children.
     pub inline fn append(self: *const DetachedCopies, copy: *NodeBase, parent: *NodeBase) void {
         if (builtin.is_test) cloned_appends.ran();
-        parent.linkChildBefore(copy, null);
+        parent.linkLast(copy);
         refcount.linkCopy(copy, parent, self.counts);
         joinedTree(copy, parent);
         if (node_steps.auditingNow()) {
