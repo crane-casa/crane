@@ -4,6 +4,9 @@
 //! each kind of member: nodes (SnapEvent), another platform object
 //! (BufferedChangeEvent), a value of any type (PortalActivateEvent).
 const std = @import("std");
+const engine = @import("engine");
+const interfaces = @import("interfaces");
+const runtime = @import("runtime");
 const helpers = @import("edges_node_holders_helpers.zig");
 const testing = std.testing;
 
@@ -126,4 +129,64 @@ fn nodesOfOtherDocuments() !void {
 
 test "a dictionary event keeps a node of another document, and one adopted while the event lives" {
     try helpers.onFreshThread(nodesOfOtherDocuments);
+}
+
+/// An event native code makes has no wrapper to trace it from until script sees it.
+fn unwrappedEvents() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    // The first round makes what a realm keeps of each interface; the second must leave the bytes as it found them.
+    var held: [2]i64 = undefined;
+    for (&held) |*bytes| {
+        const node = try interfaces.HTMLDivElement.init(realm.allocator, realm);
+        // Script had it, and let it go: from here only the event keeps its wrapper, and with it the node.
+        (try engine.retainValue(realm, .{ .instance = node })).release();
+        const ranges = try interfaces.TimeRanges.init(realm.allocator, realm);
+        const snap = try interfaces.SnapEvent.call_constructor(realm, .initInterned("x"), .passed(.{ .base = .{}, .snapTargetBlock = .passed(node) }));
+        const changed = try interfaces.BufferedChangeEvent.call_constructor(realm, .initInterned("x"), .passed(.{ .base = .{}, .addedRanges = ranges, .removedRanges = ranges }));
+        const portal = try interfaces.PortalActivateEvent.call_constructor(realm, .initInterned("x"), .passed(.{ .base = .{}, .data = .{ .instance = ranges } }));
+        try page.run("collectNow()");
+        try testing.expectEqual(@as(?*runtime.Instance, node), try interfaces.SnapEvent.get_snapTargetBlock(snap));
+        try testing.expectEqual(ranges, try interfaces.BufferedChangeEvent.get_addedRanges(changed));
+        try testing.expectEqual(ranges, try interfaces.BufferedChangeEvent.get_removedRanges(changed));
+        for ([_]*runtime.Instance{ snap, changed, portal }) |event| {
+            try testing.expect(!engine.hasWrapper(event));
+            event.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(event));
+        }
+        try page.run("collectNow()");
+        bytes.* = try handleBytes();
+    }
+    try testing.expectEqual(held[0], held[1]);
+}
+
+/// The global handle bytes of the Browser this thread has entered.
+fn handleBytes() !i64 {
+    const counters = try engine.diagnosticCounters(testing.allocator);
+    defer testing.allocator.free(counters);
+    for (counters) |c| if (std.mem.eql(u8, c.name, "global_handle_bytes")) return c.value;
+    return error.NoSuchCounter;
+}
+
+test "a dictionary event script never saw keeps its members, and lets them go when it is freed" {
+    try helpers.onFreshThread(unwrappedEvents);
+}
+
+test "engine-free: a dictionary event whose member cannot be kept is freed whole" {
+    interfaces.process_hooks.startHooksForTest();
+    runtime.initializeRuntime(testing.allocator);
+    defer runtime.deinitializeRuntime();
+    var ctx_data = try runtime.ContextData.init(testing.allocator, .{});
+    defer ctx_data.deinit();
+    const ctx: runtime.Context = &ctx_data;
+    // A type the engine does not list, long enough to be the event's own copy.
+    const event_type: runtime.DOMString = .initInterned("a-type-of-forty-characters-is-a-copy-----");
+    const div = try interfaces.HTMLDivElement.init(ctx.allocator, ctx);
+    defer runtime.Instance.deinit(div);
+    const snap = try interfaces.SnapEvent.call_constructor(ctx, event_type, .passed(.{ .base = .{}, .snapTargetBlock = .passed(null), .snapTargetInline = .passed(div) }));
+    try testing.expectEqual(@as(?*runtime.Instance, null), try interfaces.SnapEvent.get_snapTargetBlock(snap));
+    try testing.expectEqual(@as(?*runtime.Instance, div), try interfaces.SnapEvent.get_snapTargetInline(snap));
+    runtime.Instance.deinit(snap);
+    // With no engine nothing can keep a string value of `any`: the step fails after the type was copied.
+    try testing.expect(std.meta.isError(interfaces.PortalActivateEvent.call_constructor(ctx, event_type, .passed(.{ .base = .{}, .data = .fromStringRef("text") }))));
 }

@@ -1,62 +1,44 @@
 //! Implementation for BufferedChangeEvent interface
+//!
+//! https://w3c.github.io/media-source/#bufferedchangeevent-interface
 
-const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const BufferedChangeEvent = interfaces.BufferedChangeEvent;
+const dictionary_event = @import("dom").dictionary_event;
+const same_object = @import("dom").same_object;
+const BufferedChangeEvent = @import("interfaces").BufferedChangeEvent;
+const TimeRanges = @import("interfaces").TimeRanges;
 
 pub const State = BufferedChangeEvent.State;
+/// What the event keeps, its construction, its teardown and its trace: its dictionary's members (dom.dictionary_event).
+pub const InternalState = dictionary_event.DictionaryEvent(BufferedChangeEvent, dictionaries.BufferedChangeEventInit);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// A member the dictionary was not given leaves its attribute with no value to
+/// return, and its type has no null (w3c/media-source issue 370, open). Here
+/// it is a TimeRanges with no ranges in it: nothing was added, or removed, and
+/// a listener may read its length. WebKit returns null against the type
+/// (BufferedChangeEvent.cpp keeps the RefPtr as given); Blink and Gecko have
+/// no such interface. WPT tests neither, naming the issue.
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.BufferedChangeEventInit)) !void {
-    _ = instance;
-    _ = @"type";
-    _ = eventInitDict;
-    // TODO: Implement constructor logic with parameters
+    var given: dictionaries.BufferedChangeEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{} };
+    // Until the event keeps one, by its wrapper, it is this function's.
+    var made: [2]?same_object.Link = @splat(null);
+    errdefer for (made) |link| if (link) |ranges| ranges.instance.releaseIfUnwrapped(ranges.generation);
+    for ([_]*?*runtime.Instance{ &given.addedRanges, &given.removedRanges }, &made) |member, *link| {
+        if (member.* != null) continue;
+        member.* = try TimeRanges.init(instance.ctx.allocator, instance.ctx);
+        link.* = .to(member.*.?);
+    }
+    try InternalState.construct(instance, @"type", given);
 }
 
-/// Getter for addedRanges
 pub fn get_addedRanges(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    return (try InternalState.get(instance, .addedRanges)) orelse error.InvalidStateError;
 }
 
-/// Getter for removedRanges
 pub fn get_removedRanges(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    _ = instance;
-    return error.NotImplemented;
+    return (try InternalState.get(instance, .removedRanges)) orelse error.InvalidStateError;
 }
