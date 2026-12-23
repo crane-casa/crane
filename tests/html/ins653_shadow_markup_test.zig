@@ -7,6 +7,8 @@
 //!
 //! - The short parse is taken: every node but the one that is inserted is linked as a list's.
 //! - What it does not take is read by the general parser and does what it does there: a slot, a style sheet, a custom element.
+//! - A custom element is the host of most shadow roots, and its own markup is read as a div's: "in body", as that of every
+//!   element whose name the parser treats as no other.
 //! - 400 random texts, given to two hosts of each kind, one by innerHTML and one by setHTMLUnsafe(), which the general parser
 //!   reads: the trees, the registries, the slots, the styles and what an observer and a slotchange listener hear are the same.
 const std = @import("std");
@@ -43,8 +45,16 @@ const page_start =
 
 fn byTheShortParse(page: Page) !void {
     try run(page, page_start);
+    inline for (.{ "div", "x-host" }) |name| {
+        errdefer std.debug.print("the host is a {s}\n", .{name});
+        try inTheRootOf(page, name);
+        try run(page, "h.remove()");
+    }
+}
+
+fn inTheRootOf(page: Page, comptime name: []const u8) !void {
     // One root of four nodes: the three under it are linked as a list's, and it is inserted.
-    try run(page, "globalThis.h = host(); globalThis.s = h.shadowRoot;");
+    try run(page, "globalThis.h = host({}, '" ++ name ++ "'); globalThis.s = h.shadowRoot;");
     try testing.expectEqual(@as(u64, 3), try linksOf(page, "s.innerHTML = markup"));
     try expectText(page, "<p id=\"top\" class=\"x\">one <b>two</b></p>|true|true|false|2",
         \\[s.innerHTML, s.getElementById('top') === s.firstChild, s.firstChild.lastChild.getRootNode() === s, s.firstChild.isConnected, h.childNodes.length].join('|')
@@ -62,6 +72,29 @@ fn byTheShortParse(page: Page) !void {
 
 test "a shadow root's markup is read by the short parse, whatever its host has" {
     try native_read_page.onPage(byTheShortParse);
+}
+
+fn ofACustomElement(page: Page) !void {
+    try run(page, page_start ++ "customElements.define('x-own', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = markup; } });");
+    try testing.expectEqual(@as(u64, 3), try linksOf(page, "globalThis.own = document.createElement('x-own')"));
+    try expectText(page, "<p id=\"top\" class=\"x\">one <b>two</b></p>", "own.shadowRoot.innerHTML");
+    inline for (.{ "div", "x-none", "x-own", "blink" }) |name| {
+        errdefer std.debug.print("{s}\n", .{name});
+        try run(page, "globalThis.e = document.createElement('" ++ name ++ "')");
+        try testing.expect(try linksOf(page, "e.innerHTML = markup") >= 3);
+        try expectText(page, "<p id=\"top\" class=\"x\">one <b>two</b></p>", "e.innerHTML");
+    }
+    // The markup is read as the local name says, whatever the prefix; and a name in capitals is no table's.
+    try expectText(page, "same",
+        \\(() => { const xhtml = 'http://www.w3.org/1999/xhtml', texts = ['<tr><td>a</td></tr>b', '<td>a</td>', '<li>a<li>b', '<option>a</option>c', '<p>a<div>b</p>c', 'a &lt; b', '<b><p>x</b>y</p>', '<svg><a></a></svg>', '<x-in><tr></tr></x-in>', '</p>x', '<a><a>y</a></a>', '<!-- c --> <i>'];
+        \\for (const [name, like] of [['x-none', 'div'], ['nothing', 'div'], ['TABLE', 'div'], ['p:table', 'table'], ['p:tr', 'tr'], ['p:td', 'td'], ['p:div', 'div'], ['p:x-none', 'div'], ['p:select', 'select'], ['p:textarea', 'textarea'], ['p:script', 'script']])
+        \\  for (const t of texts) { const a = document.createElementNS(xhtml, name), b = document.createElement(like); a.innerHTML = t; b.innerHTML = t; const [x, y] = [a, b].map((e) => new XMLSerializer().serializeToString(e).replace(/^<[^>]*>|<[^>]*>$/g, '')); if (x !== y) return name + ' ' + t + ': ' + x + ' and not ' + y; }
+        \\return 'same'; })()
+    );
+}
+
+test "a custom element's markup, and its shadow root's, is read by the short parse" {
+    try native_read_page.onPage(ofACustomElement);
 }
 
 fn itsOwnRegistry(page: Page) !void {
@@ -121,7 +154,7 @@ const compare =
     \\  + (n.told ?? '') + (n.isConnected ? '+' : '') + (n.localName === 'slot' ? '<' + n.assignedNodes().map((a) => a.nodeName) : '') + (n.localName === 'b' && n.isConnected ? getComputedStyle(n).color : '') + ']' + [...n.childNodes].map((c) => dump(c, root)).join('');
     \\globalThis.both = async (rounds) => {
     \\  for (let k = 0; k < rounds; k++) {
-    \\    const kind = ['div', 'section', 'p', 'span', 'h1'][rand(5)], registry = [customElements, null, scoped][rand(3)], shown = rand(2), texts = [some(0), some(0), some(0)];
+    \\    const kind = ['div', 'section', 'p', 'span', 'h1', 'x-told', 'x-none', 'x-none'][rand(8)], registry = [customElements, null, scoped][rand(3)], shown = rand(2), texts = [some(0), some(0), some(0)];
     \\    const [a, b] = ['innerHTML', 'setHTMLUnsafe'].map((how) => {
     \\      const h = host({ customElementRegistry: registry }, kind), s = h.shadowRoot, heard = [], observer = rand(1) || new MutationObserver((all) => heard.push(...all.map((r) => r.addedNodes.length + ':' + r.removedNodes.length)));
     \\      if (k % 3 === 0) observer.observe(s, { childList: true, subtree: true });
