@@ -107,3 +107,23 @@ test "encodeInto() answers an object of its own, and refuses what it may not wri
         \\})()
     );
 }
+
+test "one character that is not ASCII is found wherever it stands in a text" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // The engine looks at a text sixty-four characters at a time, then eight, then one.
+    try fixture.expectOk(
+        \\(() => {
+        \\  const encoder = new TextEncoder(), bad = [];
+        \\  for (const length of [1, 7, 8, 9, 63, 64, 65, 71, 72, 73, 127, 128, 129, 137, 200]) for (let at = 0; at < length; at++) {
+        \\    const text = 'a'.repeat(at) + '\u00e9' + 'b'.repeat(length - at - 1), bytes = encoder.encode(text), into = new Uint8Array(length + 1), done = encoder.encodeInto(text, into);
+        \\    for (const got of [bytes, into]) {
+        \\      const right = got.length === length + 1 && got[at] === 0xc3 && got[at + 1] === 0xa9 && got.subarray(0, at).every((b) => b === 97) && got.subarray(at + 2).every((b) => b === 98);
+        \\      if (!right) bad.push(length + ' at ' + at);
+        \\    }
+        \\    if (done.read !== length || done.written !== length + 1) bad.push('said of ' + length + ' at ' + at);
+        \\  }
+        \\  return bad.length ? bad.length + ': ' + bad.slice(0, 5).join() : 'ok';
+        \\})()
+    );
+}

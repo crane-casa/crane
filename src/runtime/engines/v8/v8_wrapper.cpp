@@ -17153,10 +17153,19 @@ size_t v8_ArgumentRead_Size() {
 /// mode instruments v8_wrapper.cpp): about twenty instructions a byte, +1,660
 /// a call for a 101-character selector (perf_bench query.matches-compound,
 /// 1.30x), where this is a few a word.
+///
+/// A long text, which TextEncoder is given, goes sixty-four at a time: those
+/// checks were 1,900 of the 5,500 instructions of a text of a thousand
+/// characters (GitHub #906).
 static bool asciiOnly(const uint8_t* bytes, size_t n) {
     constexpr uint64_t kHighBits = 0x8080808080808080ull;
     uint64_t any = 0;
     size_t i = 0;
+    for (; i + sizeof(uint64_t[8]) <= n; i += sizeof(uint64_t[8])) {
+        uint64_t words[8];
+        memcpy(words, bytes + i, sizeof words);
+        any |= words[0] | words[1] | words[2] | words[3] | words[4] | words[5] | words[6] | words[7];
+    }
     for (; i + sizeof(uint64_t) <= n; i += sizeof(uint64_t)) {
         uint64_t word;
         memcpy(&word, bytes + i, sizeof word);
