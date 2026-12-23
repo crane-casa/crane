@@ -1454,4 +1454,12 @@ pub const MathMLElement = struct {
         .call_focus = mixins.HTMLOrSVGOrMathMLElement.implemented.call_focus,
         .call_blur = mixins.HTMLOrSVGOrMathMLElement.implemented.call_blur,
     };
+
+    /// [SameObject] attributes whose object has no native half and is kept
+    /// by the engine for the node (codegen held_results.zig): the getter, the
+    /// object's interface, the word of the node's rare data that keeps it,
+    /// and where the getter itself keeps the object it makes.
+    pub const kept_objects = .{
+        .{ "get_style", "CSSStyleProperties", "style_object", "inline_style" },
+    };
 };

@@ -489,11 +489,12 @@ const kept_shapes = [_]KeptShape{
     .{ .name = "a div's HTMLCollection (a holder; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').children)", .cpp_least = 56.0, .cpp_most = 68.0, .handles_most = 48.5 },
     // The two other holders lane wrap1's brief named (lane wrap2; figures of 2026-11-16, chat2.local: each 16.0 B
     // of V8 handles, 24.0 B of CppHeap, one cache entry - a traced reference and ONE anchor, as a NodeList). A
-    // MutationRecord comes from an observer's queue. getComputedStyle answers a CSSStyleProperties (CSSOM 6.6.1;
+    // MutationRecord comes from an observer's queue. getComputedStyle of a pseudo-element - an element's own has no
+    // instance (GitHub #598; tests/v8/bst598_held_worlds_test.zig) - answers a CSSStyleProperties (CSSOM 6.6.1;
     // src/webidl/impls/Window.zig), which is a holder through the CSSStyleDeclaration level of its state: its
     // wrapper is an unmodified API object the cache holds by a traced reference.
     .{ .name = "a MutationRecord (a holder of nodes)", .make = "(doc2.body.firstChild.textContent = 'x' + i, o.keep.push(o.observer.takeRecords()[0]))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
-    .{ .name = "getComputedStyle's CSSStyleProperties (a holder of its element)", .make = "o.keep.push(getComputedStyle(doc2.body.firstChild))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
+    .{ .name = "getComputedStyle's CSSStyleProperties of a pseudo-element (a holder of its element)", .make = "o.keep.push(getComputedStyle(doc2.body.firstChild, '::before'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
 };
 
 test "the four holders the wrapper batches named are holders: each one's type traces the nodes it holds, and its wrapper's record is the cache's" {
@@ -520,7 +521,7 @@ test "the four holders the wrapper batches named are holders: each one's type tr
         \\h.list = h.doc.querySelectorAll("p");
         \\h.children = h.div.children;
         \\h.record = h.observer.takeRecords()[0];
-        \\h.style = getComputedStyle(h.div);
+        \\h.style = getComputedStyle(h.div, "::before");
         \\h.params = new URLSearchParams("a=b");
         \\0
     );

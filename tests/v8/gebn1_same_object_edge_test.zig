@@ -6,7 +6,9 @@
 //! their strings, looked their privates up in the isolate's registry and set
 //! both properties again: about 5,000 instructions of a ~5,600-instruction
 //! `controller.signal` read on Linux, and as much of every `el.classList`,
-//! `el.dataset` (#563) and `el.style` read.
+//! `el.dataset` (#563) and `el.style` read. (`el.style` has no edge of this
+//! kind since GitHub #764: its object has no instance, and the element holds
+//! it by a cell of the agent's: tests/v8/bst598_kept_objects_test.zig.)
 //!
 //! The edges change nothing a caller sees, so the first test counts what is
 //! drawn (docs/lessons/testing-a-fast-reject-that-only-skips-work-needs-a-
@@ -135,7 +137,6 @@ const members = [_]Member{
     .{ .owner = "new AbortController()", .attribute = "signal" },
     .{ .owner = "doc.createElement('div')", .attribute = "classList" },
     .{ .owner = "doc.createElement('div')", .attribute = "dataset" },
-    .{ .owner = "doc.createElement('div')", .attribute = "style" },
     .{ .owner = "doc.createElement('div')", .attribute = "attributes" },
     .{ .owner = "doc.createElement('div')", .attribute = "children", .edges = 0 },
     .{ .owner = "doc.createElement('div')", .attribute = "childNodes", .edges = 0 },

@@ -429,7 +429,28 @@ pub const ContextData = struct {
     /// realm's end. They were one list per THREAD, filtered by realm.
     object_lists: [object_kind_count]std.ArrayListUnmanaged(*anyopaque) = @splat(.empty),
 
+    /// The text a member of one of this realm's objects makes for its answer
+    /// (`memberText`): its storage stays for the next.
+    member_text: std.ArrayListUnmanaged(u8) = .empty,
+
     const Self = @This();
+
+    /// Where a member that must make its answer's text - a computed value, a
+    /// declaration block serialized - writes it, empty, to grow by
+    /// `allocator`: the answer is the list's own bytes, BORROWED
+    /// (DOMString.initInterned). The binding makes script's String of them
+    /// before anything else of the realm runs, and nothing else may keep them:
+    /// the next member that asks writes over them. Each such answer was a list
+    /// grown, a block of its own and both freed (GitHub #598). For a function
+    /// only a binding calls (webidl/codegen/held_results.zig); native code
+    /// takes a text that is its own.
+    pub fn memberText(self: *Self) *std.ArrayListUnmanaged(u8) {
+        // A long one is not kept for the realm's life.
+        if (self.member_text.capacity > member_text_kept) self.member_text.clearAndFree(self.allocator) else self.member_text.clearRetainingCapacity();
+        return &self.member_text;
+    }
+
+    const member_text_kept = 4096;
 
     /// The kinds of a realm's own object lists (`object_lists`).
     pub const ObjectKind = RealmObjectKind;
@@ -558,6 +579,7 @@ pub const ContextData = struct {
         // what is left is the storage of the realm's own tables.
         self.active_timers.deinit(self.allocator);
         for (&self.object_lists) |*list| list.deinit(self.allocator);
+        self.member_text.deinit(self.allocator);
     }
 
     /// The URL this realm records for its document (or worker script), if any.

@@ -9,6 +9,7 @@ const std = @import("std");
 const parser = @import("parser.zig");
 const ir_mod = @import("ir.zig");
 const argument_unions = @import("argument_unions.zig");
+const held_results = @import("held_results.zig");
 const generator = @import("generator.zig");
 const types = @import("types.zig");
 const config_mod = @import("config.zig");
@@ -211,7 +212,8 @@ pub fn processSources(
     source_dirs: []const []const u8,
     cfg: *CodegenConfig,
 ) !void {
-    return processSourcesWith(allocator, source_dirs, cfg, if (isEverySource(source_dirs)) .remove else .keep);
+    cfg.every_source = isEverySource(source_dirs);
+    return processSourcesWith(allocator, source_dirs, cfg, if (cfg.every_source) .remove else .keep);
 }
 
 /// Whether `source_dirs` are exactly the default sources (cli.default_sources),
@@ -360,6 +362,11 @@ pub fn processFilesWith(
     for (includes.items) |inc| try ir.processIncludes(&.{inc.statement});
     // An include_removals.zig entry no statement matched is stale.
     try ir.checkIncludeRemovals();
+    // The objects with no native half (held_results.zig): their interfaces'
+    // ancestry, and no member that takes one.
+    const given: held_results.Sources = if (cfg.every_source) .every else .some;
+    try held_results.check(&ir, &held_results.entries, given);
+    try held_results.checkKept(&ir, &held_results.kept, given);
 
     // Stage 1.6: every inline union, in every position, becomes a named union
     // typedef (argument_unions.zig) - after the includes, so an includer's

@@ -170,6 +170,14 @@ pub fn getRegisteredForIsolate(interface_name: []const u8, isolate: ?*v8.Isolate
     return storage.registered.get(interface_name);
 }
 
+/// `getRegisteredForIsolate`, the interface registered now when it is not: an
+/// isolate registers an interface when it first needs it.
+pub fn registeredOrMade(interface_name: []const u8, isolate: *v8.Isolate) ?isolate_templates.Registered {
+    if (getRegisteredForIsolate(interface_name, isolate)) |registered| return registered;
+    if (@import("interface_bindings.zig").createTemplateOnDemandByName(interface_name, isolate) == null) return null;
+    return getRegisteredForIsolate(interface_name, isolate);
+}
+
 /// `getRegisteredForIsolate` for an instance's own interface, found by its
 /// vtable's key.
 fn registeredOf(instance: *const runtime.Instance, isolate: ?*v8.Isolate) ?isolate_templates.Registered {
@@ -187,7 +195,7 @@ fn registeredOf(instance: *const runtime.Instance, isolate: ?*v8.Isolate) ?isola
 /// registered under its name) costs the search once. Out of memory to record
 /// it, the next wrap searches again - the same answer. The check is a bit at
 /// that index (context_manager.InterfaceObjects): it runs on every wrap.
-inline fn ensureInterfaceObjectBuilt(
+pub inline fn ensureInterfaceObjectBuilt(
     entry: *@import("context_manager.zig").ContextEntry,
     index: u16,
     interface_name: []const u8,

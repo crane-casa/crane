@@ -65,6 +65,46 @@ fn endInOwner(scope: Scope) void {
     (hooks.get() orelse return).end(scope);
 }
 
+/// `function` inside the bracket: a member's steps, whose first parameter is the instance the queue's agent is found by.
+/// For a member whose function is its impl's own (webidl/codegen/held_results.zig); an ordinary member's generated
+/// delegate has the bracket in its body.
+pub fn reacting(comptime function: anytype) @TypeOf(function) {
+    const signature = @typeInfo(@TypeOf(function)).@"fn";
+    const P = signature.param_types;
+    const R = signature.return_type.?;
+    return switch (P.len) {
+        1 => struct {
+            fn steps(a: P[0].?) R {
+                const scope = begin(a);
+                defer end(scope);
+                return function(a);
+            }
+        }.steps,
+        2 => struct {
+            fn steps(a: P[0].?, b: P[1].?) R {
+                const scope = begin(a);
+                defer end(scope);
+                return function(a, b);
+            }
+        }.steps,
+        3 => struct {
+            fn steps(a: P[0].?, b: P[1].?, c: P[2].?) R {
+                const scope = begin(a);
+                defer end(scope);
+                return function(a, b, c);
+            }
+        }.steps,
+        4 => struct {
+            fn steps(a: P[0].?, b: P[1].?, c: P[2].?, d: P[3].?) R {
+                const scope = begin(a);
+                defer end(scope);
+                return function(a, b, c, d);
+            }
+        }.steps,
+        else => @compileError("CEReactions.reacting: a member of more than three arguments"),
+    };
+}
+
 /// A stack's owner for these tests: what `instance.state` points at.
 const TestOwner = struct {
     scopes: infra.ReactionScopes = .{},

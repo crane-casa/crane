@@ -72,3 +72,56 @@ pub fn setCssPropertyAttribute(instance: *runtime.Instance, index: usize, value:
     if (index >= css_attributes.attributes.len) return error.TypeError;
     return interfaces.CSSStyleDeclaration.call_setProperty(instance, runtime.DOMString.initInterned(css_attributes.attributes[index].property), value, webidl.Opt(typedefs.CSSOMString).notPassed());
 }
+
+// ============================================================================
+// An element's computed declaration that has no instance (codegen's
+// held_results.zig): these attributes of its element's, through
+// CSSStyleDeclaration's own (its generated `held`)
+// ============================================================================
+
+const Held = interfaces.CSSStyleDeclaration.held;
+
+pub fn held_get_cssFloat(element: *runtime.Instance) anyerror!typedefs.CSSOMString {
+    return Held.call_getPropertyValue(element, runtime.DOMString.initInterned("float"));
+}
+
+pub fn held_set_cssFloat(element: *runtime.Instance, value: typedefs.CSSOMString) anyerror!void {
+    return Held.call_setProperty(element, runtime.DOMString.initInterned("float"), value, webidl.Opt(typedefs.CSSOMString).notPassed());
+}
+
+pub fn held_getCssPropertyAttribute(element: *runtime.Instance, index: usize) anyerror!runtime.DOMString {
+    if (index >= css_attributes.attributes.len) return error.TypeError;
+    return Held.call_getPropertyValue(element, runtime.DOMString.initInterned(css_attributes.attributes[index].property));
+}
+
+pub fn held_setCssPropertyAttribute(element: *runtime.Instance, index: usize, value: runtime.DOMString) anyerror!void {
+    if (index >= css_attributes.attributes.len) return error.TypeError;
+    return Held.call_setProperty(element, runtime.DOMString.initInterned(css_attributes.attributes[index].property), value, webidl.Opt(typedefs.CSSOMString).notPassed());
+}
+
+// ============================================================================
+// `element.style`, whose object has no instance either (codegen's
+// held_results.zig, "Kept objects"): these attributes of its element's, through
+// CSSStyleDeclaration's own (its generated `kept`, which has the [CEReactions]
+// brackets)
+// ============================================================================
+
+const Kept = interfaces.CSSStyleDeclaration.kept;
+
+pub fn kept_get_cssFloat(element: *runtime.Instance) anyerror!typedefs.CSSOMString {
+    return Kept.call_getPropertyValue(element, runtime.DOMString.initInterned("float"));
+}
+
+pub fn kept_set_cssFloat(element: *runtime.Instance, value: typedefs.CSSOMString) anyerror!void {
+    return Kept.call_setProperty(element, runtime.DOMString.initInterned("float"), value, webidl.Opt(typedefs.CSSOMString).notPassed());
+}
+
+pub fn kept_getCssPropertyAttribute(element: *runtime.Instance, index: usize) anyerror!runtime.DOMString {
+    if (index >= css_attributes.attributes.len) return error.TypeError;
+    return Kept.call_getPropertyValue(element, runtime.DOMString.initInterned(css_attributes.attributes[index].property));
+}
+
+pub fn kept_setCssPropertyAttribute(element: *runtime.Instance, index: usize, value: runtime.DOMString) anyerror!void {
+    if (index >= css_attributes.attributes.len) return error.TypeError;
+    return Kept.call_setProperty(element, runtime.DOMString.initInterned(css_attributes.attributes[index].property), value, webidl.Opt(typedefs.CSSOMString).notPassed());
+}

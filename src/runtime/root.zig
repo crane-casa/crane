@@ -344,6 +344,8 @@ pub const InstanceRegistry = @import("instance_registry.zig").InstanceRegistry;
 /// (`own._internal`): no table, found from the object itself.
 pub const OwnState = @import("own_state.zig").OwnState;
 pub const ownStateCount = @import("own_state.zig").countSet;
+/// What an operation whose object may have no native half answers.
+pub const HeldResult = @import("held_result.zig").HeldResult;
 
 // Typed callback wrappers for type-safe callback handling
 // Replaces *anyopaque user data with typed alternatives

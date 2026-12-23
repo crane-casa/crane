@@ -1,8 +1,10 @@
-//! A computed declaration (getComputedStyle's object) holds its element by one
-//! counted reference and names it to the collector, through
-//! dom.node_holds.NodeMemberHold (GitHub #598 round 3) - as it did through a
-//! MemberHold: what every kind of end of it - the collector's, one after an
-//! enumeration, one for a pseudo-element or for none - lets go again.
+//! A computed declaration (getComputedStyle's object) keeps its element. One
+//! of the element itself keeps its wrapper, in the JavaScript object
+//! (engines/v8 held_objects.zig): no counted reference of its own. One of a
+//! pseudo-element, or of none, is an object with an instance, which holds the
+//! element by one counted reference and names it to the collector, through
+//! dom.node_holds.NodeMemberHold (GitHub #598 round 3): what every kind of end
+//! of it - the collector's, one after an enumeration - lets go again.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -17,16 +19,16 @@ fn eachDeclarationHoldsItsElementOnce() !void {
     const el = try page.node("el");
     try expectCount(1, el, "el, before any getComputedStyle");
     try page.run("globalThis.c = getComputedStyle(el);");
-    try expectCount(2, el, "el, held by one declaration");
+    try expectCount(1, el, "el, its wrapper kept by its own declaration");
     try page.run("globalThis.b = getComputedStyle(el, '::before'); globalThis.none = getComputedStyle(el, '::nonsense');");
-    try expectCount(4, el, "el, held by three declarations");
+    try expectCount(3, el, "el, held by the other two declarations");
     // Reading, and listing the custom properties, takes no other.
     try page.run("if (c.color === '' || none.color !== '' || none.length !== 0) throw new Error('values'); if (c.item(c.length - 1) !== '--a') throw new Error('names');");
-    try expectCount(4, el, "el, after reads of all three");
+    try expectCount(3, el, "el, after reads of all three");
     try page.run("c = null; b = null; none = null;");
     try page.collect();
     try expectCount(1, el, "el, after all three were collected");
-    try page.run("for (let i = 0; i < 2000; i++) getComputedStyle(el).length;");
+    try page.run("for (let i = 0; i < 2000; i++) getComputedStyle(el, i % 2 ? '::before' : null).length;");
     try page.collect();
     try expectCount(1, el, "el, after 2,000 more were made and collected");
 }
