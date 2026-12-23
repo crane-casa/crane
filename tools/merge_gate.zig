@@ -16630,6 +16630,52 @@ test "mg849: a product file that a member repaired after the train's runs stands
     for ([_][]const u8{ "MISSING zig build test on linux", "MISSING release smoke on macos", "MISSING A/B" }) |l| try testing.expect(reportHas(&two, l, ""));
 }
 
+test "mg852: a verify at the earlier tree that failed by tests of files corrected since stands for the files that did not change" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, mg825_tests ++ "\x00", "");
+    const Log = struct {
+        /// A verify of both members' files at `tree` on macOS, newer than the gate's own.
+        fn of(comptime tree: []const u8, comptime out: []const u8) EvidenceFile {
+            return .{ .path = "train-earlier/verify-all.log", .text = remoteLogAt("20261222T210000", "tree " ++ tree ++ " clean", "macos", "zig build test-verify -Dverify-files=" ++ train2_tests ++ " --summary line", out, "1") };
+        }
+    };
+    const dom_pass = "VERIFY PASS a_test.test.x: batched 10/10 in one process, alone 5/5\ntest_launcher: tests-dom: verify: 1 of 1 tests PASS, 0 FAIL; 6 processes\n";
+    const css_fail = "VERIFY PASS c_test.test.y: batched 10/10 in one process, alone 5/5\nVERIFY FAIL c_test.test.z: batched 9/10 in one process, alone 5/5\n  first failure: batched run 9: fail\ntest_launcher: tests-css: verify: 1 of 2 tests PASS, 1 FAIL; 11 processes\ntest\n+- test-verify tests-css failure\nerror: process exited with code 1\n";
+    const summary = "Build Summary: 58/60 steps succeeded (1 failed)\n";
+    // The failing test's file is another one now, with a run of its own there.
+    const fails = Log.of(sha_e, dom_pass ++ css_fail ++ summary);
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{fails}))), held_text, train_policy);
+        if (r.problems != 0) {
+            reportPrint(&r);
+            return error.TestUnexpectedResult;
+        }
+    }
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{fails}))), held_text, train_policy);
+    try testing.expect(reportHas(&r, "OK test-verify (plain) on macos: train-earlier/verify-all.log", "c_test.test.z failed there, of tests/css/c_test.zig, which changed since"));
+    // The corrected file without its own run: missing for its member, as before.
+    const without = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, try earlierEvidence(ar, &.{fails})), held_text, train_policy);
+    try testing.expect(reportHas(&without, "MISSING test-verify (plain) on macos", "tests/css/c_test.zig changed since"));
+    // A test of a file that did not change; a test with no line; a second failed step; at the train's own tree.
+    const dom_fail = "VERIFY FAIL a_test.test.x: batched 9/10 in one process, alone 5/5\ntest_launcher: tests-dom: verify: 0 of 1 tests PASS, 1 FAIL; 6 processes\n";
+    for ([_]EvidenceFile{
+        Log.of(sha_e, dom_fail ++ css_fail ++ "Build Summary: 57/60 steps succeeded (2 failed)\n"),
+        Log.of(sha_e, "test_launcher: tests-dom: verify: 1 of 1 tests PASS, 0 FAIL; 6 processes\n" ++ css_fail ++ summary),
+        Log.of(sha_e, dom_pass ++ css_fail ++ "Build Summary: 57/60 steps succeeded (2 failed)\n"),
+        Log.of(sha_t, dom_pass ++ css_fail ++ summary),
+    }, 0..) |log, i| {
+        const red = try check(ar, g.git(), train_opts, try readEvidence(ar, try earlierEvidence(ar, &(mg825_own ++ [_]EvidenceFile{log}))), held_text, train_policy);
+        if (!reportHas(&red, "MISSING test-verify (plain) on macos", "train-earlier/verify-all.log")) {
+            reportPrint(&red);
+            std.debug.print("case {d}\n", .{i});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
 test "mg825: a flake at the earlier tree is answered by its test's corrected file, and only where that file changed" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
