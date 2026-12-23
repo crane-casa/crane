@@ -21,9 +21,10 @@ const Fixture = bind621_page.Fixture;
 const counts = bind621_page.counts;
 const loopOf = bind621_page.loopOf;
 
-/// Conversions enough for a reader of MouseEventInit, and of whatever else a test names.
+/// Conversions enough for a reader of MouseEventInit, and of whatever else a test names: of the smallest here each has two
+/// members that are not given, and the agent's first reader waits for some 4,100 of them.
 fn often(comptime made: []const u8) []const u8 {
-    return "for (let i = 0; i < 2000; i++) " ++ made ++ "; 'ok'";
+    return "for (let i = 0; i < 3000; i++) " ++ made ++ "; 'ok'";
 }
 
 const often_mouse = often("new MouseEvent('x', { button: 1 })");
@@ -116,6 +117,11 @@ const scenarios =
     \\  textsByScript: () => { const o = { key: { toString() { log.push('key'); o.location = 7; return 'b'; } }, code: { toString: () => say('code', 'C') }, location: 1 }; return o; },
     \\  aText: () => ({ code: Symbol('s'), key: { toString: () => say('key', 'b') } }),
     \\};
+    \\const pointer = {
+    \\  finite: () => ({ height: 2.5, pressure: 0.5, get twist() { return say('twist', 3); } }),
+    \\  notFinite: () => ({ height: NaN, get twist() { return say('twist', 3); } }),
+    \\  notFiniteThenAThrow: () => ({ height: Infinity, twist: { valueOf() { return say('twist', 3); } } }),
+    \\};
     \\const seen = (make, given, show) => {
     \\  log.length = 0;
     \\  let made;
@@ -130,6 +136,7 @@ const scenarios =
     \\  for (const name of Object.keys(mouse)) lines[name] = seen((init) => new MouseEvent('x', init), mouse[name], showMouse);
     \\  for (const name of Object.keys(rejection)) lines[name] = seen((init) => new PromiseRejectionEvent('x', init), rejection[name], (e) => [e.bubbles, e.promise instanceof Promise, e.reason].join());
     \\  for (const name of Object.keys(key)) lines[name] = seen((init) => new KeyboardEvent('x', init), key[name], (e) => [e.key, e.code, e.location, e.repeat].join());
+    \\  for (const name of Object.keys(pointer)) lines[name] = seen((init) => new PointerEvent('x', init), pointer[name], (e) => [e.height, e.pressure, e.twist].join());
     \\  return lines;
     \\};
     \\globalThis.different = (before, after) => { const which = Object.keys(before).filter((name) => before[name] !== after[name]).map((name) => name + ': ' + before[name] + ' | ' + after[name]); return which.length ? which.join('\n') : 'ok'; };
@@ -163,13 +170,15 @@ test "#843: the page's script runs in the order it did, and sees and throws what
         \\  texts: ' -> a,KeyA,2,true',
         \\  textsOfOthers: ' -> 5,true,3,false',
         \\  textsByScript: 'code,key -> b,C,7,false',
+        \\  finite: 'twist -> 2.5,0.5,3',
         \\}, before)
     );
-    try fixture.expectOk("before.requiredMissing.startsWith(' -> TypeError of this realm') && before.requiredUndefined.startsWith(' -> TypeError of this realm') && before.numberIsNone.startsWith(' -> TypeError of this realm') && before.noTarget.startsWith('bubbles -> TypeError of this realm') && before.proxy.startsWith('get bubbles,get cancelable,get composed,') && !before.proxy.includes('has ') ? 'ok' : JSON.stringify(before)");
+    try fixture.expectOk("before.requiredMissing.startsWith(' -> TypeError of this realm') && before.requiredUndefined.startsWith(' -> TypeError of this realm') && before.numberIsNone.startsWith(' -> TypeError of this realm') && before.notFinite.startsWith(' -> TypeError of this realm') && before.notFiniteThenAThrow.startsWith(' -> TypeError of this realm') && before.noWindow.startsWith(' -> TypeError of this realm') && before.noTarget.startsWith('bubbles -> TypeError of this realm') && before.proxy.startsWith('get bubbles,get cancelable,get composed,') && !before.proxy.includes('has ') ? 'ok' : JSON.stringify(before)");
     try fixture.expectOk(often_mouse);
     try fixture.expectOk(often("new PromiseRejectionEvent('x', { promise: Promise.resolve() })"));
     try fixture.expectOk(often("new KeyboardEvent('x', { key: 'k' })"));
-    try testing.expectEqual(@as(i64, 3), try fixture.counter("dictionary_readers_made"));
+    try fixture.expectOk(often("new PointerEvent('x', { button: 1 })"));
+    try testing.expectEqual(@as(i64, 4), try fixture.counter("dictionary_readers_made"));
     for (0..3) |_| try fixture.expectOk("different(before, all())");
     // And when the reader has seen more shapes than V8 keeps for one place.
     try fixture.expectOk("for (let i = 0; i < 4000; i++) new MouseEvent('x', { ['k' + i % 40]: 1, button: 1 }); different(before, all())");
