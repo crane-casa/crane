@@ -1,4 +1,4 @@
-//! DOM Mutation Algorithms (WHATWG DOM Standard §4.2.5)
+//! DOM Mutation Algorithms (WHATWG DOM Standard §4.2.3; its sections and steps as of 2026-12-21)
 //!
 //! Spec: https://dom.spec.whatwg.org/#mutation-algorithms
 //!
@@ -842,16 +842,25 @@ fn hasElementChild(parent: *NodeBase, exclude: ?*NodeBase) bool {
     return false;
 }
 
-/// DOM §4.2.5 - Ensure pre-insertion validity
+/// DOM §4.2.3 - Ensure pre-insert validity, given node, parent, child, and childrenToExclude, here « »
 /// Spec: https://dom.spec.whatwg.org/#concept-node-ensure-pre-insertion-validity
 ///
 /// Steps:
-/// 1. If parent is not a Document, DocumentFragment, or Element node, throw HierarchyRequestError
-/// 2. If node is a host-including inclusive ancestor of parent, throw HierarchyRequestError
-/// 3. If child is non-null and its parent is not parent, throw NotFoundError
-/// 4. If node is not a DocumentFragment, DocumentType, Element, or CharacterData node, throw HierarchyRequestError
-/// 5. If either node is a Text node and parent is a document, or node is a doctype and parent is not a document, throw HierarchyRequestError
-/// 6. If parent is a document, perform additional validation based on node type
+/// 1. If parent is not a Document, DocumentFragment, or Element node, then throw a HierarchyRequestError
+/// 2. If node is a host-including inclusive ancestor of parent, then throw a HierarchyRequestError
+/// 3. If child is non-null and its parent is not parent, then throw a NotFoundError
+/// 4. If node is not a DocumentFragment, DocumentType, Element, or CharacterData node, then throw a HierarchyRequestError
+/// 5. If parent is not a document: a doctype throws a HierarchyRequestError, and any other node returns
+/// 6. If node is a Text node, then throw a HierarchyRequestError
+/// 7. If node is a CharacterData node, then return
+/// 8. If node is a DocumentFragment node: more than one element child or a Text node child throws a HierarchyRequestError, and no
+///    element child returns
+/// 9. If node is a DocumentFragment or Element node: throw a HierarchyRequestError if parent has an element child that
+///    childrenToExclude does not contain, a doctype is following child, or child is a doctype that childrenToExclude does not
+///    contain; return
+/// 10. Assert: node is a doctype
+/// 11. Throw a HierarchyRequestError if parent has a doctype child that childrenToExclude does not contain, an element is
+///     preceding child, or child is null and parent has an element child that childrenToExclude does not contain
 pub fn ensurePreInsertValidity(
     node: anytype,
     parent: anytype,
@@ -942,11 +951,11 @@ fn ensurePreInsertValidityExcluding(node: anytype, parent: anytype, child: anyty
     }
 }
 
-/// DOM §4.2.5 - Pre-insert
+/// DOM §4.2.3 - Pre-insert
 /// Spec: https://dom.spec.whatwg.org/#concept-node-pre-insert
 ///
 /// Steps:
-/// 1. Ensure pre-insertion validity of node into parent before child
+/// 1. Ensure pre-insert validity given node, parent, child, and « »
 /// 2. Let referenceChild be child
 /// 3. If referenceChild is node, then set referenceChild to node's next sibling
 /// 4. Insert node into parent before referenceChild
@@ -956,7 +965,7 @@ pub fn preInsert(
     parent: anytype,
     child: anytype,
 ) DOMException!@TypeOf(node) {
-    // Step 1: Ensure pre-insertion validity
+    // Step 1: Ensure pre-insert validity given node, parent, child, and « »
     try ensurePreInsertValidity(node, parent, child);
 
     // Step 2: Let referenceChild be child
@@ -970,7 +979,7 @@ pub fn preInsert(
     return node;
 }
 
-/// DOM §4.2.5 - Insert
+/// DOM §4.2.3 - Insert
 /// Spec: https://dom.spec.whatwg.org/#concept-node-insert
 ///
 /// This is the core insertion algorithm. It handles:
@@ -1513,7 +1522,7 @@ fn stylesOf(parent: *NodeBase, around: *const Around) ?style_engine.ChildList {
     return .of(parent, around.document orelse return null);
 }
 
-/// DOM §4.2.5 - Append
+/// DOM §4.2.3 - Append
 /// Spec: https://dom.spec.whatwg.org/#concept-node-append
 ///
 /// This is a convenience wrapper that pre-inserts before null
@@ -1521,7 +1530,7 @@ pub fn append(node: anytype, parent: anytype) DOMException!@TypeOf(node) {
     return preInsert(node, parent, null);
 }
 
-/// DOM §4.2.5 - Replace
+/// DOM §4.2.3 - Replace
 /// Spec: https://dom.spec.whatwg.org/#concept-node-replace
 ///
 /// Steps are similar to pre-insert but with additional validation
@@ -1673,7 +1682,7 @@ fn replaceChildWith(
     return child;
 }
 
-/// DOM §4.2.5 - Replace all
+/// DOM §4.2.3 - Replace all
 /// Spec: https://dom.spec.whatwg.org/#concept-node-replace-all
 ///
 /// This algorithm removes all children and inserts node (if non-null)
@@ -2098,7 +2107,7 @@ fn copyChildren(allocator: std.mem.Allocator, parent: anytype, buffer: []*NodeBa
     return copy;
 }
 
-/// DOM §4.2.5 - Pre-remove
+/// DOM §4.2.3 - Pre-remove
 /// Spec: https://dom.spec.whatwg.org/#concept-node-pre-remove
 ///
 /// Steps:
@@ -2124,7 +2133,7 @@ pub fn preRemove(
     return child;
 }
 
-/// DOM §4.2.5 - Remove
+/// DOM §4.2.3 - Remove
 /// Spec: https://dom.spec.whatwg.org/#concept-node-remove
 ///
 /// This handles all the complex removal logic including:
@@ -4717,7 +4726,7 @@ fn runMovingSteps(node: *NodeBase, old_parent: ?*NodeBase) void {
     node_steps.runMoving(node, old_parent);
 }
 
-/// DOM §4.2.5 - Adopt
+/// DOM §4.5 - Adopt
 /// Spec: https://dom.spec.whatwg.org/#concept-node-adopt
 ///
 /// To adopt a node into a document:
