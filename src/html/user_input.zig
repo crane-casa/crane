@@ -1316,18 +1316,23 @@ pub const WheelDelta = struct {
 /// listeners, as Chrome's blocking wheel dispatch (content/browser/devtools/
 /// protocol/input_handler.cc: DispatchType::kBlocking for CDP's mouseWheel)
 /// - with the modifiers and the pressed buttons, relatedTarget null.
-/// Whether it was not canceled: its default action, scrolling, is the
-/// renderer's (with no layout, nothing scrolls either way). Nothing fires
-/// into a document that has gone (`inFullyActiveDocument`), and a wheel is
-/// no activation-triggering input event (HTML 6.4.2).
+/// Whether it was not canceled: then its default action scrolls the page
+/// (wheel_scroll.zig; with no layout, nothing scrolls either way). Nothing
+/// fires into a document that has gone (`inFullyActiveDocument`), and a wheel
+/// is no activation-triggering input event (HTML 6.4.2).
 pub fn wheel(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
     const task = beginInputTask(target);
     defer dom.script_timing.endInputTask(task);
-    return wheelSteps(pointer, target, delta, modifiers);
+    if (inFullyActiveDocument(target) == null) return true;
+    // The page that was under the pointer: a listener may move the target.
+    const document = nodeDocument(target) orelse return true;
+    const weak = Weak.of(document);
+    if (!wheelSteps(pointer, target, delta, modifiers)) return false;
+    if (weak.get()) |live| if (isFullyActive(live)) @import("wheel_scroll.zig").scroll(live, delta.x, delta.y, delta.mode);
+    return true;
 }
 
 fn wheelSteps(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
-    if (inFullyActiveDocument(target) == null) return true;
     const init: dictionaries.WheelEventInit = .{
         .base = mouseInit(target, .{ .bubbles = true, .cancelable = true, .composed = true }, modifiers, 0, pointer, 0, null),
         .deltaX = delta.x,
