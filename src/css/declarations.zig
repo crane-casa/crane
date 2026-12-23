@@ -305,14 +305,14 @@ pub const DeclarationBlock = struct {
 
     /// `setCssText` of a text whose every value is read at one look
     /// (plain_values), `width: 50%; color: red`, as nearly every one is: with no
-    /// list in memory for up to four declarations, and nothing asked of the
+    /// list in memory for up to eight longhands, and nothing asked of the
     /// element's document, for such a text has no address and no number that
     /// quirks mode reads another way. False, and nothing is done, for any other
     /// text. An element's own block, which allows every property.
     pub fn setPlainCssText(self: *DeclarationBlock, text: []const u8) Allocator.Error!bool {
         invariant.assert(self.kind.context == .style, @src());
-        const plain = rules.PlainDeclarations.of(text) orelse return false;
-        var room = owned_room.unfilled([4]Entry);
+        const plain = rules.PlainDeclarations.withFunctions(text) orelse return false;
+        var room = owned_room.unfilled([8]Entry);
         var parsed: DeclarationBlock = .initIn(self.allocator, &room);
         errdefer parsed.deinit();
         if (!try parsed.declareAtOneLook(plain)) {
@@ -328,7 +328,7 @@ pub const DeclarationBlock = struct {
             // Room first: with an error the declarations are what they were.
             if (self.entries.capacity < count) {
                 var own: std.ArrayList(Entry) = .empty;
-                try own.ensureTotalCapacityPrecise(self.allocator, room.len);
+                try own.ensureTotalCapacityPrecise(self.allocator, @max(4, count));
                 self.clear();
                 self.freeEntries();
                 self.entries = own;
@@ -344,8 +344,6 @@ pub const DeclarationBlock = struct {
     /// The declarations of `plain` into this block, which has none yet, when every value is read at one look. False for any
     /// other text, with some of them there.
     fn declareAtOneLook(self: *DeclarationBlock, plain: rules.PlainDeclarations) Allocator.Error!bool {
-        if (builtin.mode == .debug and !(declaresAsTokens(self.allocator, plain) catch true))
-            std.debug.panic("a plain text does not declare what its tokens do: {s}", .{plain.text});
         var declarations = plain;
         while (declarations.next()) |d| switch (properties.lookup(d.name) orelse return false) {
             .longhand => |l| try self.putParsed(l, .{ .value = try plain_values.readIn(self.allocator, l, d.value) orelse return false }, d.important),
@@ -355,6 +353,8 @@ pub const DeclarationBlock = struct {
                 try self.putSet(s, &set, d.important);
             },
         };
+        if (builtin.mode == .debug and !(declaresAsTokens(self.allocator, plain) catch true))
+            std.debug.panic("a text read at one look does not declare what its tokens do: {s}", .{plain.text});
         return true;
     }
 

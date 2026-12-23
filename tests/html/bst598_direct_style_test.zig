@@ -39,7 +39,7 @@ const Page = struct {
         try testing.expectEqualStrings(want, got);
     }
 
-    /// How many writes a direct member made (engine.diagnosticCounters).
+    /// How many properties were written with no bracket around the write (engine.diagnosticCounters).
     fn direct(self: Page) !i64 {
         const Read = struct {
             value: i64 = -1,
@@ -47,7 +47,7 @@ const Page = struct {
                 const read: *@This() = @ptrCast(@alignCast(data.?));
                 const counters = engine.diagnosticCounters(testing.allocator) catch return;
                 defer testing.allocator.free(counters);
-                for (counters) |each| if (std.mem.eql(u8, each.name, "direct_writes")) {
+                for (counters) |each| if (std.mem.eql(u8, each.name, "direct_property_writes")) {
                     read.value = each.value;
                 };
             }

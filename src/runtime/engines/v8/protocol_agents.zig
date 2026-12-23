@@ -269,6 +269,8 @@ pub const ReadPathCounts = struct {
     kept_property_writes: DebugCount = debug_zero,
     /// GitHub #918: of those, the Numbers whose text was not made.
     kept_property_numbers: DebugCount = debug_zero,
+    /// GitHub #918: of `kept_property_writes`, those with no bracket around them.
+    direct_property_writes: DebugCount = debug_zero,
     /// GitHub #621: String arguments read from, and results answered with,
     /// what an earlier call kept (string_caches.zig).
     argument_string_hits: DebugCount = debug_zero,

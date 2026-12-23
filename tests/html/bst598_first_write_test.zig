@@ -452,6 +452,45 @@ test "bst598 first write: a whole style text whose values are plain takes no mem
     try helpers.onFreshThread(aWholeTextTakesNoMemory);
 }
 
+test "bst598 first write: a style text is what its declarations say, however it is written" {
+    const page = try Page.open(testing.allocator, markup);
+    defer page.close();
+    // Each as cssText and as the attribute, on an element that had a style and on one that had none. A Debug build compares each that is
+    // read at one look with what its tokens declare.
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "left: 1px; color: red", "left: 1px; color: red;" },
+        .{ "COLOR : RED ;; Left:1PX", "color: red; left: 1px;" },
+        .{ "color: rgb(1, 2, 3); transform: translate(1px, 2px) scale(2)", "color: rgb(1, 2, 3); transform: translate(1px, 2px) scale(2);" },
+        .{ "left: 1px !important; left: 2px; top: 3px", "left: 1px !important; top: 3px;" },
+        .{ "left: 1px; left: 2px !important", "left: 2px !important;" },
+        .{ "margin: 1px 2px; margin-left: 3px", "margin: 1px 2px 1px 3px;" },
+        .{ "color red; left: 1px; : 3px; top", "left: 1px;" },
+        // A `;` in a block ends nothing, and one that is not closed takes the rest.
+        .{ "left: 1px; (a; color: red", "left: 1px;" },
+        .{ "left: 1px; (a; b) c; color: red", "left: 1px; color: red;" },
+        .{ "left: calc(1px; color: red", "" },
+        .{ "left: 1px); color: red", "color: red;" },
+        .{ "left: 1px; ) color: red; top: 2px", "left: 1px; top: 2px;" },
+        .{ "color: rgb(1, 2, 3; left: 1px", "" },
+        .{ "left: 5; color: nonsense; top: 1px", "top: 1px;" },
+        .{ "--x: 1; left: 1px", "--x: 1; left: 1px;" },
+        .{ "left: 1px /* a; b */; color: red", "left: 1px; color: red;" },
+        .{ "font-family: \"a;b\", serif; left: 1px", "font-family: \"a;b\", serif; left: 1px;" },
+        .{ "border: 1px solid red; border-radius: 2px", "border: 1px solid red; border-radius: 2px;" },
+        .{ "left: 1px; top: 2px; width: 3px; height: 4px; color: red; opacity: 0.5; z-index: 7", "left: 1px; top: 2px; width: 3px; height: 4px; color: red; opacity: 0.5; z-index: 7;" },
+        .{ "transition: left 1s; animation-name: a", "transition: left 1s; animation-name: a;" },
+        .{ "", "" },
+        .{ " ; ", "" },
+    }) |of| {
+        var source: [512]u8 = undefined;
+        try page.expectText(try std.fmt.bufPrint(&source,
+            \\const text = '{s}', e = made(red), n = made(() => {{}}), a = made(red), b = made(() => {{}});
+            \\e.style.cssText = text; n.style.cssText = text; a.setAttribute('style', text); b.setAttribute('style', text);
+            \\const all = [e, n, a, b].map((x) => x.style.cssText); all.every((x) => x === all[0]) ? all[0] : JSON.stringify(all)
+        , .{of[0]}), of[1]);
+    }
+}
+
 /// How many allocations the end of 200 elements takes that `script` made and let go of.
 fn allocationsOfTheEnd(page: Page, counting: *Counting, comptime script: []const u8) !usize {
     try page.run("(() => { for (let i = 0; i < 200; i++) { " ++ script ++ " } })(); main.textContent = '';");

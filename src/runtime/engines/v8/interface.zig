@@ -8728,7 +8728,7 @@ pub fn V8Interface(comptime Interface: type) type {
             if (text != null or number != null) if (dom.node_steps.directWritesNow()) if (direct_members.teardownQueue(isolate)) |teardown| {
                 const given: dom.element_attributes.StyleGiven = if (text) |its| .{ .text = its.bytes() } else .{ .number = number.? };
                 if (Interface.writeCssPropertyDirectly(of, index, &given)) |_| {
-                    protocol_agents.countReadPath(isolate, "direct_writes");
+                    protocol_agents.countReadPath(isolate, "direct_property_writes");
                     protocol_agents.countReadPath(isolate, "kept_property_writes");
                     if (number != null) protocol_agents.countReadPath(isolate, "kept_property_numbers");
                     return direct_members.leaveWriter(isolate, teardown);
