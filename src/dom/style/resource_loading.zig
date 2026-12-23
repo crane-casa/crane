@@ -656,12 +656,7 @@ pub fn sheetChanged(record: *@import("sheet.zig").SheetRecord) void {
 /// A generic step for a connected parent (dom.node_steps).
 pub fn childrenChanged(parent: *NodeBase, _: @import("../mutation.zig").ChildrenChange) bool {
     if (!parent.is_connected and parent.node_type != NodeBase.DOCUMENT_NODE) return false;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(parent) orelse return false));
-    const document = nodeDocument(parent, instance) orelse return false;
-    const engine = hooks.engineOf(document) orelse return false;
-    const state = engine.resourceState() orelse return false;
-    state.invalidate();
-    return true;
+    return @import("invalidation.zig").usedResourcesStale(parent.getNodeDocument() orelse return false);
 }
 
 /// Tests: the styles the last rendering step's resource selection of

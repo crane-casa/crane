@@ -1482,7 +1482,7 @@ inline fn attributeChanges(
     if (own.resource) audit.ran(.resource, null);
     // The value is read for a name that can bring one alone.
     if (node.is_connected and (own.resource or if (seen) |bits| bits.style_resources_seen else true)) if (document) |d| {
-        if (own.resource) dom.style.engine.resource_loading.attributeChanged(instance, d, local_name, change.newValue(), true) else dom.style.invalidation.usedResourcesStale(d);
+        if (own.resource) dom.style.engine.resource_loading.attributeChanged(instance, d, local_name, change.newValue(), true) else _ = dom.style.invalidation.usedResourcesStale(d);
     };
     // The style invalidation (dom.style invalidation.zig): a class, id,
     // style, data-* or aria-* change invalidates the styles it reaches and

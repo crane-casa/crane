@@ -931,6 +931,14 @@ pub inline fn removesKind(node: *const NodeBase) bool {
     return false;
 }
 
+/// Whether one run of `parent`'s children changed steps, where they all tell nobody (`Telling.quiet`), is as good as one for
+/// each of several changes with nothing between them that reads what the steps keep. A generic step that tells nobody notes
+/// that something of the document is to be found again. A title's own step tells a DevTools client of each text it has had.
+pub inline fn oneChildrenRunDoes(parent: *const NodeBase) bool {
+    const steps = of(parent) orelse return true;
+    return steps.children_changed == null;
+}
+
 /// The children changed steps for `parent`, whose document's bits are `seen`, where a child comes or goes.
 pub inline fn childrenChangedTelling(parent: *const NodeBase, seen: NodeBase.DocumentBits) Telling {
     return changedTelling(parent, seen, .children);
