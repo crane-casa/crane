@@ -1975,6 +1975,37 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
     // (step 1 of dispatchEvent) nor reinitialize it (initEvent's step 1).
     const path = dispatch_path.constItems();
 
+    // Not a DOM step: the items whose visit does nothing are passed by (lane
+    // evt657 round 12, GitHub #657). An item whose target has no event
+    // listener list (`hasNoList`) has nothing to run in either pass, and what
+    // invoke's steps 1 to 5 set there only a listener reads: the next visit
+    // sets it again, and after the passes the event is left with the last
+    // one's. Most of a path is such targets, and a visit took 150
+    // instructions. A target is asked at its turn, so a listener that an
+    // earlier item's callback added is heard. Every item is visited while an
+    // element type has a step of its own for the event, and for a TouchEvent,
+    // whose touch target list each visit sets - and for a target that is no
+    // node, whose path is itself: asking it first would be one more question.
+    //
+    // The three browsers do the same: Blink's Node::HandleLocalEvents
+    // (core/dom/node.cc) and WebKit's EventContext::handleLocalEvents
+    // (Source/WebCore/dom/EventContext.cpp) return for a node with no event
+    // target data, once the event's targets are set. Gecko notes at each
+    // item, as it builds the chain, whether its target may have a listener
+    // manager, and asks one that had none again only when some manager was
+    // made since, which a count of them all says (ELMCreationDetector,
+    // dom/events/EventDispatcher.cpp); a node here answers from two words of
+    // its own, as fast as a note would.
+    const visits_all = local_step != null or dispatch_path.touch_count != 0 or (path.len != 0 and path[0].invocation_node == null);
+
+    // Whether anything of this dispatch can let a node of the path go: only
+    // then does the path hold them (refcount step 5g), until step 9 empties
+    // it. The capturing pass begins at the last item with a list, whatever
+    // step 6.12 does: it runs no script.
+    var i = if (visits_all) path.len else endOfHeard(path, path.len);
+    const heard = i != 0;
+    if (heard or activation_target != null) dispatch_path.hold();
+
     // Step 6.12: legacy-pre-activation behaviour.
     if (activation_target) |at| {
         if (at.behavior.legacy_pre_activation) |pre| pre(at.target);
@@ -1982,32 +2013,45 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
 
     // Step 6.13: for each item of event's path, IN REVERSE ORDER, invoke with
     // "capturing".
-    var i = path.len;
     while (i > 0) {
         i -= 1;
+        const item = &path[i];
         // Steps 6.13.1-6.13.2.
-        state.phase = if (path[i].has_shadow_adjusted_target)
+        state.phase = if (item.has_shadow_adjusted_target)
             event_dispatch.Phase.at_target
         else
             event_dispatch.Phase.capturing;
         // Step 6.13.3.
-        invoke(active, &path[i], event, state, .capturing, did_throw, type_key, local_step);
+        invoke(active, item, event, state, .capturing, did_throw, type_key, local_step);
+        if (!visits_all) i = endOfHeard(path, i);
     }
 
-    // Step 6.14: for each item of event's path, in order, invoke with "bubbling".
-    for (path) |*item| {
+    // Step 6.14: for each item of event's path, in order, invoke with
+    // "bubbling" - for an event that does not bubble (step 6.14.2.1) those
+    // with a shadow-adjusted target alone, so none past the last of them.
+    const visited = path[0..if (bubbles) path.len else @min(path.len, built.last_target_index + 1)];
+    if (heard) for (visited) |*item| {
         if (item.has_shadow_adjusted_target) {
             // Step 6.14.1 - a target is AT_TARGET in both passes, which is
             // how its capturing listeners run before its bubbling ones.
+            if (!visits_all and hasNoList(item)) continue;
             state.phase = event_dispatch.Phase.at_target;
         } else {
             // Step 6.14.2.1
             if (!bubbles) continue;
+            if (!visits_all and hasNoList(item)) continue;
             // Step 6.14.2.2
             state.phase = event_dispatch.Phase.bubbling;
         }
         // Step 6.14.3
         invoke(active, item, event, state, .bubbling, did_throw, type_key, local_step);
+    };
+    // Invoke's steps 1 to 4 at the last item the passes come to: what the
+    // event ends with, whether that item was visited or passed by.
+    if (visited.len != 0) {
+        const last = &visited[visited.len - 1];
+        state.target = last.target;
+        state.related_target = last.related_target;
     }
 
     // Steps 7-11: eventPhase NONE, currentTarget null, the path empty, the
@@ -2031,6 +2075,27 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
 
     // Step 13: return false if event's canceled flag is set; otherwise true.
     return !state.canceled_flag;
+}
+
+/// How many of the first `end` items of `path` are left when the last ones,
+/// whose targets have no event listener list, are taken off: the capturing
+/// pass goes on at the last of them.
+inline fn endOfHeard(path: []const dom_module.event_dispatch.PathItem, end: usize) usize {
+    var i = end;
+    while (i > 0 and hasNoList(&path[i - 1])) i -= 1;
+    return i;
+}
+
+/// Whether `item`'s invocation target has no event listener list now, so that
+/// a visit would find nothing to call: for a node two loads and two compares.
+/// A list whose last listener was removed is still one, and is visited.
+inline fn hasNoList(item: *const dom_module.event_dispatch.PathItem) bool {
+    const node = item.invocation_node orelse {
+        const listeners = listenersOf(item.invocation_target) orelse return true;
+        return listeners.len() == 0;
+    };
+    // A node torn down since the path was built has none (`Listeners.current`).
+    return !node.stands() or !node.hasEventListenerBlock();
 }
 
 /// DOM §2.9 - invoke
@@ -2075,11 +2140,11 @@ fn invoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.PathIt
         }
     }
 
-    // Not a DOM step: a target with no listener runs nothing at this item
-    // (lane evt657 round 3, GitHub #657: about 150 instructions a visit, and
-    // most of a path is such targets), and neither does one whose listeners
-    // this event does not call in this pass - of another type, or of the
-    // other pass. Inner invoke would call nothing; the currentTarget step 7
+    // Not a DOM step: a target with no listener - visited for its local step
+    // or a touch event, else `dispatchOnPath` passed it by - runs nothing at
+    // this item, and neither does one whose listeners this event does not
+    // call in this pass - of another type, or of the other pass (lane evt657
+    // round 3, GitHub #657). Inner invoke would call nothing; the currentTarget step 7
     // sets is read only by script this item runs - the next item's step 7
     // sets it again before any of its listeners, and the end of dispatch
     // clears it. So the visit ends here, after steps 1-6 and the local step,

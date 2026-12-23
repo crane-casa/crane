@@ -107,6 +107,10 @@ pub const Result = struct {
     activation_target: ?ActivationTarget = null,
     /// clearTargets (steps 5, 6.10-6.11).
     clear_targets: bool = false,
+    /// The index of the path's last item with a non-null shadow-adjusted
+    /// target: the last one the bubbling pass visits for an event that does
+    /// not bubble (step 6.14).
+    last_target_index: u32 = 0,
 };
 
 /// The three kinds of move "get the parent" makes (see THE WALK), and the
@@ -145,8 +149,6 @@ const Walk = struct {
     /// Whether 6.9.8 has run: until it has, the depth-0 tree is the target's
     /// own, whose root is the root of path[0]'s invocation target.
     left_target_tree: bool = false,
-    /// Index of the last item with a non-null shadow-adjusted target.
-    last_target_index: usize = 0,
     result: Result = .{},
 
     /// "Append to an event path" with event, invocationTarget,
@@ -159,7 +161,7 @@ const Walk = struct {
     /// is then dispatch's `target` (`self.target`) - steps 6.3 and 6.9.8.3
     /// pass nothing else (targetOverride, for step 6.3, is written by
     /// `build`).
-    fn append(self: *Walk, invocation_target: *runtime.Instance, node: ?*NodeBase, shadow_adjusted: bool, slot_in_closed_tree: bool) !void {
+    inline fn append(self: *Walk, invocation_target: *runtime.Instance, node: ?*NodeBase, shadow_adjusted: bool, slot_in_closed_tree: bool) !void {
         // Steps 1-2: invocationTargetInShadowTree - "invocationTarget is a
         // node and its root is a shadow root".
         const in_shadow_tree = node != null and self.depth > 0;
@@ -167,7 +169,8 @@ const Walk = struct {
         // whose mode is closed". Only a node with no parent can be one.
         const root_of_closed_tree = if (node) |n| n.parent_node == null and retarget.isShadowRoot(n) and retarget.isClosed(n) else false;
         // Step 5.
-        try self.path.append(.{
+        const item = try self.path.addOne();
+        item.* = .{
             .invocation_target = invocation_target,
             .related_target = self.related,
             .target = self.target,
@@ -177,7 +180,7 @@ const Walk = struct {
             .invocation_target_in_shadow_tree = in_shadow_tree,
             .root_of_closed_tree = root_of_closed_tree,
             .slot_in_closed_tree = slot_in_closed_tree,
-        });
+        };
     }
 
     /// The depth-0 tree's root `root` has been reached: if it is a shadow
@@ -275,8 +278,10 @@ const Walk = struct {
 /// Dispatch steps 4-6.11 for `target`: build the event's path into `path`
 /// - the dispatch's own, empty on entry, which `state` points at from here
 /// until dispatch step 9 (`EventState.clearPath`, before `path`'s frame
-/// ends) - and return activationTarget and clearTargets. On error the path
-/// holds what was appended; dispatch's end empties it.
+/// ends) - and return activationTarget, clearTargets and which item is the
+/// last with a shadow-adjusted target. Nothing is held yet: the dispatcher
+/// holds the path (`DispatchPath.hold`) before anything runs. On error the
+/// path keeps what was appended; dispatch's end empties it.
 pub fn build(state: *EventState, path: *DispatchPath, target: *runtime.Instance, input: Input) error{OutOfMemory}!Result {
     invariant.assert(state.path == null and path.len == 0, @src());
     state.path = path;
@@ -377,7 +382,7 @@ pub fn build(state: *EventState, path: *DispatchPath, target: *runtime.Instance,
             walk.target = parent.instance;
             walk.left_target_tree = true;
             walk.scope_start = path.len;
-            walk.last_target_index = path.len;
+            walk.result.last_target_index = path.len;
             // Step 6.9.8.2.
             if (walk.result.activation_target == null) {
                 walk.result.activation_target = walk.activationOf(parent.instance);
@@ -398,16 +403,12 @@ pub fn build(state: *EventState, path: *DispatchPath, target: *runtime.Instance,
     // target, relatedTarget or a touch target is a node whose root is a
     // shadow root. The shadow-adjusted target of an item that has one is its
     // invocation target.
-    const item = &path.constItems()[walk.last_target_index];
+    const item = &path.constItems()[walk.result.last_target_index];
     walk.result.clear_targets = item.invocation_target_in_shadow_tree or
         inShadowTree(item.related_target) or
         for (path.touchTargetsOf(item)) |touch_target| {
             if (inShadowTree(touch_target)) break true;
         } else false;
-
-    // The path is built: its nodes are held while dispatch runs (refcount
-    // step 5g), until step 9 empties it.
-    path.hold();
     return walk.result;
 }
 
