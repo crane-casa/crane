@@ -747,8 +747,18 @@ pub const Slice = struct {
         return @as(*align(1) const usize, @ptrCast(@as([*]const u8, @ptrCast(node)) + at)).*;
     }
 
-    /// How many nodes before its turn a node's lines are asked for (`freeAlike`): eight take longer than a read of main memory.
-    const ahead = 8;
+    /// How many nodes before its turn a node's lines are asked for (`freeAlike`, `comesSoon`): eight take longer than a read of
+    /// main memory.
+    pub const ahead = 8;
+
+    /// Ask the processor for the lines of `wrapper`'s node, whose turn is `ahead` from now, whatever kind of node it is: its
+    /// slot, and as much of its State as most kinds have. The collection that found the wrapper dead did not look at them, and
+    /// they were last read when the node was used.
+    pub inline fn comesSoon(wrapper: runtime.lifetime.DeadWrapper) void {
+        @prefetch(wrapper.instance, .{ .rw = .write });
+        const state = @as([*]const u8, @ptrCast(wrapper.target)) - node_base.offset_in_state;
+        inline for (0..4) |line| @prefetch(state + 64 * line, .{ .rw = .write });
+    }
 
     /// Whether `node` is an element that holds nothing beside its storage, as most a script makes to look at and drop: no
     /// style, no attribute, and a name whose record is every element's (`static_name`). It is `alike` when that is the last
