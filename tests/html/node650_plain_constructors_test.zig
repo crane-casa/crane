@@ -49,6 +49,7 @@ const direct_calls = [_][]const u8{
     "new DOMPoint(-i, 2)",
     "new DOMPointReadOnly(1, 2, 3, i)",
     "new DOMPoint(undefined, i)",
+    "new DOMRect(1.5, -0, NaN, i)",
     // Strings, and options objects: nothing of the page's runs for them.
     "new TextDecoder('utf-16le')",
     "new TextDecoder('utf-8', { fatal: true, ignoreBOM: i > 5 })",
@@ -111,9 +112,6 @@ test "node650: a constructor that is given nothing or plain data makes its objec
 /// Constructions that ask for more, or for something else, and what each must come to.
 const generic_calls = [_][]const u8{
     "if (new DOMRect('5').x === 5) k++;",
-    "if (new DOMRect(1.5, 2).x === 1.5) k++;",
-    "if (Object.is(new DOMRect(-0).x, -0)) k++;",
-    "if (Number.isNaN(new DOMRect(NaN).x)) k++;",
     "if (new DOMRect({ valueOf() { return 7; } }).x === 7) k++;",
     "try { new DOMPoint(Symbol()); } catch (e) { if (e instanceof TypeError) k++; }",
     "if (new DOMMatrix([1, 0, 0, 1, 5, 6]).e === 5) k++;",
@@ -151,7 +149,7 @@ const generic_calls = [_][]const u8{
     "{ class Mine extends EventTarget {} const t = new Mine(); if (Object.getPrototypeOf(t) === Mine.prototype) k++; }",
     "{ const t = Reflect.construct(DOMRect, [], class Other {}); if (!(t instanceof DOMRect) && Object.getOwnPropertyDescriptor(DOMRect.prototype, 'x').get.call(t) === 0) k++; }",
     "try { EventTarget(); } catch (e) { if (e instanceof TypeError) k++; }",
-    "try { DOMRect.call(new DOMRect(1.5), 1); } catch (e) { if (e instanceof TypeError) k++; }",
+    "try { DOMMatrix.call(new DOMMatrix(), 1); } catch (e) { if (e instanceof TypeError) k++; }",
 };
 
 test "node650: a construction that asks for anything more is the generic callback's" {

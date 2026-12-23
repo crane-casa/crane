@@ -1989,6 +1989,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "held_at_once", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().held_at_once) },
         .{ .name = "kept_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_reads) },
         .{ .name = "kept_objects_made", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_objects_made) },
+        .{ .name = "number_objects_bound", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().number_objects_bound) },
         .{ .name = "kept_property_writes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_property_writes) },
         .{ .name = "kept_property_numbers", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_property_numbers) },
         .{ .name = "argument_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_string_hits) },

@@ -166,6 +166,7 @@ const dom_algorithm = @import("dom_algorithm.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const webidl_conversions = @import("webidl_conversions.zig");
 const stateless_objects = @import("stateless_objects.zig");
+const number_objects = @import("number_objects.zig");
 const context_manager = @import("context_manager.zig");
 const conversions = @import("conversions.zig");
 const interface = @import("interface.zig");
@@ -1317,6 +1318,12 @@ fn Fast(comptime Interface: type, comptime read: anytype) type {
         fn call(receiver: usize, options: usize) callconv(.c) Answer {
             const isolate = layout.isolateOfFast(options);
             const object = layout.objectOfLocal(receiver);
+            // One whose numbers are its own.
+            if (comptime number_objects.kindOf(Interface) != 0) if (number_objects.fast(Interface, read, object)) |number| {
+                protocol_agents.countReadPath(isolate, "direct_member_calls");
+                protocol_agents.countReadPath(isolate, "fast_member_calls");
+                return number;
+            };
             const of = if (comptime function.param_types[0].? == *const NodeBase) node: {
                 const slot = layout.signedNodeSlot(isolate, object);
                 const node = (if (slot) |main| nodeOfSlot(main) catch null else elsewhere(layout.signedPlatformLink(isolate, object))) orelse return gone;

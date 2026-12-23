@@ -82,6 +82,10 @@ pub const DOMPointReadOnly = struct {
     /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).
     pub const constructs_plainly = true;
 
+    /// An object's whole state, in the order the constructor takes it, and what each number is when a call has none:
+    /// the engine's own object can keep it (codegen direct_members.zig `of_numbers`).
+    pub const numbers = .{ .{ "x", 0 }, .{ "y", 0 }, .{ "z", 0 }, .{ "w", 1 } };
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,

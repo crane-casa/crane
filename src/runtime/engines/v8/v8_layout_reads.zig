@@ -367,6 +367,20 @@ pub fn Reads(comptime moved: ?Moved) type {
             return value;
         }
 
+        /// `receiverField` of the object of a fast call (`objectOfLocal`), for whose map V8 compiled it.
+        pub inline fn objectField(object: Tagged, comptime index: u32) Tagged {
+            return taggedField(object, placed("internal_fields_offset") + index * placed("internal_field_size"));
+        }
+
+        /// `Object::SetInternalField` of the object V8 made for a construct call (`constructed`) with the small integer `value`: the tagged
+        /// half of field `index`'s slot, which its template has. V8's collector has nothing to be told of a small integer.
+        pub inline fn setConstructedField(info: *const FunctionCallbackInfo, comptime index: u32, value: i32) void {
+            const object = frameOf(info)[receiver_index];
+            const word: *align(1) u32 = @ptrFromInt(object +% (placed("internal_fields_offset") + index * placed("internal_field_size") -% heap_object_tag));
+            word.* = @bitCast(value << smi_shift);
+            if (comptime compared) agree(smiOf(receiverField(info, index)) == value, @src());
+        }
+
         /// Argument `index` when it is a heap object: its tagged address, compared by a caller and never kept past a collection
         /// (string_caches.zig). Null for a Smi and for a missing argument.
         pub inline fn heapObjectArgument(info: *const FunctionCallbackInfo, index: c_int) ?Tagged {
@@ -824,6 +838,11 @@ pub fn Reads(comptime moved: ?Moved) type {
         pub inline fn returnArgument(info: *const FunctionCallbackInfo, comptime index: c_int) void {
             if (comptime compared) agree(argumentCount(info) > index, @src());
             setReturn(info, frameOf(info)[first_argument_index + index]);
+        }
+
+        /// `ReturnValue::Set` of what field `index` of `this` has (`receiverField`).
+        pub inline fn returnReceiverField(info: *const FunctionCallbackInfo, comptime index: u32) void {
+            setReturn(info, receiverField(info, index));
         }
 
         /// `ReturnValue::Set(bool)`: the true or false root.

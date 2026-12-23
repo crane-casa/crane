@@ -400,7 +400,7 @@ pub const entries = [_]Entry{
     of("StorageEvent", &.{ "key", "oldValue", "newValue", "url", "storageArea" }) ++
     of("SubmitEvent", &.{"submitter"}) ++
     of("ToggleEvent", &.{ "oldState", "newState" }) ++
-    of("TransitionEvent", &.{ "propertyName", "pseudoElement" });
+    of("TransitionEvent", &.{ "propertyName", "pseudoElement" }) ++ of("DOMRectReadOnly", &.{ "top", "right", "bottom", "left" });
 
 /// The interfaces whose constructor the binding answers with their impl's `direct_constructor`.
 pub const constructors = [_][]const u8{
@@ -428,6 +428,15 @@ pub const plain_constructors = [_][]const u8{
 /// half for an object of one, and one instance in each realm stands for all of them: so nothing that a member writes may be in
 /// the State, and no member may hand out the object itself or tie anything to it.
 pub const stateless = [_][]const u8{ "DOMParser", "FileReaderSync", "TextEncoder", "XMLSerializer", "XPathEvaluator" };
+
+/// The interfaces whose objects' state is a few numbers, the ones their constructor takes (engines/v8 number_objects.zig, GitHub #1041):
+/// the engine's own object has them, and nothing is beside it until something asks for the object as such. Each attribute is one of
+/// the numbers, or has a direct member that makes it of them; a setter is one of a number's. An interface that inherits one of these is
+/// one too, of the same numbers.
+pub const of_numbers = [_][]const u8{ "DOMPoint", "DOMPointReadOnly", "DOMRect", "DOMRectReadOnly" };
+
+/// The most numbers an object of one has.
+pub const most_numbers = 4;
 
 pub fn hasConstructor(list: []const []const u8, interface: []const u8) bool {
     for (list) |name| if (std.mem.eql(u8, name, interface)) return true;
@@ -463,6 +472,20 @@ pub fn statelessRefusal(own: []const types.Constructor, attributes: []const type
     if (own[0].arguments.len != 0) return "its constructor takes an argument";
     if (inherits) return "it inherits another interface";
     for (attributes) |attribute| if (!attribute.readonly) return "an attribute of it can be written";
+    return null;
+}
+
+/// Why the objects of the interface whose constructors are `own` are no numbers alone, or null for what the IDL shows of one whose are:
+/// the binding asks for each attribute's direct member (number_objects.zig).
+pub fn numbersRefusal(own: []const types.Constructor) ?[]const u8 {
+    if (plainConstructorRefusal(own)) |why| return why;
+    const arguments = own[0].arguments;
+    if (arguments.len == 0 or arguments.len > most_numbers) return "its constructor takes no number, or too many";
+    for (arguments) |argument| {
+        if (!argument.optional or argument.variadic or argument.idlType.nullable or argument.extAttrs.len != 0 or !std.mem.eql(u8, argument.idlType.type, "unrestricted double"))
+            return "its constructor takes something else than optional `unrestricted double`s";
+        if (argument.default == null or argument.default.? != .integer or argument.default.?.integer < 0 or argument.default.?.integer > 1) return "an argument's default is another number than 0 or 1";
+    }
     return null;
 }
 
@@ -1181,6 +1204,13 @@ test "a constructor is answered from plain arguments when it is the interface's 
     try testing.expect(statelessRefusal(&.{.{ .arguments = &given }}, &.{}, false) != null);
     try testing.expect(statelessRefusal(&.{.{}}, &.{.{ .name = "x", .idlType = .{ .type = "long" }, .readonly = false }}, false) != null);
     try testing.expect(statelessRefusal(&.{.{}}, &.{}, true) != null);
+    // Numbers alone, and what each is when it is not given.
+    var numbers = [_]types.Argument{ .{ .name = "x", .idlType = .{ .type = "unrestricted double" }, .optional = true, .default = .{ .integer = 0 } }, .{ .name = "w", .idlType = .{ .type = "unrestricted double" }, .optional = true, .default = .{ .integer = 1 } } };
+    try testing.expectEqual(@as(?[]const u8, null), numbersRefusal(&.{.{ .arguments = &numbers }}));
+    try testing.expect(numbersRefusal(&.{.{}}) != null);
+    try testing.expect(numbersRefusal(&.{.{ .arguments = &given }}) != null);
+    numbers[1].default = .{ .float = 0.5 };
+    try testing.expect(numbersRefusal(&.{.{ .arguments = &numbers }}) != null);
     // One in both lists is asked for its `direct_constructor` first, which has to take less then: Event's takes all there is.
     try testing.expect(!hasConstructor(&plain_constructors, "Event") and !hasConstructor(&plain_constructors, "CustomEvent"));
 }

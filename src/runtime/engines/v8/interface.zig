@@ -51,6 +51,7 @@ const found_iterator = @import("found_iterator.zig");
 const held_objects = @import("held_objects.zig");
 const named_members = @import("named_members.zig");
 const stateless_objects = @import("stateless_objects.zig");
+const number_objects = @import("number_objects.zig");
 const list_arrays = @import("list_arrays.zig");
 const string_caches = @import("string_caches.zig");
 const iterator_objects = @import("iterator_objects.zig");
@@ -3991,8 +3992,9 @@ pub fn V8Interface(comptime Interface: type) type {
             const instance_tmpl = v8.v8_FunctionTemplate_InstanceTemplate(template);
             defer v8.v8_ObjectTemplate_Dispose(instance_tmpl);
             // An object of an interface with no state has one too, which says
-            // so (stateless_objects.zig).
-            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else runtime.lifetime.tracedFieldsOf(Interface.State));
+            // so (stateless_objects.zig), and one whose state is numbers has
+            // them there (number_objects.zig).
+            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else if (of_numbers) number_objects.fields else runtime.lifetime.tracedFieldsOf(Interface.State));
 
             // Per WebIDL spec, platform objects of [Global] interfaces have immutable [[Prototype]].
             // Also some specific interfaces like Location.
@@ -4534,6 +4536,10 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Lane bind621: a member that only reads its node is
                     // answered from the node (direct_members.zig); what that
                     // cannot answer, the paths below do, from their first step.
+                    if (comptime of_numbers) {
+                        if (comptime !(direct and signed)) @compileError(interface_name ++ "." ++ prop_name ++ " is an attribute of an object of numbers, and no direct member with a signature");
+                        if (number_objects.answer(Interface, prop_name, @field(Interface, direct_members.declarationName(prop_name)), info)) return;
+                    }
                     if (comptime direct) return direct_members.answer(Interface, receiver, direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), info, indirect);
                     if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), comptime direct_members.firstOf(Interface, prop_name), info, indirect);
                     if (comptime reads_handler and signed) if (direct_members.answerNoHandler(info)) return;
@@ -5714,6 +5720,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// the appropriate Interface.call_constructor() with converted arguments.
         fn constructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             if (comptime stateless_number != 0) if (stateless_objects.construct(Interface, info)) return;
+            if (comptime of_numbers) if (number_objects.construct(Interface, info)) return;
             if (comptime has_direct_constructor) if (direct_members.construct(Interface, Interface.direct_constructor, info)) return;
             if (comptime constructs_plainly) if (direct_members.constructPlainly(Interface, info)) return;
             binding_plumbing.construct(info, &constructor_plumbing);
@@ -5721,6 +5728,8 @@ pub fn V8Interface(comptime Interface: type) type {
 
         /// Its number among the interfaces whose objects have no state, 0 for any other (stateless_objects.zig).
         const stateless_number = stateless_objects.numberOf(Interface);
+        /// Whether an object's state is a few numbers, which the engine's own object can have (number_objects.zig).
+        const of_numbers = number_objects.kindOf(Interface) != 0;
         // hasdecl: codegen writes `direct_constructor` into a generated interface its direct_members.zig lists, and into no other
         const has_direct_constructor = @hasDecl(Interface, "direct_constructor");
         // hasdecl: codegen writes `constructs_plainly` into a generated interface its direct_members.zig lists, and into no other
@@ -9045,6 +9054,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             return binding_plumbing.heldSetter(info, &View.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
                         if (comptime HeldView != void) if (held.kind == 0) return binding_plumbing.heldSetter(info, &HeldView.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
                     };
+                    if (comptime of_numbers) if (number_objects.write(Interface, prop_name, info)) return;
                     // Lane ins653: a write that nothing is told of, by the
                     // direct member (direct_members.zig); any other from its
                     // first step.

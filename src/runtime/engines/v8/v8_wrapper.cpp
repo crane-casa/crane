@@ -5576,6 +5576,12 @@ struct IsolateData {
     /// Set by the adapter's agent setup (v8_Isolate_SetStatelessInstances).
     uint16_t stateless_kinds = 0;
     void* (*stateless_instance)(Isolate* isolate, void* realm_entry, uint16_t number) = nullptr;
+    /// The interfaces whose objects are a few numbers (number_objects.zig), which
+    /// are numbered after those: how many there are, and who makes the instance
+    /// that `object`, which it takes, is the wrapper of from then on, with
+    /// `numbers`. Set by the adapter's agent setup (v8_Isolate_SetNumberObjects).
+    uint16_t number_kinds = 0;
+    void* (*number_instance)(Isolate* isolate, void* realm_entry, uint16_t kind, Global<Object>* object, const double* numbers) = nullptr;
     /// This isolate's weak records (WeakCallbackData) alive: armed on a
     /// handle, or queued with their finalizer still to run. What an agent's
     /// end collects for (v8_Isolate_RunLastFinalizers). On the isolate's
@@ -7904,6 +7910,21 @@ static uint16_t statelessNumberOf(const IsolateData* record, Local<Object> objec
     return number >= 1 && number <= record->stateless_kinds ? static_cast<uint16_t>(number) : 0;
 }
 
+/// How many fields an object of an interface of numbers has (number_objects.zig
+/// `fields`): what says that they are its state, and four for the numbers.
+static constexpr int kNumberObjectFields = 5;
+
+/// The number of the interface that `object` is of when its state is the numbers in
+/// its fields (number_objects.zig), which are numbered after those with no state. 0
+/// for any other object, one that an anchor wraps among them.
+static uint16_t numberObjectKindOf(const IsolateData* record, Local<Object> object) {
+    if (!object->IsApiWrapper() || object->InternalFieldCount() != kNumberObjectFields) return 0;
+    Local<Data> field = object->GetInternalField(0);
+    if (field.IsEmpty() || !field->IsValue() || !field.As<Value>()->IsInt32()) return 0;
+    const int32_t kind = field.As<Value>().As<Int32>()->Value() - kStatelessMark;
+    return kind > record->stateless_kinds && kind <= record->stateless_kinds + record->number_kinds ? static_cast<uint16_t>(kind) : 0;
+}
+
 /// The object behind `object` that holds a platform object's fields: itself,
 /// or - for one of Crane's own proxies - its target. Empty for a proxy a
 /// script made, or a revoked one: no platform object is behind it.
@@ -7954,7 +7975,8 @@ static PlatformAnchor* platformAnchorOf(Isolate* isolate, Local<Object> object) 
 /// kind, or the Location proxy around one - reaches, or null.
 /// Blink's ToAnyScriptWrappable is one Object::Unwrap under the range of every
 /// wrappable's tag (platform/bindings/wrapper_type_info.h:206-223); Crane has
-/// three kinds of wrapper, asked in this order:
+/// three kinds of wrapper, asked in this order - and an object that is numbers
+/// alone becomes one of the first kind when it is asked (`instanceOfNumbers`):
 /// 1. a non-node platform object's: its PlatformAnchor's instance (null once
 ///    severed);
 /// 2. a node's: its NodeAnchor's slot, the node, its instance (design 4.3);
@@ -7963,6 +7985,7 @@ static PlatformAnchor* platformAnchorOf(Isolate* isolate, Local<Object> object) 
 /// Which interface the instance implements is the caller's brand check, the
 /// instance's state ancestry. `IsApiWrapper()` guards the Unwraps: only an
 /// API object has the CppHeap pointer field they read.
+static void* instanceOfNumbers(Isolate* isolate, Local<Object> object);
 static void* instanceOfObject(Isolate* isolate, Local<Object> object) {
     object = platformObjectHolderOf(object);
     if (object.IsEmpty()) return nullptr;
@@ -7977,6 +8000,7 @@ static void* instanceOfObject(Isolate* isolate, Local<Object> object) {
             if (!record || !record->node_wrapper_instance) return nullptr;
             return record->node_wrapper_instance(anchor->slot_);
         }
+        if (void* instance = instanceOfNumbers(isolate, object)) return instance;
     }
     if (!isRealmGlobal(object)) return nullptr;
     return object->GetAlignedPointerFromInternalField(isolate, 0, kCraneEmbedderDataTag);
@@ -25618,6 +25642,65 @@ void v8_Isolate_SetStatelessInstances(Isolate* isolate, uint16_t kinds, void* (*
     record->stateless_instance = instance;
 }
 
+void v8_Isolate_SetNumberObjects(Isolate* isolate, uint16_t kinds, void* (*instance)(Isolate* isolate, void* realm_entry, uint16_t kind, Global<Object>* object, const double* numbers)) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return;
+    record->number_kinds = kinds;
+    record->number_instance = instance;
+}
+
+/// The instance of `object`, an API object with no anchor, when its state was
+/// the numbers in its fields until now: one is made with them, and the object is
+/// its wrapper from here (number_objects.zig `become`). Null for any other object,
+/// and when none could be made.
+static void* instanceOfNumbers(Isolate* isolate, Local<Object> object) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->number_instance) return nullptr;
+    const uint16_t kind = numberObjectKindOf(record, object);
+    if (kind == 0) return nullptr;
+    HandleScope handle_scope(isolate);
+    void* realm = object->GetAlignedPointerFromEmbedderDataInCreationContext(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
+    if (!realm) return nullptr;
+    double numbers[kNumberObjectFields - 1] = {};
+    for (int i = 0; i < kNumberObjectFields - 1; i++) {
+        Local<Value> number = object->GetInternalField(1 + i).As<Value>();
+        if (number->IsNumber()) numbers[i] = number.As<Number>()->Value();
+    }
+    void* instance = record->number_instance(isolate, realm, kind, trackHandle(new Global<Object>(isolate, object)), numbers);
+    // Its fields say nothing any more.
+    if (instance) object->SetInternalField(0, Undefined(isolate));
+    return instance;
+}
+
+bool v8_FunctionCallbackInfo_GiveNumbers(const FunctionCallbackInfo<Value>* info, uint16_t kind, const int32_t* unless_given, int count) {
+    if (count >= kNumberObjectFields) return false;
+    for (int i = 0; i < count; i++) {
+        if (i < info->Length() && !(*info)[i]->IsNumber() && !(*info)[i]->IsUndefined()) return false;
+    }
+    Isolate* isolate = info->GetIsolate();
+    Local<Object> object = info->This();
+    for (int i = 0; i < count; i++) {
+        const bool given = i < info->Length() && (*info)[i]->IsNumber();
+        object->SetInternalField(1 + i, given ? (*info)[i] : Integer::New(isolate, unless_given[i]).As<Value>());
+    }
+    object->SetInternalField(0, Integer::New(isolate, kStatelessMark + kind));
+    return true;
+}
+
+bool v8_FunctionCallbackInfo_SetNumber(const FunctionCallbackInfo<Value>* info, uint16_t kind, uint32_t place) {
+    IsolateData* record = isolateData(info->GetIsolate());
+    Local<Value> number = (*info)[0];
+    if (!record || !number->IsNumber() || place + 1 >= kNumberObjectFields) return false;
+    if (numberObjectKindOf(record, info->This()) != kind) return false;
+    info->This()->SetInternalField(static_cast<int>(1 + place), number);
+    return true;
+}
+
+double v8_HeapNumber_Value(uintptr_t number) {
+    uintptr_t* slot = &number;
+    return (*reinterpret_cast<const Local<Number>*>(&slot))->Value();
+}
+
 /// `statelessNumberOf` of `object`; 0 for one that an anchor wraps.
 uint16_t v8_Object_StatelessNumber(Isolate* isolate, Global<Object>* object) {
     IsolateData* record = isolateData(isolate);
@@ -31029,7 +31112,7 @@ public:
         NODE_ANCHOR_IN_FRAME(isolate_);
         if (Object::Unwrap<CraneWrappable>(isolate_, object, crane_tags::kCraneWrappableRange)) return true;
         // Script's own, and nothing beside it.
-        if (IsolateData* record = isolateData(isolate_); record && statelessNumberOf(record, object) != 0) return true;
+        if (IsolateData* record = isolateData(isolate_); record && (statelessNumberOf(record, object) != 0 || numberObjectKindOf(record, object) != 0)) return true;
         // A held object (held_objects.zig) has none; the prepared one's field
         // is empty.
         if (!heldNodeWrapper(isolate_, object).IsEmpty()) return true;

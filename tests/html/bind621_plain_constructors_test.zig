@@ -15,10 +15,11 @@ const Fixture = bind621_page.Fixture;
 const count = 500;
 
 const makers = [_][]const u8{
-    "new DOMRect(0, 0, i, 1)",
-    "new DOMRectReadOnly(i)",
-    "new DOMPoint(i, i)",
-    "new DOMPointReadOnly()",
+    // A class's: one of the interface's own is numbers in the JavaScript object, with no end (node650_number_objects_test.zig).
+    "new (class extends DOMRect {})(0, 0, i, 1)",
+    "new (class extends DOMRectReadOnly {})(i)",
+    "new (class extends DOMPoint {})(i, i)",
+    "new (class extends DOMPointReadOnly {})()",
     "new DOMMatrix()",
     "new DOMMatrix([i, 0, 0, 1, 0, 0])",
     "DOMMatrix.fromMatrix({ a: i })",

@@ -3283,6 +3283,19 @@ pub extern fn v8_FunctionTemplate_New(isolate: *Isolate, callback: ?FunctionCall
 /// Who says which instance stands for the objects of the `kinds` interfaces that have no state: `instance`, of the realm whose entry
 /// it is given (v8_Context_RealmEntry). BORROWED, or null.
 pub extern fn v8_Isolate_SetStatelessInstances(isolate: *Isolate, kinds: u16, instance: *const fn (isolate: *Isolate, realm_entry: *anyopaque, number: u16) callconv(.c) ?*anyopaque) void;
+/// What the first field of an object with nothing beside it says, less the number of its interface (v8_wrapper.cpp kStatelessMark).
+pub const stateless_mark: i32 = 0x57A700;
+/// Who makes the instance that an object of numbers becomes the wrapper of (number_objects.zig), of one of the `kinds` interfaces that
+/// are numbered after those with no state: `instance`, given the object, OWNED, and its numbers. BORROWED, or null.
+pub extern fn v8_Isolate_SetNumberObjects(isolate: *Isolate, kinds: u16, instance: *const fn (isolate: *Isolate, realm_entry: *anyopaque, kind: u16, object: *Object, numbers: *const [4]f64) callconv(.c) ?*anyopaque) void;
+/// The object V8 made for the construct call `info` is one of numbers, of the interface numbered `kind`: the call's arguments, or for one that
+/// is missing or undefined the one in `unless_given`. False, with nothing done, where an argument is no Number.
+pub extern fn v8_FunctionCallbackInfo_GiveNumbers(info: *const FunctionCallbackInfo, kind: u16, unless_given: [*]const i32, count: c_int) bool;
+/// Number `place` of `this` is the call's argument from here. False, with nothing done, when `this` is no object of numbers of the interface
+/// numbered `kind`, or the argument no Number.
+pub extern fn v8_FunctionCallbackInfo_SetNumber(info: *const FunctionCallbackInfo, kind: u16, place: u32) bool;
+/// The value of the HeapNumber at the tagged address `number`. Makes no handle, and may be called in a fast call.
+pub extern fn v8_HeapNumber_Value(number: usize) f64;
 /// The number of the interface that `object` is of when it is one of theirs, and 0 for any other.
 pub extern fn v8_Object_StatelessNumber(isolate: *Isolate, object: *Object) u16;
 /// The object V8 made for the construct call `info`, of the interface numbered `number` of them, is whole, and script's.

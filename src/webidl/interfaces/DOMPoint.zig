@@ -81,6 +81,10 @@ pub const DOMPoint = struct {
     /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).
     pub const constructs_plainly = true;
 
+    /// An object's whole state, in the order the constructor takes it, and what each number is when a call has none:
+    /// the engine's own object can keep it (codegen direct_members.zig `of_numbers`).
+    pub const numbers = .{ .{ "x", 0 }, .{ "y", 0 }, .{ "z", 0 }, .{ "w", 1 } };
+
     pub const State = runtime.FlattenedState(
         Meta.BaseType,
         Meta.MixinTypes,
@@ -251,8 +255,11 @@ pub const DOMPoint = struct {
     }
 
     pub fn get_x(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_x) @compileError("DOMPointImpl declares no get_x: DOMPoint.x is not implemented");
-        return try DOMPointImpl.get_x(instance);
+        return try DOMPointReadOnly.get_x(instance);
+    }
+
+    pub inline fn direct_x(state: *const State) f64 {
+        return DOMPointReadOnly.direct_x(&state.base);
     }
 
     pub fn set_x(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -261,8 +268,11 @@ pub const DOMPoint = struct {
     }
 
     pub fn get_y(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_y) @compileError("DOMPointImpl declares no get_y: DOMPoint.y is not implemented");
-        return try DOMPointImpl.get_y(instance);
+        return try DOMPointReadOnly.get_y(instance);
+    }
+
+    pub inline fn direct_y(state: *const State) f64 {
+        return DOMPointReadOnly.direct_y(&state.base);
     }
 
     pub fn set_y(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -271,8 +281,11 @@ pub const DOMPoint = struct {
     }
 
     pub fn get_z(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_z) @compileError("DOMPointImpl declares no get_z: DOMPoint.z is not implemented");
-        return try DOMPointImpl.get_z(instance);
+        return try DOMPointReadOnly.get_z(instance);
+    }
+
+    pub inline fn direct_z(state: *const State) f64 {
+        return DOMPointReadOnly.direct_z(&state.base);
     }
 
     pub fn set_z(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -281,8 +294,11 @@ pub const DOMPoint = struct {
     }
 
     pub fn get_w(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_w) @compileError("DOMPointImpl declares no get_w: DOMPoint.w is not implemented");
-        return try DOMPointImpl.get_w(instance);
+        return try DOMPointReadOnly.get_w(instance);
+    }
+
+    pub inline fn direct_w(state: *const State) f64 {
+        return DOMPointReadOnly.direct_w(&state.base);
     }
 
     pub fn set_w(instance: *runtime.Instance, value: f64) anyerror!void {
@@ -309,13 +325,13 @@ pub const DOMPoint = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_x = @hasDecl(DOMPointImpl, "get_x"),
+        .get_x = true,
         .set_x = @hasDecl(DOMPointImpl, "set_x"),
-        .get_y = @hasDecl(DOMPointImpl, "get_y"),
+        .get_y = true,
         .set_y = @hasDecl(DOMPointImpl, "set_y"),
-        .get_z = @hasDecl(DOMPointImpl, "get_z"),
+        .get_z = true,
         .set_z = @hasDecl(DOMPointImpl, "set_z"),
-        .get_w = @hasDecl(DOMPointImpl, "get_w"),
+        .get_w = true,
         .set_w = @hasDecl(DOMPointImpl, "set_w"),
         .call_static_fromPoint = @hasDecl(DOMPointImpl, "call_static_fromPoint"),
         .call_constructor = @hasDecl(DOMPointImpl, "call_constructor"),
