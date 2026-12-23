@@ -62,6 +62,7 @@ pub const PlatformLink = reads.PlatformLink;
 pub const receiverPlatformLink = reads.receiverPlatformLink;
 pub const Held = reads.Held;
 pub const receiverHeld = reads.receiverHeld;
+pub const heldOf = reads.heldOf;
 pub const signedReceiverPlatformLink = reads.signedReceiverPlatformLink;
 pub const signedPlatformLink = reads.signedPlatformLink;
 pub const isolateOfProperty = reads.isolateOfProperty;
