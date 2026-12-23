@@ -102,6 +102,70 @@ pub const ScannedBirth = struct {
     }
 };
 
+/// What a Text is born with that comes into a parent at once (mutation.putText): the parent's document, as the parent names
+/// it, and what counts the document's nodes and its Browser's. A Text made by itself finds its Browser's tables, and then its
+/// document, each through a type check and a look-up.
+pub const NewText = struct {
+    scope: *runtime.BrowserScope,
+    bridge: *instance_bridge.Bridge,
+    counts: *refcount.DocumentCounts,
+    word: usize,
+    generation: u64,
+
+    /// Of a Text that comes into `parent`, whose document's counts are `counts`. Null where a DOM agent records something of
+    /// each new node.
+    pub inline fn under(parent: *const NodeBase, counts: *refcount.DocumentCounts) ?NewText {
+        const instance = parent.instance();
+        if (inspector_probes.recordsNewNodes(instance)) return null;
+        const scope = runtime.BrowserScope.ofInstance(instance);
+        return .{
+            .scope = scope,
+            .bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return null,
+            .counts = counts,
+            .word = parent.document_word,
+            .generation = parent.document_generation,
+        };
+    }
+
+    /// `Text.initWith`'s construction argument.
+    pub inline fn birth(self: *NewText) TextBirth {
+        return .{ .destination = self };
+    }
+
+    const TextBirth = struct {
+        destination: *NewText,
+
+        pub inline fn nodeBase(self: TextBirth, node_type: u16, live: u8) NodeBase {
+            return .{
+                .node_type = @intCast(node_type),
+                .live = live,
+                .document_word = self.destination.word,
+                .document_generation = self.destination.generation,
+            };
+        }
+    };
+
+    /// The node is made and holds `bytes`. Its teardown gives both figures back, that of a birth whose data failed too.
+    pub inline fn count(self: *NewText, bytes: usize) void {
+        instance_bridge.registerCopies(self.bridge, self.scope, 1, bytes);
+        refcount.copiesMade(self.counts, 1);
+    }
+};
+
+/// A new Text node with `string` in `parent`'s document, whose counts are `counts`, for a place within `parent`.
+pub fn newTextUnder(parent: *const NodeBase, counts: *refcount.DocumentCounts, string: []const u8) !*NodeBase {
+    const ctx = parent.instance().ctx;
+    if (NewText.under(parent, counts)) |found| {
+        var in = found;
+        const text = try interfaces.Text.initWith(ctx.allocator, ctx, .{ .scanned = in.birth(), .data = string });
+        return node_base.ofState(text.state);
+    }
+    const text = node_base.ofState((try interfaces.Text.initWith(ctx.allocator, ctx, .{ .data = string })).state);
+    text.nameDocumentOf(parent);
+    refcount.copiesMade(counts, 1);
+    return text;
+}
+
 /// Makes the element of a parser's list: its interface's construction chain, given a `ScannedBirth`.
 /// Null when it failed, with the error in `Destination.failure` (`Maker` says why).
 pub const ScannedMaker = *const fn (birth: *const ScannedBirth) ?*NodeBase;

@@ -406,6 +406,10 @@ pub const HTMLLabelElement = struct {
         return try HTMLLabelElementImpl.get_control(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_htmlFor = reflection.directSetter(runtime.DOMString, .{ .name = "for" }, @hasDecl(HTMLLabelElementImpl, "set_htmlFor"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

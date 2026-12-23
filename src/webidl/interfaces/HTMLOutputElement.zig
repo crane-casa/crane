@@ -554,6 +554,10 @@ pub const HTMLOutputElement = struct {
         return try HTMLOutputElementImpl.call_checkValidity(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLOutputElementImpl, "set_name"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

@@ -22,28 +22,33 @@
 //!
 //!     fn (node: *NodeBase, value: *dom.CallText) error{AskGeneric}!void           `direct_set_<attribute>`, of a `DOMString`
 //!                                                                                 or a `DOMString?`, whose null is no String
+//!     fn (node: *NodeBase, value: bool) error{AskGeneric}!void                    ... of a `boolean`, or `hidden`'s boolean
 //!     fn (node: *NodeBase, name: *dom.CallText) error{AskGeneric}!void            an operation with one `DOMString` argument
 //!     fn (node: *NodeBase, name: *dom.CallText, value: *dom.CallText) error{AskGeneric}!void         ... and with two
 //!     fn (node: *NodeBase, other: *NodeBase) error{AskGeneric}!*NodeBase          an operation with one `Node` argument
 //!     fn (node: *NodeBase, other: *NodeBase, child: ?*NodeBase) error{AskGeneric}!*NodeBase        ... and a `Node?`
 //!     fn (node: *NodeBase, other: *NodeBase, child: *NodeBase) error{AskGeneric}!*NodeBase         ... and a `Node`
-//!     fn (node: *NodeBase, other: *NodeBase) error{AskGeneric}!void               any number of `(Node or DOMString)`s, of
-//!                                                                                 which the call has one, a node
-//!     fn (node: *NodeBase, other: ?*NodeBase) error{AskGeneric}!void              ... or none
+//!     fn (node: *NodeBase, nodes: *const dom.CallNodes) error{AskGeneric}!void    any number of `(Node or DOMString)`s, of
+//!                                                                                 which the call has eight at most, or none
 //!
 //! and, for an interface whose objects are no nodes, `state: *State` first, its generated State:
 //!
-//!     fn (state: *State, text: *dom.CallText) error{AskGeneric}!void              any number of `DOMString`s, of which the call
-//!                                                                                 has one
+//!     fn (state: *State, texts: *const dom.CallTexts) error{AskGeneric}!void      any number of `DOMString`s, of which the call
+//!                                                                                 has one to eight
+//!     fn (state: *State, text: *dom.CallText, other: *dom.CallText) error{AskGeneric}!bool        two of them
 //!     fn (state: *State, text: *dom.CallText, force: ?bool) error{AskGeneric}!bool        a `DOMString` and an optional
 //!                                                                                 `boolean`, null where the call has none
+//!
+//! The setter of an attribute that reflects a content attribute has no entry: codegen writes it from the IDL (writer.zig
+//! writeReflectingSetters, dom.reflection.directSetter), with an integer for its value too.
 //!
 //! A `*NodeBase` a writer answers with is an argument, whose value the binding hands back: the last of the two nodes a member
 //! takes, else the first. It is the one thing such a member returns, and nothing after the write can fail.
 //!
 //! It asks everything that can say no, and takes every byte it needs, BEFORE its first write: `error.AskGeneric` means that
-//! nothing was done, and the generic callback does all of it. A String is the one value whose conversion to a text runs no
-//! script, so an argument that is any other is the generic callback's (`(TrustedType or DOMString)`'s first half too).
+//! nothing was done, and the generic callback does all of it. A String, a number and a boolean are the values whose conversion
+//! to a text runs no script, so an argument that is any other is the generic callback's (`(TrustedType or DOMString)`'s first
+//! half too).
 //!
 //! An operation that MAKES a node after another says so (`Entry.makes`), and declares
 //!
@@ -131,11 +136,15 @@ pub const entries = [_]Entry{
     .{ .definer = "Element", .member = "hasAttribute" },
     .{ .definer = "Element", .member = "setAttribute" },
     .{ .definer = "Element", .member = "removeAttribute" },
+    .{ .definer = "Element", .member = "toggleAttribute" },
+    .{ .definer = "Element", .member = "insertAdjacentText" },
     .{ .definer = "Element", .member = "matches" },
     .{ .definer = "Element", .member = "closest" },
     .{ .definer = "Element", .member = "getElementsByTagName" },
     .{ .definer = "Element", .member = "getElementsByClassName" },
     .{ .definer = "HTMLElement", .member = "title", .setter = true },
+    .{ .definer = "HTMLElement", .member = "hidden", .setter = true },
+    .{ .definer = "HTMLInputElement", .member = "checked", .setter = true },
     .{ .definer = "Document", .member = "title", .setter = true },
     .{ .definer = "Document", .member = "documentElement" },
     .{ .definer = "Document", .member = "head" },
@@ -162,6 +171,7 @@ pub const entries = [_]Entry{
     .{ .definer = "DOMTokenList", .member = "add" },
     .{ .definer = "DOMTokenList", .member = "remove" },
     .{ .definer = "DOMTokenList", .member = "toggle" },
+    .{ .definer = "DOMTokenList", .member = "replace" },
     .{ .definer = "AbortSignal", .member = "aborted" },
     .{ .definer = "EventTarget", .member = "addEventListener" },
     .{ .definer = "EventTarget", .member = "removeEventListener" },
@@ -255,13 +265,23 @@ const refused_setter_attributes = [_][]const u8{ "PutForwards", "Replaceable", "
 
 /// Why `attr`'s setter cannot be a direct member, or null when it can.
 pub fn setterRefusal(attr: types.Attribute) ?[]const u8 {
+    if (setterStepsRefusal(attr)) |refused| return refused;
+    // Of a nullable one the direct path takes a String too: null and undefined are the generic callback's.
+    for (setter_types) |name| if (std.mem.eql(u8, attr.idlType.type, name)) return null;
+    return "its value is not a `DOMString` or a `boolean`";
+}
+
+/// The types of the attributes whose setter is a direct member: a String's, a boolean's, and `hidden`'s, a union by the name
+/// argument_unions.zig gives it, of which the member is given the boolean that most of its writes are.
+const setter_types = [_][]const u8{ "DOMString", "boolean", "BooleanOrUnrestrictedDoubleOrDOMString" };
+
+/// `setterRefusal` on account of its steps, whatever its type.
+pub fn setterStepsRefusal(attr: types.Attribute) ?[]const u8 {
     if (attr.static) return "it is static";
     if (attr.readonly) return "it has no setter";
     for (attr.extAttrs) |ext| {
         for (refused_setter_attributes) |name| if (std.mem.eql(u8, ext.name, name)) return "its extended attribute asks for a step the direct path does not run";
     }
-    // Of a nullable one the direct path takes a String too: null and undefined are the generic callback's.
-    if (!std.mem.eql(u8, attr.idlType.type, "DOMString")) return "its value is not a `DOMString`";
     return null;
 }
 
@@ -496,7 +516,7 @@ test "an operation can be a direct member with no argument, one required `Node`,
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "TreeWalker" } }, 1) != null);
 }
 
-test "any number of texts, or of nodes and texts, can be a direct member's argument: it answers a call that has one" {
+test "any number of texts, or of nodes and texts, can be a direct member's argument: it is given a list" {
     var members = [_]types.IDLType{ .{ .type = "Node" }, .{ .type = "DOMString" } };
     var others = [_]types.IDLType{ .{ .type = "Node" }, .{ .type = "long" } };
     const nothing: types.IDLType = .{ .type = "undefined" };
@@ -535,7 +555,7 @@ test "an operation that makes a node can be a direct member when it takes an opt
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &flag }, 1) != null);
 }
 
-test "a setter can be a direct member when its value is a `DOMString` with no conversion but a String's" {
+test "a setter can be a direct member when its value is a `DOMString` or a `boolean`, with no conversion but a String's" {
     var reactions = [_]types.ExtendedAttribute{ .{ .name = "CEReactions" }, .{ .name = "Reflect" } };
     var null_to_empty = [_]types.ExtendedAttribute{.{ .name = "LegacyNullToEmptyString" }};
     const text: types.IDLType = .{ .type = "DOMString" };
@@ -547,6 +567,10 @@ test "a setter can be a direct member when its value is a `DOMString` with no co
     try testing.expectEqual(@as(?[]const u8, null), setterRefusal(.{ .name = "a", .idlType = text, .extAttrs = &null_to_empty }));
     try testing.expectEqual(@as(?[]const u8, null), setterRefusal(.{ .name = "a", .idlType = .{ .type = "DOMString", .nullable = true } }));
     try testing.expect(setterRefusal(.{ .name = "a", .idlType = .{ .type = "USVString" } }) != null);
+    try testing.expectEqual(@as(?[]const u8, null), setterRefusal(.{ .name = "a", .idlType = .{ .type = "boolean" } }));
+    // `hidden`: a boolean is what most of its writes are.
+    try testing.expectEqual(@as(?[]const u8, null), setterRefusal(.{ .name = "a", .idlType = .{ .type = "BooleanOrUnrestrictedDoubleOrDOMString", .nullable = true } }));
+    try testing.expect(setterRefusal(.{ .name = "a", .idlType = .{ .type = "NodeOrString" } }) != null);
     const list = [_]Entry{ .{ .definer = "Box", .member = "id" }, .{ .definer = "Box", .member = "title", .setter = true } };
     try testing.expect(has(&list, "Box", "id") and !hasSetter(&list, "Box", "id"));
     try testing.expect(!has(&list, "Box", "title") and hasSetter(&list, "Box", "title"));

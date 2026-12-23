@@ -2013,6 +2013,15 @@ pub fn set_checked(instance: *runtime.Instance, value: bool) anyerror!void {
     setCheckedness(instance, value);
 }
 
+/// `set_checked`, a direct member (codegen's direct_members.zig): nothing is told of it but the styles that read the state, and
+/// they run no script.
+pub fn direct_set_checked(element: *dom.NodeBase, value: bool) error{AskGeneric}!void {
+    const instance = element.instance();
+    const internal = getInternal(instance) orelse return error.AskGeneric;
+    internal.dirty_checkedness = true;
+    setCheckedness(instance, value);
+}
+
 /// Getter for indeterminate
 pub fn get_indeterminate(instance: *runtime.Instance) anyerror!bool {
     const internal = getInternal(instance) orelse return false;

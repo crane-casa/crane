@@ -1059,6 +1059,14 @@ pub const HTMLMediaElement = struct {
         return try HTMLMediaElementImpl.call_load(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLMediaElementImpl, "set_src"));
+    pub const direct_set_autoplay = reflection.directSetter(bool, .{ .name = "autoplay" }, @hasDecl(HTMLMediaElementImpl, "set_autoplay"));
+    pub const direct_set_loop = reflection.directSetter(bool, .{ .name = "loop" }, @hasDecl(HTMLMediaElementImpl, "set_loop"));
+    pub const direct_set_controls = reflection.directSetter(bool, .{ .name = "controls" }, @hasDecl(HTMLMediaElementImpl, "set_controls"));
+    pub const direct_set_defaultMuted = reflection.directSetter(bool, .{ .name = "muted" }, @hasDecl(HTMLMediaElementImpl, "set_defaultMuted"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onencrypted", "set_onwaitingforkey" };
 

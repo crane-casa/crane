@@ -1401,6 +1401,43 @@ pub const HTMLInputElement = struct {
         } },
     };
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_set_checked = HTMLInputElementImpl.direct_set_checked;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_accept = reflection.directSetter(runtime.DOMString, .{ .name = "accept" }, @hasDecl(HTMLInputElementImpl, "set_accept"));
+    pub const direct_set_alpha = reflection.directSetter(bool, .{ .name = "alpha" }, @hasDecl(HTMLInputElementImpl, "set_alpha"));
+    pub const direct_set_alt = reflection.directSetter(runtime.DOMString, .{ .name = "alt" }, @hasDecl(HTMLInputElementImpl, "set_alt"));
+    pub const direct_set_autocomplete = reflection.directSetter(runtime.DOMString, .{ .name = "autocomplete" }, @hasDecl(HTMLInputElementImpl, "set_autocomplete"));
+    pub const direct_set_defaultChecked = reflection.directSetter(bool, .{ .name = "checked" }, @hasDecl(HTMLInputElementImpl, "set_defaultChecked"));
+    pub const direct_set_dirName = reflection.directSetter(runtime.DOMString, .{ .name = "dirname" }, @hasDecl(HTMLInputElementImpl, "set_dirName"));
+    pub const direct_set_disabled = reflection.directSetter(bool, .{ .name = "disabled" }, @hasDecl(HTMLInputElementImpl, "set_disabled"));
+    pub const direct_set_formAction = reflection.directSetter(runtime.USVString, .{ .name = "formaction" }, @hasDecl(HTMLInputElementImpl, "set_formAction"));
+    pub const direct_set_formNoValidate = reflection.directSetter(bool, .{ .name = "formnovalidate" }, @hasDecl(HTMLInputElementImpl, "set_formNoValidate"));
+    pub const direct_set_formTarget = reflection.directSetter(runtime.DOMString, .{ .name = "formtarget" }, @hasDecl(HTMLInputElementImpl, "set_formTarget"));
+    pub const direct_set_height = reflection.directSetter(u32, .{ .name = "height" }, @hasDecl(HTMLInputElementImpl, "set_height"));
+    pub const direct_set_max = reflection.directSetter(runtime.DOMString, .{ .name = "max" }, @hasDecl(HTMLInputElementImpl, "set_max"));
+    pub const direct_set_maxLength = reflection.directSetter(i32, .{ .name = "maxlength", .limit = .non_negative }, @hasDecl(HTMLInputElementImpl, "set_maxLength"));
+    pub const direct_set_min = reflection.directSetter(runtime.DOMString, .{ .name = "min" }, @hasDecl(HTMLInputElementImpl, "set_min"));
+    pub const direct_set_minLength = reflection.directSetter(i32, .{ .name = "minlength", .limit = .non_negative }, @hasDecl(HTMLInputElementImpl, "set_minLength"));
+    pub const direct_set_multiple = reflection.directSetter(bool, .{ .name = "multiple" }, @hasDecl(HTMLInputElementImpl, "set_multiple"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLInputElementImpl, "set_name"));
+    pub const direct_set_pattern = reflection.directSetter(runtime.DOMString, .{ .name = "pattern" }, @hasDecl(HTMLInputElementImpl, "set_pattern"));
+    pub const direct_set_placeholder = reflection.directSetter(runtime.DOMString, .{ .name = "placeholder" }, @hasDecl(HTMLInputElementImpl, "set_placeholder"));
+    pub const direct_set_readOnly = reflection.directSetter(bool, .{ .name = "readonly" }, @hasDecl(HTMLInputElementImpl, "set_readOnly"));
+    pub const direct_set_required = reflection.directSetter(bool, .{ .name = "required" }, @hasDecl(HTMLInputElementImpl, "set_required"));
+    pub const direct_set_size = reflection.directSetter(u32, .{ .name = "size" }, @hasDecl(HTMLInputElementImpl, "set_size"));
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLInputElementImpl, "set_src"));
+    pub const direct_set_step = reflection.directSetter(runtime.DOMString, .{ .name = "step" }, @hasDecl(HTMLInputElementImpl, "set_step"));
+    pub const direct_set_defaultValue = reflection.directSetter(runtime.DOMString, .{ .name = "value" }, @hasDecl(HTMLInputElementImpl, "set_defaultValue"));
+    pub const direct_set_width = reflection.directSetter(u32, .{ .name = "width" }, @hasDecl(HTMLInputElementImpl, "set_width"));
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLInputElementImpl, "set_align"));
+    pub const direct_set_useMap = reflection.directSetter(runtime.DOMString, .{ .name = "usemap" }, @hasDecl(HTMLInputElementImpl, "set_useMap"));
+    pub const direct_set_hspace = reflection.directSetter(u32, .{ .name = "hspace" }, @hasDecl(HTMLInputElementImpl, "set_hspace"));
+    pub const direct_set_vspace = reflection.directSetter(u32, .{ .name = "vspace" }, @hasDecl(HTMLInputElementImpl, "set_vspace"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

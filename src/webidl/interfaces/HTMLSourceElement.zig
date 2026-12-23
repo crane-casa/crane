@@ -509,6 +509,16 @@ pub const HTMLSourceElement = struct {
         try reflection.set(u32, instance, .{ .name = "height" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLSourceElementImpl, "set_src"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLSourceElementImpl, "set_type"));
+    pub const direct_set_srcset = reflection.directSetter(runtime.USVString, .{ .name = "srcset" }, @hasDecl(HTMLSourceElementImpl, "set_srcset"));
+    pub const direct_set_sizes = reflection.directSetter(runtime.DOMString, .{ .name = "sizes" }, @hasDecl(HTMLSourceElementImpl, "set_sizes"));
+    pub const direct_set_media = reflection.directSetter(runtime.DOMString, .{ .name = "media" }, @hasDecl(HTMLSourceElementImpl, "set_media"));
+    pub const direct_set_width = reflection.directSetter(u32, .{ .name = "width" }, @hasDecl(HTMLSourceElementImpl, "set_width"));
+    pub const direct_set_height = reflection.directSetter(u32, .{ .name = "height" }, @hasDecl(HTMLSourceElementImpl, "set_height"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

@@ -656,6 +656,15 @@ pub const HTMLBodyElement = struct {
     pub const get_onportalactivate = mixins.WindowEventHandlers.get_onportalactivate;
     pub const set_onportalactivate = mixins.WindowEventHandlers.set_onportalactivate;
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_text = reflection.directSetter(runtime.DOMString, .{ .name = "text" }, @hasDecl(HTMLBodyElementImpl, "set_text"));
+    pub const direct_set_link = reflection.directSetter(runtime.DOMString, .{ .name = "link" }, @hasDecl(HTMLBodyElementImpl, "set_link"));
+    pub const direct_set_vLink = reflection.directSetter(runtime.DOMString, .{ .name = "vlink" }, @hasDecl(HTMLBodyElementImpl, "set_vLink"));
+    pub const direct_set_aLink = reflection.directSetter(runtime.DOMString, .{ .name = "alink" }, @hasDecl(HTMLBodyElementImpl, "set_aLink"));
+    pub const direct_set_bgColor = reflection.directSetter(runtime.DOMString, .{ .name = "bgcolor" }, @hasDecl(HTMLBodyElementImpl, "set_bgColor"));
+    pub const direct_set_background = reflection.directSetter(runtime.DOMString, .{ .name = "background" }, @hasDecl(HTMLBodyElementImpl, "set_background"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

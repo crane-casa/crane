@@ -429,6 +429,12 @@ pub const HTMLFontElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "size" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_color = reflection.directSetter(runtime.DOMString, .{ .name = "color" }, @hasDecl(HTMLFontElementImpl, "set_color"));
+    pub const direct_set_face = reflection.directSetter(runtime.DOMString, .{ .name = "face" }, @hasDecl(HTMLFontElementImpl, "set_face"));
+    pub const direct_set_size = reflection.directSetter(runtime.DOMString, .{ .name = "size" }, @hasDecl(HTMLFontElementImpl, "set_size"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

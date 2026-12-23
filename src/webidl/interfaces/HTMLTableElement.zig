@@ -733,6 +733,18 @@ pub const HTMLTableElement = struct {
         return try HTMLTableElementImpl.call_deleteTHead(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLTableElementImpl, "set_align"));
+    pub const direct_set_border = reflection.directSetter(runtime.DOMString, .{ .name = "border" }, @hasDecl(HTMLTableElementImpl, "set_border"));
+    pub const direct_set_frame = reflection.directSetter(runtime.DOMString, .{ .name = "frame" }, @hasDecl(HTMLTableElementImpl, "set_frame"));
+    pub const direct_set_rules = reflection.directSetter(runtime.DOMString, .{ .name = "rules" }, @hasDecl(HTMLTableElementImpl, "set_rules"));
+    pub const direct_set_summary = reflection.directSetter(runtime.DOMString, .{ .name = "summary" }, @hasDecl(HTMLTableElementImpl, "set_summary"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLTableElementImpl, "set_width"));
+    pub const direct_set_bgColor = reflection.directSetter(runtime.DOMString, .{ .name = "bgcolor" }, @hasDecl(HTMLTableElementImpl, "set_bgColor"));
+    pub const direct_set_cellPadding = reflection.directSetter(runtime.DOMString, .{ .name = "cellpadding" }, @hasDecl(HTMLTableElementImpl, "set_cellPadding"));
+    pub const direct_set_cellSpacing = reflection.directSetter(runtime.DOMString, .{ .name = "cellspacing" }, @hasDecl(HTMLTableElementImpl, "set_cellSpacing"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

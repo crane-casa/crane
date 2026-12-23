@@ -469,6 +469,14 @@ pub const HTMLHRElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "width" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLHRElementImpl, "set_align"));
+    pub const direct_set_color = reflection.directSetter(runtime.DOMString, .{ .name = "color" }, @hasDecl(HTMLHRElementImpl, "set_color"));
+    pub const direct_set_noShade = reflection.directSetter(bool, .{ .name = "noshade" }, @hasDecl(HTMLHRElementImpl, "set_noShade"));
+    pub const direct_set_size = reflection.directSetter(runtime.DOMString, .{ .name = "size" }, @hasDecl(HTMLHRElementImpl, "set_size"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLHRElementImpl, "set_width"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

@@ -819,6 +819,21 @@ pub const HTMLTextAreaElement = struct {
         } },
     };
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_autocomplete = reflection.directSetter(runtime.DOMString, .{ .name = "autocomplete" }, @hasDecl(HTMLTextAreaElementImpl, "set_autocomplete"));
+    pub const direct_set_cols = reflection.directSetter(u32, .{ .name = "cols", .limit = .positive_with_fallback, .default = 20 }, @hasDecl(HTMLTextAreaElementImpl, "set_cols"));
+    pub const direct_set_dirName = reflection.directSetter(runtime.DOMString, .{ .name = "dirname" }, @hasDecl(HTMLTextAreaElementImpl, "set_dirName"));
+    pub const direct_set_disabled = reflection.directSetter(bool, .{ .name = "disabled" }, @hasDecl(HTMLTextAreaElementImpl, "set_disabled"));
+    pub const direct_set_maxLength = reflection.directSetter(i32, .{ .name = "maxlength", .limit = .non_negative }, @hasDecl(HTMLTextAreaElementImpl, "set_maxLength"));
+    pub const direct_set_minLength = reflection.directSetter(i32, .{ .name = "minlength", .limit = .non_negative }, @hasDecl(HTMLTextAreaElementImpl, "set_minLength"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLTextAreaElementImpl, "set_name"));
+    pub const direct_set_placeholder = reflection.directSetter(runtime.DOMString, .{ .name = "placeholder" }, @hasDecl(HTMLTextAreaElementImpl, "set_placeholder"));
+    pub const direct_set_readOnly = reflection.directSetter(bool, .{ .name = "readonly" }, @hasDecl(HTMLTextAreaElementImpl, "set_readOnly"));
+    pub const direct_set_required = reflection.directSetter(bool, .{ .name = "required" }, @hasDecl(HTMLTextAreaElementImpl, "set_required"));
+    pub const direct_set_rows = reflection.directSetter(u32, .{ .name = "rows", .limit = .positive_with_fallback, .default = 2 }, @hasDecl(HTMLTextAreaElementImpl, "set_rows"));
+    pub const direct_set_wrap = reflection.directSetter(runtime.DOMString, .{ .name = "wrap" }, @hasDecl(HTMLTextAreaElementImpl, "set_wrap"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

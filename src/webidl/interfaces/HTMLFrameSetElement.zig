@@ -560,6 +560,11 @@ pub const HTMLFrameSetElement = struct {
     pub const get_onportalactivate = mixins.WindowEventHandlers.get_onportalactivate;
     pub const set_onportalactivate = mixins.WindowEventHandlers.set_onportalactivate;
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_cols = reflection.directSetter(runtime.DOMString, .{ .name = "cols" }, @hasDecl(HTMLFrameSetElementImpl, "set_cols"));
+    pub const direct_set_rows = reflection.directSetter(runtime.DOMString, .{ .name = "rows" }, @hasDecl(HTMLFrameSetElementImpl, "set_rows"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onafterprint", "set_onbeforeprint", "set_onbeforeunload", "set_onhashchange", "set_onlanguagechange", "set_onmessage", "set_onmessageerror", "set_onoffline", "set_ononline", "set_onpagehide", "set_onpagereveal", "set_onpageshow", "set_onpageswap", "set_onpopstate", "set_onrejectionhandled", "set_onstorage", "set_onunhandledrejection", "set_onunload", "set_ongamepadconnected", "set_ongamepaddisconnected", "set_onportalactivate" };
 

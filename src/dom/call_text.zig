@@ -138,6 +138,13 @@ pub const CallText = extern struct {
         return self.case == .no_upper;
     }
 
+    /// None of the bytes is part of a character past U+007F.
+    pub fn isAscii(self: *const CallText) bool {
+        if (self.len <= Words.most) return self.words.isAscii();
+        for (self.bytes()) |byte| if (byte >= 0x80) return false;
+        return true;
+    }
+
     noinline fn caseOf(self: *const CallText) Case {
         if (self.len <= Words.most and self.words.isAscii()) return if (self.words.hasUpper()) .has_upper else .no_upper;
         for (self.bytes()) |byte| if (std.ascii.isUpper(byte)) return .has_upper;

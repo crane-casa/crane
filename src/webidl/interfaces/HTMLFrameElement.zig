@@ -546,6 +546,17 @@ pub const HTMLFrameElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "marginwidth" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLFrameElementImpl, "set_name"));
+    pub const direct_set_scrolling = reflection.directSetter(runtime.DOMString, .{ .name = "scrolling" }, @hasDecl(HTMLFrameElementImpl, "set_scrolling"));
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLFrameElementImpl, "set_src"));
+    pub const direct_set_frameBorder = reflection.directSetter(runtime.DOMString, .{ .name = "frameborder" }, @hasDecl(HTMLFrameElementImpl, "set_frameBorder"));
+    pub const direct_set_longDesc = reflection.directSetter(runtime.USVString, .{ .name = "longdesc", .url = true }, @hasDecl(HTMLFrameElementImpl, "set_longDesc"));
+    pub const direct_set_noResize = reflection.directSetter(bool, .{ .name = "noresize" }, @hasDecl(HTMLFrameElementImpl, "set_noResize"));
+    pub const direct_set_marginHeight = reflection.directSetter(runtime.DOMString, .{ .name = "marginheight" }, @hasDecl(HTMLFrameElementImpl, "set_marginHeight"));
+    pub const direct_set_marginWidth = reflection.directSetter(runtime.DOMString, .{ .name = "marginwidth" }, @hasDecl(HTMLFrameElementImpl, "set_marginWidth"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

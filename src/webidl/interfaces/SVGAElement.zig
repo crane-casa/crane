@@ -596,6 +596,14 @@ pub const SVGAElement = struct {
     pub const get_type = mixins.HyperlinkElementUtils.get_type;
     pub const set_type = mixins.HyperlinkElementUtils.set_type;
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_download = reflection.directSetter(runtime.DOMString, .{ .name = "download" }, @hasDecl(SVGAElementImpl, "set_download"));
+    pub const direct_set_ping = reflection.directSetter(runtime.USVString, .{ .name = "ping" }, @hasDecl(SVGAElementImpl, "set_ping"));
+    pub const direct_set_rel = reflection.directSetter(runtime.DOMString, .{ .name = "rel" }, @hasDecl(SVGAElementImpl, "set_rel"));
+    pub const direct_set_hreflang = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_set_hreflang")) mixins.HyperlinkElementUtils.direct_set_hreflang else @import("dom").reflection.directSetter(runtime.DOMString, .{ .name = "hreflang" }, false);
+    pub const direct_set_type = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_set_type")) mixins.HyperlinkElementUtils.direct_set_type else @import("dom").reflection.directSetter(runtime.DOMString, .{ .name = "type" }, false);
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

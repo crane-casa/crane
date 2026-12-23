@@ -131,22 +131,22 @@ pub fn direct_querySelector(node: *const NodeBase, selectors: *dom.CallText) err
     return found.node();
 }
 
-// ... and writers of the tree (lane ins653, GitHub #653): the call with one argument, a node, which "converting nodes into
-// a node" leaves as it is, where nobody is told of the change (dom.mutation asks).
+// ... and writers of the tree (lane ins653, GitHub #653, #856): what a call is given - nodes, strings that become Texts, eight at
+// most - comes where nobody is told of the change (dom.mutation asks).
 
-/// `append(node)`.
-pub fn direct_append(node: *NodeBase, other: *NodeBase) error{AskGeneric}!void {
-    try dom.mutation.insertDirectly(other, node, null);
+/// `append(...nodes)`.
+pub fn direct_append(node: *NodeBase, nodes: *const dom.CallNodes) error{AskGeneric}!void {
+    try dom.mutation.insertNodesDirectly(nodes, node, .end);
 }
 
-/// `prepend(node)`.
-pub fn direct_prepend(node: *NodeBase, other: *NodeBase) error{AskGeneric}!void {
-    try dom.mutation.insertDirectly(other, node, node.firstChild());
+/// `prepend(...nodes)`.
+pub fn direct_prepend(node: *NodeBase, nodes: *const dom.CallNodes) error{AskGeneric}!void {
+    try dom.mutation.insertNodesDirectly(nodes, node, .start);
 }
 
-/// `replaceChildren(node)` and `replaceChildren()`, of one child or none.
-pub fn direct_replaceChildren(node: *NodeBase, other: ?*NodeBase) error{AskGeneric}!void {
-    try dom.mutation.replaceAllDirectly(other, node);
+/// `replaceChildren(...nodes)`.
+pub fn direct_replaceChildren(node: *NodeBase, nodes: *const dom.CallNodes) error{AskGeneric}!void {
+    try dom.mutation.replaceAllWithNodesDirectly(nodes, node);
 }
 
 /// Create an HTMLCollection of child elements

@@ -518,6 +518,14 @@ pub const HTMLTemplateElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "shadowrootcustomelementregistry" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_htmlFor = reflection.directSetter(runtime.DOMString, .{ .name = "for" }, @hasDecl(HTMLTemplateElementImpl, "set_htmlFor"));
+    pub const direct_set_shadowRootDelegatesFocus = reflection.directSetter(bool, .{ .name = "shadowrootdelegatesfocus" }, @hasDecl(HTMLTemplateElementImpl, "set_shadowRootDelegatesFocus"));
+    pub const direct_set_shadowRootSerializable = reflection.directSetter(bool, .{ .name = "shadowrootserializable" }, @hasDecl(HTMLTemplateElementImpl, "set_shadowRootSerializable"));
+    pub const direct_set_shadowRootClonable = reflection.directSetter(bool, .{ .name = "shadowrootclonable" }, @hasDecl(HTMLTemplateElementImpl, "set_shadowRootClonable"));
+    pub const direct_set_shadowRootCustomElementRegistry = reflection.directSetter(runtime.DOMString, .{ .name = "shadowrootcustomelementregistry" }, @hasDecl(HTMLTemplateElementImpl, "set_shadowRootCustomElementRegistry"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

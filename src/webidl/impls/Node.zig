@@ -651,13 +651,9 @@ pub fn direct_set_nodeValue(node: *NodeBase, value: *dom_module.CallText) error{
 pub fn direct_set_textContent(parent: *NodeBase, value: *dom_module.CallText) error{AskGeneric}!void {
     const string = value.bytes();
     if (parent.child_facts.leaf) return dom_module.mutation.setDataDirectly(parent, string);
-    if (string.len == 0) return error.AskGeneric;
-    const place = try dom_module.mutation.textPlace(parent);
-    if (place.takes != null) return dom_module.mutation.putString(parent, &place, string);
-    // Step 2, with nothing of the tree changed yet: a failed allocation is a no. Its document is named as it is linked.
-    const instance = parent.instance();
-    const text = interfaces.Text.initWith(instance.ctx.allocator, instance.ctx, .{ .data = string }) catch return error.AskGeneric;
-    dom_module.mutation.putText(parent, &place, dom_module.node_base.ofState(text.state));
+    // Step 1: "If string is not the empty string", for null otherwise.
+    if (string.len == 0) return dom_module.mutation.replaceAllDirectly(null, parent);
+    return dom_module.mutation.replaceAllWithTextDirectly(parent, string);
 }
 
 /// A new Text node whose data is `string` and whose node document is `parent`'s.

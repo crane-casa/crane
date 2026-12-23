@@ -849,6 +849,25 @@ pub const HTMLImageElement = struct {
         return try HTMLImageElementImpl.call_decode(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_alt = reflection.directSetter(runtime.DOMString, .{ .name = "alt" }, @hasDecl(HTMLImageElementImpl, "set_alt"));
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLImageElementImpl, "set_src"));
+    pub const direct_set_srcset = reflection.directSetter(runtime.USVString, .{ .name = "srcset" }, @hasDecl(HTMLImageElementImpl, "set_srcset"));
+    pub const direct_set_sizes = reflection.directSetter(runtime.DOMString, .{ .name = "sizes" }, @hasDecl(HTMLImageElementImpl, "set_sizes"));
+    pub const direct_set_useMap = reflection.directSetter(runtime.DOMString, .{ .name = "usemap" }, @hasDecl(HTMLImageElementImpl, "set_useMap"));
+    pub const direct_set_isMap = reflection.directSetter(bool, .{ .name = "ismap" }, @hasDecl(HTMLImageElementImpl, "set_isMap"));
+    pub const direct_set_controls = reflection.directSetter(bool, .{ .name = "controls" }, @hasDecl(HTMLImageElementImpl, "set_controls"));
+    pub const direct_set_width = reflection.directSetter(u32, .{ .name = "width" }, @hasDecl(HTMLImageElementImpl, "set_width"));
+    pub const direct_set_height = reflection.directSetter(u32, .{ .name = "height" }, @hasDecl(HTMLImageElementImpl, "set_height"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLImageElementImpl, "set_name"));
+    pub const direct_set_lowsrc = reflection.directSetter(runtime.USVString, .{ .name = "lowsrc", .url = true }, @hasDecl(HTMLImageElementImpl, "set_lowsrc"));
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLImageElementImpl, "set_align"));
+    pub const direct_set_hspace = reflection.directSetter(u32, .{ .name = "hspace" }, @hasDecl(HTMLImageElementImpl, "set_hspace"));
+    pub const direct_set_vspace = reflection.directSetter(u32, .{ .name = "vspace" }, @hasDecl(HTMLImageElementImpl, "set_vspace"));
+    pub const direct_set_longDesc = reflection.directSetter(runtime.USVString, .{ .name = "longdesc", .url = true }, @hasDecl(HTMLImageElementImpl, "set_longDesc"));
+    pub const direct_set_border = reflection.directSetter(runtime.DOMString, .{ .name = "border" }, @hasDecl(HTMLImageElementImpl, "set_border"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

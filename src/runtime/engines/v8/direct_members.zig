@@ -69,11 +69,13 @@
 //!
 //! So may one change the TREE: `parent.appendChild(node)`, `node.remove()` of a node with a few under it at most, where nothing
 //! is told of it (dom.mutation insertDirectly). Its arguments are nodes to write too, `*NodeBase`, and the `*NodeBase` it
-//! answers with is one of them: the call's result is the value that was passed, so nothing after the write can say no.
+//! answers with is one of them: the call's result is the value that was passed, so nothing after the write can say no. A
+//! child that goes and that nobody holds is queued for its teardown, as any tree is whose last holder is gone
+//! (dom.refcount_teardown): it is freed at the exit, or later.
 //!
 //! An operation that takes any number of arguments - `parent.append(...)`, `classList.add(...)` - is direct for the call a
 //! page makes most, with one, and says so by nothing: that its last parameter is a list is read of the generic function
-//! (`Arguments`), so an impl cannot forget the count. `replaceChildren()`, with none, is one more shape, `?*NodeBase`.
+//! (`Arguments`), so an impl cannot forget the count: it is handed a list of up to eight (dom/call_lists.zig).
 //!
 //! A [SameObject] attribute whose object is made is one more read of that kind (`answerKept`): codegen writes its
 //! getter's first step - "the owner keeps this child" - as a function of its own, `kept_<attribute>`, and the child's
@@ -182,7 +184,7 @@ pub const Arguments = enum {
     /// The ones the member takes. A call that has more has them ignored (WebIDL 3.7.6), and one that has fewer has none
     /// there, which every reader below says no to.
     declared,
-    /// Any number: the member answers a call that has one, or none where it takes `?*NodeBase`.
+    /// Any number: the member is given a list (`GivenList`).
     any_number,
 };
 
@@ -198,33 +200,46 @@ inline fn tryWrite(comptime Interface: type, comptime change: anytype, comptime 
     if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
     const isolate = layout.isolateOf(info);
     const takes = @typeInfo(@TypeOf(change)).@"fn".param_types;
+    const takes_nodes = comptime takes.len == 2 and takes[1].? == *const dom.CallNodes;
+    const takes_texts = comptime takes.len == 2 and takes[1].? == *const dom.CallTexts;
+    const takes_list = comptime takes_nodes or takes_texts;
+    if (comptime takes_list != (arguments == .any_number)) @compileError("a direct member of an operation that takes any number of arguments is given a list of them, and no other is");
     // The commonest no of a member that takes a list, before anything is read of the object.
-    const or_none = comptime arguments == .any_number and takes[1].? == ?*NodeBase;
-    if (comptime arguments == .any_number) if (layout.argumentCount(info) != 1 and !(or_none and layout.argumentCount(info) == 0)) return error.AskGeneric;
+    if (comptime takes_list) if (layout.argumentCount(info) > dom.call_lists.most) return error.AskGeneric;
     const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
     const object = if (comptime takes[0].? == *NodeBase) @constCast(try nodeReceiver(Interface, isolate, info)) else @constCast(try objectReceiver(Interface, isolate, info, false));
     const queued = if (comptime checks) teardown.queued_total else {};
     // Two nodes: the second is the one the member hands back (replaceChild), or a place, which may be null (insertBefore).
     const hands_back_second = comptime takes.len == 3 and takes[2].? == *NodeBase;
+    var list: if (takes_nodes) GivenList(dom.CallNodes) else if (takes_texts) GivenList(dom.CallTexts) else void = undefined;
+    var nodes: if (takes_nodes) [dom.call_lists.most]?*NodeBase else void = undefined;
     const result = if (comptime takes.len == 1)
         change(object)
-    else if (comptime or_none)
-        change(object, if (layout.argumentCount(info) == 0) null else try nodeToWrite(isolate, info, 0))
+    else if (comptime takes_nodes)
+        change(object, try list.ofNodes(isolate, info, &nodes))
+    else if (comptime takes_texts)
+        change(object, try list.ofTexts(isolate, info))
     else if (comptime takes.len == 2 and takes[1].? == *NodeBase)
         change(object, try nodeToWrite(isolate, info, 0))
+    else if (comptime takes.len == 2 and takes[1].? == bool)
+        change(object, layout.booleanArgument(isolate, info, 0) orelse return error.AskGeneric)
+    else if (comptime takes.len == 2 and (takes[1].? == i32 or takes[1].? == u32))
+        // WebIDL 3.2.4.5 and 3.2.4.6: an integer modulo 2^32, as either type has it.
+        change(object, @bitCast(layout.smiArgument(info, 0) orelse return error.AskGeneric))
     else if (comptime takes.len == 2)
-        change(object, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric)
+        change(object, try textToWrite(isolate, info, 0, 0))
     else if (comptime hands_back_second)
         change(object, try nodeToWrite(isolate, info, 0), try nodeToWrite(isolate, info, 1))
     else if (comptime takes[1].? == *NodeBase)
         change(object, try nodeToWrite(isolate, info, 0), @constCast(try nodeArgument(isolate, info, 1)))
     else if (comptime takes[2].? == ?bool)
-        change(object, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric, try optionalBoolean(isolate, info, 1))
+        change(object, try textToWrite(isolate, info, 0, 0), try optionalBoolean(isolate, info, 1))
     else two: {
         // Two texts, each where the table has it: when the second took the first one's place (string_caches.zig: a
-        // slot a String, by its address) the first is gone. One String passed twice is in one place too.
-        const first = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
-        const second = string_caches.textArgument(isolate, info, 1) orelse return error.AskGeneric;
+        // slot a String, by its address) the first is gone. One String passed twice is in one place too. The text of a
+        // number has a place by the argument's own index.
+        const first = try textToWrite(isolate, info, 0, 0);
+        const second = try textToWrite(isolate, info, 1, 1);
         if (first == second and layout.heapObjectArgument(info, 0).? != layout.heapObjectArgument(info, 1).?) return error.AskGeneric;
         break :two change(object, first, second);
     };
@@ -232,11 +247,12 @@ inline fn tryWrite(comptime Interface: type, comptime change: anytype, comptime 
     if (comptime @TypeOf(value) == *NodeBase) {
         // The node an argument is, by the value that was passed.
         const passed = comptime @intFromBool(hands_back_second);
-        if (comptime checks) invariant.assert(value == nodeToWrite(isolate, info, passed) catch null, @src());
+        if (comptime checks) invariant.assert(value == nodeToWrite(isolate, info, passed) catch null and !value.rc_flags.garbage, @src());
         layout.returnArgument(info, passed);
     } else try setResult(isolate, info, value);
-    // It queued no tree to tear down: nothing it was given is freed below.
-    if (comptime checks) invariant.assert(teardown.queued_total == queued, @src());
+    // Nothing it was given is freed below: the trees it may have queued for their teardown are ones that nobody held
+    // (dom.mutation `Going`), and its node is held by the wrapper it is.
+    if (comptime checks) invariant.assert(if (comptime takes[0].? == *NodeBase) !object.rc_flags.garbage else teardown.queued_total == queued, @src());
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     protocol_agents.countReadPath(isolate, "direct_writes");
     // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
@@ -455,6 +471,63 @@ inline fn nodeToWrite(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackIn
     return switch (layout.nodeArgument(isolate, info, index)) {
         .slot => |slot| @constCast(try nodeOfSlot(slot)),
         .none, .other => error.AskGeneric,
+    };
+}
+
+/// Argument `index` as the text a writer takes: a String's, or that of a number or a boolean, which has `place` of the two there
+/// are for one.
+inline fn textToWrite(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, index: c_int, place: u1) AskGeneric!*dom.CallText {
+    if (string_caches.textArgument(isolate, info, index)) |text| return text;
+    return string_caches.primitiveArgument(isolate, info, index, place) orelse error.AskGeneric;
+}
+
+/// The arguments of the call `info` as a member is given them that takes any number: `List`, dom.CallNodes or dom.CallTexts.
+fn GivenList(comptime List: type) type {
+    return struct {
+        list: List,
+        isolate: *ffi.Isolate,
+        info: *const ffi.FunctionCallbackInfo,
+
+        const Self = @This();
+
+        /// Nearly every call has one.
+        inline fn ofNodes(self: *Self, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, nodes: *[dom.call_lists.most]?*NodeBase) AskGeneric!*const List {
+            const count = layout.argumentCount(info);
+            self.* = .{ .list = .{ .nodes = nodes, .count = @intCast(count), .texts = 0, .text_at = &textAt }, .isolate = isolate, .info = info };
+            if (count != 0) try self.takeNode(0);
+            if (count > 1) try self.takeRest(count);
+            return &self.list;
+        }
+
+        noinline fn takeRest(self: *Self, count: c_int) AskGeneric!void {
+            inline for (1..dom.call_lists.most) |index| {
+                if (index == count) return;
+                try self.takeNode(index);
+            }
+        }
+
+        inline fn takeNode(self: *Self, comptime index: c_int) AskGeneric!void {
+            self.list.nodes[index] = switch (layout.nodeArgument(self.isolate, self.info, index)) {
+                .slot => |slot| @constCast(try nodeOfSlot(slot)),
+                // A String, a number, a boolean, or a value that is the generic callback's to convert.
+                .other => null,
+                .none => return error.AskGeneric,
+            };
+            if (self.list.nodes[index] == null) self.list.texts += 1;
+        }
+
+        inline fn ofTexts(self: *Self, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!*const List {
+            const count = layout.argumentCount(info);
+            if (count == 0) return error.AskGeneric;
+            self.* = .{ .list = .{ .first = try textToWrite(isolate, info, 0, 0), .count = @intCast(count), .text_at = &textAt }, .isolate = isolate, .info = info };
+            return &self.list;
+        }
+
+        /// `List.text_at`.
+        fn textAt(list: *const List, index: u8) ?*dom.CallText {
+            const self: *const Self = @alignCast(@fieldParentPtr("list", list));
+            return textToWrite(self.isolate, self.info, index, 0) catch null;
+        }
     };
 }
 

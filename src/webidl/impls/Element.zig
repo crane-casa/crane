@@ -304,6 +304,7 @@ pub fn installHooks() void {
         .set_directly = &setDirectly,
         .set_value_directly = &setValueDirectly,
         .remove = &removeAttributeHook,
+        .remove_directly = &removeDirectly,
         .node_at = &attrNodeAtHook,
         .existing_node_at = &existingAttrNodeAtHook,
         .set_parsed = &setParsedAttributesHook,
@@ -830,7 +831,7 @@ inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data
     if (element.element.customElementState() == .custom) return false;
     // Step 3, the attribute change steps of the name: Element's own but the ID map's, a form owner that is kept, those
     // installed for every element of a namespace. (heading_offsets' fact of the document with them.)
-    if (dom.attribute_change_steps.mayTell(name, seen)) return false;
+    if (dom.attribute_change_steps.mayTell(name, attributes.data.name, seen)) return false;
     // ... and of the element's type.
     if (dom.node_steps.ofInstance(element.instance())) |steps| if (steps.attribute_changed) |*own| if (own.takes(.inNoNamespace(name))) return false;
     // The document's named properties, which the engine keeps: an ID or a name of one of five kinds of element.
@@ -928,6 +929,36 @@ pub fn direct_removeAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallTe
     const name = attributes.data.storedAt(index).?.name;
     const record = dom.attribute_names.record(dom.attribute_names.tableOf(attributes.scope), name);
     if (record.namespace_uri != null) return error.AskGeneric;
+    return takeDirectly(element, attributes, index, name, record);
+}
+
+/// DOM "remove an attribute by namespace and local name" of the static name `name` in no namespace, for a direct writer:
+/// `dom.element_attributes`' `remove_directly`.
+fn removeDirectly(element: *dom.NodeBase, name: dom.element_data.NameId) error{AskGeneric}!void {
+    const attributes = dom.element_data.ofElement(element);
+    const index = attributes.indexOfStatic(name) orelse return;
+    return takeDirectly(element, attributes, index, name, dom.attribute_names.staticRecord(name));
+}
+
+/// DOM 4.9 toggleAttribute(qualifiedName, force).
+pub fn direct_toggleAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText, force: ?bool) error{AskGeneric}!bool {
+    // Step 1 throws for a name that is none, and step 2 lowercases one for some elements.
+    if (!qualifiedName.isPlainAttributeName()) return error.AskGeneric;
+    // Step 3. Steps 4 to 6: it is there, or not, from here on.
+    const there = dom.element_data.ofElement(element).indexOfQualifiedName(qualifiedName.bytes()) != null;
+    const wanted = force orelse !there;
+    if (wanted == there) return wanted;
+    if (!wanted) {
+        try direct_removeAttribute(element, qualifiedName);
+        return false;
+    }
+    var empty: dom.CallText = .about("");
+    try direct_setAttribute(element, qualifiedName, &empty);
+    return true;
+}
+
+/// DOM "remove an attribute", the one at `index` of `element`'s list: `name`, in no namespace, whose record is `record`.
+inline fn takeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName) error{AskGeneric}!void {
     const document = element.documentBase() orelse return error.AskGeneric;
     if (!tellsNobody(element, attributes, document, name, record)) return error.AskGeneric;
     const scope = attributes.scope;
@@ -1493,10 +1524,11 @@ inline fn attributeChanges(
     if (own.style or if (seen) |bits| bits.styles_read else false) dom.style.engine.attributeChanged(node, document, id, name, change.old, change.newId(instance), change);
 
     if (hearers == .nobody) {
-        // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, a use
-        // element's shadow tree that shows the element (SVG 2 5.5.1), which a task builds again, and CDP's DOM agents,
-        // one of which is enabled for as long as an agent drives a page.
+        // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the installed
+        // steps that say so, a use element's shadow tree that shows the element (SVG 2 5.5.1), which a task builds again,
+        // and CDP's DOM agents, one of which is enabled for as long as an agent drives a page.
         if (own.id) idChanged(node, internal, instance, change.old, &audit);
+        if (own.installed_quiet) dom.attribute_change_steps.runQuiet(instance, internal.data.name, key, local_name, change.oldValue(), change.newValue(), &audit);
         if (node.is_connected and if (seen) |bits| bits.use_trees_seen else true) dom.svg_use_shadow.attributeChanged(instance, local_name, namespace);
         if (dom.inspector_probes.active()) tellAgents(instance, internal, own, name, change.oldValue(), change.newValue());
         if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, own, internal.data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
@@ -2939,6 +2971,19 @@ pub fn call_insertAdjacentText(instance: *runtime.Instance, where: runtime.DOMSt
 
     // Step 2: Run insert adjacent algorithm
     _ = try insertAdjacent(instance, where.asSlice(), text_node);
+}
+
+/// `call_insertAdjacentText` where nobody is told of the new Text (dom.mutation insertTextDirectly, which asks). A `where` in
+/// upper case is the generic member's, and so is one that throws.
+pub fn direct_insertAdjacentText(element: *dom.NodeBase, where: *dom.CallText, data: *dom.CallText) error{AskGeneric}!void {
+    const string = data.bytes();
+    if (where.is("beforeend")) return dom.mutation.insertTextDirectly(string, element, null);
+    if (where.is("afterbegin")) return dom.mutation.insertTextDirectly(string, element, element.firstChild());
+    const before = where.is("beforebegin");
+    if (!before and !where.is("afterend")) return error.AskGeneric;
+    // Beside an element that has no parent: null, and nothing happens.
+    const parent = element.parent_node orelse return;
+    try dom.mutation.insertTextDirectly(string, parent, if (before) element else element.next_sibling);
 }
 
 /// Operation: requestFullscreen (Fullscreen 3, "the requestFullscreen(options)

@@ -389,6 +389,10 @@ pub const HTMLPreElement = struct {
         try reflection.set(i32, instance, .{ .name = "width" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_width = reflection.directSetter(i32, .{ .name = "width" }, @hasDecl(HTMLPreElementImpl, "set_width"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

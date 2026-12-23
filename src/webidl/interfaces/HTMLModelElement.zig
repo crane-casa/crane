@@ -420,6 +420,10 @@ pub const HTMLModelElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "stagemode" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_stageMode = reflection.directSetter(runtime.DOMString, .{ .name = "stagemode" }, @hasDecl(HTMLModelElementImpl, "set_stageMode"));
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,

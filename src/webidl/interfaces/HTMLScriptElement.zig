@@ -731,6 +731,16 @@ pub const HTMLScriptElement = struct {
         return try HTMLScriptElementImpl.call_static_supports(instance, @"type");
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLScriptElementImpl, "set_type"));
+    pub const direct_set_noModule = reflection.directSetter(bool, .{ .name = "nomodule" }, @hasDecl(HTMLScriptElementImpl, "set_noModule"));
+    pub const direct_set_defer = reflection.directSetter(bool, .{ .name = "defer" }, @hasDecl(HTMLScriptElementImpl, "set_defer"));
+    pub const direct_set_integrity = reflection.directSetter(runtime.DOMString, .{ .name = "integrity" }, @hasDecl(HTMLScriptElementImpl, "set_integrity"));
+    pub const direct_set_charset = reflection.directSetter(runtime.DOMString, .{ .name = "charset" }, @hasDecl(HTMLScriptElementImpl, "set_charset"));
+    pub const direct_set_event = reflection.directSetter(runtime.DOMString, .{ .name = "event" }, @hasDecl(HTMLScriptElementImpl, "set_event"));
+    pub const direct_set_htmlFor = reflection.directSetter(runtime.DOMString, .{ .name = "for" }, @hasDecl(HTMLScriptElementImpl, "set_htmlFor"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

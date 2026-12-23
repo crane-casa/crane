@@ -409,6 +409,11 @@ pub const HTMLBaseElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "target" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_href = reflection.directSetter(runtime.USVString, .{ .name = "href" }, @hasDecl(HTMLBaseElementImpl, "set_href"));
+    pub const direct_set_target = reflection.directSetter(runtime.DOMString, .{ .name = "target" }, @hasDecl(HTMLBaseElementImpl, "set_target"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

@@ -1758,6 +1758,21 @@ pub const HTMLElement = struct {
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
     pub const direct_set_title = HTMLElementImpl.direct_set_title;
+    pub const direct_set_hidden = HTMLElementImpl.direct_set_hidden;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_lang = reflection.directSetter(runtime.DOMString, .{ .name = "lang" }, @hasDecl(HTMLElementImpl, "set_lang"));
+    pub const direct_set_inert = reflection.directSetter(bool, .{ .name = "inert" }, @hasDecl(HTMLElementImpl, "set_inert"));
+    pub const direct_set_accessKey = reflection.directSetter(runtime.DOMString, .{ .name = "accesskey" }, @hasDecl(HTMLElementImpl, "set_accessKey"));
+    pub const direct_set_writingSuggestions = reflection.directSetter(runtime.DOMString, .{ .name = "writingsuggestions" }, @hasDecl(HTMLElementImpl, "set_writingSuggestions"));
+    pub const direct_set_autocapitalize = reflection.directSetter(runtime.DOMString, .{ .name = "autocapitalize" }, @hasDecl(HTMLElementImpl, "set_autocapitalize"));
+    pub const direct_set_headingOffset = reflection.directSetter(u32, .{ .name = "headingoffset", .range = .{ 0, 8 } }, @hasDecl(HTMLElementImpl, "set_headingOffset"));
+    pub const direct_set_headingReset = reflection.directSetter(bool, .{ .name = "headingreset" }, @hasDecl(HTMLElementImpl, "set_headingReset"));
+    pub const direct_set_containerTiming = reflection.directSetter(runtime.DOMString, .{ .name = "containertiming" }, @hasDecl(HTMLElementImpl, "set_containerTiming"));
+    pub const direct_set_containerTimingIgnore = reflection.directSetter(bool, .{ .name = "containertimingignore" }, @hasDecl(HTMLElementImpl, "set_containerTimingIgnore"));
+    pub const direct_set_autofocus = if (@hasDecl(mixins.HTMLOrSVGOrMathMLElement, "direct_set_autofocus")) mixins.HTMLOrSVGOrMathMLElement.direct_set_autofocus else @import("dom").reflection.directSetter(bool, .{ .name = "autofocus" }, false);
+    pub const direct_set_tabIndex = if (@hasDecl(mixins.HTMLOrSVGOrMathMLElement, "direct_set_tabIndex")) mixins.HTMLOrSVGOrMathMLElement.direct_set_tabIndex else @import("dom").reflection.directSetter(i32, .{ .name = "tabindex" }, false);
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

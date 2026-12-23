@@ -22,7 +22,7 @@ const direct = [_]Direct{
     // What every web component does.
     .{ "const h = doc.createElement('div'); h.append(doc.createElement('i')); h.attachShadow({ mode: 'open' }).appendChild(card.content.cloneNode(true)); const s = h.shadowRoot.lastChild.lastChild; if (h.firstChild.assignedSlot === s && s.ownerDocument === doc && h.shadowRoot.childNodes.length === 2) k++;", 2 },
     .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open' }); h.append(doc.createElement('i')); const n = model.cloneNode(true); r.appendChild(n); if (h.firstChild.assignedSlot === n.lastChild && n.lastChild.assignedNodes()[0] === h.firstChild) k++;", 2 },
-    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'closed' }); r.prepend(doc.createElement('slot')); h.append('text'); if (r.firstChild.assignedNodes()[0] === h.firstChild && h.firstChild.assignedSlot === null) k++;", 1 },
+    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'closed' }); r.prepend(doc.createElement('slot')); h.append('text'); if (r.firstChild.assignedNodes()[0] === h.firstChild && h.firstChild.assignedSlot === null) k++;", 2 },
     .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }); r.append(doc.createElement('b')); r.insertBefore(doc.createTextNode('t'), r.firstChild); if (r.childNodes.length === 2 && r.innerHTML === 't<b></b>') k++;", 2 },
     // In the document, under an element of the shadow tree, and moved from one place in it to another.
     .{ "const n = model.cloneNode(true); shown.append(n); if (n.isConnected && n.getRootNode() === shown && shown.lastChild === n) k++;", 1 },
