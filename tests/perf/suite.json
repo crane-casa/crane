@@ -37,7 +37,7 @@
     {"page": "workloads/event-calls.html", "kind": "timed", "timeout_s": 600, "workloads": ["events.create-init", "events.handler-set", "events.composed-path", "events.check"]},
     {"page": "workloads/aborts.html", "kind": "timed", "timeout_s": 600, "workloads": ["signals.controller-heard", "signals.controller-unheard", "signals.any", "exceptions.construct", "exceptions.failed-call"]},
     {"page": "workloads/traversal.html", "kind": "timed", "timeout_s": 600, "workloads": ["dom.tree-walker-next", "dom.tree-walker-filter-function", "dom.tree-walker-filter-object", "dom.tree-walker-set-current", "dom.node-iterator-next"]},
-    {"page": "workloads/ranges.html", "kind": "timed", "timeout_s": 600, "workloads": ["dom.tree-walker-texts", "dom.range-around-word", "dom.range-move", "dom.range-select-node"]},
+    {"page": "workloads/ranges.html", "kind": "timed", "timeout_s": 600, "workloads": ["dom.tree-walker-texts", "dom.tree-walker-new", "dom.node-iterator-new", "dom.range-around-word", "dom.range-move", "dom.range-select-node"]},
     {"page": "workloads/reactions.html", "kind": "timed", "timeout_s": 600, "workloads": ["dom.attribute-observed", "dom.attribute-unobserved"]},
     {"page": "workloads/observers-mutation-construct.html", "kind": "timed", "timeout_s": 600, "workloads": ["observers.mutation-construct"]},
     {"page": "workloads/observers-mutation-deliver.html", "kind": "timed", "timeout_s": 600, "workloads": ["observers.mutation-deliver"]},

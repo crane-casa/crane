@@ -401,6 +401,8 @@ has to end right before the samples.)
 | `dom.tree-walker-set-current` | `walker.currentNode = node` | |
 | `dom.node-iterator-next` | a NodeIterator's `nextNode()` | |
 | `dom.tree-walker-texts` | a TreeWalker made over one paragraph, and each of its five texts read (this row to `dom.range-select-node`: workloads/ranges.html, GitHub #785) | |
+| `dom.tree-walker-new` | a TreeWalker made over one paragraph and dropped (GitHub #973) | |
+| `dom.node-iterator-new` | a NodeIterator made the same way | |
 | `dom.range-around-word` | a range made, its start and its end set in a text | |
 | `dom.range-move` | the start and the end of one range set in another text | |
 | `dom.range-select-node` | `range.selectNode(node)` of one range | |
