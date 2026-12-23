@@ -69,6 +69,24 @@ pub const InternalState = struct {
             runtime.gc.releaseOwned(params_instance);
         }
     }
+
+    /// runtime.VTable.ends_plainly: it has no query object, and no blob URL
+    /// entry to let go of; its record's one block is `letGo`'s.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "cached_searchParams", "cached_searchParams_generation" });
+            runtime.endKnowsFields(InternalState, &.{ "url_record", "query_params_instance", "allocator" });
+            runtime.endKnowsFields(URLRecord, &.{ "memory", "text", "at", "host", "port", "path", "has_query", "has_fragment", "blob_url_entry", "allocator" });
+        }
+        const internal = Own.ofState(state) orelse return false;
+        return internal.query_params_instance == null and state.own.cached_searchParams == null and internal.url_record.blob_url_entry == null;
+    }
+
+    pub fn letGo(state: anytype) void {
+        const record = &state._embedded.url_record;
+        record.allocator.free(record.memory);
+        record.memory = &.{};
+    }
 };
 
 /// The hooks this type owns (src/dom), installed once, at process start,
