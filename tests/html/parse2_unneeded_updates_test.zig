@@ -271,6 +271,7 @@ test "parse2 unneeded: what a task changed is looked at once, when it is over" {
 fn longFrames() !void {
     const page = try Page.open();
     defer page.close();
+    // wall-clock: lower bound: a frame is a long one from 50 ms on, so its task takes that long at least.
     try page.run(markup ++ "field.focus(); globalThis.busy = (ms) => { const from = performance.now(); while (performance.now() - from < ms) {} };");
     try page.settle();
     const held = try page.browser.evaluateScript("document");
