@@ -1747,6 +1747,7 @@ pub fn call_dispatchEvent(instance: *runtime.Instance, event: *runtime.Instance)
 /// code dispatches one through this operation (HTMLElement's synthetic
 /// click). Nor an isolated world's script's, which passed its own world's.
 fn callerKeepsEvent(target: *runtime.Instance, event: *runtime.Instance) bool {
+    dom_module.event_listener_list.DispatchCounts.count(target, .keeper_questions);
     if (!engine.hasWrapper(event)) return false;
     if (!worldsActive(target)) return true;
     const caller = engine.currentRealm() orelse return false;
