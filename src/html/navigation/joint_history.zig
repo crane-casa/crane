@@ -1837,6 +1837,25 @@ pub const JointHistory = struct {
         while (self.lastPending(navigable)) |entry| self.entries.remove(entry);
     }
 
+    /// `navigable`'s document is left for one that the back/forward cache shows
+    /// again, or goes into that cache with the page it is in. What it wrote into
+    /// its own entry as it was left (history.replaceState() in its pagehide) is
+    /// that entry's. An entry that it added then is not listed, as `dropPending`
+    /// has it: it would be the entry of the document that is there now, and take
+    /// the forward ones away. The id of the entry that the document showed last,
+    /// which is in the history no more if it was added; null when nothing of its
+    /// waited to be listed.
+    pub fn settlePending(self: *JointHistory, navigable: u64) ?u64 {
+        const shown = self.lastPending(navigable) orelse return null;
+        const last = shown.id;
+        while (self.firstPending(navigable)) |entry| {
+            // Made by no script: it waits for its frame's first page (`takeUp`).
+            if (entry.stands_in) return null;
+            if (entry.pending_push) self.dropPending(navigable) else _ = self.listPending(entry);
+        }
+        return last;
+    }
+
     /// Every pending entry is listed, in order, now - an inline
     /// cross-document commit (see commitPreparedDocument).
     fn flushPending(self: *JointHistory) void {
@@ -1865,12 +1884,6 @@ pub const JointHistory = struct {
     fn isPendingOf(self: *const JointHistory, navigable: u64, entry_id: u64) bool {
         const entry = self.entries.byId(entry_id) orelse return false;
         return entry.pending and entry.navigable == navigable;
-    }
-
-    /// The id of `navigable`'s latest pending entry, or null with none.
-    pub fn pendingEntry(self: *const JointHistory, navigable: u64) ?u64 {
-        const entry = self.lastPending(navigable) orelse return null;
-        return entry.id;
     }
 
     /// Whether `navigable` has pending entries.

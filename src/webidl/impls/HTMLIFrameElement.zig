@@ -10169,13 +10169,9 @@ fn storeKeptPage(integration: *IFrameIntegration, kept_in: KeptDocument, realm: 
         for (record.frames.items) |*frame| {
             const frame_bc = dom_module.browser_state.browsingContextOf(frame.window) orelse continue;
             if (h.entryAt(frame_bc.id, h.current_step)) |left| frame.latest_entry_id = left.id;
-            // An entry that the frame added as its page was left is not listed, as
-            // the page's own is not: it would take the tab's forward ones away, or
-            // stand behind the page that is there now.
-            if (h.pendingEntry(frame_bc.id)) |added| {
-                frame.latest_entry_id = added;
-                h.dropPending(frame_bc.id);
-            }
+            // What the frame wrote as its page was left, as the page's own
+            // (`restoreFromBfcache`).
+            if (h.settlePending(frame_bc.id)) |shown| frame.latest_entry_id = shown;
         }
     }
     const page: dom_module.bfcache.KeptPage = .{
@@ -10627,12 +10623,11 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
     // phase C): a navigable's children are its active document's.
     unparkNavigables(bc, record.parked.items);
     // "Activate history entry", as for a page that is loaded (`recordInHistory`):
-    // an entry that the page before it added as it was left is not listed - it
-    // would be the restored page's, and take the forward ones away - and the
-    // restored page's view of the history is the traversable's again
-    // (JointHistory.holdView), before it hears its pageshow.
-    const added = history.pendingEntry(bc.id);
-    history.dropPending(bc.id);
+    // an entry that the page before it added as it was left is not listed
+    // (JointHistory.settlePending), and the restored page's view of the history is
+    // the traversable's again (JointHistory.holdView), before it hears its
+    // pageshow.
+    const left_entry_id = history.settlePending(bc.id) orelse from_entry_id;
     history.releaseView(bc.id);
     // "Apply the history step" step 14 waits for this navigable no longer: what
     // the page asks for from its popstate and its pageshow, it asks for as the page
@@ -10650,7 +10645,7 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
             // The traversal left it from the entry it showed, or from one that it
             // added as it was left: shown again, it takes its entry's URL and
             // state then.
-            if (leaving_record) |kept_record| kept_record.latest_entry_id = added orelse from_entry_id;
+            if (leaving_record) |kept_record| kept_record.latest_entry_id = left_entry_id;
             if (leaving_record) |kept_record| storeKeptPage(integration, leaving, realm, kept_record) else destroyKeptDocumentAndRealm(integration, leaving, realm);
         } else {
             // Not kept: its document was destroyed by its unload. Its
@@ -10682,7 +10677,7 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
     }
     // "Update document for history step application" step 7: the navigation
     // API's activation, a traverse from the entry the traversal left.
-    const previous = if (history.entryById(from_entry_id)) |from| history.snapshot(from) catch null else null;
+    const previous = if (history.entryById(left_entry_id) orelse history.entryById(from_entry_id)) |from| history.snapshot(from) catch null else null;
     history.recordActivation(entry_id, .traverse, previous) catch {};
     // Step 7 on the document's existing activation, and "reactivate" step 3
     // ("update the navigation API entries for reactivation": its dispose

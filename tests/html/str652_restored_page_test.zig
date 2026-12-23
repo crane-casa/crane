@@ -120,9 +120,48 @@ test "an entry that a page adds while the tab leaves it for a page that is shown
         try place.until("window.shown === true");
         try place.turns(12);
         try place.expect(where, "/a of 2");
-        // One forward is the page that was left, as it was.
+        // One forward is the page that was left, at its own entry.
         try testing.expect(try place.browser.traverseHistoryByDelta(place.browser.current_context.?.browsing_context.?.id, 1));
         try place.until("document.title === 'b'");
+        try place.expect("location.pathname + location.search + ' ' + history.state", "/b null");
+    };
+}
+
+test "what a page, and a frame of it, write into their own entries as the tab leaves them for a page that is shown again is there when they come back" {
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ "b", "window", "/b?r kept false" },
+        .{ "framed", "frames[0]", "/inner?r kept false" },
+    }) |case| for ([_][]const u8{ "pagehide", "visibilitychange", "pageswap" }) |event| {
+        const name, const window, const comes_back = case;
+        // A frame hears no pageswap when its page is left.
+        if (std.mem.eql(u8, event, "pageswap") and !std.mem.eql(u8, name, "b")) continue;
+        const place = try Place.start(&routes, false);
+        defer place.stop();
+        errdefer std.debug.print("{s} of {s}\n", .{ event, window });
+        try place.show("/a");
+        if (std.mem.eql(u8, name, "b")) try go(place, "b") else try go(place, "framed");
+        const writes = try std.fmt.allocPrint(testing.allocator,
+            \\((w, on) => {{
+            \\  const path = w.location.pathname;
+            \\  on.addEventListener('{s}', () => {{ if (w.document.visibilityState === 'hidden' || '{s}' !== 'visibilitychange') w.history.replaceState('kept', '', path + '?r') }});
+            \\  w.addEventListener('popstate', () => {{ w.popped = true }});
+            \\  return '';
+            \\}})({s}, '{s}' === 'visibilitychange' ? {s}.document : {s})
+        , .{ event, event, window, event, window, window });
+        defer testing.allocator.free(writes);
+        try place.run(writes);
+        try back(place, true);
+        try place.until("document.title === 'a'");
+        try place.turns(12);
+        try place.expect(where, "/a of 2");
+        try testing.expect(try place.browser.traverseHistoryByDelta(place.browser.current_context.?.browsing_context.?.id, 1));
+        const shown = try std.fmt.allocPrint(testing.allocator, "document.title === '{s}'", .{name});
+        defer testing.allocator.free(shown);
+        try place.until(shown);
+        try place.turns(4);
+        const reads = try std.fmt.allocPrint(testing.allocator, "(w => w.location.pathname + w.location.search + ' ' + w.history.state + ' ' + !!w.popped)({s})", .{window});
+        defer testing.allocator.free(reads);
+        try place.expect(reads, comes_back);
     };
 }
 
