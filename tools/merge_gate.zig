@@ -5068,10 +5068,11 @@ pub const Context = struct {
 
     /// What the verify `it`, at an earlier tree of a train, still says though
     /// it failed (GitHub #852): when every test that failed in it is of a file
-    /// corrected since (`Near.changed`), the files that did not change passed
-    /// there, and this is the line that says so. A program that did not compile
-    /// there leaves out the files of its directory, a test file of which has
-    /// changed since (GitHub #944). Null when it says nothing.
+    /// corrected since (`Near.changed`), or passes its own run of the same kind
+    /// at the train's tree (what was wrong was no test's), the other files
+    /// passed there, and this is the line that says so. A program that did not
+    /// compile there leaves out the files of its directory, a test file of which
+    /// has changed since (GitHub #944). Null when it says nothing.
     fn correctedSince(c: *Context, n: *const Near, it: Item) !?[]const u8 {
         if (it.verify_failed.tests.len + it.verify_failed.unbuilt.len == 0) return null;
         var how: std.ArrayList(u8) = .empty;
@@ -5085,10 +5086,30 @@ pub const Context = struct {
         for (it.verify_failed.tests) |name| {
             const files = try testFiles(c.arena, name, try c.filesAt(n.train.tree));
             if (files.len == 0) return null;
-            for (files) |p| if (!n.changed(p)) return null;
-            try how.print(c.arena, "; {s} failed there, of {s}, which changed since", .{ name, try mem.join(c.arena, ", ", files) });
+            const names = try mem.join(c.arena, ", ", files);
+            const changed = for (files) |p| {
+                if (!n.changed(p)) break false;
+            } else true;
+            if (changed) {
+                try how.print(c.arena, "; {s} failed there, of {s}, which changed since", .{ name, names });
+                continue;
+            }
+            var own: std.ArrayList(u8) = .empty;
+            for (files) |p| switch (try c.verifiedAt(n.train, p, it.kind, it.os orelse return null)) {
+                .file => |f| try own.print(c.arena, "{s}{s}", .{ if (own.items.len > 0) ", " else "", f }),
+                .none => return null,
+            };
+            try how.print(c.arena, "; {s} failed there, of {s}, which passes its own run at the train's tree ({s})", .{ name, names, own.items });
         }
         return how.items;
+    }
+
+    /// Whether the test file `path` did not pass in the verify `it`: the program
+    /// of its directory did not compile, or a test of it failed.
+    fn failedIn(c: *Context, it: Item, path: []const u8) !bool {
+        for (it.verify_failed.unbuilt) |dir| if (mem.startsWith(u8, path, dir)) return true;
+        for (it.verify_failed.tests) |name| for (try testFiles(c.arena, name, &.{path})) |_| return true;
+        return false;
     }
 
     /// Whether run `it`, at an earlier tree of the train `n` names, stands
@@ -5111,7 +5132,7 @@ pub const Context = struct {
         switch (it.kind) {
             .smoke, .cross_links, .wpt_runner => {},
             .verify_plain, .verify_tsan => if (n.tests.len > 0) try own.print(c.arena, " (which this run does not cover: {s})", .{try mem.join(c.arena, ", ", n.tests)}),
-            .test_all, .test_browser => for (n.tests) |t| switch (try c.verifiedAt(n.train, t, it.os.?)) {
+            .test_all, .test_browser => for (n.tests) |t| switch (try c.verifiedAt(n.train, t, .verify_plain, it.os.?)) {
                 .file => |f| try own.print(c.arena, "{s} {s}, verified at the train's tree on {t} ({s})", .{ if (own.items.len > 0) "," else ":", t, it.os.?, f }),
                 .none => |why| return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, and {s} changed since: {s}", .{ from, to, t, why }), .how = "" },
             },
@@ -5123,13 +5144,13 @@ pub const Context = struct {
         };
     }
 
-    /// The plain test-verify that ran the test file `path` at the train
-    /// `t`'s own tree on `os` and passed - the newest that names it decides -
-    /// or why there is none.
-    fn verifiedAt(c: *Context, t: *const TrainStanding, path: []const u8, os: Os) !union(enum) { file: []const u8, none: []const u8 } {
+    /// The test-verify of `kind` (plain, or thread-checked) that ran the test
+    /// file `path` at the train `t`'s own tree on `os` and passed - the newest
+    /// that names it decides - or why there is none.
+    fn verifiedAt(c: *Context, t: *const TrainStanding, path: []const u8, kind: NativeKind, os: Os) !union(enum) { file: []const u8, none: []const u8 } {
         var newest: ?Item = null;
         for (c.items) |it| {
-            if (it.kind != .verify_plain or it.shape != null or it.os != os) continue;
+            if (it.kind != kind or it.shape != null or it.os != os) continue;
             const at = (try c.trainAt(it.tree)) orelse continue;
             if (at != t) continue;
             const names_it = for (it.verify_files) |v| {
@@ -7704,13 +7725,12 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
                     const named = for (cand.verify_files) |v| {
                         if (mem.eql(u8, v, t)) break true;
                     } else false;
-                    // Its program did not compile there: no run of it.
-                    const unbuilt = corrected != null and for (cand.verify_failed.unbuilt) |dir| {
-                        if (mem.startsWith(u8, t, dir)) break true;
-                    } else false;
-                    c.* = named and !unbuilt and !(if (near) |n| n.changed(t) else false);
-                    if (!c.* and lacks == null) lacks = if (unbuilt and !near.?.changed(t))
-                        try std.fmt.allocPrint(arena, "at {s}, an earlier tree of the train {s}, where the program of {s} did not compile", .{ cand.tree[0..@min(10, cand.tree.len)], near.?.train.tree[0..@min(10, near.?.train.tree.len)], t })
+                    // Its program did not compile there, or a test of it failed:
+                    // that run is not the one that answers for it.
+                    const failed_there = corrected != null and try ctx.failedIn(cand, t);
+                    c.* = named and !failed_there and !(if (near) |n| n.changed(t) else false);
+                    if (!c.* and lacks == null) lacks = if (failed_there and !near.?.changed(t))
+                        try std.fmt.allocPrint(arena, "at {s}, an earlier tree of the train {s}, where {s} did not pass", .{ cand.tree[0..@min(10, cand.tree.len)], near.?.train.tree[0..@min(10, near.?.train.tree.len)], t })
                     else if (named)
                         try std.fmt.allocPrint(arena, "at {s}, an earlier tree of the train {s}, and {s} changed since", .{ cand.tree[0..@min(10, cand.tree.len)], near.?.train.tree[0..@min(10, near.?.train.tree.len)], t })
                     else
