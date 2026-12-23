@@ -11,6 +11,8 @@ const give_up = @import("give_up");
 const Allocator = std.mem.Allocator;
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
+const dom = @import("dom");
+const interfaces = @import("interfaces");
 const cdp = @import("cdp_client.zig");
 const replay = @import("cdpr_replay.zig");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
@@ -41,6 +43,8 @@ pub const Site = struct {
     /// The page whose answer waits (`hold`), and how many requests do.
     held: ?[]const u8 = null,
     waiting: u32 = 0,
+    /// How long every answer takes, for a test that must not count on a quick one.
+    takes_ms: std.atomic.Value(u32) = .init(0),
     lock: std.Io.Mutex = .init,
     listener: LoopbackListener,
     thread: ?std.Thread = null,
@@ -98,6 +102,8 @@ pub const Site = struct {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
         try self.note(target, head);
         self.waitFor(path);
+        const takes = self.takes_ms.load(.acquire);
+        if (takes != 0) std.Io.sleep(std.testing.io, .fromMilliseconds(takes), .awake) catch {};
         var output: [2048]u8 = undefined;
         var writer = stream.writer(std.testing.io, &output);
         const out = &writer.interface;
@@ -303,23 +309,33 @@ pub const Fixture = struct {
         try self.settle();
     }
 
-    /// Read until the tab's traversal, reload or load has gone through: two
-    /// evaluations in a loaded document with nothing on its way, the second
-    /// from a task of the page's own after the first.
+    /// Read until the tab is at rest (`Rest`), and what its load left to be done is
+    /// done: a task of the page's own, after a timer's, comes behind it. What the
+    /// client is told of all that is in the log then. A page that goes on by timers
+    /// of its own is waited for by what it does.
     pub fn settle(self: *Fixture) !void {
-        for (0..2000) |_| {
-            const arena = self.arena_state.allocator();
-            const id = try self.rec.send("Runtime.evaluate", try std.fmt.allocPrint(arena, "{{\"expression\":{f},\"awaitPromise\":true,\"returnByValue\":true}}", .{std.json.fmt(
-                \\new Promise(done => {
-                \\  const loaded = w => w.document.readyState === 'complete' && [...w.document.querySelectorAll('iframe')].every(f => loaded(f.contentWindow));
-                \\  setTimeout(() => setTimeout(() => done(String(loaded(window))), 20), 20);
-                \\})
-            , .{})}), self.session);
-            const answer = self.rec.at(try self.rec.awaitResponse(id));
-            // The document it ran in may have gone meanwhile: again.
-            if (cdp.stringAt(answer, "result.result.value")) |value| if (std.mem.eql(u8, value, "true")) return;
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the tab to come to rest")) {
+            // The document that it runs in may go meanwhile: again.
+            if (try self.atRest() and try self.turns() and try self.atRest()) {
+                _ = try self.turns();
+                return;
+            }
+            std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
         }
         return error.NeverSettled;
+    }
+
+    /// Whether the page ran two timers of its own, one after the other.
+    fn turns(self: *Fixture) !bool {
+        const id = try self.rec.send("Runtime.evaluate", "{\"expression\":\"new Promise(done => setTimeout(() => setTimeout(done)))\",\"awaitPromise\":true}", self.session);
+        return cdp.at(self.rec.at(try self.rec.awaitResponse(id)), "result.result") != null;
+    }
+
+    fn atRest(self: *Fixture) !bool {
+        var rest: Rest = .{ .tab = self.tab };
+        try self.host.call(&rest, Rest.look);
+        return rest.is;
     }
 
     // ------------------------------------------------------------------------
@@ -476,5 +492,36 @@ pub const Fixture = struct {
         const id = answer.object.get("entries").?.array.items[index].object.get("id").?.integer;
         _ = try self.call("Page.navigateToHistoryEntry", try std.fmt.allocPrint(arena, "{{\"entryId\":{d}}}", .{id}));
         try self.settle();
+    }
+};
+
+/// Whether nothing is on its way in a tab: no traversal waits or runs, no page and no
+/// frame of it is left for another document, and all of them have loaded. Looked at on
+/// the Browser's thread, between two of its tasks, for nothing that the page or the
+/// client can ask says it: the page that is being left answers as before until the next
+/// one is there.
+const Rest = struct {
+    tab: browser_mod.Browser.TabId,
+    is: bool = false,
+
+    fn look(context: ?*anyopaque, browser: *browser_mod.Browser) void {
+        const self: *Rest = @ptrCast(@alignCast(context.?));
+        self.is = isAtRest(browser, self.tab);
+    }
+
+    fn isAtRest(browser: *browser_mod.Browser, tab: browser_mod.Browser.TabId) bool {
+        const window = browser.traversableWindow(tab) orelse return false;
+        const own = dom.browser_state.browsingContextOf(window) orelse return false;
+        if (own.traversal_queue) |queue| if (queue.running != null or queue.items.items.len != 0) return false;
+        const document = interfaces.Window.get_document(window) catch return false;
+        if (dom.navigables.navigationPlanned(document)) return false;
+        const allocator = document.ctx.allocator;
+        var shown = dom.navigables.inclusiveDescendantDocuments(document, allocator);
+        defer shown.deinit(allocator);
+        for (shown.items) |entry| {
+            if (dom.navigables.isOnItsWay(entry.document)) return false;
+            if ((interfaces.Document.get_readyState(entry.document) catch return false) != ._complete_) return false;
+        }
+        return true;
     }
 };
