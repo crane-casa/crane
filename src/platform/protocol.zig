@@ -2193,8 +2193,10 @@ pub const LayoutSource = extern struct {
     /// while this number is unmoved, with no revision read: every other
     /// input reaches it as a report (`invalidateLayout`), or, the CSS
     /// environment, from its own platform. Its move also moves the
-    /// revision's `document` part. Optional: a renderer compares the
-    /// revision at every read when null.
+    /// revision's `document` part, or says that a call of `revision` has
+    /// changes to report first (`invalidateLayout`): what an animation moved
+    /// since. Optional: a renderer compares the revision at every read when
+    /// null.
     pulledInputs: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) u64 = null,
 };
 

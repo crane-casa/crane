@@ -657,7 +657,8 @@ the layout (Long Animation Frames 3.2.3; GitHub #857).
 **A renderer may keep a document's layout current between reads**
 (GitHub #585): the source's optional `pulledInputs(document)` is one number over the inputs of
 `document` that no report names - the style engine's generation, its sheets' and slots' versions, the
-viewport's size, the host's emulated media and screen - and its move moves `document` too. A layout
+viewport's size, the host's emulated media and screen - and its move moves `document` too, or says that
+`revision` has reports to make first (`invalidateLayout`): of the boxes that an animation moved. A layout
 with no report since its last pass or revision compare answers a read while that number is unmoved,
 computing no revision, as Blink's NeedsLayout, WebKit's needsLayout and Gecko's mNeedLayoutFlush are
 bits the writers set and the reads test. Every other input reaches it as a report, except the CSS

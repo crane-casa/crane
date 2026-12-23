@@ -947,6 +947,9 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     out.* = .{};
     const resolved = sourceOf(context).resolveId(id) orelse return;
     const document = resolved.node;
+    // What animations moved is reported now (`changed`), as every other change
+    // was when it was made.
+    @import("animations/effect_stack.zig").layoutAsks(document.ctx);
     const version = refcount.treeVersion(document) orelse 0;
     out.tree = refcount.layoutAsks(document) orelse 0;
     var mix: u64 = 0x6c61796f7574;
@@ -979,14 +982,17 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     out.document = mix;
 }
 
-/// The inputs of `document`'s revision that no report names (protocol 6.9
-/// LayoutSource.pulledInputs; GitHub #585), as one number: a renderer that
+/// The inputs of `document`'s revision that no report names, and whether an
+/// animation's values moved (protocol 6.9 LayoutSource.pulledInputs; GitHub
+/// #585), as one number: a renderer that
 /// kept the document's layout current reads this alone while no report
 /// came, where it read the whole revision on every geometry read.
 fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     const source = sourceOf(context);
     const resolved = source.resolveId(id) orelse return 0;
-    return pulledFrom(source, style_hooks.engineOf(resolved.node));
+    const inputs = pulledFrom(source, style_hooks.engineOf(resolved.node));
+    // Not an input of any box: `revision` asks what it moved.
+    return if (browser_state.existingNavigablesIn(source.scope)) |navigables| combine(inputs, navigables.animated) else inputs;
 }
 
 /// What may change any box of a document that no report names: its style

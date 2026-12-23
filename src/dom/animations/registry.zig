@@ -217,6 +217,8 @@ pub fn valuesChanged(realm: runtime.Context) void {
     const registry = of(realm) orelse return;
     registry.values_revision +%= 1;
     if (registry.values_revision == 0) registry.values_revision = 1;
+    // And the layout of a laid-out document has them to read again.
+    if (@import("../browser_state.zig").navigablesOf(realm)) |navigables| navigables.animated +%= 1;
 }
 
 /// `animation` takes the next position in the global animation list: a CSS
