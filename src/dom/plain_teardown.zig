@@ -383,6 +383,8 @@ pub const Slice = struct {
     alike: bool = false,
     /// How many `freeAlike` freed.
     in_a_loop: usize = 0,
+    /// How many whole trees `freeLone` freed, those it ended for `freeLoneTree` among them, and `freeAlike`.
+    trees: usize = 0,
     /// The nodes freed whose storage is still to go back to the heap, `waiting` of them.
     storage: [16]*runtime.Instance = undefined,
     waiting: usize = 0,
@@ -429,6 +431,7 @@ pub const Slice = struct {
         };
         if (builtin.mode == .debug) invariant.assert(node.wrapper.isEmpty() and node.parent_node == null and refusedBy(node).count() == 0, @src());
         self.owe(node, plain);
+        self.trees += 1;
         self.lone += @intFromBool(node.rc_flags.foreign);
         self.alike = false;
         const nothing = self.holdsNothing(node, plain);
@@ -444,6 +447,35 @@ pub const Slice = struct {
         self.freeNode(instance);
         return true;
     }
+
+    /// `freeLone` for a tree of a few nodes, of which that one reference holds the root and nothing holds any other: a copy
+    /// of a template's row that script put nowhere, or took out again. Its leaves go first, as its slices would free them.
+    ///
+    /// False when it is another tree, or when it has more nodes, or one that goes through its chain: what was freed by then
+    /// has left the tree, and the rest is the queue's.
+    pub noinline fn freeLoneTree(self: *Slice, root: *NodeBase, instance: *runtime.Instance) bool {
+        if (!self.allowed or countsOf(root) != lone_counts) return false;
+        // Its root first: a shadow root or a template's contents, whose host is there, are held by no count of their own.
+        setCounts(root, 0);
+        const plain = plainOf(root, instance, root_mask) != null;
+        setCounts(root, lone_counts);
+        if (!plain) return false;
+        var left: usize = most_of_a_tree;
+        var at = root;
+        while (true) {
+            while (at.lastChild()) |child| at = child;
+            if (at == root) return self.freeLone(root, instance);
+            const parent = at.parent_node orelse return false;
+            const of_node = at.registeredInstance() orelse return false;
+            if (left == 0 or !self.free(parent, at, of_node)) return false;
+            left -= 1;
+            at = parent;
+        }
+    }
+
+    /// How many nodes beside its root `freeLoneTree` frees in one go: it runs at a safe point for each tree that a
+    /// collection found dead, whose number is what the time there is bounded by.
+    const most_of_a_tree = 64;
 
     /// `freeLone` for the last ones of `dead`, while each is an element like the one it freed last (`alike`): how many. A page
     /// that makes and drops elements has a hundred thousand of a kind at one safe point, and each was asked, found and entered
@@ -466,6 +498,7 @@ pub const Slice = struct {
         self.unsettled += freed;
         self.bytes += freed * plain.storage_bytes;
         self.plain += freed;
+        self.trees += freed;
         self.in_a_loop += freed;
         self.alike = false;
         return freed;

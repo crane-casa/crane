@@ -242,6 +242,8 @@ pub fn resurrect(root: *NodeBase) void {
 /// sweeps such a node with its page; WebKit frees it at its last deref, which
 /// is its wrapper's destructor's. The time is bounded as the releases
 /// themselves are, by what one collection found dead, and less than they took.
+/// So is a tree of a few nodes whose root's wrapper alone holds it
+/// (dom.plain_teardown Slice.freeLoneTree).
 pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*DeferredTeardown) usize {
     if (dead.len == 0) return 0;
     const refcount = @import("refcount.zig");
@@ -265,7 +267,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
             continue;
         }
         const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
-        if (frees and slice.freeLone(node, wrapper.instance)) continue;
+        if (frees and (slice.freeLone(node, wrapper.instance) or (node.firstChild() != null and slice.freeLoneTree(node, wrapper.instance)))) continue;
         if (node.node_type == NodeBase.DOCUMENT_NODE) break;
         // No wrapper since ([wrap_tracking]): nothing in script reaches the
         // node now, so its teardown may return its storage.
@@ -275,10 +277,10 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
     if (frees) prepared_elements.closeStorage(slice.scope);
     if (frees and slice.plain != 0) {
         const books = &queue.?.books;
-        books.freed_trees += slice.plain;
+        books.freed_trees += slice.trees;
         books.freed_nodes += slice.plain;
         books.freed_plain += slice.plain;
-        books.freed_lone += slice.plain;
+        books.freed_lone += slice.trees;
         books.freed_alike += slice.in_a_loop;
         slice.settle();
     }
