@@ -278,7 +278,14 @@ fn StorageOf(comptime Kind: type) type {
         /// Storage an object of the type is made in: `allocWithState`'s answer, its State zero, under a new generation. Null
         /// when there is none: the heap's is the caller's to ask for.
         pub inline fn take(self: *Self, comptime StateType: type) ?*Instance {
-            if (self.left == 0 and !self.startNext()) return null;
+            if (self.left == 0) {
+                // Nothing waits, as for most of what a page makes and keeps: one more is counted.
+                if (self.is_busy and !self.next_is_drawn) {
+                    self.made +|= 1;
+                    return null;
+                }
+                if (!self.startNext()) return null;
+            }
             // There is one: `startNext` begins a whole run.
             self.left -%= 1;
             const one = self.now[self.left];
