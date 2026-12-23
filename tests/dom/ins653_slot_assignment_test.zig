@@ -282,6 +282,40 @@ test "after any run of changes each slot has the nodes the standard finds, in tr
     try anyRunOfChanges(std.testing.allocator, &.{ "", "a", "b" }, 6, 12, 400);
 }
 
+test "and so it is in a tree that there is no memory for an index of" {
+    var refusing: Refusing = .{ .bytes = @sizeOf(slots.RootSlots.Index) };
+    try anyRunOfChanges(refusing.allocator(), &.{ "", "a", "b" }, 6, 12, 200);
+    // Each change of a slot asks for it once more.
+    try std.testing.expect(refusing.refused > 50);
+}
+
+/// The testing allocator, with no memory for a block of `bytes`.
+const Refusing = struct {
+    bytes: usize,
+    refused: usize = 0,
+
+    fn allocator(self: *Refusing) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn alloc(raw: *anyopaque, len: usize, alignment: std.mem.Alignment, address: usize) ?[*]u8 {
+        const self: *Refusing = @ptrCast(@alignCast(raw));
+        if (len == self.bytes) {
+            self.refused += 1;
+            return null;
+        }
+        return std.testing.allocator.rawAlloc(len, alignment, address);
+    }
+    fn resize(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, address: usize) bool {
+        return std.testing.allocator.rawResize(memory, alignment, len, address);
+    }
+    fn remap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, address: usize) ?[*]u8 {
+        return std.testing.allocator.rawRemap(memory, alignment, len, address);
+    }
+    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, address: usize) void {
+        std.testing.allocator.rawFree(memory, alignment, address);
+    }
+};
+
 test "and so it is in a tree with more names than one bucket of the index holds" {
     @setEvalBranchQuota(20_000);
     comptime var names: []const []const u8 = &.{ "", "a", "b" };

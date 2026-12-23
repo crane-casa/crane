@@ -545,7 +545,7 @@ fn takeName(slots: *RootSlots, slot: *NodeBase, state: *SlotState) error{Unknown
     const ref = NodeRef.to(slot) orelse return null;
     const first = try slots.find(state.name) orelse {
         state.named = 1;
-        slots.link(ref, state);
+        try slots.link(ref, state);
         return null;
     };
     const first_state = slot_helpers.ownSlotState(first) orelse return error.Unknown;
@@ -554,7 +554,7 @@ fn takeName(slots: *RootSlots, slot: *NodeBase, state: *SlotState) error{Unknown
     try slots.unlink(first, first_state);
     state.named = first_state.named;
     first_state.named = 0;
-    slots.link(ref, state);
+    try slots.link(ref, state);
     return first;
 }
 
@@ -568,7 +568,7 @@ fn giveUpName(shadow: *NodeBase, slots: *RootSlots, slot: *NodeBase, state: *Slo
     const next = searchSlotNamed(shadow, state.name, slot) orelse return error.Unknown;
     const next_state = slot_helpers.ownSlotState(next) orelse return error.Unknown;
     next_state.named = left;
-    slots.link(NodeRef.to(next) orelse return error.Unknown, next_state);
+    try slots.link(NodeRef.to(next) orelse return error.Unknown, next_state);
     return next;
 }
 
@@ -680,11 +680,12 @@ fn rename(shadow: *NodeBase, slots: *RootSlots, slot: *NodeBase, state: *SlotSta
 }
 
 /// The index named a slot that was freed and had not left its tree, which no
-/// step of the DOM does to a tree that lives. The first slots are found again by
+/// step of the DOM does to a tree that lives; or there was no memory for an
+/// index. The first slots are found again by
 /// a walk, and each is told as if its nodes had changed; those of `gone`, which
 /// left the tree, have none.
 fn startOver(shadow: *NodeBase, slots: *RootSlots, gone: ?*NodeBase) void {
-    if (audits) invariant.fail(@src(), "a slot kept with a shadow root as the first of its name was freed in its tree");
+    if (audits and !slots.isUnmade()) invariant.fail(@src(), "a slot kept with a shadow root as the first of its name was freed in its tree");
     slots.clear();
     const parts = [_]?*NodeBase{ gone, shadow };
     for (parts) |part| {
@@ -697,7 +698,13 @@ fn startOver(shadow: *NodeBase, slots: *RootSlots, gone: ?*NodeBase) void {
             state.first = false;
             state.owed = false;
             state.stale = true;
-            if (top == shadow) _ = takeName(slots, at, state) catch return;
+            if (top == shadow) _ = takeName(slots, at, state) catch walked: {
+                // Still no index: whoever asks for a slot walks the tree, and so does this. How many have the name is asked of
+                // an index alone.
+                state.first = searchSlotNamed(shadow, state.name, null) == at;
+                state.named = @intFromBool(state.first);
+                break :walked null;
+            };
             const host = hostOf(shadow) orelse continue;
             if (hasChildNamed(host, state.name)) allChanged(at, state, host, if (state.first) .came else .went);
         }
@@ -745,7 +752,7 @@ const audits = builtin.mode == .debug;
 fn auditNamedTree(shadow: *NodeBase) void {
     if (!audits) return;
     const slots = slot_helpers.rootSlots(shadow) orelse return;
-    if (slots.len > 48) return;
+    if (slots.isUnmade() or slots.count() > 48) return;
     var firsts: usize = 0;
     var current = nextInTree(shadow, shadow);
     while (current) |node| : (current = nextInTree(node, shadow)) {
@@ -769,7 +776,7 @@ fn auditNamedTree(shadow: *NodeBase) void {
         }
         if (nextLive(state.assigned_nodes.items, index) != state.assigned_nodes.items.len) invariant.fail(@src(), "a node among a slot's assigned nodes, which no change made stale, is no slottable found for it");
     }
-    if (firsts != slots.len) invariant.fail(@src(), "a slot that is not in a shadow tree is among the first slots kept with its root");
+    if (firsts != slots.count()) invariant.fail(@src(), "a slot that is not in a shadow tree is among the first slots kept with its root");
 }
 
 /// The first slot of `shadow`'s tree named `name`, and how many there are, by
