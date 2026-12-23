@@ -1259,7 +1259,7 @@ pub const JointHistory = struct {
                 self.removeNavigable(navigable);
                 continue;
             }
-            _ = self.settlePending(navigable);
+            _ = self.settlePending(navigable, 0);
             // An entry that stood in for the frame's first page (`takeUp`).
             self.dropPending(navigable);
             self.forgetNavigable(navigable);
@@ -1864,16 +1864,18 @@ pub const JointHistory = struct {
     ///
     /// An entry that it added then is not listed (`dropPending`), nor what it wrote
     /// into that one, as step 2 has it: it would be the entry of the document that
-    /// is there now, and take the forward ones away.
+    /// is there now, and take the forward ones away. Nor is what it wrote when it
+    /// had no entry any more, `next`, the entry of the document that comes, having
+    /// taken its place (location.replace()): it is lost, as in the browsers.
     ///
     /// Null when nothing of its waited to be listed.
-    pub fn settlePending(self: *JointHistory, navigable: u64) ?Settled {
+    pub fn settlePending(self: *JointHistory, navigable: u64, next: u64) ?Settled {
         const last = self.lastPending(navigable) orelse return null;
         var settled: Settled = .{ .shown = last.id };
         while (self.firstPending(navigable)) |entry| {
             // Made by no script: it waits for its frame's first page (`takeUp`).
             if (entry.stands_in) return null;
-            if (entry.pending_push) {
+            if (entry.pending_push or entry.pending_replaces == next) {
                 self.dropPending(navigable);
                 break;
             }
