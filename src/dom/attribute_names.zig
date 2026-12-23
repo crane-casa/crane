@@ -531,6 +531,13 @@ pub const names = [_][]const u8{
     // CSS Shadow Parts 1: any element's.
                 "exportparts",
     "part",
+
+    // Event handler content attributes that are neither a GlobalEventHandlers nor a WindowEventHandlers member: Element's
+    // own, a media element's, an SVG animation element's, and the body's of three other specifications. Trusted Types has
+    // data for each of them on any element (dom.trusted_types checks that none is missing here).
+                           "onbegin",                         "onencrypted",              "onend",                "onfullscreenchange",
+    "onfullscreenerror",           "ongamepadconnected",              "ongamepaddisconnected",    "onportalactivate",     "onrepeat",
+    "onwaitingforkey",
 };
 
 /// HTML "adjust foreign attributes": the names the parser puts in a

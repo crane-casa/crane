@@ -128,6 +128,43 @@ test "on every element, each attribute is written by the direct writer as the ge
     try testing.expect(direct > (html_names.len + svg_names.len) * 50);
 }
 
+/// Every event handler IDL attribute's name of the interfaces an element can have, as dom.trusted_types collects them for
+/// "get Trusted Type data for attribute": the names of the static table are not all of them.
+const handler_names = blk: {
+    @setEvalBranchQuota(200_000);
+    var names: []const []const u8 = &.{};
+    for (.{
+        interfaces.HTMLElement,
+        interfaces.Element,
+        interfaces.HTMLBodyElement,
+        interfaces.HTMLMediaElement,
+        interfaces.SVGAnimationElement,
+    }) |Interface| {
+        for (Interface.Meta.properties) |property| {
+            const name: []const u8 = property[0];
+            if (name.len > 2 and std.mem.startsWith(u8, name, "on")) names = names ++ .{name};
+        }
+    }
+    break :blk names;
+};
+
+test "every event handler's name is left alone, whichever interface has it: setAttribute asks Trusted Types about each" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const element = try page.add(page.html, html_namespace, "div");
+    var written: usize = 0;
+    for (handler_names) |name| {
+        // The data is any element's: "attribute is the name of an event handler content attribute".
+        try testing.expect(dom.trusted_types.dataForAttribute(html_namespace, "div", name, null) != null);
+        if (!writes(element, name, "v")) continue;
+        std.debug.print("setAttribute(\"{s}\") is written with Trusted Types not asked\n", .{name});
+        written += 1;
+    }
+    try testing.expect(handler_names.len > 100);
+    try testing.expectEqual(@as(usize, 0), written);
+}
+
 test "a name that is no attribute's, or has a letter to lowercase, is left alone" {
     var page: Page = undefined;
     try page.open(testing.allocator);
