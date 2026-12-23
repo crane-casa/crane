@@ -2874,8 +2874,9 @@ pub fn call_elementFromPoint(instance: *runtime.Instance, x: f64, y: f64) anyerr
 /// element of its name, a name that is none of HTML's tag names exactly as written, and a document that is not HTML,
 /// which prepares nothing. In line where it is asked: its answer is two words, which a call hands over in memory, written
 /// one by one and read back as one.
-pub inline fn direct_createElement(document: *const NodeBase, tag: @import("dom").CallText.HtmlTag) error{AskGeneric}!*NodeBase {
-    return @import("dom").prepared_elements.make(document, @backingInt(tag)) orelse error.AskGeneric;
+pub inline fn direct_createElement(document: *const NodeBase, name: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
+    const tag = name.htmlTag(@import("html_core").tag_name_intern.htmlTagPlace) orelse return error.AskGeneric;
+    return @import("dom").prepared_elements.make(document, tag) orelse error.AskGeneric;
 }
 
 /// Operation: createElement

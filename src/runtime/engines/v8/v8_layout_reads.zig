@@ -229,13 +229,6 @@ pub fn Reads(comptime moved: ?Moved) type {
             return @truncate(receiver);
         }
 
-        /// Argument `index`, which the call passed, by its compressed address (as `receiverAddress`); a Smi's own word, which is no
-        /// heap object's, for one.
-        pub inline fn argumentAddress(info: *const FunctionCallbackInfo, comptime index: c_int) u32 {
-            if (comptime compared) agree(argumentAt(info, index) != null, @src());
-            return @truncate(frameOf(info)[first_argument_index + index]);
-        }
-
         /// The context V8 had in its context register as it made the frame, by its compressed address (as `receiverAddress`):
         /// the realm's own context for a function V8's builtins call; for one the optimizing compiler calls in place, the
         /// calling function's - a closure's, when it has one (js-call-reducer.cc ReduceCallApiFunction leaves the call its

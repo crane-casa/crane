@@ -878,12 +878,6 @@ pub const NodeBase = extern struct {
         return self.registeredInstance() orelse deadNode();
     }
 
-    /// `instance` of a node its caller has just made: the word is read as what was written there, with nothing asked of it.
-    pub inline fn instanceOfNew(self: *const NodeBase) *runtime.Instance {
-        if (builtin.mode == .debug) invariant.assert(self.registeredInstance() != null, @src());
-        return @as(*const *runtime.Instance, @ptrCast(&self.owner)).*;
-    }
-
     fn deadNode() noreturn {
         @branchHint(.cold);
         @panic("NodeBase.instance: the node is not registered (released by its teardown, or not made yet) - code that holds a live node was handed a dead one");

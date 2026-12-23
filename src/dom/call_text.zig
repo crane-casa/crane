@@ -109,9 +109,6 @@ pub const CallText = extern struct {
     const tag_unasked: u8 = 0xfe;
     /// The most tag names there can be.
     pub const max_tags = tag_unasked;
-    /// A place among HTML's tag names (html_core.tag_name_intern.html_tag_names): what a direct member that makes an element of
-    /// a name is given of it.
-    pub const HtmlTag = enum(u8) { _ };
 
     /// `text` with nothing known of it but what its bytes are.
     pub inline fn about(text: []const u8) CallText {

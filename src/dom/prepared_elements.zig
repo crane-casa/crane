@@ -48,7 +48,6 @@ const interfaces = @import("interfaces");
 const custom_elements = @import("custom_elements.zig");
 const inspector_probes = @import("inspector_probes.zig");
 const instance_bridge = @import("instance_bridge.zig");
-const CallText = @import("call_text.zig").CallText;
 const ElementData = @import("element_data.zig").ElementData;
 const node_base = @import("node_base.zig");
 const plain_teardown = @import("plain_teardown.zig");
@@ -61,8 +60,6 @@ pub const PreparedElements = struct {
     scope: *runtime.BrowserScope,
     bridge: *instance_bridge.Bridge,
     counts: *refcount.DocumentCounts,
-    /// The document's.
-    realm: runtime.Context,
     /// By the tag's place among HTML's tag names (html_core.tag_name_intern.html_tag_names): null for one the document
     /// made no element of, or whose elements are more than their State.
     of_tag: []?*const Prepared,
@@ -89,7 +86,6 @@ pub const PreparedElements = struct {
             .scope = scope,
             .bridge = bridge,
             .counts = refcount.documentCounts(document).?,
-            .realm = document.ctx,
             .of_tag = of_tag,
             .field = field,
             .next = bridge.prepared,
@@ -142,7 +138,7 @@ pub const Prepared = struct {
     state: *const anyopaque,
     state_bytes: usize,
     /// `another` for the interface: called for the elements whose State is not as large as most are (`make`).
-    copy: *const fn (prepared: *const Prepared, elements: *const PreparedElements, document: *const NodeBase) ?*NodeBase,
+    copy: *const fn (prepared: *const Prepared, document: *const NodeBase) ?*NodeBase,
     /// An Instance of the interface in storage of the heap's, its State zero; null without memory.
     fresh: *const fn (slab: *runtime.SlabAllocator) ?*runtime.Instance,
     destroy: *const fn (allocator: std.mem.Allocator, prepared: *const Prepared) void,
@@ -282,8 +278,8 @@ fn Like(comptime Interface: type) type {
             allocator.destroy(image);
         }
 
-        fn copy(prepared: *const Prepared, elements: *const PreparedElements, document: *const NodeBase) ?*NodeBase {
-            return another(State, prepared, elements, document);
+        fn copy(prepared: *const Prepared, document: *const NodeBase) ?*NodeBase {
+            return another(State, prepared, document);
         }
 
         fn fresh(slab: *runtime.SlabAllocator) ?*runtime.Instance {
@@ -296,9 +292,9 @@ fn Like(comptime Interface: type) type {
 /// keeps it. As "create an element" leaves it: the root of a detached tree, held by its creator's reference - and in no
 /// figure yet, which is the caller's to do, once for as many as it makes (`make`). Null without memory. `State` is the
 /// interface's, or another of its size: it is copied as bytes, and a node's NodeBase is at one place in every State.
-inline fn another(comptime State: type, prepared: *const Prepared, elements: *const PreparedElements, document: *const NodeBase) ?*NodeBase {
+inline fn another(comptime State: type, prepared: *const Prepared, document: *const NodeBase) ?*NodeBase {
     const instance = prepared.storage.take(State) orelse prepared.fresh(prepared.storage.slab) orelse return null;
-    instance.ctx = elements.realm;
+    instance.ctx = document.instance().ctx;
     const Bytes = [@sizeOf(State)]u8;
     @as(*Bytes, @ptrCast(instance.state)).* = @as(*const Bytes, @ptrCast(prepared.state)).*;
     const node = node_base.ofState(instance.state);
@@ -325,13 +321,7 @@ inline fn fieldOf(document: *const NodeBase) *?*PreparedElements {
 /// DevTools agent of its Browser records each new node (inspector_probes.recordsNewNodes).
 pub inline fn of(document: *const NodeBase) ?*const PreparedElements {
     const elements = fieldOf(document).* orelse return null;
-    // The document's Instance is asked for only where there is an agent to ask.
-    return if (inspector_probes.active() and inspector_probes.recordsNewNodes(document.instance())) null else elements;
-}
-
-/// The tag `name` is, or null when it is none of HTML's tag names, exactly as written.
-pub inline fn tagOf(name: *CallText) ?CallText.HtmlTag {
-    return @fromBackingInt(name.htmlTag(@import("html_core").tag_name_intern.htmlTagPlace) orelse return null);
+    return if (inspector_probes.recordsNewNodes(document.instance())) null else elements;
 }
 
 /// What an element of the tag whose place is `tag` is copied from, or null when the document has made none of it, or its
@@ -346,7 +336,7 @@ pub inline fn forTag(elements: *const PreparedElements, tag: u8) ?*const Prepare
 pub inline fn make(document: *const NodeBase, tag: u8) ?*NodeBase {
     const elements = of(document) orelse return null;
     const prepared = forTag(elements, tag) orelse return null;
-    const node = (if (prepared.state_bytes == @sizeOf(MostStates)) another(MostStates, prepared, elements, document) else prepared.copy(prepared, elements, document)) orelse return null;
+    const node = (if (prepared.state_bytes == @sizeOf(MostStates)) another(MostStates, prepared, document) else prepared.copy(prepared, document)) orelse return null;
     instance_bridge.registerMade(elements.bridge, elements.scope, prepared.bytes);
     refcount.detachedNodeMade(elements.counts);
     return node;
@@ -429,7 +419,6 @@ pub fn opened(scope: *runtime.BrowserScope) usize {
 fn audit(node: *const NodeBase, document: *const NodeBase) void {
     invariant.assert(plain_teardown.isAsMade(node), @src());
     invariant.assert(node.documentInstance() == document.instance() and node.documentIsLive() and !inspector_probes.recordsNewNodes(document.instance()), @src());
-    invariant.assert(node.instance().ctx == document.instance().ctx, @src());
     // Step 3 of createElement, "flatten element creation options": the document's registry; and the custom element
     // definition "create an element" looks up in it, for a name that is no custom element's. A registry that is gone reads
     // as none through the document, as from an element that has none.

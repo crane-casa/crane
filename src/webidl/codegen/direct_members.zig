@@ -17,13 +17,12 @@
 //!
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first.
 //!
-//! An operation that MAKES an element from a name says so (`makes`), and declares
+//! An operation that MAKES a node from a name says so (`makes`), and declares
 //!
-//!     fn (node: *const NodeBase, tag: dom.CallText.HtmlTag) error{AskGeneric}!*NodeBase
+//!     fn (node: *const NodeBase, text: *dom.CallText) error{AskGeneric}!*NodeBase
 //!
-//! which answers the node it made, or `error.AskGeneric` with nothing made. A name that is none of HTML's tag names, exactly
-//! as written, is the generic callback's, and so is a call that passes any of its other, optional arguments: the function is
-//! not asked. The binding gives the node its wrapper as the
+//! which answers the node it made, or `error.AskGeneric` with nothing made. Its other arguments are optional ones, and a
+//! call that passes any is the generic callback's: the function is not asked. The binding gives the node its wrapper as the
 //! call's last step.
 //!
 //! A WRITER (lane ins653, GitHub #653) takes `node: *NodeBase`: it changes its node, where nothing is told of the change - no

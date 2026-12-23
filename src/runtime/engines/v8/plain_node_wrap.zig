@@ -157,8 +157,6 @@ pub const Table = struct {
 
     /// Asked no more: out of its agent's list. Its handles stay until `close`.
     fn leave(self: *Table) void {
-        // The last element made may have been this realm's (direct_members.Made names the table).
-        if (self.isolate) |isolate| forgetMade(isolate);
         self.isolate = null;
         var link = &self.registry.open_tables;
         while (link.*) |table| : (link = &table.next_open) if (table == self) {
@@ -174,12 +172,6 @@ pub const Table = struct {
         while (registry.open_tables) |table| table.leave();
     }
 };
-
-/// The next member that makes an element asks its frame's words again (ffi.LastCall.Made): the node or the table the last one
-/// named goes.
-pub fn forgetMade(isolate: *ffi.Isolate) void {
-    if (ffi.v8_Isolate_LastCall(isolate)) |last| last.made = .{};
-}
 
 /// `realm`'s table while it is open: the realm is attached, in its agent's map
 /// and `isolate`'s, and some interface's wrapper is a copy in it.

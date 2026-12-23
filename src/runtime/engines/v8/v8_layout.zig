@@ -27,7 +27,6 @@ pub const isolateData = reads.isolateData;
 pub const setIsolateData = reads.setIsolateData;
 pub const receiverAddress = reads.receiverAddress;
 pub const contextAddress = reads.contextAddress;
-pub const argumentAddress = reads.argumentAddress;
 pub const receiverNodeSlot = reads.receiverNodeSlot;
 pub const smiArgument = reads.smiArgument;
 pub const heapObjectArgument = reads.heapObjectArgument;

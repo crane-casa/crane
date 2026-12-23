@@ -5382,24 +5382,15 @@ struct IsolateData {
     /// v8_Isolate_SetArgumentKeys), BORROWED: emptied as each collection
     /// begins, a young one too.
     CraneArgumentKeys* argument_keys = nullptr;
-    /// context_manager's last answers of a call's realm and of its receiver's, and direct_members' of a call that made an
-    /// element (ffi.LastCall): emptied (`forgetLastCall`) as each collection begins and when a context gets or loses a global.
+    /// context_manager's last answers of a call's realm and of its receiver's (ffi.LastCall): emptied (`forgetLastCall`)
+    /// as each collection begins and when a context gets or loses a global.
     struct LastCall {
         uint32_t context = 0;
         uint32_t global = 0;
         void* entry = nullptr;
         void* global_entry = nullptr;
         uint32_t global_context = 0;
-        struct Made {
-            uint32_t receiver = 0;
-            uint32_t context = 0;
-            uint32_t name = 0;
-            uint32_t tag = 0;
-            const void* node = nullptr;
-            void* table = nullptr;
-        } made;
     } last_call;
-    static_assert(sizeof(LastCall) == 64 && offsetof(LastCall, made) == 32, "ffi.zig LastCall says the same");
     uint32_t last_full_epoch = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
