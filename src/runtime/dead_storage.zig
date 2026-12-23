@@ -41,8 +41,9 @@
 //!
 //! A document's nodes go by two more rules (`openFor`; GitHub #758). A collection that found few, beside what waits, came while
 //! the page makes the next of what it dropped, or right after the one that found them all: those few join the others, and what
-//! waits stays. It goes at the first safe point that frees more than an eighth as many, at the first idle turn, or with a
-//! release of memory. And when the page took nearly all that could be issued it wants as many again, and those that were too
+//! waits stays. It goes at the first safe point that frees more than an eighth as many, at the first idle turn, with a
+//! release of memory, or when several collections came one after another and nobody took any or left any between them
+//! (`Busy.collectionOver`): the page does something else now. And when the page took nearly all that could be issued it wants as many again, and those that were too
 //! young are older than any that die now: they are the first of the next period, not the heap's. So a page that draws its rows
 //! again and again asks the heap for next to none, and what waits is never more than what it made in a period and one least age
 //! beside.
@@ -180,6 +181,10 @@ fn StorageOf(comptime Kind: type) type {
         may_order: bool = false,
         /// xorshift64's state; never 0.
         draw: u64,
+        /// Whether a run was begun or a run's worth was left since the last collection was over, and for how many collections in
+        /// a row neither was (`unused`).
+        used: bool = false,
+        unused_for: u8 = 0,
         /// The list it is on while a safe point has something to do with it, and its place there. BORROWED: it outlives this one.
         busy: ?*Busy = null,
         is_busy: bool = false,
@@ -202,6 +207,12 @@ fn StorageOf(comptime Kind: type) type {
                 while (at) |one| : (at = one.next_busy) one.openFor(dead, most);
             }
 
+            /// Others of what `openFor` was told of are about to be freed.
+            pub fn openMore(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| : (at = one.next_busy) one.openMore();
+            }
+
             /// One that keeps nothing is asked no more until its maker makes another: not at the idle turn either, so the memory
             /// of its list, eight bytes for each it once kept, goes here.
             pub fn close(self: *Busy) void {
@@ -210,6 +221,16 @@ fn StorageOf(comptime Kind: type) type {
                     at = one.next_busy;
                     one.close();
                     if (one.waiting() == 0) one.letGo();
+                }
+            }
+
+            /// `close` before `openMore`: one that keeps nothing yet, and has room, may be left some then.
+            pub fn closeForNow(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| {
+                    at = one.next_busy;
+                    one.close();
+                    if (one.waiting() == 0 and one.room_after == 0) one.letGo();
                 }
             }
 
@@ -223,6 +244,20 @@ fn StorageOf(comptime Kind: type) type {
                 var at = self.first;
                 while (at) |one| {
                     at = one.next_busy;
+                    one.giveBack();
+                    if (one.made == 0) one.letGo();
+                }
+            }
+
+            /// A collection is over, a young or a full one, and what it found dead has left here what it leaves. One of these that
+            /// nobody took from or left any in for `unused_most` of them gives the heap all it has: a page that makes such nodes
+            /// no more has no other safe point that would ask. How many its maker made stands, for when those die.
+            pub fn collectionOver(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| {
+                    at = one.next_busy;
+                    if (!one.unused() or one.waiting() == 0) continue;
+                    one.unused_for = 0;
                     one.giveBack();
                     if (one.made == 0) one.letGo();
                 }
@@ -270,6 +305,23 @@ fn StorageOf(comptime Kind: type) type {
             return @intCast(@max(least_age_count, least_age_bytes / (SlabAllocator.slot_bytes + SlabAllocator.stateBlockBytes(self.vtable))));
         }
 
+        /// How many collections in a row what waits stays through with nobody using it. The engine may follow one that found
+        /// them with another at once, a young one with a full one, and a page does other things between two renders; the memory
+        /// of the garbage that eight take to come is more than what waits.
+        pub const unused_most = 8;
+
+        /// Whether nobody used it for the last `unused_most` times that this was asked. What it has now does not say: a page
+        /// that draws the same rows again and again leaves it as it was each time.
+        fn unused(self: *Self) bool {
+            if (self.used) {
+                self.used = false;
+                self.unused_for = 0;
+                return false;
+            }
+            self.unused_for += @intFromBool(self.unused_for < unused_most);
+            return self.unused_for == unused_most;
+        }
+
         /// How many wait, for tests and reports.
         pub fn waiting(self: *const Self) usize {
             return self.issuable() + (self.dead.items.len - self.newest);
@@ -298,6 +350,7 @@ fn StorageOf(comptime Kind: type) type {
         /// object since it left the list of the busy ones asks here: nothing waits in one that did.
         noinline fn startNext(self: *Self) bool {
             if (!self.is_busy) if (self.busy) |busy| busy.join(self);
+            self.used = true;
             if (!self.next_is_drawn) {
                 self.made +|= 1;
                 return false;
@@ -450,6 +503,7 @@ fn StorageOf(comptime Kind: type) type {
                 const places = self.runs.addManyAsSlice(self.allocator, whole - before) catch return;
                 for (places, before..) |*place, run| place.* = @intCast(run);
                 self.newest = whole * run_length;
+                self.used = true;
                 self.putInOrder(self.dead.items[before * run_length .. self.newest]);
             }
             if (!self.next_is_drawn) self.drawNext();
