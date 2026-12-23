@@ -125,3 +125,31 @@ test "an entry that a page adds while the tab leaves it for a page that is shown
         try place.until("document.title === 'b'");
     };
 }
+
+test "an entry that a frame adds while the tab leaves its page is in no history, whether the page is kept or not" {
+    for ([_]usize{ 2, 0 }) |cache| for ([_]bool{ true, false }) |goes_back| {
+        const place = try Place.startWith(&routes, false, .{ .back_forward_cache_size = cache });
+        defer place.stop();
+        errdefer std.debug.print("{s} from a page that is {s}\n", .{ if (goes_back) "Back" else "an address", if (cache == 0) "not kept" else "kept" });
+        try place.show("/a");
+        const tab = place.browser.current_context.?.browsing_context.?.id;
+        try go(place, "framed");
+        try place.run("(frames[0].addEventListener('pagehide', () => frames[0].history.pushState(1, '', '/inner?2')), '')");
+        if (goes_back) {
+            try testing.expect(try place.browser.traverseHistoryByDelta(tab, -1));
+            try place.until("document.title === 'a' && document.readyState === 'complete'");
+            try place.turns(12);
+            try place.expect(where, "/a of 2");
+            try testing.expect(try place.browser.traverseHistoryByDelta(tab, 1));
+        } else {
+            try go(place, "next");
+            try place.turns(12);
+            try place.expect(where, "/next of 3");
+            // One step back is the page that was left.
+            try testing.expect(try place.browser.traverseHistoryByDelta(tab, -1));
+        }
+        try place.until("document.title === 'framed' && document.readyState === 'complete'");
+        try place.turns(4);
+        try place.expect("frames[0].location.pathname + frames[0].location.search", "/inner");
+    };
+}
