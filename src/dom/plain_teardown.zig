@@ -451,7 +451,7 @@ pub const Slice = struct {
     inline fn leaveStorage(self: *Slice, instance: *runtime.Instance) bool {
         if (instance.vtable != self.kept_type) {
             self.kept_type = instance.vtable;
-            self.kept_in = if (self.document_node) |document| @import("prepared_elements.zig").storageForDead(document, instance.vtable) else null;
+            self.kept_in = if (self.document_node) |document| @import("prepared_elements.zig").storageIn(document, instance.vtable) else null;
         }
         const storage = self.kept_in orelse return false;
         return storage.keep(instance);

@@ -1,5 +1,5 @@
 //! The storage of a document's dead nodes is its next copies' (GitHub #758; dom.node_copy Destination.takeDead,
-//! dom.prepared_elements storageForDead).
+//! dom.prepared_elements storageForCopies).
 //!
 //! A page that copies a template's row for each item, puts it somewhere and takes it out again drops as many nodes as it
 //! makes. Each was the heap's again: its block freed, kept waiting among all the others, cleared, and handed out anew, and
@@ -74,11 +74,8 @@ fn engages() !void {
         const source = try script(testing.allocator, round.make);
         defer testing.allocator.free(source);
         errdefer std.debug.print("{s}\n", .{round.what});
-        // The first collection finds nodes of interfaces the document has no storage for, and the next one those it counted.
-        for (0..2) |_| {
-            try testing.expect(try askedOf(scope, page, source) >= copies * round.nodes);
-            try page.run("TestUtils.gc(); TestUtils.gc();");
-        }
+        try testing.expect(try askedOf(scope, page, source) >= copies * round.nodes);
+        try page.run("TestUtils.gc(); TestUtils.gc();");
         for (0..2) |_| {
             try testing.expect(prepared_elements.resting(scope) >= copies * round.nodes * 9 / 10);
             // All but the newest five hundred or so of each interface were written into dead ones.
@@ -90,7 +87,7 @@ fn engages() !void {
     }
 }
 
-test "past the second collection a page that makes and drops copies asks the heap for few" {
+test "past the first collection a page that makes and drops copies asks the heap for few" {
     try h.onFreshThread(engages);
 }
 
@@ -100,10 +97,8 @@ fn aWholeTree() !void {
     const scope = try scopeOf(page);
     // A wrapper for each node, or for none but the root: the tree goes with the last of them.
     const source = "(function () { for (let i = 0; i < 3000; i++) { const p = document.createElement('p'); for (let k = 0; k < 4; k++) p.appendChild(document.createElement('b')); } })();";
-    for (0..2) |_| {
-        _ = try askedOf(scope, page, source);
-        try page.run("TestUtils.gc(); TestUtils.gc();");
-    }
+    _ = try askedOf(scope, page, source);
+    try page.run("TestUtils.gc(); TestUtils.gc();");
     try testing.expect(prepared_elements.resting(scope) >= 5 * copies * 9 / 10);
     const asked = try askedOf(scope, page, source);
     errdefer std.debug.print("asked for {d}\n", .{asked});
@@ -175,10 +170,8 @@ fn staysInItsDocument() !void {
     const scope = try scopeOf(page);
     const here = "(function () { for (let i = 0; i < 3000; i++) row.cloneNode(true).nodeType; })();";
     const there = "(function () { for (let i = 0; i < 3000; i++) inert.importNode(row, true).nodeType; })();";
-    for (0..2) |_| {
-        try page.run(here);
-        try page.run("TestUtils.gc(); TestUtils.gc();");
-    }
+    try page.run(here);
+    try page.run("TestUtils.gc(); TestUtils.gc();");
     const resting = prepared_elements.resting(scope);
     try testing.expect(resting >= 4 * copies * 9 / 10);
     // The other document's copies are the heap's, and leave this one's where it is.

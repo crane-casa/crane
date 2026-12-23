@@ -66,8 +66,8 @@ pub const PreparedElements = struct {
     /// By the tag's place among HTML's tag names (html_core.tag_name_intern.html_tag_names): null for one the document
     /// made no element of, or whose elements are more than their State. Empty before the first (`learn`).
     of_tag: []?*const Prepared = &.{},
-    /// The storage of dead nodes, one for each interface the document prepared elements of, or had a node of that died
-    /// where they leave it (`storageForDead`). OWNED.
+    /// The storage of dead nodes, one for each interface the document prepared elements of, or made copies of
+    /// (`storageForCopies`). OWNED.
     storage: ?*Storage = null,
     /// Those asked for last, by their interface (`recentOf`).
     recent: [recent_storages]?*Storage = @splat(null),
@@ -408,18 +408,24 @@ pub fn closeStorage(scope: *runtime.BrowserScope) void {
 }
 
 /// Where a dead node of `document`, a live Document's node, whose vtable is `vtable` leaves its storage, between `openStorage`
-/// and `closeStorage`; null without memory. The first of an interface makes the place, and it stays as it is: nobody
-/// counted how many the document made of it. A document none of whose nodes dies so has none.
-pub fn storageForDead(document: *const NodeBase, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
-    const field = fieldOf(document);
-    const elements = field.* orelse PreparedElements.create(document.instance(), field) orelse return null;
-    return elements.storageOf(vtable) orelse elements.makeStorage(vtable);
+/// and `closeStorage`; null when the document makes none like it that asks here for its storage.
+pub fn storageIn(document: *const NodeBase, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+    const elements = fieldOf(document).* orelse return null;
+    return elements.storageOf(vtable);
 }
 
-/// Where `document`, a live Document's node, keeps the storage of dead nodes (`PreparedElements.storageOf`), for one that makes
-/// nodes in it: null while it has none. Good until script runs, or the event loop turns.
-pub inline fn storagesOf(document: *const NodeBase) ?*PreparedElements {
-    return fieldOf(document).*;
+/// The storage of `document`'s dead nodes of the interface whose vtable is `vtable`, for one who makes copies of such nodes in
+/// it (dom.node_copy) and takes from it for each (`runtime.DeadStorage.take`), which is also how it knows how many the document
+/// makes. The first copy makes it; null without memory. Good until script runs, or the event loop turns.
+pub inline fn storageForCopies(document: *const NodeBase, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+    if (fieldOf(document).*) |elements| if (elements.storageOf(vtable)) |storage| return storage;
+    return makeStorageIn(document, vtable);
+}
+
+noinline fn makeStorageIn(document: *const NodeBase, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+    const field = fieldOf(document);
+    const elements = field.* orelse PreparedElements.create(document.instance(), field) orelse return null;
+    return elements.makeStorage(vtable);
 }
 
 /// Every document of `scope`'s Browser gives the heap the dead elements' storage it has: the event loop has nothing to do.
