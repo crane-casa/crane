@@ -649,7 +649,14 @@ test "an attribute that is a boolean, an integer, a node or a string can be a di
     var reactions = [_]types.ExtendedAttribute{.{ .name = "CEReactions" }};
     const plain: types.Attribute = .{ .name = "a", .idlType = .{ .type = "Node" }, .readonly = true };
     for (result_types) |name| try testing.expectEqual(@as(?[]const u8, null), refusal(plain, name));
-    try testing.expect(refusal(plain, "runtime.JSValue") != null);
+    // An event handler is looked for among its object's listeners.
+    try testing.expect(refusal(plain, "EventHandler") != null);
+    // A value that a script gave the object, `event.detail`, is answered; not one that a step of codegen's keeps for it, nor one that an
+    // operation makes.
+    const detail: types.Attribute = .{ .name = "detail", .idlType = .{ .type = "any" }, .readonly = true };
+    try testing.expectEqual(@as(?[]const u8, null), refusal(detail, "runtime.JSValue"));
+    try testing.expect(refusal(.{ .name = "detail", .idlType = .{ .type = "any" }, .extAttrs = &same_object }, "runtime.JSValue") != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "any" } }, 1) != null);
     try testing.expect(refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .static = true }, "bool") != null);
     try testing.expect(refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &same_object }, "*runtime.Instance") != null);
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "DOMString" }, .extAttrs = &reflect }, "runtime.DOMString"));
@@ -662,7 +669,7 @@ test "a [SameObject] attribute can be a direct member where its value is a node 
     const attributes = [_]types.Attribute{.{ .name = "target", .idlType = .{ .type = "Node" }, .readonly = true, .extAttrs = &same_object }};
     const node: Typed = .{ .answer = "*runtime.Instance" };
     try check("MutationRecord", &attributes, &.{}, &.{.{ .definer = "MutationRecord", .member = "target" }}, node);
-    try testing.expectError(error.DirectMember, check("MutationRecord", &attributes, &.{}, &.{.{ .definer = "MutationRecord", .member = "target" }}, Typed{ .answer = "runtime.JSValue" }));
+    try testing.expectError(error.DirectMember, check("MutationRecord", &attributes, &.{}, &.{.{ .definer = "MutationRecord", .member = "target" }}, Typed{ .answer = "EventHandler" }));
     try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "target" }}, node));
 }
 
@@ -852,10 +859,10 @@ test "an entry is checked against its definer's own member, and one that names n
     };
     const list = [_]Entry{.{ .definer = "Box", .member = "nodeType" }};
     try check("Box", &attributes, &.{}, &list, Typed{ .answer = "u16" });
-    try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &list, Typed{ .answer = "runtime.JSValue" }));
+    try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &list, Typed{ .answer = "EventHandler" }));
     try check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "missing" }}, Typed{ .answer = "u16" });
     // A mixin's member is listed under the mixin, and checked there.
-    try check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "firstElementChild" }}, Typed{ .answer = "runtime.JSValue" });
+    try check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "firstElementChild" }}, Typed{ .answer = "EventHandler" });
     // Another definer's entries are not this one's.
     try check("Box", &attributes, &.{}, &.{.{ .definer = "Other", .member = "missing" }}, Typed{ .answer = "u16" });
 }
