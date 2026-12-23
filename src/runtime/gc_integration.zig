@@ -355,7 +355,8 @@ pub const DeferredTeardown = struct {
     /// Totals for tests and diagnostics.
     queued_total: usize = 0,
     freed_total: usize = 0,
-    /// Of `freed_total`, the nodes `runFreshTrees` freed inside callbacks.
+    /// Nodes freed at a return into a callback's script: by `runFreshTrees`, which are in `freed_total` too, or with the last
+    /// reference to them (dom.refcount_teardown.releaseDead).
     freed_in_callbacks: usize = 0,
     probe: if (builtin.is_test) TeardownProbe else void = if (builtin.is_test) .{} else {}, // a test build's counts and hook (TeardownProbe); void in any other
     /// Nodes a slice frees at most.
