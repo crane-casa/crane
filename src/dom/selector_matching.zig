@@ -27,6 +27,7 @@ const selector = @import("selector");
 const NodeBase = @import("node_base.zig").NodeBase;
 const instance_bridge = @import("instance_bridge.zig");
 const element_data = @import("element_data.zig");
+const work_counts = @import("work_counts.zig");
 const character_data = @import("character_data.zig");
 const attribute_values = @import("attribute_values.zig");
 const attribute_names = @import("attribute_names.zig");
@@ -3513,6 +3514,7 @@ const AttributeOperands = struct {
         };
         self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = attribute.matcher == .Exact };
         self.len += 1;
+        work_counts.add(.operands);
         return &self.entries[self.len - 1];
     }
 };
