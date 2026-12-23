@@ -1,26 +1,26 @@
-//! A controller that frees its signal whole frees it before the signal's own
-//! collected wrapper is finalized: that finalizer must leave whatever takes
-//! the slot in between (lane abortsig1, the integrator's condition).
+//! An object that native code frees whole before its own collected wrapper is
+//! finalized: that finalizer must leave whatever takes the slot in between
+//! (lane abortsig1, the integrator's condition).
 //!
-//! An AbortController owns a signal no wrapper owns, and its teardown now
-//! frees it whole - its destructor chain AND its slab slot
-//! (runtime.Instance.deinit) - where it used to run only the chain and strand
-//! the slot. One case reaches that branch with a wrapper behind the signal:
-//! the controller's wrapper and the signal's die in ONE collection (the
-//! controller's keeps the signal's, and nothing keeps the controller's), the
-//! first pass takes both out of the cache, and the controller's teardown runs
-//! before the signal's - or a walk holds the agent's teardowns and they run
-//! in its release's order. The controller then finds the signal with no
-//! wrapper, frees it, and the slot goes back to the slab, which may hand it to
-//! an object of any type before the finalizer runs. The signal's finalizer
-//! must recognise the slot as no longer the one it was made for (the slot's
-//! generation: wrapper_cache.slotReissued) and touch nothing of the newcomer.
+//! An owner may free a child that no wrapper owns, its destructor chain AND
+//! its slab slot (runtime.Instance.deinit). A child whose wrapper one
+//! collection took with its owner's looks like one: the first pass takes both
+//! out of the cache, and the owner's teardown may run before the child's - or a
+//! walk holds the agent's teardowns and they run in its release's order. The
+//! slot goes back to the slab, which may hand it to an object of any type before
+//! the finalizer runs. The finalizer must recognise the slot as no longer the
+//! one it was made for (the slot's generation: wrapper_cache.slotReissued) and
+//! touch nothing of the newcomer.
+//!
+//! An AbortController was such an owner of its signal. It leaves a signal that
+//! ever had a wrapper to that wrapper's end now (node650, GitHub #650), which is
+//! pinned here too: the owner that frees it is the mock.
 //!
 //! The order is forced: a hold (engine.holdTeardowns) keeps every collected
 //! entry waiting, and the test arranges the list its release pops - the
-//! controller first, then a mock whose teardown takes every free slot before
-//! the signal's (freed_slot.zig) and allocates an impostor AbortSignal, then
-//! the signal's own entry. The impostor takes the signal's slot AND its state
+//! controller first, then a mock whose teardown frees the signal, takes every
+//! free slot before the signal's (freed_slot.zig) and allocates an impostor
+//! AbortSignal, then the signal's own entry. The impostor takes the signal's slot AND its state
 //! block (the lowest free one of its bucket once the controller's is taken:
 //! the scope is the test's own, so only what this test freed can be below it,
 //! the same in every run), so the vtable and state comparisons see the object
@@ -145,8 +145,11 @@ const Impostors = struct {
     /// Whether it took the signal's state block too: then only the slot's
     /// generation tells it from the signal the finalizer was made for.
     same_state: bool = false,
-    /// Whether the slot was free when the mock's teardown ran: the
-    /// controller freed the signal before the signal's own finalizer.
+    /// Whether the signal stood when the mock's teardown ran, after its
+    /// controller's.
+    stood_after_controller: bool = false,
+    /// Whether the slot was free once the mock had freed the signal, before the
+    /// signal's own finalizer.
     slot_free_before_finalizer: bool = false,
     /// Abort algorithms dropped - the impostor torn down.
     dropped: usize = 0,
@@ -178,9 +181,7 @@ const SignalBlock = struct {
 };
 
 /// The free blocks a signal's State would be given before the one the freed
-/// signal had, taken: the controller's own, which its teardown freed too and
-/// which is of the same size class (its State names the signal with its
-/// generation, GitHub #771).
+/// signal had, taken: another freed object's of the same size class.
 const BlocksBefore = struct {
     arena: *runtime.ArenaAllocator,
     taken: [8]*SignalBlock = undefined,
@@ -214,7 +215,7 @@ const BlocksBefore = struct {
 };
 
 /// The mock's teardown: runs after the controller's and before the signal's
-/// finalizer. The signal's slot is made the next the slab issues
+/// finalizer. It frees the signal whole. The signal's slot is made the next the slab issues
 /// (freed_slot.zig, which gives every claimed block back) and its State's
 /// block the next of its bucket, and a new AbortSignal - speaking - takes
 /// both.
@@ -222,6 +223,8 @@ fn impostorDeinit(_: *runtime.Instance) void {
     const target = seen.target.?;
     const page = seen.page.?;
     const scope = runtime.BrowserScope.standalone().?;
+    seen.stood_after_controller = target.alive();
+    if (seen.stood_after_controller) runtime.Instance.deinit(target.instance);
     seen.slot_free_before_finalizer = runtime.SlabAllocator.generationOf(target.instance) == runtime.SlabAllocator.dead_generation;
     // The slot was never given back: no impostor can take it.
     if (!seen.slot_free_before_finalizer) return;
@@ -281,7 +284,7 @@ fn arrange(holds: *v8.wrapper_cache_mod.TeardownHolds, first: *runtime.Instance,
     for (picked, 0..) |entry, k| items[kept + k] = entry orelse return error.EntryNotWaiting;
 }
 
-test "a signal its controller frees whole is left alone by its own pending finalizer, whoever takes the slot" {
+test "an object that its owner frees whole is left alone by its own pending finalizer, whoever takes the slot" {
     var page = try Page.open();
     defer page.close();
     seen = .{ .page = &page };
@@ -310,7 +313,7 @@ test "a signal its controller frees whole is left alone by its own pending final
         defer hold.release();
         page.collect();
         page.collect();
-        // Collected - out of the cache, so the controller sees a signal with
+        // Collected - out of the cache, so an owner sees a signal with
         // no wrapper - and torn down not yet.
         try testing.expect(page.cache.get(controller) == null);
         try testing.expect(page.cache.get(signal) == null);
@@ -322,10 +325,11 @@ test "a signal its controller frees whole is left alone by its own pending final
         try arrange(page.holds(), controller, mock, signal);
     }
 
-    // The controller went, and freed its signal whole before the signal's
-    // finalizer ran.
+    // The controller went, and left its signal to the signal's own end; the
+    // mock freed it whole before that.
     try testing.expect(!controller_made.alive());
     try testing.expect(!mock_made.alive());
+    try testing.expect(seen.stood_after_controller);
     try testing.expect(!seen.allocation_failed);
     try testing.expect(seen.slot_free_before_finalizer);
     // An impostor took the slot: the same type in the same slot with the
