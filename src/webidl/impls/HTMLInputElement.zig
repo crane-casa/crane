@@ -190,7 +190,7 @@ const Registry = runtime.InstanceRegistry(.html_input_element, InternalState);
 pub const InternalState = struct {
     /// The input's insertion and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .adopting = &imageAdoptingSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
@@ -414,12 +414,10 @@ fn radioValueMissing(instance: *runtime.Instance) bool {
     // An empty name has no group (Blink RadioInputType::ValueMissing).
     const name = groupName(instance) orelse return false;
     defer instance.ctx.allocator.free(name);
-    const owner = form_associated.formOwner(instance);
-    const root = form_associated.rootOf(instance);
     var required = false;
-    var node: ?*runtime.Instance = root;
-    while (node) |member| : (node = form_associated.nextInTree(member, root, false)) {
-        if (member != instance and !inSameGroup(instance, name, owner, member)) continue;
+    var owned = form_associated.ownedAs(instance);
+    while (owned.next()) |member| {
+        if (member != instance and !isRadioNamed(member, name)) continue;
         if (getInternal(member)) |state| if (state.checkedness) return false;
         required = required or hasAttribute(member, "required");
     }
@@ -521,7 +519,6 @@ pub fn installHooks() void {
     // (dom.orphan_states, lane orphanleak). Its validity object, made only
     // where an engine traces it, is the collector's.
     dom.orphan_states.installRegistrySweep(Registry);
-    dom.adopting_steps.install(&imageAdoptingSteps);
     dom.document_fetches.install(.{ .discard = discardImageRealm, .prepare_abort = prepareImageAbort, .abort = abortImageDocument });
 }
 
@@ -865,12 +862,17 @@ fn groupName(instance: *runtime.Instance) ?[]u8 {
 /// the same tree, with the same form owner (or none for both) and the same
 /// non-empty name.
 fn inSameGroup(instance: *runtime.Instance, name: []const u8, owner: ?*runtime.Instance, other: *runtime.Instance) bool {
-    if (other == instance or !form_associated.isInput(other)) return false;
-    if (typeOf(other) != .radio) return false;
-    const other_name = groupName(other) orelse return false;
-    defer other.ctx.allocator.free(other_name);
-    if (!std.mem.eql(u8, name, other_name)) return false;
-    return form_associated.formOwner(other) == owner;
+    return other != instance and isRadioNamed(other, name) and form_associated.formOwner(other) == owner;
+}
+
+/// Whether `other` is a radio button named `name`, which is not empty: in the group of one so named if they have one tree and
+/// one form owner, or none.
+fn isRadioNamed(other: *runtime.Instance, name: []const u8) bool {
+    if (!form_associated.isInput(other)) return false;
+    // Its name is asked first: a group is few of a form's controls.
+    const data = dom.element_data.of(other) orelse return false;
+    if (!std.mem.eql(u8, name, dom.element_data.getAttributeValue(data, "name", null))) return false;
+    return typeOf(other) == .radio;
 }
 
 /// "The checkedness state of all the other elements in the same radio
@@ -878,11 +880,9 @@ fn inSameGroup(instance: *runtime.Instance, name: []const u8, owner: ?*runtime.I
 fn uncheckOthersInGroup(instance: *runtime.Instance) void {
     const name = groupName(instance) orelse return;
     defer instance.ctx.allocator.free(name);
-    const owner = form_associated.formOwner(instance);
-    const root = form_associated.rootOf(instance);
-    var node: ?*runtime.Instance = root;
-    while (node) |n| : (node = form_associated.nextInTree(n, root, false)) {
-        if (!inSameGroup(instance, name, owner, n)) continue;
+    var owned = form_associated.ownedAs(instance);
+    while (owned.next()) |n| {
+        if (n == instance or !isRadioNamed(n, name)) continue;
         if (getInternal(n)) |other| other.checkedness = false;
     }
 }
@@ -891,11 +891,9 @@ fn uncheckOthersInGroup(instance: *runtime.Instance) void {
 fn checkedInGroup(instance: *runtime.Instance) ?*runtime.Instance {
     const name = groupName(instance) orelse return null;
     defer instance.ctx.allocator.free(name);
-    const owner = form_associated.formOwner(instance);
-    const root = form_associated.rootOf(instance);
-    var node: ?*runtime.Instance = root;
-    while (node) |n| : (node = form_associated.nextInTree(n, root, false)) {
-        if (!inSameGroup(instance, name, owner, n)) continue;
+    var owned = form_associated.ownedAs(instance);
+    while (owned.next()) |n| {
+        if (n == instance or !isRadioNamed(n, name)) continue;
         if (getInternal(n)) |other| {
             if (other.checkedness) return n;
         }

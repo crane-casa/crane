@@ -621,7 +621,11 @@ layout: Crane never keeps a reported node alive for its report, so by the read a
 freed and its id name nothing (the id's generation: never a node a reused slot holds). A renderer that
 keeps boxes finds a removed node's boxes by the id it kept for them, never through the source, and
 when it cannot tell what a removed child made (freed, with no box of its own) it reads the report as
-`.tree` on the parent. A layout pass is one extent of reads (GitHub #586): the source's optional
+`.tree` on the parent. The page picks how deep it is, so a renderer that goes one call deeper for each
+level of boxes makes none past a depth of its own - html_layout's is 1,024 (GitHub #830) - and an
+element past it answers as one with no box.
+
+A layout pass is one extent of reads (GitHub #586): the source's optional
 `beginPass(document)` and `endPass(document)` bracket it - a renderer calls them only when it lays out
 (never for a read its kept layout answers), before the pass's first read and after its last, once per
 pass, nested only by another document's pass; a source sets both or neither, and a renderer calls

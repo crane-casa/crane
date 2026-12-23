@@ -18,6 +18,8 @@
 //!   of a thread already running (another test's leftovers, the
 //!   many-Browsers variant's busy Browser). A read sums the inherited copies,
 //!   exited ones folded in (tools/perf_bench/perf_event_linux.zig says how).
+//!   On a machine with more than one kind of core it is a counter for each,
+//!   added up, so a count is whole whichever cores the threads ran on.
 //! - macOS: proc_pid_rusage(RUSAGE_INFO_V4) `ri_instructions` of this
 //!   process: SELF-scoped - every thread of the process, and the kernel's
 //!   work for it. macOS's per-thread counts (thread_selfcounts,

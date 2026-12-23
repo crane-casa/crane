@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>New nodes in a page somebody has used</title>
+<!-- dom.create-element, and the first look at parsed nodes, in a page that has what a page gets as a person or an agent uses
+     it, all of it away from the nodes the rows make: a focused element, a popover and a dialog that were shown, styles that
+     were read, a mutation observer on another subtree - and objects that script dropped a moment ago and that still wait for
+     their end, some at every moment of the loop. None of it is a reason for a new node to cost more: the bar is the clean
+     rows', at or below the browsers (lane node650, GitHub #650). -->
+<style>
+  .row { color: rgb(20, 20, 20); }
+</style>
+<script src="../harness.js"></script>
+<body>
+<button id="menu">Menu</button>
+<div id="tip" popover>Tip</div>
+<dialog id="question"><button>Close</button></dialog>
+<ul id="feed"><li class="row">News</li></ul>
+<div id="host"></div>
+<script>
+let used = null;
+// What using the page leaves in it, once.
+function usePage() {
+  if (used) return;
+  if (typeof HTMLElement.prototype.showPopover !== 'function' || typeof HTMLDialogElement !== 'function') throw new perf.Unsupported('popovers and dialogs');
+  const $ = (id) => document.getElementById(id);
+  $('menu').focus();
+  $('tip').showPopover();
+  $('tip').hidePopover();
+  $('question').showModal();
+  $('question').close();
+  const read = getComputedStyle($('feed').firstChild).color;
+  const observer = new MutationObserver((records) => { used.records += records.length; });
+  observer.observe($('feed'), { childList: true, subtree: true, attributes: true, characterData: true });
+  used = { read, observer, records: 0 };
+}
+// One object in 64 operations is dropped unread, so that some always wait.
+perf.add('dom.create-element-used', {
+  ops: 20000,
+  setup() { usePage(); },
+  run(n) {
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      k += document.createElement('div').nodeType;
+      if ((i & 63) === 0) new DOMRect(i, 0, 1, 1);
+    }
+    this.sink = k;
+  },
+});
+// Forty kinds of elements in turn: what an engine keeps of one kind for the next element of it helps none of these for long.
+perf.add('dom.create-element-kinds-used', {
+  ops: 20000,
+  setup() {
+    usePage();
+    this.names = ('div span p a ul ol li h1 h2 h3 section article header footer nav main aside button label input form select option textarea table tr td th tbody ' +
+      'img b i em strong code pre small br hr figure').split(' ');
+  },
+  run(n) {
+    const names = this.names;
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      k += document.createElement(names[i % 40]).nodeType;
+      if ((i & 63) === 0) new DOMRect(i, 0, 1, 1);
+    }
+    this.sink = k;
+  },
+});
+// A thousand parsed elements, and script's first look at each: what a framework does with the markup a server sent.
+perf.add('dom.parse-walk-used', {
+  ops: 20000,
+  setup() {
+    usePage();
+    this.html = '<b></b>'.repeat(1000);
+    this.box = document.getElementById('host').appendChild(document.createElement('div'));
+  },
+  run(n) {
+    const box = this.box;
+    let k = 0;
+    for (let done = 0; done < n; done += 1000) {
+      box.innerHTML = this.html;
+      for (let node = box.firstChild; node !== null; node = node.nextSibling) k++;
+      new DOMRect(done, 0, 1, 1);
+    }
+    this.sink = k;
+  },
+  teardown() { this.box.remove(); },
+});
+</script>

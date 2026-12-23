@@ -82,6 +82,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const ffi = @import("ffi.zig");
+const plain_node_wrap = @import("plain_node_wrap.zig");
 const tombstones = @import("webidl").utils.tombstones;
 const address_map = @import("infra").address_map;
 
@@ -90,6 +91,12 @@ const log = std.log.scoped(.node_wrappers);
 /// -Dv8-wrapper-trace-check: the walk's oracle runs in every major collection's
 /// weak processing (`checkWalk`).
 const wrapper_trace_check = @import("adapter_options").wrapper_trace_check;
+
+/// Whether a registry counts its live wrappers one by one (`Registry.live`),
+/// for the check at the agent's end: Debug builds, which are the ones that
+/// test. Any other build asks the engine for the number when somebody wants it
+/// (`liveCount`), and pays nothing for it at a wrap.
+pub const counts_live = @import("builtin").mode == .debug;
 
 /// engine.NodeWrapperSlot on V8: one `v8::TracedReference<v8::Object>`, whose
 /// one word this is.
@@ -218,10 +225,12 @@ pub const Registry = struct {
     isolate: *ffi.Isolate,
     /// The agent's allocator (its Browser's heap allocator).
     allocator: std.mem.Allocator,
-    /// Wrappers whose anchor holds their slot now.
+    /// Wrappers whose anchor holds their slot now, in the builds that count
+    /// them (`counts_live`).
     live: usize = 0,
     /// Wrappers a young collection dropped whose reference went there and then
-    /// (plain_node_wrap.zig `dropped`), cumulative (diagnostics, tests).
+    /// (plain_node_wrap.zig `dropped`), cumulative (tests: counted in Debug
+    /// builds alone).
     left_in_place: u64 = 0,
     released: std.ArrayListUnmanaged(Released) = .empty,
     /// Inside a full collection's atomic pause, from its marking (the
@@ -242,6 +251,10 @@ pub const Registry = struct {
     /// The agent will run no more script (engine.releaseNodeWrappers): no
     /// node is wrapped from here on.
     ended: bool = false,
+    /// The agent's realms whose nodes are wrapped the short way
+    /// (plain_node_wrap.zig Table), linked through them: BORROWED of their
+    /// caches, each taking its own out. None once `ended` is set.
+    open_tables: ?*plain_node_wrap.Table = null,
     /// Releases a collection could not record (no memory): references kept,
     /// so those trees are freed only at the agent's end. Diagnostics.
     lost_releases: u64 = 0,
@@ -287,6 +300,31 @@ pub const Registry = struct {
     /// keeps every world's wrapper of a node it names (`traceNodeWrapper`).
     /// Null - the walk asks nothing more - while the agent has no world.
     worlds: ?*const @import("protocol_worlds.zig").AgentWorlds = null,
+
+    /// The dead wrapper's reference on `target`, `instance`'s counted object,
+    /// waits for the agent's safe point (`drain`). Inside a collection.
+    pub fn record(self: *Registry, target: *anyopaque, instance: *runtime.Instance) void {
+        self.released.append(self.allocator, .{
+            .target = target,
+            .instance = instance,
+            .generation = runtime.SlabAllocator.generationOf(instance),
+        }) catch {
+            self.lost_releases += 1;
+        };
+    }
+
+    /// `record`, when the list has room for one more; false, and nothing done, when it has none.
+    pub inline fn recordInRoom(self: *Registry, target: *anyopaque, instance: *runtime.Instance) bool {
+        const at = self.released.items.len;
+        if (at == self.released.capacity) return false;
+        self.released.items.len = at + 1;
+        self.released.items.ptr[at] = .{
+            .target = target,
+            .instance = instance,
+            .generation = runtime.SlabAllocator.generationOf(instance),
+        };
+        return true;
+    }
 
     /// Release what the collections recorded - unless a walk holds the
     /// agent's teardowns: its last resume drains (`drainOf`). `at` says
@@ -400,7 +438,7 @@ pub const Registry = struct {
         ffi.v8_NodeWrappers_EndAll(self.isolate, self, &endedCallback);
         while (self.released.pop()) |released| releaseOne(released);
         @import("external_memory.zig").releasesDone(self.isolate);
-        if (self.live != 0) log.err("{d} node wrapper(s) still live after the agent's end", .{self.live});
+        if (counts_live and self.live != 0) log.err("{d} node wrapper(s) still live after the agent's end", .{self.live});
     }
 
     fn deinit(self: *Registry) void {
@@ -461,7 +499,7 @@ fn ensureRegistry(isolate: *ffi.Isolate) error{ OutOfMemory, NoIsolateRecord }!*
     const registry = try alloc.create(Registry);
     errdefer alloc.destroy(registry);
     registry.* = .{ .isolate = isolate, .allocator = alloc, .holds = protocol_agents.teardownHoldsOf(isolate) };
-    if (!ffi.v8_Isolate_SetNodeWrappers(isolate, registry, &collected, &@import("plain_node_wrap.zig").dropped, &drainCallback, &endCallback, &instanceOfSlotC)) return error.NoIsolateRecord;
+    if (!ffi.v8_Isolate_SetNodeWrappers(isolate, registry, &collected, &plain_node_wrap.dropped, &drainCallback, &endCallback, &instanceOfSlotC)) return error.NoIsolateRecord;
     _ = ffi.v8_Isolate_SetNodeWrapperTracing(isolate, &traceAnchor, &traceKeeps, &markedCallback, if (wrapper_trace_check) &checkWalk else null, &traceHolder);
     return registry;
 }
@@ -476,7 +514,7 @@ fn collected(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) void
     const slot: *NodeWrapperSlot = @ptrCast(@alignCast(raw_slot.?));
     const target = runtime.lifetime.targetOfSlot(slot);
     slot.* = .empty;
-    registry.live -= 1;
+    if (counts_live) registry.live -= 1;
     // The node is alive: its wrapper's reference holds it, and a teardown
     // under a live wrapper clears the anchor's slot first.
     if (instanceOfTarget(target)) |instance| {
@@ -484,13 +522,7 @@ fn collected(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) void
         // slab bit, no allocation): a teardown that runs before the drain
         // returns its storage itself, and a wrap meanwhile clears it.
         runtime.instance_lifecycle.markWrapperGone(instance);
-        registry.released.append(registry.allocator, .{
-            .target = target,
-            .instance = instance,
-            .generation = runtime.SlabAllocator.generationOf(instance),
-        }) catch {
-            registry.lost_releases += 1;
-        };
+        registry.record(target, instance);
     } else registry.lost_releases += 1;
 }
 
@@ -499,7 +531,7 @@ fn collected(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) void
 fn endedCallback(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) void {
     const registry: *Registry = @ptrCast(@alignCast(raw_registry.?));
     const slot: *NodeWrapperSlot = @ptrCast(@alignCast(raw_slot.?));
-    registry.live -= 1;
+    if (counts_live) registry.live -= 1;
     endReference(runtime.lifetime.targetOfSlot(slot));
 }
 
@@ -517,6 +549,7 @@ fn endCallback(raw_registry: ?*anyopaque) callconv(.c) void {
     const registry: *Registry = @ptrCast(@alignCast(raw_registry.?));
     const alloc = registry.allocator;
     registry.ended = true;
+    plain_node_wrap.Table.closeAllOf(registry);
     registry.releaseAll();
     registry.deinit();
     alloc.destroy(registry);
@@ -567,7 +600,7 @@ pub fn adopt(isolate: *ffi.Isolate, instance: *runtime.Instance, box: *ffi.Objec
     // which the walk traces only while the node is held
     // (engine.keepWrapperInYoungCollections).
     ffi.v8_NodeWrapper_Attach(isolate, box, @ptrCast(slot), !runtime.lifetime.keepsValues(node));
-    registry.live += 1;
+    if (counts_live) registry.live += 1;
     return .{ .handle = @ptrCast(slot), .box = box };
 }
 
@@ -762,7 +795,9 @@ pub fn nodeDestroyed(instance: *runtime.Instance) void {
     };
     if (isolate == null) log.err("a node wrapper ended with no isolate to sever it in", .{});
     ffi.v8_NodeWrapper_End(isolate, @ptrCast(slot));
-    if (registry) |r| r.live -= 1 else log.err("a node wrapper ended with no registry", .{});
+    if (registry) |r| {
+        if (counts_live) r.live -= 1;
+    } else log.err("a node wrapper ended with no registry", .{});
     if (instanceOfTarget(target)) |node_instance| runtime.instance_lifecycle.markWrapperGone(node_instance);
     runtime.lifetime.wrapperReleased(target);
 }
@@ -1101,6 +1136,7 @@ pub fn walkCountsOfCurrent() struct { walks: u64 = 0, visit_lookups: u64 = 0, ho
 pub fn releaseNodeWrappers(isolate: *ffi.Isolate) void {
     const registry = registryOf(isolate) orelse return;
     registry.ended = true;
+    plain_node_wrap.Table.closeAllOf(registry);
     registry.releaseAll();
     registry.keeps.clearAndFree(registry.allocator);
     registry.keeps_guard.reset();
@@ -1112,6 +1148,11 @@ pub fn releaseNodeWrappers(isolate: *ffi.Isolate) void {
 /// `node_wrappers`).
 pub fn liveCount() usize {
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return 0;
+    if (!counts_live) {
+        var stats: ffi.NodeAnchorStats = .{};
+        ffi.v8_Debug_NodeAnchorStats(isolate, &stats);
+        return @intCast(stats.registered);
+    }
     const registry = registryOf(isolate) orelse return 0;
     return registry.live;
 }

@@ -2,8 +2,8 @@
 //!
 //! `document.getElementById('app')` in a loop passes one String; the V8 adapter keeps such a String's text for the next
 //! call (engines/v8/string_caches.zig). What a member then works out from the text - the number of the attribute value it
-//! is, whether it has an ASCII upper alpha to lowercase, its parse as a selector - is the same each time too, or nearly, so
-//! it is kept with the text, once asked. Blink's String is a StringImpl, which keeps its is-lower-ASCII flag and whether it
+//! is, whether it has an ASCII upper alpha to lowercase, its parse as a selector, its place among HTML's tag names - is the
+//! same each time too, or nearly, so it is kept with the text, once asked. Blink's String is a StringImpl, which keeps its is-lower-ASCII flag and whether it
 //! is the one AtomicString of its text in its header (platform/wtf/text/string_impl.h, hash_and_flags_).
 const std = @import("std");
 const names = @import("names.zig");
@@ -25,11 +25,23 @@ pub const Words = extern struct {
     const each = 0x0101010101010101;
 
     /// The words of the `length` bytes at `text`, `most` or fewer.
+    ///
+    /// Two numbers until the one return: with an answer made at each return, each was two stores side by side that whoever
+    /// kept the words read back in one load, and such a load waits until both stores are in the cache - 95 of the 257 cycles
+    /// of a `getElementById('row-' + i)` (GitHub #551).
     pub inline fn of(text: [*]const u8, length: usize) Words {
-        if (length >= 8) return .{ .first = @bitCast(text[0..8].*), .last = @bitCast(text[length - 8 ..][0..8].*) };
-        if (length >= 4) return .{ .first = @as(u32, @bitCast(text[0..4].*)), .last = @as(u32, @bitCast(text[length - 4 ..][0..4].*)) };
-        if (length == 0) return .{};
-        return .{ .first = @as(u64, text[0]) | @as(u64, text[length / 2]) << 8 | @as(u64, text[length - 1]) << 16 };
+        var first: u64 = 0;
+        var last: u64 = 0;
+        if (length >= 8) {
+            first = @bitCast(text[0..8].*);
+            last = @bitCast(text[length - 8 ..][0..8].*);
+        } else if (length >= 4) {
+            first = @as(u32, @bitCast(text[0..4].*));
+            last = @as(u32, @bitCast(text[length - 4 ..][0..4].*));
+        } else if (length != 0) {
+            first = @as(u64, text[0]) | @as(u64, text[length / 2]) << 8 | @as(u64, text[length - 1]) << 16;
+        }
+        return .{ .first = first, .last = last };
     }
 
     /// `of`, and the bytes copied to `to`. The bytes behind the last one are not touched, on either side.
@@ -94,6 +106,8 @@ pub const CallText = extern struct {
     len: u16,
     case: Case = .unknown,
     attribute_name: AttributeName = .unknown,
+    /// The bytes' place among HTML's tag names (`htmlTag`), `no_tag` when they are none of them, `tag_unasked` until then.
+    html_tag: u8 = tag_unasked,
     /// The bytes of a text of `Words.most` or fewer again; zero for a longer one.
     words: Words = .{},
 
@@ -102,6 +116,11 @@ pub const CallText = extern struct {
     pub const Case = enum(u8) { unknown, no_upper, has_upper };
     pub const AttributeName = enum(u8) { unknown, plain, other };
     pub const Short = Words;
+
+    const no_tag: u8 = 0xff;
+    const tag_unasked: u8 = 0xfe;
+    /// The most tag names there can be.
+    pub const max_tags = tag_unasked;
 
     /// `text` with nothing known of it but what its bytes are.
     pub inline fn about(text: []const u8) CallText {
@@ -130,6 +149,13 @@ pub const CallText = extern struct {
     pub inline fn bytes(self: *const CallText) []const u8 {
         const start: [*]const u8 = @ptrCast(self);
         return (start + @sizeOf(CallText))[0..self.len];
+    }
+
+    /// The bytes' place among HTML's tag names, or null when they are none of them, exactly as written. `placeOf` is the
+    /// table's (html_core.tag_name_intern.htmlTagPlace), asked once a text.
+    pub inline fn htmlTag(self: *CallText, comptime placeOf: fn (name: []const u8) ?u8) ?u8 {
+        if (self.html_tag == tag_unasked) self.html_tag = placeOf(self.bytes()) orelse no_tag;
+        return if (self.html_tag == no_tag) null else self.html_tag;
     }
 
     /// The bytes in ASCII lowercase are the bytes.
@@ -174,6 +200,19 @@ test "a text's bytes are behind it, and its case is read once" {
     var other: Kept = .of("viewBox");
     try testing.expect(!other.text.isLowercase());
     try testing.expectEqual(CallText.Case.has_upper, other.text.case);
+    // Its place among the tag names is asked of the table once too, and none is an answer: a second table is not asked.
+    const tables = struct {
+        fn first(name: []const u8) ?u8 {
+            return if (std.mem.eql(u8, name, "data-id")) 7 else null;
+        }
+        fn second(_: []const u8) ?u8 {
+            return 9;
+        }
+    };
+    try testing.expectEqual(@as(?u8, 7), text.htmlTag(tables.first));
+    try testing.expectEqual(@as(?u8, null), other.text.htmlTag(tables.first));
+    try testing.expectEqual(@as(?u8, 7), text.htmlTag(tables.second));
+    try testing.expectEqual(@as(?u8, null), other.text.htmlTag(tables.second));
     // ASCII lowercase leaves every other letter alone: E with an acute accent is its own.
     var accented: Kept = .of("\xc3\x89");
     try testing.expect(accented.text.isLowercase());
@@ -186,8 +225,8 @@ test "a text's bytes are behind it, and its case is read once" {
         try testing.expectEqual(CallText.AttributeName.other, kept_name.text.attribute_name);
     }
     try testing.expect(text.isPlainAttributeName() and accented.text.isPlainAttributeName());
-    // The adapter keeps one with each text it keeps.
-    try testing.expectEqual(40, @sizeOf(CallText));
+    // The adapter keeps one with each text it keeps: 40 bytes, and 8 for the place among the tag names.
+    try testing.expectEqual(48, @sizeOf(CallText));
 }
 
 test "a short text's words are its bytes, whatever its length" {

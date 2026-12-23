@@ -211,7 +211,7 @@ test "the types that are plain, and the ones that are not" {
         "HTMLMenuElement",         "HTMLModElement",       "HTMLOListElement",        "HTMLParagraphElement", "HTMLPictureElement",
         "HTMLPreElement",          "HTMLQuoteElement",     "HTMLSpanElement",         "HTMLTableElement",     "HTMLTableRowElement",
         "HTMLTableColElement",     "HTMLTableCellElement", "HTMLTableSectionElement", "HTMLTimeElement",      "HTMLUListElement",
-        "HTMLTableCaptionElement",
+        "HTMLTableCaptionElement", "HTMLButtonElement",    "HTMLSelectElement",
     };
     inline for (plain) |name| {
         if (@field(interfaces, name).vtable.plain_teardown == null) {
@@ -219,16 +219,15 @@ test "the types that are plain, and the ones that are not" {
             return error.NotPlain;
         }
     }
-    // Each owns something of its own, or nobody has said that it does not.
+    // Each owns something of its own, or nobody has said that it does not. The last is no node at all, though its level is
+    // one of a node's.
     const chained = .{
-        "Document",          "DocumentFragment",    "ShadowRoot",        "Attr",                  "DocumentType",
-        "CDATASection",      "SVGElement",          "MathMLElement",     "ProcessingInstruction", "HTMLTemplateElement",
-        "HTMLSlotElement",   "HTMLInputElement",    "HTMLFormElement",   "HTMLSelectElement",     "HTMLOptionElement",
-        "HTMLImageElement",  "HTMLScriptElement",   "HTMLStyleElement",  "HTMLLinkElement",       "HTMLIFrameElement",
-        "HTMLCanvasElement", "HTMLTextAreaElement", "HTMLButtonElement", "HTMLVideoElement",      "HTMLAudioElement",
-        "HTMLDialogElement", "HTMLDetailsElement",  "HTMLObjectElement",
-        // No node at all, though its level is one of a node's.
-        "EventTarget",
+        "Document",            "DocumentFragment", "ShadowRoot",       "Attr",                  "DocumentType",
+        "CDATASection",        "SVGElement",       "MathMLElement",    "ProcessingInstruction", "HTMLTemplateElement",
+        "HTMLSlotElement",     "HTMLInputElement", "HTMLFormElement",  "HTMLOptionElement",     "HTMLImageElement",
+        "HTMLScriptElement",   "HTMLStyleElement", "HTMLLinkElement",  "HTMLIFrameElement",     "HTMLCanvasElement",
+        "HTMLTextAreaElement", "HTMLVideoElement", "HTMLAudioElement", "HTMLDialogElement",     "HTMLDetailsElement",
+        "HTMLObjectElement",   "EventTarget",
     };
     inline for (chained) |name| {
         if (@field(interfaces, name).vtable.plain_teardown != null) {
@@ -358,6 +357,32 @@ test "a table whose collections were never read is freed the plain way, one whos
     try testing.expectEqual(@as(usize, 4), freed.nodes);
     try testing.expectEqual(@as(usize, 3), freed.plain);
     _ = rows;
+}
+
+test "a button or a select whose own state was never made is freed the plain way, one that has it through its chain" {
+    var page: Page = undefined;
+    try page.open();
+    defer page.close();
+    const before = page.books();
+    const root = try page.element(null, "div");
+    inline for (.{ interfaces.HTMLButtonElement, interfaces.HTMLSelectElement }, .{ "button", "select" }) |Control, name| {
+        const control = try page.element(null, name);
+        // A root by itself so far, which its creator holds: a child has neither word (`refusedBy`).
+        const of_a_root = Words.initMany(&.{ .counts, .flags });
+        try expectWords(of_a_root, baseOf(control));
+        // Its state is a block of its own from here on, and owns a copy of the message.
+        try Control.call_setCustomValidity(control, str("a message the state owns"));
+        try expectWords(of_a_root.unionWith(only(.object)), baseOf(control));
+        _ = try Page.append(root, control);
+        try expectWords(only(.object), baseOf(control));
+    }
+    // An insertion gives a button nothing. A select keeps that insertion's stamp, in the same block.
+    try expectWords(.empty, baseOf(try page.element(root, "button")));
+    try expectWords(only(.object), baseOf(try page.element(root, "select")));
+    const freed = dom.tree_teardown.freeAllDescendants(baseOf(root), chain);
+    try testing.expectEqual(dom.tree_teardown.Freed{ .nodes = 4, .plain = 1 }, freed);
+    chain(root);
+    try testing.expectEqual(before, page.books());
 }
 
 test "a tree of two documents' nodes: each document lets its own go" {

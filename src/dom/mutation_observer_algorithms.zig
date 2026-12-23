@@ -27,6 +27,7 @@ const MutationObserverInit = dictionaries.MutationObserverInit;
 const engine = @import("engine");
 const observer_registrations = @import("observer_registrations.zig");
 const handles = @import("handles.zig");
+const slot_helpers = @import("slot_helpers.zig");
 const AgentHost = @import("html_core").agent_host.AgentHost;
 
 const log = std.log.scoped(.mutation_observer);
@@ -65,16 +66,14 @@ pub const MutationObserverAgent = struct {
     /// orders the pending observers.
     observer_counter: u64 = 0,
 
-    /// DOM 4.2.2.5: the agent's signal slots, an ordered set of slots. Each
-    /// slot in it has pending activity (engine.keepPlatformObjectAlive) until
-    /// its slotchange event has been fired - Blink keeps the list as traced
-    /// Members - and the generation tells a slot its realm's end freed anyway.
+    /// DOM 4.2.2.5: the agent's signal slots, an ordered set of slots, each of
+    /// which says that it is there (slot_helpers.SlotState.signaled; Blink's
+    /// HTMLSlotElement::slotchange_event_enqueued_): a page that builds a
+    /// thousand components signals thousands before its first microtask
+    /// checkpoint.
     signal_slots: std.ArrayListUnmanaged(SignalSlot) = .empty,
-    /// Membership of `signal_slots` - slot -> its generation - so that
-    /// appending to the set stays constant time however many slots one task
-    /// signals (a page building a thousand components signals thousands
-    /// before its first microtask checkpoint).
-    signal_slot_set: infra.address_map.AddressHashMapUnmanaged(*runtime.Instance, u64) = .empty,
+    /// Keeps them for script until their slotchange is fired (`SignaledSlots`).
+    signaled: SignaledSlots = .{},
 
     /// "Notify mutation observers" runs for this state (`notifyMutationObservers`):
     /// its callbacks hold it. Not idle meanwhile (`isIdle`).
@@ -92,9 +91,9 @@ pub const MutationObserverAgent = struct {
 
     pub fn deinit(self: *MutationObserverAgent) void {
         self.pending_observers.deinit();
-        for (self.signal_slots.items) |*entry| entry.ref.release(entry.slot);
+        for (self.signal_slots.items) |*entry| entry.leave();
+        self.signaled.end();
         self.signal_slots.deinit(self.allocator);
-        self.signal_slot_set.deinit(self.allocator);
     }
 
     /// The agent's host ends, after the agent and its DOM: the storage goes,
@@ -104,7 +103,6 @@ pub const MutationObserverAgent = struct {
     pub fn deinitAfterAgent(self: *MutationObserverAgent) void {
         self.pending_observers.deinit();
         self.signal_slots.deinit(self.allocator);
-        self.signal_slot_set.deinit(self.allocator);
     }
 
     /// Whether the state holds nothing and nothing holds it: no notify
@@ -130,10 +128,11 @@ pub const MutationObserverAgent = struct {
         };
     }
 
-    /// Whether `slot` is in the signal slots.
-    fn isSignaled(self: *const MutationObserverAgent, slot: *runtime.Instance) bool {
-        const generation = self.signal_slot_set.get(slot) orelse return false;
-        return generation == runtime.SlabAllocator.generationOf(slot);
+    /// Slots left the signal slots: what is left of them is what the
+    /// collector is told of.
+    fn stillSignaled(self: *MutationObserverAgent) void {
+        self.signaled.slots = self.signal_slots.items;
+        if (self.signal_slots.items.len == 0) self.signaled.end();
     }
 };
 
@@ -142,12 +141,70 @@ pub const MutationObserverAgent = struct {
 /// slotchange is fired (refcount step 7's missed holder, lane refcount8: the
 /// zombie audit's full sweep found the slotchange taking on a slot whose tree
 /// the counts had called garbage). WebKit keeps the signal slot list as
-/// GCReachableRefs: a counted reference beside the pending-activity keep. A
+/// GCReachableRefs: a counted reference and the wrapper. A
 /// chainless node_holds.CountedRef: the list's items move.
 pub const SignalSlot = struct {
     slot: *runtime.Instance,
     generation: u64,
     ref: @import("node_holds.zig").CountedRef = .{},
+
+    /// Whether the slot is still the one that entered.
+    fn isLive(self: *const SignalSlot) bool {
+        return runtime.SlabAllocator.generationOf(self.slot) == self.generation;
+    }
+
+    /// The slot leaves the set, but keeps its reference: it can be signaled
+    /// again from here on.
+    fn unmark(self: *const SignalSlot) void {
+        if (!self.isLive()) return;
+        const node = @import("instance_bridge.zig").getNodeBase(@ptrCast(self.slot)) orelse return;
+        if (slot_helpers.ownSlotState(node)) |state| state.signaled = false;
+    }
+
+    /// The slot leaves the set for good.
+    fn leave(self: *SignalSlot) void {
+        self.unmark();
+        self.ref.release(self.slot);
+    }
+};
+
+/// What a collection has to know of a list of signal slots while there is any
+/// in it: a stack root (runtime.gc.StackRoot), on the agent's queue from the
+/// first slot to the last one's end, that keeps the wrapper of each slot, with
+/// its tree's, until its slotchange is fired - the event is pending activity,
+/// and what script put on the slot is there when its listener reads it. Blink
+/// keeps the list as traced Members (MutationObserverAgentData::
+/// active_slot_change_list_). Each slot had a keep of its own in the engine's
+/// map before (lane ins653).
+pub const SignaledSlots = struct {
+    /// Set by `begin`.
+    root: runtime.gc.StackRoot = undefined,
+    queue: ?*runtime.gc.DeferredTeardown = null,
+    slots: []const SignalSlot = &.{},
+
+    /// `slots` is the list now: its first slot came, or it moved. `slot` is one of them. An agent with no queue (an
+    /// engine-less test's) has no collector to ask.
+    fn follow(self: *SignaledSlots, slots: []const SignalSlot, slot: *runtime.Instance) void {
+        self.slots = slots;
+        if (self.queue != null) return;
+        const queue = @import("refcount_teardown.zig").queueOf(slot) orelse return;
+        self.root = .{ .trace = trace };
+        queue.pushStackRoot(&self.root);
+        self.queue = queue;
+    }
+
+    fn end(self: *SignaledSlots) void {
+        self.slots = &.{};
+        const queue = self.queue orelse return;
+        queue.removeStackRoot(&self.root);
+        self.queue = null;
+    }
+
+    /// In a collection's atomic pause: read-only, no allocation, no lock.
+    fn trace(root: *runtime.gc.StackRoot, tracer: *engine.Tracer) void {
+        const self: *const SignaledSlots = @fieldParentPtr("root", root);
+        for (self.slots) |*entry| if (entry.isLive()) if (entry.ref.base) |node| @import("wrapper_tracing.zig").traceHeld(node, tracer);
+    }
 };
 
 /// The mutation observer state of the agent `realm` belongs to - the
@@ -236,25 +293,20 @@ fn forgetObserverIn(observer: *runtime.Instance, agent: *MutationObserverAgent) 
 ///
 /// Spec: https://dom.spec.whatwg.org/#signal-a-slot-change
 pub fn signalSlotChange(slot: *runtime.Instance) void {
+    const node = @import("instance_bridge.zig").getNodeBase(@ptrCast(slot)) orelse return;
+    const state = slot_helpers.ownSlotState(node) orelse return;
     const agent = agentOf(slot.ctx) orelse return;
     // Step 1: "Append slot to slot's relevant agent's signal slots." A set:
     // a slot already in it keeps its place.
-    if (!agent.isSignaled(slot)) {
-        const generation = runtime.SlabAllocator.generationOf(slot);
+    if (!state.signaled) {
         agent.signal_slots.ensureUnusedCapacity(agent.allocator, 1) catch return;
         // Until its slotchange is fired, the slot stays alive whatever script
-        // holds - the event is pending activity. Kept first (lane
-        // traceerr1): a slot the engine could not keep is not signaled, as
-        // one the set had no memory for - its release would end another
-        // owner's keep.
-        engine.keepPlatformObjectAliveChecked(slot) catch return;
-        agent.signal_slot_set.put(agent.allocator, slot, generation) catch {
-            engine.releasePlatformObject(slot);
-            return;
-        };
-        var entry: SignalSlot = .{ .slot = slot, .generation = generation };
-        entry.ref.take(slot, @import("instance_bridge.zig").getNodeBase(@ptrCast(slot)));
+        // holds - the event is pending activity.
+        var entry: SignalSlot = .{ .slot = slot, .generation = runtime.SlabAllocator.generationOf(slot) };
+        entry.ref.take(slot, node);
         agent.signal_slots.appendAssumeCapacity(entry);
+        agent.signaled.follow(agent.signal_slots.items, slot);
+        state.signaled = true;
     }
     // Step 2: "Queue a mutation observer microtask."
     queueMutationObserverMicrotask(agent, slot.ctx) catch |err| {
@@ -265,20 +317,21 @@ pub fn signalSlotChange(slot: *runtime.Instance) void {
 /// `slot` is being torn down: take it out of the signal slots, so that
 /// notify cannot reach it, and end the pending activity signaling began.
 pub fn forgetSlot(slot: *runtime.Instance) void {
+    const node = @import("instance_bridge.zig").getNodeBase(@ptrCast(slot)) orelse return;
+    const state = slot_helpers.ownSlotState(node) orelse return;
+    if (!state.signaled) return;
     forEachState(slot.ctx, slot, forgetSlotIn);
+    state.signaled = false;
 }
 
 fn forgetSlotIn(slot: *runtime.Instance, agent: *MutationObserverAgent) void {
-    if (!agent.isSignaled(slot)) return;
-    _ = agent.signal_slot_set.remove(slot);
     for (agent.signal_slots.items, 0..) |entry, i| {
-        if (entry.slot == slot) {
-            var removed = agent.signal_slots.orderedRemove(i);
-            removed.ref.release(slot);
-            break;
-        }
+        if (entry.slot != slot) continue;
+        var removed = agent.signal_slots.orderedRemove(i);
+        removed.ref.release(slot);
+        agent.stillSignaled();
+        return;
     }
-    engine.releasePlatformObject(slot);
 }
 
 /// DOM "notify mutation observers" step 7, for one slot of signalSet: "fire
@@ -289,6 +342,9 @@ fn fireSlotChange(slot: *runtime.Instance) void {
     // DOM unit test's context) there is no listener, and an event made there
     // would have no owner to free it (Instance.releaseIfUnwrapped).
     if (!slot.ctx.hasEngine()) return;
+    // Nor is one made where nobody on its path listens to anything: script
+    // could not tell that it was.
+    if (@import("instance_bridge.zig").getNodeBase(@ptrCast(slot))) |node| if (!mayBeHeard(node)) return;
     const webidl = @import("webidl");
     const event = interfaces.Event.call_constructor(
         slot.ctx,
@@ -300,6 +356,21 @@ fn fireSlotChange(slot: *runtime.Instance) void {
     const generation = runtime.SlabAllocator.generationOf(event);
     defer event.releaseIfUnwrapped(generation);
     _ = @import("fire_event.zig").dispatchTrusted(slot, event) catch {};
+}
+
+/// Whether an event that bubbles from `slot` and is not composed can pass an
+/// object with an event listener, of any type: its path is the tree it is in,
+/// up to its shadow root, or to a Document and on to its Window. A node that is
+/// itself assigned has a slot of another tree for its parent there: then the
+/// dispatch finds out.
+fn mayBeHeard(slot: *NodeBase) bool {
+    var node = slot;
+    while (true) {
+        if (node.eventListeners().view().len != 0) return true;
+        const parent = node.parent_node orelse return node.node_type == NodeBase.DOCUMENT_NODE;
+        if (parent.is_shadow_host) return true;
+        node = parent;
+    }
 }
 
 /// The page of `realm` ends (browser Context.deinit: a host-opened tab's end,
@@ -339,17 +410,15 @@ fn resetPageIn(page: PageOf, agent: *MutationObserverAgent) void {
     }
     var at: usize = 0;
     while (at < agent.signal_slots.items.len) {
-        var entry = agent.signal_slots.items[at];
         // A slot freed meanwhile is the page's to drop too: its realm ended.
-        const live = runtime.SlabAllocator.generationOf(entry.slot) == entry.generation;
-        if (live and !page.holds(entry.slot)) {
+        if (agent.signal_slots.items[at].isLive() and !page.holds(agent.signal_slots.items[at].slot)) {
             at += 1;
             continue;
         }
-        _ = agent.signal_slots.orderedRemove(at);
-        _ = agent.signal_slot_set.remove(entry.slot);
-        entry.ref.release(entry.slot);
+        var entry = agent.signal_slots.orderedRemove(at);
+        entry.leave();
     }
+    agent.stillSignaled();
 }
 
 /// The objects of one page (`resetPage`).
@@ -405,6 +474,7 @@ pub const NewRecord = struct {
 
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
+const rare_data = @import("node_rare_data.zig");
 const RegisteredObserverOptions = @import("registered_observer.zig").RegisteredObserver.Options;
 const attribute_names = @import("attribute_names.zig");
 const attribute_values = @import("attribute_values.zig");
@@ -480,9 +550,11 @@ pub fn isObserved(target: *NodeBase, mutation_type: MutationType, name: ?[]const
     var current: ?*NodeBase = target;
     var visited: usize = 0;
     while (current) |node| : (current = node.parent_node) {
-        var entries = node.registeredObservers();
-        while (entries.next()) |registered| {
-            if (wantsRecord(registered.options, node == target, mutation_type, name, namespace)) return true;
+        if (rare_data.has(node.rare, .registered_observers)) {
+            var entries = node.registeredObservers();
+            while (entries.next()) |registered| {
+                if (wantsRecord(registered.options, node == target, mutation_type, name, namespace)) return true;
+            }
         }
         // A deep target: before climbing further, ask whether any
         // MutationObserver was ever made in its agent. If none was, no node
@@ -509,6 +581,7 @@ pub fn isObserved(target: *NodeBase, mutation_type: MutationType, name: ?[]const
 pub fn observesChildren(parent: *NodeBase, goes: bool) bool {
     var current: ?*NodeBase = parent;
     while (current) |node| : (current = node.parent_node) {
+        if (!rare_data.has(node.rare, .registered_observers)) continue;
         var entries = node.registeredObservers();
         while (entries.next()) |registered| {
             if (goes and registered.options.subtree) return true;
@@ -876,14 +949,20 @@ pub fn notifyMutationObservers(agent: *MutationObserverAgent) !void {
 
     // Step 4: "Let signalSet be a clone of the surrounding agent's signal
     // slots."
-    // Step 5: "Empty the surrounding agent's signal slots."
+    // Step 5: "Empty the surrounding agent's signal slots." The list's memory
+    // goes with this call: the agent outlives every page, and nothing else
+    // would ever return it.
     var signal_set = agent.signal_slots;
     agent.signal_slots = .empty;
-    // Freed, not kept: the agent outlives every page, and nothing else
-    // would ever return the memory.
-    agent.signal_slot_set.clearAndFree(agent.allocator);
+    agent.signaled.end();
     const signal_allocator = agent.allocator;
     defer signal_set.deinit(signal_allocator);
+    // Each is kept until its event has been fired, and can be signaled again
+    // by the first listener.
+    var firing: SignaledSlots = .{};
+    defer firing.end();
+    if (signal_set.items.len != 0) firing.follow(signal_set.items, signal_set.items[0].slot);
+    for (signal_set.items) |*entry| entry.unmark();
 
     // Step 6: "For each mo of notifyList:"
     for (notify_list) |*entry| {
@@ -933,22 +1012,15 @@ pub fn notifyMutationObservers(agent: *MutationObserverAgent) !void {
 
     // Step 7: "For each slot of signalSet: fire an event named slotchange,
     // with its bubbles attribute set to true, at slot."
-    for (signal_set.items) |*entry| {
-        // The set's counted reference ends after the slot's slotchange (or
-        // is forgotten, for a slot freed meanwhile).
-        defer entry.ref.release(entry.slot);
+    for (signal_set.items, 1..) |*entry, fired| {
         // A slot its realm's end freed meanwhile (generation), is skipped.
-        if (runtime.SlabAllocator.generationOf(entry.slot) != entry.generation) continue;
-        fireSlotChange(entry.slot);
-        // Its pending activity ends with its event. The keep is counted, one
-        // per membership of the signal slots: a listener that signaled the
-        // slot again put it back in the (emptied) set with a keep of its own,
-        // which forgetSlot or the next notify ends - so this membership's
-        // ends here either way. (forgetSlot releases only a slot in the set,
-        // and step 5 took every slot here out of it: the two never end the
-        // same keep.)
-        if (runtime.SlabAllocator.generationOf(entry.slot) != entry.generation) continue;
-        engine.releasePlatformObject(entry.slot);
+        if (entry.isLive()) fireSlotChange(entry.slot);
+        // Its pending activity ends with its event, and the reference with it
+        // (or is forgotten, for a slot freed meanwhile). A listener that
+        // signaled the slot again put it back in the (emptied) set with a
+        // reference of its own.
+        firing.slots = signal_set.items[fired..];
+        entry.ref.release(entry.slot);
     }
 }
 

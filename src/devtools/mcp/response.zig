@@ -332,14 +332,6 @@ fn structuredPage(arena: Allocator, session: *Session, page: *Page) !std.json.Va
     return .{ .object = o };
 }
 
-/// `value` copied into `arena` (stringified and parsed again): for a
-/// structuredContent member built over a CDP answer freed before the
-/// response is written.
-pub fn ownJson(arena: Allocator, value: std.json.Value) !std.json.Value {
-    const text = try std.json.Stringify.valueAlloc(arena, value, .{});
-    return std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
-}
-
 /// A JavaScript number as a JSON value: an integer when it is one (as
 /// JSON.stringify writes it), else the shortest decimal.
 pub fn jsNumber(value: f64) std.json.Value {

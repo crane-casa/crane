@@ -25,6 +25,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const infra = @import("infra");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const dom = @import("dom");
@@ -69,6 +70,34 @@ test "up to 8 bytes live in the word; the 9th byte takes an exact block" {
     try expectData(data, .heap, "123456789", 9);
     try data.setData(testing.allocator, "Hi");
     try expectData(data, .in_word, "Hi", 2);
+}
+
+test "every length of short data, ASCII or not, over every other, and from a part of the word itself" {
+    // The word is read from the bytes as two halves that meet or overlap (Data.wordOf), so each length is a case of its own.
+    const texts = [_][]const u8{
+        "",          "a",         "ab",         "abc",        "abcd",       "abcde",        "abcdef",             "abcdefg",      "abcdefgh",
+        "\x00",      "\x00\x00",  "a\x00b\x00", "\x7f",       "\u{e9}",     "a\u{e9}",      "\u{e9}a",            "\u{e9}\u{e9}", "\u{20ac}",
+        "\u{20ac}a", "a\u{20ac}", "\u{1F600}",  "\u{1F600}a", "a\u{1F600}", "abcdef\u{e9}", "\u{1F600}\u{1F600}", "\xED\xA0\x80", "a\xED\xB0\x80",
+    };
+    for (texts) |before| for (texts) |after| {
+        var data_cell: dom.character_data.Cell = .{};
+        const data = data_cell.data();
+        defer data.deinit(testing.allocator);
+        try data.setData(testing.allocator, before);
+        try expectData(data, .in_word, before, @intCast(infra.wtf8.codeUnitLength(before)));
+        try data.setData(testing.allocator, after);
+        try expectData(data, .in_word, after, @intCast(infra.wtf8.codeUnitLength(after)));
+        // Nothing is left behind the end: a copy of the node takes the whole word (Data.copyFrom).
+        for (data.word.bytes[after.len..]) |byte| try testing.expectEqual(@as(u8, 0), byte);
+    };
+    for (0..9) |start| for (start..9) |end| {
+        var data_cell: dom.character_data.Cell = .{};
+        const data = data_cell.data();
+        defer data.deinit(testing.allocator);
+        try data.setData(testing.allocator, "abcdefgh");
+        try data.setData(testing.allocator, data.getData()[start..end]);
+        try expectData(data, .in_word, "abcdefgh"[start..end], @intCast(end - start));
+    };
 }
 
 test "an astral character on the word's edge keeps both lengths exact" {

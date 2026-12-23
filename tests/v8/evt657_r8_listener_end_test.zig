@@ -174,6 +174,18 @@ const Asked = struct {
     }
 };
 
+/// A finalizer armed on an object nothing names. An agent's end collects its
+/// heap only while one is (GitHub #823).
+fn armFinalizer(realm: runtime.Context) !void {
+    const context: *ffi.Context = @ptrCast(@alignCast(realm.engine_ctx.?));
+    const object = ffi.v8_Object_NewWithNullPrototype(context) orelse return error.ObjectCreationFailed;
+    ffi.v8_Global_SetWeakFinalizer(@ptrCast(object), object, null, struct {
+        fn finalize(data: ?*anyopaque, _: usize) callconv(.c) void {
+            ffi.v8_Object_Dispose(@ptrCast(data.?));
+        }
+    }.finalize);
+}
+
 test "an agent's end takes the listener of its promise jobs' exceptions off before it collects" {
     try onThread(struct {
         fn body() anyerror!void {
@@ -183,14 +195,15 @@ test "an agent's end takes the listener of its promise jobs' exceptions off befo
             {
                 errdefer engine.destroyAgent(agent.agent);
                 defer agent.endRealm();
+                try armFinalizer(agent.realm);
                 // While the agent lives V8 tells the listener, and script
                 // sees it.
                 asked.next(agent.agent);
                 try engine.performMicrotaskCheckpoint(agent.agent);
                 try testing.expectEqual(@as(?i32, 1), asked.told);
             }
-            // The end's own first checkpoint, right after the first two
-            // collections it asks for.
+            // The end's own first checkpoint, right after the two collections
+            // it asks for: the finalizer is armed.
             asked.next(agent.agent);
             engine.destroyAgent(agent.agent);
             try testing.expect(asked.collections >= 2);

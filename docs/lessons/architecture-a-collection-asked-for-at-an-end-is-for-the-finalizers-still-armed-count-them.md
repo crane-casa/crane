@@ -1,0 +1,14 @@
+# Architecture: A collection asked for at an end is for the finalizers still armed: count them
+
+**Date**: 2026-12-22
+**Lesson**: Before an isolate is disposed, a full collection does one thing its end does not: it runs the finalizers of weak handles whose objects are dead. Keep a count of the armed ones, and collect only while it is not zero.
+
+**Why**: Everything of V8's own goes with the isolate, collected or not: the heap's pages, the stores of its strings and buffers, and the C++ heap, which runs each object's destructor as it ends. A weak handle's finalizer lets go of memory of the embedder's, which V8 does not know, and V8 runs none of them when it is disposed. So a collection at the end is needed for those - and for nothing else, so for nothing when there are none.
+
+**What Happened**: An agent's end asked for two collections since the first worker ended (`protocol_agents.endAgent`), and V8 makes each request at least two full ones. Each owner that arms a finalizer had meanwhile learned to let go by itself: a wrapper cache frees its records at its realm's end, a promise reaction is dropped with its realm, a module's record with its agent. Nobody looked at the collections again. A debugger's stop on each function that finds a dead object fired in no worker's life, and a console with the collections taken out ran a worker's whole life in 8.74 million instructions instead of 12.78 million, and in 4.1 million cycles instead of 7.4 (GitHub #823).
+
+**Fix**: The isolate's record counts its weak records, up where one is made and down where one is freed, one place each (`countWeakData`, `freeWeakData` in v8_wrapper.cpp). The end runs what is queued and collects only while the count is not zero (`v8_Isolate_RunLastFinalizers`), twice, because a finalizer or a last microtask may arm another. A Debug build collects as it always did, and stops the process if a collection finds something the count did not know: every test that ends an agent holds the count to the collector's answer.
+
+What the other engines do was the first thing to read, and it named the question. Blink's worker disposes its isolate with no collection of V8's heap, as its finalizers are destructors on the C++ heap, which the disposal runs. JavaScriptCore visits every cell with a destructor and marks nothing (`Heap::lastChanceToFinalize`). Gecko collects once. All three finalize at the end; none asks a general collector to find out whether there is anything to finalize.
+
+**Takeaway**: **A forced collection is always for something. Write down for what, and count that thing: when the count is zero the collection is waste, and when the last owner has learned to let go by itself nobody will notice but a profile of the end. Let a Debug build go on collecting, so that the count is proved by every test and not by one.**

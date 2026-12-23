@@ -308,4 +308,61 @@ pub const CSSStyleDeclaration = struct {
     pub fn getSupportedPropertyNames(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]runtime.DOMString {
         return CSSStyleDeclarationImpl.getSupportedPropertyNames(instance, allocator);
     }
+
+    /// This interface's members for an object with no native half (codegen
+    /// held_results.zig; engines/v8 held_objects.zig): functions of the
+    /// platform object it is of.
+    pub const held = struct {
+        pub const held_view = true;
+        pub const Meta = CSSStyleDeclaration.Meta;
+        pub const State = CSSStyleDeclaration.State;
+        pub const implemented = CSSStyleDeclaration.implemented;
+        pub const get_cssText = CSSStyleDeclarationImpl.held_get_cssText;
+        pub const set_cssText = CSSStyleDeclarationImpl.held_set_cssText;
+        pub const get_length = CSSStyleDeclarationImpl.held_get_length;
+        pub const get_parentRule = CSSStyleDeclarationImpl.held_get_parentRule;
+        pub const call_item = CSSStyleDeclarationImpl.held_call_item;
+        pub const call_getPropertyValue = CSSStyleDeclarationImpl.held_call_getPropertyValue;
+        pub const call_getPropertyPriority = CSSStyleDeclarationImpl.held_call_getPropertyPriority;
+        pub const call_setProperty = CSSStyleDeclarationImpl.held_call_setProperty;
+        pub const call_removeProperty = CSSStyleDeclarationImpl.held_call_removeProperty;
+
+        /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
+        /// (bit i = argument i; an attribute setter's value is bit 0).
+        pub const legacy_null_to_empty = .{
+            .{ "call_setProperty", 0b110 },
+        };
+    };
+
+    /// This interface's members for an object with no native half that a node
+    /// keeps (codegen held_results.zig, "Kept objects"; engines/v8
+    /// held_objects.zig): functions of the node.
+    pub const kept = struct {
+        pub const kept_view = true;
+        pub const Meta = CSSStyleDeclaration.Meta;
+        pub const State = CSSStyleDeclaration.State;
+        pub const implemented = CSSStyleDeclaration.implemented;
+        pub const get_cssText = CSSStyleDeclarationImpl.kept_get_cssText;
+        pub const set_cssText = runtime.CEReactions.reacting(CSSStyleDeclarationImpl.kept_set_cssText);
+        pub const get_length = CSSStyleDeclarationImpl.kept_get_length;
+        pub const get_parentRule = CSSStyleDeclarationImpl.kept_get_parentRule;
+        pub const call_item = CSSStyleDeclarationImpl.kept_call_item;
+        pub const call_getPropertyValue = CSSStyleDeclarationImpl.kept_call_getPropertyValue;
+        pub const call_getPropertyPriority = CSSStyleDeclarationImpl.kept_call_getPropertyPriority;
+        pub const call_setProperty = runtime.CEReactions.reacting(CSSStyleDeclarationImpl.kept_call_setProperty);
+        pub const call_removeProperty = runtime.CEReactions.reacting(CSSStyleDeclarationImpl.kept_call_removeProperty);
+
+        /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
+        /// (bit i = argument i; an attribute setter's value is bit 0).
+        pub const legacy_null_to_empty = .{
+            .{ "call_setProperty", 0b110 },
+        };
+
+        /// HTML [CEReactions]: as the interface's `ce_reactions`.
+        pub const ce_reactions = .{
+            "set_cssText",
+            "call_setProperty",
+            "call_removeProperty",
+        };
+    };
 };

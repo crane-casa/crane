@@ -190,14 +190,11 @@ pub const Arguments = struct {
         const again = use == .property_name or self.keys.keys[slot] == key | asked_once;
         const kept = if (again) &self.short[slot] else &self.once[use.argument];
         const characters = layout.flatCharacters(object);
-        const words: Short = if (length <= Short.most) short: {
-            const words: Short = .copy(&kept.room, characters, length);
+        var words: Short = .{};
+        if (length <= Short.most) {
+            words = .copy(&kept.room, characters, length);
             if (!words.isAscii()) return null;
-            break :short words;
-        } else long: {
-            if (!copyAscii(&kept.room, characters[0..length])) return null;
-            break :long .{};
-        };
+        } else if (!copyAscii(&kept.room, characters[0..length])) return null;
         kept.text = .{ .len = @intCast(length), .words = words };
         if (again) self.texts[slot] = &kept.text;
         self.keys.keys[slot] = if (again) key else key | asked_once;

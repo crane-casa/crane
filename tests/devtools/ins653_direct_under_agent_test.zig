@@ -1,5 +1,6 @@
-//! Lane ins653 (GitHub #653): the direct writers - an attribute written or removed, one node put in or taken out, the text
-//! of an element replaced (engines/v8 direct_members.zig) - while a DevTools client has the DOM and CSS agents open, as
+//! Lane ins653 (GitHub #653): the direct writers - an attribute or a class written or removed, a node put in, taken out or put
+//! in the place of another, the text of an element replaced (engines/v8 direct_members.zig) - while a DevTools client has the
+//! DOM and CSS agents open, as
 //! every client that drives a page has for as long as it is attached. They tell the agents themselves, at the points where
 //! "insert", "remove" and "handle attribute changes" do, so:
 //!
@@ -43,6 +44,11 @@ const change =
     \\  p.textContent = 'one'; p.textContent = 'two'; const held = p.firstChild; p.textContent = 'three'; p.firstChild.data = 'four'; p.textContent = ''; p.textContent = 'five';
     \\  document.title = 'one'; document.title = 'two'; document.title = 'three';
     \\  const x = span.firstChild; span.textContent = 'y'; span.textContent = 'z'; held.data = 'nowhere'; x.data = 'nowhere';
+    \\  const made = (name) => document.createElement(name), box = b.appendChild(made('div')), q = made('q'), s = made('s');
+    \\  box.append(q); box.prepend(s); q.before(made('em')); q.after(document.createTextNode('after')); q.replaceWith(made('b')); box.replaceChild(q, s); q.append('in q'); q.remove();
+    \\  const card = made('section'); card.append(made('h3')); card.firstChild.append('title'); card.append('body'); card.id = 'card';
+    \\  box.append(card); card.remove(); box.prepend(card); card.replaceWith(q); s.replaceChildren(card); box.append(s); s.replaceChildren(made('u')); s.replaceChildren();
+    \\  a.classList.add('on'); a.classList.toggle('on'); a.classList.toggle('x', true); a.classList.toggle('x', true); a.classList.remove('x'); card.classList.add('off');
     \\  const host = b.appendChild(document.createElement('div')), root = host.attachShadow({ mode: 'open' });
     \\  const slot = root.appendChild(document.createElement('slot')), named = document.createElement('slot'); named.name = 's'; root.insertBefore(named, slot);
     \\  const u = host.appendChild(document.createElement('u')); u.assignedSlot; u.slot = 's'; u.assignedSlot; u.remove(); slot.assignedNodes();
@@ -143,7 +149,7 @@ test "a write stays direct with DOM.enable and CSS.enable on, and the client is 
         // Five attributes written three times and removed, `id` and three more, of an element told of or not, five times over;
         // then the nodes and the texts.
         errdefer std.log.err("{d} direct writes", .{direct.direct});
-        try testing.expect(direct.direct > 130);
+        try testing.expect(direct.direct > 165);
     }
     for ([_][]const u8{ "childNodeInserted", "childNodeCountUpdated", "childNodeRemoved", "attributeModified", "attributeRemoved", "characterDataModified", "distributedNodesUpdated" }) |event| {
         errdefer std.log.err("no {s}:\n{s}", .{ event, direct.messages.items });

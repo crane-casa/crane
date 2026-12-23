@@ -29,6 +29,7 @@ const test_process = @import("test_process.zig");
 const testing = std.testing;
 const runtime = @import("runtime");
 const protocol = @import("engine");
+const ffi = @import("v8").ffi;
 const interfaces = @import("interfaces");
 
 const WindowHost = struct {
@@ -150,6 +151,19 @@ const Page = struct {
         };
         try protocol.runInRealm(self.realm, Collect.steps, self.agent);
         try protocol.runInRealm(self.realm, Collect.steps, self.agent);
+    }
+
+    /// Young collections, four of them, and what they dropped finalized.
+    fn collectYoung(self: Page) !void {
+        const isolate: *ffi.Isolate = @ptrCast(@alignCast(self.agent));
+        const Collect = struct {
+            fn steps(data: ?*anyopaque) void {
+                ffi.v8_test_Isolate_MinorGC(@ptrCast(@alignCast(data.?)), 4);
+            }
+        };
+        try protocol.runInRealm(self.realm, Collect.steps, self.agent);
+        while (ffi.v8_Platform_PumpMessageLoop(isolate)) {}
+        try protocol.performMicrotaskCheckpoint(self.agent);
     }
 
     /// `which` read natively on `owner`, in the main realm (as
@@ -353,4 +367,53 @@ test "a select's options first read natively while only a world wrapped the sele
         try page.expectMain("globalThis.s = null; 'dropped'", "dropped");
     }
     try testing.expectEqual(@as(usize, 0), leaked_heap_blocks);
+}
+
+// ============================================================================
+// A node's childNodes and children are tied to it by no edge in its own world
+// (engine.TracedSlot.by_walk, lane ins653): the walk of its tree names them.
+// An isolated world's keep their edges, and tie the two wrappers of one list.
+// ============================================================================
+
+const Reader = enum { main, world, both };
+/// What tells one list from another, made for the same node.
+const Told = enum { property, weak_map_key };
+
+/// The scripts `reader` says read `y`'s `which`, make it an object that can be told from another, and keep only `y`: young
+/// and full collections, and each reads that object again.
+fn expectOneObject(comptime which: NativeRead.Which, comptime reader: Reader, comptime told: Told) !void {
+    var leaked_heap_blocks: usize = 0;
+    {
+        const page = try Page.open(&leaked_heap_blocks);
+        defer page.close();
+        try page.expectWorld(comptime makeInWorld(markup_for.of(which)), "made");
+        try page.giveToMain("y", try worldOwner(page));
+        const list = comptime "y." ++ @tagName(which);
+        const tell = comptime switch (told) {
+            .property => list ++ ".mark = 1; 'told'",
+            .weak_map_key => "globalThis.seen = new WeakMap(); seen.set(" ++ list ++ ", 1); 'told'",
+        };
+        const same = comptime switch (told) {
+            .property => list ++ ".mark === 1 ? 'the same' : 'another'",
+            .weak_map_key => "seen.get(" ++ list ++ ") === 1 ? 'the same' : 'another'",
+        };
+        if (reader != .world) try page.expectMain(tell, "told");
+        if (reader != .main) try page.expectWorld(tell, "told");
+        for (0..4) |round| {
+            if (round % 2 == 0) try page.collectYoung() else try page.collect();
+            if (reader != .world) try page.expectMain(same, "the same");
+            if (reader != .main) try page.expectWorld(same, "the same");
+        }
+        try page.expectMain("globalThis.y = null; globalThis.seen = null; 'dropped'", "dropped");
+        try page.expectWorld("globalThis.seen = null; " ++ drop_in_world, "dropped");
+        try page.collect();
+    }
+    try testing.expectEqual(@as(usize, 0), leaked_heap_blocks);
+}
+
+test "a node's lists of children are one object in each world that reads them, through young and full collections, with a property or as a WeakMap's key" {
+    inline for (comptime std.enums.values(NativeRead.Which)) |which| inline for (comptime std.enums.values(Reader)) |reader| inline for (comptime std.enums.values(Told)) |told| {
+        errdefer std.debug.print("{s} read by {s}, told by a {s}\n", .{ @tagName(which), @tagName(reader), @tagName(told) });
+        try expectOneObject(which, reader, told);
+    };
 }

@@ -120,6 +120,8 @@ pub const LifecycleLink = struct {
 /// Document's state, which stays in its 2,048-byte allocation class. Only
 /// the Browser's window agent's thread queues and runs them.
 pub const PendingLifecycleTasks = struct {
+    pub const scope_slot: runtime.BrowserScope.Slot = .pending_lifecycle_tasks;
+
     head: ?*LifecycleLink = null,
 
     pub fn init(_: std.mem.Allocator) PendingLifecycleTasks {
@@ -220,6 +222,11 @@ pub const InternalState = struct {
     /// name this document, and the holds in its detached trees. Kept by
     /// src/dom/refcount.zig, through `countsOf`.
     refcounts: @import("refcount.zig").DocumentCounts = .{},
+
+    /// What the document's next element of a tag is made from
+    /// (dom.prepared_elements; GitHub #650). OWNED; null until "create an
+    /// element" first makes one for script. Reached only through that file.
+    prepared_elements: ?*@import("prepared_elements.zig").PreparedElements = null,
 
     /// The document base URL, parsed, for "encoding-parse a URL"
     /// (dom.encoding_parse): Blink's Document::base_url_ and WebKit's
@@ -707,6 +714,7 @@ pub const InternalState = struct {
         // domindex1: the maps go first, and keep nothing after: a node the
         // rest of this teardown releases is in no reader's answer.
         self.tree_index.deinit();
+        if (self.prepared_elements) |prepared| prepared.destroy();
         if (interaction) |shared| {
             if (shared.top_layer) |layer| {
                 layer.releaseAfterRealmEnded();
@@ -731,8 +739,8 @@ pub const InternalState = struct {
             if (self.dispose_module_loader) |dispose| dispose(loader);
         }
         // Clean up lists (don't own the items, just the list storage)
-        self.ranges.deinit(self.allocator);
-        self.node_iterators.deinit(self.allocator);
+        // Inside a walk of either, nothing may end their document.
+        invariant.assert(self.ranges.walks == null and self.node_iterators.walks == null, @src());
 
         // Free owned strings
         if (self.parsed_base_url) |parsed| {

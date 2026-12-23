@@ -2078,16 +2078,25 @@ fn usedRules(session: *PageSession, contexts: *Contexts, matches: []const dom.st
     }
 }
 
-/// The document's elements, shadow trees' included, in tree order.
+/// The document's elements, shadow trees' included, in tree order. One loop
+/// over a list of what is still to visit, no frame a level (GitHub #796).
 fn collectElements(arena: Allocator, root: *runtime.Instance, out: *std.ArrayList(*runtime.Instance)) !void {
-    const node = dom.instance_bridge.getNodeBase(root) orelse return;
-    var child = node.firstChild();
-    while (child) |c| : (child = c.next_sibling) {
-        if (c.node_type != dom.NodeBase.ELEMENT_NODE) continue;
-        const element = c.registeredInstance() orelse continue;
+    // The parents whose children are still to visit, the next one last: an
+    // element's own children, then those of its shadow root.
+    var parents: std.ArrayList(struct { next: ?*dom.NodeBase }) = .empty;
+    try parents.append(arena, .{ .next = (dom.instance_bridge.getNodeBase(root) orelse return).firstChild() });
+    while (parents.items.len != 0) {
+        const at = &parents.items[parents.items.len - 1];
+        const node = at.next orelse {
+            _ = parents.pop();
+            continue;
+        };
+        at.next = node.next_sibling;
+        if (node.node_type != dom.NodeBase.ELEMENT_NODE) continue;
+        const element = node.registeredInstance() orelse continue;
         try out.append(arena, element);
-        try collectElements(arena, element, out);
-        if (interfaces.Element.get_shadowRoot(element) catch null) |shadow| try collectElements(arena, shadow, out);
+        if (interfaces.Element.get_shadowRoot(element) catch null) |shadow| if (dom.instance_bridge.getNodeBase(shadow)) |base| try parents.append(arena, .{ .next = base.firstChild() });
+        try parents.append(arena, .{ .next = node.firstChild() });
     }
 }
 

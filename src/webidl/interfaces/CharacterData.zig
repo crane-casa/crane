@@ -371,6 +371,9 @@ pub const CharacterData = struct {
     pub const direct_set_data = CharacterDataImpl.direct_set_data;
     pub const direct_previousElementSibling = mixins.NonDocumentTypeChildNode.direct_previousElementSibling;
     pub const direct_nextElementSibling = mixins.NonDocumentTypeChildNode.direct_nextElementSibling;
+    pub const direct_before = mixins.ChildNode.direct_before;
+    pub const direct_after = mixins.ChildNode.direct_after;
+    pub const direct_replaceWith = mixins.ChildNode.direct_replaceWith;
     pub const direct_remove = mixins.ChildNode.direct_remove;
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for

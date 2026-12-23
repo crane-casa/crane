@@ -6,7 +6,9 @@
 //! their strings, looked their privates up in the isolate's registry and set
 //! both properties again: about 5,000 instructions of a ~5,600-instruction
 //! `controller.signal` read on Linux, and as much of every `el.classList`,
-//! `el.dataset` (#563) and `el.style` read.
+//! `el.dataset` (#563) and `el.style` read. (`el.style` has no edge of this
+//! kind since GitHub #764: its object has no instance, and the element holds
+//! it by a cell of the agent's: tests/v8/bst598_kept_objects_test.zig.)
 //!
 //! The edges change nothing a caller sees, so the first test counts what is
 //! drawn (docs/lessons/testing-a-fast-reject-that-only-skips-work-needs-a-
@@ -123,16 +125,21 @@ const Page = struct {
 };
 
 /// A fresh owner (an expression over `doc`) and its [SameObject] attribute.
-const Member = struct { owner: []const u8, attribute: []const u8 };
+const Member = struct {
+    owner: []const u8,
+    attribute: []const u8,
+    /// The edges between the two wrappers: none where the walk of the owner's tree keeps the child
+    /// (engine.TracedSlot.by_walk).
+    edges: u64 = 2,
+};
 
 const members = [_]Member{
     .{ .owner = "new AbortController()", .attribute = "signal" },
     .{ .owner = "doc.createElement('div')", .attribute = "classList" },
     .{ .owner = "doc.createElement('div')", .attribute = "dataset" },
-    .{ .owner = "doc.createElement('div')", .attribute = "style" },
     .{ .owner = "doc.createElement('div')", .attribute = "attributes" },
-    .{ .owner = "doc.createElement('div')", .attribute = "children" },
-    .{ .owner = "doc.createElement('div')", .attribute = "childNodes" },
+    .{ .owner = "doc.createElement('div')", .attribute = "children", .edges = 0 },
+    .{ .owner = "doc.createElement('div')", .attribute = "childNodes", .edges = 0 },
     .{ .owner = "doc.createElement('div')", .attribute = "part" },
 };
 
@@ -148,8 +155,8 @@ test "a [SameObject] attribute read 100 times draws its owner's edge and its chi
             "; for (let k = 1; k < 100; k++) if (owner." ++ member.attribute ++ " !== first) return 'a new child'; return 'ok'; })()", "ok");
         const writes = page.edgeWrites() - before;
         std.debug.print("100 reads of {s}: {d} edge writes\n", .{ member.attribute, writes });
-        // The pair's two edges, each written once.
-        try testing.expectEqual(@as(u64, 2), writes);
+        // The pair's edges, each written once.
+        try testing.expectEqual(member.edges, writes);
     }
 }
 

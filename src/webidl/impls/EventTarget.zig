@@ -1316,6 +1316,8 @@ const NewHandlerValue = union(enum) {
     /// the list's - a function as a traced hold when `traced` (its target's
     /// list is traced: `tracesValues`), a strong one otherwise.
     fn keepIn(self: NewHandlerValue, listener: *Listener, traced: bool) void {
+        // Another function, of which nothing is known (`ScriptCallback`).
+        listener.bits.script = .unknown;
         switch (self) {
             .given => |callback| {
                 if (traced) {
@@ -1566,13 +1568,18 @@ fn deactivateContentAttributeHandler(target: *runtime.Instance, event_type: []co
 /// errors, which can run script that reads this handler again, and that read must find it
 /// settled rather than compile it a second time.
 fn currentHandlerValue(target: *runtime.Instance, event_type: []const u8, world: HandlerWorld) ?HandlerValue {
+    return handlerValueOf(currentHandler(target, event_type, world) orelse return null);
+}
+
+/// `currentHandlerValue` with the listener the value is kept in, a copy.
+fn currentHandler(target: *runtime.Instance, event_type: []const u8, world: HandlerWorld) ?Listener {
     const listeners = listenersOf(target) orelse return null;
     const key = EventTypeKey.of(event_type);
     const index = listeners.indexOfHandlerIn(key, world) orelse return null;
     const listener = listeners.at(index);
     switch (listener.bits.value) {
         .none => return null,
-        .compiled => return handlerValueOf(listener),
+        .compiled => return listener,
         .raw => {
             // Step 3.7.1: null before compilation can report an error and
             // re-enter the getter. Keep the listener and its position. The
@@ -1610,7 +1617,7 @@ fn currentHandlerValue(target: *runtime.Instance, event_type: []const u8, world:
                 },
             }
             // Compilation may have changed the handler (or erased the target).
-            return eventHandlerValue(target, event_type, world);
+            return compiledHandler(target, event_type, world);
         },
     }
 }
@@ -1620,9 +1627,9 @@ fn setHandlerValue(target: *runtime.Instance, event_type: []const u8, value: dom
 }
 
 /// An event handler's compiled value, BORROWED from its listener: the
-/// callback function (the list's hold), which the getter returns. A running
-/// handler holds a value of its own (invokeIdlEventHandler), so
-/// `this.onclick = null` inside one is safe.
+/// callback function (the list's hold), which the getter returns. A call of
+/// the handler reads it before any script runs, and never after
+/// (`callListener`), so `this.onclick = null` inside one is safe.
 const HandlerValue = struct {
     callback: engine.CallbackFunction,
 };
@@ -1633,14 +1640,13 @@ fn handlerValueOf(listener: Listener) HandlerValue {
     };
 }
 
-/// `target`'s event handler's compiled value for `event_type`, for the
-/// getter and for dispatch.
-fn eventHandlerValue(target: *runtime.Instance, event_type: []const u8, world: HandlerWorld) ?HandlerValue {
+/// The listener of `target`'s event handler for `event_type`, when its value
+/// is a compiled one.
+fn compiledHandler(target: *runtime.Instance, event_type: []const u8, world: HandlerWorld) ?Listener {
     const listeners = listenersOf(target) orelse return null;
     const index = listeners.indexOfHandlerIn(EventTypeKey.of(event_type), world) orelse return null;
     const listener = listeners.at(index);
-    if (listener.bits.value != .compiled) return null;
-    return handlerValueOf(listener);
+    return if (listener.bits.value == .compiled) listener else null;
 }
 
 /// The flattened options. `capture` is always resolved; the rest come only from
@@ -1766,7 +1772,7 @@ pub fn direct_removeEventListener(node: *dom_module.NodeBase, @"type": *dom_modu
 /// Operation: dispatchEvent
 /// Spec: https://dom.spec.whatwg.org/#dom-eventtarget-dispatchevent
 pub fn call_dispatchEvent(instance: *runtime.Instance, event: *runtime.Instance) anyerror!bool {
-    return dispatchEventWithTrust(instance, event, false, null, null, dom_module.event_dispatch.DispatchPath.any_world, callerKeepsEvent(instance, event));
+    return dispatchEventWithTrust(instance, event, false, null, null, dom_module.event_dispatch.DispatchPath.any_world, true);
 }
 
 /// Whether the script that calls dispatchEvent(`event`) keeps the event's
@@ -1775,7 +1781,10 @@ pub fn call_dispatchEvent(instance: *runtime.Instance, event: *runtime.Instance)
 /// event_kept). Not an event with no wrapper, which no script passed: native
 /// code dispatches one through this operation (HTMLElement's synthetic
 /// click). Nor an isolated world's script's, which passed its own world's.
+/// Asked before the dispatch's first listener, while the calling script's
+/// realm is still the current one.
 fn callerKeepsEvent(target: *runtime.Instance, event: *runtime.Instance) bool {
+    dom_module.event_listener_list.DispatchCounts.count(target, .keeper_questions);
     if (!engine.hasWrapper(event)) return false;
     if (!worldsActive(target)) return true;
     const caller = engine.currentRealm() orelse return false;
@@ -1820,8 +1829,9 @@ fn dispatchTrustedWithThrows(target: *runtime.Instance, event: *runtime.Instance
 
 /// dispatchEvent()'s steps with isTrusted given: false for script (DOM 2.8
 /// step 2), true when the user agent fires the event.
-/// `event_kept`: ActiveDispatch.event_kept.
-fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, event_kept: bool) anyerror!bool {
+/// `by_script`: script asked for it, whose frame may keep the event's wrapper
+/// (ActiveDispatch.event_kept).
+fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, by_script: bool) anyerror!bool {
     // DOM "fire an event" (a trusted dispatch: the user agent fires the
     // event) step 1: "Let recordingTimingAsTask be the result of calling
     // start recording task time if needed given target's relevant settings
@@ -1852,7 +1862,7 @@ fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance,
     state.is_trusted = trusted;
 
     // Step 3: Return the result of dispatching event to this
-    return dispatchWithThrowFlag(instance, event, state, did_throw, target_override, only_world, event_kept);
+    return dispatchWithThrowFlag(instance, event, state, did_throw, target_override, only_world, by_script);
 }
 
 // ============================================================================
@@ -1881,7 +1891,7 @@ const ListenerPhase = enum { capturing, bubbling };
 /// step 9, which every exit of `dispatchOnPath` runs; a nested dispatch -
 /// another event's, or this one's again from its activation behaviour - has
 /// a frame and a path of its own.
-fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, event_kept: bool) !bool {
+fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, by_script: bool) !bool {
     // Runtime safety off for the declaration only: ReleaseSafe would fill
     // the path's inline items with 0xaa on every dispatch, and `init` writes
     // every field that is read before it is written (the approved form:
@@ -1894,7 +1904,7 @@ fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, st
     // The path's nodes keep their wrappers - and with them the listeners
     // still to be called - while the dispatch runs (refcount step 8), and a
     // `once` listener's callback stays while it is called.
-    var active: ActiveDispatch = .{ .path = &path, .event_kept = event_kept };
+    var active: ActiveDispatch = .{ .path = &path, .event_kept = if (by_script) .unasked else .no };
     active.begin(target);
     defer active.end();
     // Whatever way the dispatch left, the event does not point at this
@@ -2152,6 +2162,9 @@ fn countTypeWordRejects(target: *runtime.Instance, list: ListenerList, key: Even
 /// this is the capturing pass.
 fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, event: *runtime.Instance, state: *EventState, listeners: Listeners, first: Listener, place: listener_list.Cursor, capture: bool, did_throw: ?*bool, event_type: EventTypeKey) void {
     const current_target = item.invocation_target;
+    // The dispatch is about to run its first listener: before that no script
+    // ran, and nothing made the event a wrapper, since script asked for it.
+    if (active.event_kept == .unasked) active.event_kept = if (callerKeepsEvent(current_target, event)) .yes else .no;
     // Step 8 of "invoke": "Let listeners be a clone of event's currentTarget
     // attribute value's event listener list." The clone copies nothing: it
     // is the listeners in the list now, walked by id, and every step below
@@ -2211,13 +2224,7 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
                     callListener(active, item, gone, null, listeners, event, did_throw);
                 } else callListener(active, item, listener, cursor, listeners, event, did_throw);
             },
-            // Whether event handlers are per world here (`HandlerWorld`): one
-            // load for a Browser with no isolated world. A world made while a
-            // listener runs (an automation call served at a debugger pause)
-            // changes nothing for this walk: its handlers are appended, so
-            // the clone holds none of them, and the page's handler is the
-            // first of its name with or without the worlds told apart.
-            .handler => invokeIdlEventHandler(current_target, event, item.invocation_target_in_shadow_tree, did_throw, active.path.only_world, if (worldsActive(current_target)) handlerListenerWorld(listener) else null),
+            .handler => callHandler(active, item, listener, cursor, listeners, event, did_throw),
         }
         if (monitor) |m| reportListenerViolations(m, event, current_target, listener.bits.id, listener.bits.passive, started, blocked_delay);
 
@@ -2301,7 +2308,17 @@ fn detachListener(listeners: Listeners, target: *runtime.Instance, id: ListenerI
 ///
 /// `item` is the path item being invoked, whose target's list `listeners` is.
 /// `place` is where the walk of it read `listener`, with nothing run since;
-/// null for a listener that is in no list any more (`listenerRealm`).
+/// null for a listener that is in no list any more (`listenerRealm`), or that
+/// the walk did not read.
+///
+/// An event handler's listener has the event handler processing algorithm for
+/// its callback (`processEventHandler`), whose first step, the current value of
+/// the event handler, is `callHandler`'s. Everything around the call is the
+/// same for both. The listener's listenerGlobal is the handler function's
+/// realm's global, not the target's: golden rule 2 - Chrome and Safari pass
+/// dom/events/event-global-is-still-set-when-reporting-exception-onerror.html
+/// (window.onerror set to another frame's function sets THAT frame's
+/// window.event), Firefox fails it as Crane did.
 fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, listener: Listener, place: ?listener_list.Cursor, listeners: Listeners, event: *runtime.Instance, did_throw: ?*bool) void {
     const current_target = item.invocation_target;
     const realm = current_target.ctx;
@@ -2317,6 +2334,13 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
     // (`window.event`) - unless invocationTargetInShadowTree, when it keeps
     // the one it has - and step 2.15 restores whatever it was before.
     const listener_realm = found_realm.realm orelse listener.context orelse realm;
+
+    // The event handler processing algorithm step 2: "If callback is null,
+    // then return." A non-callable object - [LegacyTreatNonObjectAsNull]
+    // keeps one - is invoked as nothing (WebIDL "invoke a callback function"
+    // step 4).
+    const is_handler = listener.bits.kind == .handler;
+    if (is_handler and !found_realm.script_function and !engine.isCallable(realm, object)) return;
 
     // An error report reaches the listeners of its throwing script's world
     // only (`skippedForWorld`); every other dispatch is for `any_world`.
@@ -2363,23 +2387,37 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
     }
     defer dom_module.script_timing.leave(timing);
 
+    // The realm found above, for the call to confirm rather than find
+    // again (engine.CallbackInterface.realm; lane evt657 round 3, [ruling
+    // evt657-10]) - only a function realm the engine named, never the
+    // fallback. Step 2.12 ran for it when listenerGlobal is a Window, so
+    // the call's user callback entry point, nested in it, is left out.
+    const timing_recorded = found_realm.realm != null and listener_window != null;
+    // The dispatch keeps its path's nodes with their wrappers through
+    // every collection (dom.event_dispatch.ActiveDispatch), and a
+    // Window's wrapper is its realm's global object: nothing more to keep
+    // for the walk.
+    const this_rooted = node != null or windowOfRealm(realm) == current_target;
+    const arguments_rooted = active.event_kept == .yes;
+    if (is_handler) return processEventHandler(current_target, event, &.{
+        .function = .{ .value = object },
+        .context = listener.context,
+        .realm = found_realm.realm,
+        .timing_recorded = timing_recorded,
+        .script_function = found_realm.script_function,
+        .this_rooted = this_rooted,
+        .arguments_rooted = arguments_rooted,
+        // Step 5 of the event handler processing algorithm.
+        .return_boolean = true,
+    }, did_throw);
     const callback: engine.CallbackInterface = .{
         .object = .{ .value = object },
         .context = listener.context,
-        // The realm found above, for the call to confirm rather than find
-        // again (engine.CallbackInterface.realm; lane evt657 round 3, [ruling
-        // evt657-10]) - only a function realm the engine named, never the
-        // fallback. Step 2.12 ran for it when listenerGlobal is a Window, so
-        // the call's user callback entry point, nested in it, is left out.
         .realm = found_realm.realm,
-        .timing_recorded = found_realm.realm != null and listener_window != null,
+        .timing_recorded = timing_recorded,
         .script_function = found_realm.script_function,
-        // The dispatch keeps its path's nodes with their wrappers through
-        // every collection (dom.event_dispatch.ActiveDispatch), and a
-        // Window's wrapper is its realm's global object: nothing more to keep
-        // for the walk.
-        .this_rooted = node != null or windowOfRealm(realm) == current_target,
-        .arguments_rooted = active.event_kept,
+        .this_rooted = this_rooted,
+        .arguments_rooted = arguments_rooted,
     };
 
     // Step 2.11: call a user object's operation with the listener's callback,
@@ -2421,34 +2459,43 @@ fn skippedForWorld(only_world: u32, listener_realm: runtime.Context) bool {
     return engine.worldOf(listener_realm) != only_world;
 }
 
-/// The event handler processing algorithm (HTML §8.1.8.1) for `instance`'s
-/// event handler for `event`'s type - the callback of the event handler's
-/// listener, run by inner invoke.
-fn invokeIdlEventHandler(instance: *runtime.Instance, event: *runtime.Instance, in_shadow_tree: bool, did_throw: ?*bool, only_world: u32, handler_world: HandlerWorld) void {
+/// The listener of an event handler, reached by inner invoke: the event handler
+/// processing algorithm (HTML §8.1.8.1) step 1, "Let callback be the result of
+/// getting the current value of the event handler given eventTarget and name",
+/// and `callListener` with it. The value is the listener's own
+/// (`storeEventHandler`), read as the walk read it - unless it is still a
+/// content attribute's source, which is compiled here.
+fn callHandler(active: *const ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, listener: Listener, place: listener_list.Cursor, listeners: Listeners, event: *runtime.Instance, did_throw: ?*bool) void {
+    switch (listener.bits.value) {
+        .none => {},
+        .compiled => callListener(active, item, listener, place, listeners, event, did_throw),
+        .raw => {
+            const target = item.invocation_target;
+            const event_type = interfaces.Event.get_type(event) catch return;
+            // Whether event handlers are per world here (`HandlerWorld`): one
+            // load for a Browser with no isolated world. A world made while a
+            // listener runs (an automation call served at a debugger pause)
+            // changes nothing for this walk: its handlers are appended, so
+            // the clone holds none of them, and the page's handler is the
+            // first of its name with or without the worlds told apart.
+            const world: HandlerWorld = if (worldsActive(target)) handlerListenerWorld(listener) else null;
+            // Compiling can report an error, which runs script: the list may
+            // have moved, and the listener with it.
+            const compiled = currentHandler(target, event_type.asSlice(), world) orelse return;
+            callListener(active, item, compiled, null, listeners, event, did_throw);
+        },
+    }
+}
+
+/// The event handler processing algorithm (HTML §8.1.8.1) from its step 3 on,
+/// for `instance`'s event handler for `event`'s type, whose value is
+/// `callback` - what inner invoke step 2.11 calls for the event handler's
+/// listener, everything of steps 2.6 to 2.12 done (`callListener`). `callback`
+/// is BORROWED for the call, which reads it before any script runs and never
+/// after.
+fn processEventHandler(instance: *runtime.Instance, event: *runtime.Instance, callback: *const engine.CallbackFunction, did_throw: ?*bool) void {
     const realm = instance.ctx;
     const event_type_str = interfaces.Event.get_type(event) catch return;
-
-    // Step 1: "Let callback be the result of getting the current value of the
-    // event handler given eventTarget and name." Run a value of our own: the
-    // handler can replace or clear its own attribute, which releases the
-    // map's.
-    // The invoked listener's world's handler (`HandlerWorld`).
-    const value = currentHandlerValue(instance, event_type_str.asSlice(), handler_world) orelse return;
-    const function = engine.retainValue(realm, value.callback.function.value) catch return;
-    const callback: engine.CallbackFunction = .{ .function = function, .context = value.callback.context };
-    defer callback.release();
-
-    // Step 2: "If callback is null, then return." A non-callable object -
-    // [LegacyTreatNonObjectAsNull] keeps one - is invoked as nothing (WebIDL
-    // "invoke a callback function" step 4).
-    if (!engine.isCallable(realm, callback.function.value)) return;
-
-    // An error report reaches the handlers of its throwing script's world
-    // only (`skippedForWorld`): a page's onerror never sees an isolated
-    // world's error.
-    if (only_world != dom_module.event_dispatch.DispatchPath.any_world) {
-        if (skippedForWorld(only_world, associatedRealm(callback.function.value) orelse callback.context orelse realm)) return;
-    }
 
     // Step 3: special error event handling - an ErrorEvent named "error" whose
     // currentTarget is a global (WindowOrWorkerGlobalScope). Brand checks go
@@ -2467,31 +2514,6 @@ fn invokeIdlEventHandler(instance: *runtime.Instance, event: *runtime.Instance, 
     if (special_error_event_handling) error_arguments = ErrorEventArguments.of(event) catch return;
     defer if (special_error_event_handling) error_arguments.deinit(event.ctx.allocator);
 
-    // DOM inner invoke steps 2.9-2.10 and 2.15 for the event handler's
-    // listener. Its listenerGlobal is the handler function's realm's global,
-    // not the target's: golden rule 2 - Chrome and Safari pass
-    // dom/events/event-global-is-still-set-when-reporting-exception-onerror.html
-    // (window.onerror set to another frame's function sets THAT frame's
-    // window.event), Firefox fails it as Crane did. No current event is set
-    // for an invocation target in a shadow tree (step 2.10.2).
-    // Steps 2.6-2.8 as callListener runs them.
-    const listener_realm = associatedRealm(callback.function.value) orelse callback.context orelse realm;
-    const listener_global = realmGlobal(listener_realm);
-    if (!listener_global.runs or !targetGlobalRuns(targetGlobalDocument(instance, nodeOf(instance)), listener_realm)) return;
-    const listener_window = listener_global.window;
-    const handler_window = if (in_shadow_tree) null else listener_window;
-    const previous_event = if (handler_window) |w| dom_module.window_globals.swapCurrentEvent(w, event) else null;
-    defer if (handler_window) |w| {
-        _ = dom_module.window_globals.swapCurrentEvent(w, previous_event);
-    };
-
-    // DOM inner invoke step 2.12 for the event handler's listener (Long
-    // Animation Frames "record timing info for event listener"): its source
-    // location is the handler function's, as Blink's JSEventHandler hands
-    // its listener object to the monitor (GetListenerObject).
-    const timing = if (listener_window != null) dom_module.script_timing.recordTimingInfoForEventListener(listener_realm, event, instance, callback.function.value) else null;
-    defer dom_module.script_timing.leave(timing);
-
     // "If an exception gets thrown by the callback, it will be rethrown,
     // ending these steps. The exception will propagate to the DOM event
     // dispatch logic, which will then report it" - for the global of the
@@ -2508,7 +2530,7 @@ fn invokeIdlEventHandler(instance: *runtime.Instance, event: *runtime.Instance, 
     if (beforeunload) {
         const completion = callbacks.call.OnBeforeUnloadEventHandlerNonNull.invoke(
             realm,
-            &callback,
+            callback,
             .{ .value = .{ .instance = instance } },
             .{ .event = event },
             behavior,
@@ -2549,9 +2571,9 @@ fn invokeIdlEventHandler(instance: *runtime.Instance, event: *runtime.Instance, 
     const this_arg: engine.CallbackThis = .{ .value = .{ .instance = instance } };
     const allocator = event.ctx.allocator;
     const returned = (if (special_error_event_handling)
-        callbacks.call.OnErrorEventHandlerNonNull.invoke(realm, &callback, this_arg, error_arguments.args(), behavior, allocator)
+        callbacks.call.OnErrorEventHandlerNonNull.invoke(realm, callback, this_arg, error_arguments.args(), behavior, allocator)
     else
-        callbacks.call.EventHandlerNonNull.invoke(realm, &callback, this_arg, .{ .event = event }, behavior, allocator)) catch |err| {
+        callbacks.call.EventHandlerNonNull.invoke(realm, callback, this_arg, .{ .event = event }, behavior, allocator)) catch |err| {
         log.debug("event handler not invoked: {}", .{err});
         return;
     };
@@ -2569,11 +2591,14 @@ fn invokeIdlEventHandler(instance: *runtime.Instance, event: *runtime.Instance, 
     // Otherwise only an exact true (special error handling) or an exact
     // false (everything else) cancels - through preventDefault's "set the
     // canceled flag", which respects cancelable and the passive listener
-    // flag, as Blink's and WebKit's handlers do.
-    if (engine.typeOf(realm, return_value.value) != .boolean) return;
-    if (engine.toBoolean(realm, return_value.value) == special_error_event_handling) {
-        interfaces.Event.call_preventDefault(event) catch {};
-    }
+    // flag, as Blink's and WebKit's handlers do. (The call answers an exact
+    // boolean as one: CallbackFunction.return_boolean.)
+    const returned_boolean = switch (return_value.value) {
+        .boolean => |boolean| boolean,
+        .undefined => return,
+        else => if (engine.typeOf(realm, return_value.value) == .boolean) engine.toBoolean(realm, return_value.value) else return,
+    };
+    if (returned_boolean == special_error_event_handling) interfaces.Event.call_preventDefault(event) catch {};
 }
 
 /// The five arguments `onerror` on a global is invoked with: the ErrorEvent's
@@ -2625,14 +2650,6 @@ const ErrorEventArguments = struct {
         self.@"error".release();
     }
 };
-
-/// The realm of `value`, a callback's JavaScript object: its function realm
-/// where the engine knows it exactly, else null (the caller falls back to
-/// the callback context).
-fn associatedRealm(value: runtime.JSValue) ?runtime.Context {
-    if (comptime engine.capabilities.exact_function_realm == .unsupported) return null;
-    return engine.functionRealm(value);
-}
 
 /// `realm`'s global object, when it is a Window.
 fn windowOfRealm(realm: runtime.Context) ?*runtime.Instance {
