@@ -110,12 +110,13 @@ pub const Rest = struct {
     encodes_fragment: bool = false,
 };
 
-/// A url whose text is there already, in one or two pieces: `head`, what another url's text begins with, a "/" if `slash`, and `tail`, each byte
-/// as the serializer writes it.
+/// A url whose text is there already, in up to three pieces, each byte as the serializer writes it: `head`, what another url's text begins with;
+/// the `mark` that `tail` stands behind, a "/", a "?" or a "#", if there is one; `tail`; and `end`, what that other url's text ends with.
 pub const Written = struct {
     head: []const u8 = "",
-    slash: bool = false,
+    mark: ?u8 = null,
     tail: []const u8,
+    end: []const u8 = "",
     at: Places,
     /// Of a domain or an opaque host the kind alone: its name is the text's.
     host: ?Host,
@@ -126,13 +127,15 @@ pub const Written = struct {
     has_fragment: bool,
 
     inline fn length(self: *const Written) usize {
-        return self.head.len + @intFromBool(self.slash) + self.tail.len;
+        return self.head.len + @intFromBool(self.mark != null) + self.tail.len + self.end.len;
     }
 
     inline fn write(self: *const Written, to: []u8) void {
         @memcpy(to[0..self.head.len], self.head);
-        if (self.slash) to[self.head.len] = '/';
-        @memcpy(to[self.head.len + @intFromBool(self.slash) ..], self.tail);
+        if (self.mark) |mark| to[self.head.len] = mark;
+        const at = self.head.len + @intFromBool(self.mark != null);
+        @memcpy(to[at..][0..self.tail.len], self.tail);
+        @memcpy(to[at + self.tail.len ..], self.end);
     }
 
     /// Its text alone: OWNED by `allocator`.
@@ -378,14 +381,14 @@ pub const URLRecord = struct {
         if (of.path == .segments) {
             const segments = of.path.segments;
             for (segments.before, placed[0..segments.before.len]) |segment, *place| place.* = text[placeIn(of.head, segment)..][0..segment.len];
-            const end = text[length - of.tail.len ..];
-            for (segments.after, placed[segments.before.len..]) |segment, *place| place.* = end[placeIn(of.tail, segment)..][0..segment.len];
+            const tail = text[length - of.end.len - of.tail.len ..];
+            for (segments.after, placed[segments.before.len..]) |segment, *place| place.* = tail[placeIn(of.tail, segment)..][0..segment.len];
         }
         out.set(of, memory, text, placed, allocator);
     }
 
     /// The record of a url that is written already, to `out`, with nothing copied: its text is `of.tail` and its segments are the list that is
-    /// given, BORROWED. It is not deinited, and there is no `head`.
+    /// given, BORROWED. It is not deinited, and there is no other piece.
     pub fn borrow(out: *URLRecord, of: Written) void {
         out.set(of, &.{}, of.tail, if (of.path == .segments) of.path.segments.after else &.{}, undefined);
     }

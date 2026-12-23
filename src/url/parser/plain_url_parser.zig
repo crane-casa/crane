@@ -129,6 +129,67 @@ fn textIn(reading: *Reading, allocator: std.mem.Allocator, given: []const u8, ba
     return try allocator.dupe(u8, record.text);
 }
 
+/// What the pathname, search and hash setters set.
+pub const Part = enum { path, query, fragment };
+
+/// `record` with `part` as `given` is, to `out`, for the setters' steps (basic_url_parser.zig `setPart`). False, and nothing is there, when it is
+/// the state machine's to answer: for a byte that has to be encoded or taken out, and for a path or a query of a URL that is not special.
+pub fn replaceInto(out: *URLRecord, record: *const URLRecord, comptime part: Part, given: []const u8) error{OutOfMemory}!bool {
+    if (part == .path) {
+        // As in `parseInto`.
+        @setRuntimeSafety(false);
+        var reading: Reading = undefined;
+        return replacePathIn(&reading, out, record, given);
+    }
+    const mark: u8 = if (part == .query) '?' else '#';
+    if (part == .query and defaultPort(record.scheme()) == null) return false;
+    for (given) |byte| if (!@field(classes[byte], @tagName(part))) return false;
+    const from = if (part == .query) record.at.query else record.at.fragment;
+    const end = if (part == .query) record.text[record.at.fragment..] else "";
+    var at = record.at;
+    // As long as its places can say, or `copy` refuses it.
+    at.fragment = std.math.lossyCast(u32, if (part == .query) from + 1 + given.len else from);
+    try out.copy(record.allocator, .{
+        .head = record.text[0..from],
+        .mark = mark,
+        .tail = given,
+        .end = end,
+        .at = at,
+        .host = record.host,
+        .port = record.port,
+        .path = if (record.path == .opaque_path) .opaque_path else .{ .segments = .{ .before = record.path.segments.items, .after = &.{} } },
+        .has_query = part == .query or record.has_query,
+        .has_fragment = part == .fragment or record.has_fragment,
+    });
+    return true;
+}
+
+fn replacePathIn(reading: *Reading, out: *URLRecord, record: *const URLRecord, given: []const u8) error{OutOfMemory}!bool {
+    if (record.host == null or defaultPort(record.scheme()) == null) return false;
+    // "Path start state": a "/" before the first segment is none of its own.
+    const first: usize = if (given.len != 0 and (given[0] == '/' or given[0] == '\\')) 1 else 0;
+    reading.input = given;
+    reading.before = &.{};
+    // A "?" and a "#" end no path here: they are encoded.
+    if (!reading.readPath(first, true) or reading.query != given.len or !reading.written) return false;
+    var at = record.at;
+    at.query = std.math.lossyCast(u32, at.path + 1 + (given.len - reading.tail));
+    at.fragment = at.query +| (record.at.fragment - record.at.query);
+    try out.copy(record.allocator, .{
+        .head = record.text[0..record.at.path],
+        .mark = '/',
+        .tail = given[reading.tail..],
+        .end = record.text[record.at.query..],
+        .at = at,
+        .host = record.host,
+        .port = record.port,
+        .path = .{ .segments = .{ .after = reading.list[0..reading.count] } },
+        .has_query = record.has_query,
+        .has_fragment = record.has_fragment,
+    });
+    return true;
+}
+
 /// Whether `given` is a URL, parsed against `base`; false when it is the state machine's to say too.
 pub fn isUrl(given: []const u8, base: ?*const URLRecord, utf8: bool) bool {
     // As in `parseInto`.
@@ -500,7 +561,7 @@ const Reading = struct {
             at.fragment = @intCast(past + (self.fragment - self.tail));
             return .{
                 .head = from.text[0..kept],
-                .slash = self.has_path,
+                .mark = if (self.has_path) '/' else null,
                 .tail = input[self.tail..],
                 .at = at,
                 .host = from.host,

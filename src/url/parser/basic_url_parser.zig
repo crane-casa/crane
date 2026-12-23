@@ -397,23 +397,49 @@ pub fn parseWithEncodingAndStateOverride(
 }
 
 /// What the pathname, search and hash setters set (6.1).
-pub const SetPart = enum { path, query, fragment };
+pub const SetPart = plain_url_parser.Part;
 
 /// The steps of a URL object's setter of `part` (6.1) but for what it does with an empty value and with the "?" or "#" that `given` may begin
 /// with: "empty this's URL's path", "set url's query to the empty string" or "set url's fragment to the empty string", and "basic URL parse
 /// `given` with this's URL as url and path start state, query state or fragment state as state override". `record`'s path is no opaque one
 /// for `.path`. What fails leaves it as it was.
 pub fn setPart(record: *URLRecord, comptime part: SetPart, given: []const u8) ParseError!void {
-    return setByStates(record, part, given);
+    var made: URLRecord = undefined;
+    const is_plain = try plain_url_parser.replaceInto(&made, record, part, given);
+    if (!is_plain) {
+        try setByStates(&made, record.allocator, record, part, given);
+    } else if (comptime builtin.mode == .debug) {
+        // page-allocator: a Debug build's second parse beside the first, in memory that no test counts as the parser's
+        const own = std.heap.page_allocator;
+        var other: URLRecord = undefined;
+        setByStates(&other, own, record, part, given) catch |err| {
+            made.deinit();
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            invariant.fail(@src(), "a part of a URL was read off a text that the states fail");
+        };
+        defer other.deinit();
+        if (!made.same(&other)) invariant.fail(@src(), "a part of a URL read off its text in one pass is another than the states'");
+    }
+    made.blob_url_entry = record.blob_url_entry;
+    record.allocator.free(record.memory);
+    record.* = made;
 }
 
-fn setByStates(record: *URLRecord, comptime part: SetPart, given: []const u8) ParseError!void {
-    if (part == .path) try record.setPath(.{ .segments = .{} });
-    _ = try parseByStates(record.allocator, given, null, switch (part) {
+/// `record` with `part` as the states make it of `given`, to `out`, of `allocator`'s memory.
+fn setByStates(out: *URLRecord, allocator: std.mem.Allocator, record: *const URLRecord, comptime part: SetPart, given: []const u8) ParseError!void {
+    var pieces = record.pieces();
+    switch (part) {
+        .path => pieces.path = .{ .segments = .{} },
+        .query => pieces.query = "",
+        .fragment => pieces.fragment = "",
+    }
+    out.* = try URLRecord.make(allocator, pieces);
+    errdefer out.deinit();
+    _ = try parseByStates(allocator, given, null, switch (part) {
         .path => .path_start,
         .query => .query,
         .fragment => .fragment,
-    }, record, &encoding_mod.encoding.UTF_8);
+    }, out, &encoding_mod.encoding.UTF_8);
 }
 
 /// Debug: `plain`, which was read off `input` in one pass, is what the states make of it.

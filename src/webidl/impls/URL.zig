@@ -445,19 +445,8 @@ pub fn set_pathname(instance: *runtime.Instance, value: runtime.USVString) anyer
     // Step 1: If has opaque path, return
     if (internal.url_record.hasOpaquePath()) return;
 
-    // Step 2: Empty this's URL's path
-    try internal.url_record.setPath(.{ .segments = .{} });
-
-    // Step 3: Parse with path start state override
-    _ = basic_parser.parseWithStateOverride(
-        internal.allocator,
-        value,
-        null,
-        ParserState.path_start,
-        &internal.url_record,
-    ) catch {
-        return;
-    };
+    // Steps 2-3: Empty this's URL's path, and parse with path start state override
+    basic_parser.setPart(&internal.url_record, .path, value) catch return;
 }
 
 /// search setter
@@ -480,15 +469,7 @@ pub fn set_search(instance: *runtime.Instance, value: runtime.USVString) anyerro
         value;
 
     // Steps 4-5: "Set url's query to the empty string", and basic URL parse input with query state override, which begins at one.
-    _ = basic_parser.parseWithStateOverride(
-        internal.allocator,
-        input,
-        null,
-        ParserState.query,
-        &internal.url_record,
-    ) catch {
-        return;
-    };
+    basic_parser.setPart(&internal.url_record, .query, input) catch return;
 
     // Step 6: "Set this's query object's list to the result of parsing url's
     // query" - the query the parser left, whose ASCII tabs and newlines it
@@ -522,15 +503,7 @@ pub fn set_hash(instance: *runtime.Instance, value: runtime.USVString) anyerror!
         value;
 
     // Steps 3-4: "Set url's fragment to the empty string", and basic URL parse input with fragment state override, which begins at one.
-    _ = basic_parser.parseWithStateOverride(
-        internal.allocator,
-        input,
-        null,
-        ParserState.fragment,
-        &internal.url_record,
-    ) catch {
-        return;
-    };
+    basic_parser.setPart(&internal.url_record, .fragment, input) catch return;
 }
 
 // ========================================================================
