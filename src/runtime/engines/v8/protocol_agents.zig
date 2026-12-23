@@ -1941,6 +1941,19 @@ pub const MicrotaskQueueState = struct {
         return if (queued.starts_run) null else queued;
     }
 
+    /// A host microtask of this queue is over: a safe point of the agent's, as
+    /// a binding's return into the promise job is that the same checkpoint may
+    /// run next (DeferredTeardown.returnToScript). No native frame holds what
+    /// the microtask made: its own are gone, and those below the checkpoint
+    /// were there before it. Host microtasks that follow one another - an
+    /// observer's records, functions that queue each other - have no promise
+    /// job between them, and what each dropped waited for the last of them
+    /// (GitHub #874).
+    inline fn microtaskOver(self: *const MicrotaskQueueState) void {
+        const record = self.record orelse return;
+        if (record.deferred_teardown) |teardown| teardown.returnToScript();
+    }
+
     /// `queued` out of the list it is in.
     fn remove(self: *MicrotaskQueueState, queued: *QueuedMicrotask) void {
         (if (queued.discarded) &self.discarded else &self.waiting).remove(&queued.link);
@@ -2217,6 +2230,7 @@ fn runHostMicrotasks(raw: ?*anyopaque) callconv(.c) void {
     // V8 runs its microtasks in the order the list has them.
     invariant.assert(queue.waiting.first == &first.link, @src());
     runQueued(first);
+    queue.microtaskOver();
     if (queue.nextOfRun() != null) ffi.v8_Isolate_RunHostMicrotasks(&runNextOfRun, queue);
 }
 
@@ -2225,6 +2239,7 @@ fn runHostMicrotasks(raw: ?*anyopaque) callconv(.c) void {
 fn runNextOfRun(raw: ?*anyopaque) callconv(.c) bool {
     const queue: *MicrotaskQueueState = @ptrCast(@alignCast(raw orelse return false));
     runQueued(queue.nextOfRun() orelse return false);
+    queue.microtaskOver();
     return queue.nextOfRun() != null;
 }
 
