@@ -155,6 +155,15 @@ pub inline fn takeTimeStamp(state: anytype, internal: *event_dispatch.EventState
     }
 }
 
+/// `event`, just made in a realm with a Performance, was made at `moment`: one that waited to be sent, and is made for who
+/// hears it then (dom.animations).
+pub fn setTimeStamp(event: *runtime.Instance, moment: performance_timeline.Moment) void {
+    const state = event.stateAs(interfaces.Event.State) orelse return;
+    const internal = event_dispatch.ofState(state) orelse return;
+    state.own.timeStamp = @bitCast(moment.since_origin);
+    internal.time_kept = if (moment.isolated) .nanoseconds_isolated else .nanoseconds;
+}
+
 /// What the Event impl supplies.
 pub const EventSteps = struct {
     /// DOM "inner event creation steps" for `event`, then "initialize
