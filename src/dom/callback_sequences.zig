@@ -81,7 +81,11 @@ pub const HandedObjects = struct {
     /// Read `objects`' generations (the host's until the call; none wrapped
     /// yet). Out of memory leaves every object the caller's, unwrapped.
     pub fn init(self: *HandedObjects, allocator: std.mem.Allocator, objects: []const *runtime.Instance) error{OutOfMemory}!void {
-        self.* = .{ .objects = objects, .allocator = allocator };
+        // Field by field: an assignment of the whole struct would write the
+        // inline generations too.
+        self.objects = objects;
+        self.heap_generations = null;
+        self.allocator = allocator;
         const generations = if (objects.len <= inline_cap) self.inline_generations[0..objects.len] else blk: {
             @branchHint(.cold);
             const made = try allocator.alloc(u64, objects.len);

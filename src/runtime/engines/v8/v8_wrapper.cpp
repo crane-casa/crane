@@ -5476,6 +5476,15 @@ struct IsolateData {
     /// end collects for (v8_Isolate_RunLastFinalizers). On the isolate's
     /// thread only, as every arm and release is.
     size_t weak_records = 0;
+    /// The names of callback interfaces' operations - handleEvent, acceptNode,
+    /// lookupNamespaceURI - as this isolate's strings, each from its first use
+    /// (operationName).
+    struct OperationName {
+        char text[24];
+        size_t length = 0;
+        Eternal<String> name;
+    };
+    OperationName operation_names[4];
     /// engine.WeakHold cells of this agent not yet disposed (v8_WeakHold_New,
     /// v8_WeakHold_Dispose; lane rejprom1): on the isolate's thread only, read
     /// by the tests (v8_Debug_LiveWeakHolds).
@@ -25637,6 +25646,22 @@ bool v8_Value_IsScriptFunction(Isolate* isolate, Global<Value>* value) {
     return held->IsFunction() && held.As<Function>()->ScriptId() != UnboundScript::kNoScriptId;
 }
 
+/// Whether `value` is an ordinary object of a script's that is not callable
+/// (engine.isScriptObject): its creation context and whether it is callable
+/// are its map's from when it is made. Not a proxy, whose realm is its
+/// target's, nor a platform object, nor a context's global object, whose proxy
+/// a navigation gives to another context.
+bool v8_Value_IsScriptObject(Isolate* isolate, Global<Value>* value) {
+    if (!isolate || !value || value->IsEmpty()) return false;
+    HandleScope handle_scope(isolate);
+    Local<Value> held = value->Get(isolate);
+    if (!held->IsObject() || held->IsProxy()) return false;
+    Local<Object> object = held.As<Object>();
+    if (object->IsCallable() || object->IsApiWrapper() || object->InternalFieldCount() != 0) return false;
+    Local<Context> context;
+    return object->GetCreationContext(isolate).ToLocal(&context) && context->Global() != object;
+}
+
 /// The one call's inputs and outputs (protocol_callbacks.DirectCall, an
 /// extern struct of the same fields in this order).
 struct CraneCallbackCall {
@@ -25708,6 +25733,38 @@ struct CraneCallbackCall {
 /// any other value.
 static inline int32_t exactBoolean(Local<Value> value) {
     return value->IsTrue() ? 1 : value->IsFalse() ? 2 : 0;
+}
+
+/// The name of a callback interface's operation, read of its object at every
+/// call: `op`'s String, made once in an isolate and kept
+/// (IsolateData::operation_names). Making it anew - decoded, hashed and looked
+/// up in the string table - took 350 instructions of a listener's 6,500.
+static MaybeLocal<String> operationName(Isolate* isolate, const char* op, int32_t op_len) {
+    IsolateData* record = isolateData(isolate);
+    const size_t length = static_cast<size_t>(op_len);
+    IsolateData::OperationName* empty = nullptr;
+    if (V8_LIKELY(record && length <= sizeof(IsolateData::OperationName::text))) {
+        for (IsolateData::OperationName& kept : record->operation_names) {
+            if (kept.length == length && memcmp(kept.text, op, length) == 0) return kept.name.Get(isolate);
+            if (kept.length == 0) {
+                empty = &kept;
+                break;
+            }
+        }
+    }
+    Local<String> name;
+    if (!String::NewFromUtf8(isolate, op, NewStringType::kInternalized, op_len).ToLocal(&name)) return {};
+    if (empty && length != 0) {
+        memcpy(empty->text, op, length);
+        empty->length = length;
+        empty->name.Set(isolate, name);
+    }
+    return name;
+}
+
+/// What WebIDL 3.12 step 10.4 throws, in the current context.
+static Local<Value> operationNotCallable(Isolate* isolate) {
+    return Exception::TypeError(String::NewFromUtf8Literal(isolate, "The callback's operation is not callable"));
 }
 
 /// Enter `context` unless `skip` - it is the entered and the current context
@@ -25801,7 +25858,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
     //     thisArg O.
     if (call->op_len > 0 && !object->IsFunction()) {
         Local<String> name;
-        if (!String::NewFromUtf8(isolate, call->op, NewStringType::kInternalized, call->op_len).ToLocal(&name)) return;
+        if (!operationName(isolate, call->op, call->op_len).ToLocal(&name)) return;
         MaybeLocal<Value> got;
         Global<Value>* thrown = nullptr;
         V8ErrorInfo* site = nullptr;
@@ -25839,9 +25896,8 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
         }
         function = got.ToLocalChecked();
         if (!function->IsFunction()) {
-            Local<String> message = String::NewFromUtf8Literal(isolate, "The callback's operation is not callable");
             call->status = 1;
-            call->value = trackHandle(new Global<Value>(isolate, Exception::TypeError(message)));
+            call->value = trackHandle(new Global<Value>(isolate, operationNotCallable(isolate)));
             return;
         }
         this_value = object;
@@ -26134,6 +26190,76 @@ int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) { return callKnown(c
 int32_t v8_Callback_CallKnownHandler(CraneKnownCall* call) { return callKnown(call, nullptr, true); }
 
 int32_t v8_Callback_CallKnownObserver(CraneKnownObserverCall* observer) { return callKnown(&observer->call, observer, false); }
+
+/// An object's known call: `call`, whose `function` is an ordinary object a
+/// script made in its context (v8_Value_IsScriptObject), and its receiver too,
+/// and the operation to read of it.
+struct CraneKnownObjectCall {
+    CraneKnownCall call;
+    const char* op;
+    int32_t op_len;
+    /// The stored callback context, the call's backup incumbent; null pushes
+    /// none.
+    Global<Context>* incumbent;
+};
+
+/// The known call of a listener that is an object with a handleEvent: callKnown
+/// and WebIDL 3.12 step 10 before its call. What the object has there is read
+/// at every call - a page replaces it between two events, and a getter runs
+/// here - so nothing is known of it but that it is called with the object as
+/// `this`: it can be a bound function or another realm's, which is not its own
+/// incumbent, so the stored callback context is pushed (step 8). The answer is
+/// callKnown's, and 1 for an operation that is not callable.
+int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) {
+    CraneKnownCall* call = &known->call;
+    Isolate* isolate = call->isolate;
+    if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
+    HandleScope handle_scope(isolate);
+    // Every handle read before anything runs.
+    Local<Object> object = call->function->Get(isolate).As<Object>();
+    Local<Value> argument = call->argument->Get(isolate);
+    Local<Context> context = call->context->Get(isolate);
+    Local<String> name;
+    if (!operationName(isolate, known->op, known->op_len).ToLocal(&name)) return -1;
+    const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
+    call->context_was_entered = already ? 1 : 0;
+    MaybeContextScope context_scope(context, already);
+    std::optional<Context::BackupIncumbentScope> incumbent;
+    if (known->incumbent && !known->incumbent->IsEmpty()) incumbent.emplace(known->incumbent->Get(isolate));
+    TryCatch try_catch(isolate);
+    MaybeLocal<Value> result;
+    bool callable = true;
+    const auto steps = [&] {
+        // 10.1-10.2. Let X be ? Get(O, opName).
+        Local<Value> operation;
+        if (!object->Get(context, name).ToLocal(&operation)) return;
+        // 10.4. If IsCallable(X) is false, a TypeError.
+        if (!operation->IsFunction()) {
+            callable = false;
+            return;
+        }
+        // 10.5, 12. Call(X, O, jsArgs).
+        result = operation.As<Function>()->Call(isolate, context, object, 1, &argument);
+    };
+    const IsolateData* record = isolateData(isolate);
+    if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
+        // As scriptFunctionCallIn: a scope is open further out on this stack.
+        steps();
+    } else {
+        SuppressHostMicrotasks hold_call_depth(isolate);
+        steps();
+    }
+    if (V8_UNLIKELY(!callable)) {
+        call->thrown = trackHandle(new Global<Value>(isolate, operationNotCallable(isolate)));
+        call->site = nullptr;
+        return 1;
+    }
+    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) return 0;
+    if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
+    call->thrown = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
+    call->site = errorInfoAtThrowSite(isolate, context, try_catch);
+    return 1;
+}
 
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site
 /// (`errorInfoAtThrowSite`). Returns true iff `body` threw a catchable
