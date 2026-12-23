@@ -751,12 +751,12 @@ pub fn isSupportedPropertyName(instance: *runtime.Instance, name: runtime.DOMStr
     return internal.past_names.get(key) != null;
 }
 
-/// Whether the form can name nothing, found without a walk: it has no child, no document whose controls could name it by
-/// their form attribute, and no state, where the names of the past are. A page asks a form that it has just made for its
-/// members, and each read of one asks for a control of that name first.
+/// Whether the form can name nothing, found without a walk: it has no child, no control that the parser gave it from beside
+/// it, no document whose controls could name it by their form attribute, and no state, where the names of the past are. A page
+/// asks a form that it has just made for its members, and each read of one asks for a control of that name first.
 fn namesNothing(form: *runtime.Instance) bool {
     const node = dom.node_base.ofState(form.state);
-    return node.firstChild() == null and !node.is_connected and madeState(form) == null;
+    return node.firstChild() == null and !node.child_facts.of_type.holds_outside and !node.is_connected and madeState(form) == null;
 }
 
 /// The form's `NamedElements`, read again when the tree version moved: one
