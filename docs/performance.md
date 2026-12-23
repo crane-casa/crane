@@ -1160,6 +1160,13 @@ instructions as any launch of the other. All rows are in `<out>/count.tsv`. It n
   daily check refuse it and every journal it made; a pin set holds counting consoles or release builds,
   never both; merge_gate takes no smoke built with the option; the release tool packages only a crane
   whose modes file is the release build's. A freeze's BUILD_INFO carries `kind=counting console`.
+- **What its reading is worth**, measured on 23 December 2026 on five past changes, three of one lane each
+  and two of many lanes together, base and tip built both ways, three launches of each row (357 rows that
+  the release console says did not move, 136 that it says moved by more than 1 %; a row whose launches
+  spread by more than 0.5 % is in neither): 355 of the 357 read within 0.5 % of the release console's
+  ratio; of the 136, 135 moved the same way, and half of them by an amount within 5 % of the change's own
+  size, 114 within 10 %. The worst read a row at 0.765 where the release console read 0.680
+  (`dom.document-get-element-by-id`). So it says which rows a change moves, which way, and about how far.
 - **What it does not show**: a change that only the optimization across modules sees - a function that
   link-time inlining takes in, or no longer does - reads differently in the two builds. Read the change
   in the release console's pair before you believe a row that matters.
