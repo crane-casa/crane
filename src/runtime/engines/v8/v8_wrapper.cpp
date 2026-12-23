@@ -20327,11 +20327,16 @@ void v8_Isolate_RequestGarbageCollection(Isolate* isolate) {
 /// here.
 static void checkNothingToFinalize(Isolate* isolate, IsolateData* record) {
 #if CRANE_CHECK_HANDLE_FLAGS
+    const uint64_t dropped = record->node_wrappers_dropped;
     {
         CollectingScope collecting(isolate);
         collectRequested(isolate);
     }
-    if (record->weak_records != 0 || finalizersWait(record)) {
+    // Every collection owes the node wrappers' drain from its beginning, whether
+    // it finds one dead or none (noteCollectionBegins): the wrappers it dropped
+    // say which, and the finalizers it queued, with a weak record or without.
+    const bool queued = !record->queued_finalizers.empty() || !record->unjudged_finalizers.empty() || !record->awaited_finalizers.empty();
+    if (record->weak_records != 0 || queued || record->node_wrappers_dropped != dropped) {
         fprintf(stderr, "v8_wrapper: isolate %p had no weak record, and its last collection found something to finalize (%zu record(s))\n",
                 static_cast<void*>(isolate), record->weak_records);
         abort();
