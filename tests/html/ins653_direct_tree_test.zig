@@ -101,6 +101,17 @@ const direct_trees = [_]Direct{
     .{ "const n = doc.createElement('p'); n.innerHTML = '<b>'.repeat(63); el.appendChild(n); const last = n.querySelector('b:empty'); if (last.isConnected) k++; n.remove(); if (last.isConnected) k--;", 2 },
 };
 
+/// Nodes of another document, which are adopted as they come. A copy of a template's contents is in the template's document,
+/// an inert one, until then; a copy `importNode` made is the page's from the start.
+const direct_foreign = [_]Direct{
+    .{ "const f = pattern.content.cloneNode(true), li = f.firstChild, last = f.lastChild, away = li.ownerDocument !== doc && last.ownerDocument !== doc; if (el.append(f) === undefined && el.lastChild === last && li.nextSibling === last && li.isConnected && li.ownerDocument === doc && li.firstChild.firstChild.ownerDocument === doc && last.ownerDocument === doc && f.ownerDocument !== doc && !f.firstChild && listed.length === 1 && listed[0] === li && away) k++; last.remove(); li.remove();", 3 },
+    .{ "const n = pattern.content.firstChild.cloneNode(true), a = n.firstChild, none = n.customElementRegistry === null && a.customElementRegistry === null; if (el.appendChild(n) === n && n.ownerDocument === doc && a.ownerDocument === doc && a.firstChild.ownerDocument === doc && none && n.customElementRegistry === customElements && a.customElementRegistry === customElements) k++; n.remove();", 2 },
+    .{ "const n = pattern.content.firstChild.cloneNode(true), m = pattern.content.lastChild.cloneNode(true); span.before(n); n.replaceWith(m); if (el.firstChild === m && m.ownerDocument === doc && n.ownerDocument === doc && !n.parentNode && !n.firstChild.isConnected) k++; m.remove();", 3 },
+    .{ "const f = doc.importNode(pattern.content, true), li = f.firstChild; if (f.ownerDocument === doc && li.ownerDocument === doc && li.firstChild.firstChild.ownerDocument === doc && li.customElementRegistry === customElements && li.firstChild.customElementRegistry === customElements) k++; el.insertBefore(f, span); if (el.firstChild !== li || listed.length !== 1) k--; el.firstChild.remove(); el.firstChild.remove();", 3 },
+    .{ "const n = foreign.createElement('i'), t = foreign.createTextNode('t'); n.append(t); inner.append(n); if (n.ownerDocument === doc && t.ownerDocument === doc && inner.firstChild === n && n.firstChild === t) k++; inner.replaceChildren();", 3 },
+    .{ "const p = doc.createElement('p'), f = pattern.content.cloneNode(true); f.lastChild.remove(); p.replaceChildren(f); if (p.firstChild.ownerDocument === doc && p.firstChild === p.lastChild && !p.isConnected && !f.firstChild) k++;", 2 },
+};
+
 /// What a document has somewhere else is no reason to tell anybody here: a range, an observer - of another subtree, of an
 /// ancestor's own children or attributes alone - a shadow tree, a use element and what it shows.
 const elsewhere =
@@ -182,6 +193,8 @@ const page_start =
     \\customElements.define('x-c', class extends HTMLElement { connectedCallback() { heard.push('in'); } disconnectedCallback() { heard.push('out'); } });
     \\globalThis.customs = Array.from({ length: 100 }, () => doc.createElement('x-c'));
     \\globalThis.model = doc.createElement('li'); model.innerHTML = '<a href=#x>Item</a> text';
+    \\globalThis.pattern = doc.createElement('template'); pattern.innerHTML = '<li class=listed><a href=#x>Item</a> text</li><i>last</i>';
+    \\globalThis.foreign = doc.implementation.createHTMLDocument('');
     \\'ok'
 ;
 
@@ -211,11 +224,13 @@ test "a node that nobody is told of comes and goes by the direct path, once a ca
     try expectDirect(&fixture, &direct_changes);
     try expectDirect(&fixture, &direct_forms);
     try expectDirect(&fixture, &direct_trees);
+    try expectDirect(&fixture, &direct_foreign);
     try expectDirect(&fixture, &direct_texts);
     try fixture.expectOk(elsewhere);
     try expectDirect(&fixture, &direct_beside);
     try expectDirect(&fixture, &direct_forms);
     try expectDirect(&fixture, &direct_trees);
+    try expectDirect(&fixture, &direct_foreign);
     try expectDirect(&fixture, &direct_texts);
     try fixture.expectOk(worked_in);
     try expectDirect(&fixture, &direct_beside);
@@ -223,9 +238,26 @@ test "a node that nobody is told of comes and goes by the direct path, once a ca
     try expectDirect(&fixture, direct_changes[0..8]);
     try expectDirect(&fixture, &direct_forms);
     try expectDirect(&fixture, &direct_trees);
+    try expectDirect(&fixture, &direct_foreign);
     try expectDirect(&fixture, &direct_worked);
     // The observer's own node was left alone, and the range is where it was.
     try fixture.expectOk("watch.takeRecords().length === 0 && range.startContainer === range.endContainer && range.endOffset === 1 ? 'ok' : 'told'");
+}
+
+test "what a node's old document has seen goes along with the first that is adopted, by the generic member" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\const from = doc.implementation.createHTMLDocument('');
+        \\globalThis.given = [0, 1].map(() => { const n = from.createElement('p'); n.setAttribute('headingoffset', '1'); n.append(from.createElement('h1')); return n; });
+        \\given[0].firstChild.matches(':heading(2)') && doc.body.querySelector(':heading') === null ? 'ok' : 'no offset'
+    );
+    const before = try fixture.counter("direct_writes");
+    try fixture.expectOk("el.appendChild(given[0]); given[0].firstChild.matches(':heading(2)') ? 'ok' : 'the offset was lost'");
+    try testing.expectEqual(before, try fixture.counter("direct_writes"));
+    try fixture.expectOk("el.appendChild(given[1]); given[1].firstChild.matches(':heading(2)') ? 'ok' : 'the offset was lost'");
+    try testing.expectEqual(before + 1, try fixture.counter("direct_writes"));
 }
 
 test "a direct insertion and a direct removal are no call in the DOM-algorithm bracket" {
@@ -304,7 +336,10 @@ const generic_changes = [_]Generic{
     .{ .what = "a DocumentFragment with more in it than is read", .change = "const f = doc.createDocumentFragment(); f.append(...'x'.repeat(65)); if (el.appendChild(f) === f && el.childNodes.length === 68 && f.childNodes.length === 0) k++; el.replaceChildren(...first);" },
     .{ .what = "a DocumentFragment the parent is in", .setup = "globalThis.around = doc.createDocumentFragment(); around.append(doc.createElement('p'));", .change = "try { around.firstChild.appendChild(around); } catch (e) { if (e.name === 'HierarchyRequestError' && around.childNodes.length === 1) k++; }" },
     .{ .what = "the contents of a template that come out", .setup = "globalThis.pattern = doc.createElement('template');", .change = "pattern.innerHTML = '<b></b><i></i>'; el.append(pattern.content); if (el.childNodes.length === 5 && !pattern.content.firstChild && el.lastChild.ownerDocument === doc) k++; el.replaceChildren(...first);" },
-    .{ .what = "a node of another document", .setup = "globalThis.foreign = doc.implementation.createHTMLDocument('');", .change = "const n = foreign.createElement('i'); el.appendChild(n); if (n.ownerDocument === doc && n.parentNode === el) k++; el.replaceChildren(...first);" },
+    .{ .what = "a node with a parent in another document", .setup = "globalThis.foreign = doc.implementation.createHTMLDocument('');", .change = "const n = foreign.createElement('i'); foreign.body.append(n); el.appendChild(n); if (n.ownerDocument === doc && n.parentNode === el && !foreign.body.firstChild) k++; n.remove();", .direct = 2 },
+    .{ .what = "a node of another document that takes more along than its document's word", .change = "const n = foreign.createElement('p'), a = foreign.createAttribute('title'); n.setAttributeNode(a); el.appendChild(n); if (a.ownerDocument === doc && n.title === '') k++; n.remove(); const m = foreign.createElement('p'); m.innerHTML = '<template><b></b></template>'; el.append(m); if (m.firstChild.content.ownerDocument === doc.createElement('template').content.ownerDocument) k++; m.remove(); k--;", .direct = 1 },
+    .{ .what = "a copy of a template's contents with an image in it, whose kind has adopting steps", .setup = "globalThis.imaged = doc.createElement('template'); imaged.innerHTML = '<b></b><img>';", .change = "const f = imaged.content.cloneNode(true); el.append(f); if (el.lastChild.ownerDocument === doc && el.lastChild.localName === 'img') k++; el.replaceChildren(...first);" },
+    .{ .what = "a node whose document has a live range", .setup = "globalThis.ranged = doc.implementation.createHTMLDocument(''); globalThis.within = ranged.createRange();", .change = "const n = ranged.createElement('p'); n.append(ranged.createElement('b')); within.setStart(n, 1); el.appendChild(n); if (within.startContainer === n && within.startOffset === 1 && n.firstChild.ownerDocument === doc) k++; within.setStart(ranged, 0); n.remove();", .direct = 2 },
     .{ .what = "an image, whose kind has steps", .change = "const n = doc.createElement('img'); n.name = 'pic'; el.appendChild(n); if (doc.pic === n) k++; el.replaceChildren(...first);" },
     .{ .what = "a form, a named property of the document", .change = "const n = doc.createElement('form'); n.name = 'sheet'; el.appendChild(n); const there = doc.sheet === n; el.replaceChildren(...first); if (there && doc.sheet === undefined) k++;" },
     .{
@@ -595,6 +630,7 @@ const two_documents =
     \\  const d = document.body.appendChild(document.createElement('iframe')).contentDocument;
     \\  d.head.appendChild(d.createElement('style')).textContent = css;
     \\  for (let i = 0; i < 10; i++) { const p = d.body.appendChild(d.createElement(i % 3 ? 'p' : 'div')); if (i % 2) p.appendChild(d.createElement('b')); }
+    \\  d.pattern = d.createElement('template'); d.pattern.innerHTML = '<p class=k><b>x</b><i></i></p><i id=r3></i>';
     \\  const nodes = [...d.body.querySelectorAll('*')];
     \\  for (let i = 0; i < 30; i++) { const n = i % 5 === 4 ? d.createTextNode('t' + i) : i % 5 === 3 ? d.createComment('c' + i) : d.createElement(['i', 'b', 'p'][i % 3]); if (n.nodeType === 1 && i % 2) n.id = 'r' + (i % 7); if (n.nodeType === 1 && i % 4 === 0) n.className = 'k'; nodes.push(n); }
     \\  docs.push(d); all.push(nodes);
@@ -605,7 +641,7 @@ const two_documents =
     \\  const pick = (n) => { seeds[at] = (Math.imul(seeds[at], 1103515245) + 12345) & 0x7fffffff; return (seeds[at] >> 8) % n; };
     \\  const nodes = all[at], d = docs[at];
     \\  for (let i = 0; i < steps; i++) {
-    \\    const what = pick(30), n = nodes[pick(nodes.length)], into = nodes[pick(nodes.length)], where = pick(3), holds = into.nodeType === 1;
+    \\    const what = pick(32), n = nodes[pick(nodes.length)], into = nodes[pick(nodes.length)], where = pick(3), holds = into.nodeType === 1;
     \\    try {
     \\      if (what < 5) into.appendChild(n);
     \\      else if (what < 9) into.insertBefore(n, where ? into.firstChild : into.childNodes[1] ?? null);
@@ -621,6 +657,7 @@ const two_documents =
     \\      else if (what === 25) { if (holds && into.childNodes.length < 2) into.replaceChildren(n); }
     \\      else if (what === 26) { if (holds && into.childNodes.length < 2) into.replaceChildren(); }
     \\      else if (what === 27) { if (into.firstChild) into.replaceChild(n, where ? into.firstChild : into.lastChild); }
+    \\      else if (what > 29) { const c = where ? d.importNode(d.pattern.content, true) : d.pattern.content.cloneNode(true), old = nodes.length - 1 - pick(20); nodes[old].remove(); nodes[old] = where === 2 ? c.lastChild : c.firstChild; if (holds) into.append(c); }
     \\      else if (what > 27) { const f = d.createDocumentFragment(); f.append(n); if (where) f.append(nodes[pick(nodes.length)]); if (holds) into.insertBefore(f, where === 1 ? into.firstChild : null); }
     \\      else if (n.nodeType !== 1) { const v = 'd' + pick(99); if (where) n.data = v; else n.nodeValue = v; }
     \\      else if (where && into.nodeType === 1 && into.childNodes.length < 2 && into.parentNode) into.textContent = 'w' + pick(9);

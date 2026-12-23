@@ -7,6 +7,8 @@
 //! - with DOM.enable and CSS.enable the writes stay direct, and the client is sent, byte for byte, what it is sent when each
 //!   is made by the generic member: childNodeInserted, childNodeCountUpdated, childNodeRemoved, attributeModified,
 //!   attributeRemoved, characterDataModified, distributedNodesUpdated, and the whole tree when it asks for it;
+//! - and cloneNode and importNode stay direct (GitHub #758): what comes under a copy just made is told to nobody, for no
+//!   client was given the copy;
 //! - DOM.setNodeStackTracesEnabled has the script that made every node, and DOMSnapshot.enable the one that put it in.
 //!
 //! Through a page session with no transport (cdpd1_harness.zig).
@@ -48,6 +50,7 @@ const change =
     \\  box.append(q); box.prepend(s); q.before(made('em')); q.after(document.createTextNode('after')); q.replaceWith(made('b')); box.replaceChild(q, s); q.append('in q'); q.remove();
     \\  const card = made('section'); card.append(made('h3')); card.firstChild.append('title'); card.append('body'); card.id = 'card';
     \\  box.append(card); card.remove(); box.prepend(card); card.replaceWith(q); s.replaceChildren(card); box.append(s); s.replaceChildren(made('u')); s.replaceChildren();
+    \\  const pattern = made('template'); pattern.innerHTML = '<li class=k><a href=#x>Item</a> text</li><i></i>'; box.append(pattern.content.cloneNode(true)); box.append(document.importNode(pattern.content, true)); box.prepend(card.cloneNode(true)); box.firstChild.id = 'copy';
     \\  a.classList.add('on'); a.classList.toggle('on'); a.classList.toggle('x', true); a.classList.toggle('x', true); a.classList.remove('x'); card.classList.add('off');
     \\  const host = b.appendChild(document.createElement('div')), root = host.attachShadow({ mode: 'open' });
     \\  const slot = root.appendChild(document.createElement('slot')), named = document.createElement('slot'); named.name = 's'; root.insertBefore(named, slot);
@@ -64,8 +67,9 @@ const slotted =
 ;
 
 const Told = struct {
-    /// The writes that were direct while the script ran.
+    /// The writes that were direct while the script ran, and the clones.
     direct: i64 = 0,
+    clones: i64 = 0,
     /// Every DOM and CSS message, as sent, a line each.
     messages: std.ArrayList(u8) = .empty,
 
@@ -76,6 +80,11 @@ const Told = struct {
 
 /// The writes of `tab`'s agent that were direct so far, read in its page's realm.
 fn directWrites(h: *Harness) !i64 {
+    return counted(h, "direct_writes");
+}
+
+/// The adapter's diagnostics counter `name` of `tab`'s agent.
+fn counted(h: *Harness, comptime name: []const u8) !i64 {
     if (!counts) return 0;
     const Read = struct {
         tab: u64,
@@ -89,7 +98,7 @@ fn directWrites(h: *Harness) !i64 {
             const self: *@This() = @ptrCast(@alignCast(data.?));
             const counters = engine.diagnosticCounters(testing.allocator) catch return;
             defer testing.allocator.free(counters);
-            for (counters) |c| if (std.mem.eql(u8, c.name, "direct_writes")) {
+            for (counters) |c| if (std.mem.eql(u8, c.name, name)) {
                 self.value = c.value;
             };
         }
@@ -109,8 +118,10 @@ fn told(out: *Told) !void {
     _ = try h.call("CSS.enable", "{}");
     const from = h.seen.items.len;
     const before = try directWrites(&h);
+    const clones = try counted(&h, "direct_makes");
     try h.run(change);
     out.direct = try directWrites(&h) - before;
+    out.clones = try counted(&h, "direct_makes") - clones;
     try h.settle();
     // Every node the page has now, as the client asks for it; ids are the Browser's own.
     const tree = try h.call("DOM.getDocument", "{\"depth\":-1,\"pierce\":true}");
@@ -148,8 +159,10 @@ test "a write stays direct with DOM.enable and CSS.enable on, and the client is 
         try testing.expectEqual(@as(i64, 0), generic.direct);
         // Five attributes written three times and removed, `id` and three more, of an element told of or not, five times over;
         // then the nodes and the texts.
-        errdefer std.log.err("{d} direct writes", .{direct.direct});
+        errdefer std.log.err("{d} direct writes, {d} direct clones", .{ direct.direct, direct.clones });
         try testing.expect(direct.direct > 165);
+        try testing.expectEqual(@as(i64, 0), generic.clones);
+        try testing.expectEqual(@as(i64, 3), direct.clones);
     }
     for ([_][]const u8{ "childNodeInserted", "childNodeCountUpdated", "childNodeRemoved", "attributeModified", "attributeRemoved", "characterDataModified", "distributedNodesUpdated" }) |event| {
         errdefer std.log.err("no {s}:\n{s}", .{ event, direct.messages.items });

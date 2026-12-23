@@ -7,11 +7,13 @@
 //! - A tree of plain elements and text cloned in its own document creates no element through
 //!   "create an element" (`custom_elements.create`), and each copy is what "create an element"
 //!   would have made. Red before: one create per element.
-//! - A name a custom element definition can take, an element with a scoped registry, and a copy into
-//!   another document (importNode) keep "create an element"; the custom names in tree order, which
-//!   is the order their upgrades are enqueued in.
+//! - A name a custom element definition can take, and an element with a scoped registry, keep "create
+//!   an element"; the custom names in tree order, which is the order their upgrades are enqueued in.
 //! - A source in a template's contents, whose document is inert, and one in a document with no
 //!   browsing context: copied in their own document, with that document's registry.
+//! - A copy into another document (importNode, which a page takes a template's contents with) is made
+//!   from its source too, with the new document's registry, or the fallback one. Red before: one
+//!   create per element.
 //! - Children changed: once per parent. Red before: once per child. Each kind that declares such
 //!   steps has the result that a build with one insertion per child has.
 //! - A tree 100,000 deep is cloned. Red before: the stack overflows.
@@ -259,7 +261,20 @@ test "a clone creates the elements a definition can name in tree order, and only
     try expectSameTree(root, copy, page.document);
 }
 
-test "a copy into another document is created there, element by element" {
+/// `document.importNode(node, true)`.
+fn import(document: Node, node: Node) !Node {
+    return interfaces.Document.call_importNode(document, node, .{ .was_passed = true, .value = .{ .boolean = true } });
+}
+
+/// Each element of `copy`'s tree has the custom element registry `registry`.
+fn expectRegistry(registry: ?Node, copy: Node) !void {
+    var at: ?*NodeBase = base(copy);
+    while (at) |node| : (at = nextIn(node, base(copy))) {
+        if (node.node_type == NodeBase.ELEMENT_NODE) try testing.expectEqual(registry, try interfaces.Element.get_customElementRegistry(node.instance()));
+    }
+}
+
+test "a copy into another document is made from its source, and is that document's" {
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
@@ -272,11 +287,122 @@ test "a copy into another document is created there, element by element" {
 
     const counting = Creates.install();
     defer counting.restore();
-    const copy = try interfaces.Document.call_importNode(other, root, .{ .was_passed = true, .value = .{ .boolean = true } });
-    // li and a.
-    try testing.expectEqual(@as(usize, 2), Creates.count);
+    const copy = try import(other, root);
+    defer drop(copy);
+    try testing.expectEqual(@as(usize, 0), Creates.count);
     try expectSameTree(root, copy, other);
-    drop(copy);
+    try expectRegistry(null, copy);
+    // And back. The attribute list is one for the three: a write to one of them is its own.
+    const back = try import(page.document, copy);
+    defer drop(back);
+    try testing.expectEqual(@as(usize, 0), Creates.count);
+    try expectSameTree(root, back, page.document);
+    try interfaces.Element.call_setAttribute(back, str("class"), .{ .domstring = str("back") });
+    try testing.expectEqualStrings("item", dom.element_data.of(copy).?.classValue());
+    try testing.expectEqualStrings("item", dom.element_data.of(root).?.classValue());
+    // A node with nothing under it, and one of the two that an import takes alone.
+    const alone = try interfaces.Document.call_importNode(other, root, .notPassed());
+    defer drop(alone);
+    try testing.expectEqual(@as(usize, 0), Creates.count);
+    try testing.expect((try interfaces.Node.get_firstChild(alone)) == null);
+    try testing.expect(base(alone).documentInstance() == other);
+}
+
+test "a copy's registry is the new document's, whichever of the two documents has one" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const global = try custom_elements.ensureGlobalRegistry(page.document);
+    const implementation = try interfaces.Document.get_implementation(page.document);
+    defer runtime.Instance.deinit(implementation);
+    const other = try interfaces.DOMImplementation.call_createHTMLDocument(implementation, .notPassed());
+    defer interfaces.Document.deinit(other);
+    const named = try page.item();
+    defer drop(named);
+    try expectRegistry(global, named);
+    const bare = try elementOf(other, "section");
+    defer drop(bare);
+    _ = try interfaces.Node.call_appendChild(bare, try elementOf(other, "p"));
+    try expectRegistry(null, bare);
+
+    const counting = Creates.install();
+    defer counting.restore();
+    // "Clone a single node" step 2.3: a global registry becomes the new document's, which has none.
+    const out = try import(other, named);
+    defer drop(out);
+    try expectRegistry(null, out);
+    try expectSameTree(named, out, other);
+    // Step 2.2: one that has none takes the fallback, importNode's own document's.
+    const in = try import(page.document, bare);
+    defer drop(in);
+    try expectRegistry(global, in);
+    try expectSameTree(bare, in, page.document);
+    // cloneNode has no fallback.
+    const same = try clone(bare);
+    defer drop(same);
+    try expectRegistry(null, same);
+    try testing.expectEqual(@as(usize, 0), Creates.count);
+
+    // A scoped fallback is for the elements that have none, and "create an element" gives it.
+    const scoped = try interfaces.CustomElementRegistry.call_constructor(&page.ctx);
+    defer runtime.Instance.deinit(scoped);
+    const given = try interfaces.Document.call_importNode(page.document, bare, .{ .was_passed = true, .value = .{ .import_node_options = .{ .customElementRegistry = scoped } } });
+    defer drop(given);
+    try testing.expectEqual(@as(usize, 2), Creates.count);
+    try expectRegistry(scoped, given);
+    const kept = try interfaces.Document.call_importNode(page.document, named, .{ .was_passed = true, .value = .{ .import_node_options = .{ .customElementRegistry = scoped } } });
+    defer drop(kept);
+    try testing.expectEqual(@as(usize, 2), Creates.count);
+    try expectRegistry(global, kept);
+}
+
+test "a copy that has a headingoffset attribute tells its new document" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const implementation = try interfaces.Document.get_implementation(page.document);
+    defer runtime.Instance.deinit(implementation);
+    const other = try interfaces.DOMImplementation.call_createHTMLDocument(implementation, .notPassed());
+    defer interfaces.Document.deinit(other);
+    const section = try elementOf(other, "section");
+    defer drop(section);
+
+    const before = try import(page.document, section);
+    defer drop(before);
+    try testing.expect(!dom.heading_offsets.seen(base(page.document)));
+    try interfaces.Element.call_setAttribute(section, str("headingoffset"), .{ .domstring = str("1") });
+    const copy = try import(page.document, section);
+    defer drop(copy);
+    try testing.expect(dom.heading_offsets.seen(base(page.document)));
+}
+
+test "a DocumentFragment is copied from its source, and a shadow root is not" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const makers = custom_elements.copyMakers().?;
+    try testing.expect(makers.find(interfaces.DocumentFragment.vtable.interface_key) != null);
+    try testing.expect(makers.find(interfaces.ShadowRoot.vtable.interface_key) == null);
+
+    const fragment = try interfaces.Document.call_createDocumentFragment(page.document);
+    defer drop(fragment);
+    _ = try interfaces.Node.call_appendChild(fragment, try page.item());
+    _ = try interfaces.Node.call_appendChild(fragment, try page.item());
+    const copy = try clone(fragment);
+    defer drop(copy);
+    try expectSameTree(fragment, copy, page.document);
+    const shallow = try interfaces.Node.call_cloneNode(fragment, .notPassed());
+    defer drop(shallow);
+    try testing.expect((try interfaces.Node.get_firstChild(shallow)) == null);
+    try testing.expect(base(shallow).documentInstance() == page.document);
+    // The copy of a template's contents is no template's.
+    const template = try page.add(page.html, "template");
+    const content = try interfaces.HTMLTemplateElement.get_content(template);
+    try testing.expect(base(content).rc_flags.hosted);
+    const plain = try clone(content);
+    defer drop(plain);
+    try testing.expect(!base(plain).rc_flags.hosted);
+    try testing.expect(dom.template_contents.host(plain) == null);
 }
 
 test "a source in a document with no browsing context is copied in it" {
@@ -324,11 +450,12 @@ test "a template's contents are copied in their inert document" {
     defer drop(copy);
     try testing.expectEqual(@as(usize, 0), Creates.count);
     try expectSameTree(row, (try interfaces.Node.get_firstChild(copy)).?, inert);
-    // The same contents imported into the page: created there.
-    const imported = try interfaces.Document.call_importNode(page.document, content, .{ .was_passed = true, .value = .{ .boolean = true } });
+    // The same contents imported into the page are made from their source too.
+    const imported = try import(page.document, content);
     defer drop(imported);
-    try testing.expectEqual(@as(usize, 2), Creates.count);
+    try testing.expectEqual(@as(usize, 0), Creates.count);
     try expectSameTree(row, (try interfaces.Node.get_firstChild(imported)).?, page.document);
+    try testing.expect(base(imported).documentInstance() == page.document);
 }
 
 test "an element with a scoped registry is created with it" {

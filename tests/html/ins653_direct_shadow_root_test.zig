@@ -19,6 +19,8 @@ const Direct = struct { []const u8, i64 };
 const direct = [_]Direct{
     // A fragment with a slot in it, one node with a slot under it, a slot alone, and nodes with none.
     .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }), f = doc.createDocumentFragment(); f.append(model.cloneNode(true)); r.append(f); if (r.firstChild.lastChild.localName === 'slot' && !f.firstChild) k++;", 2 },
+    // What every web component does.
+    .{ "const h = doc.createElement('div'); h.append(doc.createElement('i')); h.attachShadow({ mode: 'open' }).appendChild(card.content.cloneNode(true)); const s = h.shadowRoot.lastChild.lastChild; if (h.firstChild.assignedSlot === s && s.ownerDocument === doc && h.shadowRoot.childNodes.length === 2) k++;", 2 },
     .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open' }); h.append(doc.createElement('i')); const n = model.cloneNode(true); r.appendChild(n); if (h.firstChild.assignedSlot === n.lastChild && n.lastChild.assignedNodes()[0] === h.firstChild) k++;", 2 },
     .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'closed' }); r.prepend(doc.createElement('slot')); h.append('text'); if (r.firstChild.assignedNodes()[0] === h.firstChild && h.firstChild.assignedSlot === null) k++;", 1 },
     .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }); r.append(doc.createElement('b')); r.insertBefore(doc.createTextNode('t'), r.firstChild); if (r.childNodes.length === 2 && r.innerHTML === 't<b></b>') k++;", 2 },
@@ -62,6 +64,7 @@ test "a node that comes to a shadow root comes by the direct path, a slot too; o
     defer fixture.stop();
     try fixture.expectOk(
         \\globalThis.model = doc.createElement('p'); model.innerHTML = 'before <slot></slot>';
+        \\globalThis.card = doc.createElement('template'); card.innerHTML = '<h2>Title</h2><p>before <slot></slot></p>';
         \\globalThis.shown = doc.body.appendChild(doc.createElement('section')).attachShadow({ mode: 'open' });
         \\'ok'
     );
@@ -77,9 +80,9 @@ const components =
     \\globalThis.called = (n) => n === null || n === undefined ? String(n) : n.nodeType === 3 ? '"' + n.data + '"' : n.localName + (n.id ? '#' + n.id : '');
     \\// The text in the order the flattened tree has it.
     \\globalThis.flat = (n) => n.nodeType === 3 ? n.data : n.localName === 'slot' && n.assignedNodes().length ? '[' + n.assignedNodes().map(flat).join('') + ']' : [...(n.shadowRoot ?? n.closedRoot ?? n).childNodes].map(flat).join('');
-    \\globalThis.build = (at, connected) => {
+    \\globalThis.build = (at, connected, adopted) => {
     \\  const d = docs[at], bodies = [];
-    \\  const parts = (html) => { const t = d.createElement('template'); t.innerHTML = html; return d.importNode(t.content, true); };
+    \\  const parts = (html) => { const t = d.createElement('template'); t.innerHTML = html; return adopted ? t.content.cloneNode(true) : d.importNode(t.content, true); };
     \\  const component = (label, light, mode = 'open') => {
     \\    const host = d.createElement('div'); host.id = label; if (connected) d.body.append(host);
     \\    host.innerHTML = light; const root = host.attachShadow({ mode }); if (mode === 'closed') host.closedRoot = root;
@@ -133,17 +136,19 @@ const components =
     \\'ok'
 ;
 
-fn compareComponents(comptime connected: []const u8) !void {
+/// `given`: whether a document holds the hosts, and whether their contents are adopted as they come - a clone of a template's
+/// contents - or are the page's already, `importNode`'s.
+fn compareComponents(comptime given: []const u8) !void {
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(components);
     const before = if (counts) try fixture.counter("direct_writes") else 0;
-    try fixture.expectOk("build(0, " ++ connected ++ "); 'ok'");
+    try fixture.expectOk("build(0, " ++ given ++ "); 'ok'");
     const made = if (counts) try fixture.counter("direct_writes") else 0;
     {
         const generic_only = dom.node_steps.overrideDirectForTest(false);
         defer generic_only.restore();
-        try fixture.expectOk("build(1, " ++ connected ++ "); 'ok'");
+        try fixture.expectOk("build(1, " ++ given ++ "); 'ok'");
     }
     if (counts) {
         errdefer std.log.err("{d} direct changes", .{made - before});
@@ -163,9 +168,11 @@ fn compareComponents(comptime connected: []const u8) !void {
 }
 
 test "components filled by the direct path have the slots, the assigned nodes and the events that the generic members give them" {
-    try compareComponents("true");
+    try compareComponents("true, false");
+    try compareComponents("true, true");
 }
 
 test "and so have components that no document holds" {
-    try compareComponents("false");
+    try compareComponents("false, false");
+    try compareComponents("false, true");
 }
