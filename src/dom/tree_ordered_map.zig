@@ -1673,6 +1673,9 @@ pub const QueryStats = struct {
     /// the first simple selector of it (selector_matching.Matcher.
     /// anyBelowMatches).
     has_matches: usize = 0,
+    /// The attribute values a walk for one attribute selector compared with
+    /// the selector's by their bytes (selector_matching.ValueVerdicts).
+    values_compared: usize = 0,
     /// querySelector and querySelectorAll candidates whose combinators the
     /// query's chain walked (selector_matching.QueryChain), and those an
     /// ancestor's remembered answer decided.

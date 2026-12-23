@@ -416,11 +416,14 @@ fn testEach(matcher: *const Matcher, walk: anytype, list: *const SelectorList, f
         },
         .attribute => |attribute| {
             const own: AttributeTest = .of(matcher, attribute, reader.scope);
-            switch (own.kind()) {
-                inline else => |kind| while (walk.next()) |node| {
-                    const ok = own.passes(kind, matcher, attribute, reader.viewOf(node));
-                    if (debug_checks) checkTestedInline(matcher, node, list, ok);
-                    if (ok) if (!try take(context, node)) return;
+            switch (own.kind(attribute)) {
+                inline else => |kind| {
+                    var verdicts: if (kind == .compared) ValueVerdicts else void = if (kind == .compared) .{} else {};
+                    while (walk.next()) |node| {
+                        const ok = own.passes(kind, matcher, attribute, reader.viewOf(node), &verdicts);
+                        if (debug_checks) checkTestedInline(matcher, node, list, ok);
+                        if (ok) if (!try take(context, node)) return;
+                    }
                 },
             }
         },
@@ -492,14 +495,15 @@ const NameMemo = struct {
 
 /// What a walk for one attribute selector asks of an element, read once for the walk as `WalkFilter` reads a class (lane
 /// sel667, GitHub #743): its attributes' names compared with one number and, for an exact value, that one's value with
-/// another. The matcher asked an element's questions of the selector again at each: 105 instructions an element.
+/// another; for any other test of the value, that value's verdict remembered by its id (`ValueVerdicts`). The matcher asked
+/// an element's questions of the selector again at each: 105 instructions an element, 160 with the bytes of a value.
 const AttributeTest = packed struct(u64) {
     /// The name's id; `Names.none`: ask the matcher (`Matcher.matchesAttribute`) at each element.
     name: u32,
-    /// The value's id; `.none`'s for a selector of the name alone.
+    /// The value's id; `.none`'s for a selector of the name alone, and for one whose value is compared by its bytes.
     value: u32,
 
-    const Kind = enum { matcher, presence, exact };
+    const Kind = enum { matcher, presence, exact, compared };
     const by_matcher: AttributeTest = .{ .name = selector.AttributeOperand.Names.none, .value = @backingInt(attribute_values.ValueId.none) };
 
     inline fn of(matcher: *const Matcher, attribute: *const AttributeSelector, scope: *runtime.BrowserScope) AttributeTest {
@@ -508,21 +512,55 @@ const AttributeTest = packed struct(u64) {
         if (matcher.html_document and attribute.lower_name.ptr != attribute.name.ptr) return by_matcher;
         const operands = matcher.attribute_operands orelse return by_matcher;
         const found = operands.of(attribute, scope) orelse return by_matcher;
-        if (attribute.matcher == .Presence) return .{ .name = found.names.written, .value = by_matcher.value };
-        // No element has the value, or it is no exact one: the matcher says so.
-        if (found.value == attribute_values.ValueId.none or IndexPlan.exactValue(attribute, matcher) == null) return by_matcher;
-        return .{ .name = found.names.written, .value = @backingInt(found.value) };
+        const exact = IndexPlan.exactValue(attribute, matcher) != null;
+        // Whether the value's case counts is the element's to say (`valueIsInsensitive`): the matcher asks it.
+        if (attribute.matcher != .Presence and !exact and attribute.case == .default and attribute.html_case_insensitive_value and matcher.html_document) return by_matcher;
+        // `.none` for an exact value: no element had it when it was read.
+        return .{ .name = found.names.written, .value = if (exact) @backingInt(found.value) else by_matcher.value };
     }
 
-    inline fn kind(self: AttributeTest) Kind {
+    inline fn kind(self: AttributeTest, attribute: *const AttributeSelector) Kind {
         if (self.name == by_matcher.name) return .matcher;
-        return if (self.value == by_matcher.value) .presence else .exact;
+        if (attribute.matcher == .Presence) return .presence;
+        return if (self.value == by_matcher.value) .compared else .exact;
     }
 
-    inline fn passes(self: AttributeTest, comptime as: Kind, matcher: *const Matcher, attribute: *const AttributeSelector, data: ElementData) bool {
+    inline fn passes(self: AttributeTest, comptime as: Kind, matcher: *const Matcher, attribute: *const AttributeSelector, data: ElementData, verdicts: anytype) bool {
         if (as == .matcher) return matcher.matchesAttribute(data, attribute);
         const index = data.indexOfNameId(@fromBackingInt(self.name)) orelse return false;
-        return as == .presence or data.valueIdAt(index) == @as(attribute_values.ValueId, @fromBackingInt(self.value));
+        if (as == .presence) return true;
+        if (as == .compared) return verdicts.of(matcher, attribute, data, index);
+        return data.valueIdAt(index) == @as(attribute_values.ValueId, @fromBackingInt(self.value));
+    }
+};
+
+/// What a walk's attribute selector said of the values it met (`AttributeTest.Kind.compared`), by their ids: a Browser has one
+/// record for each value, so a value is compared with the selector's once however many elements have it, and in a document
+/// they are many (`data-state`, `role`, `type`). The ids stand for the walk: no script runs in it, and nothing is changed.
+/// Two values that share a place take it from each other, and are compared again.
+const ValueVerdicts = struct {
+    const places = 16;
+
+    ids: [places]attribute_values.ValueId = @splat(.none),
+    /// Bit i: the value at place i passes.
+    passed: @Int(.unsigned, places) = 0,
+
+    inline fn of(self: *ValueVerdicts, matcher: *const Matcher, attribute: *const AttributeSelector, data: ElementData, index: usize) bool {
+        const id = data.valueIdAt(index) orelse return false;
+        const place: std.math.Log2Int(@FieldType(ValueVerdicts, "passed")) = @truncate(@backingInt(id));
+        if (self.ids[place] != id) self.compare(matcher, attribute, data, index, id, place);
+        return self.passed >> place & 1 != 0;
+    }
+
+    noinline fn compare(self: *ValueVerdicts, matcher: *const Matcher, attribute: *const AttributeSelector, data: ElementData, index: usize, id: attribute_values.ValueId, place: std.math.Log2Int(@FieldType(ValueVerdicts, "passed"))) void {
+        if (debug_checks) if (matcher.query_stats) |stats| {
+            stats.values_compared += 1;
+        };
+        const entry: AttributeEntry = .{ .namespace_uri = null, .prefix = null, .local_name = attribute.name, .value = data.valueAt(index) orelse "" };
+        const bit = @as(@FieldType(ValueVerdicts, "passed"), 1) << place;
+        self.ids[place] = id;
+        // HTML's own case rule is not asked for here (`AttributeTest.of`).
+        if (matchesValue(attribute, &entry, false)) self.passed |= bit else self.passed &= ~bit;
     }
 };
 
