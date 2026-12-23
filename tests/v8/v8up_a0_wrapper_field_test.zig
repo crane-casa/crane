@@ -210,15 +210,17 @@ test "a platform object's wrapper has no internal field but for an edge: its anc
     // instance answers through the anchor. So no wrapper pays V8 15.7's
     // EmbedderDataSlotWrapper at all. An Event's has a field of 8 bytes for
     // the wrapper of a target that is no node, which was a private property
-    // of every such event (dom.event_dispatch `target_slot`; GitHub #873).
+    // of every such event (dom.event_dispatch `target_slot`; GitHub #873). A
+    // URL's has one for its query object's, and that one's for the URL's, which
+    // were private properties of the two (GitHub #950).
     const names = [_]struct { name: []const u8, fields: c_int }{
         .{ .name = "div", .fields = 0 },
         .{ .name = "text", .fields = 0 },
         .{ .name = "made", .fields = 1 },
-        .{ .name = "url", .fields = 0 },
+        .{ .name = "url", .fields = 1 },
         .{ .name = "event", .fields = 1 },
-        .{ .name = "disguised", .fields = 0 },
-        .{ .name = "params", .fields = 0 },
+        .{ .name = "disguised", .fields = 1 },
+        .{ .name = "params", .fields = 1 },
     };
     var wrong: usize = 0;
     for (names) |expected| {

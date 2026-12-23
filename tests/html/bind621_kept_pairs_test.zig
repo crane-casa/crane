@@ -52,6 +52,23 @@ test "the first read of an object that a page's own object keeps ties the two wi
     }
 }
 
+test "a realm whose page asked for no node ties its pairs so too" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("globalThis.frame = document.body.appendChild(document.createElement('iframe')).contentWindow; 'ok'");
+    inline for (kinds) |kind| {
+        const read = "frame.eval(`" ++ comptime loopOf("const o = " ++ kind[1] ++ "; if (o." ++ kind[2] ++ " === o." ++ kind[2] ++ ") k++;") ++ "`)";
+        try fixture.expectOk(read);
+        const answered = try fixture.counter("direct_member_calls");
+        const generic = try fixture.counter("same_object_links");
+        try fixture.expectOk(read);
+        errdefer std.debug.print("{s}.{s}: {d} answered directly\n", .{ kind[0], kind[2], (fixture.counter("direct_member_calls") catch 0) - answered });
+        try testing.expectEqual(generic, try fixture.counter("same_object_links"));
+        if (comptime !std.mem.eql(u8, kind[0] ++ kind[2], "Requestsignal")) try testing.expect(try fixture.counter("direct_member_calls") - answered >= 200);
+    }
+}
+
 /// Pairs of every kind, kept by one end alone, let go of, read again and marked, in any order. What is said of a pair is what its marks say: a
 /// mark that is gone, or another object, is a pair that came apart.
 const walk =

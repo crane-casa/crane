@@ -1203,6 +1203,21 @@ pub fn shadowRootGone(ctx: Context, holder: *Holder) void {
     freeBlock(ctx, b);
 }
 
+/// What the live lists of a node's children (`childNodes`, `children`) leave in its block: their own places, empty once they
+/// went, and the number of the children with a cursor among them (dom.child_index). None of it owns anything.
+const of_lists: Present = bit(.child_nodes) | bit(.children) | bit(.child_index) | bit(.child_cursor);
+
+/// The block of a node that is about to be freed goes, when lists of its children alone made it and none of them is left. False,
+/// and nothing changed, for any other.
+pub fn dropListsBlock(ctx: Context, holder: *Holder) bool {
+    const b = holder.block() orelse return false;
+    if (b.head.present & ~of_lists != 0 or @as(u16, @bitCast(b.head.flags)) != 0) return false;
+    if (get(holder.*, .child_nodes) != null or get(holder.*, .children) != null) return false;
+    holder.* = .{};
+    freeBlock(ctx, b);
+    return true;
+}
+
 /// What the node-level fields hold of their Browser's DOM memory in blocks
 /// of their own (the registered observer list's head, the node name's
 /// record) - dom.tree_teardown's sum for a dying tree. The sparse block

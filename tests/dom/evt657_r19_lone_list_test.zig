@@ -19,6 +19,7 @@ test "evt657 r19: a listener list is the holder's word while it is alone, and th
     var lists: [2]Header = @splat(.{ .len = 0, .capacity = 0, .watched = false });
     const first = &lists[0];
     const second = &lists[1];
+    @setEvalBranchQuota(100_000);
     inline for (comptime std.enums.values(Field)) |field| if (comptime field != .event_listeners) {
         errdefer std.debug.print("the field is {t}\n", .{field});
         var holder: Holder = .{};

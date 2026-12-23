@@ -228,7 +228,12 @@ pub fn clearGCWeakCallbackPending(instance: *const Instance) void {
 /// any step that can fail: a mark on an instance whose wrapper was then
 /// discarded only keeps its storage, which is the safe answer.
 pub inline fn markWrapped(instance: *const Instance) void {
-    SlabAllocator.changeLifecycleBits(instance, comptime bits(.{ .wrapped = true }), comptime bits(.{ .wrapper_gone = true, .wrapper_collected = true }));
+    _ = SlabAllocator.changeLifecycleBits(instance, comptime bits(.{ .wrapped = true }), comptime bits(.{ .wrapper_gone = true, .wrapper_collected = true }));
+}
+
+/// `markWrapped`, and the slab generation of `instance`, for who keeps it beside the object: one read of its slot's stamp for both.
+pub inline fn markWrappedNow(instance: *const Instance) u64 {
+    return SlabAllocator.changeLifecycleBits(instance, comptime bits(.{ .wrapped = true }), comptime bits(.{ .wrapper_gone = true, .wrapper_collected = true }));
 }
 
 fn bits(flags: LifecycleFlags) u8 {
@@ -289,7 +294,7 @@ pub fn markWrapperGone(instance: *const Instance) void {
 /// was marked.
 pub inline fn markLastWrapperGone(instance: *const Instance) void {
     if (@import("builtin").mode == .debug) @import("invariant").assert(read(instance).wrapped, @src());
-    SlabAllocator.changeLifecycleBits(instance, comptime bits(.{ .wrapper_gone = true }), 0);
+    _ = SlabAllocator.changeLifecycleBits(instance, comptime bits(.{ .wrapper_gone = true }), 0);
 }
 
 /// `instance`'s teardown handed its storage to a cleanup coordinator that

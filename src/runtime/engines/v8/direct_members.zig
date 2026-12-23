@@ -385,7 +385,7 @@ inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, com
         partOf(takes[0].?, try objectReceiver(Interface, checked, isolate, info, checked != .own_global));
     const realm = (if (comptime takes[0].? == *const NodeBase) receiver.instance() else receiver).ctx;
     // (A realm that has ended, or is detached, has no open table.)
-    if (plain_node_wrap.openTable(isolate, realm) == null) return error.AskGeneric;
+    if (!plain_node_wrap.isOpen(isolate, realm)) return error.AskGeneric;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const made = try switch (comptime takes.len) {
         1 => make(receiver),
@@ -1494,7 +1494,7 @@ fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *const ffi.Fun
     const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
     const realm = owner.ctx;
     // (A realm that has ended, or is detached, has no open table.)
-    if (plain_node_wrap.openTable(isolate, realm) == null) return error.AskGeneric;
+    if (!plain_node_wrap.isOpen(isolate, realm)) return error.AskGeneric;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const object = first.make(owner) catch return error.AskGeneric;
     // (One that has a wrapper though this owner did not hand it out.)
