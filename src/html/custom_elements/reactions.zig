@@ -1,68 +1,118 @@
 //! HTML §4.13.6: agent-owned custom element reaction queues.
 //!
-//! Element is an identity key, kept alive by the caller while it has queued
-//! work. Payload.deinit releases the data owned by one successful enqueue.
+//! An element with reactions waiting carries its own queue (`Queue`), and an
+//! element queue - a [CEReactions] scope's, or the backup one - is a run of
+//! such elements: a scope's in one array for all the scopes that are open,
+//! since they end innermost first. So a reaction costs a push on each, looks
+//! nothing up, and allocates nothing once the arrays have grown to what a
+//! page's scopes need (lane ins653: a map of queues, a list a scope and a list
+//! an element were 1,300 instructions a reaction). WebKit keeps the queue in
+//! the element's rare data and a scope's `Vector<Ref<Element>, 4>`
+//! (dom/CustomElementReactionQueue.h); Blink a map from the element to its
+//! queue, and an ElementQueue a scope (custom_element_reaction_stack.h).
+//!
+//! Element is a pointer to what the caller keeps alive while it has queued
+//! work: `reactions`, a `Queue(Payload)`, is its only member read here.
+//! Payload.deinit releases the data owned by one successful enqueue.
 //! This module does not enter script, select an agent, or schedule microtasks.
 const std = @import("std");
 const invariant = @import("invariant");
 const infra = @import("infra");
 
-pub fn Reactions(comptime Element: type, comptime Payload: type) type {
+/// One element's custom element reaction queue, initially empty. Most hold one
+/// reaction at a time, which needs no block of its own.
+pub fn Queue(comptime Payload: type) type {
     return struct {
         const Self = @This();
-        const ElementQueue = infra.List(Element);
-        const Pending = struct {
-            items: infra.List(Payload),
-            next: usize = 0,
+        first: ?Payload = null,
+        /// What came after `first`, from `next` on.
+        rest: std.ArrayListUnmanaged(Payload) = .empty,
+        next: usize = 0,
 
-            fn deinit(self: *@This()) void {
-                for (self.items.toSliceMut()[self.next..]) |*payload| payload.deinit();
-                self.items.deinit();
+        pub fn isEmpty(self: *const Self) bool {
+            return self.first == null and self.next == self.rest.items.len;
+        }
+
+        /// Room for one more: `push` cannot fail after it.
+        fn reserve(self: *Self, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+            if (!self.isEmpty()) try self.rest.ensureUnusedCapacity(allocator, 1);
+        }
+
+        fn push(self: *Self, payload: Payload) void {
+            if (self.isEmpty()) self.first = payload else self.rest.appendAssumeCapacity(payload);
+        }
+
+        /// The first reaction, taken out.
+        fn take(self: *Self) ?Payload {
+            if (self.first) |payload| {
+                self.first = null;
+                return payload;
             }
-        };
-        const Frame = struct { depth: usize, elements: ElementQueue };
+            if (self.next == self.rest.items.len) return null;
+            const payload = self.rest.items[self.next];
+            self.next += 1;
+            if (self.next == self.rest.items.len) self.forgetRest();
+            return payload;
+        }
+
+        fn forgetRest(self: *Self) void {
+            self.rest.clearRetainingCapacity();
+            self.next = 0;
+        }
+
+        /// Drop every reaction that waits.
+        pub fn clear(self: *Self) void {
+            if (self.first) |*payload| payload.deinit();
+            self.first = null;
+            for (self.rest.items[self.next..]) |*payload| payload.deinit();
+            self.forgetRest();
+        }
+
+        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
+            self.clear();
+            self.rest.deinit(allocator);
+            self.* = undefined;
+        }
+
+        /// The reactions that wait, for a collector's walk: `visit(context, *const Payload)`.
+        pub fn forEach(self: *const Self, context: anytype, comptime visit: fn (@TypeOf(context), *const Payload) void) void {
+            if (self.first) |*payload| visit(context, payload);
+            for (self.rest.items[self.next..]) |*payload| visit(context, payload);
+        }
+    };
+}
+
+pub fn Reactions(comptime Element: type, comptime Payload: type) type {
+    comptime if (@FieldType(@typeInfo(Element).pointer.child, "reactions") != Queue(Payload)) @compileError("Reactions: an element keeps its reaction queue in `reactions`");
+    return struct {
+        const Self = @This();
+        /// A scope with an element queue: `queued` from `start` on, up to the
+        /// next frame's.
+        const Frame = struct { depth: usize, start: usize };
 
         allocator: std.mem.Allocator,
-        // Empty scopes have no queue allocation, including the scopes entered
-        // before the agent's first custom element definition is registered.
+        // Empty scopes have no frame, including the scopes entered before the
+        // agent's first custom element definition is registered.
         // Counted where a realm of the agent finds the count in one load, so a
         // [CEReactions] member whose steps queue nothing never comes here
         // (runtime ce_reactions.zig).
         scopes: infra.ReactionScopes = .{},
-        frames: infra.List(Frame),
-        /// Each element record with reactions waiting: put at its first
-        /// reaction, removed when its last is taken. The agent's - alive for
-        /// every page its Browser loads - and each record is a new
-        /// allocation, so std's map, which never grows while puts and
-        /// removes balance, kept its tombstones: a 1,069-file runner sample
-        /// found it out of free slots in 152 of 154 samples, and a page that
-        /// upgrades thousands of elements at once leaves a table every later
-        /// reaction would walk (src/infra/tombstones.zig).
-        pending: std.AutoHashMap(Element, Pending),
-        /// Rehashes `pending` before an insert once its removals could take
-        /// half the unused slots. Nothing iterates `pending` while script
-        /// runs, and no value pointer survives a script call (`end`,
-        /// `takeReaction`), so a rehash moves nothing anyone holds.
-        guard: infra.tombstones.TombstoneGuard = .{},
-        backup: ElementQueue,
+        frames: std.ArrayListUnmanaged(Frame) = .empty,
+        /// The element queues of the frames, one after the other.
+        queued: std.ArrayListUnmanaged(Element) = .empty,
+        backup: std.ArrayListUnmanaged(Element) = .empty,
         processing_backup: bool = false,
 
         pub fn init(allocator: std.mem.Allocator) Self {
-            return .{
-                .allocator = allocator,
-                .frames = infra.List(Frame).init(allocator),
-                .pending = std.AutoHashMap(Element, Pending).init(allocator),
-                .backup = ElementQueue.init(allocator),
-            };
+            return .{ .allocator = allocator };
         }
 
         pub fn deinit(self: *Self) void {
-            var iterator = self.pending.valueIterator();
-            while (iterator.next()) |pending| pending.deinit();
-            self.pending.deinit();
-            for (self.frames.toSliceMut()) |*frame| frame.elements.deinit();
-            self.frames.deinit();
-            self.backup.deinit();
+            for (self.queued.items) |element| element.reactions.clear();
+            for (self.backup.items) |element| element.reactions.clear();
+            self.frames.deinit(self.allocator);
+            self.queued.deinit(self.allocator);
+            self.backup.deinit(self.allocator);
             self.* = undefined;
         }
 
@@ -77,7 +127,7 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
 
         /// The scope the newest frame is of; 0: no frame.
         fn newestDepth(self: *const Self) usize {
-            const frames = self.frames.toSlice();
+            const frames = self.frames.items;
             return if (frames.len == 0) 0 else frames[frames.len - 1].depth;
         }
 
@@ -99,22 +149,21 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
         /// whose stale entry then ran ahead of later reactions
         /// (selectedcontent-custom-element-reactions.html, lane sel1). The
         /// frame grows while it is invoked: it is read by index, and no pointer
-        /// into the frames or the pending map survives a script call.
+        /// into the arrays or an element's queue survives a script call.
         pub fn end(self: *Self, context: anytype, comptime invoke: anytype) void {
             invariant.assert(self.scopes.depth != 0, @src());
             const depth = self.scopes.depth;
             defer self.scopes.depth -= 1;
             if (self.newestDepth() != depth) return;
-            // Nested scopes push their frames after this one and remove them
-            // before they return, so this frame keeps its index.
-            const index = self.frames.len - 1;
-            var next: usize = 0;
-            while (next < self.frames.get(index).?.elements.len) : (next += 1) {
-                const element = self.frames.get(index).?.elements.get(next).?;
-                self.invokeElement(element, context, invoke);
-            }
-            var frame = self.frames.remove(index) catch |err| invariant.unexpected(err, @src());
-            frame.elements.deinit();
+            // Nested scopes put their elements after this one's and take them
+            // away before they return, so this queue is the last one again
+            // each time it is read.
+            const start = self.frames.items[self.frames.items.len - 1].start;
+            var next = start;
+            while (next < self.queued.items.len) : (next += 1) self.invokeElement(self.queued.items[next], context, invoke);
+            invariant.assert(self.newestDepth() == depth, @src());
+            _ = self.frames.pop();
+            self.queued.shrinkRetainingCapacity(start);
         }
 
         /// The engine cannot set aside the pending exception in this native
@@ -126,22 +175,14 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
             const depth = self.scopes.depth;
             self.scopes.depth -= 1;
             if (self.newestDepth() != depth) return false;
-            var frame = self.frames.remove(self.frames.len - 1) catch |err| invariant.unexpected(err, @src());
-            defer frame.elements.deinit();
-            if (self.backup.len == 0) {
-                // Transfer the entire queue without allocating in the common
-                // first-deferred-scope case, including its inline storage.
-                self.backup.deinit();
-                self.backup = frame.elements;
-                frame.elements = ElementQueue.init(self.allocator);
-            } else {
-                self.backup.appendSlice(frame.elements.toSlice()) catch |err| {
-                    // No frame now owns these slots. Dropping their payloads
-                    // leaves any partially appended backup slots harmless.
-                    for (frame.elements.toSlice()) |element| self.clearElement(element);
-                    return err;
-                };
-            }
+            const start = self.frames.pop().?.start;
+            defer self.queued.shrinkRetainingCapacity(start);
+            const elements = self.queued.items[start..];
+            self.backup.appendSlice(self.allocator, elements) catch |err| {
+                // No queue has these elements now: what waits for them goes.
+                for (elements) |element| element.reactions.clear();
+                return err;
+            };
             if (self.processing_backup) return false;
             self.processing_backup = true;
             return true;
@@ -151,83 +192,68 @@ pub fn Reactions(comptime Element: type, comptime Payload: type) type {
         /// On error the caller still owns payload. A true result asks the owner
         /// to queue ONE backup-processing microtask (appropriate-queue step 1.4).
         pub fn enqueue(self: *Self, element: Element, payload: Payload) !bool {
-            self.guard.beforeInsert(&self.pending);
-            const entry = try self.pending.getOrPut(element);
-            if (!entry.found_existing) entry.value_ptr.* = .{ .items = infra.List(Payload).init(self.allocator) };
-            errdefer if (!entry.found_existing) {
-                entry.value_ptr.deinit();
-                if (self.pending.remove(element)) self.guard.noteRemoval(&self.pending);
-            };
-            try entry.value_ptr.items.append(payload);
-            errdefer _ = entry.value_ptr.items.remove(entry.value_ptr.items.len - 1) catch |err| invariant.unexpected(err, @src());
-
+            // Every byte first: nothing fails once the reaction is queued.
+            try element.reactions.reserve(self.allocator);
             const depth = self.scopes.depth;
             if (depth != 0) {
                 // Appropriate-queue step 2. Materialise only a nonempty frame.
-                const new_frame = self.newestDepth() != depth;
-                if (new_frame) try self.frames.append(.{ .depth = depth, .elements = ElementQueue.init(self.allocator) });
-                errdefer if (new_frame) {
-                    var frame = self.frames.remove(self.frames.len - 1) catch |err| invariant.unexpected(err, @src());
-                    frame.elements.deinit();
-                };
-                try self.frames.toSliceMut()[self.frames.len - 1].elements.append(element);
+                try self.queued.ensureUnusedCapacity(self.allocator, 1);
+                if (self.newestDepth() != depth) try self.frames.append(self.allocator, .{ .depth = depth, .start = self.queued.items.len });
+                element.reactions.push(payload);
+                self.append(&self.queued, self.frames.items[self.frames.items.len - 1].start, element);
                 return false;
             }
 
             // Appropriate-queue steps 1.1–1.3: the flag covers both a scheduled
             // microtask and its invocation, including reentrant enqueues.
-            try self.backup.append(element);
+            try self.backup.ensureUnusedCapacity(self.allocator, 1);
+            element.reactions.push(payload);
+            self.append(&self.backup, 0, element);
             if (self.processing_backup) return false;
             self.processing_backup = true;
             return true;
+        }
+
+        /// `element` at the end of the element queue that is `list` from
+        /// `start` on, unless it is there already: its first place invokes
+        /// whatever waits when that turn comes, and leaves the second nothing.
+        inline fn append(_: *Self, list: *std.ArrayListUnmanaged(Element), start: usize, element: Element) void {
+            const items = list.items;
+            if (items.len > start and items[items.len - 1] == element) return;
+            list.appendAssumeCapacity(element);
         }
 
         /// Appropriate-queue step 1.4: invoke until the backup queue is empty,
         /// including elements appended by the callbacks being invoked.
         pub fn invokeBackup(self: *Self, context: anytype, comptime invoke: anytype) void {
             var index: usize = 0;
-            while (index < self.backup.len) : (index += 1) {
-                const element = self.backup.get(index).?;
-                self.invokeElement(element, context, invoke);
-            }
-            self.backup.clear();
+            while (index < self.backup.items.len) : (index += 1) self.invokeElement(self.backup.items[index], context, invoke);
+            self.backup.clearRetainingCapacity();
             self.processing_backup = false;
         }
 
         /// The owner could not schedule the microtask; no callback owns it.
         pub fn cancelBackup(self: *Self) void {
-            for (self.backup.toSlice()) |element| self.clearElement(element);
-            self.backup.clear();
+            for (self.backup.items) |element| element.reactions.clear();
+            self.backup.clearRetainingCapacity();
             self.processing_backup = false;
         }
 
-        /// Failed upgrade and owner teardown discard all this element's queued
-        /// reactions. Its existing element-queue entries safely become no-ops.
-        pub fn clearElement(self: *Self, element: Element) void {
-            if (self.pending.fetchRemove(element)) |entry| {
-                self.guard.noteRemoval(&self.pending);
-                var pending = entry.value;
-                pending.deinit();
-            }
+        /// What an agent with nothing queued keeps of its arrays: a page that
+        /// upgraded thousands of elements at once leaves no room for as many.
+        const kept_capacity = 256;
+
+        /// Nothing is queued and no scope is open: the arrays a burst grew go.
+        pub fn trim(self: *Self) void {
+            invariant.assert(self.scopes.depth == 0 and self.queued.items.len == 0 and self.backup.items.len == 0, @src());
+            if (self.queued.capacity > kept_capacity) self.queued.clearAndFree(self.allocator);
+            if (self.backup.capacity > kept_capacity) self.backup.clearAndFree(self.allocator);
         }
 
-        fn takeReaction(self: *Self, element: Element) ?Payload {
-            const pending = self.pending.getPtr(element) orelse return null;
-            const payload = pending.items.get(pending.next).?;
-            pending.next += 1;
-            if (pending.next == pending.items.len) {
-                // All data in this list has moved to invocations. Remove the
-                // entry before script can grow the map or enqueue this element.
-                pending.items.deinit();
-                if (self.pending.remove(element)) self.guard.noteRemoval(&self.pending);
-            }
-            return payload;
-        }
-
-        fn invokeElement(self: *Self, element: Element, context: anytype, comptime invoke: anytype) void {
+        fn invokeElement(_: *Self, element: Element, context: anytype, comptime invoke: anytype) void {
             // Invoke custom element reactions steps 1.1–1.2: take the first
-            // reaction, invoke it, and look up the queue again after script.
-            while (self.takeReaction(element)) |reaction| {
+            // reaction, invoke it, and look at the queue again after script.
+            while (element.reactions.take()) |reaction| {
                 var payload = reaction;
                 defer payload.deinit();
                 invoke(context, element, &payload);

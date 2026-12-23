@@ -1,5 +1,5 @@
-//! Browser's pre-agent cleanup must release a retired realm's owned callback
-//! while never following its dead element pointer. Protocol operations only.
+//! Browser's pre-agent cleanup must let go of a retired realm's reactions
+//! while never following a dead element's pointer. Protocol operations only.
 const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
@@ -23,11 +23,21 @@ fn liveHandles() !i64 {
     return error.SkipZigTest;
 }
 
-fn inertRoot(_: void, element: *runtime.Instance) !ce.ElementHold {
-    // The poisoned element stands for an Instance that the realm already
-    // freed. The reaction's actual callback is still an owned engine value.
-    // The hold counts nothing: a counted reference is never taken on it.
-    return .{ .root = .{ .value = .null }, .element = element };
+/// A hold that counts nothing: the elements here are no nodes.
+fn inertRoot(_: void, element: *runtime.Instance) !ce.QueuedElement {
+    return .{ .element = element };
+}
+
+/// Queue a connectedCallback for an element of `realm` whose memory is gone
+/// when this returns: whoever reads it then reads freed memory.
+fn enqueueForGoneElement(state: *ce.AgentState, realm: runtime.Context, definition: *ce.Definition) !*runtime.Instance {
+    const element = try testing.allocator.create(runtime.Instance);
+    defer testing.allocator.destroy(element);
+    element.* = .{ .vtable = undefined, .state = undefined, .ctx = realm };
+    var reaction = try ce.Reaction.initCallback(testing.allocator, realm, definition, .connected, .none);
+    errdefer reaction.deinit();
+    _ = try state.enqueue({}, element, realm, reaction, inertRoot);
+    return element;
 }
 
 fn exercise() !void {
@@ -66,18 +76,19 @@ fn exercise() !void {
     ended = true;
     try testing.expect(!retired.hasEngine());
 
-    // This is the state a missed realm-cleanup callback leaves. Holding the
-    // source function separately makes the baseline stable across the drop.
-    const baseline = try liveHandles();
-    var reaction = try ce.Reaction.initCallback(testing.allocator, parent, .{
-        .function = callback_value,
+    const definition = try ce.Definition.initTraced(testing.allocator, "ce-retired", "ce-retired", .{ .hold = .{}, .context = null });
+    defer definition.deinit();
+    definition.lifecycle_callbacks.connectedCallback = .{
+        .hold = (engine.BorrowedCallbackFunction{ .function = callback_value.value }).keepTraced().hold,
         .context = retired,
-    }, .connected, .none);
-    const dead_element: *runtime.Instance = @ptrFromInt(0x1000);
-    _ = state.enqueue({}, dead_element, retired, reaction, inertRoot) catch |err| {
-        reaction.deinit();
-        return err;
     };
+
+    // This is the state a missed realm-cleanup callback leaves. A reaction
+    // that waits counts its definition and makes no handle.
+    const baseline = try liveHandles();
+    _ = try enqueueForGoneElement(&state, retired, definition);
+    try testing.expectEqual(@as(usize, 2), definition.references);
+    try testing.expectEqual(baseline, try liveHandles());
     const returned = try engine.retainValue(parent, callback_value.value);
     _ = state.returns.append(retired, returned) catch |err| {
         returned.release();
@@ -86,44 +97,34 @@ fn exercise() !void {
     try testing.expect(try liveHandles() > baseline);
     state.releasePending();
     try testing.expectEqual(baseline, try liveHandles());
+    try testing.expectEqual(@as(usize, 1), definition.references);
     // It is idempotent, as AgentHost.deinit follows the pre-agent drop.
     state.releasePending();
     try testing.expectEqual(baseline, try liveHandles());
+    try testing.expectEqual(@as(usize, 1), definition.references);
 
     // An explicitly destroyed clone can free its slot while this realm is
-    // still live. Cancelling releases both its element root and callback.
-    const Hold = struct {
-        realm: runtime.Context,
-        value: runtime.JSValue,
-        fn acquire(self: @This(), element: *runtime.Instance) !ce.ElementHold {
-            // A root for the test's value; no counted reference on the
-            // poisoned element.
-            return .{ .root = try engine.retainValue(self.realm, self.value), .element = element };
-        }
-        fn never(_: void, _: *runtime.Instance, _: *ce.Reaction) void {
+    // still live. Cancelling lets go of its reaction, and what is queued for
+    // the scope runs nothing.
+    const Never = struct {
+        fn invoke(_: void, _: *runtime.Instance, _: *ce.Reaction) void {
             unreachable;
         }
     };
     state.begin();
     for (0..2) |_| {
-        var queued = try ce.Reaction.initCallback(testing.allocator, parent, .{
-            .function = callback_value,
-            .context = retired,
-        }, .connected, .none);
-        _ = state.enqueue(Hold{ .realm = parent, .value = callback_value.value }, dead_element, parent, queued, Hold.acquire) catch |err| {
-            queued.deinit();
-            return err;
-        };
-        try testing.expect(try liveHandles() > baseline);
-        state.cancelElement(dead_element);
-        state.cancelElement(dead_element);
-        try testing.expectEqual(baseline, try liveHandles());
+        const gone = try enqueueForGoneElement(&state, parent, definition);
+        try testing.expectEqual(@as(usize, 2), definition.references);
+        state.cancelElement(gone);
+        state.cancelElement(gone);
+        try testing.expectEqual(@as(usize, 1), definition.references);
     }
-    state.end({}, Hold.never);
+    state.end({}, Never.invoke);
+    try testing.expectEqual(@as(usize, 1), definition.references);
     try testing.expectEqual(baseline, try liveHandles());
 }
 
-test "CE cleanup: retired realm callbacks release their live handles without touching dead instances" {
+test "CE cleanup: a retired realm's reactions and returns are let go without touching dead instances" {
     const Run = struct {
         fn run(result: *?anyerror) void {
             exercise() catch |err| {

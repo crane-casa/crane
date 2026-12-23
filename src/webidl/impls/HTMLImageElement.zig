@@ -138,6 +138,7 @@ pub const InternalState = struct {
         .insertion = &imgInsertionSteps,
         .removing = &imgRemovingSteps,
         .moving = &imgMovingSteps,
+        .adopting = &adoptingSteps,
         .attribute_changed = .of(Stepped, attributeChangeSteps),
     };
 
@@ -694,7 +695,6 @@ pub fn installHooks() void {
     // "update the image data" - however the attribute is set: the IDL
     // setters reflect into the content attributes, and setAttribute.
     @import("dom").attribute_change_steps.install("img", InternalState.node_steps.attribute_changed.?);
-    @import("dom").adopting_steps.install(&adoptingSteps);
     @import("dom").document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareDocumentAbort, .abort = abortDocument });
     // HTML 4.12.5.1.9: an img is an image source for a 2D context.
     dom.image_sources.installImageElement(imageUsability, updateTheImageData);
@@ -1036,7 +1036,6 @@ fn waitForFullyActive(instance: *runtime.Instance) void {
 /// document. An img parsed into an inert document loads once it is adopted
 /// into one that has a browsing context.
 fn adoptingSteps(node: *runtime.Instance, _: ?*runtime.Instance) void {
-    if (node.stateAs(State) == null) return;
     updateTheImageData(node);
 }
 

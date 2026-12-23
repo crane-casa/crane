@@ -1,15 +1,12 @@
-//! A custom element agent's reaction queues under a runner's churn (lane
-//! hashmaps1): `Reactions.pending` is the agent's - a Browser's, alive for
-//! every page the process loads - and holds each element record with
-//! reactions waiting, put at the record's first reaction and removed when
-//! its last one is taken. A record is a fresh allocation per element per
+//! A custom element agent's records under a runner's churn (lanes hashmaps1 and ins653): `AgentState.elements` is the
+//! agent's - a Browser's, alive for every page the process loads - and names each element that has reactions waiting, once
+//! there are more than the few that are looked through one by one. An element's record is new in each outermost
 //! [CEReactions] scope, so the map keeps seeing new keys.
 //!
-//! std's map never grows while puts and removes balance and never clears
-//! its tombstones (src/infra/tombstones.zig). One page that upgrades
-//! thousands of elements at once grows the table; every page after it then
-//! walks the whole of it for each new element's reaction. In a 1,069-file
-//! runner sample the map was out of free slots in 152 of 154 samples.
+//! std's map never grows while puts and removes balance and never clears its tombstones (src/infra/tombstones.zig). One
+//! page that upgrades thousands of elements at once grows the table; every page after it would walk the whole of it for
+//! each new element's reaction. In a 1,069-file runner sample the map this one replaces was out of free slots in 152 of
+//! 154 samples. This one is cleared whole when the agent has nothing left to invoke.
 
 const std = @import("std");
 const testing = std.testing;
@@ -28,7 +25,11 @@ fn realmIsLive(_: u32) bool {
     return true;
 }
 const Returns = html_core.custom_element_returns.PendingReturns(u32, Root);
-const State = AgentState(u32, u32, Payload, Root, Root, Returns, realmIsLive);
+const Waiting = struct {
+    pub fn begin(_: *Waiting, _: u32) void {}
+    pub fn end(_: *Waiting) void {}
+};
+const State = AgentState(u32, u32, Payload, Root, Root, Waiting, Returns, realmIsLive);
 fn acquire(_: void, _: u32) !Root {
     return .{};
 }
@@ -46,7 +47,7 @@ fn scope(state: *State, invoked: *Invoked, first: u32, n: u32, worst: ?*Worst) !
     state.begin();
     for (0..n) |i| {
         _ = try state.enqueue({}, first + @as(u32, @intCast(i)), 1, .{ .value = 1 }, acquire);
-        if (i == 0) if (worst) |w| w.note(&state.queues.pending);
+        if (i == 8) if (worst) |w| w.note(&state.elements);
     }
     state.end(invoked, Invoked.invoke);
 }
@@ -61,7 +62,7 @@ const Worst = struct {
     }
 };
 
-test "an agent's pending reactions keep half the unused slots free after a big upgrade, page after page" {
+test "an agent's map of queued elements keeps half the unused slots free after a big upgrade, page after page" {
     var state = State.init(testing.allocator);
     defer state.deinit();
     var invoked: Invoked = .{};
@@ -76,8 +77,8 @@ test "an agent's pending reactions keep half the unused slots free after a big u
     }
     try testing.expectEqual(@as(usize, 5_000 + 1_000 * 16), invoked.count);
     if (worst.starved != 0 or worst.probe > 8) {
-        const counts = tombstones.slotCounts(&state.queues.pending);
-        std.debug.print("Reactions.pending: {d} of 1,000 pages began with fewer than half the unused slots free; worst mean miss {d} (capacity {d}, live {d}, free {d})\n", .{ worst.starved, worst.probe, counts.capacity, counts.live, counts.free });
+        const counts = tombstones.slotCounts(&state.elements);
+        std.debug.print("AgentState.elements: {d} of 1,000 pages began with fewer than half the unused slots free; worst mean miss {d} (capacity {d}, live {d}, free {d})\n", .{ worst.starved, worst.probe, counts.capacity, counts.live, counts.free });
         return error.TombstonesFilledTheMap;
     }
 }
@@ -93,9 +94,9 @@ const Nesting = struct {
     fn invoke(self: *Nesting, _: u32, payload: *Payload) void {
         self.invoked += 1;
         if (payload.value == 0) return;
-        // Each reaction spawns eight more, with no further nesting: inserts
-        // into `pending` while the reactions being invoked are still taken
-        // from it, element by element.
+        // Each reaction spawns eight more, with no further nesting: new
+        // records and new entries of the map while the elements queued before
+        // them are still being invoked.
         for (0..8) |_| {
             _ = self.state.enqueue({}, self.next, 1, .{ .value = 0 }, acquire) catch unreachable;
             self.next += 1;
@@ -105,10 +106,9 @@ const Nesting = struct {
 };
 
 test "reactions enqueued from inside an invocation, through rehashes, are each invoked once" {
-    // The integrator's check 1: an insert into `pending` while reactions
-    // are being invoked. Invocation takes each element's reactions out by
-    // lookup, one at a time, and looks again after script; nothing holds
-    // an iterator or a value pointer into the map across a callback.
+    // Records made while reactions are being invoked. Invocation takes each
+    // element's reactions out one at a time and looks again after script;
+    // nothing holds a pointer into a list or the map across a callback.
     var state = State.init(testing.allocator);
     defer state.deinit();
     var invoked: Invoked = .{};
@@ -123,5 +123,6 @@ test "reactions enqueued from inside an invocation, through rehashes, are each i
     try testing.expectEqual(@as(usize, 64 * 8), nesting.spawned);
     state.invokeBackup(&nesting, Nesting.invoke);
     try testing.expectEqual(@as(usize, 64 + 64 * 8), nesting.invoked);
-    try testing.expectEqual(@as(usize, 0), state.queues.pending.count());
+    try testing.expectEqual(@as(?*State.Record, null), state.records);
+    try testing.expectEqual(@as(usize, 0), state.elements.count());
 }

@@ -20,7 +20,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The use element's insertion and removing steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .removing = &removingSteps, .adopting = &adoptingSteps };
 
     load: ?*resources.UseLoad = null,
     pub fn deinit(self: *InternalState) void {
@@ -41,7 +41,6 @@ pub fn installHooks() void {
     // in the shadow trees cloned from it.
     // They queue a task that builds the shadow tree again: nobody is told.
     dom.node_steps.registerChildrenChanged(.{ .run = &dom.svg_use_shadow.childrenChanged, .filter = .{ .connected = true, .use_trees_seen = true }, .phase = .after_kind, .tells_nobody = true });
-    dom.adopting_steps.install(adoptingSteps);
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });
 }

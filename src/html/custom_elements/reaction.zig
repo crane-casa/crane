@@ -1,8 +1,19 @@
 //! Owned data for HTML §4.13.6 custom element reactions.
+//!
+//! A reaction keeps its definition, by count, and names the callback: a
+//! definition's lifecycle callbacks never change once define() has made it, so
+//! the standard's "callback function" of a callback reaction is read from it
+//! when the reaction is invoked. Blink's reactions are the same
+//! (custom_element_reaction.h: a Member<CustomElementDefinition>, whose
+//! RunConnectedCallback each one's Invoke calls), and WebKit's name the callback
+//! of their queue's interface (CustomElementReactionQueue.cpp). The functions
+//! are kept as the definition's own (definition.zig `trace`), from the agent's
+//! waiting work too (dom.custom_elements.Waiting). A strong handle a reaction
+//! and a block for each were 2,000 of the instructions a connectedCallback cost
+//! (lane ins653).
 const std = @import("std");
 
 pub const State = enum { undefined, failed, uncustomized, precustomized, custom };
-pub const ReactionType = enum { upgrade, callback };
 pub const CallbackType = enum {
     connected,
     disconnected,
@@ -19,11 +30,14 @@ pub fn Reaction(comptime runtime: type, comptime engine: type) type {
     const Definition = @import("definition.zig").Definition(runtime, engine);
     return struct {
         const Self = @This();
-        reaction_type: ReactionType,
-        definition: ?*Definition = null,
-        callback_type: ?CallbackType = null,
-        callback_args: ?CallbackArgs = null,
-        owned: ?*OwnedData = null,
+        /// OWNED, one count.
+        definition: *Definition,
+        /// The lifecycle callback to call; null for an upgrade reaction.
+        callback: ?CallbackType,
+        /// formDisabledCallback's argument.
+        disabled: bool = false,
+        /// What the arguments of the other callbacks that have some keep.
+        kept: ?*Kept = null,
 
         pub const AttributeChangedArgs = struct {
             local_name: []const u8,
@@ -32,138 +46,152 @@ pub fn Reaction(comptime runtime: type, comptime engine: type) type {
             namespace: ?[]const u8,
         };
         pub const AdoptedArgs = struct { old_document: *runtime.Instance, new_document: *runtime.Instance };
+        pub const RestoreMode = enum { restore, autocomplete };
         pub const CallbackArgs = union(enum) {
             none: void,
             attribute_changed: AttributeChangedArgs,
             adopted: AdoptedArgs,
             form_associated: ?*runtime.Instance,
             form_disabled: bool,
-            form_state_restore: struct { state: runtime.JSValue, mode: enum { restore, autocomplete } },
+            form_state_restore: struct { state: runtime.JSValue, mode: RestoreMode },
         };
 
-        const OwnedData = struct {
+        /// One block: this, and behind it the texts of an attribute's change.
+        const Kept = struct {
             allocator: std.mem.Allocator,
-            callback: ?engine.CallbackFunction = null,
-            definition: ?*Definition = null,
-            args: CallbackArgs = .none,
-            old_document: ?engine.Owned = null,
-            new_document: ?engine.Owned = null,
-            form_value: ?engine.Owned = null,
+            /// The block's bytes.
+            size: usize,
+            attribute: ?AttributeChangedArgs = null,
+            /// The document an adopted element left and the one it is in: their
+            /// wrappers, captured as it was adopted. A document's realm can end
+            /// while the adopted element's lives, and a wrapper does not keep
+            /// the native Instance.
+            documents: ?[2]engine.Owned = null,
+            /// formAssociatedCallback's form, captured as a wrapper before
+            /// native adoption or teardown, or formStateRestoreCallback's state.
+            value: ?engine.Owned = null,
+            mode: RestoreMode = .restore,
 
-            fn deinit(self: *OwnedData) void {
-                if (self.callback) |callback| callback.release();
-                if (self.definition) |definition| definition.deinit();
-                if (self.old_document) |document| document.release();
-                if (self.new_document) |document| document.release();
-                if (self.form_value) |value| value.release();
-                if (self.args == .attribute_changed) {
-                    const args = self.args.attribute_changed;
-                    self.allocator.free(args.local_name);
-                    if (args.old_value) |value| self.allocator.free(value);
-                    if (args.new_value) |value| self.allocator.free(value);
-                    if (args.namespace) |value| self.allocator.free(value);
-                }
-                self.allocator.destroy(self);
+            const alignment: std.mem.Alignment = .of(Kept);
+
+            fn make(allocator: std.mem.Allocator, texts: usize) !*Kept {
+                const size = @sizeOf(Kept) + texts;
+                const memory = try allocator.alignedAlloc(u8, alignment, size);
+                const self: *Kept = @ptrCast(memory.ptr);
+                self.* = .{ .allocator = allocator, .size = size };
+                return self;
+            }
+
+            fn ofAttribute(allocator: std.mem.Allocator, given: AttributeChangedArgs) !*Kept {
+                const self = try make(allocator, given.local_name.len + lengthOf(given.old_value) + lengthOf(given.new_value) + lengthOf(given.namespace));
+                var room: []u8 = self.block()[@sizeOf(Kept)..];
+                self.attribute = .{
+                    .local_name = copyInto(&room, given.local_name),
+                    .old_value = if (given.old_value) |text| copyInto(&room, text) else null,
+                    .new_value = if (given.new_value) |text| copyInto(&room, text) else null,
+                    .namespace = if (given.namespace) |text| copyInto(&room, text) else null,
+                };
+                return self;
+            }
+
+            fn lengthOf(text: ?[]const u8) usize {
+                return if (text) |bytes| bytes.len else 0;
+            }
+
+            /// `text` at the start of `room`, which begins after it from now on.
+            fn copyInto(room: *[]u8, text: []const u8) []const u8 {
+                const copy = room.*[0..text.len];
+                @memcpy(copy, text);
+                room.* = room.*[text.len..];
+                return copy;
+            }
+
+            fn block(self: *Kept) []align(alignment.toByteUnits()) u8 {
+                const start: [*]align(alignment.toByteUnits()) u8 = @ptrCast(self);
+                return start[0..self.size];
+            }
+
+            fn deinit(self: *Kept) void {
+                if (self.documents) |documents| for (documents) |document| document.release();
+                if (self.value) |value| value.release();
+                self.allocator.free(self.block());
             }
         };
 
-        pub fn initUpgrade(allocator: std.mem.Allocator, definition: *Definition) !Self {
-            const owned = try allocator.create(OwnedData);
-            owned.* = .{ .allocator = allocator, .definition = definition.retain() };
-            return .{ .reaction_type = .upgrade, .definition = definition, .owned = owned };
+        pub fn initUpgrade(definition: *Definition) Self {
+            return .{ .definition = definition.retain(), .callback = null };
         }
 
-        /// Takes independent copies of callback and every argument before the
-        /// mutation that enqueued them can invalidate their original storage.
-        pub fn initCallback(allocator: std.mem.Allocator, realm: runtime.Context, callback: engine.CallbackFunction, kind: CallbackType, args: CallbackArgs) !Self {
-            const owned = try allocator.create(OwnedData);
-            owned.* = .{ .allocator = allocator };
-            errdefer owned.deinit();
-            // Every owned value is made first and stored whole: stored with a
-            // `try` inside its initializer, an optional is made non-null and a
-            // union takes its tag before the `try` runs (the literal is built
-            // in place), and a failure left the errdefer above releasing a
-            // value never written (lane linux1: a free of a garbage
-            // local_name on x86-64 Linux).
-            const function = try engine.retainValue(realm, callback.function.value);
-            owned.callback = .{ .function = function, .context = callback.context };
+        /// Takes independent copies of every argument before the mutation that
+        /// enqueued them can invalidate their original storage. The caller has
+        /// asked that `definition` has `kind` (`Definition.lifecycleCallback`).
+        pub fn initCallback(allocator: std.mem.Allocator, realm: runtime.Context, definition: *Definition, kind: CallbackType, args: CallbackArgs) !Self {
+            var self: Self = .{ .definition = definition, .callback = kind };
             switch (args) {
                 .none => {},
+                .attribute_changed => |attribute| self.kept = try Kept.ofAttribute(allocator, attribute),
                 .adopted => |adopted| {
                     const old_document = try engine.retainValue(realm, .{ .instance = adopted.old_document });
-                    owned.old_document = old_document;
+                    errdefer old_document.release();
                     const new_document = try engine.retainValue(realm, .{ .instance = adopted.new_document });
-                    owned.new_document = new_document;
-                    owned.args = args;
+                    errdefer new_document.release();
+                    const kept = try Kept.make(allocator, 0);
+                    kept.documents = .{ old_document, new_document };
+                    self.kept = kept;
                 },
-                .attribute_changed => |attribute| {
-                    const copy = try copyAttributeArgs(allocator, attribute);
-                    owned.args = .{ .attribute_changed = copy };
+                .form_associated => |form| if (form) |object| {
+                    self.kept = try keepValue(allocator, realm, .{ .instance = object }, .restore);
                 },
-                .form_associated => |form| {
-                    // Null has no engine-owned payload. A non-null owner is
-                    // captured as a wrapper before native adoption/teardown.
-                    if (form) |object| {
-                        const value = try engine.retainValue(realm, .{ .instance = object });
-                        owned.form_value = value;
-                    }
-                    owned.args = args;
-                },
-                .form_disabled => owned.args = args,
-                .form_state_restore => |restore| {
-                    const value = try engine.retainValue(realm, restore.state);
-                    owned.form_value = value;
-                    owned.args = args;
-                },
+                .form_disabled => |disabled| self.disabled = disabled,
+                .form_state_restore => |restore| self.kept = try keepValue(allocator, realm, restore.state, restore.mode),
             }
-            return .{
-                .reaction_type = .callback,
-                .callback_type = kind,
-                .callback_args = owned.args,
-                .owned = owned,
-            };
+            // Counted last: nothing fails after it.
+            _ = definition.retain();
+            return self;
         }
 
-        pub fn callbackFunction(self: *const Self) ?*const engine.CallbackFunction {
-            const owned = self.owned orelse return null;
-            return if (owned.callback) |*function| function else null;
+        fn keepValue(allocator: std.mem.Allocator, realm: runtime.Context, value: runtime.JSValue, mode: RestoreMode) !*Kept {
+            const held = try engine.retainValue(realm, value);
+            errdefer held.release();
+            const kept = try Kept.make(allocator, 0);
+            kept.value = held;
+            kept.mode = mode;
+            return kept;
         }
 
-        /// Borrow the wrapped document values captured at enqueue time. A
-        /// document's realm can end while the adopted element's realm lives;
-        /// retaining its wrapper does not preserve the native Instance.
+        /// The function to call, BORROWED from the definition; null for an
+        /// upgrade.
+        pub fn callbackFunction(self: *const Self) ?engine.CallbackFunction {
+            return self.definition.lifecycleCallback(self.callback orelse return null);
+        }
+
+        /// attributeChangedCallback's arguments, BORROWED.
+        pub fn attributeChange(self: *const Self) ?AttributeChangedArgs {
+            return (self.kept orelse return null).attribute;
+        }
+
+        /// adoptedCallback's two documents, BORROWED.
         pub fn adoptedValues(self: *const Self) ?[2]runtime.JSValue {
-            const owned = self.owned orelse return null;
-            return .{
-                (owned.old_document orelse return null).value,
-                (owned.new_document orelse return null).value,
-            };
+            const documents = (self.kept orelse return null).documents orelse return null;
+            return .{ documents[0].value, documents[1].value };
         }
 
+        /// formAssociatedCallback's form or formStateRestoreCallback's state,
+        /// BORROWED.
         pub fn formValue(self: *const Self) runtime.JSValue {
-            const owned = self.owned orelse return .null;
-            return if (owned.form_value) |value| value.value else .null;
+            const kept = self.kept orelse return .null;
+            return if (kept.value) |value| value.value else .null;
+        }
+
+        /// formStateRestoreCallback's second argument.
+        pub fn restoreMode(self: *const Self) RestoreMode {
+            return if (self.kept) |kept| kept.mode else .restore;
         }
 
         pub fn deinit(self: *Self) void {
-            const owned = self.owned orelse return;
-            self.owned = null;
-            owned.deinit();
-        }
-
-        fn copyAttributeArgs(allocator: std.mem.Allocator, args: AttributeChangedArgs) !AttributeChangedArgs {
-            const local_name = try allocator.dupe(u8, args.local_name);
-            errdefer allocator.free(local_name);
-            const old_value = if (args.old_value) |value| try allocator.dupe(u8, value) else null;
-            errdefer if (old_value) |value| allocator.free(value);
-            const new_value = if (args.new_value) |value| try allocator.dupe(u8, value) else null;
-            errdefer if (new_value) |value| allocator.free(value);
-            return .{
-                .local_name = local_name,
-                .old_value = old_value,
-                .new_value = new_value,
-                .namespace = if (args.namespace) |value| try allocator.dupe(u8, value) else null,
-            };
+            if (self.kept) |kept| kept.deinit();
+            self.definition.deinit();
+            self.* = undefined;
         }
     };
 }

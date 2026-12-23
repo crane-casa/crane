@@ -232,7 +232,8 @@ test "a slot is copied from its source, with a name of its own" {
 
 /// The name that a slot's state says.
 fn slotName(slot: *runtime.Instance) []const u8 {
-    return dom.slot_helpers.slotState(base(slot)).?.name;
+    const values = dom.attribute_values.tableOf(runtime.BrowserScope.ofInstance(slot));
+    return dom.attribute_values.bytesIn(values, dom.slot_helpers.slotState(base(slot)).?.name);
 }
 
 test "a clone creates the elements a definition can name in tree order, and only those" {

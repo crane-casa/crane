@@ -300,13 +300,15 @@ test "a node removed from its document, and one whose document is gone, still an
 /// #620): the owner hands out one child for its life, and the binding ties
 /// the child's wrapper to the owner's both ways (binding_plumbing.
 /// recordSameObjectEdge). Once tied, a read has nothing to tie.
-const same_object_reads = [_][]const u8{
-    "owner.children",
-    "owner.childNodes",
-    "owner.classList",
-    "owner.attributes",
-    "owner.dataset",
-    "ctl.signal",
+const same_object_reads = [_]struct { []const u8, i64 }{
+    // A node's lists of its children are named to the collector by the walk of its tree, and tied to nothing (lane
+    // ins653; dom.same_object_cache keepByWalk).
+    .{ "owner.children", 0 },
+    .{ "owner.childNodes", 0 },
+    .{ "owner.classList", 1 },
+    .{ "owner.attributes", 1 },
+    .{ "owner.dataset", 1 },
+    .{ "ctl.signal", 1 },
 };
 
 test "a [SameObject] attribute read 100 times ties its child to its owner once, and answers the same child" {
@@ -318,11 +320,12 @@ test "a [SameObject] attribute read 100 times ties its child to its owner once, 
         \\globalThis.ctl = new AbortController();
         \\'ok'
     );
-    inline for (same_object_reads) |read| {
+    inline for (same_object_reads) |case| {
+        const read, const ties = case;
         const before = if (counts) try fixture.counter("same_object_links") else 0;
         try fixture.expectOk("(() => {\nconst first = " ++ read ++ ";\nlet same = true;\nfor (let i = 0; i < 100; i++) if (" ++ read ++ " !== first) same = false;\nreturn same ? 'ok' : 'a different object';\n})()");
         if (counts) {
-            testing.expectEqual(@as(i64, 1), try fixture.counter("same_object_links") - before) catch |err| {
+            testing.expectEqual(ties, try fixture.counter("same_object_links") - before) catch |err| {
                 std.debug.print("read: {s}\n", .{read});
                 return err;
             };
