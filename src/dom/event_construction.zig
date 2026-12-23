@@ -17,6 +17,7 @@
 const std = @import("std");
 const Hook = @import("hook.zig").Hook;
 const runtime = @import("runtime");
+const interfaces = @import("interfaces");
 const event_listener_list = @import("event_listener_list.zig");
 const event_dispatch = @import("event_dispatch.zig");
 const performance_timeline = @import("performance_timeline.zig");
@@ -216,6 +217,43 @@ pub fn setMouseRelatedTarget(event: *runtime.Instance, target: ?*runtime.Instanc
 pub fn setMouseModifierState(event: *runtime.Instance, set: @import("modifier_state.zig").Set) error{ NotSupported, OutOfMemory }!void {
     const steps = mouse_event_steps.get() orelse return error.NotSupported;
     try steps.set_modifier_state(event, set);
+}
+
+/// The coordinates in `own`, the state of a MouseEvent or of one of its subclasses' MouseEvent part, from `init`, a MouseEventInit.
+/// CSSOM View 10, pageX: "the sum of offset and the value of the event's clientX attribute", offset "the value of the scrollX
+/// attribute of the event's associated Window object, if there is one": its view. offsetX is pageX until there is a target to be
+/// relative to, and so is layerX, as in Chrome (MouseEvent's `relative`).
+pub fn setMouseCoordinates(own: anytype, init: anytype) void {
+    const client_x: i32 = init.clientX orelse 0;
+    const client_y: i32 = init.clientY orelse 0;
+    own.screenX = init.screenX orelse 0;
+    own.screenY = init.screenY orelse 0;
+    own.movementX = init.movementX orelse 0.0;
+    own.movementY = init.movementY orelse 0.0;
+    placeMouseEvent(own, client_x, client_y, init.base.base.view orelse null);
+}
+
+/// The coordinates that follow from clientX and clientY.
+pub fn placeMouseEvent(own: anytype, client_x: i32, client_y: i32, view: ?*runtime.Instance) void {
+    own.clientX = client_x;
+    own.clientY = client_y;
+    own.x = @floatFromInt(client_x);
+    own.y = @floatFromInt(client_y);
+    own.pageX = own.x;
+    own.pageY = own.y;
+    if (view) |window| if (window.stateAs(interfaces.Window.State) != null) {
+        own.pageX += interfaces.Window.get_scrollX(window) catch 0;
+        own.pageY += interfaces.Window.get_scrollY(window) catch 0;
+    };
+    relateMouseEventToPage(own);
+}
+
+/// offsetX, offsetY, layerX and layerY for an event with no target that has a box.
+pub fn relateMouseEventToPage(own: anytype) void {
+    own.offsetX = own.pageX;
+    own.offsetY = own.pageY;
+    own.layerX = std.math.lossyCast(i32, own.pageX);
+    own.layerY = std.math.lossyCast(i32, own.pageY);
 }
 
 /// DOM "inner event creation steps" for `event` - made by its interface's
