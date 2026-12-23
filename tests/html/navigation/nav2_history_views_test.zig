@@ -13,6 +13,7 @@
 const std = @import("std");
 const testing = std.testing;
 const joint = @import("html_core").navigation.joint_history;
+const instruction_count = @import("instruction_count");
 
 const top: u64 = 1;
 const frame_a: u64 = 2;
@@ -245,4 +246,28 @@ test "a held view keeps what its document read until it is released (a traversal
     try testing.expect(!h.isViewHeld(frame_a));
     updateAfterRemoval(&h);
     try expectViewsLive(&h);
+}
+
+/// The instructions of a traversal's holds for each of `count` frames: each
+/// view held, the current step moved while they are, and all of them written
+/// again.
+fn holdsOf(count: u64) !u64 {
+    var h = joint.JointHistory.init(testing.allocator);
+    defer h.deinit();
+    try h.addInitialEntry(top, "http://x.test/", null, "http://x.test");
+    for (0..count) |i| try h.addChildInitialEntry(top + 1 + i, top, "about:blank", null, "http://x.test", .{});
+    try h.commitDocument(top + 1, "http://x.test/frame", null, "http://x.test", .push);
+    var counter = try instruction_count.Counter.start();
+    defer counter.deinit();
+    h.holdAllViews();
+    h.setCurrentStep(0);
+    h.releaseView(top + count);
+    h.releaseAllViews();
+    return counter.read() / count;
+}
+
+test "the views of a page's frames are held, and written again, in as many steps for each frame, however many there are" {
+    const few = try holdsOf(50);
+    const many = try holdsOf(1000);
+    try testing.expect(many < 2 * few);
 }
