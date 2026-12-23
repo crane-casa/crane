@@ -171,8 +171,7 @@ pub const counting_console = "counting console";
 
 /// Whether `text` - a build's modes, or a BUILD_INFO - is a counting console's.
 pub fn isCountingConsole(text: []const u8) bool {
-    _ = text;
-    return false;
+    return std.mem.indexOf(u8, text, counting_console) != null;
 }
 
 /// The first record a counting console made, or null: what a verdict, a

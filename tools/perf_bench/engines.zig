@@ -144,6 +144,8 @@ pub fn checkPinSet(pins: []const Pin, opts: PinSetOptions) PinSetError!void {
                     if (!one_commit) return error.PinsTwoCommits;
                 } else if (one_commit) return error.PinsSameCommit;
             }
+            // Two kinds of build differ by more than the change between them.
+            if (p.name.isCrane() and q.name.isCrane() and p.isCountingConsole() != q.isCountingConsole()) return error.PinCountingBesideRelease;
             if (p.name.isCrane() and q.name.isCrane()) {
                 const pt = p.target_cpu orelse return error.PinWrongTarget;
                 const qt = q.target_cpu orelse return error.PinWrongTarget;
@@ -228,7 +230,15 @@ pub fn parsePin(arena: Allocator, text: []const u8) (PinError || Allocator.Error
         // correctness runner, and each Crane engine in its own mode - the
         // modes as build_mode.zig `describe` names them (zig-out/bin/
         // crane.modes), so a pin cannot put one build under the other's name.
-        if (!std.mem.eql(u8, pin.optimize.?, craneModes(pin.name))) return error.PinWrongBuild;
+        // A counting console is the release build's under a name of its own:
+        // Crane or its base in a lane's own run, never the drift control a
+        // published round is read against.
+        var modes = pin.optimize.?;
+        if (pin.isCountingConsole()) {
+            if (pin.name != .crane and pin.name != .crane_base) return error.PinCountingConsole;
+            modes = std.mem.cutPrefix(u8, modes, counting_modes_prefix) orelse return error.PinWrongBuild;
+        }
+        if (!std.mem.eql(u8, modes, craneModes(pin.name))) return error.PinWrongBuild;
     }
     if ((pin.name == .safari or pin.name == .ladybird) and pin.webdriver == null) return error.PinMissingWebDriver;
     return pin;

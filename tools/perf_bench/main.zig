@@ -853,6 +853,13 @@ fn runGcBench(gpa: Allocator, arena: Allocator, io: Io, args: *const Args) !void
     }
 }
 
+/// A counting console's journal is a lane's own count: no verdict, report or
+/// published round reads it (journal.zig `counting_console`).
+fn refuseCountingConsole(path: []const u8, records: []const journal.Record) void {
+    const r = journal.countedByCountingConsole(records) orelse return;
+    fail("{s}: rows of a " ++ journal.counting_console ++ " ({s} {s}): a lane's own count, never a cost pair, a report or a published round", .{ path, @tagName(r.engine.name), r.engine.version });
+}
+
 /// Every *.jsonl below `dir`.
 fn readJournals(arena: Allocator, io: Io, dir_path: []const u8) ![]const journal.Record {
     var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| fail("{s}: {t}", .{ dir_path, err });
@@ -874,6 +881,7 @@ fn readJournals(arena: Allocator, io: Io, dir_path: []const u8) ![]const journal
         const bytes = try dir.readFileAlloc(io, p, arena, .limited(1 << 30));
         var failure: journal.Failure = .{};
         const records = journal.parseJournal(arena, bytes, &failure) catch |err| fail("{s}/{s}:{d}: {t}", .{ dir_path, p, failure.line, err });
+        refuseCountingConsole(try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, p }), records);
         try all.appendSlice(arena, records);
     }
     if (all.items.len == 0) fail("no journal records below {s}", .{dir_path});
@@ -1189,7 +1197,9 @@ fn runRelabel(arena: Allocator, io: Io, args: *const Args) !void {
     for (args.positional.items) |path| {
         const bytes = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 30)) catch |err| fail("{s}: {t}", .{ path, err });
         var failure: journal.Failure = .{};
-        try records.appendSlice(arena, journal.parseJournal(arena, bytes, &failure) catch |err| fail("{s}:{d}: {t}", .{ path, failure.line, err }));
+        const own = journal.parseJournal(arena, bytes, &failure) catch |err| fail("{s}:{d}: {t}", .{ path, failure.line, err });
+        refuseCountingConsole(path, own);
+        try records.appendSlice(arena, own);
     }
     const out_records = relabel.apply(arena, records.items, opts) catch |err| switch (err) {
         error.RenameMerges => fail("relabel: a rename onto an engine the journal still has would make two engines' rows one", .{}),

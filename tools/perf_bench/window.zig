@@ -460,6 +460,7 @@ pub fn targetOs(target_cpu: []const u8) ?TimingOs {
 pub fn modesProblem(modes: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, modes, "\n"), '\n');
     const optimize = lines.next() orelse return "the modes file is empty";
+    if (journal.isCountingConsole(optimize)) return counting_problem;
     const cpu = lines.next() orelse return "the modes file has no target_cpu line";
     if (lines.next() != null) return "the modes file has more than its two lines";
     if (!std.mem.startsWith(u8, optimize, "optimize=") or !std.mem.eql(u8, optimize["optimize=".len..], engines.craneModes(.crane))) return "the modes file is not the ReleaseSafe release build's";
@@ -572,6 +573,7 @@ pub fn checkConsole(arena: Allocator, io: Io, dir: []const u8, commit: []const u
     const optimize = lines.next().?["optimize=".len..];
     const target_cpu = lines.next().?["target_cpu=".len..];
     const info = read(arena, io, dir, "BUILD_INFO") orelse return bad(arena, "{s}/BUILD_INFO missing: what the console was built from is not said", .{dir});
+    if (buildInfoProblem(info)) |p| return bad(arena, "{s}/BUILD_INFO: {s}", .{ dir, p });
     if (!mentionsCommit(info, commit)) return bad(arena, "{s}/BUILD_INFO does not name commit {s}: {s}", .{ dir, commit, std.mem.trim(u8, info, "\n") });
     const v8 = v8Of(info) orelse return bad(arena, "{s}/BUILD_INFO names no v8=<version>", .{dir});
     const binary_path = try std.fs.path.join(arena, &.{ dir, binary });
