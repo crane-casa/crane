@@ -4,6 +4,7 @@ const std = @import("std");
 const Browser = @import("browser").Browser;
 const sw = @import("service_worker");
 const testing = std.testing;
+const give_up = @import("give_up");
 
 const service_source =
     \\importScripts('/imported.js');
@@ -53,7 +54,8 @@ fn run(browser: *Browser, source: []const u8) !void {
 }
 
 fn wait(browser: *Browser, want: []const u8) !void {
-    for (0..1000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(want)) {
         const result = try evaluate(browser, "globalThis.answer");
         defer testing.allocator.free(result);
         if (std.mem.eql(u8, result, want)) return;

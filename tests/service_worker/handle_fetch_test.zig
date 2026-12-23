@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const fetch = @import("fetch");
 const sw = @import("service_worker");
@@ -365,9 +366,9 @@ test "a navigation's reserved client is made and controlled by Handle Fetch, the
     // get() now: its window data is read on its loop (the page's), then the
     // worker's realm hears the client at its final URL.
     try manager.getClient(fixture.sw_environment, fixture.worker_id, &resulting, 8);
-    var waited: u64 = 0;
-    while (!fixture.worker_realm.heard("client https://example.com/frame.html?final")) : (waited += 10) {
-        if (waited > 10_000) return error.Timeout;
+    const waiting: give_up.Deadline = .default();
+    while (!fixture.worker_realm.heard("client https://example.com/frame.html?final")) {
+        if (!waiting.on("the client's page")) return error.Timeout;
         try runPosted(fixture.sink, a);
         fixture.sw_sink.waitForWork(10 * std.time.ns_per_ms);
         try runPosted(fixture.sw_sink, a);

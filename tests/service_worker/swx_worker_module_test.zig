@@ -2,6 +2,7 @@
 //! the existing client's controller, including outside that controller's scope.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const sw = @import("service_worker");
 const fetch = @import("fetch");
 const registry = sw.registry;
@@ -75,7 +76,8 @@ fn checkWorkerModules(kind: registry.EnvironmentKind, destination: fetch.interna
         .referrer = "https://example.com/root/worker.js",
     });
     var controller: u64 = 0;
-    for (0..1000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the worker to be activated")) {
         if (try manager.match(a, "https://example.com", "https://example.com/root/worker.js")) |found| {
             var info = found;
             defer info.deinit(a);

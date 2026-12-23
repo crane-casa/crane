@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const sw = @import("service_worker");
 const Manager = sw.Manager;
@@ -121,16 +122,15 @@ fn runPosted(sink: *runtime.TaskSink, allocator: std.mem.Allocator) !void {
 /// Run what reaches `sink` until `endpoint` heard a line starting with
 /// `prefix` (or 10 s passed); that line.
 fn drainUntilPrefix(sink: *runtime.TaskSink, endpoint: *TestEndpoint, prefix: []const u8, count: usize) ![]const u8 {
-    var waited: u64 = 0;
+    const waiting: give_up.Deadline = .default();
     while (true) {
         var seen: usize = 0;
         for (endpoint.log.items) |item| if (std.mem.startsWith(u8, item, prefix)) {
             seen += 1;
         };
         if (seen >= count) return endpoint.lastClients();
-        if (waited >= 10_000) return error.Timeout;
+        if (!waiting.on("the clients")) return error.Timeout;
         sink.waitForWork(10 * std.time.ns_per_ms);
-        waited += 10;
         try runPosted(sink, endpoint.allocator);
     }
 }

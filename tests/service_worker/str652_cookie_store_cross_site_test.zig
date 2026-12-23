@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("sw1b11_http_server.zig");
 
@@ -127,7 +128,8 @@ test "cookieStore in a frame with a cross-site ancestor reads, writes and hears 
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML(page_html, .{ .base_url = page_url });
 
-    const answer = for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    const answer = while (waiting.on("answer && Object.entries(answer).map(entry => entry.join(': ')).join('\\n')")) {
         const answer = try page.evaluateScriptToString("answer && Object.entries(answer).map(entry => entry.join(': ')).join('\\n')", allocator);
         if (!std.mem.eql(u8, answer, "null")) break answer;
         allocator.free(answer);

@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const sw = @import("service_worker");
 const Manager = sw.Manager;
@@ -122,12 +123,11 @@ fn runPosted(sink: *runtime.TaskSink, allocator: std.mem.Allocator) !void {
 /// Run what reaches `sink` until `endpoint` heard a matchAll() answer, or 5 s
 /// passed (a promise that never settles): that answer.
 fn settled(sink: *runtime.TaskSink, endpoint: *TestEndpoint) ![]const u8 {
-    var waited: u64 = 0;
+    const waiting: give_up.Deadline = .default();
     while (true) {
         if (endpoint.lastClients()) |line| return line;
-        if (waited >= 5_000) return error.MatchAllNeverSettled;
+        if (!waiting.on("the clients' answer")) return error.MatchAllNeverSettled;
         sink.waitForWork(10 * std.time.ns_per_ms);
-        waited += 10;
         try runPosted(sink, endpoint.allocator);
     }
 }
