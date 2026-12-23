@@ -290,9 +290,9 @@ const objects =
     \\const others = {
     \\  plain: {}, array: [1, 2, 3], fn: () => 1, date: new Date(0), regexp: /x/, map: new Map(),
     \\  url: new URL("https://bind621.test/"), event: new Event("x"), target: new EventTarget(),
-    \\  collection: div.children, tokens: div.classList,
+    \\  collection: div.children, tokens: doc.createElement("output").htmlFor,
     \\  // A platform object with no instance, whose field has its element's wrapper: held_objects.zig reads its receiver.
-    \\  style: div.style, computed: getComputedStyle(div),
+    \\  style: div.style, computed: getComputedStyle(div), classes: div.classList, attributes: div.attributes, data: div.dataset,
     \\  proxied: new Proxy(div, {}), proto: Node.prototype, heir: Object.create(div), global: globalThis,
     \\};
     \\// An ordinary object keeps its first in-object property in the word where an API object keeps the handle of its

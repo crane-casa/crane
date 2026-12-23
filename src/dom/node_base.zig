@@ -648,7 +648,7 @@ pub const NodeBase = extern struct {
         /// noteObserved; never cleared.
         observed: bool = false,
         /// The node keeps an object for script that the engine alone has
-        /// (node_rare_data's `style_object`), traced from it
+        /// (one of node_rare_data's `object_holds`), traced from it
         /// (dom.wrapper_tracing.keepsObject). Never cleared. The object keeps
         /// the node's wrapper, so this asks nothing of a young collection: a
         /// wrapper one takes had no object that anything could tell from the

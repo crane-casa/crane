@@ -53,8 +53,10 @@
 //! `elementMade`, and `endElement` in the destruction chain. A div paid 56
 //! bytes for 7 pointers that are null on nearly every element; the block
 //! costs nothing until one is read, and 32 bytes for the first (the child and
-//! its generation; 16 for a live collection, which has none). classList is
-//! bit 0, read with no popcount. Blink keeps the same objects in its
+//! its generation; 16 for a live collection, which has none). The page's own
+//! object of classList, dataset, attributes and style is none of these: it has
+//! no instance (dom.node_rare_data's `object_holds`), and the field here is an
+//! isolated world's. Blink keeps the same objects in its
 //! ElementRareDataVector (Element::classList() -> EnsureElementRareData()
 //! .GetClassList / SetClassList; kDataset, kPart, kCssomMapWrapper) and the
 //! children collection in NodeListsNodeData. The codegen decides which

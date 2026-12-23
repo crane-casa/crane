@@ -842,6 +842,7 @@ pub const hasOwnProperty = protocol_values.hasOwnProperty;
 pub const thisTimeValue = protocol_values.thisTimeValue;
 pub const isArrayExoticObject = protocol_values.isArrayExoticObject;
 pub const objectKind = protocol_values.objectKind;
+pub const keptInterface = protocol_values.keptInterface;
 pub const collectionEntries = protocol_values.collectionEntries;
 pub const createDate = protocol_values.createDate;
 pub const typeOf = protocol_values.typeOf;

@@ -303,10 +303,13 @@ const same_object_reads = [_]struct { []const u8, i64 }{
     // ins653; dom.same_object_cache keepByWalk).
     .{ "owner.children", 0 },
     .{ "owner.childNodes", 0 },
-    .{ "owner.classList", 1 },
-    .{ "owner.attributes", 1 },
-    .{ "owner.dataset", 1 },
-    .{ "ctl.signal", 1 },
+    // An element's own views of its attributes have no instance, and are tied to nothing: the element holds them (GitHub #764, #945).
+    .{ "owner.classList", 0 },
+    .{ "owner.attributes", 0 },
+    .{ "owner.dataset", 0 },
+    .{ "owner.attributeStyleMap", 1 },
+    // Kept in a place of the controller's wrapper, and by no edge of either's (GitHub #927).
+    .{ "ctl.signal", 0 },
 };
 
 test "a [SameObject] attribute read 100 times ties its child to its owner once, and answers the same child" {

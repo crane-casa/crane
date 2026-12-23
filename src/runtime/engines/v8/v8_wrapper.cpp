@@ -8125,19 +8125,49 @@ V8_INLINE static ThreadName runningThread() {
 }
 #endif
 
-/// The number of the hold cell a kept held object carries in its second field
-/// (v8_FunctionCallbackInfo_ReturnKept), read from the object where it is: the
-/// one caller is inside a collection, which is no time to make a handle.
+/// Where the second internal field of an object whose template asks for two is, and what a field's tagged word is.
+static constexpr int kSecondField = v8::internal::Internals::kJSAPIObjectWithEmbedderSlotsHeaderSize + v8::internal::Internals::kEmbedderDataSlotSize;
+#ifdef V8_COMPRESS_POINTERS
+using FieldWord = uint32_t;
+#else
+using FieldWord = v8::internal::Address;
+#endif
+
+/// A KEPT held object's second field (v8_FunctionCallbackInfo_ReturnKept): the
+/// number of its hold cell, above the number of its kind (held_objects.zig),
+/// which a member that is called on it reads (v8_layout_reads.zig heldOf).
+static constexpr int kKeptKindBits = 4;
+/// The highest cell number that a positive Smi has room for beside a kind.
+static constexpr uint32_t kMostKeptCell = (uint32_t{1} << (v8::internal::kSmiValueSize - 1 - kKeptKindBits)) - 1;
+
+/// The cell's number, read from the object where it is: the one caller is
+/// inside a collection, which is no time to make a handle.
 static uint32_t keptCellNumber(const TracedReference<Object>& kept) {
     using I = v8::internal::Internals;
     const v8::internal::Address object = **reinterpret_cast<const v8::internal::Address* const*>(&kept);
-    const int field = I::kJSAPIObjectWithEmbedderSlotsHeaderSize + I::kEmbedderDataSlotSize;
-#ifdef V8_COMPRESS_POINTERS
-    const v8::internal::Address smi = I::ReadRawField<uint32_t>(object, field);
-#else
-    const v8::internal::Address smi = I::ReadRawField<v8::internal::Address>(object, field);
+    return static_cast<uint32_t>(I::SmiValue(I::ReadRawField<FieldWord>(object, kSecondField))) >> kKeptKindBits;
+}
+
+/// Writes the field, of an object that was made a moment ago as a copy of one
+/// whose field has nothing in it. A Smi names no object, so no barrier has to
+/// hear of it: the store is V8's own (15.7.112.43
+/// src/objects/embedder-data-slot-inl.h EmbedderDataSlot::store_smi).
+/// Object::SetInternalField takes a handle for the number, looks the field's
+/// place up by the object's type and asks for the barrier: 150 instructions of a
+/// first `element.classList` (GitHub #945).
+V8_INLINE static void setKeptField(Local<Object> made, uint32_t cell, uint32_t kind) {
+    using I = v8::internal::Internals;
+    const uint32_t number = cell << kKeptKindBits | kind;
+    const v8::internal::Address object = v8::internal::ValueHelper::ValueAsAddress(*made);
+    const FieldWord smi = static_cast<FieldWord>(I::IntegralToSmi(static_cast<int>(number)));
+    __atomic_store_n(reinterpret_cast<FieldWord*>(object - v8::internal::kHeapObjectTag + kSecondField), smi, __ATOMIC_RELAXED);
+#if CRANE_FOR_TESTS
+    Local<Data> field = made->GetInternalField(1);
+    if (!field->IsValue() || !field.As<Value>()->IsUint32() || field.As<Value>().As<Uint32>()->Value() != number) {
+        fprintf(stderr, "v8_wrapper: a kept object's second field does not read the number written into it\n");
+        abort();
+    }
 #endif
-    return static_cast<uint32_t>(I::SmiValue(smi));
 }
 
 /// `cell`, whose wrapper the young collection under way dropped, waits for the
@@ -16703,13 +16733,17 @@ static void* heldNodeSlot(Isolate* isolate, Local<Object> object) {
     return anchor ? anchor->slot_ : nullptr;
 }
 
-/// `heldNodeSlot` of the object at `address`, and whether it is a kept one:
-/// v8_layout.zig's comparison (heldOf). Debug builds only.
-void* v8_Debug_HeldSlot(Isolate* isolate, uintptr_t address, bool* kept) {
+/// `heldNodeSlot` of the object at `address`, and the number of its kind, 0 for
+/// one that is not kept: v8_layout.zig's comparison (heldOf). Debug builds only.
+void* v8_Debug_HeldSlot(Isolate* isolate, uintptr_t address, uint32_t* kind) {
     uintptr_t* slot = &address;
     Local<Object> object = *reinterpret_cast<const Local<Object>*>(&slot);
     void* of = heldNodeSlot(isolate, object);
-    *kept = of && object->InternalFieldCount() == 2;
+    *kind = 0;
+    if (of && object->InternalFieldCount() == 2) {
+        Local<Value> second = object->GetInternalField(1).As<Value>();
+        *kind = second->IsUint32() ? second.As<Uint32>()->Value() & ((1u << kKeptKindBits) - 1) : ~0u;
+    }
     return of;
 }
 
@@ -16742,21 +16776,28 @@ void v8_FunctionCallbackInfo_ReturnHeld(const FunctionCallbackInfo<Value>* info,
 }
 
 /// The call returns the held object its `this` - a node's wrapper - keeps from
-/// here (held_objects.zig "Kept objects"): a new one of `prepared`'s kind, held
-/// by `cell`, the hold the node has for it, empty now, or by a new one. The
-/// hold is droppable: V8 may take the object in a young collection when nothing
-/// reaches it and script cannot tell it from the next one (THE HOLD SLAB,
-/// above IsolateData). Returns the cell, the node's to trace (v8_Tracer_
-/// TraceHeld) and to end (v8_TracedHold_Dispose); null, and nothing returned,
-/// without memory for one.
-void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info, Global<Object>* prepared, void* cell) {
+/// here (held_objects.zig "Kept objects"): a new one of `prepared`'s kind, whose
+/// number is `kind`, held by `cell`, the hold the node has for it, empty now, or
+/// by a new one. The hold is droppable: V8 may take the object in a young
+/// collection when nothing reaches it and script cannot tell it from the next one
+/// (THE HOLD SLAB, above IsolateData). Returns the cell, the node's to trace
+/// (v8_Tracer_TraceHeld) and to end (v8_TracedHold_Dispose); null, and nothing
+/// returned, without memory for one - or without a number for the cell in the
+/// object's field, which takes 67 million holds in one agent.
+void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info, Global<Object>* prepared, void* cell, uint32_t kind) {
     Isolate* isolate = info->GetIsolate();
     HoldCell* hold = static_cast<HoldCell*>(cell);
     if (!hold) hold = holdSlabOf(isolate)->take();
     if (!hold) return nullptr;
+    const uint32_t number = HoldSlab::numberOf(hold);
+    if (V8_UNLIKELY(number > kMostKeptCell)) {
+        // A new one: the one that a node has has made an object before.
+        holdSlabOf(isolate)->giveBack(hold);
+        return nullptr;
+    }
     Local<Object> made = prepared->Get(isolate)->Clone(isolate);
     made->SetInternalField(0, info->This());
-    made->SetInternalField(1, Integer::NewFromUnsigned(isolate, HoldSlab::numberOf(hold)));
+    setKeptField(made, number, kind);
     hold->ref.Reset(isolate, made.As<Value>(), TracedReference<Value>::IsDroppable{});
     info->GetReturnValue().Set(made);
     return hold;
@@ -30360,6 +30401,9 @@ struct CraneInspectorHooks {
     /// (V8InspectorClient::valueSubtype): STATIC NUL-terminated UTF-8, or
     /// null for none. Null hook: none.
     const char* (*value_subtype)(void* host, void* instance);
+    /// The same of `object`, BORROWED, which has no instance: a held one
+    /// (held_objects.zig).
+    const char* (*held_subtype)(void* host, Global<Object>* object);
     /// Its description (descriptionForValueSubtype), written into `buffer`
     /// (at most `capacity` bytes): the length, 0 for none.
     size_t (*description)(void* host, void* instance, char* buffer, size_t capacity);
@@ -30518,9 +30562,14 @@ public:
     /// another platform object's - through instanceOfObject.
     std::unique_ptr<v8_inspector::StringBuffer> valueSubtype(Local<Value> value) override {
         if (!hooks_.value_subtype || value.IsEmpty() || !value->IsObject()) return nullptr;
-        void* instance = instanceOfObject(isolate_, value.As<Object>());
-        if (!instance) return nullptr;
-        const char* subtype = hooks_.value_subtype(hooks_.host, instance);
+        Local<Object> object = value.As<Object>();
+        const char* subtype = nullptr;
+        if (void* instance = instanceOfObject(isolate_, object)) {
+            subtype = hooks_.value_subtype(hooks_.host, instance);
+        } else if (hooks_.held_subtype && !heldNodeWrapper(isolate_, object).IsEmpty()) {
+            Global<Object> held(isolate_, object);
+            subtype = hooks_.held_subtype(hooks_.host, &held);
+        }
         if (!subtype) return nullptr;
         return v8_inspector::StringBuffer::create(v8_inspector::StringView(reinterpret_cast<const uint8_t*>(subtype), strlen(subtype)));
     }
