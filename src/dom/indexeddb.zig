@@ -329,6 +329,7 @@ pub fn executeStorageWrite(realm: runtime.Context, store: *storage.indexeddb.IDB
         if (path != .single) return error.DataError;
         try @import("indexeddb_keys.zig").inject(realm, clone.value, key, path.single);
     };
+    @import("work_counts.zig").add(.values_serialized);
     const bytes = try engine.structuredSerializeForStorage(realm, clone.value, operation.allocator);
     defer operation.allocator.free(bytes);
     const handles = operation.indexes orelse &.{};

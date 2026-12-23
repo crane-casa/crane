@@ -12,6 +12,8 @@ pub const Counts = struct {
     ranges: u64 = 0,
     /// Runs of a parent's children changed steps by a direct writer, or for a Text that stays and has new data (mutation.zig).
     children_steps: u64 = 0,
+    /// Values serialized for an IndexedDB record: put()'s, add()'s and a cursor's update()'s.
+    values_serialized: u64 = 0,
 };
 
 const test_build = if (builtin.is_test) struct {
