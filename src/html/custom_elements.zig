@@ -8,6 +8,7 @@ pub const CallbackType = ce.CallbackType;
 pub const AgentState = ce.AgentState;
 pub const begin = driver.begin;
 pub const end = driver.end;
+pub const settle = driver.settle;
 pub const clearRealm = driver.clearRealm;
 pub const clearElement = driver.clearElement;
 pub const cancelElement = driver.cancelElement;

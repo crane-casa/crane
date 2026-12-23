@@ -159,6 +159,13 @@ pub fn AgentState(comptime Element: type, comptime Realm: type, comptime Payload
             return schedule;
         }
 
+        /// Whether reactions of `element` wait to be invoked: one that comes
+        /// now has its turn after them.
+        pub fn waitsFor(self: *Self, element: Element) bool {
+            const record = self.recordOf(element) orelse return false;
+            return !record.reactions.isEmpty();
+        }
+
         /// `element`'s record, unless it was cancelled: another object can be
         /// at that address by now.
         fn recordOf(self: *Self, element: Element) ?*Record {

@@ -98,9 +98,15 @@ pub fn Definition(comptime runtime: type, comptime engine: type) type {
         /// attributeChangedCallback, which observes local names, in every
         /// namespace - and step 2, that there is a callback to call.
         pub fn observes(self: *const Self, local_name: []const u8) bool {
-            if (self.lifecycle_callbacks.attributeChangedCallback == null) return false;
-            for (self.observed_attributes) |name| if (std.mem.eql(u8, name, local_name)) return true;
-            return false;
+            return self.observed(local_name) != null;
+        }
+
+        /// `observes`, answered with the definition's own text of the name,
+        /// which is there as long as the definition; null for no.
+        pub fn observed(self: *const Self, local_name: []const u8) ?[]const u8 {
+            if (self.lifecycle_callbacks.attributeChangedCallback == null) return null;
+            for (self.observed_attributes) |name| if (std.mem.eql(u8, name, local_name)) return name;
+            return null;
         }
 
         /// Record the registry this definition was added to (HTML define()

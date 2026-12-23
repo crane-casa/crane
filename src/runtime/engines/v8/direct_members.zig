@@ -713,10 +713,10 @@ pub inline fn leaveWriter(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredT
 /// element's reaction ([CEReactions] step 3, "pop the queue, and invoke"), whatever else is owed and however deep in script
 /// the call is: it runs in the bracket the generic callback would have run it in, whose exit pays the rest.
 noinline fn leaveOwing(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown) void {
-    const scope = teardown.takeReactions() orelse return teardown.returnToScript();
+    const stack = teardown.takeReaction() orelse return teardown.returnToScript();
     const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
-    runtime.CEReactions.end(scope);
+    runtime.CEReactions.settle(stack);
 }
 
 /// The agent's teardown queue; null for an isolate that is no agent's.

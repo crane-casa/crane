@@ -22,6 +22,8 @@ pub const Scope = struct {
 pub const Hooks = struct {
     begin: *const fn (?*Instance) Scope,
     end: *const fn (Scope) void,
+    /// Invoke the one reaction that a direct writer of the stack's agent owes (`settle`).
+    settle: *const fn (*infra.ReactionScopes) void,
 };
 // process-wide: immutable function pointers installed once before Browsers start; each call resolves its own relevant agent, so threads and Browsers share no reaction state
 var hooks: Hook(?Hooks) = .init(null);
@@ -63,6 +65,12 @@ pub inline fn end(scope: Scope) void {
 
 fn endInOwner(scope: Scope) void {
     (hooks.get() orelse return).end(scope);
+}
+
+/// [CEReactions] for a member that opened no scope: a direct writer, which runs no script, leaves the reaction of the attribute
+/// it changed to its exit (gc_integration.zig `oweReaction`), in the stack whose scopes are `stack`.
+pub fn settle(stack: *infra.ReactionScopes) void {
+    (hooks.get() orelse return).settle(stack);
 }
 
 /// `function` inside the bracket: a member's steps, whose first parameter is the instance the queue's agent is found by.
@@ -110,6 +118,9 @@ const TestOwner = struct {
     scopes: infra.ReactionScopes = .{},
     begins: usize = 0,
     ends: usize = 0,
+    settled: usize = 0,
+
+    const steps: Hooks = .{ .begin = enter, .end = leave, .settle = pay };
 
     fn enter(instance: ?*Instance) Scope {
         const object = instance orelse return .{};
@@ -123,11 +134,15 @@ const TestOwner = struct {
         self.ends += 1;
         self.scopes.depth -= 1;
     }
+    fn pay(scopes: *infra.ReactionScopes) void {
+        const self: *TestOwner = @alignCast(@fieldParentPtr("scopes", scopes));
+        self.settled += 1;
+    }
 };
 
 test "a reaction scope survives destruction of the original receiver" {
     const testing = @import("std").testing;
-    const override = hooks.overrideForTest(.{ .begin = TestOwner.enter, .end = TestOwner.leave });
+    const override = hooks.overrideForTest(TestOwner.steps);
     defer override.restore();
     var owner: TestOwner = .{};
     var realm = try @import("context.zig").createNullContext(testing.allocator);
@@ -143,11 +158,14 @@ test "a reaction scope survives destruction of the original receiver" {
     // A realm that names no stack: the owner counts the scope, and one with nothing queued ends here.
     try testing.expectEqual(@as(usize, 1), owner.begins);
     try testing.expectEqual(@as(usize, 0), owner.ends);
+    // What a direct writer owes is the owner's, by the stack alone.
+    settle(&owner.scopes);
+    try testing.expectEqual(@as(usize, 1), owner.settled);
 }
 
 test "a realm's own stack counts a scope with no call to the owner, which runs only once a reaction was queued" {
     const testing = @import("std").testing;
-    const override = hooks.overrideForTest(.{ .begin = TestOwner.enter, .end = TestOwner.leave });
+    const override = hooks.overrideForTest(TestOwner.steps);
     defer override.restore();
     var owner: TestOwner = .{};
     var realm = try @import("context.zig").createNullContext(testing.allocator);
