@@ -122,8 +122,7 @@ pub const Level = union(enum) {
     /// `runtime.plainTeardownOf`'s: the teardown of a State chain whose levels declare `levels`,
     /// base first. Null for a chain that is no node's, for a node that is none of an element, character
     /// data and a fragment, for one with a level that makes a block of its own with the node, and for
-    /// one with more words than `keepsObject` reads: one, and a shadow root's two (its children, its
-    /// style sheets).
+    /// one with more words than `keepsObject` reads: two (a form's relList and its own state).
     pub fn compose(comptime levels: []const Level, comptime shape: runtime.PlainTeardownShape) ?Plain {
         comptime {
             var node_level: ?usize = null;
@@ -151,7 +150,7 @@ pub const Level = union(enum) {
             }
             if (node_level == null) return null;
             const what = content orelse return null;
-            if (asked.len > @as(usize, if (what == .shadow_root) 2 else 1)) return null;
+            if (asked.len > 2) return null;
             // The audit keeps a copy of the State on its stack.
             if (shape.size > max_state_bytes) @compileError(std.fmt.comptimePrint("a plain node type's State is {d} bytes: raise dom.plain_teardown.max_state_bytes", .{shape.size}));
             return .{
@@ -224,7 +223,7 @@ pub const Plain = struct {
     /// level's state made on first use in a block of its own, or the word a level says by that it
     /// owns something, in bytes from the NodeBase; 0 for a type that keeps none of them.
     object: usize,
-    /// As `object`, of a type that has two: a shadow root's alone (`Level.compose`). 0 for any other.
+    /// As `object`, of a type that has two. 0 for any other.
     second: usize,
     /// What the node's flag bytes read, under `flags_mask`. A shadow root's say that it has its host and is a detached tree of
     /// its document's, which no node is: so nothing that goes by itself, with its wrapper or its tree, is taken for one that may
@@ -687,6 +686,8 @@ pub const Slice = struct {
                 .element => |fields| fields,
                 .text, .fragment, .shadow_root => return null,
             };
+            // The loop reads one word.
+            if (plain.second != 0) return null;
             return .{
                 .state_bytes = state_bytes,
                 .style = fields.style,

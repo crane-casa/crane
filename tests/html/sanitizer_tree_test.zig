@@ -43,7 +43,7 @@ test "Sanitizer reaches template contents and closed shadow roots" {
     try page.open();
     defer page.close();
     const template = try page.append(page.element, "template");
-    const contents = dom.template_contents.contentOf(template).?;
+    const contents = try interfaces.HTMLTemplateElement.get_content(template);
     const host = try page.append(page.element, "div");
     const shadow = try interfaces.Element.call_attachShadow(host, .{ .mode = ._closed_ });
     // This engine-free fixture has no collector to release a parentless root.

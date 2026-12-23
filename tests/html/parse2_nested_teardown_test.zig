@@ -88,7 +88,8 @@ const Nest = struct {
     }
 
     fn inside(of: Node) !Node {
-        return dom.shadow_hosts.rootForHost(of) orelse dom.template_contents.contentOf(of) orelse error.NoTreeInside;
+        if (dom.shadow_hosts.rootForHost(of)) |root| return root;
+        return if (of.stateAs(interfaces.HTMLTemplateElement.State) != null) interfaces.HTMLTemplateElement.get_content(of) else error.NoTreeInside;
     }
 
     /// A copy put into the innermost, twice as deep each time: a host put around a tree has the insertion look at all of it.
