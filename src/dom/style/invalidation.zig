@@ -1167,7 +1167,11 @@ const AttributeChange = struct {
     });
 
     fn textOf(self: *const AttributeChange, value: ValueId) ?[]const u8 {
-        return if (value == ValueId.none) null else attribute_values.bytesIn(attribute_values.tableOf(self.scope), value);
+        if (value == ValueId.none) return null;
+        // A style attribute's value that nobody has read has no text yet (GitHub #766), and none is asked for: what reads
+        // that attribute is told by its name (`readersOf`, `changeByText`).
+        if (value == .unwritten) return "";
+        return attribute_values.bytesIn(attribute_values.tableOf(self.scope), value);
     }
 
     /// Whether the name is a static one in no namespace, whose answers are in the sets above.

@@ -886,13 +886,33 @@ pub const PropertyMap = struct {
         return .{ .parse = .{ .allocator = instance.ctx.allocator } };
     }
 
-    pub fn changed(self: *const PropertyMap) !void {
+    /// A change of the map's declarations: `block`, then `end` once it
+    /// changed - a rule's sheet is compiled again, an element's style
+    /// attribute updated (inline_style.Edit).
+    const Edit = struct {
+        block: *Block,
+        of: union(enum) { rule: *Rule, element: inline_style.Edit },
+
+        fn end(self: *const Edit) !void {
+            switch (self.of) {
+                .rule => |rule| if (rule.sheet()) |sheet| sheet.changed(),
+                .element => |*edit| try edit.end(),
+            }
+        }
+    };
+
+    /// Null when the map has no declarations any more.
+    fn begin(self: *const PropertyMap) !?Edit {
         switch (self.kind) {
             .computed => return error.NoModificationAllowedError,
-            .rule => if (self.rule) |rule| if (rule.sheet()) |sheet| {
-                sheet.changed();
+            .rule => {
+                const rule = self.rule orelse return null;
+                return .{ .block = rule.block() orelse return null, .of = .{ .rule = rule } };
             },
-            .inline_style => if (self.owner.get()) |owner| try inline_style.updateStyleAttribute(owner),
+            .inline_style => {
+                const edit = try inline_style.Edit.begin(self.owner.get() orelse return null) orelse return null;
+                return .{ .block = edit.block, .of = .{ .element = edit } };
+            },
         }
     }
 };
@@ -1050,19 +1070,19 @@ pub fn mapDelete(instance: *runtime.Instance, name: []const u8) !void {
     _ = try propertyName(name);
     const map = try mapOf(instance);
     if (map.kind == .computed) return error.NoModificationAllowedError;
-    const block = try map.block() orelse return;
+    const edit = try map.begin() orelse return;
     var old: std.ArrayList(u8) = .empty;
-    defer old.deinit(block.allocator);
-    if (try block.removeProperty(name, &old)) try map.changed();
+    defer old.deinit(edit.block.allocator);
+    if (try edit.block.removeProperty(name, &old)) try edit.end();
 }
 
 pub fn mapClear(instance: *runtime.Instance) !void {
     const map = try mapOf(instance);
     if (map.kind == .computed) return error.NoModificationAllowedError;
-    const block = try map.block() orelse return;
-    if (block.entries.items.len == 0) return;
-    block.clear();
-    try map.changed();
+    const edit = try map.begin() orelse return;
+    if (edit.block.entries.items.len == 0) return;
+    edit.block.clear();
+    try edit.end();
 }
 
 const MapInput = union(enum) { string: []u8, object: *runtime.Instance };
@@ -1305,8 +1325,8 @@ pub fn mapSet(instance: *runtime.Instance, name: []const u8, raw: []const typede
     if (property == .custom) {
         const value = try customFromInput(instance, map, property.custom, input.values.items[0]);
         defer value.release();
-        const block = try map.block() orelse return error.InvalidStateError;
-        const changed = block.setValidatedCustom(property.custom, value) catch |err| switch (err) {
+        const edit = try map.begin() orelse return error.InvalidStateError;
+        const changed = edit.block.setValidatedCustom(property.custom, value) catch |err| switch (err) {
             error.Invalid => return error.TypeError,
             else => return err,
         };
@@ -1314,7 +1334,7 @@ pub fn mapSet(instance: *runtime.Instance, name: []const u8, raw: []const typede
         // attribute even for equal values. Chrome 156 and Safari 27 agree;
         // Q178 selects this uniform rule for their shorthand text split too.
         // Probe: tmp/probes/q178/RESULT.md, 2026-10-29.
-        if (changed or map.kind == .inline_style) try map.changed();
+        if (changed or map.kind == .inline_style) try edit.end();
         return;
     }
     // Validate every new input before examining/mutating the declaration.
@@ -1325,14 +1345,15 @@ pub fn mapSet(instance: *runtime.Instance, name: []const u8, raw: []const typede
     }
     try owned.ensureTotalCapacity(instance.ctx.allocator, input.values.items.len);
     for (input.values.items) |value| owned.appendAssumeCapacity(try assignmentsFromInput(instance, map, property.ordinary, value));
-    const block = try map.block() orelse return error.InvalidStateError;
+    const edit = try map.begin() orelse return error.InvalidStateError;
+    const block = edit.block;
     const all = owned.items;
     if (!list_valued) {
         const changed = block.setValidatedProperty(property.ordinary, all[0].items.items) catch |err| switch (err) {
             error.Invalid => return error.TypeError,
             else => return err,
         };
-        if (changed or map.kind == .inline_style) try map.changed();
+        if (changed or map.kind == .inline_style) try edit.end();
         return;
     }
     const longhand = property.ordinary.longhand;
@@ -1350,7 +1371,7 @@ pub fn mapSet(instance: *runtime.Instance, name: []const u8, raw: []const typede
                 error.Invalid => return error.TypeError,
                 else => return err,
             };
-            if (changed or map.kind == .inline_style) try map.changed();
+            if (changed or map.kind == .inline_style) try edit.end();
             return;
         }
         try components.append(instance.ctx.allocator, assigned.value);
@@ -1365,7 +1386,7 @@ pub fn mapSet(instance: *runtime.Instance, name: []const u8, raw: []const typede
         error.Invalid => return error.TypeError,
         else => return err,
     };
-    if (changed or map.kind == .inline_style) try map.changed();
+    if (changed or map.kind == .inline_style) try edit.end();
 }
 
 pub const IterableSnapshot = struct {

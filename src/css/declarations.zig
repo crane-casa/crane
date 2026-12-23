@@ -19,6 +19,7 @@ const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const properties = @import("properties.zig");
 const rules = @import("rules.zig");
+const css_tokenizer = @import("tokenizer.zig");
 const values = @import("style_values.zig");
 const custom_properties = @import("custom_properties.zig");
 const computed_style = @import("computed_style.zig");
@@ -105,7 +106,7 @@ pub const DeclarationBlock = struct {
     /// directly (page descriptors, font faces, font requests, animation
     /// effect blocks) never writes an element's own block, the only blocks
     /// whose hash is read; Debug builds recompute every cached hash read.
-    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "setProperty", "setValidatedProperty", "setValidatedCustom", "removeProperty", "setCssText" };
+    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "setProperty", "setSupportedProperty", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
 
     pub const Context = enum {
         style,
@@ -194,9 +195,58 @@ pub const DeclarationBlock = struct {
     }
 
     pub fn parseInContext(options: properties.ParseOptions, text: []const u8, context: Context) Allocator.Error!DeclarationBlock {
+        if (rules.PlainDeclarations.of(text)) |plain| if (try fromPlain(options, plain, context)) |block| return block;
         const parsed = try rules.parseDeclarationList(options.allocator, text);
         defer rules.freeDeclarationList(options.allocator, parsed);
         return fromDeclarationsInContext(options, parsed, context);
+    }
+
+    /// `parseInContext` of a plain text, read declaration by declaration where
+    /// it stands (GitHub #766). Null when it declares something that is kept
+    /// for read-back alone, whose text is the token stream's to write.
+    fn fromPlain(options: properties.ParseOptions, plain: rules.PlainDeclarations, context: Context) Allocator.Error!?DeclarationBlock {
+        if (builtin.mode == .debug and !(declaresAsTokens(options.allocator, plain) catch true))
+            std.debug.panic("a plain text does not declare what its tokens do: {s}", .{plain.text});
+        var block = DeclarationBlock.init(options.allocator);
+        block.context = context;
+        errdefer block.deinit();
+        var declarations = plain;
+        while (declarations.next()) |d| {
+            if (!std.mem.startsWith(u8, d.name, "--") and properties.lookup(d.name) == null and isSpecDeclarationName(d.name)) {
+                block.deinit();
+                return null;
+            }
+            try block.addParsed(options, d.name, d.value, d.important);
+        }
+        return block;
+    }
+
+    /// Whether a plain text declares what its token stream does: the same
+    /// names, values and importance, in the same order.
+    fn declaresAsTokens(allocator: Allocator, plain: rules.PlainDeclarations) Allocator.Error!bool {
+        const parsed = try rules.parseDeclarationList(allocator, plain.text);
+        defer rules.freeDeclarationList(allocator, parsed);
+        var declarations = plain;
+        for (parsed) |want| {
+            const got = declarations.next() orelse return false;
+            if (!std.mem.eql(u8, got.name, want.name) or got.important != want.important or !sameTokens(got.value, want.value)) return false;
+        }
+        return declarations.next() == null;
+    }
+
+    /// Whether two values are the same tokens: the token stream's text has one
+    /// space for each run of white space, and a comment between two tokens that
+    /// stood side by side and would not when read again.
+    fn sameTokens(a: []const u8, b: []const u8) bool {
+        var x = css_tokenizer.Tokenizer.init(a);
+        var y = css_tokenizer.Tokenizer.init(b);
+        while (true) {
+            const s = x.next();
+            const t = y.next();
+            if (s.token_type != t.token_type) return false;
+            if (s.token_type == .eof) return true;
+            if (s.token_type != .whitespace and !std.mem.eql(u8, s.value, t.value)) return false;
+        }
     }
 
     /// A block from a rule's parsed declarations: each property's grammar
@@ -245,27 +295,31 @@ pub const DeclarationBlock = struct {
             return;
         };
         if (!self.context.allows(property, important)) return;
+        // A longhand's is one declaration, with no list of them.
+        if (property == .longhand) {
+            const value = try properties.parseLonghandDeclaration(options, property.longhand, value_text) orelse return;
+            return self.putParsed(property.longhand, value, important);
+        }
         var assignments: std.ArrayList(Assignment) = .empty;
         defer assignments.deinit(self.allocator);
         if (!try properties.parseDeclaration(options, property, value_text, &assignments)) return;
         var consumed: usize = 0;
         defer for (assignments.items[consumed..]) |a| a.value.release();
         for (assignments.items) |a| {
-            const previous = self.indexOf(a.longhand);
-            if (previous) |i| {
-                if (self.entries.items[i].important() and !important) {
-                    a.value.release();
-                    consumed += 1;
-                    continue;
-                }
-            }
-            if (previous) |i| {
-                var old = self.entries.orderedRemove(i);
-                self.freeEntry(&old);
-            }
-            try self.entries.append(self.allocator, .{ .typed = .{ .longhand = a.longhand, .value = a.value, .important = important } });
             consumed += 1;
+            try self.putParsed(a.longhand, a.value, important);
         }
+    }
+
+    /// `addParsed` of a longhand's parsed value, consumed.
+    fn putParsed(self: *DeclarationBlock, l: Longhand, value: Assigned, important: bool) Allocator.Error!void {
+        errdefer value.release();
+        if (self.indexOf(l)) |i| {
+            if (self.entries.items[i].important() and !important) return value.release();
+            var old = self.entries.orderedRemove(i);
+            self.freeEntry(&old);
+        }
+        try self.entries.append(self.allocator, .{ .typed = .{ .longhand = l, .value = value, .important = important } });
     }
 
     fn setUnparsed(self: *DeclarationBlock, name: []const u8, value_text: []const u8, important: bool) Allocator.Error!void {
@@ -514,23 +568,35 @@ pub const DeclarationBlock = struct {
         const important = priority.len != 0;
         // 1. A custom property keeps its case; 5-9 below, for its grammar.
         if (self.customName(property_name)) |key| return self.setCustom(options, key, value_text, important);
-        // CSS Mixins 1 §7.2: a function body's descriptors are `result` and
-        // custom properties alone (Blink CSSFunctionDescriptors::IsPropertyValid).
-        if (self.context == .function) return false;
         // 2. "If property is not a case-sensitive match for a supported CSS
         //    property, then return." (Parsing keeps an unsupported
         //    declaration for read-back; setProperty, as the spec says, does
         //    not - ruling Q7.)
         const property = properties.lookup(property_name) orelse return false;
+        return self.setSupportedProperty(options, property, value_text, important);
+    }
+
+    /// `setProperty` of the supported property `property` from its step 5, for
+    /// a caller that knows it (the CSS property attributes): `value_text` is
+    /// not empty.
+    pub fn setSupportedProperty(self: *DeclarationBlock, options: properties.ParseOptions, property: Property, value_text: []const u8, important: bool) Allocator.Error!bool {
+        // CSS Mixins 1 §7.2: a function body's descriptors are `result` and
+        // custom properties alone (Blink CSSFunctionDescriptors::IsPropertyValid).
+        if (self.context == .function) return false;
         if (!self.context.allows(property, important)) return false;
         // 5. "Let component value list be the result of parsing value for
         //    property property. If component value list is null, then return."
-        var assignments: std.ArrayList(Assignment) = .empty;
-        defer assignments.deinit(self.allocator);
         // CSSOM "parse a CSS value": value is the whole input, so its open
         // functions and blocks close at EOF (CSS Syntax 3).
         var eof_options = options;
         eof_options.closes_at_eof = true;
+        // 6-9 for a longhand: one declaration, with no list of them.
+        if (property == .longhand) {
+            const value = try properties.parseLonghandDeclaration(eof_options, property.longhand, value_text) orelse return false;
+            return self.setDeclaration(property.longhand, value, important);
+        }
+        var assignments: std.ArrayList(Assignment) = .empty;
+        defer assignments.deinit(self.allocator);
         if (!try properties.parseDeclaration(eof_options, property, value_text, &assignments)) return false;
         var consumed: usize = 0;
         defer for (assignments.items[consumed..]) |a| a.value.release();
@@ -633,11 +699,13 @@ pub const DeclarationBlock = struct {
     }
 
     fn mappingConflictAfter(self: *const DeclarationBlock, l: Longhand, index: usize) bool {
-        const group = logicalGroup(l) orelse return false;
+        const after = self.entries.items[index + 1 ..];
+        if (after.len == 0) return false;
+        const group = logical_groups[@backingInt(l)] orelse return false;
         const logical = l.logical() != null;
-        for (self.entries.items[index + 1 ..]) |e| switch (e) {
+        for (after) |e| switch (e) {
             .typed => |d| {
-                const g = logicalGroup(d.longhand) orelse continue;
+                const g = logical_groups[@backingInt(d.longhand)] orelse continue;
                 if (g == group and (d.longhand.logical() != null) != logical) return true;
             },
             .unparsed, .custom => {},
@@ -672,10 +740,6 @@ pub const DeclarationBlock = struct {
             }
             return removed;
         };
-        const longhands: []const Longhand = switch (property) {
-            .shorthand => |s| s.longhands(),
-            .longhand => |l| &.{l},
-        };
         // A shorthand whose value is a pending substitution returns "" -
         // integrator probe 1026a: Chrome and Safari return "" for
         // removeProperty('border') after `border: var(--x)`; Firefox
@@ -683,6 +747,17 @@ pub const DeclarationBlock = struct {
         // the majority. The value read above and the longhands removed
         // below are as CSSOM says.
         if (property == .shorthand and self.holdsPendingShorthand(property.shorthand)) out.shrinkRetainingCapacity(start);
+        return self.removeSupportedProperty(property);
+    }
+
+    /// `removeProperty` of a supported property, for a caller that returns no
+    /// old value: a CSS property attribute set to "".
+    pub fn removeSupportedProperty(self: *DeclarationBlock, property: Property) bool {
+        const longhands: []const Longhand = switch (property) {
+            .shorthand => |s| s.longhands(),
+            .longhand => |l| &.{l},
+        };
+        var removed = false;
         for (longhands) |l| {
             if (self.indexOf(l)) |i| {
                 self.contentChanged();
@@ -726,27 +801,30 @@ pub const DeclarationBlock = struct {
     /// appended to `out`.
     pub fn serialize(self: *const DeclarationBlock, out: *std.ArrayList(u8)) Allocator.Error!void {
         const allocator = self.allocator;
+        const count = self.entries.items.len;
         // "Let already serialized be an empty array."
-        var done = try allocator.alloc(bool, self.entries.items.len);
-        defer allocator.free(done);
+        var few: [32]bool = undefined;
+        const done = if (count <= few.len) few[0..count] else try allocator.alloc(bool, count);
+        defer if (count > few.len) allocator.free(done);
         @memset(done, false);
         var first = true;
         for (self.entries.items, 0..) |*e, index| {
             if (done[index]) continue;
             switch (e.*) {
                 .unparsed => |u| {
-                    try appendDeclaration(.raw, out, allocator, &first, u.name, u.value, u.important);
+                    const value = try beginDeclaration(.raw, out, allocator, &first, u.name);
+                    try out.appendSlice(allocator, u.value);
+                    try endDeclaration(out, allocator, value, u.important);
                     done[index] = true;
                 },
                 .custom => |c| {
-                    var value: std.ArrayList(u8) = .empty;
-                    defer value.deinit(allocator);
-                    try c.value.serialize(&value, allocator);
                     // CSSOM block serialization step4.4 / identifier serialization;
                     // Variables1 §4.1 preserves name code points, including case.
                     // variable-names.html requires cssText to round-trip escaped
                     // names; indexed/name getters keep the decoded name unchanged.
-                    try appendDeclaration(.identifier, out, allocator, &first, c.name.bytes, value.items, c.important);
+                    const value = try beginDeclaration(.identifier, out, allocator, &first, c.name.bytes);
+                    try c.value.serialize(out, allocator);
+                    try endDeclaration(out, allocator, value, c.important);
                     done[index] = true;
                 },
                 .typed => |d| {
@@ -762,21 +840,19 @@ pub const DeclarationBlock = struct {
                         }
                     }
                     var wrote_shorthand = false;
-                    for (preferred_shorthands) |s| {
+                    for (shorthands_of[@backingInt(d.longhand)]) |s| {
                         // `all` needs every one of its longhands in the
                         // block: a shorter block skips its long scan.
-                        if (s == .all and self.entries.items.len < all_longhand_count) continue;
-                        if (!containsLonghand(s.longhands(), d.longhand)) continue;
+                        if (s == .all and count < all_longhand_count) continue;
                         if (try self.serializeAsShorthand(s, done, out, &first)) {
                             wrote_shorthand = true;
                             break;
                         }
                     }
                     if (wrote_shorthand) continue;
-                    var value: std.ArrayList(u8) = .empty;
-                    defer value.deinit(allocator);
-                    try properties.serializeAssigned(d.longhand, d.value, &value, allocator);
-                    try appendDeclaration(.raw, out, allocator, &first, d.longhand.name(), value.items, d.important);
+                    const value = try beginDeclaration(.raw, out, allocator, &first, d.longhand.name());
+                    try properties.serializeAssigned(d.longhand, d.value, out, allocator);
+                    try endDeclaration(out, allocator, value, d.important);
                     done[index] = true;
                 },
             }
@@ -800,11 +876,16 @@ pub const DeclarationBlock = struct {
             vs[k] = d.value;
             indices[k] = i;
         }
-        var value: std.ArrayList(u8) = .empty;
-        defer value.deinit(self.allocator);
-        if (!try properties.serializeShorthand(s, vs[0..ls.len], .specified, &value, self.allocator)) return false;
-        if (value.items.len == 0) return false;
-        try appendDeclaration(.raw, out, self.allocator, first, s.name(), value.items, important.?);
+        // Written after its name, and taken back when it is none.
+        const start = out.items.len;
+        const was_first = first.*;
+        const value = try beginDeclaration(.raw, out, self.allocator, first, s.name());
+        if (!try properties.serializeShorthand(s, vs[0..ls.len], .specified, out, self.allocator) or out.items.len == value) {
+            out.shrinkRetainingCapacity(start);
+            first.* = was_first;
+            return false;
+        }
+        try endDeclaration(out, self.allocator, value, important.?);
         for (indices[0..ls.len]) |i| done[i] = true;
         return true;
     }
@@ -999,19 +1080,27 @@ pub const DeclarationBlock = struct {
     };
 };
 
-fn appendDeclaration(comptime name_encoding: enum { raw, identifier }, out: *std.ArrayList(u8), allocator: Allocator, first: *bool, name: []const u8, value: []const u8, important: bool) Allocator.Error!void {
-    // "serialize a CSS declaration": "property: value[ !important];",
-    // joined by a space.
-    if (!first.*) try out.append(allocator, ' ');
+/// "Serialize a CSS declaration", "property: value[ !important];", joined to
+/// the one before by a space: up to its value, which the caller appends to
+/// `out`, in place, and `endDeclaration` ends. Where the value starts.
+fn beginDeclaration(comptime name_encoding: enum { raw, identifier }, out: *std.ArrayList(u8), allocator: Allocator, first: *bool, name: []const u8) Allocator.Error!usize {
+    // The longest of most: a name, a short value, " !important;".
+    try out.ensureUnusedCapacity(allocator, name.len + 32);
+    if (!first.*) out.appendAssumeCapacity(' ');
     first.* = false;
     if (name_encoding == .identifier) {
         try @import("serialize.zig").appendIdentifier(out, allocator, name);
+        try out.appendSlice(allocator, ": ");
     } else {
-        try out.appendSlice(allocator, name);
+        out.appendSliceAssumeCapacity(name);
+        out.appendSliceAssumeCapacity(": ");
     }
-    try out.appendSlice(allocator, ": ");
+    return out.items.len;
+}
+
+fn endDeclaration(out: *std.ArrayList(u8), allocator: Allocator, value: usize, important: bool) Allocator.Error!void {
     // CSSOM "serialize a CSS declaration", step 4: omit whitespace-only values.
-    if (std.mem.trim(u8, value, " \t\n\r\x0c").len != 0) try out.appendSlice(allocator, value);
+    if (std.mem.trim(u8, out.items[value..], " \t\n\r\x0c").len == 0) out.shrinkRetainingCapacity(value);
     if (important) try out.appendSlice(allocator, " !important");
     try out.append(allocator, ';');
 }
@@ -1049,11 +1138,6 @@ fn isSpecDeclarationName(name: []const u8) bool {
 }
 
 const all_longhand_count = Shorthand.all.longhands().len;
-
-fn containsLonghand(ls: []const Longhand, l: Longhand) bool {
-    for (ls) |x| if (x == l) return true;
-    return false;
-}
 
 /// CSSOM "preferred order" steps 1, 3-5: more longhands first, then
 /// unprefixed names, -webkit- names, other prefixed names, and name order.
@@ -1105,7 +1189,27 @@ const preferred_shorthands = blk: {
     break :blk out[0..n].*;
 };
 
-fn logicalGroup(l: Longhand) ?properties.Logical.Group {
+/// The `preferred_shorthands` that have each longhand, in that order: what is
+/// asked of every declaration a block's serialization writes.
+const shorthands_of: [Longhand.count][]const Shorthand = blk: {
+    @setEvalBranchQuota(100_000);
+    var lists: [Longhand.count][]const Shorthand = @splat(&.{});
+    for (preferred_shorthands) |s| for (s.longhands()) |l| {
+        lists[@backingInt(l)] = lists[@backingInt(l)] ++ .{s};
+    };
+    break :blk lists;
+};
+
+/// Each longhand's logical property group, asked at every change of a
+/// declaration that is there.
+const logical_groups: [Longhand.count]?properties.Logical.Group = blk: {
+    @setEvalBranchQuota(100_000);
+    var groups: [Longhand.count]?properties.Logical.Group = undefined;
+    for (&groups, 0..) |*group, i| group.* = logicalGroup(@fromBackingInt(@intCast(i)));
+    break :blk groups;
+};
+
+fn logicalGroup(comptime l: Longhand) ?properties.Logical.Group {
     if (l.logical()) |lg| return lg.group;
     switch (l) {
         .width, .height => return .size,
@@ -1679,4 +1783,41 @@ test "a snapshot keeps the content it was taken with when its block is rewritten
     try testing.expectEqualStrings("margin-top: 3px; --a: 1px;", out.items);
     block.clear();
     try testing.expectEqual(@as(usize, 2), copy.entries.items.len);
+}
+
+test "a plain declaration list is read where it stands, and declares what its tokens do" {
+    const allocator = std.testing.allocator;
+    const rows = [_]struct { []const u8, []const u8 }{
+        .{ "color: red", "color: red;" },
+        .{ " COLOR :\tRed ;; margin-left:2px!important ; bogus; width:", "color: red; margin-left: 2px !important;" },
+        .{ "top: 1px !important; top: 2px; left: 3px ! IMPORTANT", "top: 1px !important; left: 3px !important;" },
+        .{ "--Own:  a  B ; --e:;--f: x!important", "--Own: a  B; --e: ; --f: x !important;" },
+        .{ "font: 12px/1.5 serif; 1px: 2; #a: b; .c: d; -webkit-column-count: 2", "font: 12px / 1.5 serif; column-count: 2;" },
+        .{ "color: unimportant; color: blue important; left: !important", "" },
+        // Kept for read-back, by the token stream.
+        .{ "src: a  b; top: 1px", "src: a b; top: 1px;" },
+    };
+    for (rows) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        try std.testing.expect(rules.PlainDeclarations.of(row[0]) != null);
+        var block = try DeclarationBlock.parse(.{ .allocator = allocator }, row[0]);
+        defer block.deinit();
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(allocator);
+        try block.serialize(&text);
+        try std.testing.expectEqualStrings(row[1], text.items);
+    }
+    for ([_][]const u8{ "color: rgb(0,0,0)", "content: 'a;b'", "color/**/: red", "c\\olor: red", "a{color: red}", "background: url(a;b)", "@media", "--x: [a", "content: \u{e9}" }) |text|
+        try std.testing.expectEqual(@as(?rules.PlainDeclarations, null), rules.PlainDeclarations.of(text));
+    // Any text of these.
+    const pieces = [_][]const u8{ "color", "Margin", "--x", "--", "-", "red", "10px", "1", ".5", "+", "/", "%", "#", "#a", ",", ":", ":", ":", ";", ";", ";", "!", "important", "IMPORTANT", " ", " ", "\n", "\t", "_", "a.b", "-1", "u+41" };
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const random = prng.random();
+    for (0..4_000) |_| {
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(allocator);
+        for (0..random.uintLessThan(usize, 14)) |_| try text.appendSlice(allocator, pieces[random.uintLessThan(usize, pieces.len)]);
+        errdefer std.debug.print("`{s}`\n", .{text.items});
+        try std.testing.expect(try DeclarationBlock.declaresAsTokens(allocator, rules.PlainDeclarations.of(text.items).?));
+    }
 }

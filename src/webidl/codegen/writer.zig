@@ -5801,7 +5801,11 @@ pub fn writeHeldMembers(
     if (isCSSPropertyAttributesInterface(interface_name)) {
         try writer.print("        pub const css_property_attributes = {s}.css_property_attributes;\n", .{impl_name});
         try writer.print("        pub const getCssPropertyAttribute = {s}." ++ view ++ "_getCssPropertyAttribute;\n", .{impl_name});
-        try writer.print("        pub const setCssPropertyAttribute = {s}." ++ view ++ "_setCssPropertyAttribute;\n", .{impl_name});
+        // Each is a [CEReactions] attribute (CSSOM 6.6.2).
+        try writer.print(comptime if (kind == .kept)
+            "        pub const setCssPropertyAttribute = runtime.CEReactions.reacting({s}." ++ view ++ "_setCssPropertyAttribute);\n"
+        else
+            "        pub const setCssPropertyAttribute = {s}." ++ view ++ "_setCssPropertyAttribute;\n", .{impl_name});
     }
     try writer.writeAll("\n");
     try writeLegacyNullToEmpty(writer, own_attributes, overload_ops);

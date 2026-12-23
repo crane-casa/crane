@@ -802,8 +802,30 @@ pub const Color = union(enum) {
 
     pub const Named = struct {
         rgba: RgbaColor,
+        /// One of `keywords`: never counted, never freed.
         name: *SharedText,
     };
+
+    /// The text of each <named-color> keyword, one for the process: a value
+    /// that is a keyword makes and frees nothing (GitHub #766).
+    const keywords: [color_mod.named_color_names.len + 1]SharedText = blk: {
+        var texts: [color_mod.named_color_names.len + 1]SharedText = undefined;
+        for (color_mod.named_color_names, texts[0..color_mod.named_color_names.len]) |name, *text| text.* = .constant(name);
+        texts[texts.len - 1] = .constant("transparent");
+        break :blk texts;
+    };
+
+    /// The <named-color> keyword `word` is, ASCII case-insensitively, escapes
+    /// decoded already; null for any other word, a <system-color> too.
+    pub fn ofName(word: []const u8) ?Color {
+        const rgba, const index = if (color_mod.namedColorIndex(word)) |index|
+            .{ color_mod.namedColorAt(index), index }
+        else if (std.ascii.eqlIgnoreCase(word, "transparent"))
+            .{ RgbaColor.transparent, keywords.len - 1 }
+        else
+            return null;
+        return .{ .named = .{ .rgba = rgba, .name = @constCast(&keywords[index]) } };
+    }
 
     pub const ResolvedSystem = struct {
         rgba: RgbaColor,
@@ -1070,6 +1092,8 @@ pub const SharedText = struct {
     bytes: []u8,
     resource_urls: []const ResourceUrl = &.{},
     image_kind: enum { generic, url, gradient, other } = .generic,
+    /// A string constant of the program (`constant`), which no allocator made.
+    fixed: bool = false,
 
     const immortal: u32 = std.math.maxInt(u32);
 
@@ -1088,13 +1112,20 @@ pub const SharedText = struct {
         return self;
     }
 
+    /// A string constant of the program, uncounted: nothing here writes to it,
+    /// so it may stand in read-only memory.
+    pub fn constant(comptime bytes: []const u8) SharedText {
+        return .{ .refs = immortal, .allocator = undefined, .bytes = @constCast(bytes), .fixed = true };
+    }
+
     /// Make the string uncounted: it lives until `destroyImmortal`.
     pub fn makeImmortal(self: *SharedText) void {
-        self.refs = immortal;
+        if (self.refs != immortal) self.refs = immortal;
     }
 
     pub fn destroyImmortal(self: *SharedText) void {
         invariant.assert(self.refs == immortal, @src());
+        if (self.fixed) return;
         resources.releaseAll(self.allocator, self.resource_urls);
         self.allocator.free(self.bytes);
         self.allocator.destroy(self);
@@ -1864,4 +1895,12 @@ test "SharedText counts, and an immortal one is never counted" {
     ua.unref();
     ua.unref();
     ua.destroyImmortal();
+    // The program's own is never counted, nor anybody's to free: a user agent
+    // sheet's `red` takes the same way.
+    const red = Color.ofName("RED").?.named.name;
+    red.ref();
+    red.makeImmortal();
+    red.unref();
+    red.destroyImmortal();
+    try std.testing.expectEqualStrings("red", red.bytes);
 }

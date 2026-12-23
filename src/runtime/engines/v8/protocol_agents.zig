@@ -251,6 +251,9 @@ pub const ReadPathCounts = struct {
     /// node has, and the objects made for one (held_objects.returnedKept).
     kept_reads: DebugCount = debug_zero,
     kept_objects_made: DebugCount = debug_zero,
+    /// GitHub #766: the CSS properties set through a kept object with a String
+    /// the argument table had or took (interface.keptCssPropertySetter).
+    kept_property_writes: DebugCount = debug_zero,
     /// GitHub #621: String arguments read from, and results answered with,
     /// what an earlier call kept (string_caches.zig).
     argument_string_hits: DebugCount = debug_zero,

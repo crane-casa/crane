@@ -137,6 +137,8 @@ pub const Implementation = struct {
     set_parsed: *const fn (element: *runtime.Instance, attributes: []const Attribute, cache: ?*SharingCache) Error!void,
     set_scanned: *const fn (element: *runtime.Instance, attributes: []const ScannedAttribute, cache: ?*SharingCache, copies: *Copies, ids: *ScannedIds) Error!void,
     clone_from: *const fn (copy: *runtime.Instance, node: *runtime.Instance) Error!void,
+    style_may_wait: *const fn (element: *runtime.Instance) bool,
+    style_set: *const fn (element: *runtime.Instance) Error!void,
 };
 
 /// Process-wide, written once at start-up (process_start.zig).
@@ -241,6 +243,25 @@ pub fn setDirectly(element: *NodeBase, name: NameId, value: *CallText) error{Ask
 pub fn setValueDirectly(element: *NodeBase, name: NameId, value: ValueId) error{AskGeneric}!void {
     if (implementation.read().*) |*impl| return impl.set_value_directly(element, name, value);
     return error.AskGeneric;
+}
+
+/// Whether nothing would be given the value of `element`'s style attribute if
+/// it changed now: `styleSet` may then set it to one that is written for its
+/// first reader. False for an element that has no style attribute (none of
+/// HTML, SVG or MathML), and with no Element installed.
+pub fn styleMayWait(element: *runtime.Instance) bool {
+    const impl = implementation.get() orelse return false;
+    return impl.style_may_wait(element);
+}
+
+/// CSSOM "update style attribute for" `element`, whose declaration block just
+/// changed, when `styleMayWait` said so before the change: its style attribute
+/// is set - appended when it has none - with no text yet
+/// (dom.element_data `ElementData.writeOut` makes it), and "handle attribute
+/// changes" runs for what does not read the text.
+pub fn styleSet(element: *runtime.Instance) Error!void {
+    const impl = implementation.get() orelse return error.InvalidStateError;
+    return impl.style_set(element);
 }
 
 /// DOM "remove an attribute by namespace and local name" (a namespace of ""

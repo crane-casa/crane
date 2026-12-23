@@ -304,8 +304,14 @@ pub const Memo = struct {
         }
         if (self.table.len == 0) try self.grow(allocator, 128);
         var h: u64 = (@as(u64, parent) +% @intFromPtr(view.name)) *% 0x9e3779b97f4a7c15;
-        for (entries) |entry| {
-            const kept: u32 = if (self.keptValue(mentions, tables, entry, quirks)) |value| @backingInt(value) else std.math.maxInt(u32);
+        for (entries, 0..) |entry, index| {
+            var kept: u32 = std.math.maxInt(u32);
+            if (self.keptValue(mentions, tables, entry, quirks)) |value| {
+                // A style attribute nobody has read has its value made for the
+                // selector that names it: in `entries`, which the paths keep.
+                kept = @backingInt(if (value == .unwritten) view.entryAt(index).value else value);
+                if (entries[index].value == .unwritten) return error.OutOfMemory;
+            }
             h ^= h >> 32;
             h = (h ^ (@as(u64, @backingInt(entry.name)) << 32 | kept)) *% 0xff51afd7ed558ccd;
         }

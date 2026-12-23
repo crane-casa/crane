@@ -7239,11 +7239,27 @@ fn textMentionsAnimation(text: []const u8) bool {
 /// a block stores a shorthand as its longhands).
 fn blockDeclaresAnimations(block: *const css.declarations.DeclarationBlock) bool {
     for (block.entries.items) |*entry| {
-        const name = entry.name();
-        if (std.ascii.startsWithIgnoreCase(name, "transition") or std.ascii.startsWithIgnoreCase(name, "animation")) return true;
+        const declares = switch (entry.*) {
+            // Asked at every change of an element's inline block.
+            .typed => |declaration| animation_longhands[@backingInt(declaration.longhand)],
+            .unparsed, .custom => namesAnimation(entry.name()),
+        };
+        if (declares) return true;
     }
     return false;
 }
+
+fn namesAnimation(name: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(name, "transition") or std.ascii.startsWithIgnoreCase(name, "animation");
+}
+
+/// `namesAnimation` of each longhand.
+const animation_longhands: [css.properties.Longhand.count]bool = blk: {
+    @setEvalBranchQuota(100_000);
+    var out: [css.properties.Longhand.count]bool = undefined;
+    for (&out, 0..) |*declares, i| declares.* = namesAnimation(@as(css.properties.Longhand, @fromBackingInt(@intCast(i))).name());
+    break :blk out;
+};
 
 fn ruleDeclaresAnimations(rule: *style_rules.Rule) bool {
     if (rule.block()) |block| if (blockDeclaresAnimations(block)) return true;
@@ -7326,6 +7342,32 @@ pub fn animationsSheetChanged(record: *SheetRecord) void {
 pub inline fn attributeChanged(node: *NodeBase, document: ?*NodeBase, name: @import("../attribute_names.zig").NameId, record: *const @import("../attribute_names.zig").QualifiedName, old: @import("../attribute_values.zig").ValueId, new: @import("../attribute_values.zig").ValueId, change: anytype) void {
     if (document) |known| if (known.documentBits().styles_read) invalidation.attributeChanged(node, known, name, record, old, new);
     if (name == comptime @import("../attribute_names.zig").comptimeLocalId("style")) styleAttributeChanged(node.instance(), change.newValue());
+}
+
+/// `attributeChanged` for the style attribute of the element whose node is
+/// `node` when CSSOM changed its declarations and nobody has read the text
+/// (dom.element_attributes.styleSet): no selector or invalidation set asks the
+/// value of a changed style attribute, and whether it declares an animation the
+/// block says. `old` is the number of the value it had.
+pub fn inlineStyleChanged(node: *NodeBase, document_node: *NodeBase, old: @import("../attribute_values.zig").ValueId) void {
+    const names = @import("../attribute_names.zig");
+    const name = comptime names.comptimeLocalId("style");
+    if (document_node.documentBits().styles_read) invalidation.attributeChanged(node, document_node, name, names.staticRecord(name), old, .unwritten);
+    const element = node.instance();
+    const state = element_style.existingOf(element) orelse return;
+    const block = if (state.inline_block) |*b| b else return;
+    if (!blockDeclaresAnimations(block)) return;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    const engine = hooks.engineOf(document) orelse return;
+    engine.noteAnimationDeclaration(document);
+}
+
+/// Debug: what `inlineStyleChanged` and resource_loading's read off `block`,
+/// `element`'s, is what the steps of a changed style attribute read in its
+/// `text`, asked where the text is made.
+pub fn checkInlineText(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock, text: []const u8) void {
+    if (blockDeclaresAnimations(block) and !textMentionsAnimation(text)) invariant.fail(@src(), "a style attribute's declarations animate, and its text does not say so");
+    if (resource_loading.mayHaveResources(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text may name a resource that its declarations do not");
 }
 
 /// DOM insert and remove steps, at each link and unlink of `node` under

@@ -332,6 +332,7 @@ pub const AttributeList = struct {
     /// here, once (lane nd2 N3).
     fn createShared(scope: *runtime.BrowserScope, entries: []const Entry, holders: u8) error{OutOfMemory}!*AttributeList {
         invariant.assert(entries.len != 0 and holders != 0, @src());
+        if (debug_checks) for (entries) |entry| invariant.assert(entry.value != .unwritten, @src());
         if (entries.len > std.math.maxInt(u32)) return error.OutOfMemory;
         const list = try create(scope, try classFor(entries.len));
         @memcpy(list.slots()[0..entries.len], entries);
@@ -637,6 +638,39 @@ pub const ElementData = struct {
         return list.items();
     }
 
+    /// Write the value of the attribute at `index`, an unwritten one
+    /// (`ValueId.unwritten`): the style attribute of the element this data is
+    /// of, which CSSOM set to its declaration block's serialization ("update
+    /// style attribute for") while nothing was there to see the text
+    /// (Element's `styleSetHook`). The first reader has it made, and the entry
+    /// has its record from here: no reader can tell that it was not there
+    /// before. Blink makes it then too (Element::SynchronizeAttribute, while
+    /// ElementData::style_attribute_is_dirty_), WebKit as well
+    /// (StyledElement::synchronizeStyleAttributeInternal); Gecko keeps the
+    /// declarations as the attribute's value and serializes them at each read
+    /// (nsAttrValue::ToString of an eCSSDeclaration).
+    ///
+    /// The entry changes in place, in a list this element alone has, so a slice
+    /// of `stored` a caller holds stays good. Without memory for the text the
+    /// reader is given "", and the next one asks again.
+    noinline fn writeOut(self: *const ElementData, scope: *runtime.BrowserScope, index: usize) Entry {
+        @branchHint(.cold);
+        const entry = &@constCast(self.attrs.?).mutableItems()[index];
+        invariant.assert(entry.value == .unwritten and !self.attrs.?.isShared(), @src());
+        const value = @import("style/inline_style.zig").serializedValue(self.nodeOf().instance(), scope) catch return .{ .name = entry.name, .value = .empty };
+        entry.value = value;
+        return entry.*;
+    }
+
+    /// The NodeBase of the element this data is in: `View.ofNode`'s distance,
+    /// back.
+    fn nodeOf(self: *const ElementData) *const NodeBase {
+        const layout = &implementation.read().*.?;
+        const node: *const NodeBase = @ptrFromInt(@intFromPtr(self) +% layout.node_state_offset +% instance_bridge.nodeBaseOffset() -% layout.data_offset);
+        if (debug_checks) checkOfNode(node.instance(), .{ .data = self, .name = self.name, .scope = runtime.BrowserScope.ofInstance(node.instance()) });
+        return node;
+    }
+
     // ------------------------------------------------------------------
     // Element's writes. Each takes the index (or name) afresh: no caller
     // holds a pointer into the list across one.
@@ -735,6 +769,11 @@ pub const ElementData = struct {
         invariant.assert(self.attrs == null, @src());
         const list = source.attrs orelse return;
         if (!list.isShared()) {
+            // A shared block's values are records: each of its elements reads
+            // them, and one's declaration block is not another's.
+            for (list.items(), 0..) |entry, index| if (entry.value == .unwritten) {
+                _ = try source.view(scope).writtenAt(index);
+            };
             @constCast(list).holders = 2;
         } else if (!list.hold()) {
             source.attrs = try list.followed(scope);
@@ -1111,7 +1150,23 @@ pub const View = struct {
     /// read of its attribute.
     pub fn findValueId(self: View, namespace_uri: ?[]const u8, local_name: []const u8) ?ValueId {
         const index = self.indexOfAttribute(namespace_uri, local_name) orelse return null;
-        return self.data.stored()[index].value;
+        return self.entryAt(index).value;
+    }
+
+    /// The entry at `index`, to read its value: a style attribute CSSOM wrote
+    /// and nobody has read has its text written now (`ElementData.writeOut`).
+    /// Every read of a value is through here; the loops over `stored` read
+    /// names, or say how they meet a value that is not written.
+    pub inline fn entryAt(self: View, index: usize) Entry {
+        const entry = self.data.stored()[index];
+        return if (entry.value == .unwritten) self.data.writeOut(self.scope, index) else entry;
+    }
+
+    /// `entryAt` for a caller that can fail, before a write that gives the
+    /// attribute's old value to "handle attribute changes".
+    pub fn writtenAt(self: View, index: usize) error{OutOfMemory}!Entry {
+        const entry = self.entryAt(index);
+        return if (self.data.stored()[index].value == .unwritten) error.OutOfMemory else entry;
     }
 
     /// The number of attributes in the list.
@@ -1126,9 +1181,8 @@ pub const View = struct {
         index: usize = 0,
 
         pub fn next(self: *AttributeIterator) ?AttributeEntry {
-            const items = self.view.data.stored();
-            if (self.index >= items.len) return null;
-            const item = items[self.index];
+            if (self.index >= self.view.getAttributeCount()) return null;
+            const item = self.view.entryAt(self.index);
             self.index += 1;
             return self.view.tables().view(item);
         }
@@ -1142,19 +1196,22 @@ pub const View = struct {
     /// `local_name`; there is at most one.
     pub fn findAttribute(self: View, namespace_uri: ?[]const u8, local_name: []const u8) ?AttributeEntry {
         const index = self.indexOfAttribute(namespace_uri, local_name) orelse return null;
-        return self.tables().view(self.data.stored()[index]);
+        const entry = self.entryAt(index);
+        return self.tables().view(entry);
     }
 
     /// The attribute at `index` in list order, or null past the end.
     pub fn attributeAt(self: View, index: usize) ?AttributeEntry {
-        const entry = self.data.storedAt(index) orelse return null;
+        if (index >= self.getAttributeCount()) return null;
+        const entry = self.entryAt(index);
         return self.tables().view(entry);
     }
 
     /// The VALUE of the attribute at `index`, or null past the end: one
     /// table read, no name decoded (getAttribute's step 3).
     pub fn valueAt(self: View, index: usize) ?[]const u8 {
-        const entry = self.data.storedAt(index) orelse return null;
+        if (index >= self.getAttributeCount()) return null;
+        const entry = self.entryAt(index);
         return attribute_values.bytesIn(self.valuesTable(), entry.value);
     }
 
@@ -1162,7 +1219,8 @@ pub const View = struct {
     /// local name is `local_name`, or null: `findAttribute`'s value alone.
     pub fn findValue(self: View, namespace_uri: ?[]const u8, local_name: []const u8) ?[]const u8 {
         const index = self.indexOfAttribute(namespace_uri, local_name) orelse return null;
-        return attribute_values.bytesIn(self.valuesTable(), self.data.stored()[index].value);
+        const entry = self.entryAt(index);
+        return attribute_values.bytesIn(self.valuesTable(), entry.value);
     }
 
     /// A count on the records of the attribute whose namespace is
@@ -1171,7 +1229,7 @@ pub const View = struct {
     /// there is none.
     pub fn holdAttribute(self: View, namespace_uri: ?[]const u8, local_name: []const u8) ?Hold {
         const index = self.indexOfAttribute(namespace_uri, local_name) orelse return null;
-        return Hold.take(self.scope, self.data.stored()[index]);
+        return Hold.take(self.scope, self.entryAt(index));
     }
 
     /// The name record of the attribute at `index`, or null past the end:
@@ -1217,8 +1275,8 @@ pub const View = struct {
     /// The value id of the attribute at `index` (one id per value in a
     /// Browser: attribute_values), or null past the end. No bytes read.
     pub fn valueIdAt(self: View, index: usize) ?attribute_values.ValueId {
-        const entry = self.data.storedAt(index) orelse return null;
-        return entry.value;
+        if (index >= self.getAttributeCount()) return null;
+        return self.entryAt(index).value;
     }
 
     /// Index of the FIRST attribute whose qualified name is `qualified_name`.

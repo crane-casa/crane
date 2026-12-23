@@ -773,19 +773,32 @@ const named_colors = std.StaticStringMap(u32).initComptime(.{
     .{ "yellowgreen", 0x9acd32 },
 });
 
-fn getNamedColor(name: []const u8) ?Color {
+/// Every <named-color> keyword but `transparent`, by its index
+/// (`namedColorIndex`).
+pub const named_color_names: []const []const u8 = named_colors.keys();
+
+/// The place of the <named-color> `name` in `named_color_names`, ASCII
+/// case-insensitively; null for `transparent`, and for any other word.
+pub fn namedColorIndex(name: []const u8) ?usize {
     if (name.len > 20) return null;
-    if (std.ascii.eqlIgnoreCase(name, "transparent")) return Color.transparent;
     // Most declarations already use lowercase. Preserve one complete table,
     // but avoid copying and case-folding a keyword that it already matches.
-    if (named_colors.get(name)) |rgb| return colorFromHex(rgb);
+    if (named_colors.getIndex(name)) |index| return index;
     for (name) |char| {
         if (std.ascii.isUpper(char)) break;
     } else return null;
     var lower: [20]u8 = undefined;
-    const key = std.ascii.lowerString(lower[0..name.len], name);
-    const rgb = named_colors.get(key) orelse return null;
-    return colorFromHex(rgb);
+    return named_colors.getIndex(std.ascii.lowerString(lower[0..name.len], name));
+}
+
+/// The color of the keyword at `index` of `named_color_names`.
+pub fn namedColorAt(index: usize) Color {
+    return colorFromHex(named_colors.values()[index]);
+}
+
+fn getNamedColor(name: []const u8) ?Color {
+    if (std.ascii.eqlIgnoreCase(name, "transparent")) return Color.transparent;
+    return namedColorAt(namedColorIndex(name) orelse return null);
 }
 
 fn colorFromHex(rgb: u32) Color {

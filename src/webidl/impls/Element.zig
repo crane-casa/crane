@@ -311,6 +311,8 @@ pub fn installHooks() void {
         .set_parsed = &setParsedAttributesHook,
         .set_scanned = &setScannedAttributesHook,
         .clone_from = &cloneAttributesHook,
+        .style_may_wait = &styleMayWaitHook,
+        .style_set = &styleSetHook,
     });
     // The list, the ID and classes and the qualified name, read in place by
     // the tree's own algorithms (the selector matcher, getElementById, the
@@ -1709,6 +1711,9 @@ noinline fn ownAttributeChangeSteps(
 fn changeAttribute(instance: *runtime.Instance, internal: *InternalState, index: usize, value: []const u8) !void {
     if (index >= internal.data.getAttributeCount()) return error.InvalidStateError;
     const scope = runtime.BrowserScope.ofInstance(instance);
+    // Its value may be one nobody has read (`styleSetHook`): the steps below
+    // are given the text.
+    _ = try internal.data.view(scope).writtenAt(index);
     const new_value = try dom.attribute_values.intern(scope, value);
     errdefer dom.attribute_values.release(scope, new_value);
 
@@ -1794,6 +1799,7 @@ fn removeAttributeAt(instance: *runtime.Instance, internal: *InternalState, inde
     // name's and its value's - are this step's until the changes below have
     // read them (they can run script). A shared list is copied first, which
     // can fail (out of memory): then nothing is removed.
+    _ = try internal.data.view(scope).writtenAt(index);
     const entry = try internal.data.takeAttributeAt(scope, index);
     defer ElementData.releaseEntry(scope, entry);
     const tables = AttributeTables.of(scope);
@@ -2068,6 +2074,72 @@ fn setAttributeHook(element: *runtime.Instance, local_name: []const u8, value: [
         error.OutOfMemory => error.OutOfMemory,
         else => error.InvalidStateError,
     };
+}
+
+/// `dom.element_attributes.styleMayWait`: whether no step of "handle attribute
+/// changes" would be given the value of this element's style attribute if CSSOM
+/// set it now. Those that are given one, as `handleAttributeChanges` has them:
+/// the mutation record, when an observer asked for this attribute's (Blink's
+/// Element::InlineStyleChanged writes the text then), and a custom element's
+/// reaction. The steps after them ask what the element's declarations say, and
+/// `styleSetHook` asks those; a debugger is told that the inline style changed,
+/// and reads the attribute when it wants to. No element type has a step of its
+/// own for the style attribute, and no other owner has installed one for it
+/// (dom.attribute_change_steps): HTML, SVG and MathML give it none but CSSOM's.
+fn styleMayWaitHook(instance: *runtime.Instance) bool {
+    const internal = getInternal(instance) orelse return false;
+    if (!isStyledNamespace(internal.data.name.namespace)) return false;
+    if (internal.bits().customElementState() == .custom) return false;
+    const node = internal.node();
+    const document = node.getNodeDocument() orelse return false;
+    return !document.documentBits().mutation_observers_seen or !dom.mutation_observer_algorithms.isObserved(node, .attributes, "style", null);
+}
+
+/// `dom.element_attributes.styleSet`: "set an attribute value" for this
+/// element's style attribute, its value the serialization of its declaration
+/// block - which is made when somebody reads it (dom.element_data
+/// `ElementData.writeOut`) - and the steps of "handle attribute changes" that
+/// read no value, in their order. `styleMayWaitHook` said that no other one has
+/// anything to do.
+///
+/// Spec: https://drafts.csswg.org/cssom-1/#update-style-attribute-for
+/// Spec: https://dom.spec.whatwg.org/#concept-element-attributes-set-value
+fn styleSetHook(instance: *runtime.Instance) dom.element_attributes.Error!void {
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    const node = internal.node();
+    const document = node.getNodeDocument() orelse return error.InvalidStateError;
+    const scope = runtime.BrowserScope.ofInstance(instance);
+    const name = comptime dom.attribute_names.comptimeLocalId("style");
+    var old = no_value;
+    if (internal.data.view(scope).indexOfLocal("style")) |index| {
+        // "Change an attribute" steps 1 and 2. A second change before anybody
+        // reads the first writes nothing.
+        old = internal.data.storedAt(index).?.value;
+        if (old != .unwritten) old = try internal.data.setValueAt(scope, index, .unwritten);
+    } else {
+        // "Append an attribute" step 1.
+        try internal.data.appendAttribute(scope, .{ .name = name, .value = .unwritten });
+    }
+    // The record of the value it had, if it had one, is these steps' until
+    // they are done.
+    defer if (old != no_value) dom.attribute_values.release(scope, old);
+    // Debug: every step the search by strings finds for this attribute of this
+    // element is one of those below, or one with nothing to do.
+    const key: dom.attribute_change_steps.Key = .inNoNamespace(name);
+    var audit = dom.attribute_change_steps.Audit.begin(internal.data.name, null, "style");
+    defer audit.end();
+    audit.ran(.resource, null);
+    audit.ran(.style, null);
+    if (dom.attribute_change_steps.audits) dom.attribute_change_steps.auditIdle(&audit, key.own(), internal.data.name, if (dom.node_steps.ofInstance(instance)) |steps| steps.attribute_changed else null, key);
+    dom.refcount.attributeChanged(instance, document, name, if (old == no_value) null else old);
+    if (node.is_connected) dom.style.engine.resource_loading.inlineStyleChanged(instance, document);
+    dom.style.engine.inlineStyleChanged(node, document, old);
+    if (node.is_connected and document.documentBits().use_trees_seen) dom.svg_use_shadow.attributeChanged(instance, "style", null);
+    // A value CSP blocked: its block is CSSOM's from here.
+    if (internal.style) |state| if (state.inline_state == .blocked) {
+        state.inline_state = .parsed;
+    };
+    if (dom.inspector_probes.active()) dom.inspector_probes.didInvalidateStyleAttr(instance);
 }
 
 /// `dom.element_attributes.remove`: "remove an attribute by namespace and
@@ -2703,7 +2775,8 @@ pub fn call_setAttributeNode(instance: *runtime.Instance, attr: *runtime.Instanc
 /// Spec: https://dom.spec.whatwg.org/#concept-element-attributes-replace
 fn replaceAttributeAt(instance: *runtime.Instance, internal: *InternalState, index: usize, prefix: ?[]const u8, value: []const u8) !void {
     const scope = runtime.BrowserScope.ofInstance(instance);
-    const old_entry = internal.data.storedAt(index) orelse return error.InvalidStateError;
+    if (index >= internal.data.getAttributeCount()) return error.InvalidStateError;
+    const old_entry = try internal.data.view(scope).writtenAt(index);
     const old_name = AttributeTables.of(scope).name(old_entry.name);
     // newAttribute has oldAttribute's namespace and local name: its name id
     // is the same one unless the prefix differs.

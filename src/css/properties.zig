@@ -32,6 +32,7 @@
 //! Spec: https://drafts.csswg.org/cssom-1/#serializing-css-values
 
 const std = @import("std");
+const builtin = @import("builtin");
 const sorting = @import("sorting");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
@@ -2015,7 +2016,11 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
     // one implementation var() substitution uses too.
     // A text that needs no closer stays the caller's own bytes: random()
     // scopes and URL ranges are keyed to the original buffer (Q205).
-    var closed: ?[]u8 = if (options.closes_at_eof and std.mem.indexOfAny(u8, source_text, "([{\"'\\") != null)
+    //
+    // One plain token - a word, a number - opens nothing, holds no function
+    // and no bad string or url: the questions below are its grammar's alone.
+    const only = tokenizer_mod.onlyToken(source_text);
+    var closed: ?[]u8 = if (only == null and options.closes_at_eof and std.mem.indexOfAny(u8, source_text, "([{\"'\\") != null)
         try @import("substitution.zig").closeAtEof(options.allocator, source_text)
     else
         null;
@@ -2031,7 +2036,7 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
         out.shrinkRetainingCapacity(start);
     }
     // A CSS-wide keyword alone (CSS Values 4 6.1) sets every longhand.
-    if (cssWideKeyword(text)) |keyword| {
+    if (if (only) |one| cssWideToken(one.token) else cssWideKeyword(text)) |keyword| {
         switch (property) {
             .longhand => |l| try out.append(options.allocator, .{ .longhand = l, .value = .{ .css_wide = keyword } }),
             .shorthand => |s| for (s.longhands()) |l| try out.append(options.allocator, .{ .longhand = l, .value = .{ .css_wide = keyword } }),
@@ -2042,7 +2047,7 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
     const opaque_image = (property == .longhand and property.longhand == .background_image) or
         (property == .shorthand and property.shorthand == .background);
     var functions = FunctionFlags{};
-    if (containsUnsupportedToken(text, content_functions, options.user_agent, &functions)) return false;
+    if (only == null and containsUnsupportedToken(text, content_functions, options.user_agent, &functions)) return false;
     // Values 5 "Resolving in Properties": a value with an arbitrary
     // substitution function (var(), env(), random-item()) whose functions
     // all match their argument grammars is valid at parse time, and is a
@@ -2075,14 +2080,10 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
     var scoped_options = options;
     scoped_options.reject_opaque_image_math = opaque_image;
     if (scope) |*owned| scoped_options.random_scope = owned;
-    var stream = Stream.init(text);
+    var stream = if (only) |one| Stream.ofOne(text, one) else Stream.init(text);
     const ok = switch (property) {
         .longhand => |l| blk: {
-            const value = (try parseLonghand(scoped_options, l, &stream)) orelse break :blk false;
-            if (!stream.atEnd()) {
-                value.release();
-                break :blk false;
-            }
+            const value = (try wholeLonghand(scoped_options, l, &stream)) orelse break :blk false;
             errdefer value.release();
             try out.append(options.allocator, .{ .longhand = l, .value = .{ .value = value } });
             break :blk true;
@@ -2094,6 +2095,66 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
         out.shrinkRetainingCapacity(start);
     }
     return ok;
+}
+
+/// `parseDeclaration` of a longhand: the value it sets, a reference the
+/// caller owns; null when `text` is no value of its.
+pub fn parseLonghandDeclaration(options: ParseOptions, l: Longhand, text: []const u8) Allocator.Error!?Assigned {
+    if (tokenizer_mod.onlyToken(text)) |only| {
+        const set = try parseOneToken(options, l, text, only);
+        if (builtin.mode == .debug) checkOneToken(options, l, text, set);
+        return set;
+    }
+    // A longhand sets itself alone.
+    var set: std.ArrayList(Assignment) = .empty;
+    defer set.deinit(options.allocator);
+    if (!try parseDeclaration(options, .{ .longhand = l }, text, &set)) return null;
+    invariant.assert(set.items.len == 1 and set.items[0].longhand == l, @src());
+    return set.items[0].value;
+}
+
+fn parseOneToken(options: ParseOptions, l: Longhand, text: []const u8, only: tokenizer_mod.Only) Allocator.Error!?Assigned {
+    if (cssWideToken(only.token)) |keyword| return .{ .css_wide = keyword };
+    var stream = Stream.ofOne(text, only);
+    return .{ .value = try wholeLonghand(options, l, &stream) orelse return null };
+}
+
+/// Debug: `parseDeclaration` sets `l` to `set` from the same text, or finds no
+/// value in it either. In memory of its own: a value of one token takes
+/// little, and one that has no room here is not compared.
+fn checkOneToken(options: ParseOptions, l: Longhand, text: []const u8, set: ?Assigned) void {
+    var memory: [4096]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&memory);
+    var whole = options;
+    whole.allocator = fixed.allocator();
+    var assignments: std.ArrayList(Assignment) = .empty;
+    const found = parseDeclaration(whole, .{ .longhand = l }, text, &assignments) catch return;
+    defer for (assignments.items) |a| a.value.release();
+    const same = if (set) |got| found and assignments.items.len == 1 and switch (assignments.items[0].value) {
+        .css_wide => |keyword| got == .css_wide and got.css_wide == keyword,
+        .value => |value| got == .value and got.value.eql(value),
+    } else !found;
+    if (!same) std.debug.panic("{s}: `{s}` read as one token is not what the declaration's parse makes of it", .{ l.name(), text });
+}
+
+/// `parseLonghand` of the whole stream: null, nothing kept, when more follows
+/// the value.
+fn wholeLonghand(options: ParseOptions, l: Longhand, stream: *Stream) Allocator.Error!?Value {
+    const value = try parseLonghand(options, l, stream) orelse return null;
+    if (stream.atEnd()) return value;
+    value.release();
+    return null;
+}
+
+/// The CSS-wide keyword a value that is one plain token is.
+fn cssWideToken(token: Token) ?values.CssWide {
+    if (token.token_type != .ident) return null;
+    // initial, inherit, unset and the reverts: nearly every other word is
+    // none by its first letter.
+    return switch (token.value[0]) {
+        'i', 'I', 'u', 'U', 'r', 'R' => values.CssWide.parse(token.value),
+        else => null,
+    };
 }
 
 fn cssWideKeyword(text: []const u8) ?values.CssWide {
@@ -2206,7 +2267,18 @@ pub const Stream = struct {
     native_input: ?*const NativeInput = null,
 
     pub fn init(text: []const u8) Stream {
-        return .{ .tok = Tokenizer.init(text), .text = text };
+        return if (tokenizer_mod.onlyToken(text)) |only| ofOne(text, only) else .{ .tok = Tokenizer.init(text), .text = text };
+    }
+
+    /// The stream of a text whose one token is read already: it has been
+    /// peeked at, and the tokenizer is past it.
+    fn ofOne(text: []const u8, only: tokenizer_mod.Only) Stream {
+        return .{
+            .tok = .{ .input = text, .pos = only.end, .column = only.end + 1 },
+            .peeked = only.token,
+            .peeked_offset = only.start,
+            .text = text,
+        };
     }
 
     pub fn peek(self: *Stream) Token {
@@ -2841,6 +2913,12 @@ pub fn colorValue(options: ParseOptions, stream: *Stream, def: *const Info) Allo
             _ = stream.next();
             return .{ .color = .current };
         }
+        // A <named-color> as nearly every one is written: a word with no
+        // escape. None is spelled as a hashless hex color (the quirk below).
+        if (Color.ofName(t.value)) |color| {
+            _ = stream.next();
+            return .{ .color = color };
+        }
     }
     // The color parser reads its own tokens: hand it the rest of the text.
     const rest = stream.text[stream.offset()..];
@@ -2853,7 +2931,10 @@ pub fn colorValue(options: ParseOptions, stream: *Stream, def: *const Info) Allo
         // A <named-color> keeps its keyword; a hashless hex color (the
         // quirk) does not.
         if (t.token_type == .ident and !(options.quirks and def.quirky_color and tokenizer_mod.isHexColor(t.value))) {
-            return try namedColor(options, t.value, c);
+            // One written with an escape: the color parser decoded it.
+            const decoded = try tokenizer_mod.decode(options.allocator, t.value);
+            defer options.allocator.free(decoded);
+            return .{ .color = Color.ofName(decoded) orelse invariant.fail(@src(), "the color parser read a name that is no <named-color>") };
         }
         return .{ .color = .{ .rgba = c } };
     } else |_| {}
@@ -2869,13 +2950,6 @@ pub fn colorValue(options: ParseOptions, stream: *Stream, def: *const Info) Allo
         }
     }
     return null;
-}
-
-fn namedColor(options: ParseOptions, raw: []const u8, rgba: values.RgbaColor) Allocator.Error!Value {
-    const decoded = try tokenizer_mod.decode(options.allocator, raw);
-    defer options.allocator.free(decoded);
-    _ = std.ascii.lowerString(decoded, decoded);
-    return .{ .color = .{ .named = .{ .rgba = rgba, .name = try SharedText.create(options.allocator, decoded) } } };
 }
 
 /// Move `stream` to where `tok`, which read `rest` (a suffix of the
