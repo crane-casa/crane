@@ -24,9 +24,10 @@ fn activation() !void {
     for ([_][]const u8{ " ", "Enter" }) |key| {
         try page.run("first.focus()");
         press(page, key);
-        try page.run("if (!details.open) throw new Error('first summary did not activate'); details.open = false; second.focus()");
+        // The second one is contents, which a closed details shows nobody (GitHub #713): it is asked while they are shown.
+        try page.run("if (!details.open) throw new Error('first summary did not activate'); second.focus(); if (document.activeElement !== second) throw new Error('second summary has no focus')");
         press(page, key);
-        try page.run("if (details.open) throw new Error('second summary activated'); first.focus(); first.addEventListener('keydown', event => event.preventDefault(), {once: true})");
+        try page.run("if (!details.open) throw new Error('second summary activated'); details.open = false; first.focus(); first.addEventListener('keydown', event => event.preventDefault(), {once: true})");
         press(page, key);
         try page.run("if (details.open) throw new Error('canceled key activated'); document.getElementById('inside').focus()");
         press(page, key);

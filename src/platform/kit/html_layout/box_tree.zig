@@ -902,6 +902,8 @@ pub const ReadStyles = struct {
 pub const Offered = struct {
     /// The box whose level it is.
     level: Index,
+    /// The anonymous box in it that the source's nodes are in, where there is one: a details element's contents (`detailsChildren`).
+    inner: Index = none,
     entries: std.ArrayList(Entry) = .empty,
     /// The entry after the one linked last, and the first one not linked.
     after: usize = 0,
@@ -909,7 +911,7 @@ pub const Offered = struct {
     /// The entries by their nodes, once one was not the next.
     // tombstones: none - nothing is removed.
     by_node: std.AutoHashMapUnmanaged(u64, u32) = .empty,
-    /// The boxes made new in the level itself.
+    /// The boxes made new in the level itself, or in `inner`.
     made: std.ArrayList(Index) = .empty,
 
     pub const Entry = struct {
@@ -1174,6 +1176,9 @@ pub const Builder = struct {
         }
         const contents_style = try self.tree.styles.intern(self.allocator, &contents);
         const slot = try self.append(parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = contents_style });
+        if (self.offered) |offered| if (parent == offered.level) {
+            offered.inner = slot;
+        };
         for (children) |child| switch (self.reader.kind(child)) {
             .marker, .before, .after => {},
             else => if (child.id != summary) {
@@ -1327,7 +1332,7 @@ pub const Builder = struct {
                     return null;
                 }
                 const made = try self.element(parent, child, kind, style);
-                if (self.offered) |offered| if (parent == offered.level) try offered.made.append(self.reader.scratch, made);
+                if (self.offered) |offered| if (parent == offered.level or parent == offered.inner) try offered.made.append(self.reader.scratch, made);
             },
             .document, .none => {},
         }

@@ -1289,6 +1289,7 @@ const Pass = struct {
         // The new boxes' own levels first, then this one's.
         if (can_reuse) {
             for (offered.made.items) |child| try builder.fixup(child);
+            if (offered.inner != none) _ = try builder.fixupLevel(offered.inner);
         } else {
             var it = tree.children(index);
             while (it.next()) |child| try builder.fixup(child);
