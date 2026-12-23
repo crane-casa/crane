@@ -17861,7 +17861,8 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
     size_t first,
     size_t count,
     FunctionCallback getter,
-    FunctionCallback setter
+    const FunctionCallback* setters,
+    size_t setter_step
 ) {
     // None in the snapshot. Every TemplateInfo and Name a context snapshot
     // reaches is serialized into the STARTUP object cache (V8
@@ -17888,7 +17889,7 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
         getter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(getter_name.data()), NewStringType::kNormal, static_cast<int>(getter_name.size())).ToLocalChecked());
         getter_tpl->SetLength(0);
         getter_tpl->RemovePrototype();  // no constructor (v8_ObjectTemplate_SetMemberAccessor)
-        Local<FunctionTemplate> setter_tpl = FunctionTemplate::New(isolate, setter, data);
+        Local<FunctionTemplate> setter_tpl = FunctionTemplate::New(isolate, setters[i * setter_step], data);
         std::string setter_name = std::string("set ") + name;
         setter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(setter_name.data()), NewStringType::kNormal, static_cast<int>(setter_name.size())).ToLocalChecked());
         setter_tpl->SetLength(1);

@@ -7289,8 +7289,9 @@ fn inlineBlock(element: *runtime.Instance, state: *ElementStyle, quirks: bool) E
     if (state.inline_state == .blocked) return null;
     if (state.inline_state == .unparsed) {
         const data = element_data.of(element) orelse return null;
-        if (data.findAttribute(null, "style")) |entry| {
-            try reparseInline(element, state, entry.value, quirks);
+        if (data.indexOfLocal("style")) |index| {
+            const value = data.valueAt(index).?;
+            if (!try reparsePlain(element, state, value)) try reparseInline(element, state, value, quirks);
         } else {
             state.inline_state = .parsed;
             if (state.inline_block) |*b| b.clear();
@@ -7299,6 +7300,18 @@ fn inlineBlock(element: *runtime.Instance, state: *ElementStyle, quirks: bool) E
     // The block of an attribute that went keeps its memory with no
     // declaration in it.
     return if (hasInlineDeclarations(state)) &state.inline_block.? else null;
+}
+
+/// `reparseInline` of a value whose declarations are read at one look each
+/// (css.declarations `setPlainCssText`), of which the element's document has
+/// nothing to say. False, and nothing is done, for any other.
+pub fn reparsePlain(element: *runtime.Instance, state: *ElementStyle, value: []const u8) Error!bool {
+    if (state.inline_block == null) state.inline_block = .init(state.allocator);
+    const block = &state.inline_block.?;
+    if (!try block.setPlainCssText(value)) return false;
+    state.inline_state = .parsed;
+    if (block.kind.animated) noteParsedAnimations(element, block);
+    return true;
 }
 
 /// Parse `value` into the element's inline declaration block.
@@ -7314,13 +7327,16 @@ pub fn reparseInline(element: *runtime.Instance, state: *ElementStyle, value: []
         state.inline_block = try css.declarations.DeclarationBlock.parse(options, value);
     }
     state.inline_state = .parsed;
-    // The net for a style attribute set while its element had no document
-    // engine to tell: a parsed inline block that declares a transition or
-    // an animation opens the gate.
-    if (state.inline_block) |*block| if (blockDeclaresAnimations(block)) {
-        const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-        if (hooks.engineOf(document)) |engine| engine.noteAnimationDeclaration(document);
-    };
+    if (state.inline_block) |*block| noteParsedAnimations(element, block);
+}
+
+/// The net for a style attribute set while its element had no document
+/// engine to tell: a parsed inline block that declares a transition or
+/// an animation opens the gate.
+fn noteParsedAnimations(element: *runtime.Instance, block: *const css.declarations.DeclarationBlock) void {
+    if (!blockDeclaresAnimations(block)) return;
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    if (hooks.engineOf(document)) |engine| engine.noteAnimationDeclaration(document);
 }
 
 // ============================================================================

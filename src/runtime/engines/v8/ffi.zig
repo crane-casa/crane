@@ -766,8 +766,9 @@ pub extern fn v8_ObjectTemplate_SetAccessorProperty(
 ) void;
 
 /// CSSOM 6.6.2's CSS property attributes: `count` accessors on `self`, the
-/// i-th named names[i] (lengths[i] bytes), all sharing `getter` and `setter`,
-/// each function's data the Integer first + i (v8_wrapper.cpp).
+/// i-th named names[i] (lengths[i] bytes), all sharing `getter`, the setter
+/// setters[i * setter_step], each function's data the Integer first + i
+/// (v8_wrapper.cpp).
 pub extern fn v8_ObjectTemplate_SetIndexedAccessorProperties(
     self: *ObjectTemplate,
     names: [*]const [*]const u8,
@@ -775,7 +776,8 @@ pub extern fn v8_ObjectTemplate_SetIndexedAccessorProperties(
     first: usize,
     count: usize,
     getter: FunctionCallback,
-    setter: FunctionCallback,
+    setters: [*]const FunctionCallback,
+    setter_step: usize,
 ) void;
 
 /// Set a named property handler on the ObjectTemplate

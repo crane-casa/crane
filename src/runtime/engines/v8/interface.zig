@@ -3060,10 +3060,9 @@ pub fn V8Interface(comptime Interface: type) type {
             if (has_setlike) registerSetlikeExternalReferences();
             // And the maplike members' (3.7.11).
             if (has_maplike) registerMaplikeExternalReferences();
-            // And the CSS property attributes' two, and the dashed ones' two.
+            // And the CSS property attributes' getter, and the dashed ones' two.
             if (has_css_property_attributes) {
                 ext_refs.registerCallbackRuntime(cssPropertyAttributeGetter);
-                ext_refs.registerCallbackRuntime(cssPropertyAttributeSetter);
                 ext_refs.registerCallbackRuntime(cssDashedAttributeGetter);
                 ext_refs.registerCallbackRuntime(cssDashedAttributeSetter);
             }
@@ -8534,9 +8533,9 @@ pub fn V8Interface(comptime Interface: type) type {
         // of the object: Firefox (CSS2Properties, generated from its
         // property list) and Safari (CSSStyleProperties, generated likewise)
         // expose them so; Blink's named interceptor is the odd one out. All
-        // share one getter and one setter callback, each function's data
-        // being the attribute's index into the generated
-        // `css_property_attributes`.
+        // share one getter callback, each function's data being the
+        // attribute's index into the generated `css_property_attributes`; a
+        // setter that is no dashed one's knows its index (`css_own_setters`).
         //
         // ON TWO PROTOTYPES, a departure from CSSOM 6.6.1 (docs/deviations.md;
         // GitHub #872). V8 keeps an object in its fast form, a map with a
@@ -8594,14 +8593,32 @@ pub fn V8Interface(comptime Interface: type) type {
             break :blk own;
         } else 0;
 
+        /// The setter of each attribute of this interface's own prototype: a function of its own that knows which attribute it is, so that a
+        /// write of an element's style asks V8 for no function's data. (No external reference of a snapshot: none of these is in one,
+        /// v8_ObjectTemplate_SetIndexedAccessorProperties.)
+        const css_own_setters: [css_own_count]v8.FunctionCallback = if (has_css_property_attributes) blk: {
+            @setEvalBranchQuota(1_000_000);
+            var out: [css_own_count]v8.FunctionCallback = undefined;
+            for (&out, 0..) |*setter, index| setter.* = CssPropertySetter(index).callback;
+            break :blk out;
+        } else .{};
+
+        fn CssPropertySetter(comptime index: usize) type {
+            return struct {
+                fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    setCssProperty(info, index);
+                }
+            };
+        }
+
         fn registerCssPropertyAttributes(proto_tmpl: *v8.ObjectTemplate) void {
-            v8.v8_ObjectTemplate_SetIndexedAccessorProperties(proto_tmpl, &css_attribute_name_ptrs, &css_attribute_name_lens, 0, css_own_count, cssPropertyAttributeGetter, cssPropertyAttributeSetter);
+            v8.v8_ObjectTemplate_SetIndexedAccessorProperties(proto_tmpl, &css_attribute_name_ptrs, &css_attribute_name_lens, 0, css_own_count, cssPropertyAttributeGetter, &css_own_setters, 1);
         }
 
         /// The dashed ones, on the prototype of the parent interface, whose
         /// template is `parent_proto_tmpl`'s.
         fn registerDashedCssPropertyAttributes(parent_proto_tmpl: *v8.ObjectTemplate) void {
-            v8.v8_ObjectTemplate_SetIndexedAccessorProperties(parent_proto_tmpl, css_attribute_name_ptrs[css_own_count..].ptr, css_attribute_name_lens[css_own_count..].ptr, css_own_count, css_attribute_count - css_own_count, cssDashedAttributeGetter, cssDashedAttributeSetter);
+            v8.v8_ObjectTemplate_SetIndexedAccessorProperties(parent_proto_tmpl, css_attribute_name_ptrs[css_own_count..].ptr, css_attribute_name_lens[css_own_count..].ptr, css_own_count, css_attribute_count - css_own_count, cssDashedAttributeGetter, &.{cssDashedAttributeSetter}, 0);
         }
 
         /// The attribute's index: its function's data (an unsigned
@@ -8654,9 +8671,10 @@ pub fn V8Interface(comptime Interface: type) type {
             binding_plumbing.attributeGetter(info, &css_getter_plumbing);
         }
 
-        fn cssPropertyAttributeSetter(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+        /// The setter of the attribute at `index`.
+        noinline fn setCssProperty(info: *const v8.FunctionCallbackInfo, index: usize) void {
             if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
-                if (comptime KeptView != void) if (held.kept) return KeptView.keptCssPropertySetter(info, held.of);
+                if (comptime KeptView != void) if (held.kept) return KeptView.setKeptCssProperty(info, held.of, index);
                 if (comptime HeldView != void) return binding_plumbing.heldSetter(info, &HeldView.css_setter_plumbing, held.of);
             };
             binding_plumbing.attributeSetter(info, &css_setter_plumbing);
@@ -8677,7 +8695,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 const attribute = Interface.css_property_attributes[cssAttributeIndex(info) orelse return];
                 return v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_CreateOnReceiver(info, attribute.ptr, attribute.len);
             }
-            cssPropertyAttributeSetter(info);
+            setCssProperty(info, cssAttributeIndex(info) orelse return);
         }
 
         /// Whether the receiver is an object of the parent interface and not of
@@ -8693,15 +8711,34 @@ pub fn V8Interface(comptime Interface: type) type {
 
         /// The setter of a kept object's attribute - `element.style.left = '4px'` - with the value a String the argument table
         /// has or takes (string_caches.zig), or a Number, `opacity = 0.5`, whose text runs no script either and is mostly not
-        /// made: converted already, with no handle. `heldSetter` and `cssWrite` are the steps of every other value, and these are theirs
-        /// without what such a value has no use for. It needs no
-        /// binding catch scope (catch_scope.zig): the setter's steps run no script and throw nothing into V8, so nothing can
-        /// be pending when the bracket of `Interface.setCssPropertyAttribute` runs an element's reactions. The text is
+        /// made: converted already, with no handle.
+        ///
+        /// Nearly every such write is a direct member's (direct_members.zig): it opens no bracket, for nothing in it runs script or
+        /// allocates in V8's heap, and no reaction can follow (dom.element_attributes `setStyleDirectly`). What it says no to takes the
+        /// brackets here. `heldSetter` and `cssWrite` are the steps of every other value, and these are theirs without what such a value
+        /// has no use for. It needs no binding catch scope (catch_scope.zig): the setter's steps run no script and throw nothing into
+        /// V8, so nothing can be pending when the bracket of `Interface.setCssPropertyAttribute` runs an element's reactions. The text is
         /// BORROWED until then, and nothing after reads it (GitHub #766).
-        fn keptCssPropertySetter(info: *const v8.FunctionCallbackInfo, of: *runtime.Instance) void {
+        fn setKeptCssProperty(info: *const v8.FunctionCallbackInfo, of: *runtime.Instance, index: usize) void {
+            const dom = @import("dom");
             const isolate = v8.v8_layout.isolateOf(info);
-            const index = cssAttributeIndex(info) orelse return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
-            if (string_caches.numberArgument(info, 0)) |number| {
+            const known = string_caches.textInTable(isolate, info, 0);
+            const number = if (known == null) string_caches.numberArgument(info, 0) else null;
+            const text = known orelse if (number == null) string_caches.textArgument(isolate, info, 0) else null;
+            if (text != null or number != null) if (dom.node_steps.directWritesNow()) if (direct_members.teardownQueue(isolate)) |teardown| {
+                const given: dom.element_attributes.StyleGiven = if (text) |its| .{ .text = its.bytes() } else .{ .number = number.? };
+                if (Interface.writeCssPropertyDirectly(of, index, &given)) |_| {
+                    protocol_agents.countReadPath(isolate, "direct_writes");
+                    protocol_agents.countReadPath(isolate, "kept_property_writes");
+                    if (number != null) protocol_agents.countReadPath(isolate, "kept_property_numbers");
+                    return direct_members.leaveWriter(isolate, teardown);
+                } else |err| if (err != error.AskGeneric) return setterFailed(info, isolate, err);
+            };
+            return setInBrackets(info, isolate, of, index, text, number);
+        }
+
+        noinline fn setInBrackets(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, of: *runtime.Instance, index: usize, known: ?*@import("dom").CallText, given: ?f64) void {
+            if (given) |number| {
                 const algorithm = dom_algorithm.enter(isolate);
                 defer dom_algorithm.leaveToScript(algorithm);
                 if (Interface.setCssPropertyNumber(of, index, number) catch |err| return setterFailed(info, isolate, err)) {
@@ -8709,7 +8746,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     return protocol_agents.countReadPath(isolate, "kept_property_numbers");
                 }
             }
-            const text = string_caches.textArgument(isolate, info, 0) orelse string_caches.primitiveArgument(isolate, info, 0, 0) orelse
+            const text = known orelse string_caches.primitiveArgument(isolate, info, 0, 0) orelse
                 return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
             const algorithm = dom_algorithm.enter(isolate);
             defer dom_algorithm.leaveToScript(algorithm);
