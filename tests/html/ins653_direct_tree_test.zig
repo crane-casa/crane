@@ -43,7 +43,7 @@ const direct_changes = [_]Direct{
     // `remove` of a node that has no parent does nothing.
     .{ "const n = doc.createElement('i'); n.remove(); if (n.parentNode === null) k++;", 1 },
     // A custom element that comes where it is not connected is told of nothing. One that goes may be a form's control.
-    .{ "heard.length = 0; const n = customs[i]; inner.appendChild(n); if (n.parentNode === inner && heard.length === 0) k++; n.remove(); if (heard.length) k--;", 1 },
+    .{ "heard.length = 0; const n = customs[i]; inner.appendChild(n); if (n.parentNode === inner && heard.length === 0) k++; n.remove(); if (heard.length) k--;", 2 },
     // More arguments than the member takes.
     .{ "const n = doc.createElement('i'); if (el.appendChild(n, 1, {}) === n) k++; el.removeChild(n, 1);", 2 },
 };
@@ -371,6 +371,8 @@ const generic_changes = [_]Generic{
     .{ .what = "the contents of a template", .setup = "globalThis.kept = doc.createElement('template').content; globalThis.ours = kept.ownerDocument;", .change = "const n = ours.createElement('i'); kept.appendChild(n); if (kept.lastChild === n) k++; kept.removeChild(n);" },
 };
 
+const scoped = "globalThis.heard = []; globalThis.own = new CustomElementRegistry(); own.define('x-c', class extends HTMLElement { connectedCallback() { heard.push('in'); } disconnectedCallback() { heard.push('out'); } });";
+
 /// Each in a page of its own: the document keeps the fact.
 const generic_documents = [_]Generic{
     .{
@@ -393,14 +395,15 @@ const generic_documents = [_]Generic{
         .direct = 2,
     },
     .{
-        .what = "a custom element that is connected",
-        .setup = "globalThis.heard = []; customElements.define('x-c', class extends HTMLElement { connectedCallback() { heard.push('in'); } disconnectedCallback() { heard.push('out'); } });",
-        .change = "heard.length = 0; const n = doc.createElement('x-c'); el.appendChild(n); el.removeChild(n); if (heard.join() === 'in,out') k++;",
+        // It remembers the document. One that hears of the change by a reaction alone goes directly (ins653_direct_customs_test.zig).
+        .what = "a custom element with a registry of its own",
+        .setup = scoped,
+        .change = "heard.length = 0; const n = doc.createElement('x-c', { customElementRegistry: own }); el.appendChild(n); el.removeChild(n); if (heard.join() === 'in,out') k++;",
     },
     .{
-        .what = "a custom element under a node that comes and goes",
-        .setup = "globalThis.heard = []; customElements.define('x-c', class extends HTMLElement { connectedCallback() { heard.push('in'); } disconnectedCallback() { heard.push('out'); } });",
-        .change = "heard.length = 0; const n = doc.createElement('p'); n.innerHTML = '<b></b><x-c></x-c>'; el.appendChild(n); n.remove(); el.append(n); n.replaceWith(made[i]); made[i].remove(); if (heard.join() === 'in,out,in,out') k++;",
+        .what = "such a one under a node that comes and goes",
+        .setup = scoped,
+        .change = "heard.length = 0; const n = doc.createElement('p'); n.append(doc.createElement('b'), doc.createElement('x-c', { customElementRegistry: own })); el.appendChild(n); n.remove(); el.append(n); n.replaceWith(made[i]); made[i].remove(); if (heard.join() === 'in,out,in,out') k++;",
         // What takes its place goes.
         .direct = 1,
     },

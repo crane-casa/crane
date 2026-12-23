@@ -81,17 +81,24 @@ const direct_start =
 ;
 
 const generic = [_]Case{
-    // A form-associated one: its form owner is another then.
-    .{ "const c = controls[i]; form.append(c); const there = is('in', 'form'); c.remove(); if (there && is('out', 'none')) k++;", 0 },
     // A registry of its own remembers the document it comes to.
     .{ "const c = scoped[i]; el.append(c); const there = is('scoped in'); c.remove(); if (there && is('scoped out')) k++;", 0 },
     // One without a definition is looked up where it comes: this one has none. It goes as any element.
     .{ "const c = later[i]; el.append(c); const there = is(); c.remove(); if (there && is()) k++;", 1 },
 };
 
-const generic_start =
+/// A form-associated one: its form owner is another then, and its document keeps the fact.
+const controls = [_]Case{
+    .{ "const c = controls[i]; form.append(c); const there = is('in', 'form'); c.remove(); if (there && is('out', 'none')) k++;", 0 },
+};
+
+const controls_start =
     \\customElements.define('x-control', class extends HTMLElement { static formAssociated = true; formAssociatedCallback(f) { told.push(f ? 'form' : 'none'); } connectedCallback() { told.push('in'); } disconnectedCallback() { told.push('out'); } });
     \\globalThis.form = doc.body.appendChild(make('form')); globalThis.controls = some(() => make('x-control'));
+    \\'ok'
+;
+
+const generic_start =
     \\const own = new CustomElementRegistry(); own.define('x-scoped', class extends HTMLElement { connectedCallback() { told.push('scoped in'); } disconnectedCallback() { told.push('scoped out'); } });
     \\globalThis.scoped = some(() => doc.createElement('x-scoped', { customElementRegistry: own })); globalThis.later = some(() => make('x-later'));
     \\'ok'
@@ -131,6 +138,8 @@ test "one with a form owner, a registry of its own or no definition yet is the g
     try fixture.expectOk(start);
     try fixture.expectOk(generic_start);
     try testing.expect(try expectWrites(&fixture, &generic));
+    try fixture.expectOk(controls_start);
+    try testing.expect(try expectWrites(&fixture, &controls));
 }
 
 /// Two documents of the same nodes, a third of them custom elements, whose callbacks write down what they see and at times

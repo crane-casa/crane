@@ -119,18 +119,25 @@ const generic = [_]Case{
     .{ "const p = doc.createElement('p'), q = p.appendChild(doc.createElement('q')), [a] = parts(); el.append(p); try { q.append(a, p); } catch (e) { if (e.name === 'HierarchyRequestError' && a.parentNode === p.parentNode && is(el, ...mine)) k++; }", 2 },
     // One that is under another.
     .{ "const p = doc.createElement('p'), q = p.appendChild(doc.createElement('q')); el.append(p); el.append(p, q); if (is(el, ...mine, p, q) && !p.firstChild) k++; p.remove(); q.remove();", 4 },
-    // A template, a custom element.
+    // A template.
     .{ "const n = doc.createElement('template'), [a] = parts(); el.append(a, n); if (is(el, ...mine, a, n)) k++; n.remove(); a.remove();", 2 },
-    .{ "const n = doc.createElement('x-several'), [a] = parts(); told.length = 0; el.append(a, n); if (told.join() === 'in') k++; n.remove(); a.remove(); if (told.join() !== 'in,out') k--;", 1 },
     // More children than go in one call; a parent that somebody hears of; and a child whose kind has steps.
     .{ "const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(9); p.textContent = ''; if (!p.firstChild) k++;", 0 },
-    .{ "const p = doc.createElement('p'); p.innerHTML = '<b></b><x-several></x-several>'; el.append(p); told.length = 0; p.textContent = ''; if (told.join() === 'out' && !p.firstChild) k++; p.remove();", 1 },
     .{ "const p = doc.createElement('p'); p.innerHTML = '<b></b><img name=pic>'; el.append(p); const there = doc.pic === p.lastChild; p.textContent = ''; if (there && doc.pic === undefined) k++; p.remove();", 1 },
     // A range in one of them goes to the fragment, which it was in.
     .{ "const [a, b] = parts(), range = doc.createRange(); a.append('text'); range.selectNodeContents(a); el.append(a, b); if (range.startContainer.nodeType === 11 && range.collapsed && a.isConnected) k++; range.selectNodeContents(doc.body); a.remove(); b.remove();", 3 },
     // A place of another name, in another case, and beside the document's element.
     .{ "el.insertAdjacentText('BeforeEnd', 't'); try { el.insertAdjacentText('middle', 't'); } catch (e) { if (e.name === 'SyntaxError' && el.lastChild.data === 't') k++; } el.lastChild.remove();", 1 },
     .{ "try { doc.documentElement.insertAdjacentText('afterend', 't'); } catch (e) { if (e.name === 'HierarchyRequestError') k++; }", 0 },
+};
+
+/// A custom element among them is told by the exit of the call (ins653_direct_customs_test.zig); one with a registry of its own,
+/// which remembers the document, is the generic member's.
+const customs = [_]Case{
+    .{ "const n = doc.createElement('x-several'), [a] = parts(); told.length = 0; el.append(a, n); if (told.join() === 'in') k++; n.remove(); a.remove(); if (told.join() !== 'in,out') k--;", 3 },
+    .{ "const p = doc.createElement('p'), n = doc.createElement('x-several'); p.append(doc.createElement('b'), n); el.append(p); told.length = 0; p.textContent = ''; if (told.join() === 'out' && !p.firstChild && !n.parentNode) k++; p.remove();", 4 },
+    .{ "const n = doc.createElement('x-several', { customElementRegistry: own }), [a] = parts(); told.length = 0; el.append(a, n); if (told.join() === 'in') k++; n.remove(); a.remove(); if (told.join() !== 'in,out') k--;", 1 },
+    .{ "const p = doc.createElement('p'), n = doc.createElement('x-several', { customElementRegistry: own }); p.append(doc.createElement('b')); p.append(n); el.append(p); told.length = 0; p.textContent = ''; if (told.join() === 'out' && !p.firstChild && !n.parentNode) k++; p.remove();", 3 },
 };
 
 fn expectDirect(fixture: *Fixture, comptime cases: []const Case) !void {
@@ -168,8 +175,9 @@ test "a list of nodes that somebody is told of, that is long, or that is no list
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(page_start);
-    try fixture.expectOk("globalThis.told = []; customElements.define('x-several', class extends HTMLElement { connectedCallback() { told.push('in'); } disconnectedCallback() { told.push('out'); } }); 'ok'");
+    try fixture.expectOk("globalThis.told = []; globalThis.own = new CustomElementRegistry(); for (const at of [customElements, own]) at.define('x-several', class extends HTMLElement { connectedCallback() { told.push('in'); } disconnectedCallback() { told.push('out'); } }); 'ok'");
     try expectDirect(&fixture, &generic);
+    try expectDirect(&fixture, &customs);
     try fixture.expectOk("is(el, ...mine) ? 'ok' : 'left over'");
     // An observer hears of the parent's new children once, all together; of the fragment nobody does.
     try fixture.expectOk("globalThis.watch = new MutationObserver(() => {}); watch.observe(el, { childList: true, subtree: true }); 'ok'");
