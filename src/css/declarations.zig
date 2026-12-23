@@ -540,38 +540,46 @@ pub const DeclarationBlock = struct {
             try out.appendSlice(self.allocator, self.entries.items[i].unparsed.value);
             return;
         };
+        return self.supportedValue(property, out);
+    }
+
+    /// `getPropertyValue` of a supported property that its caller knows, from
+    /// step 1.2.
+    pub fn supportedValue(self: *const DeclarationBlock, property: properties.Property, out: *std.ArrayList(u8)) Allocator.Error!void {
         switch (property) {
-            // 2. "If property is a shorthand property, then follow these
-            //    substeps": each longhand's declaration, or ""; one
-            //    importance, or "".
-            .shorthand => |s| {
-                var vs: [properties.max_assignments]Assigned = undefined;
-                var important: ?bool = null;
-                for (s.longhands(), 0..) |l, i| {
-                    const d = self.get(l) orelse return;
-                    if (important) |imp| if (imp != d.important) return;
-                    important = d.important;
-                    vs[i] = d.value;
-                }
-                // CSSOM getPropertyValue 1.2.2–1.2.3 / Q200: an entirely
-                // pending system-font variant has empty getter readback.
-                // Q9 (codex-cssfam): an independently overridden member
-                // reaches the existing serializer; cssText is unchanged.
-                if (s == .font_variant) {
-                    const all_system = for (vs[0..s.longhands().len]) |value| {
-                        if (value != .value or value.value != .font_system) break false;
-                    } else true;
-                    if (all_system) return;
-                }
-                const start = out.items.len;
-                if (!try properties.serializeShorthand(s, vs[0..s.longhands().len], .specified, out, self.allocator)) out.shrinkRetainingCapacity(start);
-            },
+            .shorthand => |s| return self.shorthandValue(s, out),
             // 3. "If property is a case-sensitive match for a property name
             //    of a CSS declaration in the declarations, then return the
             //    result of invoking serialize a CSS value of that
             //    declaration." 4. "Return the empty string."
             .longhand => |l| if (self.get(l)) |d| try properties.serializeAssigned(l, d.value, out, self.allocator),
         }
+    }
+
+    /// 2. "If property is a shorthand property, then follow these substeps":
+    /// each longhand's declaration, or ""; one importance, or "". A function of
+    /// its own for the size of its frame, which a longhand's read has no use for.
+    noinline fn shorthandValue(self: *const DeclarationBlock, s: properties.Shorthand, out: *std.ArrayList(u8)) Allocator.Error!void {
+        var vs: [properties.max_assignments]Assigned = undefined;
+        var important: ?bool = null;
+        for (s.longhands(), 0..) |l, i| {
+            const d = self.get(l) orelse return;
+            if (important) |imp| if (imp != d.important) return;
+            important = d.important;
+            vs[i] = d.value;
+        }
+        // CSSOM getPropertyValue 1.2.2–1.2.3 / Q200: an entirely
+        // pending system-font variant has empty getter readback.
+        // Q9 (codex-cssfam): an independently overridden member
+        // reaches the existing serializer; cssText is unchanged.
+        if (s == .font_variant) {
+            const all_system = for (vs[0..s.longhands().len]) |value| {
+                if (value != .value or value.value != .font_system) break false;
+            } else true;
+            if (all_system) return;
+        }
+        const start = out.items.len;
+        if (!try properties.serializeShorthand(s, vs[0..s.longhands().len], .specified, out, self.allocator)) out.shrinkRetainingCapacity(start);
     }
 
     fn indexOfNameInsensitive(self: *const DeclarationBlock, name: []const u8) ?usize {

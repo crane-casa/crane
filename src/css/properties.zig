@@ -3867,6 +3867,28 @@ pub fn serializeAssigned(l: Longhand, assigned: Assigned, out: *std.ArrayList(u8
     }
 }
 
+/// What `serializeAssigned` writes of a value whose text is one of the
+/// program's own - a keyword, a color's name, a display - so that its reader
+/// writes nothing (GitHub #872); null for every other value.
+pub fn wordOf(l: Longhand, assigned: Assigned) ?[]const u8 {
+    return switch (assigned) {
+        .css_wide => |k| k.name(),
+        .value => |v| switch (v) {
+            // `center`, the initial value of these, is written as a position.
+            .keyword => |k| if (k == .center and (l == .object_position or l == .transform_origin or l == .perspective_origin)) null else k.name(),
+            .display => |d| d.text(),
+            .color => |c| switch (c) {
+                .named => |n| n.name.bytes,
+                .system => |s| s.keyword(),
+                .current => "currentcolor",
+                .transparent_keyword => "transparent",
+                .rgba, .expression, .resolved_system => null,
+            },
+            else => null,
+        },
+    };
+}
+
 /// How a shorthand is serialized from its longhands.
 pub const ShorthandMode = enum {
     /// A declaration block's value (el.style): omitted components are
@@ -4399,6 +4421,44 @@ test "logical sides map by writing mode and direction" {
     try testing.expectEqual(PhysicalSide.right, physicalSide(.block_start, .vertical_rl, .ltr));
     try testing.expectEqual(PhysicalSide.bottom, physicalSide(.inline_start, .sideways_lr, .ltr));
     try testing.expectEqual(Longhand.margin_left, physicalLonghand(.margin, .left));
+}
+
+test "wordOf: a value's own word is what it is serialized to" {
+    const allocator = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+    const Check = struct {
+        fn of(text: *std.ArrayList(u8), l: Longhand, assigned: Assigned) !bool {
+            text.clearRetainingCapacity();
+            try serializeAssigned(l, assigned, text, allocator);
+            const word = wordOf(l, assigned) orelse return false;
+            try std.testing.expectEqualStrings(text.items, word);
+            return true;
+        }
+    };
+    for (std.enums.values(Longhand)) |l| for (std.enums.values(values.Keyword)) |k| {
+        if (!try Check.of(&out, l, .{ .value = .kw(k) })) try std.testing.expect(k == .center);
+    };
+    for (std.enums.values(values.CssWide)) |k| try std.testing.expect(try Check.of(&out, .color, .{ .css_wide = k }));
+    for ([_][]const u8{ "none", "contents", "block", "inline", "run-in", "flow-root", "inline-block", "table", "inline-table", "flex", "inline-flex", "grid", "inline-grid", "ruby", "block ruby", "math", "block math", "run-in flow-root", "run-in table", "run-in flex", "run-in grid", "run-in ruby", "run-in math", "list-item", "inline list-item", "run-in list-item", "flow-root list-item", "inline flow-root list-item", "run-in flow-root list-item", "table-cell", "table-row-group", "ruby-text", "-webkit-box", "-webkit-inline-box" }) |text| {
+        const value = (try parseLonghandDeclaration(.{ .allocator = allocator }, .display, text)) orelse return error.NotADisplay;
+        defer value.release();
+        try std.testing.expect(try Check.of(&out, .display, value));
+        try std.testing.expectEqualStrings(text, out.items);
+    }
+    for ([_][]const u8{ "RED", "rebeccapurple", "transparent", "currentColor", "CanvasText" }) |text| {
+        const value = (try parseLonghandDeclaration(.{ .allocator = allocator }, .color, text)) orelse return error.NotAColor;
+        defer value.release();
+        try std.testing.expect(try Check.of(&out, .color, value));
+        try std.testing.expect(std.ascii.eqlIgnoreCase(text, out.items));
+    }
+    // A text that is made is no word.
+    for ([_]struct { Longhand, []const u8 }{ .{ .color, "rgb(1, 2, 3)" }, .{ .left, "1px" }, .{ .opacity, "0.5" }, .{ .z_index, "3" }, .{ .object_position, "center" } }) |of| {
+        const value = (try parseLonghandDeclaration(.{ .allocator = allocator }, of[0], of[1])) orelse return error.NotAValue;
+        defer value.release();
+        try std.testing.expect(!try Check.of(&out, of[0], value));
+        try std.testing.expect(out.items.len > 0);
+    }
 }
 
 test "CSSOM enumeration sorts names independently of property blocks" {

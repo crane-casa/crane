@@ -23,6 +23,7 @@ const webidl = @import("webidl");
 const CSSStyleProperties = interfaces.CSSStyleProperties;
 const css_attributes = @import("dom").style.css_attributes;
 const inline_style = @import("dom").style.inline_style;
+const member_values = @import("dom").style.member_values;
 
 pub const State = CSSStyleProperties.State;
 
@@ -78,8 +79,9 @@ pub fn setCssPropertyAttribute(instance: *runtime.Instance, index: usize, value:
 
 // ============================================================================
 // An element's computed declaration that has no instance (codegen's
-// held_results.zig): these attributes of its element's, through
-// CSSStyleDeclaration's own (its generated `held`)
+// held_results.zig): these attributes of its element's. A read's property is
+// known (dom.style.member_values), and a write is refused by CSSStyleDeclaration's
+// own setProperty (its generated `held`)
 // ============================================================================
 
 const Held = interfaces.CSSStyleDeclaration.held;
@@ -94,7 +96,7 @@ pub fn held_set_cssFloat(element: *runtime.Instance, value: typedefs.CSSOMString
 
 pub fn held_getCssPropertyAttribute(element: *runtime.Instance, index: usize) anyerror!runtime.DOMString {
     if (index >= css_attributes.attributes.len) return error.TypeError;
-    return Held.call_getPropertyValue(element, runtime.DOMString.initInterned(css_attributes.attributes[index].property));
+    return member_values.computedValue(element, css_attributes.attributes[index].is);
 }
 
 pub fn held_setCssPropertyAttribute(element: *runtime.Instance, index: usize, value: runtime.DOMString) anyerror!void {
@@ -104,9 +106,10 @@ pub fn held_setCssPropertyAttribute(element: *runtime.Instance, index: usize, va
 
 // ============================================================================
 // `element.style`, whose object has no instance either (codegen's
-// held_results.zig, "Kept objects"): these attributes of its element's, through
-// CSSStyleDeclaration's own (its generated `kept`, which has the [CEReactions]
-// brackets)
+// held_results.zig, "Kept objects"): these attributes of its element's. Their
+// property is known (dom.style.member_values, dom.style.inline_style); cssFloat's
+// go through CSSStyleDeclaration's own (its generated `kept`, which has the
+// [CEReactions] brackets)
 // ============================================================================
 
 const Kept = interfaces.CSSStyleDeclaration.kept;
@@ -121,7 +124,7 @@ pub fn kept_set_cssFloat(element: *runtime.Instance, value: typedefs.CSSOMString
 
 pub fn kept_getCssPropertyAttribute(element: *runtime.Instance, index: usize) anyerror!runtime.DOMString {
     if (index >= css_attributes.attributes.len) return error.TypeError;
-    return Kept.call_getPropertyValue(element, runtime.DOMString.initInterned(css_attributes.attributes[index].property));
+    return member_values.inlineValue(element, css_attributes.attributes[index].is);
 }
 
 /// "Invoke setProperty()" of the attribute's property, which is known: its
