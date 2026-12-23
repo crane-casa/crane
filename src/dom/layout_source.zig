@@ -345,6 +345,8 @@ const Pass = struct {
     /// them resolves, ended when the renderer has made its boxes (`boxesMade`),
     /// or with the pass. One an element read the clock twice for each.
     recalculation: ?script_timing.StyleWork = null,
+    /// The layout the pass is from there on, ended with the pass.
+    layout: ?script_timing.StyleWork = null,
 
     /// The longest list `numbered` is kept with.
     const numbered_kept = 64;
@@ -424,12 +426,17 @@ fn openPassScope(self: *Source) void {
 }
 
 /// Protocol 6.9 LayoutSource.boxesMade: what the pass goes on with is no style
-/// recalculation (`Pass.recalculation`).
+/// recalculation (`Pass.recalculation`), but the layout of its document (Long
+/// Animation Frames 3.2.3 "begin layout"): the script's that waits for it, or
+/// the rendering update's.
 fn boxesMade(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
     _ = document;
     const pass = sourceOf(context).openPass() orelse return;
-    script_timing.endStyleOrLayoutWork(pass.recalculation);
-    pass.recalculation = null;
+    defer pass.recalculation = null;
+    // A pass that begins again, for the whole document (the renderer found
+    // that its boxes reach the root), is in its layout already.
+    if (pass.layout != null) return script_timing.endStyleOrLayoutWork(pass.recalculation);
+    pass.layout = script_timing.beginLayoutAfterStyle(pass.document orelse return, pass.recalculation);
 }
 
 /// A read of the innermost open pass ran out of memory and answers as if
@@ -469,8 +476,12 @@ fn endPassOf(self: *Source) void {
     pass.last = null;
     for (pass.numbered.keys()) |kept| kept.held.release();
     if (pass.numbered.capacity() > Pass.numbered_kept) pass.numbered.clearAndFree(self.allocator) else pass.numbered.clearRetainingCapacity();
+    // A generated text's style, read while its box was placed, is inside the
+    // layout.
     script_timing.endStyleOrLayoutWork(pass.recalculation);
     pass.recalculation = null;
+    script_timing.endStyleOrLayoutWork(pass.layout);
+    pass.layout = null;
     const scope = pass.scope orelse return;
     if (scope.reader()) |reader| reader.recalculation = null;
     scope.close();

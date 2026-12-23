@@ -2081,9 +2081,11 @@ pub const LayoutSource = extern struct {
     /// The renderer has made the boxes of the open pass and goes on to place
     /// them: it reads no more computed styles, but a generated text's. Crane
     /// counts what a pass did before it as the style recalculation of the
-    /// script that waits for the pass (Long Animation Frames 3.2.3), as Blink
-    /// counts its layout tree's update (Document::UpdateStyleAndLayoutTree).
-    /// Optional: a renderer that does not say so leaves its whole pass counted.
+    /// script that waits for the pass, and what it does from here to `endPass`
+    /// as its layout (Long Animation Frames 3.2.3), as Blink counts its layout
+    /// tree's update (Document::UpdateStyleAndLayoutTree) and its layout
+    /// (LocalFrameView::PerformLayout). Optional: a renderer that does not say
+    /// so has its whole pass counted as style.
     boxesMade: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) void = null,
     /// Whether any value a layout reads of `node` - what `style` answers
     /// for it, which pseudo-element boxes `children` lists for it, what

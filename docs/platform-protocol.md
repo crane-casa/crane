@@ -652,7 +652,8 @@ of two elements that the same declarations match - and HTML's state beside them 
 Gecko's boxes hold their element's ComputedStyle itself, and WebKit's a RenderStyle whose groups are
 shared, which a renderer behind this protocol cannot. The optional `boxesMade(document)` tells the
 source that the pass has made its boxes and goes on to place them: what came before is the style
-recalculation Crane counts for the script that waits (Long Animation Frames 3.2.3), one a pass.
+recalculation Crane counts for the script that waits, one a pass, and what comes after, to `endPass`,
+the layout (Long Animation Frames 3.2.3; GitHub #857).
 **A renderer may keep a document's layout current between reads**
 (GitHub #585): the source's optional `pulledInputs(document)` is one number over the inputs of
 `document` that no report names - the style engine's generation, its sheets' and slots' versions, the
