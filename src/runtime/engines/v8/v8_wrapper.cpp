@@ -4828,11 +4828,12 @@ struct CraneArgumentKeys {
     uint32_t keys[256];
 };
 
-/// node_wrappers.zig DroppedSlots: a list of nodes' wrapper slots.
+/// node_wrappers.zig DroppedSlots: a list of nodes' wrapper slots, from `first`
+/// to before `next`, with room up to `end`.
 struct CraneDroppedSlots {
-    void** slots;
-    size_t len;
-    size_t room;
+    void** next;
+    void** end;
+    void** first;
 };
 
 size_t v8_ArgumentKeys_Size() {
@@ -6290,8 +6291,8 @@ static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
     if (!record || !record->open_slots) return;
     const CraneDroppedSlots* open = record->open_slots;
     record->open_slots = nullptr;
-    if (open->len != 0) {
-        record->node_wrappers_dropped += open->len;
+    if (open->next != open->first) {
+        record->node_wrappers_dropped += static_cast<size_t>(open->next - open->first);
         record->dropped_slots_judge(record->node_wrappers);
     }
     if (record->dropped_cells != 0) droppedCellsDied(record);
@@ -7859,7 +7860,7 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         // V8 found the handle, so the node's slot must hold it (Blink:
         // CHECK(success)); a slot a teardown ended was Reset, and V8 never
         // finds its handle again.
-        if (!reference || !(*reference == traced)) {
+        if (!reference || !sameHandle(*reference, traced)) {
             fprintf(stderr, "v8_wrapper: ResetRoot for a wrapper whose node slot does not hold it\n");
             abort();
         }
@@ -7890,12 +7891,23 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
         // thousand of them, one by one, the node's lines came from memory here
         // while V8 waited for each.
         CraneDroppedSlots* open = record->open_slots;
-        if (open && open->len < open->room) [[likely]] {
-            open->slots[open->len] = slot;
-            open->len += 1;
+        if (open && open->next != open->end) [[likely]] {
+            *open->next = slot;
+            open->next += 1;
             return;
         }
         droppedOutOfRoom(record, slot);
+    }
+
+    /// Whether `a` and `b` are one handle: the same node of V8's, which is a
+    /// traced reference's one word. (operator== asks whether they name the same
+    /// object, and reads both nodes for it.)
+    V8_INLINE static bool sameHandle(const TracedReference<Object>& a, const TracedReference<Object>& b) {
+        static_assert(sizeof(TracedReference<Object>) == sizeof(uintptr_t));
+        uintptr_t of_a, of_b;
+        memcpy(&of_a, &a, sizeof of_a);
+        memcpy(&of_b, &b, sizeof of_b);
+        return of_a == of_b;
     }
 
     /// The first one of a collection, one more than there is room for, and
@@ -7903,9 +7915,9 @@ class NodeWrapperRootsHandler final : public EmbedderRootsHandler {
     V8_NOINLINE static void droppedOutOfRoom(IsolateData* record, void* slot) {
         if (CraneDroppedSlots* open = record->open_slots) {
             record->dropped_slots_full(record->node_wrappers);
-            if (open->len < open->room) {
-                open->slots[open->len] = slot;
-                open->len += 1;
+            if (open->next != open->end) {
+                *open->next = slot;
+                open->next += 1;
                 return;
             }
         }

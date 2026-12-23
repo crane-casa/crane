@@ -767,7 +767,9 @@ pub fn constructCallbackFunctionAs(comptime R: type, comptime return_options: en
     return protocol_callbacks.constructCallbackFunctionAs(R, return_options, realm, callback, args, allocator);
 }
 
-pub fn callUserObjectOperationAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackInterface, operation: []const u8, this_arg: engine.CallbackThis, args: anytype, behavior: engine.ExceptionBehavior, allocator: std.mem.Allocator) Error!engine.Returned(R) {
+/// In line: each instance of it has the one caller its types are for, and the compiler took it out of queueMicrotask()'s path
+/// when an unrelated function grew, for 126 instructions a microtask.
+pub inline fn callUserObjectOperationAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackInterface, operation: []const u8, this_arg: engine.CallbackThis, args: anytype, behavior: engine.ExceptionBehavior, allocator: std.mem.Allocator) Error!engine.Returned(R) {
     forbidScriptInHold(realm);
     // 15.4.2, after the invocation (above invokeCallbackFunction).
     var deferred: protocol_callbacks.DeferredReport = .{};

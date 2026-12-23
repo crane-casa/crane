@@ -202,9 +202,21 @@ const Released = runtime.lifetime.DeadWrapper;
 /// NodeWrapperRootsHandler::ResetRoot), and their nodes are asked together
 /// at its end (`judgeDropped`). Empty, and without a block, outside one.
 pub const DroppedSlots = extern struct {
-    slots: ?[*]*NodeWrapperSlot = null,
-    len: usize = 0,
-    room: usize = 0,
+    /// Where the next one goes, unless that is the `end`.
+    next: ?[*]*NodeWrapperSlot = null,
+    end: ?[*]*NodeWrapperSlot = null,
+    /// OWNED: from here to `end`.
+    first: ?[*]*NodeWrapperSlot = null,
+
+    fn block(self: *const DroppedSlots) []*NodeWrapperSlot {
+        const first = self.first orelse return &.{};
+        return first[0 .. (@intFromPtr(self.end) - @intFromPtr(first)) / @sizeOf(*NodeWrapperSlot)];
+    }
+
+    fn taken(self: *const DroppedSlots) []*NodeWrapperSlot {
+        const first = self.first orelse return &.{};
+        return first[0 .. (@intFromPtr(self.next) - @intFromPtr(first)) / @sizeOf(*NodeWrapperSlot)];
+    }
 };
 
 /// The capacity `Registry.released` keeps after a drain empties it: P2 kept
@@ -346,8 +358,8 @@ pub const Registry = struct {
     fn judgeDropped(self: *Registry) void {
         const dropped = self.dropped_slots;
         self.dropped_slots = .{};
-        const block = (dropped.slots orelse return)[0..dropped.room];
-        const slots = block[0..dropped.len];
+        const block = dropped.block();
+        const slots = dropped.taken();
         self.last_dropped = slots.len;
         self.reserveReleased(slots.len);
         for (slots, 0..) |slot, i| {
@@ -524,13 +536,13 @@ fn freeRaw(comptime T: type, allocator: std.mem.Allocator, block: []T) void {
 fn makeRoomForDropped(raw_registry: ?*anyopaque) callconv(.c) void {
     const registry: *Registry = @ptrCast(@alignCast(raw_registry orelse return));
     const dropped = &registry.dropped_slots;
-    const room = @max(released_floor, registry.last_dropped + registry.last_dropped / 8, dropped.room * 2);
+    const before = dropped.block();
+    const taken = dropped.taken();
+    const room = @max(released_floor, registry.last_dropped + registry.last_dropped / 8, before.len * 2);
     const block = rawSlice(*NodeWrapperSlot, registry.allocator, room) orelse return;
-    if (dropped.slots) |slots| {
-        @memcpy(block[0..dropped.len], slots[0..dropped.len]);
-        freeRaw(*NodeWrapperSlot, registry.allocator, slots[0..dropped.room]);
-    }
-    dropped.* = .{ .slots = block.ptr, .len = dropped.len, .room = block.len };
+    @memcpy(block[0..taken.len], taken);
+    freeRaw(*NodeWrapperSlot, registry.allocator, before);
+    dropped.* = .{ .next = block.ptr + taken.len, .end = block.ptr + block.len, .first = block.ptr };
 }
 
 fn judgeCallback(raw_registry: ?*anyopaque) callconv(.c) void {
