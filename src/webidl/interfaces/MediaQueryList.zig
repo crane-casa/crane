@@ -224,6 +224,10 @@ pub const MediaQueryList = struct {
     pub const direct_media = MediaQueryListImpl.direct_media;
     pub const direct_matches = MediaQueryListImpl.direct_matches;
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onchange = event_handlers.directSetter("onchange", @hasDecl(MediaQueryListImpl, "set_onchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onchange"};
 

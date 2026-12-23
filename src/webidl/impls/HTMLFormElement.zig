@@ -301,6 +301,14 @@ fn reflectEnumerated(
     return runtime.DOMString.initInterned(invalid_default);
 }
 
+/// `get_action`'s direct member (codegen direct_members.zig), of an attribute that is written as its URL is: the parts of that.
+pub fn direct_action(form: *const dom.NodeBase) error{AskGeneric}!dom.JoinedText {
+    const data = dom.element_data.ofElement(form);
+    const action = data.valueAt(data.indexOfLocal("action") orelse return error.AskGeneric).?;
+    // An empty one is the document's URL, as a missing one is.
+    return if (action.len != 0) dom.reflection.resolved(form, action) else error.AskGeneric;
+}
+
 /// Getter for action
 pub fn get_action(instance: *runtime.Instance) anyerror!runtime.USVString {
     // Not plain reflection. Per spec the action IDL attribute reflects the
@@ -1047,12 +1055,10 @@ fn resetForm(form: *runtime.Instance) anyerror!void {
 //
 // Everything below reaches other elements through their interfaces and the
 // shared form-associated algorithms (form_associated.zig). Stated
-// deviations:
+// deviation:
 //
 //   * "Submit as entity body" encodes multipart/form-data through Fetch's
 //     FormData extraction: UTF-8 whatever the form's encoding.
-//   * An Image Button's selected coordinate is always (0, 0): nothing is
-//     rendered, so no activation selects one.
 // ============================================================================
 
 /// An entry (§ 4.10.22.4): a name and a value, both scalar value strings in

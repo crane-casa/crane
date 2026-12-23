@@ -494,6 +494,7 @@ fn makeWorldRealm(worlds: *AgentWorlds, main: Context, facts: protocol_realms.Wi
 
     // The main realm's Window, bound to this global (BORROWED by the
     // binding, which the world cache's entry adopts).
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = ffi.v8_Context_Global(context) orelse return error.OperationFailed;
     ffi.v8_Object_SetAlignedPointerInInternalField(global, 0, null);
     // A binding that cannot be made fails the world's realm, undone by the
@@ -573,6 +574,7 @@ pub fn handOnWorldProxies(old_main: Context, new_main: Context) void {
         if (w.window_proxy_handed_on) continue;
         handed.value_ptr.ensureUnusedCapacity(alloc, 1) catch return;
         if (!isLive(w.context)) continue;
+        // realm-global: handed on here, once, before the next realm has it (`window_proxy_handed_on`)
         const proxy = ffi.v8_Context_Global(w.context) orelse continue;
         realm_global.handOn(w.context);
         ffi.v8_Context_DetachGlobal(w.context);
@@ -670,7 +672,7 @@ fn endWorldRealm(worlds: *AgentWorlds, w: *WorldRealm) void {
         // rule), so a listener closing over the world does not keep it.
         if (realm_global.retainedStore(realm)) |store| {
             defer ffi.v8_Global_Dispose(store);
-            if (isolate) |iso| protocol_agents.weakenHandlesOf(iso, store, w.key, retained_key);
+            if (isolate) |iso| protocol_agents.weakenHandlesOf(iso, store, w.key, retained_key, .go);
         }
         // The global names the Window no more: a world function script
         // still holds finds no Window, not one the main realm freed.

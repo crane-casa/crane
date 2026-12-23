@@ -33,6 +33,8 @@ pub const Route = struct {
     /// needs a request to be at the server with its answer still to come,
     /// without betting on how long a `delay_ms` lasts on a loaded host.
     held: bool = false,
+    /// A held route's first requests that it answers at once.
+    held_after: u32 = 0,
     /// The status it answers with (after `fail_first`'s 404s). A 204 or 205
     /// has no body and no Content-Length: a navigation to it makes no
     /// document, and the navigable keeps the one it has.
@@ -156,7 +158,7 @@ pub const Server = struct {
             const n = self.counts[i].fetchAdd(1, .acq_rel);
             defer _ = self.answers[i].fetchAdd(1, .acq_rel);
             if (route.delay_ms > 0) std.Io.sleep(std.testing.io, .fromMilliseconds(route.delay_ms), .awake) catch {};
-            if (route.held) {
+            if (route.held and n >= route.held_after) {
                 while (!self.released[i].load(.acquire) and !self.listener.isStopping()) {
                     std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
                 }

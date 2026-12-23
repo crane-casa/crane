@@ -104,6 +104,7 @@ pub fn invokeCallbackFunction(
         .undefined => null,
         // Context::Global is the global proxy: a Window realm's WindowProxy.
         .global_this => blk: {
+            // realm-global: the callback's `this` is the WindowProxy itself
             global_proxy = ffi.v8_Context_Global(context) orelse return EngineError.OperationFailed;
             break :blk @ptrCast(global_proxy.?);
         },
@@ -229,6 +230,7 @@ pub fn installWindowOperations(realm: runtime.Context, operations: *const runtim
     // ([ruling bfh1-4]; tests/v8/gs3_frame_window_operations_test.zig).
     const entered = try realm_entry.enter(realm);
     defer entered.leave();
+    // realm-global: the host installs them once the realm is made, before its first script
     const global = ffi.v8_Context_Global(context) orelse return EngineError.OperationFailed;
     // Owned, and a handle to the global keeps the page alive.
     defer ffi.v8_Object_Dispose(global);
@@ -270,6 +272,7 @@ fn defineNatives(context: *ffi.Context, global: *ffi.Object, natives: []const *c
 pub fn defineOnFrame(context: *ffi.Context, realm: runtime.Context, parent: runtime.Context) void {
     const operations = parent.window_operations orelse return;
     realm.window_operations = operations;
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = ffi.v8_Context_Global(context) orelse return;
     // Owned, and a handle to the global keeps the frame alive.
     defer ffi.v8_Object_Dispose(global);
@@ -495,18 +498,11 @@ fn requestAnimationFrameCallback(info: *const ffi.FunctionCallbackInfo) callconv
 
 /// cancelAnimationFrame(handle). An unknown handle must do nothing.
 fn cancelAnimationFrameCallback(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
-    const isolate = info.getIsolate();
     const realm = receiverWindowRealm(info) orelse return;
-    if (info.length() < 1) return;
-
-    const handle_value = info.get(0);
-    defer ffi.v8_Global_Dispose(handle_value);
-    if (!ffi.v8_Value_IsNumber(handle_value)) return;
-    const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
-    defer ffi.v8_Context_Dispose(context);
-    const as_f64 = ffi.v8_Value_NumberValue(handle_value, context);
-    if (std.math.isNan(as_f64) or as_f64 < 1 or as_f64 > @as(f64, @floatFromInt(std.math.maxInt(u32)))) return;
-
+    if (info.length() < 1) return throwTypeError(info.getIsolate(), "Failed to execute 'cancelAnimationFrame' on 'Window': 1 argument required, but only 0 present.");
+    // WebIDL `unsigned long handle` (3.3.5), of whatever was passed: ToUint32, whose bits are ToInt32's. A page may have kept the handle
+    // as a string. Null: the conversion threw.
+    const handle: u32 = @bitCast(int32Argument(info, 0) orelse return);
     const operations = realm.window_operations orelse return;
-    operations.cancelAnimationFrame(realm, @intFromFloat(as_f64));
+    operations.cancelAnimationFrame(realm, handle);
 }

@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const platform = @import("platform");
 const c = std.c;
 
@@ -103,8 +104,8 @@ const Helper = struct {
             platform.devtoolsWake(self.wake);
             return;
         }
-        var waited: u64 = 0;
-        while (waited < watchdog_ms) : (waited += 10) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("self.done.load(.acquire)")) {
             if (self.done.load(.acquire)) return;
             platform.sleepThread(10 * std.time.ns_per_ms);
         }

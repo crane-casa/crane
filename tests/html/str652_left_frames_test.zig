@@ -6,11 +6,13 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const isolated_worlds = browser_mod.isolated_worlds;
 
 fn until(browser: *browser_mod.Browser, condition: []const u8) !void {
-    for (0..1000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const page = browser.current_context orelse return error.NoPage;
         const result = try page.evaluateScriptToString(condition, testing.allocator);
         defer testing.allocator.free(result);
@@ -43,7 +45,8 @@ fn run() !void {
     }
     // The page that is shown and the one that is kept, each with its four
     // frames.
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("browser.network_idleness.frames.items.len <= 1 + 2 * 4")) {
         if (browser.network_idleness.frames.items.len <= 1 + 2 * 4) break;
         _ = try browser.runEventLoopBlocking(10);
     }

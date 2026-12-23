@@ -52,6 +52,7 @@ pub const isBeingRendered = engine.isBeingRendered;
 pub const reportMediaQueryChanges = engine.reportMediaQueryChanges;
 pub const scopeSheets = engine.scopeSheets;
 pub const slotAssignmentChanged = engine.slotAssignmentChanged;
+pub const SlotChange = engine.SlotChange;
 pub const dynamicStateChanged = engine.dynamicStateChanged;
 pub const inlineValue = inline_style.inlineValue;
 
@@ -69,7 +70,7 @@ pub const ComputedFor = struct {
 
 /// A sheet of `document` was made, removed or changed one of its flags.
 pub fn sheetsChanged(document: *@import("runtime").Instance) void {
-    if (hooks.engineOf(document)) |e| e.sheetsChanged();
+    if (hooks.engineOf(document)) |e| e.sheetsChanged(document);
 }
 
 /// A style sheet a load fetched (src/html/style_sheet_loading.zig): `text`

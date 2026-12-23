@@ -115,7 +115,7 @@ pub const Scheduler = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SchedulerImpl, "init") and @hasDecl(SchedulerImpl, "initOwn")) @compileError("SchedulerImpl defines both init and initOwn");
         if (comptime @hasDecl(SchedulerImpl, "init")) return SchedulerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SchedulerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -132,7 +132,7 @@ pub const OES_draw_buffers_indexed = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(OES_draw_buffers_indexedImpl, "init") and @hasDecl(OES_draw_buffers_indexedImpl, "initOwn")) @compileError("OES_draw_buffers_indexedImpl defines both init and initOwn");
         if (comptime @hasDecl(OES_draw_buffers_indexedImpl, "init")) return OES_draw_buffers_indexedImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(OES_draw_buffers_indexedImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

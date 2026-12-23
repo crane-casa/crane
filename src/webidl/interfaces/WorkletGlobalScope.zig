@@ -102,7 +102,7 @@ pub const WorkletGlobalScope = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WorkletGlobalScopeImpl, "init") and @hasDecl(WorkletGlobalScopeImpl, "initOwn")) @compileError("WorkletGlobalScopeImpl defines both init and initOwn");
         if (comptime @hasDecl(WorkletGlobalScopeImpl, "init")) return WorkletGlobalScopeImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WorkletGlobalScopeImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

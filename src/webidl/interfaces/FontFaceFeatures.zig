@@ -104,7 +104,7 @@ pub const FontFaceFeatures = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(FontFaceFeaturesImpl, "init") and @hasDecl(FontFaceFeaturesImpl, "initOwn")) @compileError("FontFaceFeaturesImpl defines both init and initOwn");
         if (comptime @hasDecl(FontFaceFeaturesImpl, "init")) return FontFaceFeaturesImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(FontFaceFeaturesImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

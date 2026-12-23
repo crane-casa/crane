@@ -89,6 +89,7 @@ pub const LoopbackListener = struct {
         // - so that is retried for as long; a thread left blocked in accept()
         // would hang its join, so anything else says so at once.
         var attempt: u32 = 0;
+        // counted wait: each attempt asks the kernel for a port again, 60 seconds of them.
         while (true) : (attempt += 1) {
             self.wake = address.connect(std.testing.io, .{ .mode = .stream }) catch |err| switch (err) {
                 // Delivered: the accept thread took the connection and reset

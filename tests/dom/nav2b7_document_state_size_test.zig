@@ -96,9 +96,13 @@ test "Document's state keeps none of what few Documents set: that is its rare da
 // bfcache blocking details (html not_restored_reasons.BlockingDetails), which
 // says it all: 1,616 -> 1,608 bytes.
 //
+// Lane sel667 (GitHub #953) took the table of a document's named collections
+// out of its tree's maps into the caches a page makes when it first asks
+// (tree_ordered_map.QueryCaches): 1,608 -> 1,576 bytes.
+//
 // The pin has one line of its own, and what moved it is told above, not in
 // the test's name: two lanes that move it meet in that line alone.
-const pinned = 1608;
+const pinned = 1576;
 
 test "Document's state has the size pinned here in a safe build" {
     const T = document_state.InternalState;

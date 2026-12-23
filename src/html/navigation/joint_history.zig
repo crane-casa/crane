@@ -1080,6 +1080,20 @@ pub const JointHistory = struct {
         apply.deinit(self.allocator);
     }
 
+    /// The apply of the queue item `token` is given up, before any page of its
+    /// is shown (apply_history_step.giveWay): the step and every navigable's
+    /// current entry are the ones they were, and what the documents read is
+    /// written from them again. Nothing when that apply is not the running
+    /// one.
+    pub fn abandonApply(self: *JointHistory, token: u64) void {
+        if (!self.isApplying(token)) return;
+        self.beginChange();
+        defer self.endChange();
+        self.apply.?.deinit(self.allocator);
+        self.apply = null;
+        self.held.clearRetainingCapacity();
+    }
+
     /// Stated deviation (integrator, 2026-10-28; since lane nav2 E and F1
     /// only for the commits that are still made inline - a javascript: URL's
     /// result;

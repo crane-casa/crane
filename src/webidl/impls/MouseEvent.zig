@@ -14,6 +14,7 @@ const engine = @import("engine");
 const MouseEvent = interfaces.MouseEvent;
 const event_construction = @import("dom").event_construction;
 const event_dispatch = @import("dom").event_dispatch;
+const pointer_point = @import("html").pointer_point;
 
 pub const State = MouseEvent.State;
 
@@ -23,7 +24,8 @@ pub const ImplError = error{
 
 /// MouseEvent keeps little state of its own beyond the generated attributes:
 /// the modifiers getModifierState() answers beyond the four attributes
-/// (`extra`, made only for an event that has one), and its relatedTarget is
+/// (`extra`) and what offsetX is relative to, made only for an event that
+/// has the one or is asked for the other, and its relatedTarget is
 /// the event's (DOM 2.2 "relatedTarget"), which dispatch
 /// retargets path item by path item, so the attribute reads the event's
 /// dispatch state (dom.event_dispatch) and the event keeps what it holds.
@@ -39,6 +41,8 @@ pub const InternalState = struct {
     /// Control, Shift, Alt and Meta, which the generated attributes hold
     /// (dom.modifier_state, shared with KeyboardEvent).
     extra: modifier_state.Set = .{},
+    /// The target that offsetX, offsetY, layerX and layerY are relative to (`relative`): an address and a generation to compare, never read.
+    relative_to: ?struct { *const runtime.Instance, u64 } = null,
 };
 
 const modifier_state = @import("dom").modifier_state;
@@ -52,14 +56,16 @@ fn setModifierState(instance: *runtime.Instance, set: modifier_state.Set) error{
     var extra = set;
     inline for (.{ .Control, .Shift, .Alt, .Meta }) |held_by_attribute| extra.remove(held_by_attribute);
     if (extra.count() == 0) return;
-    const state = instance.stateAs(State) orelse return;
-    if (state.own._internal) |internal| {
-        internal.extra = extra;
-        return;
-    }
+    if (try ensureInternal(instance)) |internal| internal.extra = extra;
+}
+
+fn ensureInternal(instance: *runtime.Instance) error{OutOfMemory}!?*InternalState {
+    const state = instance.stateAs(State) orelse return null;
+    if (state.own._internal) |internal| return internal;
     const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = .{ .extra = extra };
+    internal.* = .{};
     state.own._internal = internal;
+    return internal;
 }
 
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
@@ -67,7 +73,7 @@ fn getInternal(instance: *runtime.Instance) ?*InternalState {
     return state.own._internal;
 }
 
-/// The extra modifier state goes with the event.
+/// What it keeps beside its attributes goes with the event.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.stateAs(State) orelse return;
     const internal = state.own._internal orelse return;
@@ -146,15 +152,7 @@ fn initialize(instance: *runtime.Instance, event_type: runtime.DOMString, event_
 
     // Initialize MouseEvent attributes (in state.own). MouseEventInit's
     // coordinates are longs (pointerevents.idl, which now defines MouseEvent).
-    const screenX: i32 = event_init.screenX orelse 0;
-    const screenY: i32 = event_init.screenY orelse 0;
-    const clientX: i32 = event_init.clientX orelse 0;
-    const clientY: i32 = event_init.clientY orelse 0;
-
-    state.own.screenX = screenX;
-    state.own.screenY = screenY;
-    state.own.clientX = clientX;
-    state.own.clientY = clientY;
+    event_construction.setMouseCoordinates(&state.own, event_init);
     state.own.ctrlKey = modifier_init.ctrlKey orelse false;
     state.own.shiftKey = modifier_init.shiftKey orelse false;
     state.own.altKey = modifier_init.altKey orelse false;
@@ -165,20 +163,46 @@ fn initialize(instance: *runtime.Instance, event_type: runtime.DOMString, event_
     state.own.button = event_init.button orelse 0;
     state.own.buttons = event_init.buttons orelse 0;
     try setRelatedTarget(instance, event_init.relatedTarget orelse null);
+}
 
-    // Initialize additional MouseEvent properties from CSSOM View Module
-    state.own.movementX = event_init.movementX orelse 0.0;
-    state.own.movementY = event_init.movementY orelse 0.0;
+/// CSSOM View 10, offsetX: "the x-coordinate of the position where the event occurred relative to the origin of the padding edge of
+/// the target node", and pageX for an event with no target, or one whose target has no box. Asked of the box when it is first read,
+/// and again only once the event has another target - at the next host that it is retargeted to, or when it is dispatched again: what a
+/// listener moves, the event stays where it was. Blink does the same (MouseEvent::ComputeRelativePosition). A whole number of pixels,
+/// as in Chrome, Firefox and Safari.
+fn relative(instance: *runtime.Instance) *@FieldType(State, "own") {
+    const own = &instance.getState(State).own;
+    const target = (interfaces.Event.get_target(instance) catch null) orelse return own;
+    const generation = runtime.SlabAllocator.generationOf(target);
+    if (getInternal(instance)) |internal| if (internal.relative_to) |known| if (known[0] == target and known[1] == generation) return own;
+    event_construction.relateMouseEventToPage(own);
+    if (pointer_point.relativeTo(target, .{ .x = own.x, .y = own.y })) |at| {
+        own.offsetX = @floor(at.offset.x + 0.5);
+        own.offsetY = @floor(at.offset.y + 0.5);
+        if (at.layer) |layer| own.layerX, own.layerY = layer.pixel();
+    }
+    // With no memory for it, it is asked again.
+    if (ensureInternal(instance) catch null) |internal| internal.relative_to = .{ target, generation };
+    return own;
+}
 
-    // Computed properties (these might need layout info, default to clientX/Y)
-    state.own.pageX = @floatFromInt(clientX);
-    state.own.pageY = @floatFromInt(clientY);
-    state.own.x = @floatFromInt(clientX);
-    state.own.y = @floatFromInt(clientY);
-    state.own.offsetX = @floatFromInt(clientX);
-    state.own.offsetY = @floatFromInt(clientY);
-    state.own.layerX = clientX;
-    state.own.layerY = clientY;
+pub fn get_offsetX(instance: *runtime.Instance) anyerror!f64 {
+    return relative(instance).offsetX;
+}
+
+pub fn get_offsetY(instance: *runtime.Instance) anyerror!f64 {
+    return relative(instance).offsetY;
+}
+
+/// Pointer Events 4 11.1.1, layerX: "the horizontal offset from the nearest ancestor element which is a stacking context, is positioned,
+/// or paints in the positioned phase". (APPROXIMATION: a positioned one; `position: static` elements that make a stacking context - by
+/// opacity, a transform, `will-change` - are passed over.)
+pub fn get_layerX(instance: *runtime.Instance) anyerror!i32 {
+    return relative(instance).layerX;
+}
+
+pub fn get_layerY(instance: *runtime.Instance) anyerror!i32 {
+    return relative(instance).layerY;
 }
 
 /// relatedTarget: "return this's relatedTarget" - the event's (UI Events; DOM 2.2), retargeted while it is dispatched. A direct
@@ -199,20 +223,10 @@ pub fn call_initMouseEvent(instance: *runtime.Instance, typeArg: runtime.DOMStri
     if (event_construction.dispatchFlag(instance)) return;
     try interfaces.UIEvent.call_initUIEvent(instance, typeArg, bubblesArg, cancelableArg, viewArg, detailArg);
     const state = instance.getState(State);
-    const client_x = clientXArg.getOrDefault(0);
-    const client_y = clientYArg.getOrDefault(0);
     state.own.screenX = screenXArg.getOrDefault(0);
     state.own.screenY = screenYArg.getOrDefault(0);
-    state.own.clientX = client_x;
-    state.own.clientY = client_y;
-    state.own.pageX = @floatFromInt(client_x);
-    state.own.pageY = @floatFromInt(client_y);
-    state.own.x = @floatFromInt(client_x);
-    state.own.y = @floatFromInt(client_y);
-    state.own.offsetX = @floatFromInt(client_x);
-    state.own.offsetY = @floatFromInt(client_y);
-    state.own.layerX = client_x;
-    state.own.layerY = client_y;
+    event_construction.placeMouseEvent(&state.own, clientXArg.getOrDefault(0), clientYArg.getOrDefault(0), viewArg.getOrDefault(null));
+    if (getInternal(instance)) |internal| internal.relative_to = null;
     state.own.ctrlKey = ctrlKeyArg.getOrDefault(false);
     state.own.altKey = altKeyArg.getOrDefault(false);
     state.own.shiftKey = shiftKeyArg.getOrDefault(false);

@@ -1,0 +1,31 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The walk over components, in any browser</title>
+<!-- What component_walk.js sees here, for ins653_lives_test.zig to compare Crane with.
+     component_walk.html#parts:1-20 documents:1-20    a line for each walk: its kind, its seed and one number a round.
+     component_walk.html#parts:31                     one walk in full, to read where two browsers part.
+     A browser with a command line prints it: chrome --headless --dump-dom 'file://.../component_walk.html#parts:1-20'. -->
+<body>
+<script src="component_walk.js"></script>
+<script>
+const rounds = 8, steps = 60;
+(async () => {
+  const out = [];
+  for (const part of decodeURIComponent(location.hash.slice(1)).split(' ')) {
+    const [, chrome, first, last] = /^(\w*):(\d+)(?:-(\d+))?$/.exec(part) ?? [];
+    for (let seed = +first; seed <= +(last ?? first); seed++) {
+      walk.begin(seed, { chrome });
+      const sums = [];
+      for (let i = 0; i < rounds; i++) {
+        const said = walk.round(steps);
+        if (last) sums.push(walk.sum(said).toString(16).padStart(8, '0')); else out.push('== round ' + i, said);
+        // The microtasks of the round tell what they have to.
+        for (let turn = 0; turn < 4; turn++) await undefined;
+      }
+      walk.end();
+      if (last) out.push([chrome, seed, ...sums].join(' '));
+    }
+  }
+  document.body.appendChild(document.createElement('pre')).textContent = out.join('\n') + '\n';
+})();
+</script>

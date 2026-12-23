@@ -26,6 +26,7 @@
 //! is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -119,8 +120,8 @@ const Fixture = struct {
     /// Turn the event loop until `bc`'s active document answers true for
     /// `source`.
     fn waitIn(self: *Fixture, bc: *html.BrowsingContext, comptime source: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(source)) {
             if (activeRealm(bc)) |realm| {
                 if (try isTrue(realm, source)) return;
             }
@@ -132,8 +133,8 @@ const Fixture = struct {
     /// Turn the event loop until every frame of `paths` under `bc` has
     /// loaded.
     fn waitForFrames(self: *Fixture, bc: *html.BrowsingContext, paths: []const []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("document.readyState === 'complete' && globalThis.loaded === true")) {
             var all = true;
             for (paths) |path| {
                 const realm = frameRealm(bc, path) orelse {
@@ -257,8 +258,8 @@ test "the frames of a page the back/forward cache keeps - in its document tree, 
     // A noopener popup: alone in its browsing context group, so its page may
     // be kept.
     try run(fixture.browser.getRealm() orelse return error.NoRealm, "window.open('http://shadowframe1.test/ca-top.html', '_blank', 'noopener'); 1");
-    var turns: usize = 0;
-    while (fixture.popup() == null and turns < 500) : (turns += 1) try fixture.turn(10);
+    const waiting: give_up.Deadline = .default();
+    while (fixture.popup() == null and waiting.on("the popup")) try fixture.turn(10);
     const bc = fixture.popup() orelse return error.NoPopup;
     try fixture.waitIn(bc, "location.pathname === '/ca-top.html' && document.readyState === 'complete'");
     try fixture.waitForFrames(bc, &kept_frames);

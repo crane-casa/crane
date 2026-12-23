@@ -86,6 +86,25 @@ pub const Link = struct {
     }
 };
 
+/// The nodes of `links` from `from` on, in order: as many as `nodes` has room for, and how many there were before a link whose node is
+/// gone (`Link.get`).
+pub fn runOf(links: []const Link, from: usize, nodes: []*const NodeBase) u32 {
+    const rest = links[@min(from, links.len)..];
+    const count = @min(rest.len, nodes.len);
+    for (rest[0..count], nodes[0..count], 0..) |link, *node, at| node.* = @import("node_base.zig").ofState((link.get() orelse return @intCast(at)).state);
+    return @intCast(count);
+}
+
+/// The first place from `from` on whose link is to `node`.
+pub fn placeOf(links: []const Link, node: *const NodeBase, from: usize) ?u32 {
+    const wanted = node.registeredInstance() orelse return null;
+    const start = @min(from, links.len);
+    for (links[start..], start..) |link, at| {
+        if (link.instance == wanted and link.get() != null) return @intCast(at);
+    }
+    return null;
+}
+
 /// What a node's tree node names as its node document - a document names
 /// itself - as a key `IndexCache.fresh` compares (NodeBase.documentKey).
 fn documentKey(root_base: *const NodeBase) usize {

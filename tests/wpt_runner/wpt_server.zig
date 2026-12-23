@@ -840,17 +840,83 @@ fn listenAnywhere() !std.Io.net.Server {
     return address.listen(std.testing.io, .{ .mode = .stream });
 }
 
+/// A port that nothing else is given while this holds it, and that refuses
+/// connects until a test listens on it itself (`listen`; GitHub #859, #937).
+///
+/// It is the port of one end of a live connection. No socket listens on it, so
+/// a connect is answered with a reset; it is in use, so the kernel gives it to
+/// nobody who asks for any port or connects from one. That end is bound with
+/// SO_REUSEADDR, and so a listener that asks for the same may be bound beside
+/// it, on Linux and on macOS. A socket that is bound and does not listen yet
+/// holds a port too, but only Linux refuses a connect to it: macOS drops it, and
+/// the client waits for its own timeout.
+const HeldPort = struct {
+    end: std.Io.net.Stream,
+    peer: std.Io.net.Stream,
+
+    fn hold() !HeldPort {
+        const io = std.testing.io;
+        var listener = try listenAnywhere();
+        defer listener.deinit(io);
+        const handle = std.c.socket(posix.AF.INET, posix.SOCK.STREAM, 0);
+        if (handle < 0) return error.NoSocket;
+        var end: std.Io.net.Stream = .{ .socket = .{ .handle = handle, .address = .{ .ip4 = .loopback(0) } } };
+        errdefer end.close(io);
+        try posix.setsockopt(handle, posix.SOL.SOCKET, posix.SO.REUSEADDR, std.mem.asBytes(&@as(c_int, 1)));
+        var own = loopbackAddress(0);
+        var size: posix.socklen_t = @sizeOf(posix.sockaddr.in);
+        if (std.c.bind(handle, @ptrCast(&own), size) != 0) return error.NoPort;
+        if (std.c.getsockname(handle, @ptrCast(&own), &size) != 0) return error.NoPort;
+        end.socket.address = .{ .ip4 = .loopback(std.mem.bigToNative(u16, own.port)) };
+        const other = loopbackAddress(listener.socket.address.getPort());
+        if (std.c.connect(handle, @ptrCast(&other), @sizeOf(posix.sockaddr.in)) != 0) return error.NoConnection;
+        return .{ .end = end, .peer = try listener.accept(io) };
+    }
+
+    fn loopbackAddress(number: u16) posix.sockaddr.in {
+        return .{ .port = std.mem.nativeToBig(u16, number), .addr = std.mem.nativeToBig(u32, 0x7f00_0001) };
+    }
+
+    fn port(self: *const HeldPort) u16 {
+        return self.end.socket.address.getPort();
+    }
+
+    fn release(self: *const HeldPort) void {
+        // Reset: the port waits out no TIME_WAIT.
+        const linger: posix.linger = .{ .onoff = 1, .linger = 0 };
+        posix.setsockopt(self.end.socket.handle, posix.SOL.SOCKET, posix.SO.LINGER, std.mem.asBytes(&linger)) catch {};
+        self.end.close(std.testing.io);
+        self.peer.close(std.testing.io);
+    }
+};
+
 /// The tests' alone: the runner itself is built without it.
 const loopback_listener = @import("loopback_listener");
-/// A port nothing listens on, which nothing else is given while this holds it.
-const RefusingPort = loopback_listener.RefusingPort;
 
-/// A port nothing listens on yet, for a test that listens on it itself: one
-/// the kernel picked and has been given back.
-fn freePort() !u16 {
-    var listener = try listenAnywhere();
-    defer listener.deinit(std.testing.io);
-    return listener.socket.address.getPort();
+/// Listen on `port`, which the test holds (`HeldPort`) or which something else
+/// listens on already: then it fails, as a server's bind does.
+fn listenOn(port: u16) !std.Io.net.Server {
+    const address = try std.Io.net.IpAddress.parseIp4("127.0.0.1", port);
+    return address.listen(std.testing.io, .{ .mode = .stream, .reuse_address = true });
+}
+
+test "a held port refuses until something listens on it, answers then, and is nobody else's (GitHub #937)" {
+    const io = std.testing.io;
+    const held = try HeldPort.hold();
+    defer held.release();
+    const address = held.end.socket.address;
+    try std.testing.expectError(error.ConnectionRefused, address.connect(io, .{ .mode = .stream }));
+    // It is in use, so the kernel gives it to nobody who asks for any port.
+    try std.testing.expectError(error.AddressInUse, address.listen(io, .{ .mode = .stream }));
+    {
+        var listener = try listenOn(held.port());
+        defer listener.deinit(io);
+        const client = try address.connect(io, .{ .mode = .stream });
+        client.close(io);
+        // A server that asks for the port without more is refused it.
+        try std.testing.expectError(error.AddressInUse, address.listen(io, .{ .mode = .stream }));
+    }
+    try std.testing.expectError(error.ConnectionRefused, address.connect(io, .{ .mode = .stream }));
 }
 
 test "a live lockfile is adopted, not owned" {
@@ -897,7 +963,7 @@ test "a lockfile naming a dead process is cleared" {
     defer allocator.free(root);
 
     // Above any pid_max, so kill() cannot find it and cannot ever be reused.
-    const refusing = try RefusingPort.hold();
+    const refusing = try HeldPort.hold();
     defer refusing.release();
     try writeTestLockfile(std.testing.io, tmp.dir, 2147483646, refusing.port());
 
@@ -944,7 +1010,7 @@ test "no lockfile and nothing on the port means no server to adopt" {
     defer server.deinit();
     // The port is probed with or without a lockfile, so it must be one
     // nothing listens on - not :8000, where a real `wpt serve` may run.
-    const refusing = try RefusingPort.hold();
+    const refusing = try HeldPort.hold();
     defer refusing.release();
     server.port = refusing.port();
     server.probe_window_ms = 300;
@@ -974,8 +1040,7 @@ const BindingLauncher = struct {
     fn spawn(context: ?*anyopaque, server: *WptServer) anyerror!posix.pid_t {
         const self: *BindingLauncher = @ptrCast(@alignCast(context.?));
         self.spawns += 1;
-        const address = try std.Io.net.IpAddress.parseIp4("127.0.0.1", server.port);
-        self.listener = address.listen(std.testing.io, .{ .mode = .stream }) catch null;
+        self.listener = listenOn(server.port) catch null;
         return self.pid;
     }
 
@@ -999,8 +1064,7 @@ const LateListener = struct {
 
     fn run(self: *LateListener) void {
         clock.sleep(self.delay_ms * std.time.ns_per_ms);
-        const address = std.Io.net.IpAddress.parseIp4("127.0.0.1", self.port) catch return;
-        self.listener = address.listen(std.testing.io, .{ .mode = .stream }) catch null;
+        self.listener = listenOn(self.port) catch null;
     }
 
     fn deinit(self: *LateListener) void {
@@ -1110,7 +1174,9 @@ test "a port whose first connects fail is retried before its lockfile is called 
     // One failed connect - a busy shared server's accept queue - used to be
     // enough to delete its lock and spawn a second server.
     const allocator = std.testing.allocator;
-    const port = try freePort();
+    const held = try HeldPort.hold();
+    defer held.release();
+    const port = held.port();
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -1182,7 +1248,9 @@ test "stop removes the lockfile only while it names our own pid" {
 
     const server = try WptServer.init(allocator, root);
     defer server.deinit();
-    const port = try freePort();
+    const held = try HeldPort.hold();
+    defer held.release();
+    const port = held.port();
     server.port = port;
 
     // Another runner's server has the lock now: ours is not to remove.
@@ -1219,7 +1287,9 @@ test "two runners starting together spawn one server between them" {
     // finds nothing and would spawn; one at a time decides, and the second
     // adopts what the first started.
     const allocator = std.testing.allocator;
-    const port = try freePort();
+    const held = try HeldPort.hold();
+    defer held.release();
+    const port = held.port();
 
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

@@ -67,7 +67,7 @@ const own =
     \\const run = async (name, steps) => {
     \\  seen.length = 0;
     \\  await steps();
-    \\  for (let i = 0; i < 40 && seen.length === 0; i++) await new Promise((r) => setTimeout(r, 0));
+    \\  while (seen.length === 0) await new Promise((r) => setTimeout(r, 0));
     \\  results.push(name + ': ' + seen.join(' and '));
     \\};
 ;

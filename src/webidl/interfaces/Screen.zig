@@ -151,7 +151,7 @@ pub const Screen = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ScreenImpl, "init") and @hasDecl(ScreenImpl, "initOwn")) @compileError("ScreenImpl defines both init and initOwn");
         if (comptime @hasDecl(ScreenImpl, "init")) return ScreenImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ScreenImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
@@ -264,6 +264,10 @@ pub const Screen = struct {
         if (comptime !@hasDecl(ScreenImpl, "set_onchange")) @compileError("ScreenImpl.set_onchange was a NotImplemented stub when this file was generated: regenerate (zig build codegen -- --dest-root src/webidl/)");
         try event_handlers.setValue(EventHandler, instance, "onchange", value);
     }
+
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onchange = event_handlers.directSetter("onchange", @hasDecl(ScreenImpl, "set_onchange"));
 
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onchange"};

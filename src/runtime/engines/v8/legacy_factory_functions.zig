@@ -66,6 +66,7 @@ pub fn registerExternalReferences() void {
 /// Image). A Window realm has them as lazy constructs instead
 /// (interface_bindings.constructs, `make`).
 pub fn install(isolate: *v8.Isolate, context: *v8.Context) void {
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = v8.v8_Context_Global(context) orelse return;
     defer v8.v8_Object_Dispose(global);
 

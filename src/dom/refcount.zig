@@ -77,7 +77,8 @@ const NodeBase = @import("node_base.zig").NodeBase;
 const interfaces = @import("interfaces");
 const instance_bridge = @import("instance_bridge.zig");
 const Hook = @import("hook.zig").Hook;
-const shadow_hosts = @import("shadow_hosts.zig");
+const tree_helpers = @import("tree_helpers.zig");
+const slot_helpers = @import("slot_helpers.zig");
 const template_contents = @import("template_contents.zig");
 const refcount_audit = @import("refcount_audit.zig");
 const refcount_teardown = @import("refcount_teardown.zig");
@@ -322,7 +323,8 @@ fn hostOf(node: *NodeBase) ?*NodeBase {
     // Null for a node already released (a teardown walks up from a node
     // whose hosted root went first).
     const instance = node.registeredInstance() orelse return null;
-    const host = template_contents.host(instance) orelse return null;
+    // A shadow root says it with what the slots ask of it.
+    const host = (if (slot_helpers.slotTree(node)) |tree| tree.host else template_contents.host(instance)) orelse return null;
     return instance_bridge.getNodeBaseUnaudited(host);
 }
 
@@ -567,6 +569,11 @@ pub const DocumentCounts = struct {
     /// With the forms watch: a bit for each ID a control names its form by (dom.form_watch.idBit). An element of such an ID that
     /// comes, goes or is given it may give the control another form.
     forms_ids: u32 = 0,
+    /// With the layout watch: how many of the version's moves were nothing that a layout reads, a change outside the
+    /// document (`Told`). As the version that a layout compares, modulo 2^16 (`layoutAsks`).
+    outside: u16 = 0,
+    /// With the layout watch: a node may have left the document since its layout asked for the version last.
+    left: bool = false,
 
     pub const Version = packed struct(u64) {
         rendering_watch: bool = false,
@@ -643,14 +650,40 @@ const NameId = @import("attribute_names.zig").NameId;
 const ValueId = @import("attribute_values.zig").ValueId;
 
 /// What moved a document's tree version: the node, whose document a
-/// rendering watch asks a frame of.
-const Mutated = union(enum) { instance: *runtime.Instance, node: *NodeBase };
+/// rendering watch asks a frame of - `own`'s caller has the document's node.
+const Mutated = union(enum) { instance: *runtime.Instance, node: *NodeBase, own: struct { instance: *runtime.Instance, document: *NodeBase } };
 
-inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: LayoutChange, query: QueryChange) void {
+/// What a move of the tree version is to a laid-out document's layout.
+const Told = union(enum) {
+    /// Why, of the node that moved it.
+    report: LayoutChange,
+    /// Its caller's to say.
+    by_caller,
+    /// Nothing that a layout reads (`DocumentCounts.outside`).
+    outside,
+
+    /// `reason`, when `node` is of the document counted by `counts`: nothing else has a
+    /// box, and what is inserted is read as it then is. A page that made a thousand rows
+    /// and then inserted them told its layout of each write into each, and what a layout
+    /// cannot keep it lays out whole (GitHub #918). But what left the document has its
+    /// boxes until the layout is made again, and may come back to them before.
+    inline fn of(counts: *const DocumentCounts, node: *const NodeBase, reason: LayoutChange) Told {
+        return if (node.is_connected or node.node_type == NodeBase.DOCUMENT_NODE or counts.left) .{ .report = reason } else .outside;
+    }
+};
+
+inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Told, query: QueryChange) void {
     counts.version.move();
     if (counts.version.unwatched()) return;
     if (query != .none and counts.version.query_watch) queryChanged(counts, mutated, query);
-    if (counts.version.layout_watch) layoutChanged(mutated, layout);
+    if (counts.version.layout_watch) switch (layout) {
+        .report => |reason| {
+            if (reason == .tree) counts.left = true;
+            layoutChanged(mutated, reason);
+        },
+        .by_caller => {},
+        .outside => counts.outside +%= 1,
+    };
     if (!counts.version.rendering_watch) return;
     counts.version.rendering_watch = false;
     renderingWatchFired(mutated);
@@ -659,12 +692,22 @@ inline fn bumpTreeVersion(counts: *DocumentCounts, mutated: Mutated, layout: Lay
 /// `bumpTreeVersion` for an insertion (`.inserted`) or a removal
 /// (`.removed`) of `child` under `parent`: the layout is told both (GitHub
 /// #584: it attaches or detaches the child's boxes, not its parent's level).
-fn bumpTreeVersionChild(counts: *DocumentCounts, parent: *NodeBase, child: *NodeBase, layout: LayoutChange) void {
+inline fn bumpTreeVersionChild(counts: *DocumentCounts, parent: *NodeBase, child: *NodeBase, layout: LayoutChange) void {
+    // In a document that nobody watches the version moves, and that is all.
+    if (counts.version.unwatched()) return counts.version.move();
+    watchedChildChanged(counts, parent, child, layout);
+}
+
+noinline fn watchedChildChanged(counts: *DocumentCounts, parent: *NodeBase, child: *NodeBase, layout: LayoutChange) void {
     counts.version.move();
-    if (counts.version.unwatched()) return;
     if (counts.version.forms_watch) counts.formsChanged(form_watch.linkMatters(parent, child, counts.formsWatch()));
     if (counts.version.query_watch and parent.isConnected()) queryChanged(counts, .{ .node = parent }, .{ .child = .{ .parent = parent, .node = child, .came = layout == .inserted } });
-    if (counts.version.layout_watch) layoutChildChanged(parent, child, layout);
+    if (counts.version.layout_watch) if (Told.of(counts, parent, layout) == .report) {
+        if (layout == .removed) counts.left = true;
+        layoutChildChanged(parent, child, layout);
+    } else {
+        counts.outside +%= 1;
+    };
     if (!counts.version.rendering_watch) return;
     counts.version.rendering_watch = false;
     renderingWatchFired(.{ .node = parent });
@@ -683,6 +726,7 @@ noinline fn queryChanged(counts: *DocumentCounts, mutated: Mutated, change: Quer
     const instance: ?*runtime.Instance = switch (mutated) {
         .instance => |node_instance| node_instance,
         .node => |node| node.registeredInstance(),
+        .own => |of| of.instance,
     };
     const mutated_node = instance orelse return stopQueryWatch(counts);
     const document = nodeDocument(mutated_node) orelse return stopQueryWatch(counts);
@@ -703,11 +747,13 @@ const LayoutChange = @import("platform").InvalidationReason;
 /// A laid-out document's tree version moved: its layout is told what moved
 /// it (`DocumentCounts.version.layout_watch`).
 noinline fn layoutChanged(mutated: Mutated, reason: LayoutChange) void {
+    const layout_source = @import("layout_source.zig");
     const instance: *runtime.Instance = switch (mutated) {
         .instance => |node_instance| node_instance,
         .node => |node| node.registeredInstance() orelse return,
+        .own => |of| return layout_source.changedIn(of.document, of.instance, reason),
     };
-    @import("layout_source.zig").changed(instance, reason);
+    layout_source.changed(instance, reason);
 }
 
 /// Start reporting `document`'s mutations to the platform's layout
@@ -729,6 +775,7 @@ noinline fn renderingWatchFired(mutated: Mutated) void {
     const instance: *runtime.Instance = switch (mutated) {
         .instance => |node_instance| node_instance,
         .node => |node| node.registeredInstance() orelse return,
+        .own => |of| of.instance,
     };
     @import("update_the_rendering.zig").requestFrame(nodeDocument(instance) orelse return);
 }
@@ -813,13 +860,37 @@ pub fn treeVersion(document: *runtime.Instance) ?u64 {
     return counts.version.tree;
 }
 
+/// `treeVersion` for the document's layout, which asks for it before it reads what it
+/// was told of and compares it: without the moves that were nothing of what is in the
+/// document, which nobody told it of. A move of it that no report came with lays the
+/// whole document out.
+pub fn layoutAsks(document: *runtime.Instance) ?u64 {
+    const counts = documentCounts(document) orelse return null;
+    counts.left = false;
+    // Compared with the last one only, and beside the reports: 2^16 moves that nobody
+    // told of, and no fewer, would not be seen.
+    return @as(u16, @truncate(counts.version.tree)) -% counts.outside;
+}
+
 /// An attribute of `element` was set, changed or removed (DOM "handle
 /// attribute changes"): its node document's tree version moves. `document`
 /// is that document's own node, null when it was freed under the element.
 /// `name` is the attribute's, and `old` the value it had, held by the caller;
 /// null when it had none.
-pub fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: NameId, old: ?ValueId) void {
-    const counts = countsOfDocumentNode(document orelse return) orelse return;
+///
+/// A layout is told of it here, but for the style attribute: no box reads its text,
+/// and what it does to the element's style is the style invalidation's to say, or it
+/// leaves every style of the document stale (dom.style.engine.inlineStyleChanged,
+/// attributeChanged).
+pub inline fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: NameId, old: ?ValueId) void {
+    const its = document orelse return;
+    const counts = countsOfDocumentNode(its) orelse return;
+    // In a document that nobody watches the version moves, and that is all.
+    if (counts.version.unwatched()) return counts.version.move();
+    watchedAttributeChanged(element, its, counts, name, old);
+}
+
+noinline fn watchedAttributeChanged(element: *runtime.Instance, its: *NodeBase, counts: *DocumentCounts, name: NameId, old: ?ValueId) void {
     const node = @import("node_base.zig").ofState(element.state);
     if (counts.version.forms_watch) counts.formsChanged(form_watch.attributeMatters(node, name, old, counts.formsWatch()));
     const change: QueryChange = if (!counts.version.mayList(name)) .none else change: {
@@ -830,7 +901,9 @@ pub fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: 
         }
         break :change .{ .attribute = .{ .element = node, .name = name, .old = old } };
     };
-    bumpTreeVersion(counts, .{ .instance = element }, .attribute, change);
+    const style = comptime @import("attribute_names.zig").comptimeLocalId("style");
+    const told: Told = .of(counts, node, .attribute);
+    bumpTreeVersion(counts, .{ .own = .{ .instance = element, .document = its } }, if (name == style and told == .report) .by_caller else told, change);
 }
 
 /// The class that selectors match on `element` is another, and no attribute
@@ -839,7 +912,7 @@ pub fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: 
 /// the lists of its queries are made again.
 pub fn animatedClassChanged(element: *runtime.Instance) void {
     const node = @import("node_base.zig").ofState(element.state);
-    if (countsOfNodeDocument(node)) |counts| bumpTreeVersion(counts, .{ .instance = element }, .attribute, .all);
+    if (countsOfNodeDocument(node)) |counts| bumpTreeVersion(counts, .{ .instance = element }, .of(counts, node, .attribute), .all);
 }
 
 /// `node`'s data changed (DOM "replace data", steps 5-7): its node
@@ -848,12 +921,13 @@ pub fn animatedClassChanged(element: *runtime.Instance) void {
 /// CharacterData::notifyParentAfterChange move theirs. A live collection of
 /// elements does not read data, but an XPath iterator's nodes may.
 pub fn characterDataChanged(node: *runtime.Instance) void {
-    if (countsOfNodeDocument(@import("node_base.zig").ofState(node.state))) |counts| bumpTreeVersion(counts, .{ .instance = node }, .text, .none);
+    const base = @import("node_base.zig").ofState(node.state);
+    if (countsOfNodeDocument(base)) |counts| bumpTreeVersion(counts, .{ .instance = node }, .of(counts, base, .text), .none);
 }
 
 /// `characterDataChanged` for a caller that has `counts`, those of the node document of `node`.
 pub inline fn characterDataChangedIn(node: *NodeBase, counts: *DocumentCounts) void {
-    bumpTreeVersion(counts, .{ .node = node }, .text, .none);
+    bumpTreeVersion(counts, .{ .node = node }, .of(counts, node, .text), .none);
 }
 
 /// Which form owns `element`, or whether it is listed at all, changed without
@@ -866,9 +940,10 @@ pub inline fn characterDataChangedIn(node: *NodeBase, counts: *DocumentCounts) v
 /// tree again. Blink's HTMLFormElement::Associate and Disassociate invalidate
 /// the form's listed elements and collections the same way.
 pub fn formAssociationChanged(element: *runtime.Instance) void {
-    if (countsOfNodeDocument(@import("node_base.zig").ofState(element.state))) |counts| {
+    const node = @import("node_base.zig").ofState(element.state);
+    if (countsOfNodeDocument(node)) |counts| {
         counts.formsMoved(.names_form);
-        bumpTreeVersion(counts, .{ .instance = element }, .attribute, .none);
+        bumpTreeVersion(counts, .{ .instance = element }, .of(counts, node, .attribute), .none);
     }
 }
 
@@ -894,7 +969,7 @@ var hooks: Hook(Hooks) = .init(.{});
 /// compares): a test start's re-install while another Browser's thread
 /// reads the hooks is then no data race (ThreadSanitizer, the many-Browsers
 /// variant: lane tsanfix1's instances_isolation, parser_stable_activity,
-/// rf_url_accessors, script_delivery_drop and parser_loader_ownership).
+/// rf_url_accessors, script_delivery_drop and parser_ownership).
 pub fn install(owned: Hooks) void {
     const current = hooks.get();
     // Through install even when nothing changes: the slot refuses a write
@@ -1062,6 +1137,31 @@ pub fn wrapperRelease(target: *anyopaque) void {
     wrapperDeref(@ptrCast(@alignCast(target)));
 }
 
+/// `wrapperRelease` at a point where a tree that nothing holds may be freed at once (refcount_teardown.releaseDead): when
+/// that reference was the last hold of a tree, the tree's root, its document not told yet. The caller frees the tree and
+/// tells the document of all it freed (`loneTreesFreed`), or gives the tree to its queue (`treeHeldNoMore`). Null when
+/// something holds the tree still, or it is one the counts end elsewhere: a document's, a host's. Never a Document's own
+/// reference, whose end has work to do (`refcount_teardown.documentDereffed`).
+pub fn wrapperReleaseHere(node: *NodeBase) ?*NodeBase {
+    if (builtin.mode == .debug) invariant.assert(node.node_type != NodeBase.DOCUMENT_NODE, @src());
+    if (!isHeld(node)) {
+        violate(null, "a wrapper released node {*}, whose count is zero", .{node});
+        return null;
+    }
+    node.rc -= NodeBase.rc_one;
+    if (isHeld(node)) return null;
+    const tree_root = lower(null, node) orelse return null;
+    if (tree_root.node_type != NodeBase.DOCUMENT_NODE and tree_root.parent_node == null and !tree_root.rc_flags.hosted and !tree_root.rc_flags.garbage) return tree_root;
+    treeHeldNoMore(tree_root);
+    return null;
+}
+
+/// Nothing holds the tree of `tree_root`: its document hears of it, and it is queued for its teardown.
+pub fn treeHeldNoMore(tree_root: *NodeBase) void {
+    treeLetGo(tree_root);
+    lowered(tree_root);
+}
+
 /// runtime.lifetime's slotOf hook: the engine's wrapper slot of `target`
 /// (what `wrapperAcquire` answers: a NodeBase) - NodeBase.wrapper, which the
 /// adapter reads and writes through this and never by name (the wrapper
@@ -1151,9 +1251,15 @@ pub inline fn holderDeref(node: *NodeBase) void {
 }
 
 /// Whether `node` is held by more than one reference: a holder that lets it go (`holderDeref`) frees nothing and looks at
-/// nothing. Never said of a Document, whose every end is looked at.
+/// nothing. Not said of a Document that has work of its own, whose every end is looked at (`unledgeredDeref`): one that
+/// is loaded has none.
 pub inline fn isHeldBesides(node: *const NodeBase) bool {
-    return node.rc >= 2 * NodeBase.rc_one and node.node_type != NodeBase.DOCUMENT_NODE;
+    return isHeldBesidesBy(node, 1);
+}
+
+/// `isHeldBesides` for a holder with `ends` references that lets all of them go.
+pub inline fn isHeldBesidesBy(node: *const NodeBase, ends: u32) bool {
+    return node.rc / NodeBase.rc_one > ends and (node.node_type != NodeBase.DOCUMENT_NODE or !refcount_teardown.mayHaveOwnWork(@constCast(node)));
 }
 
 noinline fn lastHolderDeref(node: *NodeBase) void {
@@ -1244,10 +1350,14 @@ inline fn unledgeredDerefIn(node: *NodeBase, comptime who: []const u8, document:
 /// `tree_root`'s word was lowered, or it is a root since just now: when that
 /// left it garbage, it is flagged and queued for teardown (never freed here:
 /// decision D8).
-fn lowered(tree_root: *NodeBase) void {
+inline fn lowered(tree_root: *NodeBase) void {
     // Still held, linked or hosted, or queued already: field tests only (the
     // common case - a removal of a held subtree, a deref that is not the last).
     if (tree_root.subtree_holds != 0 or tree_root.parent_node != null or tree_root.rc_flags.hosted or tree_root.rc_flags.garbage) return;
+    settleTree(tree_root);
+}
+
+noinline fn settleTree(tree_root: *NodeBase) void {
     refcount_teardown.settle(tree_root, if (tree_root.node_type == NodeBase.DOCUMENT_NODE) documentForeignHolds(tree_root) else null);
 }
 
@@ -1839,9 +1949,9 @@ pub fn moveChild(node: *NodeBase, new_parent: *NodeBase) void {
     const now_held: ?*NodeBase = if (moves) raise(null, new_parent) else null;
     if (countsOfParent(new_parent)) |counts| {
         if (counts.version.forms_watch) counts.formsChanged(form_watch.linkMatters(new_parent, node, counts.formsWatch()));
-        bumpTreeVersion(counts, .{ .node = new_parent }, .tree, .all);
+        bumpTreeVersion(counts, .{ .node = new_parent }, .of(counts, new_parent, .tree), .all);
         // The old parent's children changed too (a move is one version move).
-        if (counts.version.layout_watch and old_parent != new_parent) layoutChanged(.{ .node = old_parent }, .tree);
+        if (counts.version.layout_watch and old_parent != new_parent and Told.of(counts, old_parent, .tree) == .report) layoutChanged(.{ .node = old_parent }, .tree);
     }
     if (!moves) return;
     // Within one tree its root was held and is: neither.
@@ -1886,6 +1996,18 @@ pub fn unlinkForTeardown(node: *NodeBase) void {
 /// A shadow root is attached to `host`, or a template's contents get their
 /// template (`root` is parentless): held, it is one thing below its host.
 pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
+    // As it was made, none of its document's detached trees (dom.node_copy.newUnplaced), its creator's reference all that
+    // holds it: that ends as its place begins, as a copy's does (`linkCopy`), and nothing of it reaches the host's chain.
+    const made: NodeBase.RcFlags = .{ .creator = true };
+    if (@as(u8, @bitCast(hosted_root.rc_flags)) == @as(u8, @bitCast(made)) and hosted_root.rc == NodeBase.rc_one and hosted_root.subtree_holds == 1) {
+        if (builtin.mode == .debug) invariant.assert(hosted_root.parent_node == null and host.registeredInstance() != null, @src());
+        hosted_root.rc_flags = .{ .hosted = true, .creator = false };
+        hosted_root.rc = 0;
+        hosted_root.subtree_holds = 0;
+        const counts = countsOfDocumentNode(host.documentBase() orelse return) orelse return;
+        if (counts.version.layout_watch) @import("layout_source.zig").changedNode(host, .tree);
+        return;
+    }
     if (hosted_root.parent_node != null) violate(null, "hostAttached: node {*} has a parent", .{hosted_root});
     // The host takes it over: its creator's reference ends (refcount7).
     endCreatorReferenceForLink(hosted_root, null);
@@ -2010,13 +2132,13 @@ pub fn nodesChangedDocument(node: *NodeBase, nodes: u32, old: ?*DocumentCounts, 
     if (old) |counts| {
         addTo(&counts.referencing_nodes, -@as(i64, nodes), "referencing_nodes");
         if (connected or counts.version.forms_elsewhere) counts.formsMoved(forms);
-        bumpTreeVersion(counts, .{ .node = node }, .tree, lists);
+        bumpTreeVersion(counts, .{ .node = node }, .of(counts, node, .tree), lists);
     }
     if (new) |counts| {
         addTo(&counts.referencing_nodes, nodes, "referencing_nodes");
         if (old != null) {
             if (connected or counts.version.forms_elsewhere) counts.formsMoved(forms);
-            bumpTreeVersion(counts, .{ .node = node }, .tree, lists);
+            bumpTreeVersion(counts, .{ .node = node }, .of(counts, node, .tree), lists);
         }
     }
 }
@@ -2098,7 +2220,7 @@ pub fn nodesFreed(counts: *DocumentCounts, n: u32) void {
 }
 
 /// `n` detached trees of the document whose counts these are and whose node is
-/// `document`, each a lone node that something held until now, were freed the
+/// `document`, each of which something held until now, were freed the
 /// plain way: `nodeFreed`'s part for their roots, beside `nodesFreed`'s. The
 /// document's own tree may have waited for them (decision D6).
 pub fn loneTreesFreed(counts: *DocumentCounts, document: ?*NodeBase, n: u32) void {
@@ -2182,16 +2304,20 @@ pub fn verifyTree(tree_root: *NodeBase) CheckError!void {
 }
 
 /// The shadow root and the template contents `node` hosts (read without the
-/// audit's report: refcount's own walk).
+/// audit's report: refcount's own walk): both, or none of them for a node that
+/// is no host and no template, as nearly every one of the thousands is that a
+/// collection's walk or a tree's teardown asks.
 pub const hostedRoots = hostedRootsOf;
 
 fn hostedRootsOf(node: *NodeBase, out: *[2]?*NodeBase) []?*NodeBase {
-    out.* = .{ null, null };
     const instance = node.registeredInstance() orelse return out[0..0];
-    if (node.is_shadow_host) {
-        if (shadow_hosts.rootForHost(instance)) |shadow| out[0] = instance_bridge.getNodeBaseUnaudited(shadow);
-    }
-    if (instance.stateAs(interfaces.HTMLTemplateElement.State) != null) {
+    // No interface derives from HTMLTemplateElement. By its key: the address of its vtable would bring its members, and with
+    // them the engine, into every program that has the counts, this module's own tests among them.
+    const is_template = instance.vtable.interface_key == comptime runtime.interfaceKey(interfaces.HTMLTemplateElement.Meta.name);
+    if (!node.is_shadow_host and !is_template) return out[0..0];
+    out.* = .{ null, null };
+    if (node.is_shadow_host) out[0] = tree_helpers.shadowRootForHost(node);
+    if (is_template) {
         if (template_contents.contentOf(instance)) |content| out[1] = instance_bridge.getNodeBaseUnaudited(content);
     }
     return out[0..2];

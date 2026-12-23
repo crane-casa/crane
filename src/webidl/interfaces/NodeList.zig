@@ -128,7 +128,7 @@ pub const NodeList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(NodeListImpl, "init") and @hasDecl(NodeListImpl, "initOwn")) @compileError("NodeListImpl defines both init and initOwn");
         if (comptime @hasDecl(NodeListImpl, "init")) return NodeListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(NodeListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
@@ -187,6 +187,8 @@ pub const NodeList = struct {
     /// object alone, which the binding answers a call with.
     pub const direct_length = NodeListImpl.direct_length;
     pub const direct_item = NodeListImpl.direct_item;
+    pub const direct_item_run = NodeListImpl.direct_item_run;
+    pub const direct_item_place = NodeListImpl.direct_item_place;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file

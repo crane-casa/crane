@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Allocator = std.mem.Allocator;
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
@@ -37,12 +38,15 @@ pub const Site = struct {
     /// What was asked for, in order: a line each, the path and the cache's
     /// headers.
     asked: std.ArrayListUnmanaged(u8) = .empty,
+    /// The page whose answer waits (`hold`), and how many requests do.
+    held: ?[]const u8 = null,
+    waiting: u32 = 0,
     lock: std.Io.Mutex = .init,
     listener: LoopbackListener,
     thread: ?std.Thread = null,
     active: std.atomic.Value(u32) = .init(0),
 
-    fn start(allocator: Allocator, pages: []const Page) !*Site {
+    pub fn start(allocator: Allocator, pages: []const Page) !*Site {
         const self = try allocator.create(Site);
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .pages = pages, .listener = try LoopbackListener.open(.{}) };
@@ -51,7 +55,8 @@ pub const Site = struct {
         return self;
     }
 
-    fn stop(self: *Site) void {
+    pub fn stop(self: *Site) void {
+        self.letGo();
         self.listener.stop();
         self.thread.?.join();
         self.listener.close();
@@ -92,6 +97,7 @@ pub const Site = struct {
         const target = parts.next() orelse return;
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
         try self.note(target, head);
+        self.waitFor(path);
         var output: [2048]u8 = undefined;
         var writer = stream.writer(std.testing.io, &output);
         const out = &writer.interface;
@@ -114,6 +120,70 @@ pub const Site = struct {
             if (std.ascii.startsWithIgnoreCase(line, name)) try self.asked.print(self.allocator, " {s}{s}", .{ name, line[name.len..] });
         };
         try self.asked.append(self.allocator, '\n');
+    }
+
+    /// From now on a request for `path` is answered once `letGo` is called.
+    /// `path` is BORROWED until then.
+    pub fn hold(self: *Site, path: []const u8) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        self.held = path;
+    }
+
+    pub fn letGo(self: *Site) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        self.held = null;
+    }
+
+    /// Until a request waits for its answer. False when none came.
+    pub fn awaitHeld(self: *Site) bool {
+        const waiting = give_up.Deadline.default();
+        while (waiting.on("a request to wait for its answer")) {
+            if (self.holds(null)) return true;
+            std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+        return false;
+    }
+
+    /// Until `path` was asked for, since the last `takeAsked`. False when it was
+    /// not.
+    pub fn awaitAsked(self: *Site, path: []const u8) bool {
+        const waiting = give_up.Deadline.default();
+        while (waiting.on(path)) {
+            if (self.wasAsked(path)) return true;
+            std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+        return false;
+    }
+
+    fn wasAsked(self: *Site, path: []const u8) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        var lines = std.mem.tokenizeScalar(u8, self.asked.items, '\n');
+        while (lines.next()) |line| if (std.mem.eql(u8, line[0 .. std.mem.indexOfScalar(u8, line, ' ') orelse line.len], path)) return true;
+        return false;
+    }
+
+    /// Whether `path` is held; with none, whether a request waits.
+    fn holds(self: *Site, path: ?[]const u8) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        const asked_for = path orelse return self.waiting > 0;
+        return std.mem.eql(u8, self.held orelse return false, asked_for);
+    }
+
+    fn waitFor(self: *Site, path: []const u8) void {
+        if (!self.holds(path)) return;
+        self.count(1);
+        defer self.count(-1);
+        while (self.holds(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+
+    fn count(self: *Site, by: i32) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        self.waiting = @intCast(@as(i32, @intCast(self.waiting)) + by);
     }
 
     /// What was asked for since the last call. OWNED (`allocator`).
@@ -346,6 +416,8 @@ pub const Fixture = struct {
         if (std.mem.eql(u8, short, "scriptParsed")) return try std.fmt.allocPrint(arena, "scriptParsed {s}", .{self.path(text(message, "url"))});
         if (std.mem.eql(u8, short, "entryAdded")) return try std.fmt.allocPrint(arena, "log entry {s} {s}", .{ text(message, "entry.source"), text(message, "entry.text") });
         if (std.mem.eql(u8, short, "styleSheetAdded")) return "styleSheetAdded";
+        if (std.mem.eql(u8, short, "loadingFailed"))
+            return try std.fmt.allocPrint(arena, "loadingFailed {s} {s}{s}", .{ text(message, "type"), text(message, "errorText"), if (cdp.at(message, "params.canceled")) |canceled| (if (canceled.bool) " canceled" else "") else "" });
         if (std.mem.eql(u8, short, "backForwardCacheNotUsed")) {
             var said: std.ArrayList(u8) = .empty;
             try said.print(arena, "backForwardCacheNotUsed {s} {s}", .{ try self.name('F', text(message, "frameId")), try self.name('L', text(message, "loaderId")) });

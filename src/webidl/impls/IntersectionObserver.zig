@@ -895,19 +895,10 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
             rects.len != 0;
         const no_box = !skipped and !has_box;
         const box = dom.client_rects.boundingRect(rects);
-        const bounding_rect = try interfaces.DOMRectReadOnly.call_constructor(realm, webidl.Opt(f64).passed(box.x), webidl.Opt(f64).passed(box.y), webidl.Opt(f64).passed(box.width), webidl.Opt(f64).passed(box.height));
-        // The entry made below takes the rect; an observation that queues
-        // none lets it go (nothing else ever names it).
-        const bounding_generation = runtime.SlabAllocator.generationOf(bounding_rect);
-        var bounding_taken = false;
-        defer if (!bounding_taken) bounding_rect.releaseIfUnwrapped(bounding_generation);
-
-        // Get the bounding rect values
-        const rect_state = bounding_rect.getState(interfaces.DOMRectReadOnly.State);
-        const target_x = rect_state.own.x;
-        const target_y = rect_state.own.y;
-        const target_width = rect_state.own.width;
-        const target_height = rect_state.own.height;
+        const target_x = box.x;
+        const target_y = box.y;
+        const target_width = box.width;
+        const target_height = box.height;
         const target_area = target_width * target_height;
 
         std.log.debug("[IntersectionObserver] Target rect: x={d}, y={d}, w={d}, h={d}, area={d}", .{ target_x, target_y, target_width, target_height, target_area });
@@ -1007,7 +998,14 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
             (is_intersecting != obs.previous_is_intersecting);
 
         if (should_queue) {
-            // Create root bounds rect
+            // The rects are objects from here on: an update that changes
+            // nothing for a target, as most of a page's targets most of the
+            // time, makes none.
+            const bounding_rect = try interfaces.DOMRectReadOnly.call_constructor(realm, webidl.Opt(f64).passed(box.x), webidl.Opt(f64).passed(box.y), webidl.Opt(f64).passed(box.width), webidl.Opt(f64).passed(box.height));
+            // The entry made below takes them (nothing else ever names them).
+            const bounding_generation = runtime.SlabAllocator.generationOf(bounding_rect);
+            var rects_taken = false;
+            defer if (!rects_taken) bounding_rect.releaseIfUnwrapped(bounding_generation);
             // A target with no box reports a zero rootBounds (`no_box`).
             const root_bounds = try interfaces.DOMRectReadOnly.call_constructor(
                 realm,
@@ -1017,7 +1015,6 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
                 webidl.Opt(f64).passed(if (no_box) 0 else root_height),
             );
             const root_generation = runtime.SlabAllocator.generationOf(root_bounds);
-            var rects_taken = false;
             defer if (!rects_taken) root_bounds.releaseIfUnwrapped(root_generation);
 
             // Create intersection rect
@@ -1043,7 +1040,6 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
                 .target = target,
             });
             rects_taken = true;
-            bounding_taken = true;
 
             // Queue the entry
             internal.queued_entries.append(runtime.allocatorOf(observer), entry) catch |err| {

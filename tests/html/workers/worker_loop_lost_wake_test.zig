@@ -24,13 +24,11 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const html = @import("html");
 const WorkerLink = html.WorkerLink;
 const WorkerEventLoop = html.WorkerEventLoop;
-
-/// How long the loop may take to turn again, at most: the give-up.
-const give_up_ms: u32 = 10_000;
 
 fn sleepMs(ms: u64) void {
     std.Io.sleep(std.testing.io, .fromMilliseconds(@intCast(ms)), .awake) catch {};
@@ -79,10 +77,9 @@ test "a bare notify that lands between a worker loop's look and its wait ends th
 
     // The event: the loop comes to its wait again - the turn after the
     // notify's, which a wait that slept through the notify never begins.
-    var waited: u32 = 0;
-    while (notifier.reached.load(.acquire) < 2) : (waited += 1) {
-        if (waited >= give_up_ms) {
-            std.debug.print("the worker loop had not turned again {d} ms after a notify that landed before its wait\n", .{give_up_ms});
+    const waiting: give_up.Deadline = .default();
+    while (notifier.reached.load(.acquire) < 2) {
+        if (!waiting.on("the worker loop to turn again after a notify that landed before its wait")) {
             return error.NotifyLost;
         }
         sleepMs(1);

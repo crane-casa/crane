@@ -109,7 +109,7 @@ pub const FileSystemDirectoryReader = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(FileSystemDirectoryReaderImpl, "init") and @hasDecl(FileSystemDirectoryReaderImpl, "initOwn")) @compileError("FileSystemDirectoryReaderImpl defines both init and initOwn");
         if (comptime @hasDecl(FileSystemDirectoryReaderImpl, "init")) return FileSystemDirectoryReaderImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(FileSystemDirectoryReaderImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

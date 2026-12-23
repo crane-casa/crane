@@ -190,18 +190,94 @@ pub const LinkedExecutable = struct {
     build: []const u8,
     has: ?std.zig.LtoMode,
     want: ?std.zig.LtoMode,
+    /// Its link is a build step of its own, which compiles no Zig.
+    link_apart: bool,
 };
 
-/// The executables whose link-time optimization is not their modes': one line
-/// each, naming the build. Returns how many.
+/// The executables whose link-time optimization is not their modes', and those
+/// that have it from the process that compiled them: one line each, naming the
+/// build. Returns how many.
+///
+/// The second kind works and costs memory: the compiler starts the linker as
+/// its child and waits for it with everything the compile holds, 14 GB for a
+/// program of Crane's size, so that every such build took 32 GB of its host for
+/// eight minutes and more where 18 do (GitHub #970).
 pub fn checkLinkTimeOptimization(w: *std.Io.Writer, executables: []const LinkedExecutable) std.Io.Writer.Error!usize {
     var problems: usize = 0;
     for (executables) |executable| {
         const has = executable.has orelse .none;
         const want = executable.want orelse .none;
-        if (has == want) continue;
-        try w.print("{s} is linked with link-time optimization {s}; its modes say {s}\n", .{ executable.build, @tagName(has), @tagName(want) });
-        problems += 1;
+        if (has != want) {
+            try w.print("{s} is linked with link-time optimization {s}; its modes say {s}\n", .{ executable.build, @tagName(has), @tagName(want) });
+            problems += 1;
+        }
+        if (has != .none and !executable.link_apart) {
+            try w.print("{s} is optimized at its link by a child of the process that compiles it, which keeps the compile's memory until the link ends; build.zig's addProgram makes the link a step of its own\n", .{executable.build});
+            problems += 1;
+        }
+    }
+    return problems;
+}
+
+/// A module that a program got after build.zig's addProgram had read the
+/// program's modules.
+pub const LateModule = struct {
+    build: []const u8,
+    /// Its import name.
+    module: []const u8,
+};
+
+/// The modules that came too late: one line each. Returns how many.
+///
+/// Zig keeps the graph it reads first of a program's modules
+/// (`std.Build.Module.getGraph`), and a program whose link is a step of its own
+/// is read when it is made. A module it imports after that is compiled into it
+/// and in nobody's list of what to make first, so its generated file is not
+/// there: the production WPT runner's options, and its build stopped with
+/// "attempt to use null value" (GitHub #970).
+pub fn checkLateModules(w: *std.Io.Writer, late: []const LateModule) std.Io.Writer.Error!usize {
+    for (late) |module| try w.print("{s} got the module {s} after build.zig's addProgram had read its modules, so no step would make what it needs; import it before\n", .{ module.build, module.module });
+    return late.len;
+}
+
+/// One of Crane's own modules in one build, as build.zig finds it: the mode it
+/// is compiled in - its own, or its program's root's where it names none - and
+/// the one the build's modes say (`RunnerModes.crane_modules`).
+pub const BuiltModule = struct {
+    build: []const u8,
+    /// Its root file, as the build names it.
+    module: []const u8,
+    has: Mode,
+    want: Mode,
+};
+
+/// The builds whose Crane modules are not in the mode their modes say: one line
+/// each, with how many modules and the first of them. `modules` holds each
+/// build's together. Returns how many builds.
+///
+/// A module that names no mode takes its root's, and nothing says so: the
+/// bug-finding runner's were ReleaseSafe from the day it was made, while it
+/// printed "Crane modules Debug", and no check Crane makes in Debug alone ever
+/// ran in it (GitHub #940).
+pub fn checkCraneModules(w: *std.Io.Writer, modules: []const BuiltModule) std.Io.Writer.Error!usize {
+    var problems: usize = 0;
+    var from: usize = 0;
+    while (from < modules.len) {
+        var to = from;
+        var wrong: usize = 0;
+        var first: ?BuiltModule = null;
+        while (to < modules.len and std.mem.eql(u8, modules[to].build, modules[from].build)) : (to += 1) {
+            if (modules[to].has == modules[to].want) continue;
+            wrong += 1;
+            if (first == null) first = modules[to];
+        }
+        if (first) |module| {
+            try w.print("{s}: {d} of its {d} Crane modules are not in the mode its modes say: {s} is compiled {s}, not {s}\n", .{
+                module.build, wrong, to - from, module.module, modeName(module.has), modeName(module.want),
+            });
+            problems += 1;
+        }
+        from = to;
     }
     return problems;
 }
@@ -870,24 +946,54 @@ test "a counting console is the release crane's code, not optimized at link time
     try testing.expect(!releaseLibrary(releaseCrane(.safe).modes).counting_console);
 }
 
-test "the link-time check names each executable that is not linked as its modes say, in both directions" {
+test "a build whose Crane modules are not in the mode its modes say is named, with how many and the first (GitHub #940)" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const modules = [_]BuiltModule{
+        .{ .build = "wpt_runner", .module = "src/dom/root.zig", .has = .safe, .want = .safe },
+        .{ .build = "wpt_runner_bug_finding", .module = "src/webcrypto/root.zig", .has = .debug, .want = .debug },
+        .{ .build = "wpt_runner_bug_finding", .module = "src/dom/root.zig", .has = .safe, .want = .debug },
+        .{ .build = "wpt_runner_bug_finding", .module = "src/webidl/impls/Node.zig", .has = .safe, .want = .debug },
+    };
+    try testing.expectEqual(@as(usize, 1), try checkCraneModules(&out.writer, &modules));
+    try testing.expectEqualStrings("wpt_runner_bug_finding: 2 of its 3 Crane modules are not in the mode its modes say: src/dom/root.zig is compiled ReleaseSafe, not Debug\n", out.written());
+    // A Debug check in the program that ships is as wrong.
+    out.clearRetainingCapacity();
+    try testing.expectEqual(@as(usize, 1), try checkCraneModules(&out.writer, &.{.{ .build = "crane", .module = "src/dom/root.zig", .has = .debug, .want = .safe }}));
+    try testing.expectEqual(@as(usize, 0), try checkCraneModules(&out.writer, modules[0..2]));
+}
+
+test "the link-time check names each executable that is not linked as its modes say, in both directions, and each that its own compiler links" {
     var out: std.Io.Writer.Allocating = .init(testing.allocator);
     defer out.deinit();
     try testing.expectEqual(@as(usize, 0), try checkLinkTimeOptimization(&out.writer, &.{
-        .{ .build = "crane", .has = .full, .want = .full },
-        .{ .build = "wpt_runner_bug_finding", .has = null, .want = null },
+        .{ .build = "crane", .has = .full, .want = .full, .link_apart = true },
+        .{ .build = "wpt_runner_bug_finding", .has = null, .want = null, .link_apart = false },
         // Zig's default, none, said and not said.
-        .{ .build = "gc_bench", .has = .none, .want = null },
+        .{ .build = "gc_bench", .has = .none, .want = null, .link_apart = false },
     }));
     try testing.expectEqualStrings("", out.written());
-    try testing.expectEqual(@as(usize, 2), try checkLinkTimeOptimization(&out.writer, &.{
-        .{ .build = "crane", .has = .full, .want = .full },
-        .{ .build = "wpt_runner", .has = null, .want = .full },
-        .{ .build = "wpt_runner_bug_finding", .has = .thin, .want = null },
+    try testing.expectEqual(@as(usize, 3), try checkLinkTimeOptimization(&out.writer, &.{
+        .{ .build = "crane", .has = .full, .want = .full, .link_apart = false },
+        .{ .build = "wpt_runner", .has = null, .want = .full, .link_apart = false },
+        .{ .build = "wpt_runner_bug_finding", .has = .thin, .want = null, .link_apart = true },
     }));
     try testing.expectEqualStrings(
+        \\crane is optimized at its link by a child of the process that compiles it, which keeps the compile's memory until the link ends; build.zig's addProgram makes the link a step of its own
         \\wpt_runner is linked with link-time optimization none; its modes say full
         \\wpt_runner_bug_finding is linked with link-time optimization thin; its modes say none
+        \\
+    , out.written());
+}
+
+test "a module that a program got too late is named, with its build" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try testing.expectEqual(@as(usize, 0), try checkLateModules(&out.writer, &.{}));
+    try testing.expectEqualStrings("", out.written());
+    try testing.expectEqual(@as(usize, 1), try checkLateModules(&out.writer, &.{.{ .build = "wpt_runner", .module = "wpt_options" }}));
+    try testing.expectEqualStrings(
+        \\wpt_runner got the module wpt_options after build.zig's addProgram had read its modules, so no step would make what it needs; import it before
         \\
     , out.written());
 }

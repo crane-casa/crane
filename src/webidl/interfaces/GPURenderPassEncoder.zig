@@ -202,7 +202,7 @@ pub const GPURenderPassEncoder = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPURenderPassEncoderImpl, "init") and @hasDecl(GPURenderPassEncoderImpl, "initOwn")) @compileError("GPURenderPassEncoderImpl defines both init and initOwn");
         if (comptime @hasDecl(GPURenderPassEncoderImpl, "init")) return GPURenderPassEncoderImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPURenderPassEncoderImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

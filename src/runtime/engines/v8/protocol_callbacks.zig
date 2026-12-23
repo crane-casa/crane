@@ -694,6 +694,7 @@ const Receiver = struct {
             .undefined => .{},
             // Context::Global is the global proxy: a Window realm's WindowProxy.
             .global_this => blk: {
+                // realm-global: the callback's `this` is the WindowProxy itself
                 const global = ffi.v8_Context_Global(entered.context()) orelse return error.OperationFailed;
                 break :blk .{ .value = @ptrCast(global), .global = global };
             },
@@ -1570,8 +1571,10 @@ pub inline fn invokeCallbackFunctionAs(
 }
 
 /// `invokeCallbackFunctionAs` for a call the one call into V8 does not cover:
-/// the caller's realm entered, then the callback's.
-fn invokeCallbackFunctionTheLongWay(
+/// the caller's realm entered, then the callback's. Never in line: its variables
+/// took 1.7 KB of the caller's frame at each level of events that a page nests,
+/// which goes the short way (GitHub #911).
+noinline fn invokeCallbackFunctionTheLongWay(
     comptime R: type,
     comptime return_options: engine.ReturnOptions,
     realm: Context,
@@ -1986,8 +1989,10 @@ pub inline fn callUserObjectOperationAs(
 }
 
 /// `callUserObjectOperationAs` for a call the one call into V8 does not cover:
-/// the caller's realm entered, then the callback's.
-fn callUserObjectOperationTheLongWay(
+/// the caller's realm entered, then the callback's. Never in line: its variables
+/// took 1.7 KB of the caller's frame at each level of events that a page nests,
+/// which goes the short way (GitHub #911).
+noinline fn callUserObjectOperationTheLongWay(
     comptime R: type,
     comptime return_options: engine.ReturnOptions,
     realm: Context,
@@ -2853,7 +2858,7 @@ const KnownSequence = struct {
 /// has none of is not compiled into it: the listener's is the one that counts.
 ///
 /// A filter's argument may be a node script has not seen: its wrapper is made
-/// here, and held by the call alone (`argumentWrapper`).
+/// here, and held by the call alone (`support.wrapperIn`).
 ///
 /// Null - nothing ran, and `invokeDirect` decides - when any of it does not
 /// hold.
@@ -2907,7 +2912,7 @@ inline fn callKnownFunction(
     const recorded = records and !has_sequence;
     if (recorded) {
         if (comptime has_this) if (support.lentWrapper(this) == null) return null;
-        if (comptime arity == 1) if ((if (comptime integer) argumentWrapper(isolate, realm, args[0]) else support.lentWrapper(args[0])) == null) return null;
+        if (comptime arity == 1) if ((if (comptime integer) support.wrapperIn(isolate, realm, args[0]) else support.lentWrapper(args[0])) == null) return null;
         protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, known.identifier, callable);
     }
     // Last, with nothing between here and the call's own locals that
@@ -2917,7 +2922,7 @@ inline fn callKnownFunction(
         .function = callable,
         .context = context,
         .receiver = if (comptime !has_this) callable else support.lentWrapper(this) orelse return if (recorded) error.OperationFailed else null,
-        .argument = if (comptime arity == 0) null else (if (comptime integer) argumentWrapper(isolate, realm, args[0]) else support.lentWrapper(args[arity - 1])) orelse return if (recorded) error.OperationFailed else null,
+        .argument = if (comptime arity == 0) null else (if (comptime integer) support.wrapperIn(isolate, realm, args[0]) else support.lentWrapper(args[arity - 1])) orelse return if (recorded) error.OperationFailed else null,
     };
     if (comptime builtin.mode == .debug) {
         if (comptime has_this) checkLent(isolate, this, call.receiver);
@@ -2975,27 +2980,6 @@ inline fn callKnownFunction(
         2 => terminated(),
         else => error.OperationFailed,
     };
-}
-
-/// The wrapper of `instance` as `support.lentWrapper` has it, made first when
-/// it has none and its realm is the current one, `realm`: then the caller's
-/// next handle is all that holds it. Null for one that is not made here.
-fn argumentWrapper(isolate: *ffi.Isolate, realm: Context, instance: *runtime.Instance) ?*ffi.Value {
-    return support.lentWrapper(instance) orelse makeArgumentWrapper(isolate, realm, instance);
-}
-
-fn makeArgumentWrapper(isolate: *ffi.Isolate, realm: Context, instance: *runtime.Instance) ?*ffi.Value {
-    @branchHint(.unlikely);
-    if (instance.ctx != realm or context_manager.currentRealm(isolate) != realm) return null;
-    const storage = realm.getV8WrapperCacheStorage() orelse return null;
-    const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(storage));
-    // A cache being torn down takes no more (`support.relevantWrapperIn`).
-    if (cache.is_tearing_down) return null;
-    const wrapper = @import("conversions.zig").instanceToV8InWorld(isolate, instance, engine.main_world) catch return null;
-    if (!ffi.v8_Value_IsUndefined(wrapper)) return wrapper;
-    // No template for its interface: undefined, this call's to let go of.
-    ffi.v8_Global_Dispose(wrapper);
-    return null;
 }
 
 /// `CallbackRealm.refusal` for a realm named by id (`invokeDirect`), the

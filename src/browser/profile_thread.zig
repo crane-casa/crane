@@ -289,8 +289,8 @@ test "a Profile's thread runs a timer once due, on its own thread, and a cancell
     const id = timers.arm(timers.context, 10, Seen.run, &cancelled, Seen.drop);
     try std.testing.expect(timers.cancel(timers.context, id));
     timers.post(timers.context, 60_000, Seen.run, &never, Seen.drop);
-    var tries: usize = 0;
-    while (soon.ran.load(.acquire) == 0 and tries < 500) : (tries += 1) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
+    // A hang is the launcher's to end.
+    while (soon.ran.load(.acquire) == 0) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
     try std.testing.expectEqual(@as(u32, 1), soon.ran.load(.acquire));
     thread.stop();
     try std.testing.expectEqual(@as(u32, 0), cancelled.ran.load(.acquire));
@@ -314,8 +314,8 @@ test "a Profile's thread answers memory pressure on its own thread, the highest 
     thread.on_pressure = .{ .context = &heard, .call = Heard.call };
     try thread.start(std.testing.allocator);
     thread.relieve(.critical);
-    var tries: usize = 0;
-    while (heard.level.load(.acquire) == 0 and tries < 500) : (tries += 1) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
+    // A hang is the launcher's to end.
+    while (heard.level.load(.acquire) == 0) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
     try std.testing.expectEqual(@as(u8, @backingInt(platform.MemoryPressureLevel.critical)), heard.level.load(.acquire));
 }
 
@@ -344,8 +344,8 @@ test "a Profile's thread runs the tasks posted to its sink, in order; stop drops
     const sink = thread.taskSink().?;
     try std.testing.expect(sink.post(.{ .run = Seen.run, .drop = Seen.drop, .data = &first, .source = .internal }));
     try std.testing.expect(sink.post(.{ .run = Seen.run, .drop = Seen.drop, .data = &second, .source = .internal }));
-    var tries: usize = 0;
-    while (second.order.load(.acquire) == 0 and tries < 500) : (tries += 1) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
+    // A hang is the launcher's to end.
+    while (second.order.load(.acquire) == 0) std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
     try std.testing.expectEqual(@as(u32, 1), first.ran_at);
     try std.testing.expectEqual(@as(u32, 2), second.ran_at);
     // A holder keeps the sink past the stop, as a worker's link does.

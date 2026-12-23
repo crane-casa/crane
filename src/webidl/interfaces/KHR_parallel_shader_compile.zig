@@ -122,7 +122,7 @@ pub const KHR_parallel_shader_compile = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(KHR_parallel_shader_compileImpl, "init") and @hasDecl(KHR_parallel_shader_compileImpl, "initOwn")) @compileError("KHR_parallel_shader_compileImpl defines both init and initOwn");
         if (comptime @hasDecl(KHR_parallel_shader_compileImpl, "init")) return KHR_parallel_shader_compileImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(KHR_parallel_shader_compileImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

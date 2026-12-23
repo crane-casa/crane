@@ -21,6 +21,7 @@
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
+const give_up = @import("give_up");
 const dom = h.dom;
 const runtime = h.runtime;
 const engine = h.engine;
@@ -186,7 +187,8 @@ const Nothing = struct {
 
 /// Free what the test queued, and check the page ends with nothing dying.
 fn settle(page: h.Page) !void {
-    for (0..64) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the queued trees to be freed")) {
         if (queueOf(page).isEmpty()) break;
         try turn(page);
     }

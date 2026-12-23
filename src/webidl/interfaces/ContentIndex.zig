@@ -118,7 +118,7 @@ pub const ContentIndex = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ContentIndexImpl, "init") and @hasDecl(ContentIndexImpl, "initOwn")) @compileError("ContentIndexImpl defines both init and initOwn");
         if (comptime @hasDecl(ContentIndexImpl, "init")) return ContentIndexImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ContentIndexImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -118,7 +118,7 @@ pub const ImageBitmapRenderingContext = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ImageBitmapRenderingContextImpl, "init") and @hasDecl(ImageBitmapRenderingContextImpl, "initOwn")) @compileError("ImageBitmapRenderingContextImpl defines both init and initOwn");
         if (comptime @hasDecl(ImageBitmapRenderingContextImpl, "init")) return ImageBitmapRenderingContextImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ImageBitmapRenderingContextImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

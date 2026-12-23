@@ -35,9 +35,12 @@ pub const ParseContext = struct {
     source: ?*css.style_values.ResourceSource = null,
     namespaces: ?*css.namespace_map.NamespaceMap = null,
     url_context: ?@import("sheet.zig").UrlContext = null,
+    /// What was seen of the text, for its parse.
+    look: ?css.value_text.Look = null,
 
     pub fn options(self: *const ParseContext) css.properties.ParseOptions {
         var result = self.parse;
+        if (self.look) |*look| result.look = look;
         result.resource_source = self.source;
         result.namespaces = self.namespaces;
         if (self.url_context) |*context| result.url_resolver = context.resolver();
@@ -69,14 +72,15 @@ pub const ParseContext = struct {
 /// base, captured at parse time. Its fetch referrer/policy use the client.
 /// No source or base string is allocated for resource-free text (Q25).
 pub fn inlineParseContext(element: *runtime.Instance, allocator: Allocator, quirks: bool, text: []const u8) Allocator.Error!ParseContext {
-    var result: ParseContext = .{ .parse = .{ .allocator = allocator, .quirks = quirks } };
-    if (!mayHaveResources(text)) return result;
-    const base = interfaces.Node.get_baseURI(element) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => "",
-    };
-    defer if (base.len != 0) element.ctx.allocator.free(base);
-    const source = try css.style_values.ResourceSource.create(allocator, .{ .base_url = base });
+    var result: ParseContext = .{ .parse = .{ .allocator = allocator, .quirks = quirks }, .look = .at(text) };
+    if (!lookMayHaveResources(&result.look.?)) return result;
+    // `baseURI`, borrowed: the source has a copy. What script gives as a text outside any element - a FontFace's source, a
+    // registered property's initial value, CSSStyleValue.parse() - comes with the document itself, whose node document is
+    // null in its own state.
+    const document = @import("../encoding_parse.zig").nodeDocumentOf(element);
+    const base = if (document) |known| @import("../document_internals.zig").documentBaseURL(known) orelse "" else "";
+    const engine = if (document) |known| hooks.engineOf(known) else null;
+    const source = if (engine) |its| try its.inlineSource(allocator, base) else try css.style_values.ResourceSource.create(allocator, .{ .base_url = base });
     result.source = source;
     result.url_context = .{ .instance = element, .base = source.base_url };
     return result;
@@ -470,13 +474,18 @@ fn abortDocument(document: *runtime.Instance) void {
 /// Ordinary color/length declarations have neither '(' nor '@' nor '\\'.
 pub fn mayHaveResources(text: []const u8) bool {
     if (std.mem.indexOfAny(u8, text, "(@\\") == null) return false;
+    return lookMayHaveResources(&.at(text));
+}
+
+/// `mayHaveResources` of the text that `look` is of.
+fn lookMayHaveResources(look: *const css.value_text.Look) bool {
     // Most values with a function: `translate(1px, 2px)`, `rgb(1, 2, 3)`.
-    if (css.value_text.Plain.of(text)) |plain| {
+    if (look.plain) |plain| {
         const may = plain.images or plain.substitution;
-        if (builtin.mode == .debug) invariant.assert(may == tokensMayHaveResources(text), @src());
+        if (builtin.mode == .debug) invariant.assert(may == tokensMayHaveResources(look.text), @src());
         return may;
     }
-    return tokensMayHaveResources(text);
+    return std.mem.indexOfAny(u8, look.text, "(@\\") != null and tokensMayHaveResources(look.text);
 }
 
 fn tokensMayHaveResources(text: []const u8) bool {
@@ -489,6 +498,7 @@ fn tokensMayHaveResources(text: []const u8) bool {
             .function => if (css.tokenizer.nameEql(token.value, "url") or
                 css.tokenizer.nameEql(token.value, "src") or
                 css.tokenizer.nameEql(token.value, "image-set") or
+                css.tokenizer.nameEql(token.value, "-webkit-image-set") or
                 // CSS Variables 1 §2.1: a url() that var()/env()/random-item()
                 // substitutes resolves against THIS declaration's base, so
                 // the base is captured for a value that may bring one in.
@@ -617,8 +627,8 @@ fn noteInterestOf(engine: *StyleEngine, document: *runtime.Instance) void {
 }
 
 /// `mayHaveResources` of the text of `element`'s inline block, asked of its
-/// declarations one by one: a word, a number, a colour, a transform or a font's
-/// name names no resource, and any other value's own text says.
+/// declarations one by one, by what each kind of value can hold. A Debug build
+/// asks the text too, where it is made (engine.checkInlineText).
 pub fn inlineMayHaveResources(element: *runtime.Instance) bool {
     const state = @import("element_style.zig").existingOf(element) orelse return false;
     const block = if (state.inline_block) |*b| b else return false;
@@ -627,11 +637,21 @@ pub fn inlineMayHaveResources(element: *runtime.Instance) bool {
             .typed => |declaration| switch (declaration.value) {
                 .css_wide => continue,
                 .value => |value| switch (value) {
-                    .keyword, .length, .number, .integer, .color, .display, .calculation, .transform_list, .transform, .transform_origin, .font_family => continue,
                     // var() and the rest: what one brings resolves against
                     // this declaration's base.
                     .pending => return true,
-                    else => {},
+                    // Those that keep their text.
+                    .text => |text| if (mayHaveResources(text.bytes)) return true else continue,
+                    .content => |content| if (mayHaveResources(content.serialization)) return true else continue,
+                    .cursor => |cursor| if (mayHaveResources(cursor.text.bytes)) return true else continue,
+                    // Null where nothing of the value may name one.
+                    .filter => |filter| if (filter.text) |text| if (mayHaveResources(text.bytes)) return true else continue else continue,
+                    .layers => |layers| if (layers.text) |text| if (mayHaveResources(text.bytes)) return true else continue else continue,
+                    .image => |image| if (image.text) |text| if (mayHaveResources(text.bytes)) return true else continue else continue,
+                    // A url may be a part of these.
+                    .paint, .motion_path, .shape => {},
+                    // No grammar of the others takes one.
+                    else => continue,
                 },
             },
             .unparsed => |unparsed| {
@@ -879,15 +899,17 @@ fn selectDocumentResources(state: *State, selection: *ResourceSelection, since: 
 }
 
 /// The serialized text a background-image value's `resourceUrls()` ranges
-/// index. Besides plain text, the typed layer list and single typed image
-/// (codex row 119's image values) keep that text beside their components.
+/// index; null for a value with no URL in it. Besides plain text, the typed layer
+/// list and single typed image (codex row 119's image values) keep that text
+/// beside their components, where one of them may name a resource.
 pub fn backgroundImageText(value: css.style_values.Value) ?[]const u8 {
-    return switch (value) {
-        .text => |t| t.bytes,
-        .layers => |v| v.text.bytes,
-        .image => |v| v.text.bytes,
+    const kept = switch (value) {
+        .text => |t| t,
+        .layers => |v| v.text,
+        .image => |v| v.text,
         else => null,
     };
+    return if (kept) |text| text.bytes else null;
 }
 
 fn selectStyleResources(state: *State, style: *const css.computed_style.ComputedStyle) Allocator.Error!void {

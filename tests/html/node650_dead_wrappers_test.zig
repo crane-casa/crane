@@ -266,11 +266,11 @@ fn treesOfTheirOwn() !void {
     try testing.expectEqual(live, liveNodes(page));
     try testing.expectEqual(@as(u64, 300), after.freed_nodes - before.freed_nodes);
     try testing.expectEqual(@as(u64, 300), after.freed_plain - before.freed_plain);
-    try testing.expectEqual(@as(u64, 0), after.freed_lone - before.freed_lone);
-    try testing.expectEqual(@as(u64, 100), after.queued - before.queued);
+    try testing.expectEqual(@as(u64, 100), after.freed_lone - before.freed_lone);
+    try testing.expectEqual(@as(u64, 0), after.queued - before.queued);
 }
 
-test "node650: a tree of nodes script looked at goes the plain way, by the queue" {
+test "node650: a tree of nodes script looked at goes the plain way, with the last of their wrappers" {
     try h.onFreshThread(treesOfTheirOwn);
 }
 

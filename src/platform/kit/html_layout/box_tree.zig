@@ -279,6 +279,13 @@ pub const Box = struct {
         return self.out_of_flow == .no;
     }
 
+    /// Whether `max_depth` counts it: a node's box, or one that holds a part of an element's children (`detailsRuns`,
+    /// `selectChildren`), so that a chain of those is no deeper than a chain of nodes. Not an anonymous block, which comes and goes
+    /// with the box's siblings.
+    pub fn isCounted(self: *const Box) bool {
+        return self.node.id != 0 or (self.kind == .block and self.node_kind == .none);
+    }
+
     /// Whether it is the containing block of the absolutely positioned boxes in it (CSS 2 10.1): it is positioned, or has layout
     /// containment as one that skips its contents does (CSS Contain 2 3.3, 4).
     pub fn holdsPositioned(self: *const Box) bool {
@@ -324,6 +331,10 @@ pub const Static = struct {
     origin_box: Index,
     x: f64,
     y: f64,
+    /// The width that its contents were offered where it was placed last
+    /// (block.Placing.room), which its own style and its containing block do
+    /// not say: it has no inset across, and stands where it was met.
+    room: f64 = std.math.nan(f64),
 };
 
 /// A document's boxes. Its lists are the Browser's general allocator's, not
@@ -375,7 +386,7 @@ pub const Tree = struct {
     /// 0x22ce696a284c6eb7). An entry goes with the element's removal or a
     /// whole layout; one left for an element no longer display: contents
     /// costs a level generated again, never a wrong box.
-    contents: std.AutoArrayHashMapUnmanaged(u64, u64) = .empty,
+    contents: std.AutoArrayHashMapUnmanaged(u64, Contents) = .empty,
     /// Each replaced box's natural size; an <input>'s or <textarea>'s
     /// size/cols/rows attribute in `width`/`height` when it has no natural
     /// size of its own (replaced.zig) - beside the boxes, which a replaced
@@ -458,12 +469,11 @@ pub const Tree = struct {
         return self.by_node.get(node.id);
     }
 
-    /// How many boxes of nodes `index` is in (`max_depth`). An anonymous one is
-    /// not among them: it comes and goes with the box's siblings.
+    /// How many boxes `index` is in, of those that `max_depth` counts.
     pub fn nesting(self: *const Tree, index: Index) u32 {
         var boxes: u32 = 0;
         var at = self.get(index).parent;
-        while (at != none) : (at = self.get(at).parent) boxes += @intFromBool(self.get(at).node.id != 0);
+        while (at != none) : (at = self.get(at).parent) boxes += @intFromBool(self.get(at).isCounted());
         return boxes;
     }
 
@@ -950,8 +960,8 @@ pub const ReadStyles = struct {
 pub const Offered = struct {
     /// The box whose level it is.
     level: Index,
-    /// The anonymous box in it that the source's nodes are in, where there is one: a details element's contents (`detailsChildren`).
-    inner: Index = none,
+    /// The boxes in it, outer ones first, that hold a details element's contents (`detailsRuns`): what is in them is the level's too.
+    inner: std.ArrayList(Index) = .empty,
     entries: std.ArrayList(Entry) = .empty,
     /// The entry after the one linked last, and the first one not linked.
     after: usize = 0,
@@ -959,7 +969,7 @@ pub const Offered = struct {
     /// The entries by their nodes, once one was not the next.
     // tombstones: none - nothing is removed.
     by_node: std.AutoHashMapUnmanaged(u64, u32) = .empty,
-    /// The boxes made new in the level itself, or in `inner`.
+    /// The boxes made new under one of these (`holds`).
     made: std.ArrayList(Index) = .empty,
 
     pub const Entry = struct {
@@ -967,8 +977,14 @@ pub const Offered = struct {
         box: Index,
         /// Its parent in the level as it was: `level`, or an anonymous box.
         parent: Index,
+        /// How many counted boxes it was in, more than the level's own are.
+        deeper: u8 = 0,
         linked: bool = false,
     };
+
+    fn holds(self: *const Offered, parent: Index) bool {
+        return parent == self.level or std.mem.lastIndexOfScalar(Index, self.inner.items, parent) != null;
+    }
 
     /// Where `node`'s box stands in `entries`; null when it has none there, or
     /// one that is linked already.
@@ -996,6 +1012,14 @@ pub const Offered = struct {
         self.after = at + 1;
         return self.entries.items[at].box;
     }
+};
+
+/// A display: contents element, which has no box to ask (`Tree.contents`).
+pub const Contents = struct {
+    /// The node whose box's level holds its children's boxes.
+    level: u64,
+    /// It is a details element that is closed: all but its first summary is skipped.
+    skips: bool,
 };
 
 /// Generates boxes for `tree` from `reader`: a whole document (`build`), or
@@ -1182,58 +1206,10 @@ pub const Builder = struct {
         defer self.depth -= 1;
         if (base_select) {
             try self.selectChildren(index, node, style);
-        } else if (style.details) {
-            try self.detailsChildren(index, node, style);
         } else {
             try self.childrenOf(index, node, style);
         }
         return index;
-    }
-
-    /// A details element's children (HTML 15.5.5), in the two slots of its shadow tree: its first summary child - a line for "its own
-    /// legend", which the user agent provides where there is none - and the rest in a block of its own, whose contents a closed
-    /// one skips as `content-visibility: hidden` does.
-    ///
-    /// Its own `display` lays the two out as a block's whatever it is (APPROXIMATION: a flex or grid details' items are these
-    /// two in the browsers).
-    pub fn detailsChildren(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
-        const children = try self.reader.children(node);
-        const summary = for (children) |child| {
-            if (self.reader.kind(child) != .element) continue;
-            const named = self.reader.name(child);
-            if (named[1] == .html and std.mem.eql(u8, named[0], "summary")) break child.id;
-        } else 0;
-        // ::marker and ::before stand first, ::after last (LayoutSource.children).
-        for (children) |child| switch (self.reader.kind(child)) {
-            .marker, .before => try self.childOf(parent, child, style),
-            else => {},
-        };
-        var legend = anonymousStyle(style);
-        if (summary != 0) {
-            for (children) |child| if (child.id == summary) try self.childOf(parent, child, style);
-        } else {
-            legend.line_if_empty = true;
-            const legend_style = try self.tree.styles.intern(self.allocator, &legend);
-            _ = try self.append(parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = legend_style });
-        }
-        var contents = anonymousStyle(style);
-        if (!style.details_open) {
-            contents.content_visibility_hidden = true;
-            contents.size_containment = .size;
-            contents.contained = true;
-        }
-        const contents_style = try self.tree.styles.intern(self.allocator, &contents);
-        const slot = try self.append(parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = contents_style });
-        if (self.offered) |offered| if (parent == offered.level) {
-            offered.inner = slot;
-        };
-        for (children) |child| switch (self.reader.kind(child)) {
-            .marker, .before, .after => {},
-            else => if (child.id != summary) {
-                if (style.details_open or self.tree.lays_out_skipped) try self.childOf(slot, child, style) else self.noBox(child);
-            },
-        };
-        for (children) |child| if (self.reader.kind(child) == .after) try self.childOf(parent, child, style);
     }
 
     /// A customizable select's children (HTML 15.5.16): its first button
@@ -1263,52 +1239,132 @@ pub const Builder = struct {
                 const picker_style = try self.tree.styles.intern(self.allocator, &picker_value);
                 picker = try self.append(parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = picker_style, .out_of_flow = .absolute });
             }
+            self.depth += 1;
+            defer self.depth -= 1;
             try self.childOf(picker, child, style);
         }
     }
 
-    /// Flat-tree siblings whose boxes are being made, and the style their text
-    /// takes: `node`'s children, or a display: contents element's, whose style
-    /// the run holds a reference of.
+    /// Flat-tree siblings whose boxes are being made, where, and the style their
+    /// text takes: `childrenOf`'s node's children, or a display: contents
+    /// element's.
     const Run = struct {
-        children: []const LayoutNode,
+        children: []const LayoutNode = &.{},
         next: usize = 0,
+        parent: Index,
         style: *const LayoutStyle,
-        contents: bool = false,
+        /// It holds a reference of `style`.
+        holds: bool = false,
+        /// Which of a details element's children they are (`detailsRuns`): its contents, which are in a box of their own from when the
+        /// run begins (`enterContents`).
+        contents: enum { no, to_enter, entered } = .no,
+        /// ... after the line for a legend, of an element that has no summary.
+        legend: bool = false,
 
         fn end(self: Run, builder: *Builder) void {
-            if (self.contents) builder.tree.styles.release(builder.allocator, self.style);
+            if (self.contents == .entered) builder.depth -= 1;
+            if (self.holds) builder.tree.styles.release(builder.allocator, self.style);
         }
     };
 
-    /// The boxes of `node`'s flat-tree children, under `parent`. The children
-    /// of a display: contents element are `parent`'s boxes too, in its place:
-    /// such elements in one another are a list here, not a call each - none
-    /// makes a box, so `max_depth` counts none of them (GitHub #830).
-    pub fn childrenOf(self: *Builder, parent: Index, node: LayoutNode, parent_style: *const LayoutStyle) Allocator.Error!void {
+    /// The boxes of `node`'s flat-tree children, under `parent`; `style` is `node`'s. The children of a display: contents element are
+    /// `parent`'s boxes too, in its place: such elements in one another are a list here, not a call each - none makes a box, so
+    /// `max_depth` counts none of them (GitHub #830).
+    pub fn childrenOf(self: *Builder, parent: Index, node: LayoutNode, style: *const LayoutStyle) Allocator.Error!void {
         // The runs this one interrupted, in the pass's scratch.
         var outer: std.ArrayList(Run) = .empty;
-        var run: Run = .{ .children = try self.reader.children(node), .style = parent_style };
+        var run: Run = .{ .parent = parent, .style = style };
         errdefer {
             run.end(self);
             for (outer.items) |interrupted| interrupted.end(self);
         }
+        try self.enter(&outer, &run, node);
         while (true) {
             if (run.next == run.children.len) {
                 run.end(self);
                 run = outer.pop() orelse return;
+                if (run.contents == .to_enter) try self.enterContents(&run);
                 continue;
             }
             const child = run.children[run.next];
             run.next += 1;
-            const style = (try self.boxOf(parent, child, run.style)) orelse continue;
+            const inner = (try self.boxOf(run.parent, child, run.style)) orelse continue;
             outer.append(self.reader.scratch, run) catch |err| {
-                self.tree.styles.release(self.allocator, style);
+                self.tree.styles.release(self.allocator, inner);
                 return err;
             };
-            run = .{ .children = &.{}, .style = style, .contents = true };
-            run.children = try self.reader.children(child);
+            run = .{ .parent = run.parent, .style = inner, .holds = true };
+            try self.enter(&outer, &run, child);
         }
+    }
+
+    /// `run`, which has the parent and the style of `node`'s children, given the children.
+    fn enter(self: *Builder, outer: *std.ArrayList(Run), run: *Run, node: LayoutNode) Allocator.Error!void {
+        run.children = try self.reader.children(node);
+        if (run.style.details) try self.detailsRuns(outer, run);
+    }
+
+    /// A details element's children (HTML 15.5.5), in the two slots of its shadow tree: its first summary child - a line for "its own
+    /// legend", which the user agent provides where there is none - and the rest in a block of its own, whose contents a closed
+    /// one skips as `content-visibility: hidden` does. `run` is what comes before that block from here on; that block's contents and
+    /// what comes after it are the two runs that it interrupts.
+    ///
+    /// Its own `display` lays the two out as a block's whatever it is (APPROXIMATION: a flex or grid details' items are these
+    /// two in the browsers), or as its parent's children where it is `contents`, as in the browsers.
+    fn detailsRuns(self: *Builder, outer: *std.ArrayList(Run), run: *Run) Allocator.Error!void {
+        const children = run.children;
+        const style = run.style;
+        const parts = try self.reader.scratch.alloc(LayoutNode, children.len);
+        // ::marker and ::before stand first, ::after last (LayoutSource.children).
+        var first: usize = 0;
+        while (first < children.len) : (first += 1) switch (self.reader.kind(children[first])) {
+            .marker, .before => parts[first] = children[first],
+            else => break,
+        };
+        const last = if (children.len > first and self.reader.kind(children[children.len - 1]) == .after) children.len - 1 else children.len;
+        const summary = for (children[first..last], first..) |child, at| {
+            if (self.reader.kind(child) != .element) continue;
+            const named = self.reader.name(child);
+            if (named[1] == .html and std.mem.eql(u8, named[0], "summary")) break at;
+        } else null;
+        if (summary) |at| {
+            parts[first] = children[at];
+            @memcpy(parts[first + 1 ..][0 .. at - first], children[first..at]);
+            @memcpy(parts[at + 1 .. last], children[at + 1 .. last]);
+            first += 1;
+        } else @memcpy(parts[first..last], children[first..last]);
+        const contents = parts[first..last];
+        const skipped = !style.details_open and !self.tree.lays_out_skipped;
+        if (skipped) for (contents) |child| self.noBox(child);
+        try outer.ensureUnusedCapacity(self.reader.scratch, 2);
+        // The last to end holds the style.
+        outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = children[last..], .holds = run.holds });
+        outer.appendAssumeCapacity(.{ .parent = run.parent, .style = style, .children = if (skipped) &.{} else contents, .contents = .to_enter, .legend = summary == null });
+        run.holds = false;
+        run.children = parts[0..first];
+    }
+
+    /// The box of a details element's contents, `run`'s, made after what comes before it.
+    fn enterContents(self: *Builder, run: *Run) Allocator.Error!void {
+        const style = run.style;
+        if (run.legend) {
+            var legend = anonymousStyle(style);
+            legend.line_if_empty = true;
+            const legend_style = try self.tree.styles.intern(self.allocator, &legend);
+            _ = try self.append(run.parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = legend_style });
+        }
+        var contents = anonymousStyle(style);
+        if (!style.details_open) {
+            contents.content_visibility_hidden = true;
+            contents.size_containment = .size;
+            contents.contained = true;
+        }
+        const contents_style = try self.tree.styles.intern(self.allocator, &contents);
+        const box = try self.append(run.parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = contents_style });
+        if (self.offered) |offered| if (offered.holds(run.parent)) try offered.inner.append(self.reader.scratch, box);
+        run.parent = box;
+        run.contents = .entered;
+        self.depth += 1;
     }
 
     /// The boxes of flat-tree child `child`, appended under `parent`.
@@ -1364,7 +1420,7 @@ pub const Builder = struct {
                         self.noBox(child);
                         errdefer self.tree.styles.release(self.allocator, style);
                         if (kind == .element) {
-                            try self.tree.contents.put(self.allocator, child.id, self.tree.levelNode(parent));
+                            try self.tree.contents.put(self.allocator, child.id, .{ .level = self.tree.levelNode(parent), .skips = style.details and !style.details_open });
                             return style;
                         }
                         self.tree.styles.release(self.allocator, style);
@@ -1380,7 +1436,7 @@ pub const Builder = struct {
                     return null;
                 }
                 const made = try self.element(parent, child, kind, style);
-                if (self.offered) |offered| if (parent == offered.level or parent == offered.inner) try offered.made.append(self.reader.scratch, made);
+                if (self.offered) |offered| if (offered.holds(parent)) try offered.made.append(self.reader.scratch, made);
             },
             .document, .none => {},
         }
@@ -1394,7 +1450,7 @@ pub const Builder = struct {
         const at = (try offered.find(self.reader.scratch, self.tree, child)) orelse return null;
         // Deeper in the tree than it was: an element around it that had
         // display: contents makes a box now.
-        if (self.depth != self.level_depth and !self.standsHere(offered.entries.items[at].box)) return null;
+        if (self.depth != self.level_depth + offered.entries.items[at].deeper and !self.standsHere(offered.entries.items[at].box)) return null;
         return offered.take(at);
     }
 
@@ -1411,13 +1467,13 @@ pub const Builder = struct {
             const box = tree.get(at);
             if (box.node_kind == .element and inside + 1 >= max_depth) return false;
             if (box.first_child != none) {
-                inside += @intFromBool(box.node.id != 0);
+                inside += @intFromBool(box.isCounted());
                 at = box.first_child;
                 continue;
             }
             while (at != kept and tree.get(at).next_sibling == none) {
                 at = tree.get(at).parent;
-                inside -= @intFromBool(tree.get(at).node.id != 0);
+                inside -= @intFromBool(tree.get(at).isCounted());
             }
             if (at == kept) return true;
             at = tree.get(at).next_sibling;

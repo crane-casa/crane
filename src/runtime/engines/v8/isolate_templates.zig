@@ -393,6 +393,10 @@ pub const IsolateTemplates = struct {
     /// (binding_plumbing.Construction), on that call's own stack; null with
     /// none.
     construction: ?*@import("binding_plumbing.zig").Construction = null,
+    /// The @@iterator methods that the calls on the agent's stack got while
+    /// they chose their overloads (found_iterator.zig), the innermost first,
+    /// each on its call's own stack; null with none.
+    found_iterator: ?*@import("found_iterator.zig").Found = null,
     /// The short Strings the agent passes to DOM members and is given back
     /// (string_caches.zig): made at the first.
     strings: ?*@import("string_caches.zig").StringCaches = null,

@@ -18,6 +18,7 @@
 //! must go quiet within the settle's bound.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -79,7 +80,8 @@ fn popup(browser: *Browser) ?*html.BrowsingContext {
 
 /// Turn the loop until the popup's active document answers `source` true.
 fn waitInPopup(browser: *Browser, source: []const u8) !*html.BrowsingContext {
-    for (0..1000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (popup(browser)) |bc| {
             if (activeRealm(bc)) |realm| {
                 if (try isTrue(realm, source)) return bc;
@@ -115,7 +117,8 @@ test "the settle's steps leave no extended-lifetime timer of a shared worker who
     const left = try evaluateIn(activeRealm(bc).?, "location.href = '/b.html'");
     testing.allocator.free(left);
     _ = try waitInPopup(browser, "location.pathname === '/b.html' && document.readyState === 'complete'");
-    for (0..20) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("cached(browser) == 1")) {
         if (cached(browser) == 1) break;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -130,10 +133,9 @@ test "the settle's steps leave no extended-lifetime timer of a shared worker who
 
     // The loop goes quiet within the settle's bound.
     const loop = browser.event_loop orelse return error.NoLoop;
-    var rounds: usize = 0;
-    while (loop.hasPendingWork() and rounds < 80) : (rounds += 1) _ = try browser.runEventLoopBlocking(25);
-    if (loop.hasPendingWork()) {
-        std.debug.print("the loop still has pending work after {d} rounds\n", .{rounds});
-        return error.Unsettled;
+    const quiet: give_up.Deadline = .default();
+    while (loop.hasPendingWork()) {
+        if (!quiet.on("the loop to go quiet")) return error.Unsettled;
+        _ = try browser.runEventLoopBlocking(25);
     }
 }

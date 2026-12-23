@@ -51,7 +51,9 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   `engine_headers_checked`), libc's malloc, V8
   linked statically (the production graph, `tests/wpt_runner/build_mode.zig`; `crane.modes` beside
   the binary names them), and Crane's own code optimized once more at link time as one program
-  (GitHub #746, build_mode.zig `linkTimeOptimization`) - on x86_64 Linux only (kit_build.zig
+  (GitHub #746, build_mode.zig `linkTimeOptimization`), in a build step of its own that begins when
+  the compile has ended and given its memory back (GitHub #970, build.zig `addProgram`) - on x86_64
+  Linux only (kit_build.zig
   `linkTimeOptimization` lists the targets): the pinned toolchain has no link-time optimization for
   macOS's Mach-O files and refuses the setting ("LTO requires using LLD"), and for arm64 Linux its
   LLVM stops on an assertion of its own in the loop vectorizer ("VPlan cost model and legacy cost
@@ -202,6 +204,7 @@ touched: both its sides run the harness of one tree.
 |---|---|---|
 | `overhead.empty` | nothing: the harness's own cost per sample, the floor under every row | |
 | `dom.create-element` | `document.createElement('div')`, discarded | create-element |
+| `dom.create-element-ns` | `document.createElementNS(svg, name)` of six kinds of SVG elements in turn, discarded: a chart's marks (GitHub #926) | |
 | `dom.getter-loop` | `el.id` (an attribute getter), over 16 elements in turn so no JIT hoists a getter it knows is pure | getter-loop |
 | `dom.node-type` | `el.nodeType`: a number result, the binding's fixed cost per member with almost no steps of its own (GitHub #621) | |
 | `dom.first-child` | `el.firstChild`: a node result, wrapped (GitHub #621) | |
@@ -215,6 +218,8 @@ touched: both its sides run the harness of one tree.
 | `dom.set-get-attribute` | `setAttribute` then `getAttribute` | |
 | `dom.class-list` | `classList.toggle` | |
 | `dom.dataset` | `el.dataset.state = ...`, then two reads by name, over 16 elements in turn (GitHub #563) | |
+| `dom.first-class-list`, `dom.first-dataset`, `dom.first-attributes`, `dom.first-style`, `dom.first-child-nodes`, `dom.first-children`, `dom.first-by-tag`, `dom.first-by-class` | the first read of an object that an element keeps, on an element just made, with the end of both: `classList`, `dataset`, `attributes`, `style`, `childNodes`, `children`, `getElementsByTagName('b')`, `getElementsByClassName('x')` (GitHub #945; workloads/first-reads.html) | |
+| `dom.first-class-add`, `dom.first-dataset-set`, `dom.first-style-set` | the same with what the first read is mostly for: `classList.add('x')`, `dataset.x = '1'`, `style.color = 'red'` | |
 | `dom.create-element-used` | `dom.create-element` in a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, and dropped objects wait for their end all the time (GitHub #650; workloads/used-page-nodes.html) | |
 | `dom.create-element-kinds-used` | the same with forty kinds of elements in turn | |
 | `dom.parse-walk-used` | an `innerHTML` of 1,000 elements and script's first look at each by `nextSibling`, in that page | |
@@ -405,22 +410,46 @@ touched: both its sides run the harness of one tree.
 | `events.target-listener-object` | at one whose listener is an object | |
 | `events.window-listener` | at the window, with one listener | |
 | `events.signal-handler` | `abort` at an AbortSignal with an `onabort`, dispatched by script | |
+| `events.target-new-event` | a `new CustomEvent` with a detail made for each dispatch, at an EventTarget with one listener | |
+| `events.window-new-event` | the same at the window | |
+| `events.click` | `click()` of a button that nobody listens to: the browser makes the event (GitHub #665) | |
+| `events.click-heard` | the same with one listener | |
+| `events.target-add-remove` | a listener added to an EventTarget that has none, and removed | |
 | `events.listener-once` | a listener added with `{ once: true }`, and one dispatch that calls it | |
 | `events.add-remove-once` | the same listener added and removed | |
 | `events.target-many-types` | an event at an EventTarget with a thousand listeners, each of a type of its own (GitHub #891) | |
 | `events.add-remove-many` | a listener added to an EventTarget that has a thousand of its type, and the oldest removed | |
+| `events.create-init` | an event made by `document.createEvent()` and `initEvent()` (GitHub #947) | |
+| `events.handler-set` | an element's `onclick` set, and set to null | |
+| `events.composed-path` | a dispatch at an element five deep, whose one listener, on the document, asks for `composedPath()` | |
+| `events.check` | `click()` of a checkbox that nobody listens to: a `click`, an `input` and a `change` event | |
+| `signals.controller-heard` | an AbortController made, its signal given one `abort` listener, and aborted with a number (GitHub #927; this row to `exceptions.failed-call`: workloads/aborts.html) | |
+| `signals.controller-unheard` | one whose signal nobody listens to, aborted with no reason: the browser makes the DOMException | |
+| `signals.any` | `AbortSignal.any()` of two signals | |
+| `exceptions.construct` | `new DOMException(message, name)` (GitHub #928) | |
+| `exceptions.failed-call` | a DOM call that throws, caught | |
 | `dom.tree-walker-next` | a TreeWalker's `nextNode()` over 1,000 elements that script holds, round and round (GitHub #785; this row to `dom.node-iterator-next`: workloads/traversal.html) | |
 | `dom.tree-walker-filter-function` | the same with a filter function that accepts (GitHub #881) | |
 | `dom.tree-walker-filter-object` | the same with a filter object, whose `acceptNode` is read at each call | |
 | `dom.tree-walker-set-current` | `walker.currentNode = node` | |
 | `dom.node-iterator-next` | a NodeIterator's `nextNode()` | |
+| `dom.tree-walker-texts` | a TreeWalker made over one paragraph, and each of its five texts read (this row to `dom.range-select-node`: workloads/ranges.html, GitHub #785) | |
+| `dom.range-around-word` | a range made, its start and its end set in a text | |
+| `dom.range-move` | the start and the end of one range set in another text | |
+| `dom.range-select-node` | `range.selectNode(node)` of one range | |
 | `dom.attribute-observed` | `setAttribute()` of an attribute that the custom element observes, with its `attributeChangedCallback` (GitHub #880; workloads/reactions.html) | |
 | `dom.attribute-unobserved` | `setAttribute()` of one that it does not | |
 | `dom.dialog-modal` | `showModal()` then `close()` of one `<dialog>`: the top layer, inertness and `:modal` (from crane/dl1-modal-cost.html, lane perfmove1, 2026-12-03) | |
 | `dom.slot-assignment` | 1,000 shadow hosts built from a template with a named and a default slot, filled, a child moved between slots by renaming, a slot removed and re-inserted, the hosts removed; time per host (from crane/sl-shadow-heavy-1000-hosts.html) | |
+| `dom.attach-shadow` | a div and its empty shadow root, made and dropped (this and the one below: `workloads/components.html`, GitHub #921) | |
+| `dom.component-drop` | the same with a clone of a template's content in the shadow root: a component that script makes and never puts in the page | |
+| `dom.element-drop` | `document.createElement('div')`, looked at and dropped, 200,000 in one go, outside any callback, as every other row's loop runs (this and the four below: `workloads/callbacks.html`, GitHub #680; one op is one node) | |
+| `dom.element-drop-in-timer`, `dom.element-drop-in-listener` | the same loop in a timer's callback, and in the listener of a message. So many are made that the collections come in the middle of the callback; an engine that treats what the callback itself dropped like any other garbage reads as in the row above | |
+| `dom.text-drop`, `dom.text-drop-in-listener` | `document.createTextNode('some text')`, outside a callback and in a listener | |
 | `observers.mutation-construct` | `new MutationObserver(fn)`, `observe` and `disconnect`: a callback converted and kept per op (from lane bind1, 2026-11-23) | |
 | `observers.mutation-deliver` | 20,000 MutationObserver deliveries one after another, each callback making the next mutation | |
 | `dom.tree-walker-filter` | one `nextNode()` of a tree walker over 10,000 elements, called by a message listener, whose filter makes one object a node: the callbacks of one native loop, inside which no script is back in the listener (GitHub #874; workloads/native-loops.html); one op is one node | |
+| `observers.mutation-take` | an observed attribute written and its record taken with `takeRecords()` (GitHub #947) | |
 | `observers.mutation-deliver-in-listener` | 10,000 deliveries as in `observers.mutation-deliver`, in the microtask checkpoint at the end of a message listener, as after every event and timer of a page | |
 | `observers.resize-construct` | `new ResizeObserver(fn)`, `observe` and `disconnect` (observations are the rendering steps', so none is delivered) | |
 | `observers.intersection-construct` | `new IntersectionObserver(fn)`, `observe` and `disconnect`, as above | |
@@ -438,6 +467,8 @@ touched: both its sides run the harness of one tree.
 | `url.anchor-search-get` | `a.search` over 16 anchors in turn (from crane/subtest-cost.html) | |
 | `url.construct` | `new URL(reference, base)` over eight references in turn, one with a space and an accent, and its `href` read (GitHub #829) | |
 | `url.search-params` | `new URL(url).searchParams.get(name)`: the query object made and its list read (GitHub #829) | |
+| `url.set-parts` | `pathname`, `search` and `hash` of one URL set in turn, and its `href` read (GitHub #829) | |
+| `url.reflect` | `script.src`, `link.href` and `form.action` of references to the page's own host read (GitHub #829) | |
 | `fetch.request-construct` | `new Request('/api/orders?page=' + n)` and its `url` read, as every `fetch()` makes one (GitHub #920) | |
 | `encoding.decode-view` | `decoder.decode(memory.subarray(from, to))` of eight short strings in turn, out of a WebAssembly memory (GitHub #906) | |
 | `encoding.encode-text` | `encoder.encode(text)` of eight short strings in turn (GitHub #906) | |
@@ -456,6 +487,8 @@ touched: both its sides run the harness of one tree.
 | `timers.set-timeout-batch` | 5,000 `setTimeout(0)` scheduled together (no nesting clamp); 1,000 until GitHub #692, whose samples (1.0-1.1 ms on the Linux servers) sat under the speed tripwire's 2.5 ms wall floor | |
 | `timers.promise-chain` | a chain of 300,000 `then` (100,000 until GitHub #692: 1.9-2.0 ms a sample); the rows' figures before and after the change are different workloads - the series bridges them | |
 | `timers.queue-microtask` | 100,000 `queueMicrotask` one after another | |
+| `timers.animation-frame-moved` | `cancelAnimationFrame(id); id = requestAnimationFrame(f)`, 20,000 times with no frame between (GitHub #925) | |
+| `timers.animation-frame-moved-among` | the same beside 1,000 other callbacks that wait for the frame (GitHub #925) | |
 | `timers.message-channel` | 20,000 `MessageChannel` round trips, on a page of its own (`timers-message-channel.html`; 2,000 on the shared `timers.html` until lane mc688: "One timed row per page where rows steer one another") | |
 | `timers.message-channel-new` | a new MessageChannel, both its ports read, and dropped (GitHub #892; workloads/message-channel-new.html) | |
 | `timers.post-message-self` | 5,000 `window.postMessage` to this window, heard here (from crane/bfa-cost-tasks.html) | |

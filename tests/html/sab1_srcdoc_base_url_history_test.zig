@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
@@ -148,8 +149,8 @@ fn expectEval(page: *browser_mod.Context, source: []const u8, expected: []const 
 }
 
 fn runUntil(browser: *browser_mod.Browser, page: *browser_mod.Context, condition: []const u8) !void {
-    var waited: usize = 0;
-    while (waited < 5_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const value = try page.evaluateScriptToString(condition, testing.allocator);
         defer testing.allocator.free(value);
         if (std.mem.eql(u8, value, "true")) return;

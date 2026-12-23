@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 
@@ -72,13 +73,13 @@ pub const Page = struct {
     /// Run the page's tasks until `globalThis.pending` is falsy (bounded at
     /// 10 s); never a fixed delay.
     pub fn settle(self: Page) !void {
-        var waited: usize = 0;
-        while (true) : (waited += 50) {
+        const waiting: give_up.Deadline = .default();
+        while (true) {
             _ = try self.browser.runEventLoopBlocking(50);
             const pending = try self.eval("String(!!globalThis.pending)");
             defer testing.allocator.free(pending);
             if (std.mem.eql(u8, pending, "false")) return;
-            if (waited >= 10_000) return error.PageNeverSettled;
+            if (!waiting.on("the page's work to settle")) return error.PageNeverSettled;
         }
     }
 

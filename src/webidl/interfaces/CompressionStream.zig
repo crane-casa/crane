@@ -116,7 +116,7 @@ pub const CompressionStream = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CompressionStreamImpl, "init") and @hasDecl(CompressionStreamImpl, "initOwn")) @compileError("CompressionStreamImpl defines both init and initOwn");
         if (comptime @hasDecl(CompressionStreamImpl, "init")) return CompressionStreamImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CompressionStreamImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

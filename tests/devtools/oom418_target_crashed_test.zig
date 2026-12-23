@@ -135,8 +135,9 @@ const Fixture = struct {
     }
 };
 
-const runaway_chain = "function step() { return Promise.resolve().then(step) } step(); 1";
-const runaway_array = "const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });";
+/// Each step keeps 64 KB: the limit is a few hundred steps away (GitHub #967).
+const runaway_chain = "function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step(); 1";
+const runaway_array = "const keep = []; for (;;) keep.push(new Array(8192).fill(0));";
 
 test "a tab whose page exhausts its heap: Inspector.targetCrashed on its sessions, then Target.targetCrashed, Chrome's way; its target stays; the other renderer's tab answers on" {
     const f = try Fixture.start(testing.allocator);

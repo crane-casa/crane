@@ -152,7 +152,7 @@ pub const RTCRtpSender = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RTCRtpSenderImpl, "init") and @hasDecl(RTCRtpSenderImpl, "initOwn")) @compileError("RTCRtpSenderImpl defines both init and initOwn");
         if (comptime @hasDecl(RTCRtpSenderImpl, "init")) return RTCRtpSenderImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RTCRtpSenderImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

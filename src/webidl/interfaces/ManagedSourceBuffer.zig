@@ -196,6 +196,10 @@ pub const ManagedSourceBuffer = struct {
         try event_handlers.setValue(EventHandler, instance, "onbufferedchange", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onbufferedchange = event_handlers.directSetter("onbufferedchange", @hasDecl(ManagedSourceBufferImpl, "set_onbufferedchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onbufferedchange"};
 

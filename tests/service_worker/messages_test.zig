@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const sw = @import("service_worker");
 const Manager = sw.Manager;
@@ -151,8 +152,8 @@ fn activate(manager: *Manager, sink: *runtime.TaskSink, page: *TestEndpoint, pag
         .referrer = "https://example.com/page.html",
     });
     try drainUntil(sink, page, "worker_state", 10_000);
-    var waited: u64 = 0;
-    while (waited < 10_000) : (waited += 10) {
+    const activating: give_up.Deadline = .default();
+    while (activating.on("the worker to be activated")) {
         var match = (try manager.match(page.allocator, "https://example.com", "https://example.com/page.html")) orelse continue;
         defer match.deinit(page.allocator);
         if (match.active) |active| if (active.state == .activated) return active.id;
@@ -216,9 +217,9 @@ test "a message to a service worker reaches its host once the worker runs, and i
     const worker_id = try activate(manager, sink, &page, page_environment);
 
     manager.postToWorker(worker_id, try workerMessage(allocator, page_environment));
-    var waited: u64 = 0;
-    while (harness.messages.load(.seq_cst) == 0 or eventsInFlight(manager, worker_id) != 0) : (waited += 10) {
-        if (waited > 10_000) return error.Timeout;
+    const waiting: give_up.Deadline = .default();
+    while (harness.messages.load(.seq_cst) == 0 or eventsInFlight(manager, worker_id) != 0) {
+        if (!waiting.on("the message")) return error.Timeout;
         sink.waitForWork(10 * std.time.ns_per_ms);
         try runPosted(sink, allocator);
     }

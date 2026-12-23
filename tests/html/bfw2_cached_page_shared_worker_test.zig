@@ -30,6 +30,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const html = @import("html");
@@ -256,8 +257,8 @@ const Fixture = struct {
     }
 
     fn waitFor(self: *Fixture, bc: *html.BrowsingContext, comptime path: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             if (try shows(bc, path)) {
                 _ = try self.browser.runEventLoopBlocking(20);
                 return;
@@ -277,11 +278,10 @@ const Fixture = struct {
         try self.waitFor(t.bc, path);
     }
 
-    /// Turn the loop until `realm` answers `condition` with true, for at
-    /// most `turns` turns of up to 10 ms.
-    fn until(self: *Fixture, realm: runtime.Context, condition: []const u8, turns: usize) !void {
-        var turn: usize = 0;
-        while (turn < turns) : (turn += 1) {
+    /// Turn the loop until `realm` answers `condition` with true.
+    fn until(self: *Fixture, realm: runtime.Context, condition: []const u8) !void {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(condition)) {
             if (try isTrue(realm, condition)) return;
             _ = try self.browser.runEventLoopBlocking(10);
         }
@@ -290,23 +290,23 @@ const Fixture = struct {
     }
 
     fn step(self: *Fixture, realm: runtime.Context, call: []const u8) !void {
-        return self.longStep(realm, call, 1000);
+        return self.longStep(realm, call);
     }
 
-    fn longStep(self: *Fixture, realm: runtime.Context, call: []const u8, turns: usize) !void {
+    fn longStep(self: *Fixture, realm: runtime.Context, call: []const u8) !void {
         try expectIn(realm, call, "started");
-        try self.until(realm, "state.done === true", turns);
+        try self.until(realm, "state.done === true");
         try expectIn(realm, "String(state.error || 'ok')", "ok");
     }
 
     /// Keep /top.html (its `prepare(mode)` done), act from /b.html with
     /// `act(mode)` while it is kept, and come back to it.
-    fn keepAndAct(self: *Fixture, t: Tab, comptime prepare: []const u8, comptime act: []const u8, act_turns: usize) !void {
+    fn keepAndAct(self: *Fixture, t: Tab, comptime prepare: []const u8, comptime act: []const u8) !void {
         try self.go(t, origin ++ "/top.html", "/top.html");
         try self.step(activeRealm(t.bc) orelse return error.NoRealm, "prepare('" ++ prepare ++ "')");
         try self.go(t, origin ++ "/b.html", "/b.html");
         try testing.expectEqual(@as(usize, 1), self.cached());
-        try self.longStep(activeRealm(t.bc) orelse return error.NoRealm, "act('" ++ act ++ "')", act_turns);
+        try self.longStep(activeRealm(t.bc) orelse return error.NoRealm, "act('" ++ act ++ "')");
         // Turn the loop a while: what reached the worker waits.
         for (0..20) |_| _ = try self.browser.runEventLoopBlocking(10);
         try testing.expectEqual(@as(usize, 1), self.cached());
@@ -375,7 +375,7 @@ test "bfw2: a kept page's shared worker keeps no newer version waiting; shown ag
     defer fixture.stop();
     const t = try fixture.tab();
     // act('activate') finishes only once sw2.js is activated.
-    try fixture.keepAndAct(t, "controlled", "activate", 1000);
+    try fixture.keepAndAct(t, "controlled", "activate");
     try fixture.backAndExpect(t, "{\"events\":\"controllerchange:sw2.js\",\"controller\":\"sw2.js\",\"ping\":\"sw2\"}");
 }
 
@@ -383,7 +383,7 @@ test "bfw2: a kept page's shared worker whose registration is unregistered: clea
     const fixture = try Fixture.start();
     defer fixture.stop();
     const t = try fixture.tab();
-    try fixture.keepAndAct(t, "controlled", "unregister", 1000);
+    try fixture.keepAndAct(t, "controlled", "unregister");
     try fixture.backAndExpect(t, "{\"events\":\"controllerchange:none\",\"controller\":\"none\",\"ping\":\"net\"}");
 }
 
@@ -391,7 +391,7 @@ test "bfw2: a kept page's shared worker that its service worker claims stays kep
     const fixture = try Fixture.start();
     defer fixture.stop();
     const t = try fixture.tab();
-    try fixture.keepAndAct(t, "claim", "claim", 1000);
+    try fixture.keepAndAct(t, "claim", "claim");
     try fixture.backAndExpect(t, "{\"events\":\"controllerchange:sw.js\",\"controller\":\"sw.js\",\"ping\":\"sw1\"}");
 }
 
@@ -399,7 +399,7 @@ test "bfw2: a kept page's shared worker that its service worker posts messages t
     const fixture = try Fixture.start();
     defer fixture.stop();
     const t = try fixture.tab();
-    try fixture.keepAndAct(t, "post", "post", 1000);
+    try fixture.keepAndAct(t, "post", "post");
     try fixture.backAndExpect(t, "{\"events\":\"message:m0,message:m1\",\"controller\":\"sw.js\",\"ping\":\"sw1\"}");
 }
 
@@ -407,7 +407,7 @@ test "bfw2: a dedicated worker a kept shared worker made is kept with it: a newe
     const fixture = try Fixture.start();
     defer fixture.stop();
     const t = try fixture.tab();
-    try fixture.keepAndAct(t, "nested", "activate", 1000);
+    try fixture.keepAndAct(t, "nested", "activate");
     try fixture.backAndExpect(t, "{\"events\":\"controllerchange:sw2.js\",\"controller\":\"sw2.js\",\"ping\":\"sw2\"," ++
         "\"nested\":{\"events\":\"controllerchange:sw2.js\",\"controller\":\"sw2.js\",\"ping\":\"sw2\"}}");
 }
@@ -416,7 +416,7 @@ test "bfw2: a shared worker that a shown page also owns runs: it is claimed and 
     const fixture = try Fixture.start();
     defer fixture.stop();
     const t = try fixture.tab();
-    try fixture.keepAndAct(t, "claim", "mixed", 1000);
+    try fixture.keepAndAct(t, "claim", "mixed");
     try fixture.backAndExpect(t, "{\"events\":\"controllerchange:sw.js\",\"controller\":\"sw.js\",\"ping\":\"sw1\"}");
 }
 
@@ -426,6 +426,6 @@ test "bfw2: a kept page's shared worker in its extended lifetime is not kept unt
     const t = try fixture.tab();
     // The extended lifetime shared worker timeout is 10 s
     // (SharedWorkerManager.extended_lifetime_timeout_ms): allow 20.
-    try fixture.keepAndAct(t, "extended", "extended", 2000);
+    try fixture.keepAndAct(t, "extended", "extended");
     try fixture.backAndExpect(t, "{\"events\":\"controllerchange:sw2.js\",\"controller\":\"sw2.js\",\"ping\":\"sw2\"}");
 }

@@ -12,6 +12,7 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -121,13 +122,13 @@ const Fixture = struct {
     /// `expected`.
     fn step(self: *Fixture, action: []const u8, expected: []const u8) !void {
         testing.allocator.free(try self.eval(action));
-        var turns: usize = 0;
-        while (true) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (true) {
             _ = try self.browser.runEventLoopBlocking(10);
             const shown = try self.eval("look()");
             defer testing.allocator.free(shown);
             if (std.mem.eql(u8, shown, expected)) break;
-            if (turns < 500) continue;
+            if (waiting.on(expected)) continue;
             std.debug.print("after {s}\n", .{action});
             return testing.expectEqualStrings(expected, shown);
         }
@@ -377,8 +378,8 @@ test "a frame's own entries come back with their states, which its first about:b
     // Read at every turn until the frame's document is there: about:blank's
     // state is null, whatever entry the frame is on its way to.
     testing.allocator.free(try fixture.eval("var seen = new Set(); w.history.back()"));
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the frame's document of the entry")) {
         _ = try fixture.browser.runEventLoopBlocking(1);
         testing.allocator.free(try fixture.eval("try { if (w.length) seen.add(w[0].location.href.replace(/^http:..hist.test/, '') + ' ' + w[0].history.state); } catch (e) { seen.add('failed: ' + e); } 0"));
         const shown = try fixture.eval("look()");
@@ -406,22 +407,24 @@ fn unreachablePopup(browser: *Browser) ?*html.BrowsingContext {
 }
 
 /// A popup the host page is not the opener of, which the back/forward cache
-/// keeps: driven and read in its own window.
+/// keeps: driven and read in its own window, once it and its frames have loaded.
+/// A page that is left while a frame of it still loads is not kept, and a frame
+/// that script made takes its steps along then.
 const Popup = struct {
     fn show(f: *Fixture, action: []const u8, expected: []const u8) !void {
         if (unreachablePopup(f.browser)) |bc| {
             const window: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveWindow().?));
             testing.allocator.free(try evaluateIn(window.ctx, action));
         }
-        var turns: usize = 0;
-        while (true) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (true) {
             _ = try f.browser.runEventLoopBlocking(10);
             const bc = unreachablePopup(f.browser) orelse continue;
             const window: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveWindow() orelse continue));
-            const shown = try evaluateIn(window.ctx, "location.pathname + (globalThis.kept || '') + ' ' + Array.from({length: length}, (_, i) => window[i].location.pathname + window[i].location.hash + (window[i].kept || '')).join() + ' ' + history.length + ' ' + document.readyState");
+            const shown = try evaluateIn(window.ctx, "location.pathname + (globalThis.kept || '') + ' ' + Array.from({length: length}, (_, i) => window[i].location.pathname + window[i].location.hash + (window[i].kept || '')).join() + ' ' + history.length + ' ' + (Array.from({length: length}, (_, i) => window[i].document.readyState).find(state => state !== 'complete') || document.readyState)");
             defer testing.allocator.free(shown);
             if (std.mem.eql(u8, shown, expected)) return;
-            if (turns < 500) continue;
+            if (waiting.on(expected)) continue;
             std.debug.print("after {s}\n", .{action});
             return testing.expectEqualStrings(expected, shown);
         }

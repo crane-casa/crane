@@ -22,4 +22,6 @@ The fault was real and simple. Which of `left` and `right` moves a box is its co
    done
    ```
 
+**Recurrence (2026-12-23, GitHub #713)**: The version with `<details>` elements was committed after a launch or two of it had passed. Twenty launches with other seeds failed in eight, all by one cause: a first summary with `display: none` has no box and holds a place all the same, so its going must be told. The repair passed eighteen of nineteen, and the nineteenth had a second cause that no reading had found. So a commit that adds a version, or repairs what one found, says how many launches it passed: twenty at least, with the log.
+
 **Takeaway**: **Count the rounds, not the launches: ten launches with `-Dlaunch-seed=random` are six hundred rounds and take a few minutes.** See also [an incremental layout's cache must remember every input its last layout read](architecture-an-incremental-layouts-cache-must-remember-every-input-its-last-layout-read.md): the offset was one more such input.

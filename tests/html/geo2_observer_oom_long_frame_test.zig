@@ -185,6 +185,7 @@ fn sweep(kind: Kind, rounds: usize) !void {
         // the loop went idle with memory back (GitHub #574).
         var unarmed: usize = 0;
         var round: usize = 0;
+        // counted wait: a round for each allocation that fails.
         while (round < rounds) : (round += 1) {
             // The last round's chain has ended, run out or died: nothing is
             // left to run. A chain that died under out of memory is noticed
@@ -260,7 +261,7 @@ fn leftWaiting(event_loop: *EventLoop) !bool {
     if (event_loop.hasPendingWork()) return error.LoopNeverSettled;
     for (event_loop.frame_clocks.items) |frames| {
         if (frames.timer_id != null or frames.rendering_task != null) continue;
-        if (frames.pending.items.len != 0 or frames.requests.items.len != 0) return true;
+        if (frames.waitingCallbacks() != 0 or frames.requests.items.len != 0) return true;
     }
     return false;
 }

@@ -50,7 +50,8 @@ fn evalNumber(browser: *browser_mod.Browser, script: []const u8) !f64 {
 
 /// Run the loop until `done` (a page expression) is true, at most 5 s.
 fn runUntil(browser: *browser_mod.Browser, done: []const u8) !void {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("try evalNumber(browser, done) != 0")) {
         _ = try browser.runEventLoopBlocking(10);
         if (try evalNumber(browser, done) != 0) return;
     }

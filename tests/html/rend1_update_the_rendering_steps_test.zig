@@ -6,6 +6,7 @@ const dom = @import("dom");
 const interfaces = @import("interfaces");
 const runtime = @import("runtime");
 const testing = std.testing;
+const give_up = @import("give_up");
 const helper = @import("edges_node_holders_helpers.zig");
 
 test "step 9: viewport scroll fires bubbling scroll then scrollend before rAF and deduplicates" {
@@ -130,8 +131,8 @@ fn overlayTransitionKeepsTopLayer() !void {
 
     // Run one rendering frame while the 60s overlay transition is active:
     // computed overlay is still 'auto' and element is rendered, so step 23 must keep it.
-    var spins: usize = 0;
-    while (spins < 50) : (spins += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(frameRan)")) {
         _ = try page.browser.runEventLoopBlocking(25);
         const done = try page.evaluate("String(frameRan)");
         defer testing.allocator.free(done);
@@ -319,8 +320,9 @@ fn frameTimingAndPaintTimingSteps() !void {
     dom.frame_timing.recordTaskStartTime(document, long_start_ns);
     // Period before style-and-layout start must be ignored; a period far in the
     // future (relative ms > style_and_layout_start) must be accumulated.
-    dom.frame_timing.recordStyleOrLayoutPeriod(document, .style, 0.0, 2.0);
-    dom.frame_timing.recordStyleOrLayoutPeriod(document, .style, 1.0e15, 1.0e15 + 3.5);
+    const later: i64 = 1 << 62;
+    dom.frame_timing.recordStyleOrLayoutPeriod(document, .style, 0, 2 * std.time.ns_per_ms);
+    dom.frame_timing.recordStyleOrLayoutPeriod(document, .style, later, later + 3_500_000);
     try page.run("requestAnimationFrame(() => {});");
     try page.settle();
 

@@ -17,6 +17,7 @@
 //! Also what clone() makes of such a body (GitHub #751).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -200,7 +201,8 @@ const Fixture = struct {
         }});
         defer testing.allocator.free(script);
         try page.runScript(script);
-        for (0..3000) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("answer")) {
             const answer = try page.evaluateScriptToString("answer", testing.allocator);
             if (answer.len != 0) return answer;
             testing.allocator.free(answer);
@@ -217,7 +219,8 @@ const Fixture = struct {
 
     /// Turn the loop until the server has seen `n` connections closed on it.
     fn awaitClosed(self: *Fixture, n: u32) !void {
-        for (0..1000) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("self.server.closed.load(.acquire) == n")) {
             if (self.server.closed.load(.acquire) == n) return;
             _ = try self.browser.runEventLoopBlocking(5);
         }
@@ -507,7 +510,8 @@ test "fetch739: a Browser that ends with the transfers of collected Responses un
         break :blk server;
     };
     defer server.stop();
-    for (0..5000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("server.closed.load(.acquire) == 2")) {
         if (server.closed.load(.acquire) == 2) return;
         clock.sleep(std.time.ns_per_ms);
     }
@@ -546,7 +550,8 @@ fn popup(browser: *Browser) ?*html.BrowsingContext {
 
 /// Turn the loop until `source` is true in the popup's active document.
 fn awaitInPopup(browser: *Browser, source: []const u8) !runtime.Context {
-    for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (popup(browser)) |bc| if (activeRealm(bc)) |realm| {
             const answer = try evaluateIn(realm, source);
             defer testing.allocator.free(answer);

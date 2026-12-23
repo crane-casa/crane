@@ -683,6 +683,7 @@ pub fn createDOMException(_: Context, _: []const u8, _: []const u8) Error!Owned 
 pub fn createPromise(_: Context) Error!engine.PromiseCapability {
     return error.NotSupported;
 }
+pub fn promiseAnswerComes(_: *engine.PromiseCapability) void {}
 pub fn resolvePromise(_: *engine.PromiseCapability, _: JSValue) Error!void {
     return error.NotSupported;
 }
@@ -841,6 +842,9 @@ pub fn beginNativeFrame(_: *Agent) usize {
     return 0;
 }
 pub fn endNativeFrame(_: *Agent, _: usize) void {}
+pub fn keepInNativeFrame(_: *Instance) bool {
+    return false;
+}
 /// No engine, no collector: nothing to keep.
 /// Nothing to record, so nothing can fail (engine.traceChildChecked).
 pub fn traceChildChecked(_: *Instance, _: *Instance, _: engine.TracedSlot) Error!void {}

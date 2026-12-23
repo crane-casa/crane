@@ -1340,7 +1340,7 @@ pub const BrowserHost = struct {
         // Aborts may reach the agent from now on, until it is retired below,
         // and so may the host's kill (`endPages`).
         if (b.agent) |agent| {
-            self.script_abort.publish(agent, loop.browser_clock);
+            self.script_abort.publish(agent, loop.browser_clock, &loop.tasks_ended);
             self.script_abort.publishKill(&b.agent_host.killed);
         }
         self.scope = b.scope;
@@ -1664,6 +1664,14 @@ pub const BrowserHost = struct {
 /// Runtime.terminateExecution leaves the next evaluate alone,
 /// tmp/probes/hungtab/result-chrome-2.txt).
 ///
+/// The microtasks that a script leaves are a part of it: the checkpoint that
+/// follows a script the abort ended - or was to end, and which returned before
+/// its next interrupt check - runs in the same task, and a loop that one of
+/// them comes to holds the thread as the script would have. So a request that
+/// has met its script stays for the checkpoints of that task (`served`), and
+/// for nothing after it (GitHub #903: the stop was asked for as a function came
+/// to its `await`, a loop came after that, and nothing stopped it).
+///
 /// Inside a microtask checkpoint the interrupt waits instead (`decide`:
 /// `.wait`), and the requester asks again while the request is undecided
 /// (`renewTabAbort`; DevTools' Server.watchAbort). Aborting a microtask
@@ -1709,7 +1717,14 @@ pub const ScriptAbort = struct {
     /// When each of `tabs` was first asked for (`clock`'s monotonic ns).
     /// Under `lock`.
     since: [max_requests]i64 = undefined,
+    /// The task in which each of `tabs` met its script, as `tasks` counts
+    /// them: what is left of the request is the script's microtasks, which run
+    /// in that task. Null: it has met none. Under `lock`.
+    served: [max_requests]?u64 = undefined,
     count: usize = 0,
+    /// How many tasks of the Browser's loop are over (EventLoop.tasks_ended),
+    /// published with the agent and read on the Browser's thread.
+    tasks: ?*const u64 = null,
     /// The agent's host's killed flag (AgentHost.killed), which `kill` sets
     /// before it asks the engine's kill: the Browser's loop reads it at
     /// every task boundary. Published with the agent by a host that may kill
@@ -1747,13 +1762,14 @@ pub const ScriptAbort = struct {
         std.Io.Threaded.mutexUnlock(&self.lock);
     }
 
-    /// The Browser's thread, once its agent exists: the agent, and the
-    /// Browser's clock the bound is measured on.
-    pub fn publish(self: *ScriptAbort, agent: *engine.Agent, clock: platform.BrowserClock) void {
+    /// The Browser's thread, once its agent exists: the agent, the Browser's
+    /// clock the bound is measured on, and its loop's count of ended tasks.
+    pub fn publish(self: *ScriptAbort, agent: *engine.Agent, clock: platform.BrowserClock, tasks: *const u64) void {
         self.acquire();
         defer self.release();
         self.agent = agent;
         self.clock = clock;
+        self.tasks = tasks;
     }
 
     /// The Browser's thread, after `publish`: the agent's host's killed
@@ -1772,6 +1788,7 @@ pub const ScriptAbort = struct {
         self.agent = null;
         self.killed = null;
         self.clock = .real;
+        self.tasks = null;
         self.count = 0;
     }
 
@@ -1804,53 +1821,84 @@ pub const ScriptAbort = struct {
         self.acquire();
         defer self.release();
         const agent = self.agent orelse return false;
-        const known = for (self.tabs[0..self.count]) |t| {
-            if (t == tab) break true;
+        // One still undecided is asked for since then; one that has met its
+        // script is asked for anew.
+        const undecided = for (0..self.count) |i| {
+            if (self.tabs[i] != tab) continue;
+            if (self.served[i] == null) break true;
+            self.remove(i);
+            break false;
         } else false;
-        if (!known) {
+        if (!undecided) {
             // Full (16 tabs asked for at once): the oldest goes.
-            if (self.count == max_requests) {
-                std.mem.copyForwards(u64, self.tabs[0 .. max_requests - 1], self.tabs[1..max_requests]);
-                std.mem.copyForwards(i64, self.since[0 .. max_requests - 1], self.since[1..max_requests]);
-                self.count -= 1;
-            }
+            if (self.count == max_requests) self.remove(0);
             self.tabs[self.count] = tab;
             self.since[self.count] = self.nowNs();
+            self.served[self.count] = null;
             self.count += 1;
         }
         engine.requestInterrupt(agent, callback, data);
         return true;
     }
 
+    /// Request `index` goes, the others in their order. Under `lock`.
+    fn remove(self: *ScriptAbort, index: usize) void {
+        inline for (.{ &self.tabs, &self.since, &self.served }) |list| {
+            std.mem.copyForwards(@TypeOf(list[0]), list[index .. self.count - 1], list[index + 1 .. self.count]);
+        }
+        self.count -= 1;
+    }
+
     /// The Browser's thread, inside the running script whose tab is `tab`
     /// (null: none), a microtask when `in_microtask`: what to do with it, at
-    /// the Browser's clock's now. An abort, or a script of a tab not asked
-    /// for outside a checkpoint, settles every request - one for another tab
-    /// asked for a script that is not running now; a wait keeps them all.
+    /// the Browser's clock's now. An abort leaves of its own request what the
+    /// script's microtasks may need (`served`). Outside a checkpoint it, or a
+    /// script that no request is for, settles every request that has met no
+    /// script: each was for one that is not running now. A wait keeps them
+    /// all.
     pub fn decide(self: *ScriptAbort, agent: *engine.Agent, tab: ?u64, in_microtask: bool) Decision {
         self.acquire();
         defer self.release();
-        if (self.agent != agent or self.count == 0) return .none;
+        if (self.agent != agent) return .none;
+        const task = if (self.tasks) |ended| ended.* else 0;
         const now_ns = self.nowNs();
         var asked_since: ?i64 = null;
-        for (self.tabs[0..self.count], self.since[0..self.count]) |t, since| {
-            if (t == any_tab or (tab != null and t == tab.?)) asked_since = @min(asked_since orelse since, since);
+        var i: usize = 0;
+        while (i < self.count) {
+            const met = self.served[i];
+            if (met != null and met.? != task) {
+                self.remove(i);
+                continue;
+            }
+            if (self.isFor(i, tab) and (met == null or in_microtask)) asked_since = @min(asked_since orelse self.since[i], self.since[i]);
+            i += 1;
         }
-        if (asked_since) |since| {
-            if (in_microtask and now_ns - since < microtask_bound_ns) return .wait;
-            self.count = 0;
-            return .abort;
+        if (self.count == 0) return .none;
+        // In a checkpoint, another tab's microtask too: the asked tab's may
+        // follow in it, before the thread is between tasks again.
+        if (in_microtask and (asked_since == null or now_ns - asked_since.? < microtask_bound_ns)) return .wait;
+        i = 0;
+        while (i < self.count) {
+            if (asked_since != null and self.isFor(i, tab)) {
+                self.served[i] = task;
+            } else if (self.served[i] == null) {
+                self.remove(i);
+                continue;
+            }
+            i += 1;
         }
-        // Another tab's microtask: the asked tab's may follow in the same
-        // checkpoint, before the thread is between tasks again.
-        if (in_microtask) return .wait;
-        self.count = 0;
-        return .none;
+        return if (asked_since != null) .abort else .none;
+    }
+
+    /// Whether request `index` is for a script of `tab`'s. Under `lock`.
+    fn isFor(self: *const ScriptAbort, index: usize, tab: ?u64) bool {
+        const asked = self.tabs[index];
+        return asked == any_tab or (tab != null and asked == tab.?);
     }
 
     /// Any thread: interrupt the agent's script again for `tab`'s request,
-    /// if it is still pending - false, asking nothing, once it was decided
-    /// or settled (`BrowserHost.renewTabAbort`).
+    /// if it is still pending - false, asking nothing, once it was settled
+    /// (`BrowserHost.renewTabAbort`).
     pub fn renew(self: *ScriptAbort, tab: u64, callback: engine.InterruptCallback, data: ?*anyopaque) bool {
         if (comptime engine.capabilities.script_interrupt == .unsupported or engine.capabilities.script_abort == .unsupported) return false;
         self.acquire();
@@ -1883,8 +1931,8 @@ pub const ScriptAbort = struct {
     }
 
     /// Any thread: interrupt the running script again for `tab`'s request
-    /// while it is still undecided (`renew` with this abort's own
-    /// interrupt). False, asking nothing, once it was decided or settled.
+    /// while it is pending (`renew` with this abort's own interrupt). False,
+    /// asking nothing, once it was settled.
     pub fn renewTab(self: *ScriptAbort, tab: u64) bool {
         return self.renew(tab, interrupted, self);
     }

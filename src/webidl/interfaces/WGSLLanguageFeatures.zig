@@ -109,7 +109,7 @@ pub const WGSLLanguageFeatures = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WGSLLanguageFeaturesImpl, "init") and @hasDecl(WGSLLanguageFeaturesImpl, "initOwn")) @compileError("WGSLLanguageFeaturesImpl defines both init and initOwn");
         if (comptime @hasDecl(WGSLLanguageFeaturesImpl, "init")) return WGSLLanguageFeaturesImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WGSLLanguageFeaturesImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

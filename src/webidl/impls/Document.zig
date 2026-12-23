@@ -37,6 +37,7 @@ const Registry = document_state.Registry;
 
 // A node's node document, set through Node's step (dom.node_document).
 const node_document = @import("dom").node_document;
+const node_copy = @import("dom").node_copy;
 const dom_lifecycle = @import("dom").document_lifecycle;
 const same_object = @import("dom").same_object;
 
@@ -535,6 +536,7 @@ fn templateOwnerDocument(document: *runtime.Instance) !*runtime.Instance {
     owner_internal.is_template_owner_document = true;
     try @import("dom").document_internals.setDocumentType(owner, internal.doc_type);
     owner_internal.scripting_enabled = false;
+    (try owner_internal.ensureRareData(owner)).made_for_templates_of = .to(document);
     rare.template_owner_document = owner;
     rare.template_owner_generation = runtime.SlabAllocator.generationOf(owner);
     // The document holds its template contents owner document counted
@@ -4024,22 +4026,46 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
     return range;
 }
 
-// `createRange()`, `createTextNode(data)`, `createComment(data)` and `createDocumentFragment()`, direct members that make their
-// answer (codegen direct_members.zig): the steps run no script.
+// `createRange()`, `createEvent(interface)`, `createTextNode(data)`, `createComment(data)` and `createDocumentFragment()`, direct
+// members that make their answer (codegen direct_members.zig): the steps run no script. The three nodes are born with their
+// document (dom.node_copy.newIn) where nobody is told of each new one, and else made by the member's own steps.
 
 pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.Instance {
     return call_createRange(@constCast(document.instance())) catch error.AskGeneric;
 }
 
+// `createTreeWalker(root, whatToShow)` and `createNodeIterator(root, whatToShow)`, of a call that gives no filter.
+
+pub fn direct_createTreeWalker(document: *const NodeBase, root: *NodeBase, what_to_show: ?u32, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
+    return call_createTreeWalker(@constCast(document.instance()), root.instance(), shownBy(what_to_show), .notPassed()) catch error.AskGeneric;
+}
+
+pub fn direct_createNodeIterator(document: *const NodeBase, root: *NodeBase, what_to_show: ?u32, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
+    return call_createNodeIterator(@constCast(document.instance()), root.instance(), shownBy(what_to_show), .notPassed()) catch error.AskGeneric;
+}
+
+inline fn shownBy(what_to_show: ?u32) webidl.Opt(u32) {
+    return if (what_to_show) |given| .passed(given) else .notPassed();
+}
+
+pub fn direct_createEvent(document: *const NodeBase, interface: *@import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    return call_createEvent(@constCast(document.instance()), .initInterned(interface.bytes())) catch error.AskGeneric;
+}
+
 pub fn direct_createTextNode(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
-    return madeNode(call_createTextNode(@constCast(document.instance()), .initInterned(data.bytes())));
+    const string = data.bytes();
+    if (node_copy.newIn(interfaces.Text, @constCast(document), .{ .data = string })) |text| return text;
+    return madeNode(call_createTextNode(@constCast(document.instance()), .initInterned(string)));
 }
 
 pub fn direct_createComment(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
-    return madeNode(call_createComment(@constCast(document.instance()), .initInterned(data.bytes())));
+    const string = data.bytes();
+    if (node_copy.newIn(interfaces.Comment, @constCast(document), .{ .data = string })) |comment| return comment;
+    return madeNode(call_createComment(@constCast(document.instance()), .initInterned(string)));
 }
 
 pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric}!*NodeBase {
+    if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| return fragment;
     return madeNode(call_createDocumentFragment(@constCast(document.instance())));
 }
 
@@ -6591,6 +6617,36 @@ pub fn call_requestStorageAccess(instance: *runtime.Instance) anyerror!runtime.J
     return error.NotImplemented;
 }
 
+/// `document.createElementNS(namespace, name)`, answered from the call's own words (engines/v8 direct_members.zig), as
+/// `direct_createElement`: another element of a name of HTML's, SVG's or MathML's that this document prepared one of. A name of HTML's is
+/// prepared in an HTML document alone, where `createElement` makes the same element of it.
+pub inline fn direct_createElementNS(document: *const NodeBase, place: @import("dom").CallText.ElementPlace) error{AskGeneric}!*NodeBase {
+    return @import("dom").prepared_elements.make(document, @backingInt(place)) orelse error.AskGeneric;
+}
+
+/// `createElementNS` of a name that is HTML's, SVG's or MathML's exactly as written, with no options; null for any other, whose steps have more
+/// to ask, and for one of HTML's in a document that is not HTML.
+fn createKnownElementNS(instance: *runtime.Instance, namespace: []const u8, local_name: []const u8) !?*runtime.Instance {
+    const prepared_elements = @import("dom").prepared_elements;
+    const creation = @import("html").custom_element_creation;
+    switch (@import("dom").element_name.namespaceOf(namespace)) {
+        .html => {
+            const internal = getInternal(instance) orelse return null;
+            if (internal.doc_type != .html) return null;
+            const place = prepared_elements.placeIn(.html, local_name) orelse return null;
+            if (nodeOf(instance)) |document| if (prepared_elements.make(document, @backingInt(place))) |element| return element.instance();
+            return try creation.createKnownHtml(instance, creation.knownHtmlTag(local_name) orelse return null, local_name);
+        },
+        inline .svg, .mathml => |which| {
+            const tabled = @field(@import("dom").CallText.Tabled, @tagName(which));
+            const place = prepared_elements.placeIn(tabled, local_name) orelse return null;
+            if (nodeOf(instance)) |document| if (prepared_elements.make(document, @backingInt(place))) |element| return element.instance();
+            return try creation.createKnownForeign(instance, tabled, local_name, place);
+        },
+        else => return null,
+    }
+}
+
 /// Operation: createElementNS
 /// DOM §4.6 - Creates an element in the given namespace
 /// Spec: https://dom.spec.whatwg.org/#dom-document-createelementns
@@ -6606,6 +6662,10 @@ pub fn call_createElementNS(instance: *runtime.Instance, namespace: ?runtime.DOM
     if (instance.ctx.engineGone()) return error.InvalidStateError;
     const realm = instance.ctx;
     const allocator = realm.allocator;
+
+    // The names the three namespaces define, as they are: made as the document's last one of the name was, or by the steps those names leave
+    // (createElement does the same).
+    if (!options.was_passed) if (namespace) |given| if (try createKnownElementNS(instance, given.asSlice(), qualifiedName.asSlice())) |element| return element;
 
     // DOM 4.5 "internal createElementNS steps" step 1: "Let (namespace,
     // prefix, localName) be the result of validating and extracting namespace
@@ -6658,10 +6718,8 @@ pub fn call_createNodeIterator(instance: *runtime.Instance, root: *runtime.Insta
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     // Removal runs pre-removing steps for iterators whose root's node
     // document is the removed node's document, even across factory documents.
-    const root_document = if (try interfaces.Node.get_nodeType(root) == interfaces.Node.get_DOCUMENT_NODE())
-        root
-    else
-        (try interfaces.Node.get_ownerDocument(root)) orelse return error.InvalidStateError;
+    const root_node = @import("dom").instance_bridge.getNodeBase(root) orelse return error.InvalidStateError;
+    const root_document = (root_node.getNodeDocument() orelse return error.InvalidStateError).instance();
     // The filter argument, BORROWED for the call: the iterator keeps its own.
     const filter_value: ?runtime.BorrowedCallbackInterface = if (filter.was_passed) filter.value else null;
 

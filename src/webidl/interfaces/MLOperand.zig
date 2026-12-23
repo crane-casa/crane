@@ -121,7 +121,7 @@ pub const MLOperand = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MLOperandImpl, "init") and @hasDecl(MLOperandImpl, "initOwn")) @compileError("MLOperandImpl defines both init and initOwn");
         if (comptime @hasDecl(MLOperandImpl, "init")) return MLOperandImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MLOperandImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -442,7 +442,7 @@ pub const MLGraphBuilder = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MLGraphBuilderImpl, "init") and @hasDecl(MLGraphBuilderImpl, "initOwn")) @compileError("MLGraphBuilderImpl defines both init and initOwn");
         if (comptime @hasDecl(MLGraphBuilderImpl, "init")) return MLGraphBuilderImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MLGraphBuilderImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
@@ -1302,11 +1302,15 @@ pub const MLGraphBuilder = struct {
         .{ "call_gru", 0b11000 },
         .{ "call_argMin", 0b10 },
         .{ "call_softmax", 0b10 },
+        .{ "call_expand", 0b10 },
+        .{ "call_reshape", 0b10 },
+        .{ "call_slice", 0b110 },
         .{ "call_lstmCell", 0b100000 },
         .{ "call_lstm", 0b11000 },
         .{ "call_gruCell", 0b10000 },
         .{ "call_concat", 0b10 },
         .{ "call_argMax", 0b10 },
+        .{ "call_pad", 0b110 },
     };
 
     /// WebIDL: operations whose return type is a promise - an exception in

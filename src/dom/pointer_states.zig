@@ -77,6 +77,8 @@ pub fn set(document: *runtime.Instance, state: State, element: ?*runtime.Instanc
     const impl = implementation.get() orelse return;
     if (element) |e| markDesignation(document, e);
     impl.set(document, state, element);
+    // The styles that `:hover` and `:active` choose may be others now.
+    @import("update_the_rendering.zig").changed(document);
 }
 
 /// `element` is named by a designation of `document`, or by a pointer capture: what dom.focused_area
