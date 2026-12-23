@@ -281,8 +281,13 @@ pub const DeclarationBlock = struct {
     }
 
     /// Whether a plain text declares what its token stream does: the same
-    /// names, values and importance, in the same order.
-    fn declaresAsTokens(allocator: Allocator, plain: rules.PlainDeclarations) Allocator.Error!bool {
+    /// names, values and importance, in the same order. In memory of its own
+    /// where that is enough, so that what a page allocates for its styles is
+    /// the same in every build and a test can count it.
+    fn declaresAsTokens(general: Allocator, plain: rules.PlainDeclarations) Allocator.Error!bool {
+        var room: [16 * 1024]u8 = undefined;
+        var room_first: std.heap.BufferFirstAllocator = .init(&room, general);
+        const allocator = room_first.allocator();
         const parsed = try rules.parseDeclarationList(allocator, plain.text);
         defer rules.freeDeclarationList(allocator, parsed);
         var declarations = plain;

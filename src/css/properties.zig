@@ -2245,8 +2245,12 @@ fn containsUnsupportedToken(text: []const u8, content_functions: bool, user_agen
 }
 
 /// Debug: what one look said of `text` is what each question's own walk over
-/// its tokens says.
-fn checkPlainText(allocator: Allocator, text: []const u8, content_functions: bool, plain: value_text.Plain) Allocator.Error!void {
+/// its tokens says. In memory of its own where that is enough, as
+/// DeclarationBlock.declaresAsTokens.
+fn checkPlainText(general: Allocator, text: []const u8, content_functions: bool, plain: value_text.Plain) Allocator.Error!void {
+    var room: [4096]u8 = undefined;
+    var room_first: std.heap.BufferFirstAllocator = .init(&room, general);
+    const allocator = room_first.allocator();
     const whole = try @import("substitution.zig").closeAtEof(allocator, text);
     defer allocator.free(whole);
     var functions = FunctionFlags{};
