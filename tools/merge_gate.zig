@@ -1918,10 +1918,12 @@ fn gateShape(arena: Allocator, log: RemoteLog, inv: Invocation, kind: NativeKind
 
 /// Why a crane-release build is no release smoke, or null: built on macOS
 /// as published - `-Dcpu=apple_m1` (the published macOS binaries' CPU, never
-/// the build host's), never the ReleaseFast build - and the build's crane (or
+/// the build host's), never the ReleaseFast build or a counting console - and the build's crane (or
 /// a copy a `cp` made of it after the build) run on the smoke page
 /// (`isSmokeRun`).
 fn smokeShape(log: RemoteLog, inv: Invocation, crane_runs: u32) ?[]const u8 {
+    if (inv.hasArg("-Dcounting-console") or inv.hasArg("-Dcounting-console=true"))
+        return "-Dcounting-console builds a counting console, for a lane's own counts (GitHub #805), never the published crane";
     if (log.os == null or log.os.? != .macos) return "not built on macOS";
     if (!inv.hasArg("-Dcpu=apple_m1")) return "the release crane was not built as published: no -Dcpu=apple_m1";
     if (inv.hasArg("-Dwpt-runner-release-fast") or inv.hasArg("-Dwpt-runner-release-fast=true"))
@@ -3429,6 +3431,8 @@ pub const CostRun = struct {
     second_read_rule: bool = false,
     /// window.log has a `== SECOND READ` line: the second read ran.
     second_read_logged: bool = false,
+    /// window.log's first line that names a counting console (GitHub #805).
+    counting: ?Found = null,
     /// The report's near-bar section (`SecondRead`): every row read twice.
     second: []const SecondRead = &.{},
     /// WINDOW's `verdict=confirm` (GitHub #692): the speed tripwire's
@@ -3520,12 +3524,18 @@ pub fn memoryWithin(line: []const u8) bool {
     return mem.eql(u8, line, "VERDICT: within the bar") or mem.startsWith(u8, line, "VERDICT: within the bar on memory;");
 }
 
+/// What a build made to count a lane's own work calls itself, in its
+/// crane.modes, its BUILD_INFO and so in what a window prints of it
+/// (tests/wpt_runner/build_mode.zig `counting_console_name`, GitHub #805).
+const counting_console = "counting console";
+
 pub fn parseWindowLog(run: *CostRun, text: []const u8) void {
     var n: usize = 1;
     var lines = mem.splitScalar(u8, text, '\n');
     while (lines.next()) |raw| : (n += 1) {
         const l = mem.trimEnd(u8, raw, "\r");
         if (mem.startsWith(u8, l, "== SECOND READ")) run.second_read_logged = true;
+        if (run.counting == null and mem.indexOf(u8, l, counting_console) != null) run.counting = .{ .line_no = n, .line = l };
         if (mem.indexOf(u8, l, "WINDOW END ")) |at| {
             run.end = .{ .line_no = n, .line = l[at..] };
             run.exit = if (numberAfter(l, ": exit ")) |e| @intCast(@min(e, 255)) else null;
@@ -7988,6 +7998,7 @@ fn costRunProblem(arena: Allocator, ctx: *Context, git: Git, opts: Options, run:
     if (run.verdict == null) return "no VERDICT line";
     if (run.tip.len == 0) return "no WINDOW file naming the tip";
     if (run.exit) |e| if (e > 1) return try std.fmt.allocPrint(arena, "perf_bench window exited {d}: no verdict", .{e});
+    if (run.counting) |c| return try std.fmt.allocPrint(arena, "a side of it is a counting console ({s}/window.log:{d}), a lane's own count and never a cost pair: pair two release consoles", .{ run.dir, c.line_no });
     // Never a train's (the user's ruling of 2026-12-21, "share the
     // comparisons"; lane train2): a cost row must be attributable to one
     // lane's diff, and a train's tip holds several.
@@ -9471,6 +9482,15 @@ test "the smoke: the release crane built as published on macOS, its dump of the 
         try testing.expect(items[0].shape != null);
     }
 
+    // A counting console (GitHub #805) counts a lane's own work; it is never
+    // the crane that ships.
+    for ([_][]const u8{ "-Dcounting-console", "-Dcounting-console=true" }) |counting| {
+        const cmd = try std.fmt.allocPrint(ar, "zig build crane-release -j2 -Dcpu=apple_m1 {s} --summary line && ./zig-out/bin/crane --dump-dom '{s}'", .{ counting, smoke_url });
+        const items = try itemsOf(ar, try remoteLogRt(ar, at, "macos", cmd, smoke_body, "0"));
+        try testing.expect(mem.indexOf(u8, items[0].problem orelse return error.TestUnexpectedResult, "counting console") != null);
+        try testing.expect(items[0].shape != null);
+    }
+
     // The line, exactly, after the build: nothing else is the page's dump.
     for ([_][]const u8{
         "Build Summary: 5/5 steps succeeded\nUncaught TypeError: Cannot set properties of null\n",
@@ -10250,6 +10270,22 @@ test "the check: everything at the lane's last tree before a docs commit and mai
     try testing.expect(reportHas(&report, "OK ruling lane1-1", "/css/p.html :: b"));
     try testing.expect(reportHas(&report, "OK A/B losses counted here", "1 file(s) lost or newly blocking; 2 subtest(s)"));
     try testing.expect(reportHas(&report, "OK cost pair", "src/dom/a.zig"));
+}
+
+test "the check: a window that names a counting console is no cost pair (#805)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    const files = try ar.dupe(EvidenceFile, try evidenceFiles(ar, sha_a));
+    for (files) |*f| if (mem.eql(u8, f.path, "cost/window.log")) {
+        f.text = "perf_bench: tip /w/tip: host=linux-2 kind=counting console v8=15.7.112.43 commit=" ++ sha_a ++ "\nWINDOW END 9:00 PM ET -> /w: exit 0 (within)\n";
+    };
+    const ev = try readEvidence(ar, files);
+    const report = try check(ar, g.git(), .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" }, ev, held_text, .{ .hot = "src/dom/**\twhy\n" });
+    try testing.expect(reportHas(&report, "MISSING cost pair", "counting console"));
+    try testing.expect(!reportHas(&report, "OK cost pair", ""));
 }
 
 test "the check: a subtest loss without a ruling, an unknown ruling id, a lane change after the evidence" {
