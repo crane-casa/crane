@@ -259,6 +259,12 @@ pub const Sensor = struct {
         return try SensorImpl.call_stop(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onreading = event_handlers.directSetter("onreading", @hasDecl(SensorImpl, "set_onreading"));
+    pub const direct_set_onactivate = event_handlers.directSetter("onactivate", @hasDecl(SensorImpl, "set_onactivate"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(SensorImpl, "set_onerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onreading", "set_onactivate", "set_onerror" };
 

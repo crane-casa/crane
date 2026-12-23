@@ -677,6 +677,31 @@ pub const HTMLBodyElement = struct {
     pub const direct_set_bgColor = reflection.directSetter(runtime.DOMString, .{ .name = "bgcolor" }, @hasDecl(HTMLBodyElementImpl, "set_bgColor"));
     pub const direct_set_background = reflection.directSetter(runtime.DOMString, .{ .name = "background" }, @hasDecl(HTMLBodyElementImpl, "set_background"));
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onorientationchange = event_handlers.directSetter("onorientationchange", @hasDecl(HTMLBodyElementImpl, "set_onorientationchange"));
+    pub const direct_set_onafterprint = mixins.WindowEventHandlers.direct_set_onafterprint;
+    pub const direct_set_onbeforeprint = mixins.WindowEventHandlers.direct_set_onbeforeprint;
+    pub const direct_set_onbeforeunload = mixins.WindowEventHandlers.direct_set_onbeforeunload;
+    pub const direct_set_onhashchange = mixins.WindowEventHandlers.direct_set_onhashchange;
+    pub const direct_set_onlanguagechange = mixins.WindowEventHandlers.direct_set_onlanguagechange;
+    pub const direct_set_onmessage = mixins.WindowEventHandlers.direct_set_onmessage;
+    pub const direct_set_onmessageerror = mixins.WindowEventHandlers.direct_set_onmessageerror;
+    pub const direct_set_onoffline = mixins.WindowEventHandlers.direct_set_onoffline;
+    pub const direct_set_ononline = mixins.WindowEventHandlers.direct_set_ononline;
+    pub const direct_set_onpagehide = mixins.WindowEventHandlers.direct_set_onpagehide;
+    pub const direct_set_onpagereveal = mixins.WindowEventHandlers.direct_set_onpagereveal;
+    pub const direct_set_onpageshow = mixins.WindowEventHandlers.direct_set_onpageshow;
+    pub const direct_set_onpageswap = mixins.WindowEventHandlers.direct_set_onpageswap;
+    pub const direct_set_onpopstate = mixins.WindowEventHandlers.direct_set_onpopstate;
+    pub const direct_set_onrejectionhandled = mixins.WindowEventHandlers.direct_set_onrejectionhandled;
+    pub const direct_set_onstorage = mixins.WindowEventHandlers.direct_set_onstorage;
+    pub const direct_set_onunhandledrejection = mixins.WindowEventHandlers.direct_set_onunhandledrejection;
+    pub const direct_set_onunload = mixins.WindowEventHandlers.direct_set_onunload;
+    pub const direct_set_ongamepadconnected = mixins.WindowEventHandlers.direct_set_ongamepadconnected;
+    pub const direct_set_ongamepaddisconnected = mixins.WindowEventHandlers.direct_set_ongamepaddisconnected;
+    pub const direct_set_onportalactivate = mixins.WindowEventHandlers.direct_set_onportalactivate;
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

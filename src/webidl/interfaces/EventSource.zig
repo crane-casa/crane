@@ -303,6 +303,12 @@ pub const EventSource = struct {
         return try EventSourceImpl.call_close(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onopen = event_handlers.directSetter("onopen", @hasDecl(EventSourceImpl, "set_onopen"));
+    pub const direct_set_onmessage = event_handlers.directSetter("onmessage", @hasDecl(EventSourceImpl, "set_onmessage"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(EventSourceImpl, "set_onerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onopen", "set_onmessage", "set_onerror" };
 

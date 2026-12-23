@@ -2083,6 +2083,11 @@ pub const Element = struct {
     pub const direct_set_ariaValueNow = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueNow")) mixins.ARIAMixin.direct_set_ariaValueNow else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuenow" }, false);
     pub const direct_set_ariaValueText = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueText")) mixins.ARIAMixin.direct_set_ariaValueText else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuetext" }, false);
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onfullscreenchange = event_handlers.directSetter("onfullscreenchange", @hasDecl(ElementImpl, "set_onfullscreenchange"));
+    pub const direct_set_onfullscreenerror = event_handlers.directSetter("onfullscreenerror", @hasDecl(ElementImpl, "set_onfullscreenerror"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

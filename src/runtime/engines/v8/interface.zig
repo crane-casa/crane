@@ -8924,6 +8924,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // direct member (direct_members.zig); any other from its
                     // first step.
                     if (comptime direct) if (direct_members.write(Interface, .any, @field(Interface, direct_members.declarationName(setter_name_param)), .declared, info)) return;
+                    if (comptime handler) |setter| if (direct_members.setHandler(info, &setter, &implementsInterface)) return;
                     return generic(info);
                 }
 
@@ -8936,12 +8937,22 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// keeps a setter off this path.
                 const direct = blk: {
                     if (!@hasDecl(Interface, direct_members.declarationName(setter_name_param))) break :blk false;
-                    // An attribute that reflects, whose setter has no direct half (dom.reflection.directSetter).
-                    if (@TypeOf(@field(Interface, direct_members.declarationName(setter_name_param))) == void) break :blk false;
+                    // An attribute that reflects, whose setter has no direct half (dom.reflection.directSetter), or an event handler.
+                    const declared = @TypeOf(@field(Interface, direct_members.declarationName(setter_name_param)));
+                    if (declared == void or declared == HandlerSetter) break :blk false;
                     // [LegacyNullToEmptyString]'s null is no String, which alone the direct path takes.
                     if (is_global_interface or plumbing.checks_receiver or plumbing.lenient_this or plumbing.window_access != null)
                         @compileError(interface_name ++ "." ++ setter_name_param ++ ": a direct member must have no step of the generic callback's");
                     break :blk true;
+                };
+
+                const HandlerSetter = @import("dom").event_handlers.DirectSetter;
+
+                /// The attribute is an event handler that the impl has no setter for (dom.event_handlers.directSetter).
+                const handler: ?HandlerSetter = blk: {
+                    const declared = direct_members.declarationName(setter_name_param);
+                    if (!@hasDecl(Interface, declared) or @TypeOf(@field(Interface, declared)) != HandlerSetter) break :blk null;
+                    break :blk @field(Interface, declared);
                 };
 
                 const zig_setter = @field(Interface, setter_name_param);

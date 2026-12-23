@@ -293,6 +293,11 @@ pub const OffscreenCanvas = struct {
         return try OffscreenCanvasImpl.call_convertToBlob(instance, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_oncontextlost = event_handlers.directSetter("oncontextlost", @hasDecl(OffscreenCanvasImpl, "set_oncontextlost"));
+    pub const direct_set_oncontextrestored = event_handlers.directSetter("oncontextrestored", @hasDecl(OffscreenCanvasImpl, "set_oncontextrestored"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_oncontextlost", "set_oncontextrestored" };
 

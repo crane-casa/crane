@@ -284,6 +284,12 @@ pub const FontFaceSet = struct {
         return try FontFaceSetImpl.call_add(instance, font);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onloading = event_handlers.directSetter("onloading", @hasDecl(FontFaceSetImpl, "set_onloading"));
+    pub const direct_set_onloadingdone = event_handlers.directSetter("onloadingdone", @hasDecl(FontFaceSetImpl, "set_onloadingdone"));
+    pub const direct_set_onloadingerror = event_handlers.directSetter("onloadingerror", @hasDecl(FontFaceSetImpl, "set_onloadingerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onloading", "set_onloadingdone", "set_onloadingerror" };
 

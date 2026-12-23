@@ -1009,6 +1009,54 @@ pub noinline fn answerNoHandler(info: *const ffi.FunctionCallbackInfo) bool {
     return true;
 }
 
+/// Set the event handler that `setter` is of the attribute of, of the object the call `info` is of, to the call's argument (HTML
+/// 8.1.8.1). One function for all of them, a hundred attributes of each interface: `implements` says whether an object is of the
+/// attribute's. False with nothing done for a receiver that is neither its main world's wrapper nor the global object of the realm the
+/// call runs in, and for a handler that dom.event_handlers leaves to the generic callback.
+///
+/// The value's conversion runs no script: an object is the handler, and any other value is null ([LegacyTreatNonObjectAsNull]). The
+/// function is lent from the call's frame, as a listener's is (`answerListener`).
+pub noinline fn setHandler(info: *const ffi.FunctionCallbackInfo, setter: *const dom.event_handlers.DirectSetter, implements: *const fn (*const runtime.Instance) bool) bool {
+    // A test gives every write to the generic callback, to compare with what that does.
+    if (!dom.node_steps.directWritesNow()) return false;
+    const isolate = layout.isolateOf(info);
+    const teardown = teardownQueue(isolate) orelse return false;
+    const target = eventTarget(isolate, info) catch return false;
+    if (layout.argumentCount(info) == 0 or !implements(target)) return false;
+    var word: usize = undefined;
+    const handler: dom.event_handlers.HandlerValue = if (ffi.v8_FunctionCallbackInfo_ArgumentIsObject(info, 0))
+        .{ .function = .{ .handle = .{ .ptr = @ptrCast(layout.argumentHandle(info, 0, &word)) } }, .owner = .frame }
+    else
+        null;
+    // Past the call the word names nothing (interface.endBorrowedCallback).
+    defer if (comptime checks) {
+        word = 0;
+    };
+    setter.set(target, handler) catch return false;
+    if (comptime checks) {
+        protocol_agents.countReadPath(isolate, "callback_frame_reads");
+        protocol_agents.countReadPath(isolate, "direct_member_calls");
+    }
+    leaveWriter(isolate, teardown);
+    return true;
+}
+
+/// The object `this` is, of any interface: a node or another object by its main-world wrapper, or the global object of the realm the
+/// call runs in, where no isolated world has a global of its own for it.
+fn eventTarget(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!*runtime.Instance {
+    switch (layout.receiverWrapped(isolate, info)) {
+        .node => |slot| return @constCast((try nodeOfSlot(slot orelse return error.AskGeneric)).instance()),
+        .object => |link| {
+            const instance = try instanceOfLink(link);
+            return if (isMainWorlds(link, instance)) @constCast(instance) else error.AskGeneric;
+        },
+        .none => {
+            const instance = context_manager.currentGlobalObject(info) orelse return error.AskGeneric;
+            return if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) error.AskGeneric else instance;
+        },
+    }
+}
+
 /// The node an isolated world's wrapper names, for a fast call, which has no callback to leave with a jump to. Out of line.
 noinline fn elsewhere(link: layout.PlatformLink) ?*const NodeBase {
     return world_members.nodeOf(link);

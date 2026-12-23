@@ -221,6 +221,10 @@ pub const ScreenOrientation = struct {
         return try ScreenOrientationImpl.call_lock(instance, orientation);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onchange = event_handlers.directSetter("onchange", @hasDecl(ScreenOrientationImpl, "set_onchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onchange"};
 

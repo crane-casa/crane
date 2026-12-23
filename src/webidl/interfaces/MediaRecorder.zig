@@ -391,6 +391,15 @@ pub const MediaRecorder = struct {
         return try MediaRecorderImpl.call_requestData(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onstart = event_handlers.directSetter("onstart", @hasDecl(MediaRecorderImpl, "set_onstart"));
+    pub const direct_set_onstop = event_handlers.directSetter("onstop", @hasDecl(MediaRecorderImpl, "set_onstop"));
+    pub const direct_set_ondataavailable = event_handlers.directSetter("ondataavailable", @hasDecl(MediaRecorderImpl, "set_ondataavailable"));
+    pub const direct_set_onpause = event_handlers.directSetter("onpause", @hasDecl(MediaRecorderImpl, "set_onpause"));
+    pub const direct_set_onresume = event_handlers.directSetter("onresume", @hasDecl(MediaRecorderImpl, "set_onresume"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(MediaRecorderImpl, "set_onerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onstart", "set_onstop", "set_ondataavailable", "set_onpause", "set_onresume", "set_onerror" };
 

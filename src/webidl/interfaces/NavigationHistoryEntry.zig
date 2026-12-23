@@ -235,6 +235,10 @@ pub const NavigationHistoryEntry = struct {
         return try NavigationHistoryEntryImpl.call_getState(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_ondispose = event_handlers.directSetter("ondispose", @hasDecl(NavigationHistoryEntryImpl, "set_ondispose"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_ondispose"};
 

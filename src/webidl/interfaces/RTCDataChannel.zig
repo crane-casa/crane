@@ -430,6 +430,15 @@ pub const RTCDataChannel = struct {
         } },
     };
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onopen = event_handlers.directSetter("onopen", @hasDecl(RTCDataChannelImpl, "set_onopen"));
+    pub const direct_set_onbufferedamountlow = event_handlers.directSetter("onbufferedamountlow", @hasDecl(RTCDataChannelImpl, "set_onbufferedamountlow"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(RTCDataChannelImpl, "set_onerror"));
+    pub const direct_set_onclosing = event_handlers.directSetter("onclosing", @hasDecl(RTCDataChannelImpl, "set_onclosing"));
+    pub const direct_set_onclose = event_handlers.directSetter("onclose", @hasDecl(RTCDataChannelImpl, "set_onclose"));
+    pub const direct_set_onmessage = event_handlers.directSetter("onmessage", @hasDecl(RTCDataChannelImpl, "set_onmessage"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onopen", "set_onbufferedamountlow", "set_onerror", "set_onclosing", "set_onclose", "set_onmessage" };
 

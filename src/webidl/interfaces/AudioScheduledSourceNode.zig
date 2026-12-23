@@ -217,6 +217,10 @@ pub const AudioScheduledSourceNode = struct {
         return try AudioScheduledSourceNodeImpl.call_stop(instance, when);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onended = event_handlers.directSetter("onended", @hasDecl(AudioScheduledSourceNodeImpl, "set_onended"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onended"};
 

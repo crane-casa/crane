@@ -93,6 +93,10 @@ pub const ActivationBlockersMixin = struct {
         try event_handlers.setValue(EventHandler, instance, "onvalidationstatuschange", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onvalidationstatuschange = event_handlers.directSetter("onvalidationstatuschange", @hasDecl(ActivationBlockersMixinImpl, "set_onvalidationstatuschange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onvalidationstatuschange"};
 

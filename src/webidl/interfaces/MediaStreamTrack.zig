@@ -438,6 +438,15 @@ pub const MediaStreamTrack = struct {
         return try MediaStreamTrackImpl.call_getConstraints(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onmute = event_handlers.directSetter("onmute", @hasDecl(MediaStreamTrackImpl, "set_onmute"));
+    pub const direct_set_onunmute = event_handlers.directSetter("onunmute", @hasDecl(MediaStreamTrackImpl, "set_onunmute"));
+    pub const direct_set_onended = event_handlers.directSetter("onended", @hasDecl(MediaStreamTrackImpl, "set_onended"));
+    pub const direct_set_oncapturehandlechange = event_handlers.directSetter("oncapturehandlechange", @hasDecl(MediaStreamTrackImpl, "set_oncapturehandlechange"));
+    pub const direct_set_onconfigurationchange = event_handlers.directSetter("onconfigurationchange", @hasDecl(MediaStreamTrackImpl, "set_onconfigurationchange"));
+    pub const direct_set_onisolationchange = event_handlers.directSetter("onisolationchange", @hasDecl(MediaStreamTrackImpl, "set_onisolationchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onmute", "set_onunmute", "set_onended", "set_oncapturehandlechange", "set_onconfigurationchange", "set_onisolationchange" };
 

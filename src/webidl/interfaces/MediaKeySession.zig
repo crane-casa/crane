@@ -279,6 +279,11 @@ pub const MediaKeySession = struct {
         return try MediaKeySessionImpl.call_generateRequest(instance, initDataType, initData);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onkeystatuseschange = event_handlers.directSetter("onkeystatuseschange", @hasDecl(MediaKeySessionImpl, "set_onkeystatuseschange"));
+    pub const direct_set_onmessage = event_handlers.directSetter("onmessage", @hasDecl(MediaKeySessionImpl, "set_onmessage"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onkeystatuseschange", "set_onmessage" };
 

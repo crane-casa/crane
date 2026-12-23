@@ -265,6 +265,10 @@ pub const Screen = struct {
         try event_handlers.setValue(EventHandler, instance, "onchange", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onchange = event_handlers.directSetter("onchange", @hasDecl(ScreenImpl, "set_onchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onchange"};
 
