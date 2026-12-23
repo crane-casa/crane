@@ -49,6 +49,8 @@ const realm_entry = @import("realm_entry.zig");
 const template_registry = @import("template_registry.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 const mainRecordOf = @import("wrapper_cache.zig").mainRecordOf;
+const plain_node_wrap = @import("plain_node_wrap.zig");
+const plain_object_wrap = @import("plain_object_wrap.zig");
 
 const Instance = engine.Instance;
 const Context = engine.Context;
@@ -152,11 +154,15 @@ pub fn wrapperForLink(isolate: *ffi.Isolate, instance: *Instance) engine.Error!L
 /// (`soleCacheOf`): BORROWED from the realm's cache, which holds it weakly, so
 /// good until the engine next allocates. Making it may collect `other`, a
 /// wrapper its caller has the same way: kept meanwhile. Null when there is
-/// nothing to make it from - an interface with no template.
+/// nothing to make it from - an interface with no template. A copy of the
+/// realm's prepared object where that is all there is to it, as a conversion
+/// makes it (conversions.instanceToV8InWorld).
 fn makeWrapper(isolate: *ffi.Isolate, instance: *Instance, other: ?*ffi.Object) engine.Error!?*ffi.Object {
     var keep: ffi.WrapperKeep = .{};
     if (other) |wrapper| keep.enter(isolate, wrapper);
     defer if (other != null) keep.leave();
+    const plain = if (instance.vtable.counted != null) plain_node_wrap.wrap(isolate, instance, .anywhere) else plain_object_wrap.wrap(isolate, instance);
+    if (plain) |wrapper| return wrapper;
     const context: *ffi.Context = @ptrCast(@alignCast(instance.ctx.engine_ctx.?));
     return template_registry.wrapInstanceAsV8Object(instance, template_registry.getInstanceInterfaceName(instance), isolate, context) catch |err| {
         return if (err == error.OutOfMemory) error.OutOfMemory else null;
