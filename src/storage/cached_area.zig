@@ -367,7 +367,7 @@ pub const CachedAreas = struct {
     /// atomic load.
     fn othersHear(self: *const CachedAreas) bool {
         const shared = self.shared orelse return false;
-        return shared.hearersCount() > @intFromBool(self.own != null);
+        return shared.othersHear(self.own);
     }
 
     /// Before a write to `area`: the record's mode for it - ordered when

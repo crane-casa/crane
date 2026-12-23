@@ -923,6 +923,9 @@ pub const UserAgentStorage = struct {
         context: *anyopaque,
         changed: *const fn (context: *anyopaque, change: *const Change) void,
         next: ?*Hearer = null,
+        /// From `hear` to `stopHearing`: read and written on its Browser's
+        /// thread alone, which calls both.
+        hears: bool = false,
         /// Calls of `changed` under way, which `stopHearing` waits out.
         calls: std.atomic.Value(u32) = .init(0),
     };
@@ -952,12 +955,21 @@ pub const UserAgentStorage = struct {
         defer std.Io.Threaded.mutexUnlock(&self.hearers_mutex);
         hearer.next = self.hearers;
         self.hearers = hearer;
+        hearer.hears = true;
         _ = self.hearers_count.fetchAdd(1, .acq_rel);
     }
 
     /// How many Browsers hear this storage's changes now (one atomic load).
     pub fn hearersCount(self: *const UserAgentStorage) u32 {
         return self.hearers_count.load(.acquire);
+    }
+
+    /// Whether a Browser hears them besides the one whose hearer is `own`, on
+    /// that one's thread: it may hear no more, and still has writes to apply
+    /// (GitHub #431).
+    pub fn othersHear(self: *const UserAgentStorage, own: ?*const Hearer) bool {
+        const own_hears = if (own) |hearer| hearer.hears else false;
+        return self.hearersCount() > @intFromBool(own_hears);
     }
 
     /// `hearer` hears nothing more: once this returns, no call to its hook
@@ -975,6 +987,7 @@ pub const UserAgentStorage = struct {
                 }
             }
             hearer.next = null;
+            hearer.hears = false;
         }
         while (hearer.calls.load(.acquire) != 0) std.Thread.yield() catch {};
     }
@@ -1010,11 +1023,9 @@ pub const UserAgentStorage = struct {
     }
 
     /// `tell` from the Browser whose hearer is `own`: nothing when no other
-    /// Browser hears - one atomic load (`hearersCount`; GH #413, #413-5b).
+    /// Browser hears - one atomic load (`othersHear`; GH #413, #413-5b).
     pub fn tellOthers(self: *UserAgentStorage, own: ?*const Hearer, change: *const Change) void {
-        const hearers = self.hearersCount();
-        if (hearers == 0 or (hearers == 1 and own != null)) return;
-        self.tell(own, change);
+        if (self.othersHear(own)) self.tell(own, change);
     }
 
     pub fn unlock(self: *UserAgentStorage) void {
