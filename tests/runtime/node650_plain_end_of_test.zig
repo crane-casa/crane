@@ -51,11 +51,12 @@ const SilentInternal = struct {
     pub const embedded_in_state = true;
     kept: usize = 0,
 };
+/// One that keeps its state in a block of its own, made when something needs it.
 const BlockInternal = struct {
     kept: usize = 0,
 
-    pub fn endsPlainly(_: anytype) bool {
-        return true;
+    pub fn endsPlainly(state: anytype) bool {
+        return state.own._internal == null;
     }
 };
 
@@ -133,8 +134,13 @@ test "node650: the default is the destruction chain: one level that answers noth
     try testing.expectEqual(null, vtableOf(struct { base: void = {}, value: u32 = 0 }).ends_plainly);
 }
 
-test "node650: a level that keeps a block of its own or a mixin's fields is never asked, whatever it says" {
-    try testing.expectEqual(null, vtableOf(runtime.FlattenedState(RootState, &.{}, Own(BlockInternal))).ends_plainly);
+test "node650: a level with a block of its own answers for an object that never needed one, and a type with a mixin's fields is never asked" {
+    const Blocked = runtime.FlattenedState(RootState, &.{}, Own(BlockInternal));
+    var state = std.mem.zeroes(Blocked);
+    try testing.expect(try ends(Blocked, &state));
+    var block: BlockInternal = .{};
+    state.own._internal = &block;
+    try testing.expect(!try ends(Blocked, &state));
     const Mixin = struct { list: ?*runtime.Instance = null };
     try testing.expectEqual(null, vtableOf(runtime.FlattenedState(RootState, &.{Mixin}, Own(EmptyInternal))).ends_plainly);
 }
