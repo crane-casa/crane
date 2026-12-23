@@ -188,7 +188,14 @@ const marked = [_]Marked{
     .{ .script = "globalThis.node = document.createElement('div'); node.setAttribute('style', 'color: red');", .word = null },
     .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new IntersectionObserver(() => {}); also.observe(node);", .word = .flags },
     .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new ResizeObserver(() => {}); also.observe(node);", .word = .flags },
-    .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new IntersectionObserver(() => {}); also.observe(node); also.unobserve(node);", .word = .flags },
+    // One that nobody observes any more is as if nobody had, and one that somebody still does is not.
+    .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new IntersectionObserver(() => {}); also.observe(node); also.observe(node); also.unobserve(node);", .word = null },
+    .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new ResizeObserver(() => {}); also.observe(node); also.observe(node, { box: 'border-box' }); also.unobserve(node); also.unobserve(node);", .word = null },
+    .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new ResizeObserver(() => {}); also.observe(document.body); also.observe(node); also.disconnect();", .word = null },
+    .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new IntersectionObserver(() => {}); also.observe(node); also.disconnect();", .word = null },
+    .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = [new ResizeObserver(() => {}), new IntersectionObserver(() => {})]; for (const o of also) o.observe(node); also[0].unobserve(node);", .word = .flags },
+    // More than are counted.
+    .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = Array.from({ length: 9 }, () => new ResizeObserver(() => {})); for (const o of also) o.observe(node); for (const o of also) o.disconnect();", .word = .flags },
     .{ .script = "globalThis.node = document.createElement('div'); globalThis.also = new MutationObserver(() => {}); also.observe(node, { attributes: true });", .word = .rare },
     .{ .script = "globalThis.node = document.createElement('div'); node.addEventListener('click', () => {});", .word = .rare },
     .{ .script = "globalThis.node = document.createElement('div'); node.onclick = () => {};", .word = .rare },
