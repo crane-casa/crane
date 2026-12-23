@@ -351,6 +351,25 @@ has to end right before the samples.)
 | `events.dispatch` | `dispatchEvent` to a target 10 deep, a capture and a bubble listener per level | |
 | `events.add-remove-listener` | `addEventListener` + `removeEventListener` | |
 | `events.custom-event` | `new CustomEvent` with a detail, dispatched to one listener | |
+| `events.unheard` | one event, used again, dispatched at an element ten deep in a page where nobody listens (GitHub #873; this row to `events.add-remove-once`: workloads/event-kinds.html) | |
+| `events.listener` | the same event at an element in no document, with one listener | |
+| `events.listener-object` | the same, the listener an object with a `handleEvent` | |
+| `events.target-unheard` | the event at a `new EventTarget()` that has no listener | |
+| `events.target-listener` | at one with one listener | |
+| `events.target-listener-object` | at one whose listener is an object | |
+| `events.window-listener` | at the window, with one listener | |
+| `events.signal-handler` | `abort` at an AbortSignal with an `onabort`, dispatched by script | |
+| `events.listener-once` | a listener added with `{ once: true }`, and one dispatch that calls it | |
+| `events.add-remove-once` | the same listener added and removed | |
+| `events.target-many-types` | an event at an EventTarget with a thousand listeners, each of a type of its own (GitHub #891) | |
+| `events.add-remove-many` | a listener added to an EventTarget that has a thousand of its type, and the oldest removed | |
+| `dom.tree-walker-next` | a TreeWalker's `nextNode()` over 1,000 elements that script holds, round and round (GitHub #785; this row to `dom.node-iterator-next`: workloads/traversal.html) | |
+| `dom.tree-walker-filter-function` | the same with a filter function that accepts (GitHub #881) | |
+| `dom.tree-walker-filter-object` | the same with a filter object, whose `acceptNode` is read at each call | |
+| `dom.tree-walker-set-current` | `walker.currentNode = node` | |
+| `dom.node-iterator-next` | a NodeIterator's `nextNode()` | |
+| `dom.attribute-observed` | `setAttribute()` of an attribute that the custom element observes, with its `attributeChangedCallback` (GitHub #880; workloads/reactions.html) | |
+| `dom.attribute-unobserved` | `setAttribute()` of one that it does not | |
 | `dom.dialog-modal` | `showModal()` then `close()` of one `<dialog>`: the top layer, inertness and `:modal` (from crane/dl1-modal-cost.html, lane perfmove1, 2026-12-03) | |
 | `dom.slot-assignment` | 1,000 shadow hosts built from a template with a named and a default slot, filled, a child moved between slots by renaming, a slot removed and re-inserted, the hosts removed; time per host (from crane/sl-shadow-heavy-1000-hosts.html) | |
 | `observers.mutation-construct` | `new MutationObserver(fn)`, `observe` and `disconnect`: a callback converted and kept per op (from lane bind1, 2026-11-23) | |
@@ -392,6 +411,7 @@ has to end right before the samples.)
 | `timers.promise-chain` | a chain of 300,000 `then` (100,000 until GitHub #692: 1.9-2.0 ms a sample); the rows' figures before and after the change are different workloads - the series bridges them | |
 | `timers.queue-microtask` | 100,000 `queueMicrotask` one after another | |
 | `timers.message-channel` | 20,000 `MessageChannel` round trips, on a page of its own (`timers-message-channel.html`; 2,000 on the shared `timers.html` until lane mc688: "One timed row per page where rows steer one another") | |
+| `timers.message-channel-new` | a new MessageChannel, both its ports read, and dropped (GitHub #892; workloads/message-channel-new.html) | |
 | `timers.post-message-self` | 5,000 `window.postMessage` to this window, heard here (from crane/bfa-cost-tasks.html) | |
 | `timers.post-message-frame` | the same to an about:blank frame's window: each task's document checked fully active, its ancestors' too (from crane/bfa-cost-tasks.html) | |
 | `timers.timeout-and-message` | a `setTimeout(0)` and a `postMessage` queued alternately, 5,000 of each (from crane/bfa-cost-timers.html) | |

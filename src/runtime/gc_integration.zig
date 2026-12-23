@@ -301,6 +301,8 @@ pub const DeferredTeardown = struct {
     /// What the queue owes the next safe point (see `algorithm_depth`). One
     /// byte, which the agent's adapter also writes (`owedWord`).
     owed: Owed = .{},
+    /// The scope `owed.reactions` is of.
+    reactions: @import("ce_reactions.zig").Scope = .{},
     /// THE FINALIZERS' PACING (lane finpace1): binding exits that let the
     /// finalizers owed pass without asking the adapter - a slice ran out of
     /// time and its pacing gap runs (FinalizerSteps.Ran.skip). A collection
@@ -509,7 +511,11 @@ pub const DeferredTeardown = struct {
         /// would have before it returned at depth zero. Never set by the
         /// adapter's collector callback.
         whole: bool = false,
-        _: u1 = 0,
+        /// A direct writer changed an attribute that a custom element's
+        /// definition observes: the [CEReactions] scope its reaction is in,
+        /// `reactions`, is popped at that same writer's exit
+        /// (`takeReactions`). So no other exit ever sees this bit.
+        reactions: bool = false,
 
         /// `finalizers`, `fresh` and `batch`, as the bits of the queue's
         /// owed word an adapter's collector callback sets.
@@ -903,8 +909,24 @@ pub const DeferredTeardown = struct {
         if (self.owed.any()) self.leaveOwing();
     }
 
+    /// A direct writer owes `scope`'s reactions (HTML [CEReactions] step 3):
+    /// its exit takes them.
+    pub fn oweReactions(self: *DeferredTeardown, scope: @import("ce_reactions.zig").Scope) void {
+        invariant.assert(!self.owed.reactions, @src());
+        self.reactions = scope;
+        self.owed.reactions = true;
+    }
+
+    /// What `oweReactions` left, once; null for nothing.
+    pub fn takeReactions(self: *DeferredTeardown) ?@import("ce_reactions.zig").Scope {
+        if (!self.owed.reactions) return null;
+        self.owed.reactions = false;
+        return self.reactions;
+    }
+
     /// `returnToScript` with something owed.
     noinline fn leaveOwing(self: *DeferredTeardown) void {
+        invariant.assert(!self.owed.reactions, @src());
         if (self.algorithm_depth == 0) {
             self.runOwed();
         } else if (self.algorithm_depth == self.callback.depth) {

@@ -390,8 +390,8 @@ const generic_documents = [_]Generic{
         .what = "an observer of attributes below the parent's parent, which follows a node that goes",
         .setup = "globalThis.watch = new MutationObserver(() => {}); watch.observe(doc.body, { attributes: true, subtree: true });",
         .change = "const n = made[i]; el.insertBefore(n, span); n.remove(); n.setAttribute('data-x', 'gone'); const r = watch.takeRecords(); if (r.length === 1 && r[0].target === n && r[0].type === 'attributes') k++;",
-        // It wants no record of an insertion.
-        .direct = 1,
+        // It wants no record of an insertion, and the attribute's write has its record made first (GitHub #662).
+        .direct = 2,
     },
     .{
         .what = "a custom element that is connected",

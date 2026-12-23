@@ -287,8 +287,9 @@ pub const ReceiverHooks = struct {
     /// when the receiver cannot run the task now (its document is not fully
     /// active); it stays queued then.
     deliver: *const fn (receiver: *anyopaque, generation: u64, delivery: *Delivery) void,
-    /// The entangled end was disentangled (HTML "disentangle" step 4: fire
-    /// `close` at the other port).
+    /// The entangled end was disentangled, while this one's queue was enabled:
+    /// what the receiver kept for the messages that could have come ends. (No
+    /// event: whatwg/html#13016.)
     closed: *const fn (receiver: *anyopaque, generation: u64) void,
 };
 
@@ -473,8 +474,8 @@ pub const End = struct {
     }
 
     /// HTML "disentangle", from this end: the channel is no longer entangled,
-    /// and the other end's owner is told so from a task of its own loop (its
-    /// `closed` hook; no `close` event since whatwg/html#13016).
+    /// and the other end's owner, when its queue is enabled, is told so from a
+    /// task of its own loop (its `closed` hook).
     /// Messages already queued stay where they are.
     pub fn disentangle(self: *End) void {
         const channel = self.channel;
@@ -487,7 +488,9 @@ pub const End = struct {
         const other = self.peer();
         var close: ?Notify = null;
         if (other.owner) |owner| {
-            if (!other.discarded) close = .{ .channel = channel, .side = other.side, .epoch = other.epoch, .sink = owner.sink.retain(), .global = owner.global, .kind = .close };
+            // One whose queue is not enabled has nothing to end (`ReceiverHooks.closed`): what an owner keeps for its messages it
+            // keeps from there on, and asks then whether the ends are entangled.
+            if (!other.discarded and other.enabled) close = .{ .channel = channel, .side = other.side, .epoch = other.epoch, .sink = owner.sink.retain(), .global = owner.global, .kind = .close };
         }
         if (close != null) channel.retain();
         channel.unlock();

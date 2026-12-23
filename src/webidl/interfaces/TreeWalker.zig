@@ -252,6 +252,7 @@ pub const TreeWalker = struct {
     /// object alone, which the binding answers a call with.
     pub const direct_root = TreeWalkerImpl.direct_root;
     pub const direct_currentNode = TreeWalkerImpl.direct_currentNode;
+    pub const direct_set_currentNode = TreeWalkerImpl.direct_set_currentNode;
     pub const direct_parentNode = TreeWalkerImpl.direct_parentNode;
     pub const direct_firstChild = TreeWalkerImpl.direct_firstChild;
     pub const direct_lastChild = TreeWalkerImpl.direct_lastChild;
