@@ -390,22 +390,29 @@ fn stepOf(memory: *const runtime.gc.ExternalMemory) usize {
     return @max(runtime.gc.ExternalMemory.step_bytes, made + made / 4);
 }
 
-/// About what the trees hold that go with the wrappers of `rest`: a look at a few hundred of these, taken evenly. Of one that is
-/// its tree's only hold, that tree; of any other nothing. Too little is made up for by the next look, when that much was freed.
+/// About what the trees hold that go with the wrappers of `rest`: a look at some of these. Of one that is its tree's only hold,
+/// that tree; of any other nothing. Too little is made up for by the next look, when that much was freed.
+///
+/// A look reads what the page made long ago, which the step will read again when it is its turn: so there are few, by their
+/// nodes. Any first few of them are taken evenly from the whole list: their places are the multiples of the golden section
+/// (D. Knuth, "The Art of Computer Programming" 3, 6.4, on multiplicative hashing).
 fn weighEvenly(rest: []const runtime.lifetime.DeadWrapper) usize {
-    const looked = @min(rest.len, 256);
-    var bytes: usize = 0;
-    for (0..looked) |i| {
-        const wrapper = rest[i * rest.len / looked];
+    const refcount = @import("refcount.zig");
+    const golden = 0x9E3779B97F4A7C15;
+    var measured: tree_teardown.Measure = .none;
+    var looked: usize = 0;
+    while (looked < @min(rest.len, 256) and measured.nodes < 2048) : (looked += 1) {
+        const wrapper = rest[@intCast(@as(u128, looked *% golden) * rest.len >> 64)];
         if (runtime.SlabAllocator.generationOf(wrapper.instance) != wrapper.generation or runtime.instance_lifecycle.isCleanupStarted(wrapper.instance)) continue;
-        const refcount = @import("refcount.zig");
         const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
         if (!node.wrapper.isEmpty() or refcount.count(node) != 1) continue;
         const root = refcount.root(null, node);
         if (root.subtree_holds != 1 or root.node_type == NodeBase.DOCUMENT_NODE) continue;
-        bytes += tree_teardown.measureUpTo(root, @import("plain_teardown.zig").Slice.most_of_a_tree).bytes;
+        const tree = tree_teardown.measureUpTo(root, @import("plain_teardown.zig").Slice.most_of_a_tree);
+        measured.nodes += tree.nodes;
+        measured.bytes += tree.bytes;
     }
-    return bytes * rest.len / looked;
+    return measured.bytes * rest.len / looked;
 }
 
 const garbage_tree_steps: DeferredTeardown.Steps = .{ .run = runGarbageTree };
