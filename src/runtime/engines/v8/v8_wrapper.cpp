@@ -13935,9 +13935,10 @@ int v8_FunctionCallbackInfo_ReadDictionary(const FunctionCallbackInfo<Value>* in
 /// begin again another way: argument `index`, when it is undefined, null or an
 /// object whose members are known by its shape, each a data property whose value's
 /// conversion is certain and runs nothing - a boolean's, a number's of a primitive,
-/// an `any`'s. False, and nobody can tell that anything was asked, otherwise. No
-/// handle is made: the value of an `any` that is no plain data is lent from the
-/// call's own HandleScope, its place there in `reads`.
+/// an `any`'s - or is the caller's, who converts it or asks again another way: an
+/// enumeration's, an interface's. False, and nobody can tell that anything was
+/// asked, otherwise. No handle is made: a value that is no plain data is lent from
+/// the call's own HandleScope, its place there in `reads`.
 bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Value>* info, int index, const Dictionary* dictionary, MemberRead* reads) {
     static_assert(kMemberUndefined == 0);
     memset(static_cast<void*>(reads), 0, static_cast<size_t>(dictionary->count) * sizeof(MemberRead));
@@ -13976,7 +13977,7 @@ bool v8_FunctionCallbackInfo_ReadPlainDictionary(const FunctionCallbackInfo<Valu
         } else if (got->IsNumber()) {
             read.number = got.As<Number>()->Value();
             read.state = kMemberNumber;
-        } else if (member.kind == kDictionaryAny) {
+        } else if (member.kind == kDictionaryAny || member.kind == kDictionaryValue) {
             read.lent = reinterpret_cast<uintptr_t>(*got);
             read.state = kMemberLent;
         } else {

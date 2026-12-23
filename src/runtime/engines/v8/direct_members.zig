@@ -1017,6 +1017,23 @@ inline fn hasVtable(instance: *const runtime.Instance) bool {
     return @intFromPtr(instance.vtable) -% 1 < (1 << 48) - 1;
 }
 
+/// The object the value in the slot at `slot` is the main world's wrapper of, when it implements `Interface`: a place of the
+/// call's HandleScope that a read lent (ffi.MemberRead `.lent`). Null for anything else.
+pub fn lentObject(comptime Interface: type, isolate: *ffi.Isolate, slot: usize) ?*runtime.Instance {
+    switch (layout.lentWrapped(isolate, slot)) {
+        .none => return null,
+        .node => |node_slot| {
+            const node = nodeOfSlot(node_slot orelse return null) catch return null;
+            const instance = node.instance();
+            return if (instance.implements(Interface.State)) @constCast(instance) else null;
+        },
+        .object => |link| {
+            const object = stateOfLink(Interface, link) catch return null;
+            return if (isMainWorlds(link, object.instance)) @constCast(object.instance) else null;
+        },
+    }
+}
+
 /// The node whose wrapper slot `slot` is; not one that is not registered.
 ///
 /// [ruling lean1-5], [ruling bind621-2]: in every build, the one word a use after free would show in - the node's owner
