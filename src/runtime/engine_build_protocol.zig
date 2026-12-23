@@ -116,6 +116,13 @@ pub const LinkRequest = struct {
     /// memory corruption or another realm's data: those stop the process in
     /// every build (GitHub #650).
     for_tests: bool = true,
+    /// Set for a program that is optimized as a whole when it is linked
+    /// (build.zig `addProgram`): the adapter compiles its own sources to LLVM
+    /// code, with the module's mode and C sanitizer, and appends each object
+    /// here for the program's optimizer. None of them is then compiled into
+    /// the module; the engine's archives and system libraries go on it as
+    /// always.
+    code: ?*std.ArrayList(std.Build.LazyPath) = null,
 };
 
 /// A build whose C sanitizer the adapter's own tests check
