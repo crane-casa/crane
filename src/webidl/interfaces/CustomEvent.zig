@@ -201,8 +201,7 @@ pub const CustomEvent = struct {
     }
 
     pub fn get_detail(instance: *runtime.Instance) anyerror!runtime.JSValue {
-        if (comptime !implemented.get_detail) @compileError("CustomEventImpl declares no get_detail: CustomEvent.detail is not implemented");
-        return try CustomEventImpl.get_detail(instance);
+        return if (comptime @hasDecl(CustomEventImpl, "get_detail")) try CustomEventImpl.get_detail(instance) else try @import("dom").direct_getter.value(runtime.JSValue, instance, direct_detail);
     }
 
     pub fn call_initCustomEvent(instance: *runtime.Instance, @"type": runtime.DOMString, bubbles: webidl.Opt(bool), cancelable: webidl.Opt(bool), detail: webidl.Opt(runtime.JSValue)) anyerror!void {
@@ -211,12 +210,16 @@ pub const CustomEvent = struct {
         return try CustomEventImpl.call_initCustomEvent(instance, @"type", bubbles, cancelable, detail);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_detail = CustomEventImpl.direct_detail;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_detail = @hasDecl(CustomEventImpl, "get_detail"),
+        .get_detail = true,
         .call_initCustomEvent = @hasDecl(CustomEventImpl, "call_initCustomEvent"),
         .call_constructor = @hasDecl(CustomEventImpl, "call_constructor"),
     };

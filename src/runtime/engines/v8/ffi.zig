@@ -178,6 +178,8 @@ pub extern fn v8_ResultStrings_KeepProperty(strings: *ResultStrings, slot: c_int
 pub extern fn v8_PropertyCallbackInfo_SetReturnString(info: *const PropertyCallbackInfo, bytes: [*]const u8, length: c_int, one_byte: bool) void;
 /// Whether the interceptor's holder has an own property `name`, asked of V8 with no interceptor.
 pub extern fn v8_PropertyCallbackInfo_HolderHasOwn(info: *const PropertyCallbackInfo, name: *const Name) bool;
+/// Whether the holder or its prototype chain has the property `name`, with no interceptor asked.
+pub extern fn v8_PropertyCallbackInfo_HolderHasReal(info: *const PropertyCallbackInfo, name: *const Name) bool;
 pub extern fn v8_PropertyCallbackInfo_DebugReturnIsText(info: *const PropertyCallbackInfo, bytes: [*]const u8, length: c_int) bool;
 pub extern fn v8_FunctionCallbackInfo_DebugReturnIsText(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: c_int) bool;
 
@@ -1935,6 +1937,11 @@ pub const ListItem = extern struct {
 /// A new Array of `context`'s realm that holds `items`: owned. Null when a text is longer than a String can be.
 pub extern fn v8_Array_FromItems(context: *Context, items: [*]const ListItem, count: usize) ?*Array;
 /// The same of the call's realm, as its result; false, and nothing set, for none.
+/// The most bytes of a typed array that V8 has in its own heap (typed_array_max_size_in_heap), and so the room for them.
+pub const argument_bytes_room = 64;
+pub extern fn v8_FunctionCallbackInfo_ArgumentBytes(info: *const FunctionCallbackInfo, index: c_int, room: *[argument_bytes_room]u8, length: *usize) ?[*]const u8;
+pub extern fn v8_FunctionCallbackInfo_ArgumentCharacters(info: *const FunctionCallbackInfo, index: c_int, length: *usize) ?[*]const u8;
+pub extern fn v8_FunctionCallbackInfo_SetReturnUint8Array(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: usize) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
 
 /// Create an array [] in a specific context (for cross-realm support).

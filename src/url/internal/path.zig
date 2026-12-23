@@ -8,27 +8,23 @@
 //! - List of path segments (array of strings)
 
 const std = @import("std");
-const infra = @import("infra");
 
-/// A URL path is either a URL path segment or a list of segments (spec line 834)
+/// A URL path is either a URL path segment or a list of zero or more URL path segments. Its texts are another's: a url record's
+/// (url_record.zig), or whoever's makes one of it.
 pub const Path = union(enum) {
-    opaque_path: []const u8, // Opaque path (single string)
-    segments: infra.List([]const u8), // List of path segments
+    /// An opaque path: "a URL path segment ... usually refers to a directory or a file" of no list.
+    opaque_path: []const u8,
+    segments: Segments,
 };
 
-/// Free path resources
-pub fn deinitPath(self: *Path, allocator: std.mem.Allocator) void {
-    switch (self.*) {
-        .opaque_path => |o| allocator.free(o),
-        .segments => |*s| {
-            // Free each segment
-            for (s.toSlice()) |segment| {
-                allocator.free(segment);
-            }
-            s.deinit();
-        },
+/// A list of URL path segments.
+pub const Segments = struct {
+    items: []const []const u8 = &.{},
+
+    pub inline fn toSlice(self: Segments) []const []const u8 {
+        return self.items;
     }
-}
+};
 
 /// Check if path segment is single-dot (spec line 838)
 ///

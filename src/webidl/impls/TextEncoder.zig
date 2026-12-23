@@ -16,6 +16,7 @@ const std = @import("std");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const dom = @import("dom");
 const webidl = @import("webidl");
 const interfaces = @import("interfaces");
 const dictionaries = @import("dictionaries");
@@ -116,6 +117,14 @@ pub fn call_encode(instance: *runtime.Instance, input: webidl.Opt(runtime.USVStr
     const output = replaceInvalidUtf8(allocator, input_slice) catch return ImplError.OutOfMemory;
     defer allocator.free(output);
     return newUint8Array(instance, output);
+}
+
+/// `encode(input)`, a direct member (codegen direct_members.zig), of a text the binding has at hand: the bytes are the text's own but for a
+/// lone surrogate, which the USVString has U+FFFD for.
+pub fn direct_encode(_: *const State, input: *dom.CallText) error{AskGeneric}!dom.NewBytes {
+    const text = input.bytes();
+    if (std.mem.indexOfScalar(u8, text, 0xED) != null) return error.AskGeneric;
+    return .{ .bytes = text };
 }
 
 /// encodeInto() operation

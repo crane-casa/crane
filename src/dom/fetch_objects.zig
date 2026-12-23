@@ -38,8 +38,11 @@ pub const RequestSteps = struct {
     /// a headers guard of `guard` (the Cache API's "a new Request object
     /// associated with request and a new associated Headers object whose
     /// guard is immutable").
-    /// It gets a new AbortSignal (Fetch: every Request object has one).
+    /// It has an AbortSignal of its own, as every Request object (`signal`).
     adopt: *const fn (request_object: *runtime.Instance, request: *anyopaque, guard: Guard) anyerror!void,
+    /// "requestObject's signal", borrowed, or null while it is one that nothing can abort: it depends on no other, and is made when script
+    /// reads it.
+    signal: *const fn (request_object: *runtime.Instance) ?*runtime.Instance,
     /// Body mixin: body getter, bodyUsed getter, body consumption, and textStream().
     body_stream_get: ?*const fn (request_object: *runtime.Instance) anyerror!?*runtime.Instance = null,
     body_used: ?*const fn (request_object: *runtime.Instance) anyerror!bool = null,
@@ -86,6 +89,12 @@ pub fn requestOf(request_object: *runtime.Instance) ?*anyopaque {
     return steps.request_of(request_object);
 }
 
+/// `request_object`'s signal, where there is one that can be aborted (RequestSteps.signal).
+pub fn requestSignal(request_object: *runtime.Instance) ?*runtime.Instance {
+    const steps = request_steps.get() orelse return null;
+    return steps.signal(request_object);
+}
+
 /// Make `response_object` follow the AbortSignal `signal`. False when
 /// Response has installed nothing.
 pub fn followSignal(response_object: *runtime.Instance, signal: *runtime.Instance) bool {
@@ -102,8 +111,7 @@ pub fn requestBodyStream(request_object: *runtime.Instance) ?*runtime.Instance {
 }
 
 /// Hand `request` to `request_object`. False when Request has installed
-/// nothing, or on an error (the object's signal could not be made), and
-/// then `request` is still the caller's.
+/// nothing, or on an error, and then `request` is still the caller's.
 pub fn adoptRequest(request_object: *runtime.Instance, request: *anyopaque, guard: Guard) anyerror!bool {
     const steps = request_steps.get() orelse return false;
     try steps.adopt(request_object, request, guard);

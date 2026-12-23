@@ -78,4 +78,9 @@ perf.add('dom.class-list', {
   setup() { this.el = document.createElement('div'); this.el.className = 'a b c'; },
   run(n) { const list = this.el.classList; let k = 0; for (let i = 0; i < n; i++) if (list.toggle('d')) k++; this.sink = k; },
 });
+perf.add('dom.dataset', {
+  ops: 50000,
+  setup() { this.els = sixteen((e) => { e.setAttribute('data-id', '7'); e.setAttribute('data-state', 'open'); }); },
+  run(n) { const els = this.els; let k = 0; for (let i = 0; i < n; i++) { const data = els[i & 15].dataset; data.state = (i & 1) ? 'open' : 'closed'; k += data.id.length + data.state.length; } this.sink = k; },
+});
 </script>

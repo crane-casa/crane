@@ -15,15 +15,57 @@ pub const Base64Error = error{
 };
 
 pub fn forgivingBase64Encode(allocator: Allocator, data: []const u8) ![]const u8 {
-    const encoder = std.base64.standard.Encoder;
-    const encoded_len = encoder.calcSize(data.len);
-
-    const result = try allocator.alloc(u8, encoded_len);
-    errdefer allocator.free(result);
-
-    const encoded = encoder.encode(result, data);
-    return encoded;
+    const result = try allocator.alloc(u8, encodedLength(data.len));
+    encodeInto(result, data);
+    return result;
 }
+
+/// How many characters `length` bytes are encoded in: four for each three, the last of them "=" where a byte or two is missing.
+pub fn encodedLength(length: usize) usize {
+    return std.base64.standard.Encoder.calcSize(length);
+}
+
+/// `data` encoded into `output`, which is `encodedLength(data.len)` long (RFC 4648, section 4).
+pub fn encodeInto(output: []u8, data: []const u8) void {
+    invariant.assert(output.len == encodedLength(data.len), @src());
+    var in: usize = 0;
+    var out: usize = 0;
+    // Twelve bits at a time, by the two characters they are: the eight characters of six bytes are four loads.
+    while (in + 8 <= data.len) : (in += 6) {
+        const bits = std.mem.readInt(u64, data[in..][0..8], .big);
+        inline for (0..4) |i| output[out + 2 * i ..][0..2].* = pairs[@as(u12, @truncate(bits >> (52 - 12 * i)))];
+        out += 8;
+    }
+    while (in + 3 <= data.len) : (in += 3) {
+        const bits = std.mem.readInt(u24, data[in..][0..3], .big);
+        output[out..][0..2].* = pairs[bits >> 12];
+        output[out + 2 ..][0..2].* = pairs[@as(u12, @truncate(bits))];
+        out += 4;
+    }
+    switch (data.len - in) {
+        0 => {},
+        1 => {
+            output[out..][0..2].* = pairs[@as(u12, data[in]) << 4];
+            output[out + 2 ..][0..2].* = "==".*;
+        },
+        else => {
+            const bits = std.mem.readInt(u16, data[in..][0..2], .big);
+            output[out..][0..2].* = pairs[bits >> 4];
+            output[out + 2 ..][0..2].* = .{ alphabet[@as(u4, @truncate(bits)) * @as(u6, 4)], '=' };
+        },
+    }
+}
+
+/// RFC 4648 Table 1: The Base 64 Alphabet.
+const alphabet = std.base64.standard_alphabet_chars;
+
+/// The two characters of each twelve bits.
+const pairs: [1 << 12][2]u8 = blk: {
+    @setEvalBranchQuota(10_000);
+    var made: [1 << 12][2]u8 = undefined;
+    for (&made, 0..) |*pair, bits| pair.* = .{ alphabet[bits >> 6], alphabet[bits & 63] };
+    break :blk made;
+};
 
 /// Infra "forgiving-base64 decode": the bytes `data` encodes, or
 /// error.InvalidBase64 for "failure".
@@ -32,79 +74,101 @@ pub fn forgivingBase64Encode(allocator: Allocator, data: []const u8) ![]const u8
 /// rejects set bits past the last whole byte, where this allows the padding
 /// to be missing and discards the extra bits (step 9).
 pub fn forgivingBase64Decode(allocator: Allocator, data: []const u8) Base64Error![]u8 {
-    // Step 1: Remove all ASCII whitespace from data.
-    var stripped: std.ArrayListUnmanaged(u8) = .empty;
-    defer stripped.deinit(allocator);
-    try stripped.ensureTotalCapacity(allocator, data.len);
-    for (data) |c| {
-        if (!isAsciiWhitespace(c)) stripped.appendAssumeCapacity(c);
-    }
-    var chars = stripped.items;
+    const output = try allocator.alloc(u8, mostDecoded(data.len));
+    errdefer allocator.free(output);
+    const decoded = try decodeInto(output, data);
+    // `free` is told the length that was asked for.
+    return allocator.realloc(output, decoded.len);
+}
 
-    // Step 2: If data's code point length divides by 4 leaving no remainder,
-    // remove one or two trailing U+003D (=).
-    //
-    // Lengths here are in bytes, not code points. They differ only for a
-    // non-ASCII character, and step 4 fails every one of those.
-    if (chars.len % 4 == 0) {
-        if (std.mem.endsWith(u8, chars, "==")) {
-            chars = chars[0 .. chars.len - 2];
-        } else if (std.mem.endsWith(u8, chars, "=")) {
-            chars = chars[0 .. chars.len - 1];
+/// The most bytes that `length` characters decode to, and `decodeInto` writes.
+pub fn mostDecoded(length: usize) usize {
+    return length / 4 * 3 + 3;
+}
+
+/// `forgivingBase64Decode` into `output`, which has room for `mostDecoded(data.len)` bytes: the part of it that is written.
+///
+/// One pass over what steps 1 to 10 pass over one after the other. Without its whitespace (step 1) a text that decodes is characters of the
+/// alphabet, four to each three bytes and at the end two or three of them or none (step 3: not one), and "=" for each that is missing there,
+/// or none (step 2 takes them away where the length divides by four, and any other "=" is no character of the alphabet: step 4).
+pub fn decodeInto(output: []u8, data: []const u8) error{InvalidBase64}![]u8 {
+    invariant.assert(output.len >= mostDecoded(data.len), @src());
+    var in: usize = 0;
+    var out: usize = 0;
+    // The characters since the last whole three bytes, and their bits.
+    var count: u32 = 0;
+    var bits: u32 = 0;
+    while (true) {
+        // Steps 5 to 8 of what most of a text is: four characters side by side.
+        while (in + 4 <= data.len) : (in += 4) {
+            const four = places[0][data[in]] | places[1][data[in + 1]] | places[2][data[in + 2]] | places[3][data[in + 3]];
+            if (four & no_character != 0) break;
+            std.mem.writeInt(u32, output[out..][0..4], four << 8, .big);
+            out += 3;
         }
-    }
-
-    // Step 3: A remainder of 1 is failure.
-    if (chars.len % 4 == 1) return error.InvalidBase64;
-
-    // Steps 5-8: accumulate six bits per character; every 24 are three
-    // bytes. Step 4 - a character outside the alphabet is failure - is the
-    // lookup's null.
-    var output: std.ArrayListUnmanaged(u8) = .empty;
-    errdefer output.deinit(allocator);
-    try output.ensureTotalCapacity(allocator, chars.len / 4 * 3 + 2);
-    var buffer: u32 = 0;
-    var bits: u8 = 0;
-    for (chars) |c| {
-        const n = alphabetValue(c) orelse return error.InvalidBase64;
-        buffer = (buffer << 6) | n;
-        bits += 6;
-        if (bits == 24) {
-            output.appendAssumeCapacity(@truncate(buffer >> 16));
-            output.appendAssumeCapacity(@truncate(buffer >> 8));
-            output.appendAssumeCapacity(@truncate(buffer));
-            buffer = 0;
-            bits = 0;
+        // The next ones by themselves, until the bytes are whole again.
+        while (in < data.len) {
+            const byte = data[in];
+            in += 1;
+            if (isAsciiWhitespace(byte)) continue;
+            if (byte == '=') {
+                if (!endsWithPadding(count, data[in..])) return error.InvalidBase64;
+                in = data.len;
+                break;
+            }
+            const value = places[3][byte];
+            if (value & no_character != 0) return error.InvalidBase64;
+            bits = bits << 6 | value;
+            count += 1;
+            if (count == 4) {
+                std.mem.writeInt(u24, output[out..][0..3], @truncate(bits), .big);
+                out += 3;
+                count = 0;
+                bits = 0;
+                break;
+            }
         }
+        if (in == data.len) break;
     }
-
-    // Step 9: 12 bits left are one byte and 4 discarded; 18 are two bytes
-    // and 2 discarded.
-    switch (bits) {
+    // Step 9: "If it contains 12 bits, then discard the last four and interpret the remaining eight as an 8-bit big-endian number"; of 18
+    // the last two are discarded.
+    switch (count) {
         0 => {},
-        12 => output.appendAssumeCapacity(@truncate(buffer >> 4)),
-        18 => {
-            output.appendAssumeCapacity(@truncate(buffer >> 10));
-            output.appendAssumeCapacity(@truncate(buffer >> 2));
+        1 => return error.InvalidBase64,
+        2 => {
+            output[out] = @truncate(bits >> 4);
+            out += 1;
         },
-        else => invariant.fail(@src(), "step 3 left no other remainder"),
+        else => {
+            std.mem.writeInt(u16, output[out..][0..2], @truncate(bits >> 2), .big);
+            out += 2;
+        },
     }
-
-    // Step 10.
-    return output.toOwnedSlice(allocator);
+    return output[0..out];
 }
 
-/// RFC 4648 Table 1: The Base 64 Alphabet.
-fn alphabetValue(c: u8) ?u32 {
-    return switch (c) {
-        'A'...'Z' => c - 'A',
-        'a'...'z' => c - 'a' + 26,
-        '0'...'9' => c - '0' + 52,
-        '+' => 62,
-        '/' => 63,
-        else => null,
+/// Step 2, at the first "=", `count` characters into its four: whether the rest is the other "=" these lack, and whitespace.
+fn endsWithPadding(count: u32, rest: []const u8) bool {
+    if (count < 2) return false;
+    var missing = 4 - count - 1;
+    for (rest) |byte| {
+        if (isAsciiWhitespace(byte)) continue;
+        if (byte != '=' or missing == 0) return false;
+        missing -= 1;
+    }
+    return missing == 0;
+}
+
+/// The six bits a character stands for, where each of four has them; `no_character` for a byte that is none of the alphabet.
+const places: [4][256]u32 = blk: {
+    @setEvalBranchQuota(10_000);
+    var made: [4][256]u32 = @splat(@splat(no_character));
+    for (alphabet, 0..) |character, value| for (0..4) |place| {
+        made[place][character] = value << (18 - 6 * place);
     };
-}
+    break :blk made;
+};
+const no_character: u32 = 1 << 24;
 
 const ascii_whitespace_table = blk: {
     var table: [256]bool = @as([256]bool, @splat(false));

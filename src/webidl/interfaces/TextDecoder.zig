@@ -210,6 +210,10 @@ pub const TextDecoder = struct {
         return try TextDecoderImpl.call_decode(instance, input, options);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_decode = TextDecoderImpl.direct_decode;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta

@@ -7,7 +7,6 @@
 //! representing the serialized path.
 
 const std = @import("std");
-const infra = @import("infra");
 const URLRecord = @import("url_record").URLRecord;
 
 /// URL Path Serializer (spec lines 1573-1581)
@@ -22,27 +21,8 @@ const URLRecord = @import("url_record").URLRecord;
 /// - Opaque path "user@example.com" → "user@example.com"
 /// - Segments ["path", "to", "file"] → "/path/to/file"
 /// - Empty segments [] → ""
+///
+/// A record has the text already (url_record.zig).
 pub fn serializePath(allocator: std.mem.Allocator, url: *const URLRecord) ![]const u8 {
-    switch (url.path) {
-        // Step 1: If url has opaque path, return it
-        .opaque_path => |opaque_value| {
-            return try allocator.dupe(u8, opaque_value);
-        },
-
-        // Steps 2-4: Serialize segment path
-        .segments => |segments| {
-            // Step 2: Let output be empty string
-            var output = infra.List(u8).init(allocator);
-            errdefer output.deinit();
-
-            // Step 3: For each segment, append "/" followed by segment
-            for (segments.toSlice()) |segment| {
-                try output.append('/');
-                try output.appendSlice(segment);
-            }
-
-            // Step 4: Return output
-            return output.toOwnedSlice();
-        },
-    }
+    return allocator.dupe(u8, url.at.get(url.text, .pathname));
 }

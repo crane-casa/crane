@@ -1403,6 +1403,11 @@ pub fn releaseFailedFreshResult(instance: *runtime.Instance) void {
     runtime.gc.releaseFreshResult(instance);
 }
 
+fn setNullResult(info: *const v8.FunctionCallbackInfo) void {
+    protocol_agents.countReadPath(v8.v8_layout.isolateOf(info), "null_results");
+    conv.setReturnNull(info);
+}
+
 pub fn finishGetter(
     comptime PayloadType: type,
     comptime byte_string: bool,
@@ -1452,6 +1457,10 @@ pub fn finishGetter(
             return;
         }
     }
+
+    // No object, no list, no function: null, whatever the type is of, with no handle made of it and released again (a third of a read of
+    // `el.onclick` and of `el.assignedSlot`). A null is nobody's child, so a [SameObject] one has no edge.
+    if (comptime @typeInfo(PayloadType) == .optional) if (result == null) return setNullResult(info);
 
     // The isolate only here: a number, boolean or direct result above sets
     // its return value through `info` (one FFI call fewer per read).
@@ -1819,10 +1828,17 @@ pub inline fn returnText(isolate: *v8.Isolate, info: *const v8.FunctionCallbackI
     if (!string_caches.returnKept(isolate, info, bytes)) returnOtherText(info, bytes);
 }
 
-/// The empty text, or one the agent keeps no String of: a String is made, and kept for the next call that answers with
-/// the text when it is short.
+/// `characters`, one byte each, as the call's result: a text where they are ASCII.
+pub fn returnCharacters(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo, characters: []const u8) void {
+    if (allAscii(characters)) return returnText(isolate, info, characters);
+    v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_SetReturnString(info, characters.ptr, @intCast(characters.len), true);
+}
+
+/// The empty text, a longer one, or one the agent keeps no String of: a String is made, and kept for the next call that answers
+/// with the text (`string_caches.keepResult`).
 noinline fn returnOtherText(info: *const v8.FunctionCallbackInfo, bytes: []const u8) void {
     if (bytes.len == 0) return v8.v8_layout.returnEmptyString(info.getIsolate(), info);
+    if (string_caches.returnLong(v8.v8_layout.isolateOf(info), info, bytes)) return;
     if (bytes.len > std.math.maxInt(c_int)) return conv.setReturnUndefined(info);
     makeReturnString(info, bytes);
     string_caches.keepResult(info, bytes);
@@ -1854,6 +1870,7 @@ pub inline fn returnPropertyText(isolate: *v8.Isolate, info: *const v8.PropertyC
 /// As `returnOtherText`.
 noinline fn returnOtherPropertyText(isolate: *v8.Isolate, info: *const v8.PropertyCallbackInfo, bytes: []const u8) void {
     if (bytes.len == 0) return v8.v8_layout.returnEmptyPropertyString(isolate, info);
+    if (string_caches.returnLongProperty(isolate, info, bytes)) return;
     if (bytes.len > std.math.maxInt(c_int)) return info.setUndefined();
     const ascii = allAscii(bytes);
     if (!ascii and value_operations.hasSurrogateCodePoint(bytes)) {
@@ -2444,6 +2461,12 @@ pub fn finishOperation(
         setDirectResult(info, PayloadType, zig_result);
         return null;
     }
+    // The same of a null of any other type.
+    if (comptime is_optional) if (zig_result == null) {
+        result_owned.* = false;
+        setNullResult(info);
+        return null;
+    };
 
     // Convert return value to V8
     // CROSS-REALM SUPPORT: the method's realm (the frame's function context)

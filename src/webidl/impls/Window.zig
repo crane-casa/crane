@@ -1552,6 +1552,63 @@ pub fn direct_name(window: *const runtime.Instance) error{AskGeneric}![]const u8
     return (navigableOf(instance, internal) orelse return "").target_name;
 }
 
+/// This Window's document, for a direct member.
+fn ownDocument(window: *const runtime.Instance) error{AskGeneric}!*const @import("dom").NodeBase {
+    _, const internal = try ownWindow(window);
+    return @import("dom").instance_bridge.getNodeBase(@ptrCast(internal.document orelse return error.AskGeneric)) orelse error.AskGeneric;
+}
+
+/// The object the Window made and is tied to: its getter keeps one only when it is (`get_history`).
+pub fn direct_location(window: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    _, const internal = try ownWindow(window);
+    return internal.location orelse error.AskGeneric;
+}
+
+pub fn direct_parent(window: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    const instance, const internal = try ownWindow(window);
+    const parent = (navigableOf(instance, internal) orelse return null).parent orelse return window;
+    return @ptrCast(@alignCast(parent.getActiveWindow() orelse return null));
+}
+
+pub fn direct_top(window: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    const instance, const internal = try ownWindow(window);
+    const navigable = navigableOf(instance, internal) orelse return null;
+    const top = navigable.getTop();
+    return if (top == navigable) window else @ptrCast(@alignCast(top.getActiveWindow() orelse return null));
+}
+
+/// Most windows have no frames; the ones of a window that has any are counted by its document's tree (`get_length`).
+pub fn direct_length(window: *const runtime.Instance) error{AskGeneric}!u32 {
+    const instance, const internal = try ownWindow(window);
+    const navigable = navigableOf(instance, internal) orelse return error.AskGeneric;
+    return if (navigable.children.items.len == 0) 0 else error.AskGeneric;
+}
+
+pub fn direct_history(window: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    _, const internal = try ownWindow(window);
+    return internal.history orelse error.AskGeneric;
+}
+
+pub fn direct_navigation(window: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    _, const internal = try ownWindow(window);
+    return internal.navigation orelse error.AskGeneric;
+}
+
+/// Its document's global registry, once the document is tied to it.
+pub fn direct_customElements(window: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    const association = &(@import("dom").document_state.ofBase(try ownDocument(window)) orelse return error.AskGeneric).custom_element_registry;
+    return if (association.traced) association.get() orelse error.AskGeneric else error.AskGeneric;
+}
+
+pub fn direct_event(window: *const runtime.Instance) error{AskGeneric}!runtime.JSValue {
+    _, const internal = try ownWindow(window);
+    return if (internal.current_event) |event| .{ .instance = event } else .undefined;
+}
+
+pub fn direct_getSelection(window: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    return interfaces.Document.direct_getSelection(try ownDocument(window));
+}
+
 /// Getter for location
 /// Per spec: Returns the Location object for this window.
 pub fn get_location(instance: *runtime.Instance) anyerror!*runtime.Instance {
