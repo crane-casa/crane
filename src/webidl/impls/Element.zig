@@ -1613,9 +1613,16 @@ inline fn attributeChanges(
     // Without a document nothing is known: each step asks for itself.
     const seen: ?dom.NodeBase.DocumentBits = if (document) |d| d.documentBits().* else null;
 
+    const styled = own.style or if (seen) |bits| bits.styles_read else false;
+    const new_id = if (styled or change.old != no_value) change.newId(instance) else no_value;
+    // The value it had, set again, is told to whoever hears of a set, and no
+    // collection, style or box can be another one for it. (Gecko tells its
+    // observers of no such change: Element::MaybeCheckSameAttrVal.) The style
+    // attribute's text is parsed again whatever it was (invalidation.attributeChanged).
+    const as_it_was = !own.style and change.old != no_value and change.old == new_id;
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    dom.refcount.attributeChanged(instance, document, id, if (change.old == no_value) null else change.old);
+    if (!as_it_was) dom.refcount.attributeChanged(instance, document, id, if (change.old == no_value) null else change.old);
     // Used style resources are reconsidered at the next rendering turn, in a
     // document that has any or by a name that can bring one. Names are
     // filtered before values; no style resolution occurs here.
@@ -1634,7 +1641,7 @@ inline fn attributeChanges(
     // makes every style of the document stale. A document whose styles were
     // never read has none (its own first test). And CSS Transitions: a style
     // attribute that declares one opens its document's step-16 style update.
-    if (own.style or if (seen) |bits| bits.styles_read else false) dom.style.engine.attributeChanged(node, document, id, name, change.old, change.newId(instance), change);
+    if (styled and !as_it_was) dom.style.engine.attributeChanged(node, document, id, name, change.old, new_id, change);
 
     if (hearers == .nobody) {
         // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the style

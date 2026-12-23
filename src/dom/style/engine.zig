@@ -7705,6 +7705,7 @@ fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
     if (rare.animations.updated) |updated| if (updated.eql(inputs) and !rare.animations.updated_volatile) {
         if (!rare.invalidation.pending) return;
         rare.invalidation.pending = false;
+        if (!anyMarked(root)) return;
         const lookups = beginClassLookups(document);
         defer endClassLookups(lookups);
         // One update: each :has() argument evaluated once per anchor
@@ -7816,6 +7817,21 @@ fn endClassLookups(table: ?*attribute_values.Table) void {
     if (table) |t| t.endStyleLookups();
 }
 
+/// Whether `updateInvalidated` finds anything under `root`, a document's node. Most
+/// changes the invalidation handles reach no style - the data of a text, an attribute
+/// that no rule names - and a page that measures after each has nothing to update.
+fn anyMarked(root: *NodeBase) bool {
+    var child = root.firstChild();
+    while (child) |node| : (child = node.next_sibling) {
+        if (node.node_type != NodeBase.ELEMENT_NODE) continue;
+        const element = instanceOf(node) orelse continue;
+        // As collectMarked asks: one never styled has its subtree to resolve.
+        const state = element_style.existingOf(element) orelse return true;
+        if (state.cached == null or state.walk.subtree or state.walk.descendants) return true;
+    }
+    return false;
+}
+
 /// The step-16 update when no style input of the whole document moved: the
 /// whole subtree of each element a handled change invalidated
 /// (`ElementStyle.walk.subtree`), found from `root` through the marks on
@@ -7824,9 +7840,13 @@ fn endClassLookups(table: ?*attribute_values.Table) void {
 /// assigned to it (`appendSlotted`). Returns whether any resolved style is
 /// volatile.
 fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
+    // Most updates are for a few elements: their list stays on the stack.
+    var room: [32 * @sizeOf(*NodeBase)]u8 align(@alignOf(*NodeBase)) = undefined;
+    var first: std.heap.BufferFirstAllocator = .init(&room, allocator);
+    const lists = first.allocator();
     var subtrees: std.ArrayList(*NodeBase) = .empty;
-    defer subtrees.deinit(allocator);
-    try collectMarked(allocator, root, true, &subtrees);
+    defer subtrees.deinit(lists);
+    try collectMarked(lists, root, true, &subtrees);
     // One walk context for the whole update (GitHub #586): its reads
     // prepared once and each started at its flat-tree parent's entry
     // (UpdateWalk.reader). Made at the first subtree, as the filter below:
@@ -7874,7 +7894,7 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
         }
         if (try walk.update(node)) any_volatile = true;
         if (keep_candidate and cachedSerialOf(node) == serial) {
-            try collectMarked(allocator, node, false, &subtrees);
+            try collectMarked(lists, node, false, &subtrees);
             continue;
         }
         if (filter == null) filter = .{ .allocator = allocator };
@@ -7884,7 +7904,7 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
         if (try updateSubtreeWith(allocator, node, &filter.?, &reader.?, .below_root)) any_volatile = true;
         // Bounded: past it the rest resolve when read, or at the next full
         // update.
-        if (subtrees.items.len < max_slotted_subtrees) try appendSlotted(allocator, &subtrees, node);
+        if (subtrees.items.len < max_slotted_subtrees) try appendSlotted(lists, &subtrees, node);
     }
     return any_volatile;
 }
@@ -7895,9 +7915,12 @@ fn updateInvalidated(allocator: Allocator, root: *NodeBase) !bool {
 /// ancestors (`walk.descendants`), which it clears as it passes; appended
 /// to `out` in tree order.
 fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *std.ArrayList(*NodeBase)) Allocator.Error!void {
+    var room: [32 * @sizeOf(*NodeBase)]u8 align(@alignOf(*NodeBase)) = undefined;
+    var first: std.heap.BufferFirstAllocator = .init(&room, allocator);
+    const general = first.allocator();
     var stack: std.ArrayList(*NodeBase) = .empty;
-    defer stack.deinit(allocator);
-    if (inclusive) try stack.append(allocator, from) else try pushChildren(allocator, &stack, from);
+    defer stack.deinit(general);
+    if (inclusive) try stack.append(general, from) else try pushChildren(general, &stack, from);
     while (stack.pop()) |node| {
         if (node.node_type == NodeBase.ELEMENT_NODE) {
             const element = instanceOf(node) orelse continue;
@@ -7928,7 +7951,7 @@ fn collectMarked(allocator: Allocator, from: *NodeBase, inclusive: bool, out: *s
             }
             if (!walk.descendants) continue;
         } else if (node.node_type != NodeBase.DOCUMENT_NODE and !isShadowRoot(node)) continue;
-        try pushChildren(allocator, &stack, node);
+        try pushChildren(general, &stack, node);
     }
 }
 

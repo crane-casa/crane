@@ -28,9 +28,11 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const hr_time = @import("hr_time");
 const platform = @import("platform");
 const engine = @import("engine");
 const same_object = @import("same_object.zig");
@@ -70,9 +72,10 @@ pub const StyleOrLayoutKind = enum { style, layout };
 
 pub const StyleAndLayoutPeriod = struct {
     kind: StyleOrLayoutKind,
-    /// Coarsened timestamps in milliseconds.
-    start_time_ms: f64,
-    end_time_ms: f64,
+    /// Moments of the unsafe shared current time, coarsened
+    /// (`FrameTimingInfo.coarse`), ns.
+    start_ns: i64,
+    end_ns: i64,
 };
 
 /// Long Animation Frames §2.2: ScriptInvokerType.
@@ -197,6 +200,10 @@ pub const PendingScript = struct {
     /// Bumped per pending script of the root: what a `script_timing.Entered`
     /// names, so a leave finds its own entry point's script and no later one.
     serial: u32 = 0,
+    /// The style and layout durations it forced so far, ns: its info's once it
+    /// ends (`script_timing.finishThePendingScript`).
+    forced_style_ns: i64 = 0,
+    forced_layout_ns: i64 = 0,
 
     fn release(self: *PendingScript, allocator: Allocator) void {
         self.info.deinit(allocator);
@@ -250,6 +257,14 @@ pub const FrameTimingInfo = struct {
     in_rendering_update: bool = false,
 
     pub const TaskSpan = struct { start_ns: i64, end_ns: i64 };
+
+    /// HR-Time "coarsen time" for the frame's root, of a moment of the unsafe
+    /// shared current time. How far two of them are apart is the duration
+    /// between their relative high resolution coarse times: the time origin has
+    /// no part in it, and it is asked at each style and layout a script forces.
+    pub fn coarse(self: *const FrameTimingInfo, moment_ns: i64) i64 {
+        return @intCast(hr_time.coarsenTime(moment_ns, self.cross_origin_isolated));
+    }
 
     pub fn deinit(self: *FrameTimingInfo, allocator: Allocator) void {
         self.periods.deinit(allocator);
@@ -604,17 +619,13 @@ pub fn documentOfTask(task_document: *anyopaque, generation: u64) ?*Instance {
     return null;
 }
 
-/// Append a style or layout period (with coarsened ms timestamps) to `document`'s
+/// Append a style or layout period, between two coarsened moments, to `document`'s
 /// relevant frame timing info, if active. Read-only when inactive.
-pub fn recordStyleOrLayoutPeriod(document: *Instance, kind: StyleOrLayoutKind, start_time_ms: f64, end_time_ms: f64) void {
+pub fn recordStyleOrLayoutPeriod(document: *Instance, kind: StyleOrLayoutKind, start_ns: i64, end_ns: i64) void {
     const state = runtime.BrowserScope.ofInstance(document).existingTable(.frame_timing, State) orelse return;
     const root = nearestSameOriginRoot(document);
     const idx = state.findActiveIndex(root) orelse return;
-    state.active.items[idx].info.periods.append(state.allocator, .{
-        .kind = kind,
-        .start_time_ms = start_time_ms,
-        .end_time_ms = end_time_ms,
-    }) catch {};
+    state.active.items[idx].info.periods.append(state.allocator, .{ .kind = kind, .start_ns = start_ns, .end_ns = end_ns }) catch {};
 }
 
 /// Clear `document`'s current frame timing info (e.g. when visibility becomes
@@ -689,14 +700,14 @@ pub fn recordRenderingTime(document: *Instance, frame: update_the_rendering.Fram
     // 9. Set timingInfo's style and layout start time to unsafeStyleAndLayoutStart.
     info.style_and_layout_start_time_ns = frame.style_and_layout_start_ns;
 
-    // 10. Coarsened styleAndLayoutStart (ms).
-    const style_and_layout_start_ms = relativeMs(root.ctx, frame.style_and_layout_start_ns);
+    // 10. Coarsened styleAndLayoutStart.
+    const style_and_layout_start = info.coarse(frame.style_and_layout_start_ns);
 
     // 11. Accumulate style and layout periods that started at or after
     //     styleAndLayoutStart into style_duration_ms / layout_duration_ms.
     for (info.periods.items) |period| {
-        if (period.start_time_ms < style_and_layout_start_ms) continue;
-        const duration = @max(0.0, period.end_time_ms - period.start_time_ms);
+        if (period.start_ns < style_and_layout_start) continue;
+        const duration = msOf(period.end_ns - period.start_ns);
         switch (period.kind) {
             .style => info.style_duration_ms += duration,
             .layout => info.layout_duration_ms += duration,
@@ -922,6 +933,12 @@ pub const Relevant = struct {
 pub fn relevantFrameTimingInfo(document: *Instance) ?Relevant {
     const state = runtime.BrowserScope.ofInstance(document).existingTable(.frame_timing, State) orelse return null;
     if (state.active.items.len == 0) return null;
+    // Most documents are their own root, and one that has a frame was found to
+    // be: the frames above it are the same for as long as it is a frame's.
+    if (state.findActiveIndex(document)) |index| {
+        if (builtin.mode == .debug) invariant.assert(nearestSameOriginRoot(document) == document, @src());
+        return .{ .state = state, .index = index, .root = document };
+    }
     const root = nearestSameOriginRoot(document);
     const index = state.findActiveIndex(root) orelse return null;
     return .{ .state = state, .index = index, .root = root };
@@ -1054,8 +1071,16 @@ pub fn recordPseudoTaskEndTime(document: *Instance, unsafe_task_end_ns: i64) voi
 
 /// `realm`'s relative high resolution coarse time of the moment `moment_ns`
 /// (unsafe, monotonic ns); the unsafe ms where the realm has no Performance.
+/// The relative high resolution coarse time of `moment_ns`, a moment of the unsafe
+/// shared current time, for `realm`'s global (ms): what an entry's getters answer.
 pub fn relativeTimeMs(realm: runtime.Context, moment_ns: i64) f64 {
     return relativeMs(realm, moment_ns);
+}
+
+/// A duration between two coarsened moments, in ms: exact, as their grid is a binary
+/// fraction of one. Never below 0.
+pub fn msOf(duration_ns: i64) f64 {
+    return @as(f64, @floatFromInt(@max(0, duration_ns))) / std.time.ns_per_ms;
 }
 
 fn isVisibleAndFullyActive(document: *Instance) bool {

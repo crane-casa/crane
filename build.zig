@@ -9995,6 +9995,9 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     // fetch's connection timing info is coarsened on hr_time's grid
     // (fetch_timing.coarsenTime -> hr_time.coarsen.coarsenMilliseconds).
     fetch_mod.addImport("hr_time", hr_time_mod);
+    // A frame's style and layout durations are between moments of it
+    // (dom.frame_timing).
+    dom_mod.addImport("hr_time", hr_time_mod);
 
     // WebSocket module (WHATWG WebSockets API)
     const websocket_mod = graphModule(b, public, "websocket", .{
