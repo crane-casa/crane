@@ -15,6 +15,8 @@
 //! lint-impls: hook for Event, UIEvent, MouseEvent
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const Hook = @import("hook.zig").Hook;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -22,6 +24,7 @@ const event_listener_list = @import("event_listener_list.zig");
 const event_dispatch = @import("event_dispatch.zig");
 const performance_timeline = @import("performance_timeline.zig");
 const CallText = @import("call_text.zig").CallText;
+const Words = @import("call_text.zig").Words;
 
 /// EventInit's members.
 pub const EventInit = struct {
@@ -93,8 +96,11 @@ pub fn ownedTypeIn(allocator: std.mem.Allocator, event_type: runtime.DOMString, 
     // browser makes.
     const key: event_listener_list.Key = .of(bytes);
     if (bytes.len == 0 or bytes.len > storage.len or key.static_bits != 0) return ownedTypeOf(allocator, event_type, key);
-    // `bytes` may be `storage` itself (initEvent(event.type)): copy forwards.
-    if (@intFromPtr(bytes.ptr) != @intFromPtr(storage)) std.mem.copyForwards(u8, storage[0..bytes.len], bytes);
+    // `bytes` may be `storage` itself (initEvent(event.type)), and is no other part of it.
+    if (@intFromPtr(bytes.ptr) != @intFromPtr(storage)) {
+        // Nearly every type is a word or two: its bytes, and no loop over them.
+        if (bytes.len <= Words.most) _ = Words.copy(storage, bytes.ptr, bytes.len) else @memcpy(storage[0..bytes.len], bytes);
+    }
     return runtime.DOMString.initInterned(storage[0..bytes.len]);
 }
 
@@ -120,16 +126,19 @@ pub fn initializeEventState(event: *runtime.Instance) !void {
 
 /// The Event part of `event`, just made in `realm` as an object of the interface whose State is `Made`, by a constructor that
 /// was given `event_type` and perhaps `init` (engines/v8 direct_members.zig `tryConstruct`): "inner event creation steps" 2
-/// to 4, and the type. Every other attribute is as the heap gave the State: false, null, 0.
+/// to 4, and the type. Every other attribute is as the heap gave the State: false, null, 0. So is a new EventState but for
+/// what is written here: a fifth of the 189 instructions of these steps wrote zeros over zeros.
 /// `EventPart` is Event's own State, a level of `Made`; the type is no longer than an event has room for
 /// (`event_dispatch.inline_type_capacity`), which the caller asked.
 pub inline fn startPlainly(comptime EventPart: type, comptime Made: type, realm: runtime.Context, event: *runtime.Instance, event_type: *const CallText, init: ?EventInit) void {
+    if (comptime !runtime.newIsZeroed(event_dispatch.EventState, &.{"type_storage"})) @compileError("a new EventState is not zeros any more: write what differs");
     const internal = runtime.OwnState(EventPart, event_dispatch.EventState).createFor(Made, event);
-    internal.* = .init(realm.allocator);
+    if (comptime builtin.mode == .debug) invariant.assert(std.mem.allEqual(u8, std.mem.asBytes(internal), 0), @src());
     internal.initialized_flag = true;
     const state: *EventPart = @alignCast(@fieldParentPtr("_embedded", internal));
     const kept = internal.type_storage[0..event_type.len];
-    std.mem.copyForwards(u8, kept, event_type.bytes());
+    // Nearly every type is a word or two.
+    if (kept.len <= Words.most) event_type.words.write(kept.ptr, kept.len) else @memcpy(kept, event_type.bytes());
     state.own.type = runtime.DOMString.initInterned(kept);
     // !canceled_flag
     state.own.returnValue = true;

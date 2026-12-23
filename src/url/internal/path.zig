@@ -8,21 +8,34 @@
 //! - List of path segments (array of strings)
 
 const std = @import("std");
+const invariant = @import("invariant");
 
-/// A URL path is either a URL path segment or a list of zero or more URL path segments. Its texts are another's: a url record's
-/// (url_record.zig), or whoever's makes one of it.
+/// A URL path is either a URL path segment or a list of zero or more URL path segments. What a url record is made of (url_record.zig
+/// `Pieces`): its texts are another record's, or whoever's makes one of it.
 pub const Path = union(enum) {
     /// An opaque path: "a URL path segment ... usually refers to a directory or a file" of no list.
     opaque_path: []const u8,
-    segments: Segments,
+    segments: []const []const u8,
+    /// A list as the serializer writes it (`Segments`).
+    written: []const u8,
 };
 
-/// A list of URL path segments.
+/// The URL path segments of a list, read off what the URL path serializer writes of it: "for each segment of url's path: append U+002F (/)
+/// followed by segment to output". None has a "/" of its own, which ends one.
 pub const Segments = struct {
-    items: []const []const u8 = &.{},
+    rest: []const u8,
 
-    pub inline fn toSlice(self: Segments) []const []const u8 {
-        return self.items;
+    pub fn next(self: *Segments) ?[]const u8 {
+        if (self.rest.len == 0) return null;
+        invariant.assert(self.rest[0] == '/', @src());
+        const end = std.mem.indexOfScalarPos(u8, self.rest, 1, '/') orelse self.rest.len;
+        defer self.rest = self.rest[end..];
+        return self.rest[1..end];
+    }
+
+    /// `list` without its last segment, if it has one: "shorten a url's path" of a list the serializer wrote.
+    pub fn withoutLast(list: []const u8) []const u8 {
+        return list[0 .. std.mem.lastIndexOfScalar(u8, list, '/') orelse 0];
     }
 };
 

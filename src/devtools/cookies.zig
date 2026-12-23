@@ -538,16 +538,8 @@ fn parseUrl(arena: Allocator, input: []const u8) !?ParsedUrl {
         else => return null,
     };
     const host: []const u8 = if (record.host) |h| try url.host_serializer.serializeHost(arena, h) else "";
-    var path: std.ArrayList(u8) = .empty;
-    switch (record.path) {
-        .opaque_path => |p| try path.appendSlice(arena, p),
-        .segments => |*segments| for (segments.toSlice()) |segment| {
-            try path.append(arena, '/');
-            try path.appendSlice(arena, segment);
-        },
-    }
-    if (path.items.len == 0) try path.append(arena, '/');
-    return .{ .scheme = record.scheme(), .host = host, .port = record.port, .path = path.items };
+    const path = record.path();
+    return .{ .scheme = record.scheme(), .host = host, .port = record.port, .path = if (path.len != 0) path else "/" };
 }
 
 /// A cookie path as the URL Standard serializes it: `path` as the path of

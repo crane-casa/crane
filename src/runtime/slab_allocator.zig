@@ -434,10 +434,12 @@ pub const SlabAllocator = struct {
 
     /// Set the lifecycle flags `set` of the slot holding `inst` and clear
     /// `clear`: one read and one write of its stamp (`setLifecycleBits` of
-    /// `lifecycleBitsOf` reads it twice).
-    pub inline fn changeLifecycleBits(inst: *const Instance, comptime set: u8, comptime clear: u8) void {
+    /// `lifecycleBitsOf` reads it twice). Answers `generationOf(inst)`.
+    pub inline fn changeLifecycleBits(inst: *const Instance, comptime set: u8, comptime clear: u8) u64 {
         const slot: *Slot = @ptrCast(@constCast(inst));
-        slot.storeStamp((slot.loadStamp() | @as(u64, set) << generation_bits) & ~(@as(u64, clear) << generation_bits));
+        const stamp = slot.loadStamp();
+        slot.storeStamp((stamp | @as(u64, set) << generation_bits) & ~(@as(u64, clear) << generation_bits));
+        return stamp & generation_mask;
     }
 
     /// `inst` still stands under `generation`: the lifecycle flags `set` are set, unless one of `unless` is. False, with

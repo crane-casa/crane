@@ -23,8 +23,8 @@ pub fn isAPrioriAuthenticated(allocator: Allocator, url: []const u8) error{OutOf
     };
     defer record.deinit();
     // 3.2 steps 1-2: local documents never introduce a network downgrade.
-    if (std.mem.eql(u8, record.scheme(), "about") and record.path == .opaque_path) {
-        const path = record.path.opaque_path;
+    if (std.mem.eql(u8, record.scheme(), "about") and record.has_opaque_path) {
+        const path = record.path();
         if (std.mem.eql(u8, path, "blank") or std.mem.eql(u8, path, "srcdoc")) return true;
     }
     if (std.mem.eql(u8, record.scheme(), "data")) return true;

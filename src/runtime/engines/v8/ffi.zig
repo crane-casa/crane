@@ -131,6 +131,7 @@ pub const v8_layout = @import("v8_layout.zig");
 /// a build with Debug modules (v8_wrapper.cpp, "v8_layout.h"). Tagged values,
 /// no handles.
 pub extern fn v8_FunctionCallbackInfo_DebugArgument(info: *const FunctionCallbackInfo, index: c_int) usize;
+pub extern fn v8_FunctionCallbackInfo_DebugNewTargetIs(info: *const FunctionCallbackInfo, handle: *const anyopaque) bool;
 pub extern fn v8_FunctionCallbackInfo_DebugArgumentInt32(info: *const FunctionCallbackInfo, index: c_int, out: *i32) bool;
 /// Whether the call runs in the realm whose context `context` holds (v8_layout.zig runsInContext).
 pub extern fn v8_FunctionCallbackInfo_RunsInContext(info: *const FunctionCallbackInfo, context: *const Context) bool;
@@ -2004,7 +2005,11 @@ pub extern fn v8_Array_FromItems(context: *Context, items: [*]const ListItem, co
 pub const argument_bytes_room = 64;
 pub extern fn v8_FunctionCallbackInfo_ArgumentBytes(info: *const FunctionCallbackInfo, index: c_int, room: *[argument_bytes_room]u8, length: *usize) ?[*]const u8;
 pub extern fn v8_FunctionCallbackInfo_ArgumentCharacters(info: *const FunctionCallbackInfo, index: c_int, length: *usize) ?[*]const u8;
-pub extern fn v8_FunctionCallbackInfo_SetReturnUint8Array(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: usize) bool;
+/// Argument `index`, a String, in UTF-8, each lone surrogate as U+FFFD, in a new Uint8Array, as the call's result; and the first argument so
+/// into the second, a Uint8Array, with an object of `shape` that says what was read and what was written. False, with nothing done, for
+/// other values (v8_wrapper.cpp).
+pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8(info: *const FunctionCallbackInfo, index: c_int) bool;
+pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8Into(info: *const FunctionCallbackInfo, shape: *const DictionaryShape) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
 /// A new Array of `count` objects as the call's result, of the function's realm: `wrap(data, i)` gives the wrapper of each in turn,
 /// BORROWED until the next is asked for. False, with nothing set, where one is null: the wrappers it was given are kept for the rest of
@@ -2248,14 +2253,16 @@ pub extern fn v8_Isolate_SetPlatformWrapperHooks(
     /// record's address, or - its low bit set - what is no record of a
     /// cache's. It runs no script, no collection and no other finalizer. All
     /// were queued by `collection` (its serial), and `waiting` that it queued
-    /// are left, these with them.
-    end_plainly: *const fn (?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize) callconv(.c) usize,
+    /// are left, these with them. `innermost` is not 0 inside a callback: when
+    /// the innermost one began, on the agent's callback clock, and an object
+    /// that was made before that is not ended.
+    end_plainly: *const fn (?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize,
     /// A run of the queued finalizers is over, outside any collection: how
     /// many objects ended plainly in it (`plain_object_ends`).
     drained: *const fn (?*anyopaque) callconv(.c) u64,
-    /// `dropped` for the `n` records whose addresses `words` are, on the
-    /// agent's queue already: a young collection dropped their wrappers, and is
-    /// at its end. Answers their bytes. Null: nobody is to be told.
+    /// `dropped` for the `n` records whose addresses `words` are, which go on
+    /// the agent's queue with the answer, their bytes: a young collection
+    /// dropped their wrappers, and is at its end. Null: nobody is to be told.
     died: ?*const fn (?*anyopaque, words: [*]const usize, n: usize) callconv(.c) usize,
     /// A collection, `full` or young, is over: V8 emptied the weak handles of
     /// the records whose wrappers it found dead, and says no more of them.
@@ -2275,15 +2282,16 @@ pub extern fn v8_Isolate_SetUnwrappedTracedHook(
 /// nothing changed, as v8_WrapperCell_Attach.
 pub extern fn v8_WrapperCell_AttachWeak(isolate: *Isolate, box: *Object, cell: *WrapperCell, main_world: bool) bool;
 /// A copy of `prepared`'s object (v8_Context_PreparedObject) becomes the
-/// wrapper of the object `cell`, a record just issued, is for: anchored
-/// (`holds_nodes`: by an anchor that traces the nodes it holds), held by the
-/// record alone - by a weak handle when `weak`, by a droppable traced
-/// reference otherwise - and `held` bytes told of what the object holds. The
-/// copy may collect, before the record names anything. It cannot fail: the
-/// isolate wrapped one of the interface before.
-pub extern fn v8_PlatformWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, cell: *WrapperCell, holds_nodes: bool, weak: bool, held: usize) void;
-/// The same for the object V8 made for the construct call `info` is.
-pub extern fn v8_PlatformWrapper_TakeReceiver(info: *const FunctionCallbackInfo, cell: *WrapperCell, holds_nodes: bool, weak: bool, held: usize) void;
+/// wrapper of the object that `cell` is for, a record just taken from its pool
+/// (wrapper_cache.zig `takeCell`): anchored (`holds_nodes`: by an anchor that
+/// traces the nodes it holds), held by the record alone - by a weak handle or by
+/// a droppable traced reference, as `bits` (`Cell.Bits`) says - and `held` bytes
+/// told of what the object holds. The rest of the record is written with it,
+/// `bits` last. The copy may collect, before the record names anything. It
+/// cannot fail: the isolate wrapped one of the interface before.
+pub extern fn v8_PlatformWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, cell: *WrapperCell, bits: u32, holds_nodes: bool, held: usize) void;
+/// The same for the object V8 made for the construct call `info` is; `made`: `Cell.fresh`.
+pub extern fn v8_PlatformWrapper_TakeReceiver(info: *const FunctionCallbackInfo, cell: *WrapperCell, made: u32, bits: u32, holds_nodes: bool, held: usize) void;
 /// `cell`'s traced reference becomes a v8::Global of the same wrapper, in
 /// place: the binding changed the wrapper. Weak at once when `arm`,
 /// strong otherwise. False for an empty reference.
@@ -3299,7 +3307,7 @@ pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, contex
 /// not make.
 pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
 /// The Uint8Arrays of a few bytes that the binding made on V8's own heap in
-/// `isolate` (v8_FunctionCallbackInfo_SetReturnUint8Array), in the builds that
+/// `isolate` (v8_FunctionCallbackInfo_SetReturnUtf8), in the builds that
 /// test alone.
 pub extern fn v8_Debug_ArraysOnHeap(isolate: ?*Isolate) u64;
 
@@ -4022,6 +4030,10 @@ pub const FinalizerSlicing = extern struct {
 /// defaults again with `.{}`). On the isolate's thread.
 pub extern fn v8_test_SetFinalizerSlicing(isolate: *Isolate, slicing: *const FinalizerSlicing) void;
 
+/// What the last collection of `isolate` found dead ends in another order,
+/// which `seed`, not 0, draws (tests only). On the isolate's thread.
+pub extern fn v8_test_ShuffleFinalizers(isolate: *Isolate, seed: u64) void;
+
 /// How `isolate`'s queued finalizers have run, in slices (tests,
 /// diagnostics; v8_wrapper.cpp CraneFinalizerSliceStats mirrors it).
 pub const FinalizerSliceStats = extern struct {
@@ -4213,6 +4225,12 @@ pub extern fn v8_NodeWrapper_MakePlain(isolate: *Isolate, prepared: *const Objec
 /// `v8_NodeWrapper_MakePlain` in a callback V8 called, whose handle scope has
 /// the one handle it makes.
 pub extern fn v8_NodeWrapper_MakePlainInCallback(isolate: *Isolate, prepared: *const Object, slot: *anyopaque) void;
+
+/// The object V8 made for the construct call `info` is the wrapper of the node whose empty slot `slot` is (plain_node_wrap.takeReceiver).
+pub extern fn v8_NodeWrapper_TakeReceiver(info: *const FunctionCallbackInfo, slot: *anyopaque) void;
+
+/// The wrapper that `slot` holds gets the prototype of that object, and is the construct call's result.
+pub extern fn v8_NodeWrapper_ReturnWithReceiversPrototype(info: *const FunctionCallbackInfo, slot: *const anyopaque) void;
 /// The prepared object `context`'s realm keeps of the interface with
 /// registration index `interface_index`, by a WEAK handle: OWNED
 /// (v8_Object_Dispose), empty once the collector took the context. Null when
@@ -5061,8 +5079,12 @@ pub extern fn v8_Object_SetTracedField(isolate: *Isolate, owner: *Object, field:
 /// What `v8_Object_SetTracedField` keeps there, a Global the caller owns; null
 /// for nothing, or no such field. For tests.
 pub extern fn v8_test_Object_GetTracedField(isolate: *Isolate, owner: *Object, field: c_int) ?*Value;
-/// `v8_Object_SetTracedField` both ways between two wrappers, in one call.
-pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int) bool;
+/// The receiver of the call `info` keeps `object`, the wrapper just made of what one of its [SameObject] attributes is, in its internal field
+/// `owner_field`, and `object` the receiver in `object_field`, or with -1 not. Inside a callback; both have the fields.
+pub extern fn v8_FunctionCallbackInfo_KeepInFields(info: *const FunctionCallbackInfo, owner_field: c_int, object: *Object, object_field: c_int) void;
+/// `v8_Object_SetTracedField` both ways between two wrappers, in one call. `same_object_owner`: `a`'s Instance, when `b` is the object of a
+/// [SameObject] attribute of its: the pair is noted as tied then, as `v8_Object_LinkSameObject` notes one.
+pub extern fn v8_Object_TraceEachOther(isolate: *Isolate, a: *Object, a_field: c_int, b: *Object, b_field: c_int, same_object_owner: ?*const anyopaque) bool;
 /// A wrapper kept on the caller's frame while the caller makes another, which
 /// may collect it (v8_wrapper.cpp WrapperKeep: a handle scope and its one
 /// local). Entered and left like a scope: what is entered inside is left first.
@@ -5482,6 +5504,27 @@ pub extern fn v8_Callback_CallKnownObject(call: *KnownObjectCall) i32;
 /// The same for one whose operation returns an integer type
 /// (`v8_Callback_CallKnownFilter`).
 pub extern fn v8_Callback_CallKnownObjectFilter(call: *KnownObjectCall) i32;
+
+/// `v8_Callback_ConstructKnown`'s call (v8_wrapper.cpp CraneKnownConstruct): a class that a script wrote, constructed with no
+/// arguments in the realm it is of.
+pub const KnownConstruct = extern struct {
+    isolate: *Isolate,
+    function: *Value,
+    context: *Context,
+    /// The caller runs in a callback V8 called: a node's wrapper stays a local of its until it returns.
+    in_callback: i32,
+    context_was_entered: i32 = 0,
+    /// Written for status 0: the wrapper slot of the node the result is the wrapper of, null for any other object.
+    slot: ?*anyopaque = null,
+    /// OWNED: the result, for status 0, unless it stays the callback's; the exception, for status 1.
+    value: ?*Value = null,
+    site: ?*V8ErrorInfo = null,
+};
+/// The answer is `v8_Callback_CallKnownFunction`'s.
+pub extern fn v8_Callback_ConstructKnown(call: *KnownConstruct) i32;
+
+/// Whether `function`, which a script wrote, has an object for its `prototype` that nothing can replace, as a class has.
+pub extern fn v8_Function_HasFixedPrototype(context: *Context, function: *Value) bool;
 
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,

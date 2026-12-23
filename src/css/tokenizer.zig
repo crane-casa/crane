@@ -778,6 +778,8 @@ fn checkOnly(text: []const u8, token: Token) void {
 /// code point; `\` at EOF is U+FFFD), and NUL - and an encoded surrogate -
 /// U+FFFD. Owned by the caller.
 pub fn decode(allocator: std.mem.Allocator, raw: []const u8) std.mem.Allocator.Error![]u8 {
+    // As nearly every name is written: in one copy, where a list that is filled a byte at a time was 1,300 instructions of `grid`.
+    if (isDecoded(raw)) return allocator.dupe(u8, raw);
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);
     // No input byte decodes to more than three output bytes (NUL, an
@@ -789,6 +791,13 @@ pub fn decode(allocator: std.mem.Allocator, raw: []const u8) std.mem.Allocator.E
         try out.appendSlice(allocator, decodedPart(raw, &i, &buffer));
     }
     return out.toOwnedSlice(allocator);
+}
+
+/// Whether `raw` is its own token value, whatever is written in it: no escape, no NUL and no lead byte of a surrogate, all that `decodedPart`
+/// changes.
+pub fn isDecoded(raw: []const u8) bool {
+    for (raw) |c| if (c == '\\' or c == 0 or c == 0xED) return false;
+    return true;
 }
 
 /// The existing token-value decoder's one step, shared by owned decoding

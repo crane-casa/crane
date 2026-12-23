@@ -78,12 +78,13 @@ const dropped = [_]Dropped{
     // Something for the shadow root's own chain to end.
     .{ .what = "one whose shadow root adopted a style sheet", .make = "make().shadowRoot.adoptedStyleSheets = [sheet];", .nodes = of_a_component, .at_once = false },
     .{ .what = "one whose shadow root's style sheets were read", .make = "make().shadowRoot.styleSheets.length;", .nodes = of_a_component, .at_once = false },
-    .{ .what = "one whose shadow root is listened to", .make = "make().shadowRoot.addEventListener('click', () => {});", .nodes = of_a_component, .at_once = false },
+    .{ .what = "one whose shadow root is listened to", .make = "make().shadowRoot.addEventListener('click', () => {});", .nodes = of_a_component },
     // Something for the host's.
     .{ .what = "one whose host is listened to", .make = "make().addEventListener('click', () => {});", .nodes = of_a_component, .at_once = false },
     .{ .what = "a custom element", .make = "document.createElement('x-made');", .nodes = 4, .fragments = 0, .at_once = false },
-    // A node in the shadow tree that takes its chain.
-    .{ .what = "one with a listener in its shadow tree", .make = "make().shadowRoot.firstChild.addEventListener('click', () => {});", .nodes = of_a_component, .at_once = false },
+    // A node in the shadow tree that takes its chain, and one whose listeners go with it.
+    .{ .what = "one with a nonce in its shadow tree", .make = "make().shadowRoot.firstChild.nonce = 'n';", .nodes = of_a_component, .at_once = false },
+    .{ .what = "one with a listener in its shadow tree", .make = "make().shadowRoot.firstChild.addEventListener('click', () => {});", .nodes = of_a_component },
 };
 
 fn whatGoesAtOnce() !void {

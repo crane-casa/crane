@@ -354,9 +354,10 @@ fn documentBits(instance: *runtime.Instance) *@import("node_base.zig").NodeBase.
     return @import("node_base.zig").ofState(instance.state).documentBits();
 }
 
-/// Unregister a live range from this document: the range's teardown, or its
-/// move to another document's list. A walk of the list in progress - this
-/// may run inside one - visits every range still on it.
+/// Unregister a live range from this document: its move to another document's
+/// list. (At its end it leaves by its own link, `LiveObjects.leave`, as a node
+/// iterator does.) A walk of the list in progress - this may run inside one -
+/// visits every range still on it.
 pub fn unregisterRange(instance: *runtime.Instance, link: *LiveObjects.Link) void {
     const internal = getInternal(instance) orelse return;
     internal.ranges.remove(link);
@@ -375,13 +376,6 @@ pub fn registerNodeIterator(instance: *runtime.Instance, iterator: *runtime.Inst
     internal.node_iterators.add(link, iterator);
     // From now on remove runs the NodeIterator pre-removing steps (lane ins653 D6; never cleared).
     documentBits(instance).node_iterators_seen = true;
-}
-
-/// Unregister a node iterator from this document (its teardown), during a
-/// walk of the list or not.
-pub fn unregisterNodeIterator(instance: *runtime.Instance, link: *LiveObjects.Link) void {
-    const internal = getInternal(instance) orelse return;
-    internal.node_iterators.remove(link);
 }
 
 /// This document's NodeIterators, for the NodeIterator pre-removing steps.

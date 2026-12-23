@@ -21,22 +21,27 @@ pub inline fn shows(what_to_show: u32, node: *const NodeBase) bool {
     return what_to_show >> @intCast(node.node_type - 1) & 1 != 0;
 }
 
+/// `optional unsigned long whatToShow = 0xFFFFFFFF`, as a direct member takes it.
+pub const WhatToShow = @import("call_text.zig").NumberOr(0xFFFFFFFF);
+
 /// What the NodeIterator impl supplies: steps 2-5 of createNodeIterator() -
 /// root and reference set to root, pointer before reference true, whatToShow
-/// and filter - plus the document whose iterator list it is joining.
+/// and filter - plus the document whose iterator list it is joining. The iterator
+/// has just been made, and holds nothing yet.
 pub const NodeIteratorSetUp = *const fn (
     iterator: *runtime.Instance,
-    root: *runtime.Instance,
+    root: *NodeBase,
     what_to_show: u32,
     filter: ?runtime.BorrowedCallbackInterface,
     document: *runtime.Instance,
 ) anyerror!void;
 
 /// What the TreeWalker impl supplies: steps 2-4 of createTreeWalker() -
-/// root and current node set to root, whatToShow and filter.
+/// root and current node set to root, whatToShow and filter. The walker has just
+/// been made, and holds nothing yet.
 pub const TreeWalkerSetUp = *const fn (
     walker: *runtime.Instance,
-    root: *runtime.Instance,
+    root: *NodeBase,
     what_to_show: u32,
     filter: ?runtime.BorrowedCallbackInterface,
 ) anyerror!void;
@@ -65,7 +70,7 @@ pub fn installTreeWalker(set_up: TreeWalkerSetUp) void {
 /// is freed.
 pub fn setUpNodeIterator(
     iterator: *runtime.Instance,
-    root: *runtime.Instance,
+    root: *NodeBase,
     what_to_show: u32,
     filter: ?runtime.BorrowedCallbackInterface,
     document: *runtime.Instance,
@@ -84,7 +89,7 @@ pub fn preRemoveNodeIterator(iterator: *runtime.Instance, removed: *runtime.Inst
 /// (BORROWED for the call) from here on, and releases it when it is freed.
 pub fn setUpTreeWalker(
     walker: *runtime.Instance,
-    root: *runtime.Instance,
+    root: *NodeBase,
     what_to_show: u32,
     filter: ?runtime.BorrowedCallbackInterface,
 ) !void {
@@ -100,6 +105,7 @@ test "set-up without an installed implementation reports NotSupported" {
     defer walker_override.restore();
     // Never dereferenced: with nothing installed the calls do not reach them.
     var object: runtime.Instance = undefined;
-    try std.testing.expectError(error.NotSupported, setUpNodeIterator(&object, &object, 0, null, &object));
-    try std.testing.expectError(error.NotSupported, setUpTreeWalker(&object, &object, 0, null));
+    var root: NodeBase = undefined;
+    try std.testing.expectError(error.NotSupported, setUpNodeIterator(&object, &root, 0, null, &object));
+    try std.testing.expectError(error.NotSupported, setUpTreeWalker(&object, &root, 0, null));
 }

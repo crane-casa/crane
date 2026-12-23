@@ -17,6 +17,8 @@
 //!     fn (state: *const State, input: dom.CallBytes, options: dom.Omitted) T   one whose first argument is a buffer or a view of one
 //!     fn (object: *const runtime.Instance, data: dom.CallCharacters) T         one that reads its `DOMString`'s characters, not its text:
 //!                                                                  T writes itself where the binding has room (dom.CallCharacters)
+//!     fn (state: *const State, input: dom.CallString) dom.Utf8     one whose result the engine makes of the String that is its argument;
+//!                                                                  and encodeInto(), which writes it into its second, a `dom.CallArray`
 //!     fn (node: *const NodeBase, list: *dom.TextList) void         an operation with no argument whose result is a
 //!                                                                  `sequence<DOMString>`, which the member writes
 //!     fn (state: *const State, list: *dom.CallObjects) error{AskGeneric}!void    ... or a `sequence` of an interface (`listed_types`):
@@ -36,6 +38,7 @@
 //!
 //!     fn (node: *const NodeBase) error{AskGeneric}!*runtime.Instance
 //!     fn (node: *const NodeBase, text: *dom.CallText) error{AskGeneric}!*NodeBase
+//!     fn (node: *const NodeBase, text: *dom.CallText) error{AskGeneric}!*runtime.Instance        what a search below the node finds
 //!     fn (window: *const runtime.Instance, text: *dom.CallText) error{AskGeneric}!*runtime.Instance
 //!     fn (node: *const NodeBase, other: *NodeBase, number: ?u32, filter: dom.Omitted) error{AskGeneric}!*runtime.Instance
 //!                                                                                 a walker of the nodes below one: a `Node` and
@@ -127,7 +130,7 @@
 //! was not passed. What an `any` holds is lent for the call.
 //!
 //! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`),
-//! `dom.NewBytes`, of which the binding makes a new Uint8Array, a `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
+//! a `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
 //! nothing, or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
 //! call, a result's from the node, whose bytes the binding hands to script before anything else runs. It is given
 //! nothing to make an object or run script with. A member with an
@@ -166,6 +169,18 @@ fn of(comptime definer: []const u8, comptime members: []const []const u8) [membe
     return list;
 }
 
+/// The operations of a namespace that the binding answers of the call's arguments alone, for there is no object to ask (engines/v8
+/// direct_members.zig `answerWithNoObject`; GitHub #971). The namespace's impl declares `direct_<operation>`:
+///
+///     fn (text: *dom.CallText, other: *dom.CallText) error{AskGeneric}!bool
+///     fn (data: dom.CallCharacters) error{AskGeneric}!T       T writes itself where the binding has room, as an object's member's does
+///
+/// `error.AskGeneric` is the generic callback's to answer, and so is a call with another number of arguments, which is of another overload.
+pub const of_namespaces = [_]Entry{
+    .{ .definer = "CSS", .member = "escape" },
+    .{ .definer = "CSS", .member = "supports" },
+};
+
 pub const entries = [_]Entry{
     .{ .definer = "Node", .member = "nodeType" },
     .{ .definer = "Node", .member = "isConnected" },
@@ -179,6 +194,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Node", .member = "hasChildNodes" },
     .{ .definer = "Node", .member = "isSameNode" },
     .{ .definer = "Node", .member = "contains" },
+    .{ .definer = "Node", .member = "compareDocumentPosition" },
     .{ .definer = "Node", .member = "nodeValue" },
     .{ .definer = "Node", .member = "nodeValue", .setter = true },
     .{ .definer = "Node", .member = "textContent" },
@@ -201,6 +217,7 @@ pub const entries = [_]Entry{
     .{ .definer = "ParentNode", .member = "lastElementChild" },
     .{ .definer = "ParentNode", .member = "childElementCount" },
     .{ .definer = "ParentNode", .member = "querySelector" },
+    .{ .definer = "ParentNode", .member = "querySelectorAll", .makes = true },
     .{ .definer = "ParentNode", .member = "append" },
     .{ .definer = "ParentNode", .member = "prepend" },
     .{ .definer = "ParentNode", .member = "replaceChildren" },
@@ -318,7 +335,7 @@ pub const entries = [_]Entry{
     of("DocumentOrShadowRoot", &.{"activeElement"}) ++
     of("History", &.{ "length", "state" }) ++
     of("Performance", &.{ "now", "timeOrigin" }) ++
-    of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{"encode"}) ++ of("WindowOrWorkerGlobalScope", &.{ "atob", "btoa" }) ++
+    of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{ "encode", "encodeInto" }) ++ of("WindowOrWorkerGlobalScope", &.{ "atob", "btoa" }) ++
     of("MediaQueryList", &.{ "media", "matches" }) ++
     of("Location", &.{ "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash" }) ++
     of("Navigator", &.{"maxTouchPoints"}) ++
@@ -452,7 +469,7 @@ const result_types = [_][]const u8{
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
 /// The direct member of an operation that returns a union returns an object of it.
-const operation_result_types = [_][]const u8{ "boolean", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
+const operation_result_types = [_][]const u8{ "boolean", "unsigned short", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -511,12 +528,12 @@ pub fn setterStepsRefusal(attr: types.Attribute) ?[]const u8 {
 pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
-    // [NewObject] says of an array of bytes what the binding does with a `dom.NewBytes`.
+    // [NewObject] says of an array of bytes what the engine does for a `dom.Utf8`.
     if (refusedAttribute(op.extAttrs)) |name| if (!std.mem.eql(u8, name, "NewObject") or !std.mem.eql(u8, op.idlType.type, "Uint8Array")) return "its extended attribute asks for a step the direct path does not run";
     if (madeWithOptions(op)) return null;
     // A second one, optional, after a string: the member's is the call that leaves it out.
     const one_more = op.arguments.len == 2 and op.arguments[1].optional and !op.arguments[1].variadic;
-    if (dispatches(op)) return null;
+    if (dispatches(op) or encodesInto(op)) return null;
     if (op.arguments.len == 1 or one_more) {
         const argument = op.arguments[0];
         const plain = !argument.idlType.nullable and argument.extAttrs.len == 0;
@@ -540,7 +557,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (listOf(op.idlType)) |item| for (listed_types) |name| if (std.mem.eql(u8, name, item))
         return if (op.arguments.len == 0) null else "its result is a list and it takes an argument";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
-    return "its result is not a boolean, a string, a list of strings, of targets or of records, a node, a NodeList, an HTMLCollection or nothing";
+    return "its result is not a boolean, an `unsigned short`, a string, a list of strings, of targets or of records, a node, a NodeList, an HTMLCollection or nothing";
 }
 
 /// Whether `op` is EventTarget's `boolean dispatchEvent(Event event)` (DOM 2.7). The one direct member that runs script: it is
@@ -559,6 +576,16 @@ fn madeWithOptions(op: types.Operation) bool {
     if (op.arguments.len != 1 or op.arguments[0].optional or op.arguments[0].variadic or op.idlType.nullable) return false;
     for (made_with_options) |pair| if (takesPlain(op.arguments[0], pair[0]) and std.mem.eql(u8, op.idlType.type, pair[1])) return true;
     return false;
+}
+
+/// Whether `op` is TextEncoder's `TextEncoderEncodeIntoResult encodeInto(USVString source, [AllowShared] Uint8Array destination)` (Encoding
+/// 8.3.2), of which the engine does all but the conversions of other values.
+fn encodesInto(op: types.Operation) bool {
+    if (op.arguments.len != 2 or !std.mem.eql(u8, op.name orelse return false, "encodeInto")) return false;
+    for (op.arguments, [_][]const u8{ "USVString", "Uint8Array" }) |argument, name| {
+        if (argument.optional or argument.variadic or argument.idlType.nullable or !std.mem.eql(u8, argument.idlType.type, name)) return false;
+    }
+    return std.mem.eql(u8, op.idlType.type, "TextEncoderEncodeIntoResult");
 }
 
 /// Whether a string type, whose argument a direct member is given where it is a String: a USVString's and a ByteString's where it is ASCII
@@ -631,7 +658,7 @@ fn takesText(argument: types.Argument) bool {
 /// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
 const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 /// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
-const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event" };
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "NodeList", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
 /// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - for a namespace and a name,
@@ -653,7 +680,7 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     const made = for (made_types) |name| {
         if (std.mem.eql(u8, op.idlType.type, name)) break true;
     } else false;
-    if (!made) return "its result is not a node, a Range, a MediaQueryList, a walker of nodes, an XPathResult or an Event";
+    if (!made) return "its result is not a node, a Range, a NodeList, a MediaQueryList, a walker of nodes, an XPathResult or an Event";
     if (evaluates) {
         if (op.arguments.len < 2) return "it takes no text and no `Node`";
         const text = op.arguments[0];

@@ -2767,6 +2767,7 @@ pub const Document = struct {
     pub const direct_append = mixins.ParentNode.direct_append;
     pub const direct_replaceChildren = mixins.ParentNode.direct_replaceChildren;
     pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
+    pub const direct_querySelectorAll = mixins.ParentNode.direct_querySelectorAll;
     pub const direct_evaluate = mixins.XPathEvaluatorBase.direct_evaluate;
 
     /// The event handler setters as direct members (codegen writer.zig

@@ -33,7 +33,7 @@ pub fn validate(arena: Allocator, input: []const u8, options: Options) !?[]const
     // unwrapViewSource.
     var level: u32 = 0;
     while (level < 5 and std.mem.eql(u8, parsed.scheme(), "view-source")) : (level += 1) {
-        const inner = try pathname(arena, &parsed);
+        const inner = parsed.path();
         parsed = url.parser.basic_url_parser.parse(arena, inner, null) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return try viewSourceInvalid(arena, input),
@@ -66,7 +66,7 @@ fn isAllowed(arena: Allocator, record: *const URLRecord, options: Options) !bool
     const scheme = record.scheme();
     if (std.mem.eql(u8, scheme, "chrome")) {
         const host = try std.ascii.allocLowerString(arena, try hostname(arena, record));
-        const path = try std.ascii.allocLowerString(arena, try pathname(arena, record));
+        const path = try std.ascii.allocLowerString(arena, record.path());
         for ([_][]const u8{ "newtab", "new-tab-page", "inspect" }) |allowed| if (std.mem.eql(u8, host, allowed)) return true;
         if (host.len == 0 and (std.mem.eql(u8, path, "newtab") or std.mem.eql(u8, path, "new-tab-page") or std.mem.startsWith(u8, path, "inspect"))) return true;
         return false;
@@ -80,22 +80,6 @@ fn isAllowed(arena: Allocator, record: *const URLRecord, options: Options) !bool
 fn hostname(arena: Allocator, record: *const URLRecord) ![]const u8 {
     const host = record.host orelse return "";
     return url.host_serializer.serializeHost(arena, host);
-}
-
-/// The URL's `pathname` getter: an opaque path as it is, else "/" and the
-/// segments joined by "/".
-fn pathname(arena: Allocator, record: *const URLRecord) ![]const u8 {
-    switch (record.path) {
-        .opaque_path => |p| return p,
-        .segments => |*segments| {
-            var out: std.ArrayList(u8) = .empty;
-            for (segments.toSlice()) |segment| {
-                try out.append(arena, '/');
-                try out.appendSlice(arena, segment);
-            }
-            return out.items;
-        },
-    }
 }
 
 test "validateUrl: invalid URLs, view-source unwrapping and the refused schemes, as chrome-devtools-mcp's" {

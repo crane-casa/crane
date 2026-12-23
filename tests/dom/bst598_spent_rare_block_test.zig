@@ -19,18 +19,25 @@ fn isHold(comptime field: Field) bool {
     return comptime std.mem.findScalar(Field, &rare_data.object_holds, field) != null;
 }
 
+/// Whether `field` is another whose value is the holder's word while it is alone: a listener list, or a custom element's definition
+/// (evt657_r19_lone_list_test.zig, bind621_lone_definition_test.zig).
+fn isAlone(comptime field: Field) bool {
+    return comptime field == .event_listeners or field == .custom_element_definition;
+}
+
 /// `holder` has `field`: the hold of `object`, or any other field's place.
 fn give(context: rare_data.Context, holder: *Holder, comptime field: Field, object: *anyopaque) !void {
     if (comptime isHold(field)) return rare_data.put(context, holder, field, object);
     try rare_data.reserve(context, holder, field);
 }
 
-test "a holder with the place of an object that the engine keeps is spent, and with any other field's it is not" {
+test "a holder with the place of what may be alone in it is spent, and with any other field's it is not" {
     @setEvalBranchQuota(100_000);
     const context: rare_data.Context = .{ .allocator = testing.allocator };
     inline for (comptime std.enums.values(Field)) |field| {
         errdefer std.debug.print("the field is {t}\n", .{field});
-        const kept = comptime isHold(field);
+        // Those whose value is the holder's own word while it is alone: a place kept for one is nothing.
+        const kept = comptime isHold(field) or isAlone(field);
         // Alone.
         var alone: Holder = .{};
         defer rare_data.destroy(context, &alone);
@@ -94,7 +101,8 @@ test "a hold is the holder's word while it is alone, and the block's from the fi
         rare_data.destroy(context, &holder);
         try testing.expect(holder.isEmpty());
         try testing.expectEqual(@as(usize, 0), memory.live);
-        // A block that came first makes the place for it, and a second hold makes one.
+        // A block that came first makes the place for it, and a second hold makes one. (A place kept for another that may be alone is none.)
+        if (comptime isAlone(field)) continue;
         try give(context, &holder, field, other);
         const alone = memory.live;
         try testing.expectEqual(comptime isHold(field), alone == 0);

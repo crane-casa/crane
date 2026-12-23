@@ -82,22 +82,20 @@ pub const InternalState = struct {
     root_hold: NodeMemberHold = .{},
     current_hold: NodeMemberHold = .{},
 
-    /// runtime.VTable.ends_plainly: it has no filter, and lets go of no node
-    /// that something else does not hold: `deinit` would find these two holds
-    /// and nothing else (`letGo`).
+    /// runtime.VTable.ends_plainly: it has no filter: `deinit` would find these
+    /// two holds and nothing else (`letGo`).
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
             runtime.endKnowsFields(InternalState, &.{ "what_to_show", "active_flag", "filter", "root_hold", "current_hold" });
         }
         const self: *const InternalState = &state._embedded;
-        return self.filter == null and NodeMemberHold.endPlainly(&.{ &self.root_hold, &self.current_hold });
+        return self.filter == null and NodeMemberHold.may_end_plainly;
     }
 
-    pub fn letGo(state: anytype) void {
+    pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void {
         const self: *InternalState = &state._embedded;
-        self.root_hold.letGo();
-        self.current_hold.letGo();
+        self.root_hold.letBothGo(&self.current_hold, queue);
     }
 
     /// VTable.trace_held_nodes: what the walker's wrapper keeps - its root,
@@ -161,20 +159,17 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// `dom.traversal`'s TreeWalker set-up: createTreeWalker() steps 2-4.
 fn setUp(
     instance: *runtime.Instance,
-    root: *runtime.Instance,
+    root: *NodeBase,
     what_to_show: u32,
     filter: ?runtime.BorrowedCallbackInterface,
 ) anyerror!void {
     const internal = getInternal(instance);
-    // Step 2: Set walker's root and walker's current to root.
-    internal.root_hold.set(instance, root, root_slot);
-    setCurrent(instance, internal, root);
-    // Step 3: Set walker's whatToShow to whatToShow.
+    // Step 2: "Set walker's root and walker's current to root."
+    internal.root_hold.takeBoth(&internal.current_hold, instance, root, root_slot, current_slot);
+    // Step 3: "Set walker's whatToShow to whatToShow."
     internal.what_to_show = what_to_show;
-    // Step 4: Set walker's filter to filter.
-    node_filter.release(internal.filter);
-    internal.filter = null;
-    internal.filter = try node_filter.store(runtime.allocatorOf(instance), instance, filter);
+    // Step 4: "Set walker's filter to filter."
+    if (filter != null) internal.filter = try node_filter.store(runtime.allocatorOf(instance), instance, filter);
 }
 
 // ============================================================================

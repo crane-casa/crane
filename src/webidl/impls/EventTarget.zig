@@ -93,6 +93,16 @@ pub const InternalState = struct {
         traceOwnListeners(instance, tracer);
     }
 
+    /// runtime.VTable.ends_plainly, for an object that is no node: it has no
+    /// listener, and no block that had one.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{"listeners"});
+        }
+        return state._embedded.listeners.allocatedBytes() == 0;
+    }
+
     /// Deinitialize, releasing the engine values held - the listeners'
     /// callbacks and the event handlers' functions - only when
     /// `release_engine_values`: during final runtime cleanup the engine's
@@ -442,7 +452,7 @@ const Listeners = struct {
                 try list.ensureUnusedCapacity(node.satelliteAllocator(), count, numbers);
                 node.setEventListeners(list);
                 // Its first block: the walk traces it from here.
-                if (made) if (node.registeredInstance()) |instance| dom_module.wrapper_tracing.noteNodeHoldsValues(instance, node);
+                if (made) dom_module.wrapper_tracing.noteNodeHoldsValues(node);
             },
         }
     }

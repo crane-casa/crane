@@ -257,11 +257,12 @@ test "a list asked for again is the one of its kind, its root and its text, and 
     defer page.deinit();
     const known = struct {
         /// What the direct member answers for `text`, in other memory than the list's own, as a new String's is.
-        fn of(root: *runtime.Instance, comptime kind: dom.tree_ordered_map.ListKind, text: []const u8) ?*runtime.Instance {
+        fn of(root: *runtime.Instance, comptime kind: dom.kept_lists.Kind, text: []const u8) ?*runtime.Instance {
             var kept: dom.CallText.Kept(64) = .of(text);
             defer kept = undefined;
-            if (kind == .elements_by_name) return dom.node_lists.knownByName(root, &kept.text);
-            return dom.live_collections.knownCollection(dom.instance_bridge.getNodeBase(root).?, kind, &kept.text);
+            const asked: dom.kept_lists.Asked = .{ .kind = kind, .root = dom.instance_bridge.getNodeBase(root).?, .name = .ofText(&kept.text) };
+            if (kind == .elements_by_name) return dom.node_lists.keptByName(&asked);
+            return dom.live_collections.keptBy(dom.live_collections.nodeDocument(root).?, &asked);
         }
     }.of;
     // Of each way a text's two words are read, and longer than the longest that has them.

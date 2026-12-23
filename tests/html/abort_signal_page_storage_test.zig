@@ -197,14 +197,15 @@ test "a page's AbortSignal.any dependents and their sources give back their slot
 
 fn timeouts() !void {
     // AbortSignal.timeout: fired (its timer's steps held it until they
-    // ran), and pending at the page's end, held by its pending activity -
-    // the realm's end must cancel the timer and free it.
+    // ran), and pending at the page's end, held by its pending activity
+    // while somebody listens to it, or by script - the realm's end must
+    // cancel the timer and free it.
     try churn(
         \\globalThis.kept = [];
         \\globalThis.timedOut = 0;
         \\globalThis.pending = true;
         \\for (let i = 0; i < 20; ++i) AbortSignal.timeout(0).onabort = () => { if (++timedOut === 20) globalThis.pending = false; };
-        \\for (let i = 0; i < 20; ++i) AbortSignal.timeout(1000000);
+        \\for (let i = 0; i < 20; ++i) AbortSignal.timeout(1000000).onabort = () => {};
         \\for (let i = 0; i < 5; ++i) kept.push(AbortSignal.timeout(1000000));
         \\for (let i = 0; i < 20; ++i) AbortSignal.abort('x');
     , 4, .{ .signals = 25 });
