@@ -1905,12 +1905,19 @@ pub fn callUserObjectOperationAs(
 ) Error!engine.Returned(R) {
     // The callback by one call into V8, where it covers the call (lane evt657).
     if (support.handleOf(callback.object.value)) |handle| {
-        // A listener that script's own dispatch calls, first.
+        // A listener that script's own dispatch calls, first: a function, or
+        // an object whose operation is called on it, whatever `this_arg` is.
         if (comptime R == void and onePlatformObject(@TypeOf(args))) known: {
-            if (!callback.script_function or !callback.this_rooted or !callback.arguments_rooted) break :known;
+            if (!callback.arguments_rooted) break :known;
             const known: KnownFunction = .{ .realm = callback.realm orelse break :known, .timing_recorded = callback.timing_recorded, .identifier = return_options.identifier };
             const argument = @field(args, @typeInfo(@TypeOf(args)).@"struct".field_names[0]);
-            if (callKnownFunction(void, realm, handle, known, platformObjectOf(this_arg) orelse break :known, .{argument}, behavior, deferred)) |answer| return answer;
+            if (callback.script_function) {
+                if (!callback.this_rooted) break :known;
+                if (callKnownFunction(void, realm, handle, known, platformObjectOf(this_arg) orelse break :known, .{argument}, behavior, deferred)) |answer| return answer;
+            } else if (callback.script_object) {
+                const object: KnownOperation = .{ .name = operation, .incumbent = callback.context };
+                if (callKnownFunction(void, realm, handle, known, object, .{argument}, behavior, deferred)) |answer| return answer;
+            }
         }
         if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function, .this_rooted = callback.this_rooted, .arguments_rooted = callback.arguments_rooted }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
     }
@@ -2643,6 +2650,15 @@ const KnownFunction = struct {
     identifier: []const u8,
 };
 
+/// `callKnownFunction`'s `this` for a callback that is an object of a script's
+/// (engine.CallbackInterface.script_object): the callable itself, whose
+/// operation `name` is read of it and called.
+const KnownOperation = struct {
+    name: []const u8,
+    /// The stored callback context.
+    incumbent: ?Context,
+};
+
 /// The sequence argument of `callKnownFunction`, made by its call into V8 once
 /// the callback's realm is entered (ffi.KnownObserverCall.wrap; WebIDL 3.2.27).
 const KnownSequence = struct {
@@ -2690,8 +2706,11 @@ const KnownSequence = struct {
 /// evt657 round 9, GitHub #657).
 ///
 /// `args` is a tuple: of nothing, of one platform object, or of a sequence of
-/// them and one after it, whose Array the call makes. What a call has none of
-/// is not compiled into it: the listener's is the one that counts.
+/// them and one after it, whose Array the call makes. `this` is the platform
+/// object the function is called on, or a KnownOperation: the callable is an
+/// object then, and what is said of a function here holds for what the call
+/// finds it to have. What a call has none of is not compiled into it: the
+/// listener's is the one that counts.
 ///
 /// Null - nothing ran, and `invokeDirect` decides - when any of it does not
 /// hold.
@@ -2700,14 +2719,16 @@ fn callKnownFunction(
     realm: Context,
     callable: *ffi.Value,
     known: KnownFunction,
-    this: *runtime.Instance,
+    this: anytype,
     args: anytype,
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
 ) DirectAnswer(R) {
     const arity = comptime @typeInfo(@TypeOf(args)).@"struct".field_types.len;
     const has_sequence = comptime arity == 2;
+    const has_operation = comptime @TypeOf(this) == KnownOperation;
     comptime std.debug.assert(R == void or (R == BooleanResult and !has_sequence));
+    comptime std.debug.assert(!has_operation or (R == void and arity == 1));
     const callback_realm = known.realm;
     if (callback_realm.world != engine.main_world) return null;
     const isolate = realm_entry.agentOf(realm) orelse return null;
@@ -2729,9 +2750,12 @@ fn callKnownFunction(
     // The Array of a sequence may allocate, and fail: with one, the call
     // records it itself, after it has made that.
     const records = !known.timing_recorded and record.hooks.recordTimingInfoForUserCallback != null;
+    // An object's is recorded with the function it turns out to have: the
+    // general way does.
+    if (comptime has_operation) if (records) return null;
     const recorded = records and !has_sequence;
     if (recorded) {
-        if (support.lentWrapper(this) == null) return null;
+        if (comptime !has_operation) if (support.lentWrapper(this) == null) return null;
         if (comptime arity == 1) if (support.lentWrapper(args[0]) == null) return null;
         protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, known.identifier, callable);
     }
@@ -2741,11 +2765,11 @@ fn callKnownFunction(
         .isolate = isolate,
         .function = callable,
         .context = context,
-        .receiver = support.lentWrapper(this) orelse return if (recorded) error.OperationFailed else null,
+        .receiver = if (comptime has_operation) callable else support.lentWrapper(this) orelse return if (recorded) error.OperationFailed else null,
         .argument = if (comptime arity == 0) null else support.lentWrapper(args[arity - 1]) orelse return if (recorded) error.OperationFailed else null,
     };
     if (comptime builtin.mode == .debug) {
-        checkLent(isolate, this, call.receiver);
+        if (comptime !has_operation) checkLent(isolate, this, call.receiver);
         if (comptime arity != 0) checkLent(isolate, args[arity - 1], call.argument.?);
     }
     const status = if (comptime has_sequence) called: {
@@ -2762,14 +2786,24 @@ fn callKnownFunction(
         const answered = ffi.v8_Callback_CallKnownObserver(&observer);
         call = observer.call;
         break :called answered;
+    } else if (comptime has_operation) called: {
+        var object: ffi.KnownObjectCall = .{
+            .call = call,
+            .op = this.name.ptr,
+            .op_len = @intCast(this.name.len),
+            .incumbent = if (this.incumbent) |incumbent| @ptrCast(@alignCast(incumbent.engine_ctx)) else null,
+        };
+        const answered = ffi.v8_Callback_CallKnownObject(&object);
+        call = object.call;
+        break :called answered;
     } else if (R == BooleanResult) ffi.v8_Callback_CallKnownHandler(&call) else ffi.v8_Callback_CallKnownFunction(&call);
     if (comptime builtin.mode == .debug) if (status >= 0) {
         const counts = &record.read_path_counts;
         counts.callback_known_calls += 1;
         counts.callback_one_call_invokes += 1;
-        counts.callback_script_functions += 1;
+        if (comptime !has_operation) counts.callback_script_functions += 1;
         counts.callback_clean_ups_skipped += 1;
-        counts.callback_receivers_lent += 1;
+        if (comptime !has_operation) counts.callback_receivers_lent += 1;
         if (comptime arity != 0) counts.callback_arguments_lent += 1;
         if (known.timing_recorded) counts.callback_timing_skips += 1;
         if (call.context_was_entered != 0) counts.callback_context_reentries_skipped += 1;

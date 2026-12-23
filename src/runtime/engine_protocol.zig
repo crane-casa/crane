@@ -362,6 +362,13 @@ pub const CallbackInterface = struct {
     /// neither again. While such a function runs it is its own incumbent, so
     /// the callback context has nothing to say in a call made from script.
     script_function: bool = false,
+    /// For one call, with `realm`: the caller knows the object to be an
+    /// ordinary object of a script's, made in `realm`, that is called through
+    /// its operation (`isScriptObject` and `functionRealm` said so once, and
+    /// neither can change for it: lane evt657 round 12). Not a hint, as
+    /// `script_function` is none. The operation is read of the object at every
+    /// call, whatever this says (WebIDL 3.12 step 10).
+    script_object: bool = false,
     /// For one call whose `this` is a platform object: the caller keeps the
     /// object's wrapper, through every collection, for as long as it goes on
     /// using the object after the call - DOM dispatch, whose path is a root
@@ -2058,6 +2065,18 @@ pub inline fn functionRealm(value: JSValue) ?Context {
 pub inline fn isScriptFunction(value: JSValue) bool {
     comptime gate(.exact_function_realm, "isScriptFunction");
     return impl.isScriptFunction(value);
+}
+
+/// Whether `value` is an ordinary object of a script's that is not callable: a
+/// callback interface value whose operation is read of it at each call, and
+/// whose realm - the one it was made in - is `functionRealm(value)` for as long
+/// as it lives. False for everything callable, for a Proxy, whose realm is its
+/// target's until it is revoked, and for a platform object and a realm's
+/// global object, which a navigation gives another realm. An engine that
+/// cannot tell says false. BORROWED; runs no script.
+pub inline fn isScriptObject(value: JSValue) bool {
+    comptime gate(.exact_function_realm, "isScriptObject");
+    return impl.isScriptObject(value);
 }
 
 /// Bind a Window's timers and animation frames on `realm`'s global (and on

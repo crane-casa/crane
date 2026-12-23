@@ -2481,6 +2481,7 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
         .realm = found_realm.realm,
         .timing_recorded = timing_recorded,
         .script_function = found_realm.script_function,
+        .script_object = found_realm.script_object,
         .this_rooted = this_rooted,
         .arguments_rooted = arguments_rooted,
     };
@@ -2726,9 +2727,9 @@ fn windowOfRealm(realm: runtime.Context) ?*runtime.Instance {
 
 /// The realm of `listener`'s callback object (its function realm), or null
 /// where the engine cannot name it - the caller falls back to the callback
-/// context. A script function's of the callback context's realm is asked
-/// once, before the listener's first call, and is `Listener.context` from
-/// then on (`ScriptCallback`): its realm and its code cannot change. `value`
+/// context. That of a script's function or object, made in the callback
+/// context's realm, is asked once, before the listener's first call, and is
+/// `Listener.context` from then on (`ScriptCallback`): it cannot change. `value`
 /// is that object. `place` is where the walk of `listeners` read `listener`,
 /// with nothing run since; null for a listener that is in no list any more.
 fn listenerRealm(listener: Listener, value: runtime.JSValue, place: ?listener_list.Cursor, listeners: Listeners) ListenerRealm {
@@ -2742,22 +2743,34 @@ fn listenerRealm(listener: Listener, value: runtime.JSValue, place: ?listener_li
             return .{ .realm = context, .script_function = true };
         }
     }
+    if (listener.bits.script == .object_of_context) {
+        // So does an object, by its map.
+        const context = listener.context.?;
+        if (context.hasEngine()) {
+            if (comptime builtin.mode == .debug) invariant.assert(engine.functionRealm(value) == context and engine.isScriptObject(value), @src());
+            return .{ .realm = context, .script_object = true };
+        }
+    }
     dom_module.event_listener_list.DispatchCounts.countIn(listener.context, .listener_realm_lookups);
     const found = engine.functionRealm(value);
     if (listener.bits.script == .unknown) if (place) |at| {
-        const of_context = found != null and found == listener.context and engine.isScriptFunction(value);
-        listeners.current().setScriptCallback(at, listener.bits.id, if (of_context) .of_context else .other);
-        return .{ .realm = found, .script_function = of_context };
+        const kind: listener_list.ScriptCallback = if (found == null or found != listener.context)
+            .other
+        else if (engine.isScriptFunction(value)) .of_context else if (engine.isScriptObject(value)) .object_of_context else .other;
+        listeners.current().setScriptCallback(at, listener.bits.id, kind);
+        return .{ .realm = found, .script_function = kind == .of_context, .script_object = kind == .object_of_context };
     };
     return .{ .realm = found };
 }
 
 /// What is known of a listener's callback object before its call: its
 /// function realm, null where the engine cannot name it, and whether it is a
-/// script function of that realm (`ScriptCallback.of_context`).
+/// script function of that realm (`ScriptCallback.of_context`) or an ordinary
+/// object of it (`.object_of_context`).
 const ListenerRealm = struct {
     realm: ?runtime.Context,
     script_function: bool = false,
+    script_object: bool = false,
 };
 
 /// What DOM inner invoke steps 2.6-2.8 ask of a global, targetGlobal or
