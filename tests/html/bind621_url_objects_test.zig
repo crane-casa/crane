@@ -6,10 +6,10 @@
 //! - its list is of the query the url has then, however that query came to be, and from there on each changes the other;
 //! - a url of a frame that is gone makes one too.
 //!
-//! And a url is its object and one block, from its first byte to its end: nothing is made of a base URL that is given as text, a yes of
-//! `canParse()` asks for no memory, and a url that a page drops is given back with the others of its collection. Its block goes to the
-//! heap there; its object is the realm's next url, as a dead event's is the next event (runtime.DeadObjects), and what waits so is one
-//! collection's dead of every kind taken together.
+//! And a url is its object, with one block of the heap if its text is long, from its first byte to its end: nothing is made of a base URL that is
+//! given as text, a yes of `canParse()` asks for no memory, and a url that a page drops is given back with the others of its collection. Its
+//! object is the realm's next url, as a dead event's is the next event (runtime.DeadObjects), and what waits so is one collection's dead of
+//! every kind taken together.
 const std = @import("std");
 const testing = std.testing;
 const bind621_page = @import("bind621_page.zig");
@@ -127,9 +127,8 @@ test "what a page makes and asks of URLs gives the heap nothing back but what th
     for ([_]Row{
         .{ .most = 0, .body = "kept.push(new URL('../x?y=' + i, 'https://example.test/a/b'));" },
         .{ .most = 0, .body = "kept.push(new URL('https://example.test/a/b?' + i));" },
-        // The object that a static operation's call is made on, its slot and its State (interface.zig StaticMethodCallback).
-        .{ .most = 2 * 500, .body = "kept.push(URL.parse('/x?y=' + i, 'https://example.test/a/b'));" },
-        .{ .most = 4 * 500, .body = "if (!URL.canParse('https://example.test/a/b?' + i) || !URL.canParse('../x', 'https://example.test/a/b')) throw i;" },
+        .{ .most = 0, .body = "kept.push(URL.parse('/x?y=' + i, 'https://example.test/a/b'));" },
+        .{ .most = 0, .body = "if (!URL.canParse('https://example.test/a/b?' + i) || !URL.canParse('../x', 'https://example.test/a/b')) throw i;" },
         // The text that the binding makes a String of.
         .{ .most = 500, .body = "if (script.src !== 'http://bind621.test/x?y=z') throw script.src;" },
     }) |row| {
@@ -141,6 +140,80 @@ test "what a page makes and asks of URLs gives the heap nothing back but what th
         errdefer std.debug.print("{d} blocks given back by 500 times {s}\n", .{ frees, row.body });
         // A script that does nothing gives a few back.
         try testing.expect(frees < row.most + 100);
+    }
+}
+
+/// How many blocks of the Browser's heap go back as the page drops what it `kept`, and all of it ends.
+fn freesOfEnds(fixture: *Fixture) !usize {
+    const heap = fixture.browser.scope.existingHeapEngine() orelse return error.NoHeap;
+    heap.watchFrees();
+    errdefer _ = heap.endFreeWatch();
+    try fixture.expectOk("kept.length = 0; 'ok'");
+    try fixture.collect();
+    try loop_settle.settle(fixture.browser);
+    return heap.endFreeWatch();
+}
+
+test "a URL's text stands in its object, unless it is long or a setter made it" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // A State with its room, and the word before it, are 256 bytes of the heap.
+    try testing.expectEqual(256, std.mem.alignForward(usize, @sizeOf(interfaces.URL.State) + @sizeOf(usize), 16));
+    const none = live(&fixture, "URL");
+    const Row = struct { least: usize, most: usize, body: []const u8 };
+    for ([_]Row{
+        // What the page keeps for them once is made.
+        .{ .least = 0, .most = 10_000, .body = "new URL('https://example.test/a/b?c=d&n=' + i)" },
+        .{ .least = 0, .most = 100, .body = "new URL('https://example.test/a/b?c=d&n=' + i)" },
+        .{ .least = 0, .most = 100, .body = "URL.parse('../x?y=' + i, 'https://example.test/a/b/c')" },
+        // The longest that stands there, and one byte more.
+        .{ .least = 0, .most = 100, .body = "new URL('https://example.test/'.padEnd(96, 'a'))" },
+        .{ .least = 500, .most = 700, .body = "new URL('https://example.test/'.padEnd(97, 'a'))" },
+        .{ .least = 500, .most = 700, .body = "Object.assign(new URL('https://example.test/'), { hash: i })" },
+    }, 0..) |row, at| {
+        errdefer std.debug.print("row {d}: {s}\n", .{ at, row.body });
+        const loop = try std.mem.concat(testing.allocator, u8, &.{ "for (let i = 0; i < 500; i++) kept.push(", row.body, "); kept.length === 500 ? 'ok' : 'no'" });
+        defer testing.allocator.free(loop);
+        if (at == 0) try fixture.expectOk("globalThis.kept = []; 'ok'");
+        try fixture.expectOk(loop);
+        const frees = try freesOfEnds(&fixture);
+        errdefer std.debug.print("{d} blocks went back\n", .{frees});
+        try testing.expect(frees >= row.least and frees <= row.most);
+        try testing.expect(live(&fixture, "URL") <= none + 8);
+    }
+}
+
+test "URLs of every length keep what they say while others are made, changed and collected around them" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("globalThis.all = []; globalThis.seed = 7; 'ok'");
+    for (0..12) |_| {
+        try fixture.expectOk(
+            \\(() => {
+            \\  const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n;
+            \\  const word = (n) => Array.from({ length: n }, () => 'abcdefghij'[rnd(10)]).join('');
+            \\  const bad = [], textOf = (said) => 'https://' + said.host + said.path + said.query + said.hash;
+            \\  for (let i = 0; i < 300; i++) {
+            \\    const said = { host: word(1 + rnd(20)) + '.test', path: '/' + word(rnd(60)), query: rnd(2) ? '?' + word(1 + rnd(30)) : '', hash: rnd(3) ? '' : '#' + word(1 + rnd(9)) };
+            \\    all.push([rnd(2) ? new URL(textOf(said)) : URL.parse(said.path + said.query + said.hash, 'https://' + said.host + '/z?z#z'), said]);
+            \\  }
+            \\  for (const [u, said] of all) {
+            \\    const w = word(rnd(90));
+            \\    switch (rnd(9)) {
+            \\      case 0: u.pathname = w; said.path = '/' + w; break;
+            \\      case 1: u.search = w; said.query = w && '?' + w; break;
+            \\      case 2: u.hash = w; said.hash = w && '#' + w; break;
+            \\      case 3: u.host = 'a' + w.slice(0, 40) + '.test'; said.host = 'a' + w.slice(0, 40) + '.test'; break;
+            \\      case 4: said.path = '/' + w; u.href = textOf(said); break;
+            \\      case 5: { const q = new URLSearchParams(said.query); q.append(w, w); u.searchParams.append(w, w); said.query = '?' + q; break; }
+            \\    }
+            \\    if (u.href !== textOf(said) || u.host !== said.host || u.pathname !== said.path || u.search !== said.query || u.hash !== said.hash || u.origin !== 'https://' + said.host) bad.push(u.href + ', not ' + textOf(said));
+            \\  }
+            \\  all = all.filter(() => rnd(3));
+            \\  return bad.length ? bad.length + ': ' + bad.slice(0, 5).join('; ') : 'ok';
+            \\})()
+        );
+        try fixture.collect();
     }
 }
 
