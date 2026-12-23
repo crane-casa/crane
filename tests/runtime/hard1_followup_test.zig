@@ -254,7 +254,7 @@ test "item 6: free_bytes_in_active_spans and classStats track exact active-span 
     eng.classStats(.node, NodeCol{ .q = &q_seen, .slack = &node_slack }, NodeCol.visit);
     try testing.expectEqual(@as(usize, 1), q_seen);
     try testing.expectEqual(eng.stats().node.free_bytes_in_active_spans, node_slack);
-    // A node's block has its Instance before the State.
+    // A node's block has its Instance beside the State.
     const node_block = heap.node_head_bytes + 112;
     try testing.expectEqual(((heap.span_bytes / node_block) - 2) * node_block, node_slack);
     eng.free(n2, 112, 8);
@@ -310,7 +310,7 @@ test "item 7: nodeSpans and forEachLiveNode walk all live node blocks and skip f
         oth1: [*]u8,
 
         fn visit(self: *@This(), n: heap.LiveNode) void {
-            const state = n.ptr + heap.node_head_bytes;
+            const state = n.state;
             if (state == self.el1) {
                 self.saw_el1 = true;
                 std.debug.assert(n.kind == .element and n.block_bytes == 144);

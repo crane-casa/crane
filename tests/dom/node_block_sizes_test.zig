@@ -57,8 +57,8 @@
 //! item c (no EventTarget level, above), an exact 96-byte arena block.
 //!
 //! Since lane parse2's part C (GitHub #680) a node is ONE block of the heap: its
-//! Instance and the Instance's stamp (32 bytes: runtime.heap.node_head_bytes),
-//! then its State. A div's is 144 bytes and a Text's 128, exact both, where the
+//! Instance and the Instance's stamp (32 bytes: runtime.heap.node_head_bytes)
+//! and its State (where each lies: runtime.heap.NodeParts). A div's is 144 bytes and a Text's 128, exact both, where the
 //! State's block and a slot of 32 bytes were two. The sizes pinned below are the
 //! States'.
 //!
