@@ -48,7 +48,7 @@
   for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu',
     'keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'change', 'focus', 'blur', 'dragstart', 'drag', 'dragenter', 'dragover', 'dragleave',
     'drop', 'dragend', 'touchstart', 'touchmove', 'touchend', 'wheel', 'scroll', 'toggle', 'selectionchange', 'mouseover', 'mouseout', 'submit',
-    'invalid', 'cut', 'copy', 'paste']) addEventListener(type, says, { capture: true, passive: false });
+    'invalid', 'select', 'cut', 'copy', 'paste']) addEventListener(type, says, { capture: true, passive: false });
   document.getElementById('asks').onclick = () => { said.push('confirm() is ' + confirm('sure?')) };
   document.getElementById('form').onsubmit = e => e.preventDefault();
   document.getElementById('target').addEventListener('dragover', e => e.preventDefault());
