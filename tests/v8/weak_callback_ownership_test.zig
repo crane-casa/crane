@@ -36,6 +36,7 @@
 const std = @import("std");
 const test_process = @import("test_process.zig");
 const testing = std.testing;
+const give_up = @import("give_up");
 const v8 = @import("v8");
 const ffi = v8.ffi;
 
@@ -430,8 +431,8 @@ fn closeQueueProbe() void {
 /// queued (by the first pass of the collection a task finished).
 fn collectByTaskHoldingFinalizers(isolate: *ffi.Isolate, count: usize) !void {
     ffi.v8_Isolate_MemoryPressureNotification(isolate, .moderate);
-    var turns: usize = 0;
-    while (ffi.v8_Debug_QueuedFinalizers(isolate) < count and turns < 2_000_000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (ffi.v8_Debug_QueuedFinalizers(isolate) < count and waiting.on("the finalizers to be queued")) {
         if (queue_probe.?.finalizes != 0) {
             std.debug.print("a finalizer ran inside V8's task: {d} run, {d} queued\n", .{ queue_probe.?.finalizes, ffi.v8_Debug_QueuedFinalizers(isolate) });
             return error.FinalizerRanInsideTheCollection;
@@ -439,7 +440,7 @@ fn collectByTaskHoldingFinalizers(isolate: *ffi.Isolate, count: usize) !void {
         if (!ffi.v8_Debug_PumpMessageLoopHoldingFinalizers(isolate)) std.Thread.yield() catch {};
     }
     if (ffi.v8_Debug_QueuedFinalizers(isolate) < count) {
-        std.debug.print("{d} of {d} finalizers queued {d} loop turns after a moderate memory-pressure notice ({d} unlinked)\n", .{ ffi.v8_Debug_QueuedFinalizers(isolate), count, turns, queue_probe.?.unlinks });
+        std.debug.print("{d} of {d} finalizers queued after a moderate memory-pressure notice ({d} unlinked)\n", .{ ffi.v8_Debug_QueuedFinalizers(isolate), count, queue_probe.?.unlinks });
         return error.NoCollectionByTask;
     }
 }
