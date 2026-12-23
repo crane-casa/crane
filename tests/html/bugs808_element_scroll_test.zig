@@ -109,6 +109,7 @@ fn kept() !void {
         // Taken out of the page, itself or with what it is in, it begins again; moved with moveBefore() it goes on.
         .{ scroller ++ "s.scrollTop = 50; s.remove(); const a = pos(s); H.append(s); return [a, pos(s)]", "0,0 | 0,0" },
         .{ scroller ++ "s.scrollTop = 50; H.append(s); return [pos(s)]", "0,0" },
+        .{ scroller ++ "s.scrollTop = 50; H.textContent = ''; H.append(s); return [pos(s)]", "0,0" },
         .{ "const p = put('<div><div class=s id=s><div class=c></div></div></div>'), s = $('s'); s.scrollTop = 50; p.remove(); H.append(p); return [pos(s)]", "0,0" },
         .{ "const p = put('<div><div class=s id=s><div class=c></div></div></div>'), s = $('s'); s.scrollTop = 50; H.moveBefore(s, null); const a = pos(s); p.remove(); return [a, pos(s)]", "0,50 | 0,50" },
         .{ scroller ++ "s.scrollTop = 50; H.moveBefore(s, null); s.remove(); H.append(s); return [pos(s)]", "0,0" },
@@ -240,4 +241,27 @@ fn observed() !void {
 test "an IntersectionObserver sees an element in a scroll container where the container shows it" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     try helpers.onFreshThread(observed);
+}
+
+fn lazy() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(script ++
+        \\globalThis.s = put('<div><div class=s style="width:300px"><div style="height:3000px"></div><iframe loading=lazy srcdoc="<p>x" style="width:200px;height:100px"></iframe></div><div style="width:300px;height:100px;overflow:clip"><div style="height:300px"></div><iframe loading=lazy srcdoc="<p>x"></iframe></div><iframe loading=lazy srcdoc="<p>x" style="position:absolute;top:2900px"></iframe></div>').firstChild;
+        \\globalThis.loaded = () => [...document.querySelectorAll('iframe')].map(f => !!f.contentDocument?.querySelector('p')).join();
+    );
+    try page.settle();
+    // 2,500 px below what the container shows, and what the other never does; the third is that far below the page.
+    try expect(page, "loaded()", "false,false,true");
+    try page.run("s.scrollTop = 390");
+    try page.settle();
+    try expect(page, "loaded()", "false,false,true");
+    try page.run("s.scrollTop = 420");
+    try page.settle();
+    try expect(page, "loaded()", "true,false,true");
+}
+
+test "a lazy frame in a scroll container loads when the container is scrolled near it, as in Chrome" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    try helpers.onFreshThread(lazy);
 }
