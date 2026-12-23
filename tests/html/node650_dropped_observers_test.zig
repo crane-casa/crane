@@ -52,23 +52,16 @@ fn fullOnes(fixture: *Fixture) !void {
     try testing.expect((try Collections.now(fixture)).full > before.full);
 }
 
-const Kind = struct {
-    name: []const u8,
-    observe: []const u8,
-    change: []const u8,
-    /// Whether one that heard of a change hears of the next: with no renderer every size is 0 by 0 (docs/platform-protocol.md
-    /// 6.9), and a ResizeObserver hears that of each target once.
-    again: bool,
-};
+const Kind = struct { name: []const u8, observe: []const u8, change: []const u8 };
 
 const kinds = [_]Kind{
-    .{ .name = "MutationObserver", .observe = "o.observe(target, { attributes: true });", .change = "target.setAttribute('title', String(k));", .again = true },
-    .{ .name = "ResizeObserver", .observe = "o.observe(target);", .change = "target.style.width = (100 + k) + 'px';", .again = false },
+    .{ .name = "MutationObserver", .observe = "o.observe(target, { attributes: true });", .change = "target.setAttribute('title', String(k));" },
+    .{ .name = "ResizeObserver", .observe = "o.observe(target);", .change = "target.style.width = (100 + k) + 'px';" },
 };
 
 const setup =
     \\globalThis.target = document.body.appendChild(document.createElement('div')); target.style.width = '100px'; target.style.height = '20px';
-    \\globalThis.k = 0; globalThis.heard = 0; globalThis.other = 0;
+    \\globalThis.k = 0; globalThis.other = 0;
     \\'ok'
 ;
 
@@ -76,18 +69,19 @@ fn hears(comptime kind: Kind, comptime collect: fn (*Fixture) anyerror!void) !vo
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(setup);
-    for (1..4) |round| {
+    try fixture.expectOk("globalThis.heard = []; globalThis.round = 0; 'ok'");
+    for (1..4) |_| {
         // Three more that nothing names: one alone, one of two targets of which one goes, one that began again.
-        try fixture.expectOk("(() => { const o = new " ++ kind.name ++ "(() => { heard++; }); " ++ kind.observe ++ " })();" ++
-            "(() => { const o = new " ++ kind.name ++ "(() => { heard++; }); " ++ kind.observe ++ " { const target = document.createElement('p'); " ++ kind.observe ++ " } })();" ++
-            "(() => { const o = new " ++ kind.name ++ "(() => { heard++; }); " ++ kind.observe ++ " o.disconnect(); " ++ kind.observe ++ " })(); 'ok'");
-        // Before the loop turns, so before any of them has heard anything.
+        try fixture.expectOk("heard.push(0); round = heard.length;" ++
+            "(() => { const r = round - 1, o = new " ++ kind.name ++ "(() => { heard[r]++; }); " ++ kind.observe ++ " })();" ++
+            "(() => { const r = round - 1, o = new " ++ kind.name ++ "(() => { heard[r]++; }); " ++ kind.observe ++ " { const target = document.createElement('p'); " ++ kind.observe ++ " } })();" ++
+            "(() => { const r = round - 1, o = new " ++ kind.name ++ "(() => { heard[r]++; }); " ++ kind.observe ++ " o.disconnect(); " ++ kind.observe ++ " })(); 'ok'");
+        // Before the loop turns, so before any of the new ones has heard anything.
         try collect(&fixture);
-        try fixture.expectOk("heard = 0; k++; " ++ kind.change ++ " 'ok'");
+        try fixture.expectOk("heard.fill(0); k++; " ++ kind.change ++ " 'ok'");
         try loop_settle.settle(fixture.browser);
-        var want: [64]u8 = undefined;
-        const hearing: usize = if (kind.again) 3 * round else 3;
-        try fixture.expectOk(try std.fmt.bufPrint(&want, "heard === {d} ? 'ok' : 'heard by ' + heard", .{hearing}));
+        // Those of every round.
+        try fixture.expectOk("heard.every((n) => n === 3) ? 'ok' : 'heard by ' + heard.join()");
     }
 }
 
