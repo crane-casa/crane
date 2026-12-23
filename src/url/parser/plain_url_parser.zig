@@ -128,6 +128,18 @@ pub fn parse(allocator: std.mem.Allocator, given: []const u8, base: ?*const URLR
     };
 }
 
+/// Whether `given` is parsed the same whatever the base URL is: it names a scheme, and has "//" behind a special one and "file". ("https:x"
+/// is a reference to a base URL of its scheme: "special relative or authority state".) False for some that are too: the answer costs a look.
+pub fn needsNoBase(given: []const u8) bool {
+    var first: usize = 0;
+    while (first < given.len and given[first] <= ' ') first += 1;
+    const input = given[first..];
+    return switch (schemeOf(input)) {
+        .none, .capital => false,
+        .colon => |colon| kindOf(input[0..colon]) == .other or std.mem.startsWith(u8, input[colon + 1 ..], "//"),
+    };
+}
+
 /// The scheme start state and the scheme state: where the ":" after a scheme is, or that `input` begins with none, or that it has a
 /// capital, which the parser makes small.
 fn schemeOf(input: []const u8) union(enum) { none, capital, colon: usize } {

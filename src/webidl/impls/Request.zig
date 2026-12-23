@@ -102,6 +102,9 @@ pub const InternalState = struct {
     /// signal is the wrapper cache's - a fetch() still using it holds its own
     /// pin.
     signal_pin: same_object.Traced = .{ .slot = .{ .name = "signal" } },
+    /// Whether `state.own.signal` is made. One that depends on no other signal is made when script reads it (`get_signal`): nothing can
+    /// abort it, so until then nobody can tell. Gecko does the same (dom/fetch/Request.cpp Request::GetOrCreateSignal).
+    has_signal: bool = false,
     /// The guard its Headers object gets, when it was given one with its
     /// request (`adoptRequest`); null: the constructor's, from the mode.
     headers_guard: ?fetch.internal.HeaderGuard = null,
@@ -115,6 +118,7 @@ pub fn installHooks() void {
         .request_of = &requestOf,
         .body_stream = &bodyStreamToSend,
         .adopt = &adoptRequest,
+        .signal = &abortableSignal,
         .body_stream_get = &bodyStreamGet,
         .body_used = &bodyUsedOf,
         .body_consume = &bodyConsume,
@@ -186,15 +190,7 @@ pub fn init(
 fn adoptRequest(request_object: *runtime.Instance, request: *anyopaque, guard: @import("dom").fetch_objects.Guard) anyerror!void {
     const state = request_object.stateAs(State) orelse return error.InvalidStateError;
     const internal = state.own._internal orelse return error.InvalidStateError;
-    // Its signal: a new AbortSignal (a dependent signal of no signals) -
-    // made first, so a failure leaves `request` with the caller.
-    const signal = try abort_algorithms.createDependent(request_object.ctx, &.{});
-    // Kept only once the edge is drawn (lane traceerr1).
-    internal.signal_pin.hold(request_object, signal) catch |err| {
-        runtime.gc.releaseOwned(signal);
-        return err;
-    };
-    state.own.signal = signal;
+    // Its signal is a dependent signal of no signals: `get_signal` makes it.
     internal.request.deinit();
     internal.request = @ptrCast(@alignCast(request));
     internal.headers_guard = switch (guard) {
@@ -211,6 +207,27 @@ fn requestOf(request_object: *runtime.Instance) ?*anyopaque {
     const state = request_object.stateAs(State) orelse return null;
     const internal = state.own._internal orelse return null;
     return @ptrCast(internal.request);
+}
+
+/// dom.fetch_objects: "requestObject's signal", where it depends on another and so can be aborted.
+fn abortableSignal(request_object: *runtime.Instance) ?*runtime.Instance {
+    const state = request_object.stateAs(State) orelse return null;
+    const internal = state.own._internal orelse return null;
+    return if (internal.has_signal) state.own.signal else null;
+}
+
+/// "Set this's signal to the result of creating a dependent abort signal from" `signals`, in this's relevant realm.
+fn setSignal(instance: *runtime.Instance, signals: []const *runtime.Instance) !void {
+    const state = instance.getState(State);
+    const internal = state.own._internal.?;
+    const signal = try abort_algorithms.createDependent(instance.ctx, signals);
+    // Kept only once the edge is drawn (lane traceerr1).
+    internal.signal_pin.hold(instance, signal) catch |err| {
+        runtime.gc.releaseOwned(signal);
+        return err;
+    };
+    state.own.signal = signal;
+    internal.has_signal = true;
 }
 
 /// Deinitialize - clean up owned resources only
@@ -305,25 +322,37 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
     else
         .{};
 
-    // Step 1: Let request be null (will be InternalRequest)
-    var base_request: *InternalRequest = undefined;
+    const state = instance.getState(State);
+    const internal = state.own._internal.?;
+
+    // Step 1: Let request be null. It is the one this object was made with, or a clone of input's.
+    var base_request: *InternalRequest = internal.request;
 
     // Step 2: Let fallbackMode be null
     var fallback_mode: ?enums.RequestMode = null;
 
     // Step 3: Let baseURL be this's relevant settings object's API base URL.
-    // Parsed once here; a base that does not parse is no base, under which a
-    // relative input fails step 5.2 exactly as it would with no document.
+    // Parsed once here, where a URL that the caller gave is a reference to it;
+    // a base that does not parse is no base, under which a relative input
+    // fails step 5.2 exactly as it would with no document.
     const api_parser = @import("api_parser");
+    const needs_base = switch (input) {
+        .usvstring => |url_string| !@import("basic_parser").plain_url_parser.needsNoBase(url_string),
+        .request => false,
+    } or if (init_opts.referrer) |referrer| referrer.len != 0 else false;
     var base_record: ?@import("url_record").URLRecord = null;
     defer if (base_record) |*b| b.deinit();
-    if (apiBaseURL(ctx)) |base| {
+    if (needs_base) if (apiBaseURL(ctx)) |base| {
         defer ctx.allocator.free(base);
         base_record = api_parser.parseURL(ctx.allocator, base, null) catch null;
-    }
+    };
 
     // Step 4: Let signal be null
     var signal: ?*runtime.Instance = null;
+
+    // A clone is this function's until the instance takes it below.
+    var base_request_owned = false;
+    errdefer if (base_request_owned) base_request.deinit();
 
     // Step 5: If input is a string
     switch (input) {
@@ -348,16 +377,12 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
                 return error.TypeError;
             }
 
-            // Step 5.4: Create new request with URL
-            const url_serializer = @import("url_serializer");
-            const serialized_url = try url_serializer.serialize(ctx.allocator, &parsed_url, false);
-            defer ctx.allocator.free(serialized_url);
-
-            base_request = try InternalRequest.init(ctx.allocator, serialized_url);
+            // Step 5.4: "Set request to a new request whose URL is parsedURL."
+            try base_request.setUrl(parsed_url.text);
             // Fetch Request step 5 retains the parsed URL's blob entry. A
             // later revoke removes the store mapping, not this URL record.
-            if (std.mem.startsWith(u8, serialized_url, "blob:")) {
-                parsed_url.blob_url_entry = @import("dom").global_settings.captureBlobURL(ctx, serialized_url);
+            if (std.mem.startsWith(u8, parsed_url.text, "blob:")) {
+                parsed_url.blob_url_entry = @import("dom").global_settings.captureBlobURL(ctx, parsed_url.text);
                 base_request.setCapturedBlobEntry(parsed_url.blob_url_entry);
             }
 
@@ -373,14 +398,13 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
             // Step 6.2: Set request to input's request
             // Clone the request
             base_request = try input_internal.request.clone();
+            base_request_owned = true;
 
-            // Step 6.3: Set signal to input's signal.
-            signal = input_state.own.signal;
+            // Step 6.3: Set signal to input's signal. (One that is not made
+            // depends on nothing, and this one would depend on it for nothing.)
+            if (input_internal.has_signal) signal = input_state.own.signal;
         },
     }
-    // The request is this function's until the instance takes it below.
-    var base_request_owned = true;
-    errdefer if (base_request_owned) base_request.deinit();
 
     // Step 12: Set request to a new request (copy of base with modifications)
     // For now, we'll modify base_request in place and create the final instance
@@ -547,10 +571,9 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
 
         // Step 25.3: Normalize method (uppercase standard methods)
         // Step 25.4: Set request's method to method
-        const normalized = normalizeMethod(method);
-        // Free the old method and allocate new one
+        const normalized = try ctx.allocator.dupe(u8, normalizeMethod(method));
         ctx.allocator.free(base_request.method);
-        base_request.method = try ctx.allocator.dupe(u8, normalized);
+        base_request.method = normalized;
     }
 
     // Step 15: If init["referrerPolicy"] exists, then set request's
@@ -701,27 +724,21 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
         } else base_request.priority = hint;
     }
 
-    // Replace the default request with our configured one
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-    internal.request.deinit(); // Free the default empty request
-    internal.request = base_request; // Transfer ownership
-    base_request_owned = false;
+    // The instance takes a clone, for the request it was made with.
+    if (base_request_owned) {
+        internal.request.deinit();
+        internal.request = base_request;
+        base_request_owned = false;
+    }
 
     // Step 29: "If init["signal"] exists, then set signal to it" - a present
     // null too, which removes input's signal (RequestInit keeps the member's
     // presence: codegen's dictionaryMemberKeepsPresence). Step 30: signals is
     // « signal » if signal is non-null; otherwise « ».
     if (init_opts.signal.wasPassed()) signal = init_opts.signal.getValue();
-    const signals: []const *runtime.Instance = if (signal) |s| &.{s} else &.{};
-    // Step 30: this's signal is a dependent abort signal from signals.
-    const dependent = try abort_algorithms.createDependent(ctx, signals);
-    // Kept only once the edge is drawn (lane traceerr1).
-    internal.signal_pin.hold(instance, dependent) catch |err| {
-        runtime.gc.releaseOwned(dependent);
-        return err;
-    };
-    state.own.signal = dependent;
+    // this's signal is a dependent abort signal from signals: made here for
+    // one, and when script reads it for none (`get_signal`).
+    if (signal) |s| try setSignal(instance, &.{s});
 
     // Steps 36-37: If init["body"] exists and is non-null, initBody is the
     // body of extracting it, with keepalive set to request's keepalive, and
@@ -935,9 +952,11 @@ pub fn get_isHistoryNavigation(instance: *runtime.Instance) anyerror!bool {
     return internal.request.history_navigation;
 }
 
-/// Get signal - Return from state field
+/// "The signal getter steps are to return this's signal", which is made at the first read when it depends on no other
+/// (`InternalState.has_signal`).
 pub fn get_signal(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const state = instance.getState(State);
+    if (!state.own._internal.?.has_signal) try setSignal(instance, &.{});
     return state.own.signal;
 }
 
@@ -1045,14 +1064,8 @@ pub fn call_clone(instance: *runtime.Instance) anyerror!*runtime.Instance {
     cloned_internal.request = cloned_request;
 
     // Steps 3-4: clonedRequestObject's signal is a dependent abort signal
-    // from « this's signal ».
-    const cloned_signal = try abort_algorithms.createDependent(instance.ctx, &.{state.own.signal});
-    // Kept only once the edge is drawn (lane traceerr1).
-    cloned_internal.signal_pin.hold(cloned_instance, cloned_signal) catch |err| {
-        runtime.gc.releaseOwned(cloned_signal);
-        return err;
-    };
-    cloned_state.own.signal = cloned_signal;
+    // from « this's signal », and not made where that is not.
+    if (internal.has_signal) try setSignal(cloned_instance, &.{state.own.signal});
 
     // "Clone a request" step 2 - "clone a body": a body that is script's own
     // stream is teed, this request reading one branch and the clone the
