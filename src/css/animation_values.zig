@@ -11,6 +11,7 @@ const tokens = @import("tokenizer.zig");
 const names = @import("keyframe_values.zig");
 const Number = @import("numeric_values.zig").Number;
 const Easing = @import("easing_values.zig").Easing;
+const owned_room = @import("owned_room.zig");
 const Allocator = std.mem.Allocator;
 const Stream = properties.Stream;
 const Longhand = properties.Longhand;
@@ -202,7 +203,9 @@ pub const List = struct {
     allocator: Allocator,
     refs: std.atomic.Value(usize) = std.atomic.Value(usize).init(1),
     property: Longhand,
+    /// The first item stands in place: most lists have one.
     items: std.ArrayList(Item) = .empty,
+    first: [1]Item = undefined,
     /// CSS Scoping 1 tree-scoped references: a computed animation-name keeps
     /// the tree scope of the declaration that won the cascade (the cascade's
     /// computeValue sets it), so its @keyframes are looked up from the tree
@@ -210,10 +213,22 @@ pub const List = struct {
     /// nameStyleScopeOrdinal, font-family's named families here. 0 is the
     /// document scope. Serialization ignores it; equality keeps it.
     tree_scope: TreeScopeRef = .{},
+    /// Its one item is a name that is not its own: a property's, one of
+    /// `properties.nameOf`, which nobody frees.
+    known: bool = false,
 
     fn create(allocator: Allocator, property: Longhand) Allocator.Error!*List {
-        const self = try allocator.create(List);
+        const self = try owned_room.create(List, allocator);
         self.* = .{ .allocator = allocator, .property = property };
+        self.items = .initBuffer(&self.first);
+        return self;
+    }
+
+    /// The list of one property's name, one of `properties.nameOf`.
+    fn ofKnown(allocator: Allocator, name: []const u8) Allocator.Error!*List {
+        const self = try create(allocator, .transition_property);
+        self.items.appendAssumeCapacity(.{ .name = name });
+        self.known = true;
         return self;
     }
     pub fn ref(self: *List) void {
@@ -221,12 +236,20 @@ pub const List = struct {
     }
     pub fn unref(self: *List) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        for (self.items.items) |item| item.release(self.allocator);
-        self.items.deinit(self.allocator);
+        if (!self.known) for (self.items.items) |item| item.release(self.allocator);
+        if (!self.inPlace()) self.items.deinit(self.allocator);
         self.allocator.destroy(self);
+    }
+    fn inPlace(self: *const List) bool {
+        return self.items.items.ptr == &self.first;
     }
     fn append(self: *List, item: Item) Allocator.Error!void {
         errdefer item.release(self.allocator);
+        if (self.items.items.len == self.items.capacity and self.inPlace()) {
+            var more: std.ArrayList(Item) = try .initCapacity(self.allocator, 4);
+            more.appendSliceAssumeCapacity(self.items.items);
+            self.items = more;
+        }
         try self.items.append(self.allocator, item);
     }
     /// Typed OM §3 set/append: concatenate BORROWED, grammar-validated values
@@ -276,19 +299,40 @@ pub const List = struct {
         for (self.items.items) |item| if (item.needsRandomBase()) return true;
         return false;
     }
-    pub fn consume(options: properties.ParseOptions, l: Longhand, stream: *Stream) Allocator.Error!?*List {
-        const self = try create(options.allocator, l);
+    pub fn consume(options: properties.ParseOptions, l: Longhand, stream: *Stream) Allocator.Error!?Value {
+        const only = try consumeItem(options, l, stream) orelse return null;
+        if (stream.peek().token_type != .comma) return try valueOf(options.allocator, l, only);
+        const self = create(options.allocator, l) catch |err| {
+            only.release(options.allocator);
+            return err;
+        };
         var success = false;
         defer if (!success) self.unref();
-        while (true) {
-            try self.append(try consumeItem(options, l, stream) orelse return null);
-            if (stream.peek().token_type != .comma) break;
+        try self.append(only);
+        while (stream.peek().token_type == .comma) {
             _ = stream.next();
+            try self.append(try consumeItem(options, l, stream) orelse return null);
         }
         // Transitions 1 §2.1: none is the entire property list.
         if (l == .transition_property and !self.validTransitionProperties()) return null;
         success = true;
-        return self;
+        return .{ .animation_list = self };
+    }
+    /// The value of a list of one item, which it takes: the item itself, as an
+    /// initial value is kept (`valueItem`), when that says all there is to say of
+    /// it, and no list.
+    fn valueOf(allocator: Allocator, l: Longhand, item: Item) Allocator.Error!Value {
+        switch (item) {
+            .keyword => |k| return Value.kw(k),
+            .number => |n| if (scalarOf(l, n)) |scalar| return .{ .number = scalar },
+            else => {},
+        }
+        const self = create(allocator, l) catch |err| {
+            item.release(allocator);
+            return err;
+        };
+        self.items.appendAssumeCapacity(item);
+        return .{ .animation_list = self };
     }
     fn validTransitionProperties(self: *const List) bool {
         if (self.items.items.len <= 1) return true;
@@ -338,6 +382,15 @@ pub const List = struct {
     }
 };
 
+/// What `n` is as a plain number of `l` (`valueItem`): seconds of a time
+/// property, a count. Null for one that says more, a unit or a calculation, and
+/// for one that computes to another number.
+fn scalarOf(l: Longhand, n: Number) ?f64 {
+    if (n != .literal or !std.math.isFinite(n.literal.value) or (n.literal.value == 0 and std.math.signbit(n.literal.value))) return null;
+    const unit: math.Unit = if (isTimeProperty(l)) .s else if (l == .animation_iteration_count) .number else return null;
+    return if (n.literal.unit == unit) n.literal.value else null;
+}
+
 /// A literal computes without allocating (Number.compute resolves it
 /// against the context, then normalizes NaN, the range and -0); it is
 /// unchanged when the result's unit and bits are the literal's.
@@ -386,7 +439,11 @@ fn parseItem(options: properties.ParseOptions, l: Longhand, stream: *Stream) All
         .animation_duration, .transition_duration => return consumeNumber(options, stream, .{ .kind = .time, .minimum = 0 }, false),
         .animation_delay, .transition_delay => return consumeNumber(options, stream, .{ .kind = .time }, false),
         .animation_iteration_count => return consumeNumber(options, stream, .{ .kind = .number, .minimum = 0 }, false),
-        .animation_timing_function, .transition_timing_function => return .{ .easing = try Easing.consume(options, stream) orelse return null },
+        .animation_timing_function, .transition_timing_function => {
+            // The initial value, as `initialItem` gives it.
+            if (ident(stream, "ease")) return .{ .keyword = .ease };
+            return .{ .easing = try Easing.consume(options, stream) orelse return null };
+        },
         .transition_property => {
             if (stream.peek().token_type != .ident) return null;
             const name = try names.consumeName(options.allocator, stream) orelse return null;
@@ -520,9 +577,8 @@ pub fn consumeShorthand(options: properties.ParseOptions, shorthand: properties.
     if (shorthand == .transition) return consumeTransition(options, stream, out);
     const longhands = shorthand.longhands();
     const count: usize = if (shorthand == .animation) 8 else 2;
-    var lists: [8]?*List = @splat(null);
-    defer for (lists) |list| if (list) |owned| owned.unref();
-    for (longhands[0..count], 0..) |l, i| lists[i] = try List.create(options.allocator, l);
+    var fields: Fields(8) = .{ .longhands = longhands[0..count] };
+    defer fields.deinit();
     while (true) {
         var items: [8]?Item = @splat(null);
         defer for (items) |item| if (item) |owned| owned.release(options.allocator);
@@ -533,8 +589,11 @@ pub fn consumeShorthand(options: properties.ParseOptions, shorthand: properties.
             var consumed: usize = 0;
             while (!stream.atEnd() and stream.peek().token_type != .comma) {
                 var found = false;
+                const word = stream.peek().token_type == .ident;
                 for (longhands[0..count], 0..) |l, i| {
                     if (items[i] != null or (i == 2 and items[0] == null)) continue;
+                    // No word is a time (a duration's `auto` is).
+                    if (word and i == 2) continue;
                     if (try consumeItem(options, l, stream)) |item| {
                         items[i] = item;
                         found = true;
@@ -546,19 +605,13 @@ pub fn consumeShorthand(options: properties.ParseOptions, shorthand: properties.
             }
             if (consumed == 0) return false;
         }
-        for (longhands[0..count], 0..) |l, i| {
-            const item = items[i] orelse initialItem(l);
-            items[i] = null;
-            try lists[i].?.append(item);
-        }
-        if (stream.atEnd()) break;
+        const last = stream.atEnd();
+        try fields.append(options.allocator, items[0..count], last);
+        if (last) break;
         if (stream.next().token_type != .comma) return false;
     }
     try out.ensureUnusedCapacity(options.allocator, longhands.len);
-    for (longhands[0..count], 0..) |l, i| {
-        out.appendAssumeCapacity(.{ .longhand = l, .value = .{ .value = .{ .animation_list = lists[i].? } } });
-        lists[i] = null;
-    }
+    fields.give(out);
     // Q69: reset each field once, independent of the number of animations.
     for (longhands[count..]) |l| out.appendAssumeCapacity(.{ .longhand = l, .value = .{ .value = l.info().initial } });
     return true;
@@ -636,13 +689,134 @@ fn isInitial(item: Item, l: Longhand) bool {
     return false;
 }
 
+/// The longhands of a shorthand whose text is a list of animations or
+/// transitions, one item of each at a time: values with no list while there is
+/// one, lists from the second on.
+fn Fields(comptime most: usize) type {
+    return struct {
+        longhands: []const Longhand,
+        /// Each longhand's, once the first of the list was read.
+        made: [most]?Value = @splat(null),
+
+        const Self = @This();
+
+        fn deinit(self: *Self) void {
+            for (self.made) |value| if (value) |owned| owned.release();
+        }
+
+        /// One more of the list, `items` of its longhands, which it takes, the
+        /// initial value's for one that has none. `last`: none follows.
+        fn append(self: *Self, allocator: Allocator, items: []?Item, last: bool) Allocator.Error!void {
+            for (self.longhands, self.made[0..self.longhands.len], items) |l, *made, *given| {
+                const item = given.* orelse initialItem(l);
+                given.* = null;
+                if (made.*) |value| {
+                    try value.animation_list.append(item);
+                } else if (last) {
+                    made.* = try List.valueOf(allocator, l, item);
+                } else {
+                    const list = List.create(allocator, l) catch |err| {
+                        item.release(allocator);
+                        return err;
+                    };
+                    list.items.appendAssumeCapacity(item);
+                    made.* = .{ .animation_list = list };
+                }
+            }
+        }
+
+        /// The values, which are `out`'s from here on; it has room for them.
+        fn give(self: *Self, out: *std.ArrayList(properties.Assignment)) void {
+            for (self.longhands, self.made[0..self.longhands.len]) |l, *made| {
+                out.appendAssumeCapacity(.{ .longhand = l, .value = .{ .value = made.*.? } });
+                made.* = null;
+            }
+        }
+    };
+}
+
+/// What `text` gives the longhands of `transition` when one look at it tells: one
+/// transition, its parts between spaces - the name of a property that Crane has, `all`
+/// or `none`, a duration and then a delay, an easing's word, `normal` or
+/// `allow-discrete`, every word in lower case. One reference to each value, the
+/// caller's. Null: `consumeTransition`'s to read.
+pub fn readPlain(allocator: Allocator, text: []const u8) Allocator.Error!?[5]Value {
+    var name: ?[]const u8 = null;
+    var times: [2]?math.Numeric = .{ null, null };
+    var easing: ?[]const u8 = null;
+    var behavior: ?values.Keyword = null;
+    var at: usize = 0;
+    while (true) {
+        while (at < text.len and text[at] == ' ') at += 1;
+        if (at == text.len) break;
+        const start = at;
+        while (at < text.len and text[at] != ' ') at += 1;
+        const part = text[start..at];
+        switch (part[0]) {
+            '0'...'9', '.', '-' => |c| {
+                const decimal = tokens.Decimal.at(part) orelse {
+                    // A prefixed name begins so too.
+                    if (c != '-' or name != null) return null;
+                    name = properties.nameOf(part) orelse return null;
+                    continue;
+                };
+                const unit: math.Unit = if (std.mem.eql(u8, part[decimal.len..], "s")) .s else if (std.mem.eql(u8, part[decimal.len..], "ms")) .ms else return null;
+                // The first is the duration, which is no less than 0.
+                const index: usize = if (times[0] == null) 0 else if (times[1] == null) 1 else return null;
+                if (c == '-' and (index == 0 or decimal.value == 0)) return null;
+                times[index] = .{ .value = decimal.value, .unit = unit };
+            },
+            'a'...'z' => {
+                // Its property's name comes after the words that are another part's.
+                if (easing == null) if (Easing.word(part)) |word| {
+                    easing = word;
+                    continue;
+                };
+                if (behavior == null) {
+                    if (std.mem.eql(u8, part, "normal")) {
+                        behavior = .normal;
+                        continue;
+                    } else if (std.mem.eql(u8, part, "allow-discrete")) {
+                        behavior = .allow_discrete;
+                        continue;
+                    }
+                }
+                if (name != null) return null;
+                name = if (std.mem.eql(u8, part, "none")) "none" else properties.nameOf(part) orelse return null;
+            },
+            else => return null,
+        }
+    }
+    if (at == 0 or (name == null and times[0] == null and easing == null and behavior == null)) return null;
+
+    var out: [5]Value = .{ Value.kw(.all), .{ .number = 0 }, Value.kw(.ease), .{ .number = 0 }, Value.kw(behavior orelse .normal) };
+    errdefer for (out) |value| value.release();
+    // Each is made before its place is written, which an error would leave half so.
+    if (name) |known| if (std.mem.eql(u8, known, "none")) {
+        out[0] = Value.kw(.none);
+    } else if (!std.mem.eql(u8, known, "all")) {
+        const list = try List.ofKnown(allocator, known);
+        out[0] = .{ .animation_list = list };
+    };
+    const longhands = properties.Shorthand.transition.longhands();
+    for ([_]usize{ 1, 3 }, times) |i, time| if (time) |literal| {
+        const value = try List.valueOf(allocator, longhands[i], .{ .number = .{ .literal = literal } });
+        out[i] = value;
+    };
+    if (easing) |word| if (!std.mem.eql(u8, word, "ease")) {
+        const own = try Easing.ofWord(allocator, word);
+        const value = try List.valueOf(allocator, longhands[2], .{ .easing = own });
+        out[2] = value;
+    };
+    return out;
+}
+
 /// Transitions 1 §2.5 / Transitions 2 §2.6: duration precedes delay;
 /// consume all the other grammar components before the property identifier.
 fn consumeTransition(options: properties.ParseOptions, stream: *Stream, out: *std.ArrayList(properties.Assignment)) Allocator.Error!bool {
     const longhands = properties.Shorthand.transition.longhands();
-    var lists: [5]?*List = @splat(null);
-    defer for (lists) |list| if (list) |owned| owned.unref();
-    for (longhands, 0..) |longhand, index| lists[index] = try List.create(options.allocator, longhand);
+    var fields: Fields(5) = .{ .longhands = longhands };
+    defer fields.deinit();
     while (true) {
         var items: [5]?Item = @splat(null);
         defer for (items) |item| if (item) |owned| owned.release(options.allocator);
@@ -652,8 +826,11 @@ fn consumeTransition(options: properties.ParseOptions, stream: *Stream, out: *st
             // Canonical output order is property, duration, easing, delay,
             // behavior. Parsing reserves property-like keywords for the other
             // components first, and a first negative time is never a delay.
+            const word = stream.peek().token_type == .ident;
             for ([_]usize{ 1, 2, 3, 4, 0 }) |index| {
                 if (items[index] != null or (index == 3 and items[1] == null)) continue;
+                // No word is a time, and nothing else a name or a behavior.
+                if (if (word) index == 1 or index == 3 else index == 0 or index == 4) continue;
                 if (try consumeItem(options, longhands[index], stream)) |item| {
                     items[index] = item;
                     found = true;
@@ -664,20 +841,14 @@ fn consumeTransition(options: properties.ParseOptions, stream: *Stream, out: *st
             if (!found) return false;
         }
         if (consumed == 0) return false;
-        for (longhands, 0..) |longhand, index| {
-            const item = items[index] orelse initialItem(longhand);
-            items[index] = null;
-            try lists[index].?.append(item);
-        }
-        if (stream.atEnd()) break;
+        const last = stream.atEnd();
+        try fields.append(options.allocator, &items, last);
+        if (last) break;
         if (stream.next().token_type != .comma) return false;
     }
-    if (!lists[0].?.validTransitionProperties()) return false;
+    if (fields.made[0].? == .animation_list and !fields.made[0].?.animation_list.validTransitionProperties()) return false;
     try out.ensureUnusedCapacity(options.allocator, longhands.len);
-    for (longhands, 0..) |longhand, index| {
-        out.appendAssumeCapacity(.{ .longhand = longhand, .value = .{ .value = .{ .animation_list = lists[index].? } } });
-        lists[index] = null;
-    }
+    fields.give(out);
     return true;
 }
 

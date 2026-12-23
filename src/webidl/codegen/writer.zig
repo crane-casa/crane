@@ -5886,6 +5886,8 @@ pub fn writeHeldMembers(
             "        pub const setCssPropertyAttribute = runtime.CEReactions.reacting({s}." ++ view ++ "_setCssPropertyAttribute);\n"
         else
             "        pub const setCssPropertyAttribute = {s}." ++ view ++ "_setCssPropertyAttribute;\n", .{impl_name});
+        // The same of a Number, or false and nothing done where its text has to say.
+        if (kind == .kept) try writer.print("        pub const setCssPropertyNumber = runtime.CEReactions.reacting({s}." ++ view ++ "_setCssPropertyNumber);\n", .{impl_name});
     }
     try writer.writeAll("\n");
     try writeLegacyNullToEmpty(writer, own_attributes, overload_ops);

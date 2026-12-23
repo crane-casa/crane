@@ -4,6 +4,7 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const math = @import("math_values.zig");
+const owned_room = @import("owned_room.zig");
 const numbers = @import("numeric_values.zig");
 const properties = @import("properties.zig");
 const tokens = @import("tokenizer.zig");
@@ -54,8 +55,24 @@ pub const Easing = struct {
     };
 
     fn create(allocator: Allocator, kind: Kind) Allocator.Error!*Easing {
-        const self = try allocator.create(Easing);
+        const self = try owned_room.create(Easing, allocator);
         self.* = .{ .allocator = allocator, .kind = kind };
+        return self;
+    }
+
+    /// The words that are an easing by themselves, but for the two that are steps.
+    const words = [_][]const u8{ "linear", "ease", "ease-in", "ease-out", "ease-in-out" };
+
+    /// The one of them that `text` is, in lower case.
+    pub fn word(text: []const u8) ?[]const u8 {
+        for (words) |name| if (std.mem.eql(u8, name, text)) return name;
+        return null;
+    }
+
+    /// The easing of one of `words`. One reference, the caller's.
+    pub fn ofWord(allocator: Allocator, name: []const u8) Allocator.Error!*Easing {
+        const self = try create(allocator, .keyword);
+        self.keyword = name;
         return self;
     }
     pub fn ref(self: *Easing) void {
@@ -119,12 +136,8 @@ pub const Easing = struct {
     fn parse(allocator: Allocator, stream: *Stream) Error!*Easing {
         const token = stream.next();
         if (token.token_type == .ident) {
-            inline for (.{ "linear", "ease", "ease-in", "ease-out", "ease-in-out" }) |name| {
-                if (tokens.nameEql(token.value, name)) {
-                    const self = try create(allocator, .keyword);
-                    self.keyword = name;
-                    return self;
-                }
+            inline for (words) |name| {
+                if (tokens.nameEql(token.value, name)) return ofWord(allocator, name);
             }
             if (tokens.nameEql(token.value, "step-start") or tokens.nameEql(token.value, "step-end")) {
                 const self = try create(allocator, .steps);

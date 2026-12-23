@@ -10,5 +10,6 @@ test "native input keeps default parser state empty and bounds its storage cost"
     const stream = css.properties.Stream.init("");
     try std.testing.expect(stream.native_input == null);
     try std.testing.expect(@sizeOf(css.properties.Stream) <= base_stream + @sizeOf(usize));
-    try std.testing.expectEqual(base_options, @sizeOf(css.properties.ParseOptions));
+    // And one pointer since: to what the caller saw at one look of the text (GitHub #918).
+    try std.testing.expectEqual(base_options + @sizeOf(usize), @sizeOf(css.properties.ParseOptions));
 }

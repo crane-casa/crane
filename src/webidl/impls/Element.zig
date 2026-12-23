@@ -914,7 +914,7 @@ pub fn direct_set_slot(element: *dom.NodeBase, value: *dom.CallText) error{AskGe
 /// `dom.element_attributes.setDirectly`.
 fn setDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: *dom.CallText) error{AskGeneric}!void {
     const attributes = dom.element_data.ofElement(element);
-    return writeDirectly(element, attributes, attributes.indexOfStatic(name), name, dom.attribute_names.staticRecord(name), value);
+    return writeDirectly(.reflected, element, attributes, attributes.indexOfStatic(name), name, dom.attribute_names.staticRecord(name), value);
 }
 
 /// `dom.element_attributes.setValueDirectly`: `setDirectly` for a value that has a number.
@@ -932,7 +932,7 @@ inline fn setNumberedDirectly(element: *dom.NodeBase, name: dom.element_data.Nam
     const document = element.documentBase() orelse return error.AskGeneric;
     const record = dom.attribute_names.staticRecord(name);
     if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
-    return storeDirectly(element, attributes, attributes.indexOfStatic(name), document, name, record, value, writer);
+    return storeDirectly(.any, element, attributes, attributes.indexOfStatic(name), document, name, record, value, writer);
 }
 
 /// DOM 4.9 setAttribute(qualifiedName, value).
@@ -955,21 +955,25 @@ pub fn direct_setAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText,
     const record = dom.attribute_names.record(dom.attribute_names.tableOf(attributes.scope), name);
     // One in a namespace has other steps, and may have this name before the one in none.
     if (record.namespace_uri != null) return error.AskGeneric;
-    writeDirectly(element, attributes, index, name, record, value) catch |err| {
+    writeDirectly(.any, element, attributes, index, name, record, value) catch |err| {
         if (index == null) dom.attribute_names.release(attributes.scope, name);
         return err;
     };
 }
 
+/// Which attribute a direct writer's is: one that an IDL attribute reflects, as `id` and `title` do, which is never the
+/// style attribute, or one that the caller names.
+const Named = enum { reflected, any };
+
 /// DOM "change an attribute", the one at `index` of `element`'s list, or for null "append an attribute": `name`, in no
 /// namespace, whose record is `record` and whose value is `value`'s text. The list takes a reference on `name` that the
 /// caller has.
-inline fn writeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, value: *dom.CallText) error{AskGeneric}!void {
+inline fn writeDirectly(comptime named: Named, element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, value: *dom.CallText) error{AskGeneric}!void {
     const document = element.documentBase() orelse return error.AskGeneric;
     if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
     // Every byte the write needs, before its first store: the value's record, then the list's room (`storeDirectly`).
     const new_value = dom.attribute_values.internText(attributes.scope, value) catch return error.AskGeneric;
-    storeDirectly(element, attributes, index, document, name, record, new_value, .member) catch |err| {
+    storeDirectly(named, element, attributes, index, document, name, record, new_value, .member) catch |err| {
         dom.attribute_values.release(attributes.scope, new_value);
         return err;
     };
@@ -978,8 +982,10 @@ inline fn writeDirectly(element: *dom.NodeBase, attributes: dom.element_data.Vie
 /// `writeDirectly` once all its questions are asked and the value has its record, whose reference the list takes. A style
 /// attribute's value that CSSOM left for its first reader (`styleSetHook`) is left to the generic call, which makes the text
 /// that the steps are given.
-inline fn storeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
-    if (index) |at| if (name == style_attribute and attributes.data.storedAt(at).?.value == .unwritten) return error.AskGeneric;
+inline fn storeDirectly(comptime named: Named, element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
+    if (named == .reflected) {
+        if (@import("builtin").mode == .debug) invariant.assert(name != style_attribute, @src());
+    } else if (name == style_attribute) if (index) |at| if (attributes.data.storedAt(at).?.value == .unwritten) return error.AskGeneric;
     if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first| return storeObserved(element, first, attributes, index, document, name, record, new_value, writer);
     return storeNow(element, attributes, index, document, name, record, new_value, writer, null);
 }
@@ -1639,9 +1645,16 @@ inline fn attributeChanges(
     // Without a document nothing is known: each step asks for itself.
     const seen: ?dom.NodeBase.DocumentBits = if (document) |d| d.documentBits().* else null;
 
+    const styled = own.style or if (seen) |bits| bits.styles_read else false;
+    const new_id = if (styled or change.old != no_value) change.newId(instance) else no_value;
+    // The value it had, set again, is told to whoever hears of a set, and no
+    // collection, style or box can be another one for it. (Gecko tells its
+    // observers of no such change: Element::MaybeCheckSameAttrVal.) The style
+    // attribute's text is parsed again whatever it was (invalidation.attributeChanged).
+    const as_it_was = !own.style and change.old != no_value and change.old == new_id;
     // Collections filter on any attribute: the node document's DOM tree
     // version moves (Blink's InvalidateNodeListCaches on attribute change).
-    dom.refcount.attributeChanged(instance, document, id, if (change.old == no_value) null else change.old);
+    if (!as_it_was) dom.refcount.attributeChanged(instance, document, id, if (change.old == no_value) null else change.old);
     // Used style resources are reconsidered at the next rendering turn, in a
     // document that has any or by a name that can bring one. Names are
     // filtered before values; no style resolution occurs here.
@@ -1660,7 +1673,7 @@ inline fn attributeChanges(
     // makes every style of the document stale. A document whose styles were
     // never read has none (its own first test). And CSS Transitions: a style
     // attribute that declares one opens its document's step-16 style update.
-    if (own.style or if (seen) |bits| bits.styles_read else false) dom.style.engine.attributeChanged(node, document, id, name, change.old, change.newId(instance), change);
+    if (styled and !as_it_was) dom.style.engine.attributeChanged(node, document, id, name, change.old, new_id, change);
 
     if (hearers == .nobody) {
         // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the slots of a
@@ -1833,6 +1846,10 @@ inline fn idChanged(node: *dom.NodeBase, internal: *InternalState, instance: *ru
     // a step added there that asks getElementById must be given the old
     // ID, or it finds nothing where the maps expect the element and
     // degrades them.
+    //
+    // An element with no parent is in no tree scope (`nameChanged` says so
+    // first): most IDs are set before the element is put anywhere.
+    if (node.parent_node == null) return;
     dom.tree_ordered_map.nameChanged(node, attrsOf(instance, internal), .{ .id_was = if (old_id == no_value) .empty else old_id });
 }
 

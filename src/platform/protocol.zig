@@ -2129,8 +2129,8 @@ pub const LayoutSource = extern struct {
 /// A document's layout input revision, in two parts (LayoutSource.revision;
 /// geo-design 3 and 6 item 5, GitHub #547).
 pub const LayoutRevision = extern struct {
-    /// The DOM tree version: every mutation of the document moves it, and
-    /// while the document is laid out Crane reports each one as it happens
+    /// The DOM tree version: every mutation of what is in the document moves it,
+    /// and while the document is laid out Crane reports each one as it happens
     /// (`invalidateLayout`: the node whose children, data or attributes
     /// changed). A move with no report since means a change went unreported:
     /// lay out the whole document.
