@@ -23,7 +23,7 @@ const Place = places.Place;
 const asks = [_]struct { name: []const u8, markup: []const u8 }{
     .{ .name = "location.href", .markup = "<a id=go href=\"javascript:void(0)\" onclick=\"location.href = '/next.html'\">x</a>" },
     .{ .name = "window.location, javascript:;", .markup = "<a id=go href=\"javascript:;\" onclick=\"window.location = '/next.html'\">x</a>" },
-    .{ .name = "open(_self)", .markup = "<a id=go href=\"javascript:void(0)\" onclick=\"open('/next.html', '_self')\">x</a>" },
+    .{ .name = "window.open(_self)", .markup = "<a id=go href=\"javascript:void(0)\" onclick=\"window.open('/next.html', '_self')\">x</a>" },
     .{ .name = "location.replace", .markup = "<a id=go href=\"javascript:void(0)\" onclick=\"location.replace('/next.html')\">x</a>" },
     .{ .name = "a form's address", .markup = "<form action=\"javascript:void(0)\" onsubmit=\"location.href = '/next.html'\"><button id=go>x</button></form>" },
     .{ .name = "a form that the click submits", .markup = "<form action=\"/next.html\" method=post></form><a id=go href=\"javascript:void(0)\" onclick=\"document.forms[0].submit()\">x</a>" },
