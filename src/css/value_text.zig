@@ -112,7 +112,10 @@ const longest = blk: {
     break :blk most;
 };
 
-const classes = std.StaticStringMap(Class).initComptime(class_list);
+const classes = blk: {
+    @setEvalBranchQuota(100_000);
+    break :blk std.StaticStringMap(Class).initComptime(class_list);
+};
 
 const class_list = blk: {
     @setEvalBranchQuota(100_000);
