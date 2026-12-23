@@ -1745,7 +1745,7 @@ pub fn replaceOnlyText(parent: *NodeBase, string: []const u8) error{OutOfMemory}
 /// Whether `text` itself can take the string of the Text that would replace it: nothing holds it or
 /// listens to it, and it is not empty.
 inline fn takesString(text: *NodeBase) bool {
-    return !refcount.isHeld(text) and text.rare.block == null and text.registeredInstance() != null and character_data.Data.ofLeaf(text).byteLength() != 0;
+    return !refcount.isHeld(text) and text.rare.isEmpty() and text.registeredInstance() != null and character_data.Data.ofLeaf(text).byteLength() != 0;
 }
 
 /// Whether nobody is told, on `parent`'s account or its document's, that `text`, its one child, goes or that another
@@ -4374,7 +4374,7 @@ inline fn adoptsPlainly(node: *const NodeBase) bool {
         ELEMENT_NODE => {},
         else => return false,
     }
-    if (node.rare.block != null or node.is_shadow_host or node.child_facts.styled or isCustom(node) or node.element.registry_place == .rare) return false;
+    if (node.rare.block() != null or node.is_shadow_host or node.child_facts.styled or isCustom(node) or node.element.registry_place == .rare) return false;
     const instance = node.registeredInstance() orelse return false;
     if (isTemplate(instance)) return false;
     return if (node_steps.ofInstance(instance)) |steps| steps.adopting == null else true;

@@ -244,7 +244,7 @@ pub fn nonceableScriptNonce(element: *runtime.Instance, nonce: []const u8) []con
 /// parsed tag, which this records.
 pub fn markParsedDuplicateAttribute(element: *runtime.Instance) void {
     const a = rare_data.access(element) orelse return;
-    if (a.holder.block == null) return;
+    if (a.holder.block() == null) return;
     rare_data.setFlag(a.holder, .parsed_duplicate_attribute, true);
 }
 

@@ -979,7 +979,7 @@ pub const NodeBase = extern struct {
     /// went with Element's part of the teardown, before this). Nothing may
     /// be registered on the node any more.
     pub fn deinitRareData(self: *NodeBase) void {
-        if (self.rare.block == null) return;
+        if (self.rare.isEmpty()) return;
         rare_data.destroy(self.rareContext(), &self.rare);
     }
 
@@ -1202,7 +1202,7 @@ pub const NodeBase = extern struct {
         self.child_facts.childrenChanged();
         // Last, over the links as they are then: a parent that keeps its child
         // count and cursor moves them (dom.child_index).
-        defer if (self.rare.block != null) child_index.linked(self, child, before);
+        defer if (self.rare.block() != null) child_index.linked(self, child, before);
         if (before) |next| {
             invariant.assert(next.parent_node == self, @src());
             child.next_sibling = next;
@@ -1237,7 +1237,7 @@ pub const NodeBase = extern struct {
         const first = self.firstChild().?;
         self.child_facts.childrenChanged();
         // First, while the links still say where the child is (`linkChildBefore`).
-        if (self.rare.block != null) child_index.unlinking(self, child);
+        if (self.rare.block() != null) child_index.unlinking(self, child);
         const next = child.next_sibling;
         if (child == first) {
             self.child_or_leaf.first_child = next;

@@ -2354,5 +2354,5 @@ test "without an installed implementation no node has element data or rare data"
     try std.testing.expect(of(&element) == null);
     try std.testing.expect(rareHolderOf(&element) == null);
     try std.testing.expect(node_rare_data.access(&element) == null);
-    try std.testing.expect(node_rare_data.of(&element).block == null);
+    try std.testing.expect(node_rare_data.of(&element).isEmpty());
 }

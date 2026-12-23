@@ -20,9 +20,9 @@
 //!                or world, or its teardown has begun. One that was bound and is gone left
 //!                nothing (below).
 //!     `rare`   - its rare block: event listeners, registered and transient observers, an Attr
-//!                node, a shadow root, a custom element definition. Not the place an inline style
-//!                object had, which the engine alone kept and the collector took
-//!                (dom.node_rare_data.isSpent): the block goes with the node.
+//!                node, a shadow root, a custom element definition. Not the hold of an inline
+//!                style object that the engine alone kept and the collector took
+//!                (dom.node_rare_data.isSpent): it ends with the node.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
 //!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a
@@ -334,7 +334,7 @@ pub fn isAsMade(node: *const NodeBase) bool {
     const own_flags: u64 = comptime @bitCast(Flags{ .rc_flags = 0xff });
     if (flags & flags_mask & ~own_flags != plain.flags or @as(u8, @bitCast(node.rc_flags)) != @as(u8, @bitCast(made))) return false;
     if (node.traces_held.values or node.traces_held.waits or node.is_connected or plain.keepsObject(node)) return false;
-    if (countsOf(node) != lone_counts or node.rare.block != null or node.firstChild() != null) return false;
+    if (countsOf(node) != lone_counts or !node.rare.isEmpty() or node.firstChild() != null) return false;
     if (SlabAllocator.lifecycleBitsOf(instance) != 0 or !node.wrapper.isEmpty()) return false;
     const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
     const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
@@ -524,7 +524,7 @@ pub const Slice = struct {
             const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
             if (wrapper.instance.vtable != vtable or countsOf(node) != lone_counts or flagsOf(node) & (root_mask | foreign_root) != flags) break;
             // Its flags say it is no leaf.
-            var held = @intFromPtr(node.rare.block) | node.firstChildAddress() | wordAt(node, places.style) | wordAt(node, places.attributes);
+            var held = node.rare.address() | node.firstChildAddress() | wordAt(node, places.style) | wordAt(node, places.attributes);
             if (places.object != 0) held |= wordAt(node, places.object);
             if (held != 0 or node.document_generation != document or wordAt(node, places.name) != name) break;
             if (builtin.mode == .debug) {
@@ -557,7 +557,7 @@ pub const Slice = struct {
         };
         const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
         const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
-        if (style.* != null or data.attrs != null or node.rare.block != null) return false;
+        if (style.* != null or data.attrs != null or !node.rare.isEmpty()) return false;
         if (data.name == self.static_name) {
             self.alike = true;
             return true;
@@ -682,10 +682,7 @@ inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.B
             }
             const data: *ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
             data.deinit(scope);
-            if (node.rare.block != null) {
-                fields.release_kept(&node.rare);
-                rare_data.freeSpent(rare_data.contextOfScope(scope, &scope.dom_memory), &node.rare);
-            }
+            if (!node.rare.isEmpty()) fields.release_kept(&node.rare);
         },
     }
     if (audits) audit(node);

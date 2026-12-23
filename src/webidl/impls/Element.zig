@@ -866,7 +866,7 @@ inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data
     // The document's named properties, which the engine keeps: an ID or a name of one of five kinds of element.
     if (name == id_attribute and dom.tree_ordered_map.mayNameDocument(attributes)) return false;
     // An Attr node script was handed: it is told when its attribute goes.
-    return element.rare.block == null or rare_data.get(element.rare, .attr_nodes) == null;
+    return rare_data.get(element.rare, .attr_nodes) == null;
 }
 
 pub fn direct_set_id(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
