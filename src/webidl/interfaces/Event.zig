@@ -402,6 +402,7 @@ pub const Event = struct {
     pub const direct_stopPropagation = EventImpl.direct_stopPropagation;
     pub const direct_stopImmediatePropagation = EventImpl.direct_stopImmediatePropagation;
     pub const direct_preventDefault = EventImpl.direct_preventDefault;
+    pub const direct_initEvent = EventImpl.direct_initEvent;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file

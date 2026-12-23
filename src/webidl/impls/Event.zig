@@ -503,6 +503,14 @@ pub fn call_initEvent(instance: *runtime.Instance, @"type": runtime.DOMString, b
     try initializeEvent(instance, @"type", bubbles_val, cancelable_val);
 }
 
+/// `call_initEvent`, a direct member (codegen direct_members.zig) and a writer, of an event with no target, as
+/// document.createEvent() makes it. (Letting go of one may free its tree. An event being dispatched has one.)
+pub fn direct_initEvent(event: @import("dom").ToWrite(State), @"type": *@import("dom").CallText, bubbles: ?bool, cancelable: ?bool) error{AskGeneric}!void {
+    const internal = Registry.ofState(event.state) orelse return error.AskGeneric;
+    if (internal.target != null or internal.traced_target != null) return error.AskGeneric;
+    initializeEvent(event.instance, .initInterned(@"type".bytes()), bubbles orelse false, cancelable orelse false) catch return error.AskGeneric;
+}
+
 /// Operation: composedPath
 /// Spec: https://dom.spec.whatwg.org/#dom-event-composedpath
 ///

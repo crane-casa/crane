@@ -115,7 +115,7 @@
 //! page makes most, with one, and says so by nothing: that its last parameter is a list is read of the generic function
 //! (`Arguments`), so an impl cannot forget the count: it is handed a list of up to eight (dom/call_lists.zig).
 //!
-//! An object that is no node is given to its writer as its State, `*State`. One that only goes to another node is a writer too:
+//! An object that is no node is given to its writer as its State, `*State`, or with it (dom.ToWrite). One that only goes to another node is a writer too:
 //! `walker.nextNode()` (lane sel667, GitHub #785) lets go of the node it was at where something else holds that, and else leaves
 //! the step to the generic callback.
 //!
@@ -613,7 +613,7 @@ inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, compti
 /// Whether `member`, a direct member of `Interface`, is a writer: it is given its object to write.
 pub fn isWriter(comptime Interface: type, comptime member: anytype) bool {
     const Of = @typeInfo(@TypeOf(member)).@"fn".param_types[0].?;
-    return Of == *NodeBase or Of == *Interface.State;
+    return Of == *NodeBase or Of == *Interface.State or Of == dom.ToWrite(Interface.State);
 }
 
 /// What a writer's IDL says of how many arguments a call has.
@@ -686,8 +686,10 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
     const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
     const object = if (comptime takes[0].? == *NodeBase)
         @constCast(try nodeReceiver(Interface, checked, isolate, info))
-    else
-        @constCast(partOf(*const Interface.State, try objectReceiver(Interface, checked, isolate, info, returnsWrapper(@typeInfo(@TypeOf(change)).@"fn".return_type.?))));
+    else object: {
+        const linked = try objectReceiver(Interface, checked, isolate, info, returnsWrapper(@typeInfo(@TypeOf(change)).@"fn".return_type.?));
+        break :object if (comptime takes[0].? == *Interface.State) @constCast(linked.state) else dom.ToWrite(Interface.State){ .instance = @constCast(linked.instance), .state = @constCast(linked.state) };
+    };
     const queued = if (comptime checks) teardown.queued_total else {};
     // Two nodes: the second is the one the member hands back (replaceChild), or a place, which may be null (insertBefore).
     const hands_back_second = comptime takes.len == 3 and takes[2].? == *NodeBase;
@@ -708,6 +710,8 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
         change(object, @bitCast(layout.smiArgument(info, 0) orelse return error.AskGeneric))
     else if (comptime takes.len == 2)
         change(object, try textToWrite(isolate, info, 0, 0))
+    else if (comptime takes.len == 4)
+        change(object, try textToWrite(isolate, info, 0, 0), try optionalBoolean(isolate, info, 1), try optionalBoolean(isolate, info, 2))
     else if (comptime hands_back_second)
         change(object, try nodeToWrite(isolate, info, 0), try nodeToWrite(isolate, info, 1))
     else if (comptime takes[1].? == *NodeBase)

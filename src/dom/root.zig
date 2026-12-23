@@ -267,6 +267,7 @@ pub const CallCharacters = @import("call_text.zig").CallCharacters;
 pub const CallBytes = @import("call_text.zig").CallBytes;
 pub const NewBytes = @import("call_text.zig").NewBytes;
 pub const WithState = @import("call_text.zig").WithState;
+pub const ToWrite = @import("call_text.zig").ToWrite;
 pub const TextList = @import("call_text.zig").TextList;
 pub const name_answers = @import("name_answers.zig");
 pub const form_watch = @import("form_watch.zig");
