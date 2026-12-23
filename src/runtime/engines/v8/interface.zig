@@ -1676,32 +1676,6 @@ pub fn returnsPromise(comptime Interface: type, comptime fn_name: []const u8) bo
     return false;
 }
 
-/// WebIDL 3.7.6, for an operation whose return type is a promise: its steps -
-/// the brand check, argument conversion and the operation itself - run with
-/// an exception handler, and an exception becomes a promise rejected with it.
-/// `fetch(url, {referrerPolicy: "foo"})` threw where it must reject, and so
-/// did every promise-returning API's failed conversion.
-fn rejectOnThrow(info: *const v8.FunctionCallbackInfo, comptime body: fn (*const v8.FunctionCallbackInfo) void) void {
-    const Thunk = struct {
-        fn run(data: ?*anyopaque) callconv(.c) void {
-            body(@ptrCast(@alignCast(data.?)));
-        }
-    };
-    const isolate = info.getIsolate();
-    var thrown: ?*v8.Value = null;
-    if (!v8.v8_RunCatching(isolate, Thunk.run, @ptrCast(@constCast(info)), &thrown)) return;
-    const reason = thrown orelse return;
-    defer v8.v8_Value_Dispose(reason);
-    const context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return;
-    defer v8.v8_Context_Dispose(context);
-    const resolver = v8.v8_PromiseResolver_New(context) orelse return;
-    defer v8.v8_PromiseResolver_Dispose(resolver);
-    _ = v8.v8_PromiseResolver_Reject(resolver, context, reason);
-    const promise = v8.v8_PromiseResolver_GetPromise(resolver) orelse return;
-    defer v8.v8_Promise_Dispose(promise);
-    info.setReturnValue(@ptrCast(promise));
-}
-
 /// HTML 4.13.6 [CEReactions]: whether `fn_name` runs a custom element
 /// reactions bracket - its generated interface lists it in `ce_reactions`.
 pub fn runsCEReactions(comptime Interface: type, comptime fn_name: []const u8) bool {
@@ -4838,26 +4812,6 @@ pub fn V8Interface(comptime Interface: type) type {
             }
         }
 
-        /// WebIDL "create an operation function" step 3, the overload
-        /// resolution algorithm, for the argument count alone: an operation's
-        /// effective overload set has an entry for each number of arguments
-        /// it can be called with, and none below the fewest it requires, so
-        /// the algorithm throws a TypeError there - before any argument is
-        /// converted. (A missing required DOMString used to convert as "", so
-        /// `localStorage.getItem()` returned null instead of throwing.)
-        /// True when it threw.
-        fn throwIfTooFewArguments(comptime zig_name: []const u8, info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, context: *v8.Context) bool {
-            const required = comptime requiredArguments(zig_name);
-            if (comptime required == 0) return false;
-            const given: usize = @intCast(@max(info.length(), 0));
-            if (given >= required) return false;
-            var buffer: [256]u8 = undefined;
-            const operation = comptime if (std.mem.startsWith(u8, zig_name, "call_static_")) zig_name["call_static_".len..] else if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else zig_name;
-            const message = std.fmt.bufPrint(&buffer, "Failed to execute '" ++ operation ++ "' on '" ++ interface_name ++ "': {d} argument{s} required, but only {d} present.", .{ required, if (required == 1) "" else "s", given }) catch "Not enough arguments";
-            conv.throwTypeErrorFromContext(isolate, context, message);
-            return true;
-        }
-
         fn MethodCallback(comptime zig_name: []const u8) type {
             return struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
@@ -4983,7 +4937,9 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// shared by every operation of every interface.
                 const plumbing: binding_plumbing.Operation = .{
                     .interface_name = interface_name,
-                    .operation_name = if (std.mem.startsWith(u8, zig_name, "call_static_")) zig_name["call_static_".len..] else if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else zig_name,
+                    .operation_name = for ([_][]const u8{ "call_static_", "get_static_", "set_static_", "call_" }) |prefix| {
+                        if (std.mem.startsWith(u8, zig_name, prefix)) break zig_name[prefix.len..];
+                    } else zig_name,
                     .returns_promise = returnsPromise(Interface, zig_name),
                     .ce_reactions = dispatchRunsCEReactions(Interface, zig_name),
                     // WebIDL operation 2.1.2.2 / HTML 7.2.1.1. Location's
@@ -9410,157 +9366,12 @@ pub fn V8Interface(comptime Interface: type) type {
             // Other types (primitives, etc.) don't need cleanup
         }
 
-        /// Generate a static method callback for a specific method at comptime
-        ///
-        /// Static methods don't operate on an existing instance - they create new
-        /// instances (factory methods) or perform class-level operations.
-        ///
-        /// This creates a callback that:
-        /// 1. Gets the runtime context from V8 context manager
-        /// 2. Creates a "template" instance to pass context to the method
-        /// 3. Parses arguments from V8
-        /// 4. Calls the Interface static method
-        /// 5. Converts and returns the result to V8
+        /// The callback of the static operation or attribute `zig_name` (WebIDL 3.7.6): an operation's, but for its object. It
+        /// has none, and is given one of its realm's (`binding_plumbing.staticOperation`).
         fn StaticMethodCallback(comptime zig_name: []const u8) type {
             return struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-                    // A DOM algorithm on the agent's stack until it returns
-                    // into script (dom_algorithm.zig; refcount design 9, risk 4).
-                    const algorithm = dom_algorithm.enter(info.getIsolate());
-                    defer dom_algorithm.leaveToScript(algorithm);
-                    if (comptime returnsPromise(Interface, zig_name)) return rejectOnThrow(info, scoped);
-                    scoped(info);
-                }
-
-                /// A [CEReactions] operation is dispatched in a binding catch
-                /// scope (engine.withPendingExceptionSetAside).
-                fn scoped(info: *const v8.FunctionCallbackInfo) void {
-                    if (comptime !runsCEReactions(Interface, zig_name)) return body(info);
-                    var scope: CatchScope = undefined;
-                    scope.begin(info.getIsolate());
-                    defer scope.end();
-                    body(info);
-                }
-
-                fn body(info: *const v8.FunctionCallbackInfo) void {
-                    const isolate = info.getIsolate();
-
-                    // Get V8 context
-                    const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse {
-                        conv.throwError(isolate, "No current V8 context");
-                        return;
-                    };
-                    // Ours to release (v8_Isolate_GetCurrentContext allocates a
-                    // Global per call), unless converting an argument makes the
-                    // engine keep it - the rule MethodCallback applies, by the
-                    // same allowlist (typeRetainsContext answers "retains" for
-                    // any type it does not know). getOrCreateWithIsolate below
-                    // keeps its own copy. Nothing released it: one Global
-                    // Context - a pin on the whole page - per `URL.canParse()`,
-                    // `AbortSignal.timeout()`, `Response.json()`.
-                    const params_retain = comptime blk: {
-                        const fi = @typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn";
-                        for (zig017ParamsOf(fi)) |prm| {
-                            const P = prm.type orelse break :blk true;
-                            if (P == *runtime.Instance) continue; // the call vehicle
-                            if (typeRetainsContext(P)) break :blk true;
-                        }
-                        break :blk false;
-                    };
-                    defer if (comptime !params_retain) v8.v8_Context_Dispose(v8_context);
-
-                    // WebIDL "create an operation function" step 3 (no `this`
-                    // to check for a static operation): too few arguments is
-                    // a TypeError before any is converted.
-                    if (throwIfTooFewArguments(zig_name, info, isolate, v8_context)) return;
-
-                    // Get allocator
-                    const isolate_alloc = @import("isolate_allocator.zig");
-                    const allocator = isolate_alloc.getOrInitAgentAllocator(isolate) catch {
-                        conv.throwError(isolate, "Failed to get isolate allocator");
-                        return;
-                    };
-
-                    // Get runtime context from context manager
-                    const context_manager = @import("context_manager.zig");
-                    const function_ctx = context_manager.getOrCreateWithIsolate(v8_context, isolate, allocator) catch {
-                        conv.throwError(isolate, "Failed to get runtime context");
-                        return;
-                    };
-                    // What a static operation of an isolated world makes is the
-                    // page's: its main realm's (protocol_worlds.zig), as for a
-                    // constructor (binding_plumbing.zig). Its result is wrapped
-                    // in the world all the same: the conversion asks the world
-                    // of the realm the operation runs in.
-                    const protocol_worlds = @import("protocol_worlds.zig");
-                    const runtime_ctx = if (protocol_worlds.realmMayHaveWorlds(function_ctx)) protocol_worlds.mainRealmOf(function_ctx) else function_ctx;
-
-                    // Create a template instance to carry context to the static method
-                    // This instance is just a vehicle for passing allocator/context
-                    const template_instance = runtime.Instance.init(allocator, struct {}, &runtime.VTable{
-                        // Not a real interface - a vehicle for handing the static
-                        // method an allocator and context. Named so that if it ever
-                        // does reach getInstanceInterfaceName the answer is honest
-                        // rather than a plausible-looking lie.
-                        .name = "<static-call-vehicle>",
-                        .deinit = null,
-                        .methods_ptr = &.{},
-                    }, runtime_ctx) catch {
-                        conv.throwError(isolate, "Failed to create template instance");
-                        return;
-                    };
-                    defer runtime.Instance.deinit(template_instance);
-
-                    // Get the static method function at comptime
-                    const method_fn = @field(Interface, zig_name);
-                    const fn_info = @typeInfo(@TypeOf(method_fn)).@"fn";
-                    const params = zig017ParamsOf(fn_info);
-                    const ReturnType = fn_info.return_type.?;
-
-                    // First parameter should be *runtime.Instance (template for context)
-                    if (params.len < 1) {
-                        @compileError("Static method must have at least instance parameter");
-                    }
-
-                    // Calculate number of WebIDL parameters (excluding instance)
-                    const webidl_param_count = params.len - 1;
-
-                    // Call the static method with appropriate arguments
-                    // For indexed callbacks, return_context is same as v8_context (no cross-realm)
-                    var result_owned = false;
-                    // The contexts this callback holds (and releases): the
-                    // caller's for both, as before.
-                    var frame = CallFrame.borrowing(info, v8_context, v8_context);
-                    const result = callMethodWithArgs(
-                        method_fn,
-                        params,
-                        webidl_param_count,
-                        ReturnType,
-                        comptime legacyNullToEmptyMask(Interface, zig_name),
-                        comptime argModesOf(Interface, zig_name),
-                        template_instance,
-                        info,
-                        allocator,
-                        isolate,
-                        &frame,
-                        &result_owned,
-                    ) catch |err| {
-                        if (err == conv.ConversionError.ExceptionPending) {
-                            return;
-                        }
-                        conv.throwWebIDLErrorFromContext(isolate, v8_context, @errorName(err));
-                        return;
-                    };
-
-                    // Convert and set return value. setReturnValue copies, so a
-                    // handle the conversion made or the impl handed over is
-                    // released here - kept, a promise or an object pinned its
-                    // whole page.
-                    if (result) |v8_result| {
-                        info.setReturnValue(v8_result);
-                        if (result_owned) v8.v8_Global_Dispose(v8_result);
-                    }
-                    // If result is null, V8 will return undefined (correct for void methods)
+                    binding_plumbing.staticOperation(info, &MethodCallback(zig_name).plumbing);
                 }
             };
         }
