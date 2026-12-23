@@ -104,6 +104,34 @@ test "a cleared list leaves as one dead tree, and every figure goes back with it
     try native_read_page.onPage(oneDeadTree);
 }
 
+/// How often what a list's rows have in common was asked for while `source` cleared one, and how many rows went by it.
+fn askedBy(page: Page, source: []const u8) ![2]u64 {
+    var asked: u64 = 0;
+    const counting = dom.mutation.drops_asked.overrideForTest(&asked);
+    defer counting.restore();
+    const dropped = try droppedBy(page, source);
+    return .{ asked, dropped };
+}
+
+fn askedOnce(page: Page) !void {
+    try run(page, list);
+    const clear = "box.textContent = ''";
+    try testing.expectEqual([2]u64{ 1, rows }, try askedBy(page, clear));
+    // Script holds each row, as in a page that has walked its list: the answers are of use to none.
+    try run(page, "fill(box); globalThis.kept = [...box.children];");
+    try testing.expectEqual([2]u64{ 0, 0 }, try askedBy(page, clear));
+    // It holds one: they are asked for again for the rows after it, since a step of its removal may have acted.
+    try run(page, "fill(box); kept = box.children[100];");
+    try testing.expectEqual([2]u64{ 2, rows - 1 }, try askedBy(page, clear));
+    // And the last three.
+    try run(page, "fill(box); kept = [box.lastChild, box.lastChild.previousSibling, box.lastChild.previousSibling.previousSibling];");
+    try testing.expectEqual([2]u64{ 1, rows - 3 }, try askedBy(page, clear));
+}
+
+test "what a list's rows have in common is asked for once, and not for rows that script holds" {
+    try native_read_page.onPage(askedOnce);
+}
+
 fn longList(page: Page) !void {
     try run(page, list);
     const document = dom.instance_bridge.getNodeBase(page.document) orelse return error.NoDocument;

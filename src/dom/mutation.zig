@@ -1751,6 +1751,20 @@ pub const dropped_children = if (builtin.is_test) struct {
     }
 } else struct {};
 
+/// A test's count of how often `dropChildren` asked for what the children that go unseen have in common while it ran.
+pub const drops_asked = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the count its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var counter: hook.Hook(?*u64) = .init(null);
+
+    pub fn overrideForTest(count: *u64) @TypeOf(counter).Override {
+        return counter.overrideForTest(count);
+    }
+
+    inline fn ran() void {
+        if (counter.get()) |count| count.* += 1;
+    }
+} else struct {};
+
 /// "Replace all" step 5, "remove all parent's children, in tree order, with the suppress observers flag set", for a parent
 /// whose children go and nobody can tell how. False, and nothing changed, where somebody could.
 ///
@@ -1795,6 +1809,7 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
     defer dropped.end();
     var asks: Unseen = .of(parent, connected, around.seen);
     var styles = stylesOf(parent, &around);
+    if (builtin.is_test) drops_asked.ran();
     while (parent.firstChild()) |child| {
         asks.keyed = false;
         const weight = asks.weigh(child) orelse {
@@ -1803,6 +1818,7 @@ fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
             around = .of(parent);
             asks = .of(parent, connected, around.seen);
             styles = stylesOf(parent, &around);
+            if (builtin.is_test) drops_asked.ran();
             continue;
         };
         if (builtin.is_test) dropped_children.ran();
