@@ -952,7 +952,7 @@ fn legacyCanceledActivation(instance: *runtime.Instance) void {
 }
 
 /// "The activation behavior for input elements element, given event".
-fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance) void {
+fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void {
     const input_type = typeOf(instance);
     // 1. Not mutable (disabled; readonly where it applies), and neither a
     // checkbox nor a radio button: nothing.
@@ -990,24 +990,24 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance) 
             // form owner from the element, with userInvolvement set to
             // event's user navigation involvement. (Image: the selected
             // coordinate stays (0, 0).)
-            const owner = form_associated.formOwner(instance) orelse return;
-            dom.form_submission.submit(owner, instance, userInvolvement(event)) catch |err| {
+            if (form_associated.formOwner(instance)) |owner| dom.form_submission.submit(owner, instance, userInvolvement(event)) catch |err| {
                 log.warn("form not submitted: {}", .{err});
             };
         },
         .reset => {
             // 1. No form owner: nothing. 2. (Fully active.) 3. Reset the form
             // owner.
-            const owner = form_associated.formOwner(instance) orelse return;
-            dom.form_submission.reset(owner) catch |err| {
+            if (form_associated.formOwner(instance)) |owner| dom.form_submission.reset(owner) catch |err| {
                 log.warn("form not reset: {}", .{err});
             };
         },
         .file, .color => showPickerIfApplicable(instance, input_type),
         else => {},
     }
-    // 3-4. The popover target attribute activation behavior is not
-    // implemented.
+    // 3. If element has a form owner and element's type attribute is not in the Button state, then return.
+    if (input_type != .button and form_associated.formOwner(instance) != null) return;
+    // 4. Run the popover target attribute activation behavior.
+    @import("html").popover.targetAttributeActivation(instance, dispatched_at);
 }
 
 /// DOM "fire an event" named `event_type` at the element: a trusted Event

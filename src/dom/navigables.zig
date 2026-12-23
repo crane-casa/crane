@@ -136,7 +136,7 @@ pub const Implementation = struct {
     navigate_navigable: *const fn (realm: runtime.Context, navigable: u64, source: Source, request: Request) void,
     follow_hyperlink: *const fn (subject: *runtime.Instance, user_involvement: navigation_api.UserInvolvement) void,
     download_hyperlink: *const fn (subject: *runtime.Instance, user_involvement: navigation_api.UserInvolvement) void,
-    traverse_navigable: *const fn (browsing_context: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?TraversalWaiter, refresh: bool) bool,
+    traverse_navigable: *const fn (browsing_context: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?TraversalWaiter, by_document: bool) bool,
     /// The .push_replace apply's step-12 job for `browsing_context` (lane
     /// nav2 F1): the rest of the cross-document navigation `navigation_id`
     /// whose finalize the traversable's queue runs - the entry listed, the
@@ -289,13 +289,14 @@ pub fn downloadHyperlink(subject: *runtime.Instance, user_involvement: navigatio
 /// when none did (nothing to fetch, or a document shown again from the
 /// back/forward cache, which is done when this returns).
 ///
-/// `refresh`: the reload a declarative refresh to the document's own URL
-/// stands in for (Document.refreshComesDue) - its request's referrer is the
-/// navigable's active document, the one that refreshed, as the navigation
-/// the refresh steps make "using document" would have it.
-pub fn traverseNavigable(browsing_context: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?TraversalWaiter, refresh: bool) bool {
+/// `by_document`: a reload that the navigable's active document asked for -
+/// location.reload(), history.go(0), navigation.reload(), or the declarative
+/// refresh to the document's own URL that a reload stands in for
+/// (Document.refreshComesDue) - and not the user: that document is its
+/// request's initiator and referrer (HTMLIFrameElement's navigate).
+pub fn traverseNavigable(browsing_context: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?TraversalWaiter, by_document: bool) bool {
     const impl = implementation.get() orelse return false;
-    return impl.traverse_navigable(browsing_context, entry_id, url, resource, from_entry_id, waiter, refresh);
+    return impl.traverse_navigable(browsing_context, entry_id, url, resource, from_entry_id, waiter, by_document);
 }
 
 /// The .push_replace apply's step-12 job: the commit of the cross-document

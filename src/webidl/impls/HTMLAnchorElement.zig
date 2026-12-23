@@ -269,7 +269,7 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
 /// attribute) - or, with a download attribute, download it (its download
 /// request navigate event). The image map coordinates of an ismap image are
 /// not modelled.
-fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance) void {
+fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
     // Browser rule: editable links do not activate (Blink IsLiveLink;
     // Chrome/Firefox/Safari pass anchor-contenteditable-navigate.html).
     if (interfaces.HTMLElement.get_isContentEditable(target) catch false) return;

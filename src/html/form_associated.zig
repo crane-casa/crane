@@ -54,6 +54,15 @@ pub fn parentOf(node: *Instance) ?*Instance {
     return interfaces.Node.get_parentNode(node) catch null;
 }
 
+/// `node`'s parent in the flat tree: its assigned slot, else its parent, a
+/// shadow root's host in the shadow root's place.
+pub fn flatParentOf(node: *Instance) ?*Instance {
+    if (@import("dom").shadow_dom_algorithms.assignedSlotOf(node)) |slot| return slot;
+    const parent = parentOf(node) orelse return null;
+    if (parent.stateAs(interfaces.ShadowRoot.State) != null) return interfaces.ShadowRoot.get_host(parent) catch null;
+    return parent;
+}
+
 /// Whether `node` is an element (only an element may be handed to
 /// Element's members).
 pub fn isElement(node: *Instance) bool {

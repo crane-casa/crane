@@ -239,8 +239,11 @@ pub fn setCookieObserved(
             return CookieError.DomainError;
         }
 
-        cookie_domain = domain;
-        host_only = false;
+        // An address host's own name says no more than none (the store's rule: domain_matching.isOwnAddress).
+        if (!domain_matching.isOwnAddress(host, domain)) {
+            cookie_domain = domain;
+            host_only = false;
+        }
     }
 
     // Step 12: Expires / Max-Age handling.

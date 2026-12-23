@@ -136,7 +136,7 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
 }
 
 /// "A button element element's activation behavior given event".
-fn runActivationBehavior(element: *runtime.Instance, event: *runtime.Instance) void {
+fn runActivationBehavior(element: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void {
     // 1. If element is disabled, then return.
     if (form_associated.isDisabled(element)) return;
     // 2. (Its node document is not fully active: there is no navigable for a
@@ -164,17 +164,22 @@ fn runActivationBehavior(element: *runtime.Instance, event: *runtime.Instance) v
             else => {},
         }
     }
-    // 4-5. Resolve commandfor and run the command. Step 6's separate
-    // popovertarget activation remains with that unimplemented owner API.
-    runCommand(element) catch |err| log.warn("command not run: {}", .{err});
+    // 2, for what is left.
+    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    if (!dom.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document))) return;
+    // 4. Let target be element's commandfor-associated element.
+    const target = (get_commandForElement(element) catch null) orelse {
+        // 6. Otherwise, run the popover target attribute activation behavior.
+        return @import("html").popover.targetAttributeActivation(element, dispatched_at);
+    };
+    // 5. If target is not null: run the command, valid for it or not.
+    runCommand(element, target) catch |err| log.warn("command not run: {}", .{err});
 }
 
 const DialogCommand = enum { show_modal, close, request_close };
 
-fn runCommand(element: *runtime.Instance) !void {
-    const document = (try interfaces.Node.get_ownerDocument(element)) orelse return;
-    if (!dom.document_activity.fullyActive(document, runtime.SlabAllocator.generationOf(document))) return;
-    const target = (try get_commandForElement(element)) orelse return;
+/// Button activation step 5, given element's commandfor-associated element.
+fn runCommand(element: *runtime.Instance, target: *runtime.Instance) !void {
     // Step 5.1 uses the CONTENT attribute, preserving its case in the event.
     const command = attribute(element, "command") orelse return;
     defer element.ctx.allocator.free(command);
