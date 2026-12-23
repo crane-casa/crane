@@ -11,8 +11,9 @@
 //!
 //! with the level's own State - `state.own` the generated fields, `state._embedded` the impl's - which says true only when
 //! that level's part of the chain would give nothing back and tell nobody anything. The default is null and the
-//! destruction chain: for a level that says nothing, one kept in a block of its own (which has to be freed), one with a
-//! mixin's fields (nobody answers for them), a hand-written State, and a counted type, whose end is its counts'.
+//! destruction chain: for a level that says nothing, one with a mixin's fields (nobody answers for them), a hand-written
+//! State, and a counted type, whose end is its counts'. A level whose state is in a block of its own, which has to be freed,
+//! says yes for an object that never needed one.
 //!
 //! What a level holds of the engine's, one cell that nothing else names - a CustomEvent's detail - is no reason to say
 //! false, when the level says how it is let go of:
@@ -81,8 +82,9 @@ fn everyLevelAnswers(comptime State: type) bool {
             // hasdecl: a level's impl InternalState (dom.event_dispatch.EventState) - one whose objects may end plainly declares endsPlainly pub, every other one has none
             if (@typeInfo(Internal) != .@"struct" or !@hasDecl(Internal, "endsPlainly")) return false;
             switch (Cur.internal_kind) {
-                .embedded, .empty => {},
-                .pointer, .none => return false,
+                // One with a block of its own says yes only for an object that never needed it (UIEvent's `_internal`).
+                .embedded, .empty, .pointer => {},
+                .none => return false,
             }
             if (@sizeOf(@FieldType(Cur, "mixins")) != 0 or Cur.absent_base != null) return false;
             const Base = @FieldType(Cur, "base");

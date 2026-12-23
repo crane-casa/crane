@@ -39,6 +39,13 @@ pub const InternalState = struct {
     /// Control, Shift, Alt and Meta, which the generated attributes hold
     /// (dom.modifier_state, shared with KeyboardEvent).
     extra: modifier_state.Set = .{},
+
+    /// runtime.VTable.ends_plainly: this block is all that `deinitOwn` frees,
+    /// and few events have one.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(@TypeOf(state.own), &.{ "screenX", "screenY", "clientX", "clientY", "layerX", "layerY", "ctrlKey", "shiftKey", "altKey", "metaKey", "button", "buttons", "pageX", "pageY", "x", "y", "offsetX", "offsetY", "movementX", "movementY", "_internal" });
+        return state.own._internal == null;
+    }
 };
 
 const modifier_state = @import("dom").modifier_state;

@@ -734,18 +734,28 @@ pub const EventState = struct {
     }
 
     /// Whether an event at `state` - its Event level's State - has nothing
-    /// to end once it is dead (runtime.VTable.ends_plainly): what Event's
-    /// `deinit` lets go of, asked. A type in a block of its own, a target or
-    /// a relatedTarget it keeps, a path, a touch target list; every other
-    /// field is a value, or names what another keeps.
+    /// to end once it is dead (runtime.VTable.ends_plainly) but its target
+    /// (`letGo`): what Event's `deinit` lets go of, asked. A type in a block of
+    /// its own, a relatedTarget it keeps, a path, a touch target list; every
+    /// other field is a value, or names what another keeps.
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{ "type", "cancelBubble", "bubbles", "cancelable", "returnValue", "defaultPrevented", "composed", "timeStamp" });
             runtime.endKnowsFields(EventState, &.{ "path", "touch_target_list", "traced_target", "related_keep", "target_hold", "target", "target_generation", "related_target", "type_storage", "phase", "is_trusted", "time_kept", "stop_propagation_flag", "stop_immediate_propagation_flag", "canceled_flag", "in_passive_listener_flag", "initialized_flag", "dispatch_flag" });
         }
         const self: *const EventState = &state._embedded;
-        return state.own.type != .owned and self.path == null and self.touch_target_list.heap == null and
-            self.traced_target == null and self.related_keep == null and self.target_hold.hold.node == null;
+        return state.own.type != .owned and self.path == null and self.touch_target_list.heap == null and self.related_keep == null;
+    }
+
+    /// The target of an event that was dispatched, which most are: a node's
+    /// counted reference is given back, and a tree that nothing else holds is
+    /// the agent's queue's to free. The edge to any other went with the
+    /// event's wrapper. That was the one thing that sent such an event through
+    /// its destruction chain, and its storage back to the heap (GitHub #947).
+    pub fn letGo(state: anytype) void {
+        const self: *EventState = &state._embedded;
+        self.traced_target = null;
+        self.target_hold.release();
     }
 
     /// Set `event`'s target (and so its srcElement) to `target`, and keep it

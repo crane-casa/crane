@@ -21,7 +21,14 @@ pub const ImplError = error{
 };
 
 /// Internal state for implementation-specific data
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// runtime.VTable.ends_plainly: a pointerType of its own is what `deinit`
+    /// frees; a click has the empty one.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime runtime.endKnowsFields(@TypeOf(state.own), &.{ "pointerId", "width", "height", "pressure", "tangentialPressure", "tiltX", "tiltY", "twist", "altitudeAngle", "azimuthAngle", "pointerType", "isPrimary", "persistentDeviceId" });
+        return state.own.pointerType != .owned;
+    }
+};
 
 /// Initialize instance (creates the instance)
 pub fn init(
