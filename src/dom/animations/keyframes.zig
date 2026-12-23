@@ -447,13 +447,18 @@ const Builder = struct {
     /// the animation properties, read in code point order, each value parsed
     /// with its property's grammar and discarded when invalid (step 8.1).
     fn readProperties(self: *Builder, input: JSValue, frame: *Keyframe, comptime _: bool) engine.Error!void {
-        const names = try self.animationProperties(input);
-        defer self.freeNames(names);
+        // The names and the text of a value are here for this call: most
+        // keyframes have two or three properties of a word each.
+        var room: [512]u8 = undefined;
+        var few: std.heap.BufferFirstAllocator = .init(&room, self.allocator);
+        const here = few.allocator();
+        const names = try self.animationProperties(input, here);
+        defer freeNames(names, here);
         for (names) |entry| {
             const raw = try engine.getProperty(self.realm, input, entry.attribute);
             defer raw.release();
-            const text = try engine.convertToDOMString(self.realm, raw.borrow(), self.allocator);
-            defer self.allocator.free(text);
+            const text = try engine.convertToDOMString(self.realm, raw.borrow(), here);
+            defer here.free(text);
             const serialized = (try parsedValue(self.allocator, entry.property, text)) orelse continue;
             errdefer self.allocator.free(serialized);
             const name = try self.allocator.dupe(u8, entry.property);
@@ -465,8 +470,8 @@ const Builder = struct {
     /// The same with allow lists true: each value a DOMString or a sequence
     /// of them, kept unparsed until each becomes a keyframe.
     fn readIndexedProperties(self: *Builder, input: JSValue, indexed: *Keyframe, lists: *std.ArrayListUnmanaged([][]u8)) engine.Error!void {
-        const names = try self.animationProperties(input);
-        defer self.freeNames(names);
+        const names = try self.animationProperties(input, self.allocator);
+        defer freeNames(names, self.allocator);
         for (names) |entry| {
             const raw = try engine.getProperty(self.realm, input, entry.attribute);
             defer raw.release();
@@ -511,33 +516,34 @@ const Builder = struct {
 
     /// Steps 3-6: the input's enumerable own names that are animatable
     /// properties' IDL names or custom property names, sorted by code point.
-    fn animationProperties(self: *Builder, input: JSValue) engine.Error![]Name {
-        const keys = try engine.enumerableOwnPropertyKeys(self.realm, input, self.allocator);
+    /// OWNED by `allocator` (`freeNames`).
+    fn animationProperties(self: *Builder, input: JSValue, allocator: Allocator) engine.Error![]Name {
+        const keys = try engine.enumerableOwnPropertyKeys(self.realm, input, allocator);
         defer {
-            for (keys) |key| self.allocator.free(key);
-            self.allocator.free(keys);
+            for (keys) |key| allocator.free(key);
+            allocator.free(keys);
         }
-        var names: std.ArrayListUnmanaged(Name) = try .initCapacity(self.allocator, keys.len);
+        var names: std.ArrayListUnmanaged(Name) = try .initCapacity(allocator, keys.len);
         errdefer {
-            for (names.items) |name| name.free(self.allocator);
-            names.deinit(self.allocator);
+            for (names.items) |name| name.free(allocator);
+            names.deinit(allocator);
         }
         for (keys) |key| {
             var buffer: [64]u8 = undefined;
             const property = animationPropertyName(key, &buffer) orelse continue;
-            names.appendAssumeCapacity(try .make(self.allocator, key, property));
+            names.appendAssumeCapacity(try .make(allocator, key, property));
         }
         sorting.stable(Name, names.items, {}, struct {
             fn lessThan(_: void, a: Name, b: Name) bool {
                 return std.mem.lessThan(u8, a.attribute, b.attribute);
             }
         }.lessThan);
-        return names.toOwnedSlice(self.allocator);
+        return names.toOwnedSlice(allocator);
     }
 
-    fn freeNames(self: *Builder, names: []const Name) void {
-        for (names) |name| name.free(self.allocator);
-        self.allocator.free(names);
+    fn freeNames(names: []const Name, allocator: Allocator) void {
+        for (names) |name| name.free(allocator);
+        allocator.free(names);
     }
 };
 

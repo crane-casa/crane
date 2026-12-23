@@ -496,13 +496,34 @@ pub fn enumerableOwnPropertyKeys(realm: runtime.Context, value: runtime.JSValue,
     const object = try ownHandle(isolate, context, value);
     defer ffi.v8_Global_Dispose(object);
     if (!ffi.v8_Value_IsObject(object)) return EngineError.TypeError;
-    if (ffi.v8_Object_EnumerableOwnNames(context, object)) |names| {
+    const listed = (try namesByMap(context, object, allocator)) orelse asked: {
+        const names = ffi.v8_Object_EnumerableOwnNames(context, object) orelse return enumerableNames(isolate, context, object, allocator);
         defer ffi.v8_Global_Dispose(names);
-        const listed = try namesOf(isolate, context, @ptrCast(names), allocator);
-        if (builtin.mode == .debug) try checkNames(isolate, context, object, allocator, listed);
-        return listed;
+        break :asked try namesOf(isolate, context, @ptrCast(names), allocator);
+    };
+    if (builtin.mode == .debug) try checkNames(isolate, context, object, allocator, listed);
+    return listed;
+}
+
+/// The names of an object that a page wrote, by its shape. OWNED; null for any other object.
+fn namesByMap(context: *ffi.Context, object: *ffi.Value, allocator: std.mem.Allocator) EngineError!?[][]u8 {
+    var text: [512]u8 = undefined;
+    var ends: [32]u16 = undefined;
+    const count = ffi.v8_Object_NamesByMap(context, object, &text, text.len, &ends, ends.len);
+    if (count < 0) return null;
+    const listed = allocator.alloc([]u8, @intCast(count)) catch return EngineError.OutOfMemory;
+    var made: usize = 0;
+    errdefer {
+        for (listed[0..made]) |name| allocator.free(name);
+        allocator.free(listed);
     }
-    return enumerableNames(isolate, context, object, allocator);
+    var start: usize = 0;
+    for (listed, ends[0..listed.len]) |*name, end| {
+        name.* = allocator.dupe(u8, text[start..end]) catch return EngineError.OutOfMemory;
+        made += 1;
+        start = end;
+    }
+    return listed;
 }
 
 /// The Strings of `names`, V8's own Array of them. OWNED.

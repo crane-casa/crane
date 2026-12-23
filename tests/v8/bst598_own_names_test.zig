@@ -106,6 +106,100 @@ test "bst598 own names: an object's names are those that Object.keys lists, what
     try testing.expectEqual(@as(i32, 0), try world.number("heard"));
 }
 
+/// The names of the object that `source` makes, with a space behind each.
+fn expectNames(world: *World, source: []const u8, expected: []const u8) !void {
+    errdefer std.debug.print("{s}\n", .{source});
+    const object = try world.eval(source);
+    defer ffi.v8_Value_Dispose(object);
+    const names = try engine.enumerableOwnPropertyKeys(world.realm, handleValue(object), testing.allocator);
+    defer {
+        for (names) |name| testing.allocator.free(name);
+        testing.allocator.free(names);
+    }
+    var joined: std.ArrayList(u8) = .empty;
+    defer joined.deinit(testing.allocator);
+    for (names) |name| {
+        try joined.appendSlice(testing.allocator, name);
+        try joined.append(testing.allocator, ' ');
+    }
+    try testing.expectEqualStrings(expected, joined.items);
+}
+
+test "bst598 own names: the names of objects that a page makes alike are asked for once, and an object has its own beside them" {
+    var world: World = .{};
+    defer world.agent.close();
+    try world.open();
+    try world.run("globalThis.make = (i) => ({ opacity: i, left: i + 'px' }); class A { constructor() { this.one = 1; this.two = 2; } } globalThis.A = A; 0");
+    try expectNames(&world, "make(0)", "opacity left ");
+    const learned = ffi.v8_Debug_NamesLearned(world.isolate);
+    for (0..50) |i| {
+        var code: [40]u8 = undefined;
+        try expectNames(&world, try std.fmt.bufPrint(&code, "make({d})", .{i}), "opacity left ");
+    }
+    try testing.expectEqual(learned, ffi.v8_Debug_NamesLearned(world.isolate));
+    // What an object of that shape has by index is not in its shape; what is hidden, taken away or put to it is.
+    for (0..2) |_| {
+        try expectNames(&world, "Object.assign(make(1), { 3: 1, 0: 2 })", "0 3 opacity left ");
+        try expectNames(&world, "(() => { const o = make(1); o[7] = 1; delete o[7]; return o; })()", "opacity left ");
+        try expectNames(&world, "Object.defineProperty(make(1), 'left', { enumerable: false })", "opacity ");
+        try expectNames(&world, "Object.assign(make(1), { top: 1 })", "opacity left top ");
+        try expectNames(&world, "(() => { const o = make(1); delete o.opacity; return o; })()", "left ");
+        try expectNames(&world, "(() => { const o = make(1); o[Symbol('s')] = 1; return o; })()", "opacity left ");
+        try expectNames(&world, "new A()", "one two ");
+        try expectNames(&world, "Object.setPrototypeOf(make(1), { above: 1 })", "opacity left ");
+        try expectNames(&world, "({ 'caf\\u00e9': 1, a: 2 })", "caf\u{e9} a ");
+        try expectNames(&world, "({})", "");
+        try expectNames(&world, "make(2)", "opacity left ");
+        // A shape's place may be another's after a collection.
+        ffi.v8_Isolate_RequestGarbageCollection(world.isolate);
+    }
+    // More than is kept, by number and by length.
+    var long: std.ArrayList(u8) = .empty;
+    defer long.deinit(testing.allocator);
+    for (10..20) |i| {
+        try long.appendNTimes(testing.allocator, 'n', 60);
+        try long.print(testing.allocator, "{d} ", .{i});
+    }
+    try expectNames(&world, "(() => { const o = {}; for (let i = 10; i < 20; i++) o['n'.repeat(60) + i] = i; return o; })()", long.items);
+    try testing.expectEqual(@as(i32, 40), try world.number("globalThis.many = {}; for (let i = 0; i < 40; i++) many['m' + i] = i; Object.keys(many).length"));
+    const many = try world.eval("many");
+    defer ffi.v8_Value_Dispose(many);
+    const names = try engine.enumerableOwnPropertyKeys(world.realm, handleValue(many), testing.allocator);
+    defer {
+        for (names) |name| testing.allocator.free(name);
+        testing.allocator.free(names);
+    }
+    try testing.expectEqual(@as(usize, 40), names.len);
+}
+
+test "bst598 own names: a property is found by its name however often it is asked for, and whatever else is" {
+    var world: World = .{};
+    defer world.agent.close();
+    try world.open();
+    const object = try world.eval("globalThis.o = { '': -1, 'caf\\u00e9': -2 }; for (let i = 0; i < 300; i++) o['key-number-' + i] = i; for (let i = 0; i < 40; i++) o['x'.repeat(i + 1)] = 1000 + i; o");
+    defer ffi.v8_Value_Dispose(object);
+    for (0..4) |round| {
+        for (0..340) |i| {
+            var buffer: [80]u8 = undefined;
+            const wide = i >= 300;
+            const name = if (wide) blk: {
+                @memset(buffer[0 .. i - 299], 'x');
+                break :blk buffer[0 .. i - 299];
+            } else try std.fmt.bufPrint(&buffer, "key-number-{d}", .{i});
+            const value = try engine.getProperty(world.realm, handleValue(object), name);
+            defer value.release();
+            try testing.expectEqual(@as(f64, @floatFromInt(if (wide) 700 + i else i)), try engine.convertToUnrestrictedDouble(world.realm, value.borrow()));
+        }
+        for ([_][]const u8{ "", "caf\u{e9}", "none" }, [_]f64{ -1, -2, std.math.nan(f64) }) |name, expected| {
+            const value = try engine.getProperty(world.realm, handleValue(object), name);
+            defer value.release();
+            const number = try engine.convertToUnrestrictedDouble(world.realm, value.borrow());
+            try testing.expect(number == expected or std.math.isNan(number) and std.math.isNan(expected));
+        }
+        if (round == 1) ffi.v8_Isolate_RequestGarbageCollection(world.isolate);
+    }
+}
+
 const Items = struct {
     world: *World,
     numbers: std.ArrayList(i32) = .empty,

@@ -5127,6 +5127,12 @@ pub extern fn v8_Object_OwnPropertyKeysCatching(context: *Context, object: *Valu
 /// two functions beside this one (GitHub #968).
 pub extern fn v8_Object_EnumerableOwnNames(context: *Context, object: *Value) ?*Value;
 
+/// The same names of an object that a page wrote, from what is known of its shape: how many, their texts, all ASCII, one behind
+/// the other in `text` and where each ends in `ends`. -1 for any other object, and for more than there is room for.
+pub extern fn v8_Object_NamesByMap(context: *Context, object: *Value, text: [*]u8, room: usize, ends: [*]u16, most: usize) c_int;
+/// How often it had to ask V8 for the names of a shape (tests).
+pub extern fn v8_Debug_NamesLearned(isolate: *Isolate) u64;
+
 /// O.[[GetOwnProperty]](key): `enumerable.*` is whether the property exists
 /// and is enumerable. Returns the thrown value when script threw, else null.
 pub extern fn v8_Object_IsOwnEnumerableCatching(context: *Context, object: *Value, key: *Value, enumerable: *bool, threw: *bool) ?*Value;
