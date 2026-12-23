@@ -81,8 +81,9 @@ const What = union(enum) {
     nothing,
     /// An element's, a document's or a fragment's `children`.
     children,
-    /// DOM 4.2.6 "the list of elements with qualified name", of "*".
-    every,
+    /// DOM 4.2.6 "the list of elements with qualified name", of "*", and "with namespace and local name", of "*" and "*": which of the two
+    /// was asked, whose lists are two.
+    every: kept_lists.Kind,
     /// ... in a document that is no HTML document: the name as it is.
     qualified_name: KeptName,
     /// ... in an HTML document: an HTML element's name is compared with this one in ASCII lowercase, any other's as it is. Which it is was
@@ -140,11 +141,15 @@ const What = union(enum) {
     /// interface_bindings `StateBlock.outside`).
     pub fn outsideBytes(self: *const What) usize {
         return switch (self.*) {
-            .qualified_name, .html_qualified_name, .class_names => |*name| if (name.outside()) |block| block.len else 0,
-            .in_namespace => |of| @sizeOf(InNamespace) + (of.namespace orelse "").len + (of.local_name orelse "").len,
+            .qualified_name, .html_qualified_name, .class_names => |*name| name.outsideBytes(),
+            .in_namespace => |of| @sizeOf(InNamespace) + lengthOf(of.namespace) + lengthOf(of.local_name),
             .named => |of| @sizeOf(Named) + of.name.len,
             else => 0,
         };
+    }
+
+    fn lengthOf(text: ?[]const u8) usize {
+        return if (text) |given| given.len else 0;
     }
 };
 
@@ -240,7 +245,7 @@ fn makeByArgument(collection: *runtime.Instance, asked: *const kept_lists.Asked)
         // 1. "If qualifiedName is U+002A (*), then return an HTMLCollection rooted at root, whose filter matches only descendant elements."
         // 2. "Otherwise, if root's node document is an HTML document" - what an HTML element's name is compared with is lowercase.
         // 3. "Otherwise ... whose qualified name is qualifiedName."
-        .qualified_name => if (any_name) .every else if (inHtmlDocument(asked.root))
+        .qualified_name => if (any_name) .{ .every = asked.kind } else if (inHtmlDocument(asked.root))
             .{ .html_qualified_name = try .init(allocator, asked.name) }
         else
             .{ .qualified_name = try .init(allocator, asked.name) },
@@ -249,7 +254,7 @@ fn makeByArgument(collection: *runtime.Instance, asked: *const kept_lists.Asked)
         .namespace_local_name => named: {
             const any_namespace = if (asked.namespace) |namespace| std.mem.eql(u8, namespace, "*") else false;
             // 2.
-            if (any_namespace and any_name) break :named .every;
+            if (any_namespace and any_name) break :named .{ .every = asked.kind };
             const of = try allocator.create(What.InNamespace);
             errdefer allocator.destroy(of);
             // 3., 4. and 5.
@@ -270,12 +275,8 @@ fn isOf(collection: *const runtime.Instance, asked: *const kept_lists.Asked) boo
     return switch (internal.what) {
         .class_names => |*name| asked.kind == .class_names and name.is(asked.name),
         .qualified_name, .html_qualified_name => |*name| asked.kind == .qualified_name and name.is(asked.name),
-        // ("*" by its qualified name, and "*" of every namespace.)
-        .every => std.mem.eql(u8, asked.name.bytes, "*") and switch (asked.kind) {
-            .qualified_name => asked.namespace == null,
-            .namespace_local_name => asked.namespace != null and std.mem.eql(u8, asked.namespace.?, "*"),
-            else => false,
-        },
+        .every => |kind| asked.kind == kind and std.mem.eql(u8, asked.name.bytes, "*") and
+            (kind != .namespace_local_name or std.mem.eql(u8, asked.namespace orelse "", "*")),
         .in_namespace => |of| asked.kind == .namespace_local_name and
             sameOrAny(of.namespace, asked.namespace orelse "") and sameOrAny(of.local_name, asked.name.bytes),
         else => false,

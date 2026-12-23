@@ -83,6 +83,10 @@ pub const KeptName = struct {
         return if (self.len > Words.most) self.kept.block[0..self.len] else null;
     }
 
+    pub inline fn outsideBytes(self: *const KeptName) usize {
+        return if (self.len > Words.most) self.len else 0;
+    }
+
     pub inline fn is(self: *const KeptName, name: Name) bool {
         if (self.len != name.bytes.len) return false;
         return if (self.outside()) |block| std.mem.eql(u8, block, name.bytes) else self.kept.words.same(name.words);

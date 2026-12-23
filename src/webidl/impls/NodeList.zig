@@ -84,7 +84,7 @@ const Items = union(enum) {
         return switch (self.*) {
             .fixed => |*nodes| nodes.outsideBytes(),
             .children, .labels => 0,
-            .elements_by_name => |list| @sizeOf(ElementsByName) + (list.name.outside() orelse "").len + list.items.outsideBytes(),
+            .elements_by_name => |list| @sizeOf(ElementsByName) + list.name.outsideBytes() + list.items.outsideBytes(),
             .of_form => |list| @sizeOf(OfForm) + list.name.len,
         };
     }
