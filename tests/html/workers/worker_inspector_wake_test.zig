@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const html = @import("html");
 const WorkerLink = html.WorkerLink;
@@ -65,9 +66,9 @@ const Inspector = struct {
     /// Wait, bounded, until the second task has run: the bound is only the
     /// failure's (a task never run), never a wait for work to happen.
     fn waitForSecond(self: *Inspector) !void {
-        var waited: u32 = 0;
-        while (!self.second_ran.load(.acquire)) : (waited += 1) {
-            if (waited > 10_000) return error.TimedOut;
+        const waiting: give_up.Deadline = .default();
+        while (!self.second_ran.load(.acquire)) {
+            if (!waiting.on("the second task")) return error.TimedOut;
             sleepMs(1);
         }
     }

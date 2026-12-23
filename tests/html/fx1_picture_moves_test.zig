@@ -1,6 +1,7 @@
 //! Chrome 156 and Firefox 158 agree that moveBefore updates both picture
 //! contexts (integrator probe, 2026-10-27; codex-fetchlater Q27).
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -12,7 +13,8 @@ fn script(browser: *browser_mod.Browser, source: []const u8) !void {
 }
 
 fn selected(browser: *browser_mod.Browser, predicate: []const u8) !void {
-    for (0..100) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(predicate)) {
         const result = try browser.evaluateScript(predicate);
         const done = engine.toBoolean(browser.getRealm() orelse return error.NoRealm, result.borrow());
         result.release();

@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -268,8 +269,8 @@ fn reusedFrameBy(before: []const u8, after: []const u8, navigate: []const u8) !*
     , .{ navigate, before });
     defer testing.allocator.free(setup);
     try page.runScript(setup);
-    var turns: usize = 0;
-    while (turns < 50) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(!!(frame.contentDocument && frame.contentDocument.getElementById('loaded')))")) {
         _ = try browser.runEventLoopBlocking(20);
         const done = try page.evaluateScriptToString("String(!!(frame.contentDocument && frame.contentDocument.getElementById('loaded')))", testing.allocator);
         defer testing.allocator.free(done);

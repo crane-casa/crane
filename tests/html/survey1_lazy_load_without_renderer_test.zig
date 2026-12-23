@@ -11,12 +11,13 @@
 //! survey1-23]): a target with no box (display:none, display:contents,
 //! disconnected) does not intersect (GitHub #320).
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 const lazy_page = @import("lazy635_http_page.zig");
 
-fn pumpUntil(page: anytype, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(page: anytype, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try page.browser.runEventLoopBlocking(5);
         const value = try page.evaluate(condition);
         defer std.testing.allocator.free(value);
@@ -47,7 +48,7 @@ fn renderedLazyFrameLoads() !void {
         \\document.body.appendChild(frame);
         \\new IntersectionObserver(list => entries.push(...list)).observe(frame);
     );
-    try pumpUntil(page, "loads === 1 && frame.contentDocument.getElementById('p') !== null && entries.length === 1", 400);
+    try pumpUntil(page, "loads === 1 && frame.contentDocument.getElementById('p') !== null && entries.length === 1");
     // The frame, in the viewport, loaded, and the script's observer sees it
     // intersecting.
     try expectValue(page, "String(entries[0].isIntersecting) + ' ' + entries[0].intersectionRatio", "true 1");
@@ -81,7 +82,7 @@ fn lazyImagesByBox() !void {
     // is never fetched, as Chrome, Firefox and Safari leave it ([rulings
     // lazy635-2, lazy635-7]; this test pinned survey1-21's "img loads at
     // once" until then).
-    try pumpUntil(page, "loaded.includes('shown')", 400);
+    try pumpUntil(page, "loaded.includes('shown')");
     var turn: usize = 0;
     while (turn < 40) : (turn += 1) _ = try page.browser.runEventLoopBlocking(5);
     try expectValue(page, "loaded.join()", "shown");
@@ -137,7 +138,7 @@ fn hiddenEagerFrameRunsItsScript() !void {
         \\frame.src = 'data:text/html,<script>parent.postMessage("ran", "*")<\/script>';
         \\document.body.appendChild(frame);
     );
-    try pumpUntil(page, "loads === 1 && messages.includes('ran')", 400);
+    try pumpUntil(page, "loads === 1 && messages.includes('ran')");
 }
 
 // The user's point ([ruling survey1-21]): Phoenix's live reloader is a hidden,

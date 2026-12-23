@@ -1,6 +1,7 @@
 //! Q31's 2026-10-27 browser probe: finite negative math clamps to zero;
 //! nonfinite sizes skip to the next entry (Chrome 156 and Safari 27).
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -36,7 +37,8 @@ fn run(comptime size: []const u8, comptime expected: Selected, comptime use_sour
         .middle => "fx1Middle",
         .last => "fx1Last",
     };
-    for (0..100) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(predicate)) {
         const current = try browser.evaluateScript(predicate);
         const matches = engine.toBoolean(browser.getRealm() orelse return error.NoRealm, current.borrow());
         current.release();

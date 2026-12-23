@@ -24,6 +24,7 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -42,8 +43,8 @@ fn evaluateNumber(browser: *browser_mod.Browser, source: []const u8) !f64 {
 }
 
 fn waitForComplete(browser: *browser_mod.Browser) !void {
-    var turns: usize = 0;
-    while (turns < 1000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("document.readyState === 'complete'")) {
         const held = try browser.evaluateScript("document.readyState === 'complete'");
         defer held.release();
         const realm = browser.getRealm() orelse return error.NoRealm;

@@ -2,6 +2,7 @@
 //! in browsers. A fetch blocked by CSP has no sheet. Keep those cases
 //! separate from a successful response, whose CSS rules must be parsed.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("module1_http_server.zig");
 
@@ -81,7 +82,8 @@ fn run(case: Case) !void {
         .http_error => "error|true|0|true",
         .csp_blocked, .integrity_failure, .network_error => "error|false|none|false",
     };
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("answer")) {
         const answer = try page.evaluateScriptToString("answer", allocator);
         defer allocator.free(answer);
         if (!std.mem.eql(u8, answer, "pending")) {

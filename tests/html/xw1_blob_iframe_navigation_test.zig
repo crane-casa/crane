@@ -1,6 +1,7 @@
 //! Q18 control: navigation keeps its existing blob lookup until streamnav
 //! carries the parsed entry's opaque identity into its reserved client.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -33,7 +34,8 @@ fn run() !void {
         \\  return true;
         \\})()
     ));
-    for (0..1000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("xw1Loaded")) {
         if (try truthy(browser, "xw1Loaded")) return;
         _ = try browser.runEventLoopBlocking(10);
     }

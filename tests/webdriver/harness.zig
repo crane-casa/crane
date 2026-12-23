@@ -111,6 +111,7 @@ pub const Harness = struct {
     /// Turn the event loop until it has nothing left to do (bounded).
     pub fn settle(self: *Harness) void {
         var turns: usize = 0;
+        // counted wait: a page with a timer is never idle, so a step gives it a second and goes on.
         while (turns < 40) : (turns += 1) {
             const worked = self.browser.runEventLoopUntilIdle(25) catch return;
             if (!worked) return;

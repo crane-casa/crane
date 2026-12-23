@@ -12,6 +12,7 @@
 //! Browsers on one thread.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -115,9 +116,9 @@ const Shared = struct {
     /// Wait until both threads have arrived at meeting point `point` (1, 2..).
     fn meet(self: *Shared, point: u32) !void {
         _ = self.arrived.fetchAdd(1, .acq_rel);
-        var spins: usize = 0;
-        while (self.arrived.load(.acquire) < 2 * point) : (spins += 1) {
-            if (spins > 50_000_000) return error.TheOtherBrowserNeverArrived;
+        const waiting: give_up.Deadline = .default();
+        while (self.arrived.load(.acquire) < 2 * point) {
+            if (!waiting.on("the other Browser")) return error.TheOtherBrowserNeverArrived;
             std.Thread.yield() catch {};
         }
     }

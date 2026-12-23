@@ -8,6 +8,7 @@
 //! default size, and a width or height feature still decides.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
 
@@ -37,8 +38,8 @@ fn expectEval(browser: *Browser, source: []const u8, expected: []const u8) !void
 
 fn until(browser: *Browser, condition: []const u8) !void {
     const context = browser.current_context orelse return error.NoPage;
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const got = try context.evaluateScriptToString(condition, testing.allocator);
         defer testing.allocator.free(got);
         if (std.mem.eql(u8, got, "true")) return;

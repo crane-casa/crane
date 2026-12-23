@@ -4848,6 +4848,12 @@ pub fn build(b: *std.Build) void {
                     .imports = &.{
                         .{ .name = "platform", .module = bound.facade },
                         .{ .name = "platform_options", .module = bound.options },
+                        // As every test program has it (`makeTestExe`): the limits of
+                        // the waits.
+                        .{ .name = "give_up", .module = b.createModule(.{
+                            .root_source_file = b.path("tests/support/give_up.zig"),
+                            .target = target,
+                        }) },
                     },
                 }),
             });

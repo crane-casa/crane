@@ -5,14 +5,15 @@
 //! directory is one executable - AGENTS.md "A test directory is one
 //! executable").
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 /// Pump the page's loop until `condition` evaluates to "true": at most
 /// `turns` loop turns, each waiting at most 5 ms for a timer. A false
 /// condition at the end fails the test.
-fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(page: helpers.Page, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try page.browser.runEventLoopBlocking(5);
         const value = try page.evaluate(condition);
         defer std.testing.allocator.free(value);
@@ -35,7 +36,7 @@ fn framesLandOnTheRefreshGrid() !void {
         \\  if (stamps.length < 5) requestAnimationFrame(tick);
         \\});
     );
-    try pumpUntil(page, "stamps.length === 5", 400);
+    try pumpUntil(page, "stamps.length === 5");
     // Each timestamp is a refresh moment: never after the callback's own
     // now, and consecutive frames are whole refresh intervals apart (a
     // display's vsync grid), not "16 ms after the timer last fired".
@@ -71,7 +72,7 @@ fn childTimestampIsRelativeToItsOwnTimeOrigin() !void {
         \\child.onload = () => { loaded = true; };
         \\document.body.appendChild(child);
     );
-    try pumpUntil(page, "loaded", 400);
+    try pumpUntil(page, "loaded");
     // One frame: the parent's and the child's callbacks share the frame's
     // timestamp, each as a relative high resolution time of its own global
     // (HTML update the rendering step 14).
@@ -86,7 +87,7 @@ fn childTimestampIsRelativeToItsOwnTimeOrigin() !void {
         \\           shift: w.performance.timeOrigin - performance.timeOrigin };
         \\});
     );
-    try pumpUntil(page, "seen !== null", 400);
+    try pumpUntil(page, "seen !== null");
     const result = try page.evaluate(
         \\(() => {
         \\  const { parentStamp, childStamp, childNow, shift } = seen;
@@ -117,14 +118,14 @@ fn parentThenChildrenInContainerOrder() !void {
         \\globalThis.second = frame(); document.body.prepend(second);
         \\globalThis.first = frame(); document.body.prepend(first);
     );
-    try pumpUntil(page, "ready === 2", 400);
+    try pumpUntil(page, "ready === 2");
     try page.run(
         \\globalThis.order = [];
         \\second.contentWindow.requestAnimationFrame(() => order.push('second'));
         \\first.contentWindow.requestAnimationFrame(() => order.push('first'));
         \\requestAnimationFrame(() => order.push('parent'));
     );
-    try pumpUntil(page, "order.length === 3", 400);
+    try pumpUntil(page, "order.length === 3");
     const result = try page.evaluate("order.join()");
     defer std.testing.allocator.free(result);
     try std.testing.expectEqualStrings("parent,first,second", result);
@@ -149,7 +150,7 @@ fn cancelWithinAFrameAndMicrotasksBetweenCallbacks() !void {
         \\requestAnimationFrame(() => { log.push('c'); globalThis.done = true; });
         \\globalThis.done = false;
     );
-    try pumpUntil(page, "done", 400);
+    try pumpUntil(page, "done");
     const result = try page.evaluate("log.join()");
     defer std.testing.allocator.free(result);
     // "run the animation frame callbacks" step 3: a handle cancelled by an
@@ -169,7 +170,7 @@ fn noFrameWithoutDemand() !void {
         \\globalThis.ran = false;
         \\requestAnimationFrame(() => { ran = true; });
     );
-    try pumpUntil(page, "ran", 400);
+    try pumpUntil(page, "ran");
     // The frame ran and nothing asked for another: no rendering opportunity
     // stays armed, so the loop has no pending work of its own.
     var turns: usize = 0;
@@ -193,7 +194,7 @@ fn idleDeadlineStopsAtThePendingFrame() !void {
         \\(function loop() { if (!stopLoop) requestAnimationFrame(loop); })();
         \\requestIdleCallback(d => { remaining = d.timeRemaining(); stopLoop = true; });
     );
-    try pumpUntil(page, "remaining !== null", 400);
+    try pumpUntil(page, "remaining !== null");
     // computeDeadline's nextRenderDeadline is the refresh moment itself, not
     // the frame timer's whole-millisecond deadline (which reads 17).
     const result = try page.evaluate("remaining <= 1000 / 60 + 0.001 ? 'ok' : String(remaining)");
@@ -209,7 +210,7 @@ fn idleDeadlineStopsAtThePendingFrame() !void {
         \\  dynamic = [before, d.timeRemaining()];
         \\});
     );
-    try pumpUntil(page, "dynamic !== null", 400);
+    try pumpUntil(page, "dynamic !== null");
     const dynamic = try page.evaluate("dynamic[1] <= dynamic[0] && dynamic[1] <= 1000 / 60 + 0.001 ? 'ok' : String(dynamic)");
     defer std.testing.allocator.free(dynamic);
     try std.testing.expectEqualStrings("ok", dynamic);
@@ -252,7 +253,7 @@ fn navigatedPageTimestampNeverAfterNow() !void {
         \\  if (stamps.length < 3) requestAnimationFrame(tick);
         \\});
     );
-    try pumpUntil(page, "stamps.length === 3", 400);
+    try pumpUntil(page, "stamps.length === 3");
     const result = try page.evaluate("stamps.every(([t, now]) => t <= now) ? 'ok' : JSON.stringify(stamps)");
     defer std.testing.allocator.free(result);
     try std.testing.expectEqualStrings("ok", result);
@@ -276,7 +277,7 @@ fn eachDocumentNumbersItsOwnHandles() !void {
         \\child.onload = () => { loaded = true; };
         \\document.body.appendChild(child);
     );
-    try pumpUntil(page, "loaded", 400);
+    try pumpUntil(page, "loaded");
     const ids = try page.evaluate(
         \\[requestAnimationFrame(() => {}), requestAnimationFrame(() => {}),
         \\ child.contentWindow.requestAnimationFrame(() => {}), setTimeout(() => {}, 0) > 0,

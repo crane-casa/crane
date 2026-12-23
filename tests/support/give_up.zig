@@ -62,10 +62,35 @@ pub const Deadline = struct {
         return millisSince(self.started) >= self.limit_ms;
     }
 
+    /// Whether to go on waiting for `what`; false once the limit has passed,
+    /// saying what never came. The condition of a loop that waits, whose end
+    /// then says how the test fails:
+    ///
+    ///     const waiting: give_up.Deadline = .default();
+    ///     while (waiting.on("the worker's answer")) {
+    ///         if (try answered(page)) return;
+    ///         _ = try page.browser.runEventLoopBlocking(10);
+    ///     }
+    ///     return error.NoAnswer;
+    ///
+    /// A loop that counts its turns instead gives up after as much time as
+    /// they happen to take, and a page that keeps its own timers busy uses
+    /// them up at once (GitHub #930; `zig build lint-test-clocks`, counted-
+    /// wait).
+    pub fn on(self: *const Deadline, what: []const u8) bool {
+        if (!self.expired()) return true;
+        self.sayGaveUp(what);
+        return false;
+    }
+
+    fn sayGaveUp(self: *const Deadline, what: []const u8) void {
+        std.debug.print("gave up after {d} ms (the give-up limit) waiting for {s}\n", .{ self.limit_ms, what });
+    }
+
     /// error.GaveUp, saying what never came, once the limit has passed.
     pub fn check(self: *const Deadline, what: []const u8) error{GaveUp}!void {
         if (!self.expired()) return;
-        std.debug.print("gave up after {d} ms (the give-up limit) waiting for {s}\n", .{ self.limit_ms, what });
+        self.sayGaveUp(what);
         return error.GaveUp;
     }
 };

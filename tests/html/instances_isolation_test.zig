@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const html_core = @import("html_core");
@@ -84,8 +85,8 @@ fn expectScript(browser: *browser_mod.Browser, source: []const u8) !void {
 
 /// Turn the Browser's event loop until `source` answers true.
 fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(20);
     }

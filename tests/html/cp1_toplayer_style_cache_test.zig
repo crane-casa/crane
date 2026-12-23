@@ -3,6 +3,7 @@
 //! Frozen HTML SHA256:
 //! f0196be7e0bce19622cabdcfc19d972f593d2711a88de2c2035668c3267cb96e
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 fn exercise() !void {
@@ -37,8 +38,9 @@ fn exercise() !void {
     );
     // Page.turn uses the existing Browser event-loop driver. Observe only
     // completion in the callback; assertions remain outside script events.
-    for (0..50) |_| {
-        try page.turn(); // At most 20 ms per turn, bounded to fifty turns.
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(cp1FrameDone)")) {
+        try page.turn(); // At most 20 ms.
         const done = try page.evaluate("String(cp1FrameDone)");
         defer std.testing.allocator.free(done);
         if (std.mem.eql(u8, done, "true")) break;
@@ -96,7 +98,8 @@ fn checkAncestor(page: helpers.Page, comptime state: ActionState, comptime match
 
 fn finishFrame(page: helpers.Page) !void {
     try page.run("globalThis.cp1CacheFrame = false; requestAnimationFrame(() => { cp1CacheFrame = true; });");
-    for (0..50) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(cp1CacheFrame)")) {
         try page.turn();
         const done = try page.evaluate("String(cp1CacheFrame)");
         defer std.testing.allocator.free(done);
