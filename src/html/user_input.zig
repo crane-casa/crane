@@ -458,7 +458,7 @@ pub const Position = struct {
     from_viewport: bool = false,
 
     /// The position in the page's viewport, or null when the origin has no box.
-    fn point(self: Position) ?pointer_point.Point {
+    pub fn point(self: Position) ?pointer_point.Point {
         const origin = self.origin.get() orelse return null;
         const start = if (self.from_viewport)
             pointer_point.viewportOrigin(nodeDocument(origin) orelse return null)

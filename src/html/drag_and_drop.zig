@@ -317,8 +317,11 @@ pub const Given = struct {
         const store = data.store() orelse return error.OutOfMemory;
         store.setMode(.read_write);
         defer store.setMode(.protected);
-        // A second item of the same type is not one (DataTransferItemList.add).
-        for (self.texts) |text| _ = store.addText(text.data, text.type) catch |err| if (err == error.OutOfMemory) return err;
+        for (self.texts) |text| _ = store.addText(text.data, text.type) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // A second item of the same type is none (DataTransferItemList.add).
+            error.NotSupportedError => continue,
+        };
         for (self.files) |path| {
             const file = try file_selection.fileAt(realm, path);
             const generation = runtime.SlabAllocator.generationOf(file);
