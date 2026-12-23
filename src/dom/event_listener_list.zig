@@ -195,11 +195,11 @@ const static_ids = struct {
         return @intCast(mixed >> (64 - slot_bits));
     }
 
-    /// The listed type `bytes` is, whose first word is `first`; null for any
+    /// The listed type `bytes` is, whose first and last word are `first` and
+    /// `last` and whose look-up starts at `start` (`slotOf`); null for any
     /// other string.
-    inline fn get(bytes: []const u8, first: u64) ?u16 {
-        const last = lastWord(bytes);
-        var at = slotOf(bytes.len, first, last);
+    inline fn get(bytes: []const u8, first: u64, last: u64, start: usize) ?u16 {
+        var at = start;
         while (true) : (at = (at + 1) % slot_count) {
             const slot = table.slots[at];
             if (slot == 0) return null;
@@ -292,15 +292,6 @@ pub const EventType = struct {
         return std.mem.eql(u8, owned.bytes()[@sizeOf(u64)..], key.bytes[@sizeOf(u64)..]);
     }
 
-    /// Whether `matches` tells this from `key` by length or first word
-    /// alone: an owned type and a key the table does not list. Debug
-    /// counting (DispatchCounts.type_word_rejects).
-    pub fn rejectedByWord(self: EventType, key: Key) bool {
-        if (key.static_bits != 0) return false;
-        const owned = self.ownedCopy() orelse return false;
-        return owned.len != key.bytes.len or owned.word != key.word;
-    }
-
     /// Whether two kept types are the same string.
     pub fn eql(self: EventType, other: EventType) bool {
         if (self.bits == other.bits) return true;
@@ -340,11 +331,16 @@ pub const Key = struct {
     /// For a type the table does not list, its first word (`firstWord`),
     /// which an owned copy keeps too; 0 otherwise.
     word: u64 = 0,
+    /// What each of its listeners has of it (`Bits.tag`).
+    tag: Tag,
 
     pub fn of(bytes: []const u8) Key {
         const first = firstWord(bytes);
-        const id = static_ids.get(bytes, first) orelse return .{ .static_bits = 0, .bytes = bytes, .word = first };
-        return .{ .static_bits = (@as(usize, id) << 1) | 1, .bytes = bytes };
+        const last = lastWord(bytes);
+        const slot = static_ids.slotOf(bytes.len, first, last);
+        const tag: Tag = @intCast(slot >> (static_ids.slot_bits - @bitSizeOf(Tag)));
+        const id = static_ids.get(bytes, first, last, slot) orelse return .{ .static_bits = 0, .bytes = bytes, .word = first, .tag = tag };
+        return .{ .static_bits = (@as(usize, id) << 1) | 1, .bytes = bytes, .tag = tag };
     }
 
     /// The hash of the type, kept (`EventType.hash`) or asked about.
@@ -406,7 +402,11 @@ pub const Kind = enum(u1) { listener, handler };
 pub const HandlerValue = enum(u2) { none, compiled, raw };
 
 /// A listener's id: from EventTarget's process-wide counter, from 1.
-pub const Id = u54;
+pub const Id = u48;
+
+/// Six bits of a type, from its length and its first and last eight bytes
+/// (`Key.of`): of 64 other types, 63 have others.
+pub const Tag = u6;
 
 /// The highest id a listener can have.
 pub const max_id = std.math.maxInt(Id);
@@ -444,6 +444,12 @@ pub const Bits = packed struct(u64) {
     /// replaced; a handler deactivated and activated again is a new listener
     /// with a new id.
     id: Id,
+    /// Its type's (`Key.tag`): nearly every listener of another type is told
+    /// from one that is searched for by this one word, and what its type is -
+    /// a block of its own for a type the platform does not have - is not read
+    /// (GitHub #873: an application's own object, whose twenty types an event
+    /// was held against one by one, in both passes).
+    tag: Tag,
     /// capture (a boolean, initially false)
     capture: bool = false,
     /// passive, resolved when the listener is added ("add an event
@@ -467,6 +473,18 @@ pub const Bits = packed struct(u64) {
     traced: bool = false,
     /// A listener's callback, or an event handler's compiled value.
     script: ScriptCallback = .unknown,
+
+    /// What one is searched for by before its type and its callback are looked at: the tag, capture and which of the two kinds.
+    const told_by: u64 = @bitCast(Bits{ .id = 0, .tag = std.math.maxInt(Tag), .capture = true, .kind = .handler });
+
+    comptime {
+        if (@backingInt(Kind.listener) != 0 or @backingInt(HandlerValue.none) != 0 or @backingInt(ScriptCallback.unknown) != 0) @compileError("told_by has the bits of more than three fields");
+    }
+
+    /// Whether the two have those three alike: one compare.
+    pub inline fn looksLike(self: Bits, other: Bits) bool {
+        return (@as(u64, @bitCast(self)) ^ @as(u64, @bitCast(other))) & told_by == 0;
+    }
 };
 
 /// One event listener (DOM 2.7), 32 bytes, BY VALUE: what the list hands
@@ -495,12 +513,17 @@ pub const Listener = struct {
     /// path or, `capture` false, in the bubbling one: DOM inner invoke's
     /// steps 2.1, 2.3 and 2.4. Neither its type nor its capture ever changes.
     pub inline fn isCalled(self: *const Listener, key: Key, capture: bool) bool {
-        return self.type.matches(key) and self.bits.capture == capture;
+        return self.isOfType(key) and self.bits.capture == capture;
+    }
+
+    /// Whether it is of `key`'s type.
+    pub inline fn isOfType(self: *const Listener, key: Key) bool {
+        return self.bits.tag == key.tag and self.type.matches(key);
     }
 
     /// Whether it is the listener of the event handler for `key`'s type.
     pub inline fn isHandler(self: *const Listener, key: Key) bool {
-        return self.bits.kind == .handler and self.type.matches(key);
+        return self.bits.kind == .handler and self.isOfType(key);
     }
 
     /// Whether this is what is left of a listener that is gone from a long list (`List.removeAt`): only its id, by which a walk
@@ -914,6 +937,7 @@ pub const List = struct {
     pub fn appendAssumeCapacity(self: *List, listener: Listener, numbers: anytype) void {
         const header = self.header.?;
         if (builtin.mode == .debug) {
+            invariant.assert(listener.bits.tag == Key.of(listener.type.slice()).tag, @src());
             invariant.assert(header.len < header.capacity, @src());
             if (header.len > 0) invariant.assert(entries(header)[header.len - 1].bits.id < listener.bits.id, @src());
         }
@@ -945,7 +969,7 @@ pub const List = struct {
     fn takeFromLong(header: *Header, place: usize) void {
         const index: Index = .of(header);
         index.take(place);
-        index.items[place] = .{ .type = .none, .object = null, .context = null, .bits = .{ .id = index.items[place].bits.id } };
+        index.items[place] = .{ .type = .none, .object = null, .context = null, .bits = .{ .id = index.items[place].bits.id, .tag = 0 } };
         index.gone.* += 1;
         // The last place taken is always a listener's (`Header.len`).
         while (header.len > 0 and index.items[header.len - 1].isGone()) {
@@ -1030,7 +1054,7 @@ pub const List = struct {
     /// Whether a listener of `key`'s type is in the list.
     pub fn holdsType(self: List, key: Key) bool {
         if (self.isLong()) return Index.of(self.header.?).firstOf(key.hash(), key) != 0;
-        for (self.view()) |*listener| if (listener.type.matches(key)) return true;
+        for (self.view()) |*listener| if (listener.isOfType(key)) return true;
         return false;
     }
 
@@ -1081,7 +1105,7 @@ pub const List = struct {
         const items = self.view();
         var of_type = false;
         for (items, 0..) |*item, index| {
-            if (!item.type.matches(key)) continue;
+            if (!item.isOfType(key)) continue;
             of_type = true;
             if (item.bits.capture != capture) continue;
             var last = items.len - 1;
@@ -1095,10 +1119,42 @@ pub const List = struct {
         return .{ .first = null, .of_type = of_type, .cursor = .{ .limit = 0 } };
     }
 
+    /// `calls` for both passes of an event whose target is in no tree, from one look at the listeners: the second pass's stands
+    /// while nothing ran in the first.
+    pub fn callsOfBoth(self: List, key: Key) BothCalls {
+        if (self.isLong()) return self.callsOfBothInLong(key);
+        const none: Calls = .{ .first = null, .of_type = false, .cursor = .{ .limit = 0 } };
+        var both: BothCalls = .{ .capturing = none, .bubbling = none };
+        var of_type = false;
+        for (self.view(), 1..) |*item, place| {
+            if (!item.isOfType(key)) continue;
+            of_type = true;
+            const pass = if (item.bits.capture) &both.capturing else &both.bubbling;
+            if (pass.first == null) {
+                pass.first = item;
+                pass.cursor.index = place;
+                pass.cursor.last = item.bits.id;
+            }
+            pass.cursor.limit = item.bits.id;
+        }
+        both.capturing.of_type = of_type;
+        both.bubbling.of_type = of_type;
+        return both;
+    }
+
     /// `calls` of a long list: of the type's own listeners, from each end.
     noinline fn callsInLong(self: List, key: Key, capture: bool) Calls {
         const index: Index = .of(self.header.?);
+        return callsOfType(index, index.firstOf(key.hash(), key), capture);
+    }
+
+    noinline fn callsOfBothInLong(self: List, key: Key) BothCalls {
+        const index: Index = .of(self.header.?);
         const first_of_type = index.firstOf(key.hash(), key);
+        return .{ .capturing = callsOfType(index, first_of_type, true), .bubbling = callsOfType(index, first_of_type, false) };
+    }
+
+    fn callsOfType(index: Index, first_of_type: u32, capture: bool) Calls {
         var first = first_of_type;
         while (first != 0 and index.items[first - 1].bits.capture != capture) first = index.links[first - 1].after;
         if (first == 0) return .{ .first = null, .of_type = first_of_type != 0, .cursor = .{ .limit = 0 } };
@@ -1179,9 +1235,9 @@ pub const DispatchCounts = struct {
         /// listener for a script function of its callback context's realm
         /// (`ScriptCallback`), at every call for any other.
         listener_realm_lookups: std.atomic.Value(u64) = .init(0),
-        /// Listeners whose owned type was told apart from the event's by its
-        /// length and first word, with no byte compare.
-        type_word_rejects: std.atomic.Value(u64) = .init(0),
+        /// Listeners whose type a visit of the path held against the event's:
+        /// those with its tag (`Bits.tag`).
+        types_compared: std.atomic.Value(u64) = .init(0),
         /// Reads of a target's list by a dispatch: at the visit, and after a
         /// callback.
         list_reads: std.atomic.Value(u64) = .init(0),
@@ -1194,7 +1250,7 @@ pub const DispatchCounts = struct {
         keeper_questions: std.atomic.Value(u64) = .init(0),
     };
 
-    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects, list_reads, listener_entry_points, keeper_questions };
+    pub const Counter = enum { listless_visits, listener_realm_lookups, types_compared, list_reads, listener_entry_points, keeper_questions };
 
     pub fn init(_: std.mem.Allocator) DispatchCounts {
         return .{};
@@ -1268,6 +1324,9 @@ pub const Calls = struct {
     cursor: Cursor,
 };
 
+/// `Calls` for each of the two passes (`List.callsOfBoth`).
+pub const BothCalls = struct { capturing: Calls, bubbling: Calls };
+
 comptime {
     if (@sizeOf(List) != 8) @compileError("an event listener list is one pointer");
 }
@@ -1279,7 +1338,7 @@ comptime {
 const testing = std.testing;
 
 fn testListener(id: Id, @"type": EventType) Listener {
-    return .{ .type = @"type", .object = @ptrFromInt(id * 16), .context = null, .bits = .{ .id = id } };
+    return .{ .type = @"type", .object = @ptrFromInt(@as(usize, id) * 16), .context = null, .bits = .{ .id = id, .tag = Key.of(@"type".slice()).tag } };
 }
 
 /// What numbers the callbacks of the tests' listeners: their addresses do, `different` of them at most.
@@ -1669,6 +1728,9 @@ const Beside = struct {
         const cloned = try testing.allocator.dupe(Listener, self.model.items);
         defer testing.allocator.free(cloned);
         const calls = self.list.calls(self.keys[kind], capture);
+        const both = self.list.callsOfBoth(self.keys[kind]);
+        try testing.expectEqual(calls, if (capture) both.capturing else both.bubbling);
+        try testing.expectEqual(self.list.calls(self.keys[kind], !capture), if (capture) both.bubbling else both.capturing);
         var cursor = calls.cursor;
         var given: ?*const Listener = calls.first;
         var of_type = false;

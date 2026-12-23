@@ -1050,7 +1050,7 @@ var next_listener_id: std.atomic.Value(u64) = .init(1);
 
 fn nextListenerId() ListenerId {
     const id = next_listener_id.fetchAdd(1, .monotonic);
-    // 2^54 listeners at one a nanosecond is six months of nothing else.
+    // 2^48 listeners at one a microsecond is nine years of nothing else.
     return std.math.cast(ListenerId, id) orelse @panic("event listener ids exhausted");
 }
 
@@ -1186,24 +1186,29 @@ fn armAbortSteps(instance: *runtime.Instance, signal: *runtime.Instance, id: Lis
 /// list is asked by the callback's number (`CallbackNumbers`).
 inline fn indexOfListener(list: ListenerList, key: EventTypeKey, callback: runtime.JSValue, capture: bool, numbers: CallbackNumbers) ?usize {
     if (list.isLong()) return indexInLongList(list, key, callback, capture, numbers);
-    for (list.view(), 0..) |*listener, i| if (isListener(listener, key, callback, capture)) return i;
+    const wanted: listener_list.Bits = .{ .id = 0, .tag = key.tag, .capture = capture };
+    for (list.view(), 0..) |*listener, i| if (isListener(listener, wanted, key, callback)) return i;
     return null;
 }
 
 noinline fn indexInLongList(list: ListenerList, key: EventTypeKey, callback: runtime.JSValue, capture: bool, numbers: CallbackNumbers) ?usize {
+    const wanted: listener_list.Bits = .{ .id = 0, .tag = key.tag, .capture = capture };
     var found = list.candidates(key, .listener, capture, numbers.ofObject(callback));
-    while (found.next()) |i| if (isListener(&list.view()[i], key, callback, capture)) return i;
+    while (found.next()) |i| if (isListener(&list.view()[i], wanted, key, callback)) return i;
     return null;
 }
 
+/// Whether `listener` is of `key`'s type, has the callback `callback` and is
+/// like `wanted` in the rest: a listener, not an event handler's, and its
+/// capture.
+///
 /// Two callback interface values are the same when they are the same object
 /// (engine.sameObject): the binding makes one of nothing but an object (WebIDL
 /// 3.2.16). An event handler's listener is never it: its callback is the event
 /// handler processing algorithm, which script never holds, and only
 /// deactivating the handler removes it.
-inline fn isListener(listener: *const Listener, key: EventTypeKey, callback: runtime.JSValue, capture: bool) bool {
-    if (listener.bits.capture != capture or listener.bits.kind != .listener) return false;
-    if (!listener.type.matches(key)) return false;
+inline fn isListener(listener: *const Listener, wanted: listener_list.Bits, key: EventTypeKey, callback: runtime.JSValue) bool {
+    if (!listener.bits.looksLike(wanted) or !listener.type.matches(key)) return false;
     return engine.sameObject(valueOf(listener.object, listener.bits.traced), callback);
 }
 
@@ -1289,6 +1294,7 @@ fn addAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"type"
         .context = kept.context,
         .bits = .{
             .id = id,
+            .tag = key.tag,
             .capture = options.capture,
             .passive = passive,
             .once = options.once,
@@ -1484,7 +1490,7 @@ fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type
         .type = kept_type,
         .object = null,
         .context = null,
-        .bits = .{ .id = nextListenerId(), .passive = defaultPassiveValue(key, target), .kind = .handler },
+        .bits = .{ .id = nextListenerId(), .tag = key.tag, .passive = defaultPassiveValue(key, target), .kind = .handler },
     };
     value.keepIn(&listener, tracesValues(listeners, target));
     listeners.appendAssumeCapacity(listener, numbers);
@@ -2019,14 +2025,18 @@ fn dispatchAlone(active: *ActiveDispatch, target: *runtime.Instance, event: *run
     // Steps 6.13-6.14, with invoke's steps 1-4 and the phase the same in both.
     state.target = target;
     state.phase = event_dispatch.Phase.at_target;
+    dom_module.event_listener_list.DispatchCounts.count(target, .list_reads);
+    const both = listeners.current().callsOfBoth(type_key);
     inline for (.{ ListenerPhase.capturing, ListenerPhase.bubbling }) |phase| {
         // Invoke step 6.
         if (state.stop_propagation_flag) break;
-        // Steps 8 to 10: the list as it is now, for the capturing pass's
-        // listeners may have changed it.
+        // Steps 8 to 10: the list as it is now. A listener of the capturing
+        // pass may have changed it, or one of the type's legacy name (step 11).
         const capture = phase == .capturing;
-        dom_module.event_listener_list.DispatchCounts.count(target, .list_reads);
-        const calls = listeners.current().calls(type_key, capture);
+        const calls = if (capture) both.capturing else if (both.capturing.first == null and (both.capturing.of_type or !state.is_trusted)) both.bubbling else again: {
+            dom_module.event_listener_list.DispatchCounts.count(target, .list_reads);
+            break :again listeners.current().calls(type_key, false);
+        };
         if (calls.first) |first| {
             active.path.setCurrentTarget(target);
             innerInvoke(active, item, event, state, listeners, first.*, calls.cursor, capture, did_throw, type_key);
@@ -2298,7 +2308,7 @@ fn invoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.PathIt
         dom_module.event_listener_list.DispatchCounts.count(target, .listless_visits);
         return;
     }
-    if (comptime builtin.mode == .debug) countTypeWordRejects(target, list, event_type);
+    if (comptime builtin.mode == .debug) countTypesCompared(target, list, event_type);
 
     // Step 8: "Let listeners be a clone of event's currentTarget attribute
     // value's event listener list" - which copies nothing (`List.clone`) -
@@ -2346,11 +2356,11 @@ fn invokeAsLegacyType(active: *ActiveDispatch, item: *const dom_module.event_dis
     _ = dom_module.event_dispatch.swapType(event, original_event_type);
 }
 
-/// Debug counting (DispatchCounts.type_word_rejects): the listeners of `list`
-/// whose owned type `key` tells apart by length or first word.
-fn countTypeWordRejects(target: *runtime.Instance, list: ListenerList, key: EventTypeKey) void {
+/// Debug counting (DispatchCounts.types_compared): the listeners of `list`
+/// whose type is held against `key`'s, for having its tag.
+fn countTypesCompared(target: *runtime.Instance, list: ListenerList, key: EventTypeKey) void {
     for (list.view()) |listener| {
-        if (listener.type.rejectedByWord(key)) dom_module.event_listener_list.DispatchCounts.count(target, .type_word_rejects);
+        if (listener.bits.tag == key.tag) dom_module.event_listener_list.DispatchCounts.count(target, .types_compared);
     }
 }
 
