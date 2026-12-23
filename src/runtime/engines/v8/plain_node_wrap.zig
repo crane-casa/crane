@@ -73,7 +73,7 @@ pub const Table = struct {
     /// The agent's registry of node wrappers, BORROWED: it outlives every
     /// realm of the agent (node_wrappers.Registry).
     registry: *node_wrappers.Registry = undefined,
-    /// Open addressing by the vtable's address, a power of two of them, at
+    /// Open addressing by the interface's key, a power of two of them, at
     /// most half used, none ever taken out. OWNED: the realm's allocator's.
     entries: [*]Entry = undefined,
     /// One less than how many there are; 0 for none.
@@ -92,11 +92,14 @@ pub const Table = struct {
 
     const first_capacity = 16;
 
-    /// A vtable's place: its address, without the bits that two of them - one
-    /// static table each, longer than 64 bytes - may share.
+    /// An interface's place: a number of its name's, the same in every build
+    /// (GitHub #865). By the vtable's address it was where the linker had put
+    /// it, and two common interfaces with one place cost each wrapper of the
+    /// second a look more. This multiplier keeps the commonest node
+    /// interfaces apart, as many as a table of each size takes (a test below
+    /// names them).
     inline fn placeOf(vtable: *const runtime.VTable, mask: u32) usize {
-        comptime std.debug.assert(@sizeOf(runtime.VTable) > 64);
-        return (@intFromPtr(vtable) >> 6) & mask;
+        return ((vtable.interface_key *% 0x51BC758F) >> 16) & mask;
     }
 
     fn all(self: *const Table) []Entry {
@@ -313,4 +316,24 @@ test "an interface's place in a realm's table is its name's, wherever its vtable
     const interface: runtime.VTable = .{ .name = "HTMLDivElement", .interface_key = runtime.interfaceKey("HTMLDivElement"), .deinit = null, .methods_ptr = &none };
     const builds: [5]runtime.VTable = @splat(interface);
     for ([_]u32{ 15, 31, 63, 127 }) |mask| for (&builds) |*vtable| try std.testing.expectEqual(Table.placeOf(&builds[0], mask), Table.placeOf(vtable, mask));
+}
+
+test "the interfaces most of a page's nodes have are each in a place of their own" {
+    const names = [_][]const u8{
+        "Text",             "HTMLDivElement",    "HTMLSpanElement",     "HTMLAnchorElement", "HTMLLIElement",    "HTMLParagraphElement",    "HTMLElement",        "HTMLTableCellElement",
+        "HTMLImageElement", "HTMLUListElement",  "HTMLTableRowElement", "HTMLButtonElement", "HTMLInputElement", "Comment",                 "HTMLHeadingElement", "HTMLScriptElement",
+        "HTMLLinkElement",  "HTMLOptionElement", "SVGPathElement",      "SVGSVGElement",     "HTMLHtmlElement",  "HTMLHeadElement",         "HTMLBodyElement",    "HTMLMetaElement",
+        "HTMLStyleElement", "HTMLSourceElement", "HTMLLabelElement",    "HTMLFormElement",   "HTMLTableElement", "HTMLTableSectionElement", "HTMLSelectElement",  "HTMLPictureElement",
+    };
+    for ([_]u32{ 15, 31, 63, 127 }) |mask| {
+        var taken: [128]bool = @splat(false);
+        // A table is at most half full.
+        for (names[0..@min(names.len, (mask + 1) / 2)]) |name| {
+            const vtable: runtime.VTable = .{ .name = name, .interface_key = runtime.interfaceKey(name), .deinit = null, .methods_ptr = &names };
+            const place = Table.placeOf(&vtable, mask);
+            errdefer std.debug.print("{s} at {d} of {d}\n", .{ name, place, mask + 1 });
+            try std.testing.expect(!taken[place]);
+            taken[place] = true;
+        }
+    }
 }
