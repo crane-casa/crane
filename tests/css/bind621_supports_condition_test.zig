@@ -40,7 +40,10 @@ test "whatever the text, a condition's answer is its evaluation's" {
             const said = supports.supportsCondition(testing.allocator, asked, null, null);
             const wrapped = try std.fmt.allocPrint(testing.allocator, "({s})", .{asked});
             defer testing.allocator.free(wrapped);
-            const alone = supports.evaluateTest(testing.allocator, asked, false, null, null) catch false;
+            // (`evaluateTest` takes a declaration with no parentheses too, which begins with a name, as no condition does but `not`.)
+            const start = std.mem.trimStart(u8, asked, " \n");
+            const declares = start.len != 0 and start[0] != '(' and !std.mem.startsWith(u8, start, "not");
+            const alone = if (declares) false else supports.evaluateTest(testing.allocator, asked, false, null, null) catch false;
             const inside = supports.evaluateTest(testing.allocator, wrapped, false, null, null) catch false;
             try testing.expectEqual(alone or inside, said);
             yes += @intFromBool(said);
