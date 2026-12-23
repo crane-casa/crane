@@ -896,7 +896,7 @@ var hooks: Hook(Hooks) = .init(.{});
 /// compares): a test start's re-install while another Browser's thread
 /// reads the hooks is then no data race (ThreadSanitizer, the many-Browsers
 /// variant: lane tsanfix1's instances_isolation, parser_stable_activity,
-/// rf_url_accessors, script_delivery_drop and parser_loader_ownership).
+/// rf_url_accessors, script_delivery_drop and parser_ownership).
 pub fn install(owned: Hooks) void {
     const current = hooks.get();
     // Through install even when nothing changes: the slot refuses a write

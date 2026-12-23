@@ -365,19 +365,21 @@ test "a read waiting on a body still arriving is answered, with its reader kept 
     , "0 a chunk");
 }
 
-test "a removed frame's reads end with it, and a closed page's are freed" {
+// The fetch of a body still arriving is cancelled with the frame's document, so its read fails; one whose bytes are in is
+// answered (GitHub #156, docs/deviations.md: HTML drops the tasks that would tell either).
+test "a removed frame's reads are answered, one of a body still arriving with a TypeError, and a closed page's are freed" {
     const fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expect(.window,
         \\const frame = document.querySelector('iframe'), inner = frame.contentWindow, log = [];
         \\const response = await inner.fetch(base + 'held?frame');
-        \\response.text().then(() => log.push('resolved'), () => log.push('rejected'));
+        \\response.text().then(() => log.push('resolved'), (e) => log.push('rejected ' + e.name));
         \\const whole = await inner.fetch('data:text/plain,abc');
-        \\whole.text().then(() => log.push('resolved'), () => log.push('rejected'));
+        \\whole.text().then((text) => log.push('resolved ' + text), () => log.push('rejected'));
         \\frame.remove();
         \\for (let i = 0; i < 6; i++) { TestUtils.gc(); await new Promise((r) => setTimeout(r, 0)); }
         \\// The page's own: still waiting when the page is closed, and one queued.
         \\globalThis.waiting = [(await fetch(base + 'held?page')).text(), new Response('abc').text()];
-        \\return 'told: ' + log.join(', ');
-    , "told: ");
+        \\return 'told: ' + log.sort().join(', ');
+    , "told: rejected TypeError, resolved abc");
 }

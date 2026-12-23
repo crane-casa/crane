@@ -1121,6 +1121,13 @@ pub fn createPromise(realm: Context) Error!engine.PromiseCapability {
     return .{ .state = state };
 }
 
+/// engine.promiseAnswerComes on V8: what the realm's detach asks of each of
+/// its capabilities (protocol_agents.weakenHandlesOf).
+pub fn promiseAnswerComes(capability: *engine.PromiseCapability) void {
+    const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
+    handle.answer_comes = true;
+}
+
 pub fn resolvePromise(capability: *engine.PromiseCapability, value: JSValue) Error!void {
     // A detached realm's promise the collector took: nothing to settle, and
     // its context must not be entered (v8_engine.v8CreatePromise).
