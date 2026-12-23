@@ -279,6 +279,7 @@ pub const entries = [_]Entry{
     of("HTMLButtonElement", &.{ "form", "type" }) ++
     of("HTMLFieldSetElement", &.{"form"}) ++
     of("HTMLFormElement", &.{"action"}) ++
+    of("Slottable", &.{"assignedSlot"}) ++
     of("HTMLInputElement", &.{ "form", "selectionStart", "selectionEnd" }) ++
     of("HTMLObjectElement", &.{"form"}) ++
     of("HTMLOptionElement", &.{ "form", "label", "selected", "value", "text", "index" }) ++
