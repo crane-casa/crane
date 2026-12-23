@@ -349,6 +349,7 @@ pub fn V8Namespace(comptime Namespace: type) type {
             // handle to either kept the whole context alive.
             const ns_object = createObject(isolate, context);
             defer if (ns_object) |o| v8.v8_Object_Dispose(o);
+            // realm-global: the realm is being made: its WindowProxy is its own
             const global = v8.v8_Context_Global(context) orelse return;
             defer v8.v8_Object_Dispose(global);
 
