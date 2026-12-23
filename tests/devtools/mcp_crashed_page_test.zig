@@ -10,6 +10,7 @@
 const std = @import("std");
 const testing = std.testing;
 const Harness = @import("mcp1_harness.zig").Harness;
+const Site = @import("mcp_two_pages_site.zig").Site;
 
 const crashed = "Error: The page crashed: its script ran out of memory. Reload it with navigate_page (type \"reload\"), or open another page.";
 
@@ -57,4 +58,54 @@ test "a navigation to a page that runs out of memory as it loads ends with the c
     try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"data:text/html,<title>full</title><script>const keep = []; for (let i = 0; ; i++) keep.push({{ i, s: 'x' + i }});</script>\"", .{}, crashed, true);
     try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"data:text/html,<title>back</title>\"", .{}, "Successfully navigated to data:text/html,<title>back</title>.", false);
     try call(&h, "evaluate_script", ",\"waitForStableDom\":false,\"function\":\"() => document.title\"", .{}, "Script ran on page and returned:\n```json\n\"back\"\n```", false);
+}
+
+/// Open the first page of `site`, and leave it loading.
+fn openFirst(h: *Harness, site: *Site) !void {
+    try h.evaluateBetweenCalls(try std.fmt.allocPrint(h.arena.allocator(), "location = '{s}'", .{try site.url(h.arena.allocator(), "/first.html")}));
+    site.wait(&site.first_loads);
+}
+
+test "a navigation ends with the load of its own page, not with one of the page before that comes late" {
+    const site = try Site.start(testing.allocator);
+    defer site.stop();
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    try openFirst(&h, site);
+    const url = try site.url(h.arena.allocator(), "/hang.html");
+    try call(&h, "navigate_page", ",\"timeout\":1000,\"url\":\"{s}\"", .{url}, "Unable to navigate in the selected page: Navigation timeout of 1000 ms exceeded.", false);
+    // The page before did load, on a slow machine after the call.
+    site.wait(&site.first_loaded);
+}
+
+test "a navigation to a page that crashes ends with the crash, when the page before finishes loading meanwhile" {
+    const site = try Site.start(testing.allocator);
+    defer site.stop();
+    var h: Harness = .{ .config = .{ .js_memory_limit = memory_limit } };
+    try h.start();
+    defer h.stop();
+    try openFirst(&h, site);
+    try call(&h, "navigate_page", "," ++ limit ++ ",\"url\":\"{s}\"", .{try site.url(h.arena.allocator(), "/crash.html")}, crashed, true);
+    try testing.expect(site.first_loaded.load(.acquire));
+}
+
+test "a call that did what it was asked, and whose page crashes before it is over, says both" {
+    const site = try Site.start(testing.allocator);
+    defer site.stop();
+    var h: Harness = .{ .config = .{ .js_memory_limit = memory_limit } };
+    try h.start();
+    defer h.stop();
+    const a = h.arena.allocator();
+    const plain = try site.url(a, "/plain.html");
+    try call(&h, "navigate_page", ",\"url\":\"{s}\"", .{plain}, try std.fmt.allocPrint(a, "Successfully navigated to {s}.", .{plain}), false);
+    // The script ends when its navigation is on its way, and the page it goes to is held until then. The call waits for that page's load: three
+    // seconds times the page's CPU throttling, which is only named here, so that a busy machine has the time to fill a heap.
+    h.mcp_server.session.pages.items[0].emulation.cpu_throttling_rate = 40;
+    const function = "async () => { location = '/crash.html?go'; await fetch('/asked'); setTimeout(() => fetch('/go')); return 'gone'; }";
+    const r = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"" ++ function ++ "\"}");
+    errdefer std.debug.print("{s}\n", .{r.text});
+    try testing.expect(std.mem.startsWith(u8, r.text, "Script ran on page and returned:\n```json\n\"gone\"\n```\n"));
+    try testing.expect(std.mem.endsWith(u8, r.text, "\n" ++ crashed));
+    try testing.expect(r.is_error);
 }
