@@ -500,6 +500,12 @@ pub const SVGAnimationElement = struct {
         return try SVGAnimationElementImpl.call_beginElement(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onbegin = event_handlers.directSetter("onbegin", @hasDecl(SVGAnimationElementImpl, "set_onbegin"));
+    pub const direct_set_onend = event_handlers.directSetter("onend", @hasDecl(SVGAnimationElementImpl, "set_onend"));
+    pub const direct_set_onrepeat = event_handlers.directSetter("onrepeat", @hasDecl(SVGAnimationElementImpl, "set_onrepeat"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onbegin", "set_onend", "set_onrepeat" };
 

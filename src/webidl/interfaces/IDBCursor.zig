@@ -152,7 +152,7 @@ pub const IDBCursor = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(IDBCursorImpl, "init") and @hasDecl(IDBCursorImpl, "initOwn")) @compileError("IDBCursorImpl defines both init and initOwn");
         if (comptime @hasDecl(IDBCursorImpl, "init")) return IDBCursorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(IDBCursorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

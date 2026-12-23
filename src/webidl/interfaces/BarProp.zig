@@ -107,7 +107,7 @@ pub const BarProp = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(BarPropImpl, "init") and @hasDecl(BarPropImpl, "initOwn")) @compileError("BarPropImpl defines both init and initOwn");
         if (comptime @hasDecl(BarPropImpl, "init")) return BarPropImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(BarPropImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

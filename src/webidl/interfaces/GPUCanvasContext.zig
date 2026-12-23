@@ -129,7 +129,7 @@ pub const GPUCanvasContext = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUCanvasContextImpl, "init") and @hasDecl(GPUCanvasContextImpl, "initOwn")) @compileError("GPUCanvasContextImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUCanvasContextImpl, "init")) return GPUCanvasContextImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUCanvasContextImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

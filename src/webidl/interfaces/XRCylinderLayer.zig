@@ -258,6 +258,10 @@ pub const XRCylinderLayer = struct {
         try event_handlers.setValue(EventHandler, instance, "onredraw", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onredraw = event_handlers.directSetter("onredraw", @hasDecl(XRCylinderLayerImpl, "set_onredraw"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onredraw"};
 

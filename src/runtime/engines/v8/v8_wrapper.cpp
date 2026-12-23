@@ -11137,6 +11137,7 @@ GlobalAnchorRef* v8_GlobalAnchor_Attach(Global<Context>* context, void* instance
     HandleScope handle_scope(isolate);
     Local<Context> ctx = context->Get(isolate);
     Context::Scope context_scope(ctx);
+    // realm-global: the realm is being made: its WindowProxy is its own
     Local<Object> proxy = ctx->Global();
     if (proxy->InternalFieldCount() >= 1) proxy->SetAlignedPointerInInternalField(0, instance, kCraneEmbedderDataTag);
     Local<Object> retained = Object::New(isolate);
@@ -11155,6 +11156,7 @@ void v8_GlobalAnchor_ClearProxy(Global<Context>* context) {
     Isolate* isolate = Isolate::GetCurrent();
     if (!isolate) return;
     HandleScope handle_scope(isolate);
+    // realm-global: the hand-on itself, while it is still this realm's
     Local<Object> proxy = context->Get(isolate)->Global();
     Object::Wrap(isolate, proxy, nullptr, crane_tags::tag(crane_tags::kGlobalAnchor));
 }
@@ -11596,10 +11598,12 @@ enum CraneContextSlot : int {
     /// characters are the host's bytes, or true for every origin.
     kEndedOriginIndex,
     /// The realm's WebAssembly record, two Arrays the WebAssembly JS API
-    /// adaptation reads and writes (wasmRecordOf): what it is made from, until
-    /// the realm first needs it, and the originals it keeps from then on.
+    /// adaptation reads and writes: what it is made from, until the realm first
+    /// needs it, and the originals it keeps from then on.
     kWasmPreparationIndex,
     kWasmIntrinsicsIndex,
+    /// V8's own console object of the context (v8_Context_KeepEngineConsole).
+    kEngineConsoleIndex,
     /// The first of the realm's prepared objects, one slot an interface to the
     /// array's end (v8_FunctionTemplate_NewWrapper): THE LAST USER, whose
     /// slots grow. Any other goes above it.
@@ -11607,8 +11611,20 @@ enum CraneContextSlot : int {
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
                   kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kWasmPreparationIndex == 6 &&
-                  kWasmIntrinsicsIndex == 7 && kPreparedObjectsIndex == 8,
-              "a context's embedder-data slots are 1..7, one user each, and the prepared objects from 8");
+                  kWasmIntrinsicsIndex == 7 && kEngineConsoleIndex == 8 && kPreparedObjectsIndex == 9,
+              "a context's embedder-data slots are 1..8, one user each, and the prepared objects from 9");
+
+/// The value `context` keeps in `slot`, undefined before one is set.
+///
+/// THIS IS WHERE A REALM KEEPS WHAT IS ITS OWN: the context's embedder data
+/// goes with the context. A property of Context::Global() does not: that object
+/// is the WindowProxy, and a property set or read through it is the global
+/// object's of the document shown now (LookupIterator::GetStoreTarget,
+/// src/objects/lookup-inl.h:395 at 15.7.112.43).
+static Local<Value> valueInSlot(Isolate* isolate, Local<Context> context, CraneContextSlot slot) {
+    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(slot)) return Undefined(isolate);
+    return context->GetEmbedderDataV2(slot).As<Value>();
+}
 
 // Get the raw internal address of a context (for stable identity)
 // Returns a unique identifier for the context that stays constant across Global/Local conversions
@@ -12163,6 +12179,7 @@ Global<Object>* v8_Context_Global(Global<Context>* context) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
     Local<Context> local_context = context->Get(isolate);
+    // realm-global: the function that the Zig files call, each with a reason of its own
     Local<Object> global = local_context->Global();
     return trackHandle(new Global<Object>(isolate, global));
 }
@@ -13432,6 +13449,26 @@ static Local<Array> newList(Isolate* isolate, const ListItem* items, size_t coun
     return Array::New(isolate, values, count);
 }
 
+/// The wrapper of the object at `index` of a list that `data` names, BORROWED until the next thing that allocates; null for one that
+/// has none.
+using WrapObject = Global<Value>* (*)(void* data, int32_t index);
+
+/// An Array of the current realm of `count` platform objects, made of them at once as `newList`'s is. Each wrapper is a handle of the
+/// caller's scope before the next one is asked for, which may collect, and until that scope ends. Empty when one could not be made.
+static MaybeLocal<Array> newObjectList(Isolate* isolate, int32_t count, WrapObject wrap, void* data) {
+    constexpr int32_t kFew = 4;
+    Local<Value> few[kFew];
+    std::vector<Local<Value>> more;
+    if (count > kFew) more.resize(static_cast<size_t>(count));
+    Local<Value>* elements = count > kFew ? more.data() : few;
+    for (int32_t i = 0; i < count; i++) {
+        Global<Value>* wrapper = wrap(data, i);
+        if (!wrapper || wrapper->IsEmpty()) return MaybeLocal<Array>();
+        elements[i] = wrapper->Get(isolate);
+    }
+    return Array::New(isolate, elements, static_cast<size_t>(count));
+}
+
 /// `newList` in `context`'s realm: owned, or null.
 Global<Array>* v8_Array_FromItems(Global<Context>* context, const ListItem* items, size_t count) {
     Isolate* isolate = Isolate::GetCurrent();
@@ -13499,6 +13536,14 @@ bool v8_FunctionCallbackInfo_SetReturnList(const FunctionCallbackInfo<Value>* in
     HandleScope handle_scope(isolate);
     Local<Array> list = newList(isolate, items, count);
     if (list.IsEmpty()) return false;
+    info->GetReturnValue().Set(list);
+    return true;
+}
+
+/// ffi.v8_FunctionCallbackInfo_SetReturnObjects. No scope of its own: the wrappers stay the call's when no list could be made.
+bool v8_FunctionCallbackInfo_SetReturnObjects(const FunctionCallbackInfo<Value>* info, int32_t count, WrapObject wrap, void* data) {
+    Local<Array> list;
+    if (!newObjectList(info->GetIsolate(), count, wrap, data).ToLocal(&list)) return false;
     info->GetReturnValue().Set(list);
     return true;
 }
@@ -16572,6 +16617,7 @@ void* v8_FunctionCallbackInfo_ReturnKept(const FunctionCallbackInfo<Value>* info
 bool v8_FunctionCallbackInfo_ReturnHeldInRealm(const FunctionCallbackInfo<Value>* info, Global<Context>* realm, Global<Object>* prepared, int argument) {
     Isolate* isolate = info->GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
+    // realm-global: compared with `this`, not read
     if (context.IsEmpty() || context != realm->Get(isolate) || info->This() != context->Global()) return false;
     v8_FunctionCallbackInfo_ReturnHeld(info, prepared, argument);
     return true;
@@ -16657,6 +16703,7 @@ uintptr_t v8_FunctionCallbackInfo_ReturnThisIfCurrentGlobal(const FunctionCallba
     Isolate* isolate = info->GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
     if (context.IsEmpty()) return 0;
+    // realm-global: compared with `this`, and answered as `this`
     Local<Object> global = context->Global();
     if (!info->This()->StrictEquals(global)) return 0;
     info->GetReturnValue().Set(global);
@@ -16676,6 +16723,7 @@ uintptr_t v8_FunctionCallbackInfo_ReturnThisIfCurrentGlobal(const FunctionCallba
 void* v8_FunctionCallbackInfo_CurrentGlobalEntry(const FunctionCallbackInfo<Value>* info) {
     Isolate* isolate = info->GetIsolate();
     Local<Context> context = isolate->GetCurrentContext();
+    // realm-global: compared with `this`, not read
     if (context.IsEmpty() || info->This() != context->Global()) return nullptr;
     return realmEntryOf(isolate, context);
 }
@@ -23381,12 +23429,18 @@ struct ArrayBufferTransferData {
 /// primitives (sub-deserializations with ReadValue) and returns its wrapper
 /// as a Global the caller disposes; or nullptr with an exception pending.
 ///
-/// `data` is handed back to both: the host's state for this one
+/// `refuse` throws the "DataCloneError" DOMException for what V8 itself cannot
+/// clone, with `length` bytes of UTF-8 for its message: the binding makes it,
+/// as every DOMException, of the current realm's own interface. It runs that
+/// interface's constructor, so only a serialization asks it.
+///
+/// `data` is handed back to all three: the host's state for this one
 /// serialization (its realm, forStorage).
 struct HostObjectSteps {
     bool (*write)(void* data, Global<Value>* object, ValueSerializer* serializer);
     Global<Value>* (*read)(void* data, ValueDeserializer* deserializer);
     void* data;
+    void (*refuse)(void* data, const char* message, size_t length);
 };
 // ---- end lane: serializable ----
 
@@ -23623,24 +23677,13 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
     void SetSerializer(ValueSerializer* serializer) { serializer_ = serializer; }
 
     void ThrowDataCloneError(Local<String> message) override {
-        Local<Context> context = isolate_->GetCurrentContext();
-        if (!context.IsEmpty()) {
-            Local<Value> ctor;
-            if (context->Global()
-                    ->Get(context, String::NewFromUtf8Literal(isolate_, "DOMException"))
-                    .ToLocal(&ctor) &&
-                ctor->IsFunction()) {
-                Local<Value> args[] = {message, String::NewFromUtf8Literal(isolate_, "DataCloneError")};
-                Local<Object> exception;
-                if (ctor.As<Function>()->NewInstance(context, 2, args).ToLocal(&exception)) {
-                    isolate_->ThrowException(exception);
-                    return;
-                }
-            }
+        if (host_ != nullptr && host_->refuse != nullptr) {
+            String::Utf8Value text(isolate_, message);
+            host_->refuse(host_->data, *text ? *text : "", *text ? static_cast<size_t>(text.length()) : 0);
+            if (isolate_->HasPendingException()) return;
         }
-        // No DOMException to construct (a context without the interface): the
-        // message still says what failed. ThrowException replaces anything the
-        // lookup above left pending.
+        // No host, or one with no memory for the exception: the message still
+        // says what failed.
         isolate_->ThrowException(Exception::Error(message));
     }
 
@@ -23734,18 +23777,10 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
     SerializationAttachments attachments_;
 };
 
-/// Throw HTML's "DataCloneError" DOMException in the current context, with
-/// `message` - what the host's steps throw when a platform object cannot be
-/// (de)serialized. The same exception DataCloneErrorDelegate throws.
-static void throwDataCloneErrorIn(Isolate* isolate, Local<String> message) {
-    DataCloneErrorDelegate thrower(isolate);
-    thrower.ThrowDataCloneError(message);
-}
-
 /// A deserialization failure, thrown WITHOUT running script. V8 deserializes
 /// inside a DisallowJavascriptExecutionScope (value-serializer.cc,
 /// ValueDeserializer::ReadObject), and constructing the DOMException through
-/// its JavaScript constructor (as DataCloneErrorDelegate does when
+/// its JavaScript constructor (as HostObjectSteps' `refuse` does when
 /// serializing) runs the binding's constructor callback, which runs script -
 /// a V8 fatal error ("Invoke in DisallowJavascriptExecutionScope"). Every
 /// caller of a deserialization catches the exception (TryCatch) and reports
@@ -24341,20 +24376,6 @@ Global<Value>* v8_ValueDeserializer_ReadValue(ValueDeserializer* deserializer) {
     Local<Value> value;
     if (!deserializer->ReadValue(context).ToLocal(&value)) return nullptr;
     return trackHandle(new Global<Value>(isolate, value));
-}
-
-/// Throw a "DataCloneError" DOMException with `message` in the current
-/// context, as the serializer's delegate does. For a SERIALIZATION only: it
-/// runs the DOMException constructor, which a deserialization forbids (use
-/// v8_ThrowDeserializationError there).
-void v8_ThrowDataCloneError(const char* message, size_t length) {
-    Isolate* isolate = Isolate::GetCurrent();
-    HandleScope handle_scope(isolate);
-    Local<String> text;
-    if (!String::NewFromUtf8(isolate, message, NewStringType::kNormal, static_cast<int>(length)).ToLocal(&text)) {
-        text = String::NewFromUtf8Literal(isolate, "A value could not be cloned.");
-    }
-    throwDataCloneErrorIn(isolate, text);
 }
 
 /// Abort a DESERIALIZATION with `message`, running no script (see
@@ -25902,6 +25923,7 @@ bool v8_Value_IsScriptObject(Isolate* isolate, Global<Value>* value) {
     Local<Object> object = held.As<Object>();
     if (object->IsCallable() || object->IsApiWrapper() || object->InternalFieldCount() != 0) return false;
     Local<Context> context;
+    // realm-global: compared, not read
     return object->GetCreationContext(isolate).ToLocal(&context) && context->Global() != object;
 }
 
@@ -26094,6 +26116,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
     // call, when the caller left it here (it had only a realm hint).
     if (call->record_callable && call->record_function && object->IsFunction()) call->record_function(call->data, call->callable);
     Local<Value> this_value = call->receiver ? call->receiver->Get(isolate) : Undefined(isolate).As<Value>();
+    // realm-global: the callback's `this` is the WindowProxy itself
     if (call->receiver_is_global) this_value = context->Global();
     // 9. X is O.
     Local<Value> function = object;
@@ -26361,9 +26384,8 @@ __attribute__((always_inline)) static inline bool readKnownAnswer(Local<Context>
 struct CraneKnownObserverCall {
     CraneKnownCall call;
     int32_t sequence_len;
-    /// The wrapper of the sequence's object at `index`, BORROWED until the
-    /// next thing that allocates; null ends the call.
-    Global<Value>* (*wrap)(void* data, int32_t index);
+    /// The wrapper of the sequence's object at an index; null ends the call.
+    WrapObject wrap;
     /// Long Animation Frames 4.1, once nothing can fail before the call; null
     /// when the host records nothing.
     void (*record)(void* data);
@@ -26376,23 +26398,10 @@ struct CraneKnownObserverCall {
 /// wrapper is this scope's local before the next one is made, which may
 /// collect. Empty when one could not be made.
 static MaybeLocal<Value> knownSequence(CraneKnownObserverCall* call) {
-    Isolate* isolate = call->call.isolate;
-    EscapableHandleScope scope(isolate);
-    const int32_t count = call->sequence_len;
-    constexpr int32_t few = 4;
-    Local<Value> in_place[few];
-    std::vector<Local<Value>> many;
-    Local<Value>* elements = in_place;
-    if (count > few) {
-        many.resize(static_cast<size_t>(count));
-        elements = many.data();
-    }
-    for (int32_t i = 0; i < count; i++) {
-        Global<Value>* wrapper = call->wrap(call->data, i);
-        if (!wrapper || wrapper->IsEmpty()) return MaybeLocal<Value>();
-        elements[i] = wrapper->Get(isolate);
-    }
-    return scope.Escape(Array::New(isolate, elements, static_cast<size_t>(count)).As<Value>());
+    EscapableHandleScope scope(call->call.isolate);
+    Local<Array> list;
+    if (!newObjectList(call->call.isolate, call->sequence_len, call->wrap, call->data).ToLocal(&list)) return MaybeLocal<Value>();
+    return scope.Escape(list.As<Value>());
 }
 
 /// ffi.KnownValue, field for field.
@@ -27742,17 +27751,6 @@ bool v8_Context_IsCodeGenerationFromStringsAllowed(Global<Context>* context) {
 // "resolves through the promising realm's intrinsics": the evidence).
 extern "C" {
 
-/// A realm's WebAssembly record is the realm's own: one of its two parts,
-/// undefined before it is set. It is in the context's embedder data because
-/// that goes with the context. A property of Context::Global() does not: that
-/// object is the WindowProxy, and a property set or read through it is the
-/// global object's of the document shown now (LookupIterator::GetStoreTarget,
-/// src/objects/lookup-inl.h:395 at 15.7.112.43).
-static Local<Value> wasmRecordOf(Isolate* isolate, Local<Context> context, CraneContextSlot part) {
-    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(part)) return Undefined(isolate);
-    return context->GetEmbedderDataV2(part).As<Value>();
-}
-
 // Only traced references are retained before first use. The private constructor
 // factory below reads these same slots into its original constant bindings.
 enum WasmPreparationSlot : uint32_t {
@@ -27950,7 +27948,7 @@ static MaybeLocal<Value> wasmConstructorPrototype(Isolate* isolate, Local<Contex
     Local<Context> target_realm;
     if (!constructorFunctionRealm(isolate, new_target).ToLocal(&target_realm)) return {};
     if (!ensureWasmAdapters(target_realm)) return {};
-    Local<Value> intrinsics = wasmRecordOf(isolate, target_realm, kWasmIntrinsicsIndex);
+    Local<Value> intrinsics = valueInSlot(isolate, target_realm, kWasmIntrinsicsIndex);
     if (!intrinsics->IsArray()) {
         isolate->ThrowException(Exception::TypeError(
             String::NewFromUtf8Literal(isolate, "WebAssembly constructor realm is not initialized")));
@@ -28175,8 +28173,8 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
 
 static bool ensureWasmAdapters(Local<Context> context) {
     Isolate* isolate = Isolate::GetCurrent();  // V8 >= 14: no Context::GetIsolate (98282b9b8fa); a callback runs on its isolate
-    if (wasmRecordOf(isolate, context, kWasmIntrinsicsIndex)->IsArray()) return true;
-    Local<Value> preparation = wasmRecordOf(isolate, context, kWasmPreparationIndex);
+    if (valueInSlot(isolate, context, kWasmIntrinsicsIndex)->IsArray()) return true;
+    Local<Value> preparation = valueInSlot(isolate, context, kWasmPreparationIndex);
     // Unprepared contexts retain the caller's existing missing-intrinsics
     // check. Do not recreate a deleted or overwritten public namespace.
     if (!preparation->IsArray()) return true;
@@ -28205,7 +28203,7 @@ static void WasmPrototypeConstructorGet(const PropertyCallbackInfo<Value>& info,
     if (!preparation->GetCreationContext(isolate).ToLocal(&context)) return;
     Context::Scope context_scope(context);
     if (!ensureWasmAdapters(context)) return;
-    Local<Value> intrinsics = wasmRecordOf(isolate, context, kWasmIntrinsicsIndex), constructor;
+    Local<Value> intrinsics = valueInSlot(isolate, context, kWasmIntrinsicsIndex), constructor;
     if (!intrinsics->IsArray()) return;
     if (intrinsics.As<Array>()->Get(context, intrinsic_index).ToLocal(&constructor)) info.GetReturnValue().Set(constructor);
 }
@@ -28222,7 +28220,7 @@ static void WasmMemoryConstructorGet(Local<Name>, const PropertyCallbackInfo<Val
 /// namespace does (for tests: nothing asks that must not make them).
 bool v8_Debug_WebAssemblyAdaptersMade(Isolate* isolate, Global<Context>* context) {
     HandleScope handle_scope(isolate);
-    return wasmRecordOf(isolate, context->Get(isolate), kWasmIntrinsicsIndex)->IsArray();
+    return valueInSlot(isolate, context->Get(isolate), kWasmIntrinsicsIndex)->IsArray();
 }
 
 /// Prepare once before script in every Window, worker, worklet and ShadowRealm.
@@ -28238,6 +28236,7 @@ void v8_WebAssembly_InstallAddressDescriptors(Isolate* isolate, Global<Context>*
     Context::Scope context_scope(context);
     NativeStepScope native_step(isolate);
     TryCatch try_catch(isolate);
+    // realm-global: the realm is being made: its WindowProxy is its own
     Local<Object> global = context->Global();
     Local<Value> values[kWasmPreparationSize];
     Local<Value> reflect, function, array, array_prototype, symbol;
@@ -28319,7 +28318,7 @@ bool v8_Isolate_RunningScriptLocation(Isolate* isolate, char** url, size_t* url_
     if (frame.IsEmpty()) return false;
     Local<Context> context = isolate->GetCurrentContext();
     Local<Value> intrinsics, script_id;
-    if (!context.IsEmpty()) intrinsics = wasmRecordOf(isolate, context, kWasmIntrinsicsIndex);
+    if (!context.IsEmpty()) intrinsics = valueInSlot(isolate, context, kWasmIntrinsicsIndex);
     if (!intrinsics.IsEmpty() && intrinsics->IsArray() &&
         intrinsics.As<Array>()->Get(context, 9).ToLocal(&script_id) && script_id->IsInt32() &&
         frame->GetScriptId() == script_id.As<Int32>()->Value()) {
@@ -30239,6 +30238,7 @@ public:
         {
             TryCatch try_catch(isolate_);
             Local<Value> found;
+            // realm-global: a realm that the host lists: it was not handed on
             if (context->Global()->Get(context, String::NewFromUtf8Literal(isolate_, "console")).ToLocal(&found) && found->IsObject()) {
                 console = found.As<Object>();
                 had_create_task = console->HasOwnProperty(context, String::NewFromUtf8Literal(isolate_, "createTask")).FromMaybe(true);
@@ -30726,15 +30726,6 @@ private:
     std::shared_ptr<v8_inspector::V8InspectorSession> session_;
 };
 
-/// The object V8's own console is kept on: `context`'s global object - the
-/// global proxy's [[Prototype]] - or the proxy where there is none.
-static Local<Object> CraneEngineConsoleHolder(Local<Context> context) {
-    Local<Object> proxy = context->Global();
-    Local<Value> prototype = proxy->GetPrototype();
-    if (!prototype.IsEmpty() && prototype->IsObject()) return prototype.As<Object>();
-    return proxy;
-}
-
 extern "C" {
 
 /// The agent's inspector for `isolate` (entered): null when V8 could not make
@@ -31092,12 +31083,12 @@ void v8_InspectorSession_ReleaseObjectGroup(CraneInspectorSession* session, cons
 }
 
 /// V8's own console object of `context` (BORROWED): the one V8 puts on every
-/// context's global, kept on the global object (not its proxy) under a
-/// private key before the Console Standard's namespace replaces it -
-/// engine.inspectorConsoleMessage calls its methods, so V8's inspector itself
-/// reports Runtime.consoleAPICalled (its delegate, V8Console). One property
-/// per realm: the object and its builtin functions V8 made with the context
-/// are retained, nothing is made.
+/// context's global, kept in the context (kEngineConsoleIndex) before the
+/// Console Standard's namespace replaces it - engine.inspectorConsoleMessage
+/// calls its methods, so V8's inspector itself reports
+/// Runtime.consoleAPICalled (its delegate, V8Console). One slot per realm: the
+/// object and its builtin functions V8 made with the context are retained,
+/// nothing is made.
 void v8_Context_KeepEngineConsole(Global<Context>* context) {
     if (!context || context->IsEmpty()) return;
     Isolate* isolate = Isolate::GetCurrent();
@@ -31105,15 +31096,11 @@ void v8_Context_KeepEngineConsole(Global<Context>* context) {
     Local<Context> local = context->Get(isolate);
     Context::Scope context_scope(local);
     TryCatch try_catch(isolate);
+    // realm-global: the realm is being made: its WindowProxy is its own
     Local<Object> global = local->Global();
     Local<Value> console;
     if (!global->Get(local, String::NewFromUtf8Literal(isolate, "console")).ToLocal(&console) || !console->IsObject()) return;
-    // On the global OBJECT (the proxy's [[Prototype]]), never the proxy,
-    // which a navigation hands on to the next realm.
-    Local<Object> holder = CraneEngineConsoleHolder(local);
-    if (holder.IsEmpty()) return;
-    Local<Private> key = Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane:engine-console"));
-    (void)holder->SetPrivate(local, key, console);
+    local->SetEmbedderDataV2(kEngineConsoleIndex, console);
 }
 
 /// engine.inspectorConsoleMessage: V8's own console[`method`](...args) in
@@ -31126,11 +31113,8 @@ void v8_Context_EngineConsoleCall(Global<Context>* context, const uint8_t* metho
     Local<Context> local = context->Get(isolate);
     Context::Scope context_scope(local);
     TryCatch try_catch(isolate);
-    Local<Object> holder = CraneEngineConsoleHolder(local);
-    if (holder.IsEmpty()) return;
-    Local<Private> key = Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane:engine-console"));
-    Local<Value> console;
-    if (!holder->GetPrivate(local, key).ToLocal(&console) || !console->IsObject()) return;
+    Local<Value> console = valueInSlot(isolate, local, kEngineConsoleIndex);
+    if (!console->IsObject()) return;
     Local<String> name;
     if (!String::NewFromUtf8(isolate, reinterpret_cast<const char*>(method), NewStringType::kNormal, static_cast<int>(method_length)).ToLocal(&name)) return;
     Local<Value> function;
@@ -31331,6 +31315,7 @@ private:
                 // utility context's own %BigInt%.
                 Local<Value> big_int;
                 Local<String> digits;
+                // realm-global: the utility context is the adapter's own, and no frame's
                 if (!utility->Global()->Get(utility, String::NewFromUtf8Literal(isolate_, "BigInt")).ToLocal(&big_int) || !big_int->IsFunction()) return false;
                 if (!String::NewFromUtf8(isolate_, value.data(), NewStringType::kNormal, static_cast<int>(value.size() - 1)).ToLocal(&digits)) return false;
                 Local<Value> argv[] = {digits};
@@ -31504,6 +31489,7 @@ bool v8_Context_GlobalIsAttached(Global<Context>* context) {
     if (!context) return false;
     Local<Context> ctx = context->Get(isolate);
     if (ctx.IsEmpty()) return false;
+    // realm-global: asked whether it is still this realm's
     return GlobalIsAttachedTo(isolate, ctx, ctx->Global());
 }
 
@@ -31529,6 +31515,7 @@ int v8_Context_SetGlobalPrivate(Global<Context>* context, const char* key, int k
     if (!context || !key) return -1;
     Local<Context> ctx = context->Get(isolate);
     if (ctx.IsEmpty()) return -1;
+    // realm-global: used only while it is still this realm's, which the next line asks
     Local<Object> proxy = ctx->Global();
     if (!GlobalIsAttachedTo(isolate, ctx, proxy)) return 0;
     Local<String> name;

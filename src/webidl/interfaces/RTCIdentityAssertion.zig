@@ -114,7 +114,7 @@ pub const RTCIdentityAssertion = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RTCIdentityAssertionImpl, "init") and @hasDecl(RTCIdentityAssertionImpl, "initOwn")) @compileError("RTCIdentityAssertionImpl defines both init and initOwn");
         if (comptime @hasDecl(RTCIdentityAssertionImpl, "init")) return RTCIdentityAssertionImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RTCIdentityAssertionImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

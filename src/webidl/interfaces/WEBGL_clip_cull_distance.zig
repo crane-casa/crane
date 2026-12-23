@@ -192,7 +192,7 @@ pub const WEBGL_clip_cull_distance = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_clip_cull_distanceImpl, "init") and @hasDecl(WEBGL_clip_cull_distanceImpl, "initOwn")) @compileError("WEBGL_clip_cull_distanceImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_clip_cull_distanceImpl, "init")) return WEBGL_clip_cull_distanceImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_clip_cull_distanceImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -103,7 +103,7 @@ pub const PeriodicWave = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PeriodicWaveImpl, "init") and @hasDecl(PeriodicWaveImpl, "initOwn")) @compileError("PeriodicWaveImpl defines both init and initOwn");
         if (comptime @hasDecl(PeriodicWaveImpl, "init")) return PeriodicWaveImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PeriodicWaveImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -123,7 +123,7 @@ pub const USBEndpoint = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(USBEndpointImpl, "init") and @hasDecl(USBEndpointImpl, "initOwn")) @compileError("USBEndpointImpl defines both init and initOwn");
         if (comptime @hasDecl(USBEndpointImpl, "init")) return USBEndpointImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(USBEndpointImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

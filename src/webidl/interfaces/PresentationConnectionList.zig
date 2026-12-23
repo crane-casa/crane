@@ -199,6 +199,10 @@ pub const PresentationConnectionList = struct {
         try event_handlers.setValue(EventHandler, instance, "onconnectionavailable", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onconnectionavailable = event_handlers.directSetter("onconnectionavailable", @hasDecl(PresentationConnectionListImpl, "set_onconnectionavailable"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onconnectionavailable"};
 

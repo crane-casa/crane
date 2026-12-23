@@ -52,6 +52,7 @@ const QualifiedName = dom.element_data.QualifiedName;
 const ElementData = dom.element_data.ElementData;
 const Writer = dom.element_attributes.Writer;
 const Records = dom.mutation_observer_algorithms.Records;
+const firstObserved = dom.mutation_observer_algorithms.firstObserved;
 const AttributeTables = dom.element_data.Tables;
 const AttributeEntryIds = dom.element_data.Entry;
 /// The fields few elements use (lane perf3 D2), in one sparse block made on
@@ -790,6 +791,11 @@ pub fn direct_className(element: *const dom.NodeBase) []const u8 {
     return dom.element_data.ofElement(element).classAttributeValueHere();
 }
 
+pub fn direct_slot(element: *const dom.NodeBase) []const u8 {
+    const attributes = dom.element_data.ofElement(element);
+    return attributes.valueAt(attributes.indexOfStatic(comptime dom.attribute_names.comptimeLocalId("slot")) orelse return "") orelse "";
+}
+
 pub fn direct_localName(element: *const dom.NodeBase) []const u8 {
     return dom.element_data.ofElement(element).name.local_name;
 }
@@ -861,8 +867,8 @@ inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data
     const seen = document.documentBitsConst();
     // Two of "handle attribute changes" have a hearer that no script of runs before the change is made, and are the direct
     // writers' own (`changedDirectly`): step 1, a MutationObserver's record, and step 2, attributeChangedCallback.
-    // Step 3, the attribute change steps of the name: Element's own but the ID map's, a form owner that is kept, those
-    // installed for every element of a namespace. (heading_offsets' fact of the document with them.) The style attribute's
+    // Step 3, the attribute change steps of the name: Element's own but the ID map's and a slottable's name, a form owner
+    // that is kept, those installed for every element of a namespace. (heading_offsets' fact of the document with them.) The style attribute's
     // is the direct writer's too (`declarationsChanged`), where no policy has a say in it.
     if (dom.attribute_change_steps.mayTell(name, attributes.data.name, seen) and (name != style_attribute or
         !isStyledNamespace(attributes.data.name.namespace) or dom.csp_violations.checksStyleAttributes(document.instance()))) return false;
@@ -874,13 +880,22 @@ inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data
     return rare_data.get(element.rare, .attr_nodes) == null;
 }
 
-/// "Handle attribute changes" step 2: whether a change of `record`'s attribute enqueues a reaction of `element`'s, a custom
-/// element whose definition observes the name. The one hearer a direct writer has: nobody but the element is told, and by
-/// script that runs once the write is done.
-inline fn observes(element: *const dom.NodeBase, record: *const dom.attribute_names.QualifiedName) bool {
-    if (element.element.customElementState() != .custom) return false;
-    const definition = rare_data.get(element.rare, .custom_element_definition) orelse return false;
-    return definition.observes(record.local_name);
+/// "Handle attribute changes" step 2: the one hearer a direct writer has, a custom element whose definition observes the
+/// attribute's name: nobody but the element is told, and by script that runs once the write is done.
+const Observer = struct {
+    definition: *dom.custom_elements.Definition,
+    /// The definition's own text of the name.
+    local_name: []const u8,
+};
+
+/// Who hears of a change of `record`'s attribute of `element`, asked before the change is made. A member's own exit invokes
+/// the reaction, unless others of the element's wait, which come before it: the generic call's to queue.
+inline fn observerOf(element: *dom.NodeBase, record: *const dom.attribute_names.QualifiedName, writer: Writer) error{AskGeneric}!?Observer {
+    if (element.element.customElementState() != .custom) return null;
+    const definition = rare_data.get(element.rare, .custom_element_definition) orelse return null;
+    const local_name = definition.observed(record.local_name) orelse return null;
+    if (writer == .member and !dom.custom_elements.owesAtOnce(element.instance())) return error.AskGeneric;
+    return .{ .definition = definition, .local_name = local_name };
 }
 
 pub fn direct_set_id(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
@@ -889,6 +904,10 @@ pub fn direct_set_id(element: *dom.NodeBase, value: *dom.CallText) error{AskGene
 
 pub fn direct_set_className(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
     return setDirectly(element, comptime dom.attribute_names.comptimeLocalId("class"), value);
+}
+
+pub fn direct_set_slot(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
+    return setDirectly(element, comptime dom.attribute_names.comptimeLocalId("slot"), value);
 }
 
 /// DOM "set an attribute value" of the static name `name` in no namespace, for a direct writer: also
@@ -961,34 +980,35 @@ inline fn writeDirectly(element: *dom.NodeBase, attributes: dom.element_data.Vie
 /// that the steps are given.
 inline fn storeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
     if (index) |at| if (name == style_attribute and attributes.data.storedAt(at).?.value == .unwritten) return error.AskGeneric;
-    if (document.documentBitsConst().mutation_observers_seen) return storeObserved(element, attributes, index, document, name, record, new_value, writer);
+    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first| return storeObserved(element, first, attributes, index, document, name, record, new_value, writer);
     return storeNow(element, attributes, index, document, name, record, new_value, writer, null);
 }
 
-/// `storeDirectly` in a document that a MutationObserver observes a node of: "handle attribute changes" step 1 is a record for
-/// each observer that wants one of this change. No script runs for it, the observers hear of it in a microtask; the records,
+/// `storeDirectly` for a change that a MutationObserver registered on `first`, or above it, wants to hear of: "handle attribute
+/// changes" step 1 is a record for each that does. No script runs for it, the observers hear of it in a microtask; the records,
 /// their room and that microtask are there before the first store.
-noinline fn storeObserved(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
+noinline fn storeObserved(element: *dom.NodeBase, first: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
     var records: Records = .{};
     defer records.deinit();
     const old_value = if (index) |at| attributes.data.storedAt(at).?.value else null;
-    records.prepare(element, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
+    records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
     return storeNow(element, attributes, index, document, name, record, new_value, writer, &records);
 }
 
-/// Each of the two list writes allocates before it changes anything.
+/// Each of the two list writes allocates before it changes anything, and who hears of the change is asked before that.
 inline fn storeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
+    const observer = try observerOf(element, record, writer);
     if (index) |at| {
         const old_value = data.setValueAt(scope, at, new_value) catch return error.AskGeneric;
-        changedDirectly(element, data, scope, document, name, record, old_value, new_value, writer, records);
+        changedDirectly(element, data, scope, document, name, record, old_value, new_value, writer, observer, records);
         // The value that went: the steps have read it. The new one needs no hold: no script ran that could end it.
         dom.attribute_values.release(scope, old_value);
         return;
     }
     data.appendAttribute(scope, .{ .name = name, .value = new_value }) catch return error.AskGeneric;
-    changedDirectly(element, data, scope, document, name, record, no_value, new_value, writer, records);
+    changedDirectly(element, data, scope, document, name, record, no_value, new_value, writer, observer, records);
 }
 
 /// DOM 4.9 removeAttribute(qualifiedName).
@@ -1033,25 +1053,26 @@ inline fn takeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View
     const document = element.documentBase() orelse return error.AskGeneric;
     if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
     if (name == style_attribute and attributes.data.storedAt(index).?.value == .unwritten) return error.AskGeneric;
-    if (document.documentBitsConst().mutation_observers_seen) return takeObserved(element, attributes, index, document, name, record, writer);
+    if (document.documentBitsConst().mutation_observers_seen) if (firstObserved(element, .attributes, record.local_name, null)) |first| return takeObserved(element, first, attributes, index, document, name, record, writer);
     return takeNow(element, attributes, index, document, name, record, writer, null);
 }
 
-/// `takeDirectly` in a document that a MutationObserver observes a node of (`storeObserved`).
-noinline fn takeObserved(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer) error{AskGeneric}!void {
+/// `takeDirectly` for a change that a MutationObserver hears of (`storeObserved`).
+noinline fn takeObserved(element: *dom.NodeBase, first: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer) error{AskGeneric}!void {
     var records: Records = .{};
     defer records.deinit();
     const old_value = attributes.data.storedAt(index).?.value;
-    records.prepare(element, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
+    records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
     return takeNow(element, attributes, index, document, name, record, writer, &records);
 }
 
 inline fn takeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
+    const observer = try observerOf(element, record, writer);
     // A shared list is copied first, or nothing is removed.
     const entry = data.takeAttributeAt(scope, index) catch return error.AskGeneric;
-    changedDirectly(element, data, scope, document, name, record, entry.value, no_value, writer, records);
+    changedDirectly(element, data, scope, document, name, record, entry.value, no_value, writer, observer, records);
     ElementData.releaseEntry(scope, entry);
 }
 
@@ -1067,6 +1088,7 @@ inline fn changedDirectly(
     old_value: dom.attribute_values.ValueId,
     new_value: dom.attribute_values.ValueId,
     writer: Writer,
+    observer: ?Observer,
     records: ?*Records,
 ) void {
     const instance = element.instance();
@@ -1077,23 +1099,27 @@ inline fn changedDirectly(
     before.expectNow(instance, internal);
     // Step 1, for the observers whose records are ready.
     if (records) |told| told.queue();
-    // Step 2, for the element itself: last, as its script runs after every step. The reaction copies the texts.
-    if (observes(element, record)) {
-        const told: dom.custom_elements.CallbackArgs = .{
-            .attribute_changed = .{ .local_name = record.local_name, .old_value = change.oldValue(), .new_value = change.newValue(), .namespace = null },
-        };
-        switch (writer) {
-            .member => dom.custom_elements.oweCallback(instance, .attribute_changed, told),
-            .algorithm => dom.custom_elements.enqueueCallback(instance, .attribute_changed, told),
-        }
-    }
+    // Step 2, for the element itself: last, as its script runs after every step.
+    if (observer) |told| switch (writer) {
+        .member => dom.custom_elements.oweReaction(.{
+            .node = element,
+            .definition = told.definition,
+            .local_name = told.local_name,
+            .browser = scope,
+            .old_value = old_value,
+            .new_value = new_value,
+        }),
+        .algorithm => dom.custom_elements.enqueueCallback(instance, .attribute_changed, .{
+            .attribute_changed = .{ .local_name = told.local_name, .old_value = change.oldValue(), .new_value = change.newValue(), .namespace = null },
+        }),
+    };
 }
 
 /// Debug: what a change that tells nobody leaves as it was: the agent's queue of trees to tear down, its mutation
-/// observers to notify, and the element's custom element reactions.
+/// observers to notify (a slot can wait for its event, `ownAttributeChangeSteps`), and the element's custom element reactions.
 const Told = if (@import("builtin").mode == .debug) struct {
     queued: usize,
-    observers_idle: bool,
+    observers: usize,
     enqueued: bool,
 
     fn now(instance: *runtime.Instance, internal: *InternalState) Told {
@@ -1101,7 +1127,7 @@ const Told = if (@import("builtin").mode == .debug) struct {
         const observers = dom.mutation_observer_algorithms.agentOf(instance.ctx);
         return .{
             .queued = if (queue) |trees| trees.queued_total else 0,
-            .observers_idle = if (observers) |agent| agent.isIdle() else true,
+            .observers = if (observers) |agent| agent.pending_observers.len else 0,
             .enqueued = internal.bits().custom_element_ever_enqueued,
         };
     }
@@ -1637,12 +1663,16 @@ inline fn attributeChanges(
     if (own.style or if (seen) |bits| bits.styles_read else false) dom.style.engine.attributeChanged(node, document, id, name, change.old, change.newId(instance), change);
 
     if (hearers == .nobody) {
-        // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the style
-        // attribute's declarations, the installed steps that say so, a use element's shadow tree that shows the element
-        // (SVG 2 5.5.1), which a task builds again, and CDP's DOM agents, one of which is enabled for as long as an agent
-        // drives a page.
-        if (own.id) idChanged(node, internal, instance, change.old, &audit);
-        if (own.style) {
+        // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the slots of a
+        // host's child, which are told by a microtask, the style attribute's declarations, the installed steps that say so, a
+        // use element's shadow tree that shows the element (SVG 2 5.5.1), which a task builds again, and CDP's DOM agents, one
+        // of which is enabled for as long as an agent drives a page.
+        if (own.id) {
+            idChanged(node, internal, instance, change.old, &audit);
+        } else if (own.slot) {
+            audit.ran(.slot, null);
+            dom.shadow_dom_algorithms.slottableNameChanged(instance, if (change.old == no_value) .empty else change.old);
+        } else if (own.style) {
             audit.ran(.style, null);
             declarationsChanged(internal);
         }
@@ -3975,7 +4005,7 @@ pub fn call_getAttributeNames(instance: *runtime.Instance) anyerror!runtime.JSVa
 ///
 /// DOM attachShadow steps 1–5.
 pub fn call_attachShadow(instance: *runtime.Instance, init_data: dictionaries.ShadowRootInit) anyerror!*runtime.Instance {
-    const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return error.InvalidStateError;
+    const document = (dom.node_base.ofLiveNode(instance) orelse return error.InvalidStateError).documentInstance() orelse return error.InvalidStateError;
     const document_registry = try interfaces.Document.get_customElementRegistry(document);
     // Steps 1–2: an omitted member uses the document's registry; null stays null.
     const registry = init_data.customElementRegistry.getOrDefault(document_registry);
@@ -3989,6 +4019,14 @@ pub fn call_attachShadow(instance: *runtime.Instance, init_data: dictionaries.Sh
         if (!dom.custom_elements.isScoped(value) and value != document_registry) return error.NotSupportedError;
     }
     return attachShadow(instance, init_data, registry);
+}
+
+/// `attachShadow(init)`, a direct writer (codegen direct_members.zig) for options whose members are all data: the steps run no
+/// script. A host already, a registry that the call names, and every error are the generic member's.
+pub fn direct_attachShadow(element: *dom.NodeBase, options: *const dictionaries.ShadowRootInit) error{AskGeneric}!*dom.NodeBase {
+    if (element.is_shadow_host or options.customElementRegistry.was_passed) return error.AskGeneric;
+    const shadow = call_attachShadow(element.instance(), options.*) catch return error.AskGeneric;
+    return dom.node_base.ofState(shadow.state);
 }
 
 /// DOM attach-a-shadow-root, also used by cloning with an explicit registry.
@@ -4008,19 +4046,24 @@ fn attachShadow(instance: *runtime.Instance, init_data: dictionaries.ShadowRootI
     // given a shadow root - and every one of them tears down through
     // Element.deinit, which is what releases it.
     const local_name = internal.data.name.local_name;
-    if (!isValidShadowHostName(local_name)) return error.NotSupportedError;
+    // A custom element's name has a hyphen, and none of the others does.
+    const may_be_custom = std.mem.indexOfScalar(u8, local_name, '-') != null;
+    if (!(if (may_be_custom) dom.names.isValidCustomElementName(local_name) else isPlainShadowHostName(local_name))) return error.NotSupportedError;
 
     // Step 3: "If element's local name is a valid custom element name, or
     // element's is value is non-null": if its definition's disable shadow is
     // true, throw a NotSupportedError DOMException.
-    if (dom.custom_elements.lookup(customElementRegistryOf(instance, internal), namespace, local_name, isValueOf(internal))) |definition| {
-        if (definition.disable_shadow) return error.NotSupportedError;
+    const is_value = isValueOf(internal);
+    if (may_be_custom or is_value != null) {
+        if (dom.custom_elements.lookup(customElementRegistryOf(instance, internal), namespace, local_name, is_value)) |definition| {
+            if (definition.disable_shadow) return error.NotSupportedError;
+        }
     }
 
     return attachShadowRootSteps(instance, internal, init_data, registry);
 }
 
-/// DOM "attach a shadow root" steps 4-14, after the checks that guard only
+/// DOM "attach a shadow root" steps 4-15, after the checks that guard only
 /// script's attachShadow (steps 1-3): shared by attachShadow and
 /// attachUserAgentShadow.
 fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, init_data: dictionaries.ShadowRootInit, registry: ?*runtime.Instance) anyerror!*runtime.Instance {
@@ -4046,7 +4089,7 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     // Steps 5–14: create and initialize through the shadow root's owner.
     const shadow_root = try dom.custom_elements.createShadow(instance, init_data, registry);
 
-    // Step 13: "Set element's shadow root to shadow." The element keeps it
+    // Step 15: "Set element's shadow root to shadow." The element keeps it
     // for its whole life, natively. In place, through the holder read now
     // (making the shadow root may have grown the block).
     rare_data.keptSet(internal.rareHolder(), .shadow_root, shadow_root);
@@ -4059,7 +4102,7 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
     // The shadow root's holds count in its host's chain (refcount, step 3).
     // Here, in the step itself, so every attach - scripted and declarative -
     // runs it.
-    dom.shadow_hosts.attached(instance, shadow_root);
+    dom.shadow_hosts.attached(host_base, dom.node_base.ofState(shadow_root.state));
     // The two keep each other from here on: script routinely holds only the
     // shadow root (`document.createElement("div").attachShadow(...)`), whose
     // `host` answers for its whole life. They are one host-including tree,
@@ -4075,7 +4118,7 @@ fn attachShadowRootSteps(instance: *runtime.Instance, internal: *InternalState, 
 
 /// A user-agent shadow root for `host`, whatever its name (Blink
 /// Element::CreateUserAgentShadowRoot; WebKit Element::
-/// ensureUserAgentShadowRoot): DOM "attach a shadow root" steps 4-14 with
+/// ensureUserAgentShadowRoot): DOM "attach a shadow root" steps 4-15 with
 /// mode closed - not clonable, not serializable, no focus delegation, named
 /// slot assignment - and none of steps 1-3, which only script's attachShadow
 /// is held to. SVG 2 5.5.1's use-element shadow tree is the one user
@@ -4088,9 +4131,9 @@ fn attachUserAgentShadow(instance: *runtime.Instance) anyerror!*runtime.Instance
 
 /// DOM: "A valid shadow host name is: a valid custom element name; "article",
 /// "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4",
-/// "h5", "h6", "header", "main", "nav", "p", "section", or "span"."
-fn isValidShadowHostName(local_name: []const u8) bool {
-    if (dom.names.isValidCustomElementName(local_name)) return true;
+/// "h5", "h6", "header", "main", "nav", "p", "section", or "span"." The names
+/// after the first kind.
+fn isPlainShadowHostName(local_name: []const u8) bool {
     const names = [_][]const u8{
         "article", "aside", "blockquote", "body",   "div",  "footer", "h1", "h2",      "h3",
         "h4",      "h5",    "h6",         "header", "main", "nav",    "p",  "section", "span",

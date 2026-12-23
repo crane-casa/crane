@@ -105,7 +105,7 @@ pub const NamedFlowMap = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(NamedFlowMapImpl, "init") and @hasDecl(NamedFlowMapImpl, "initOwn")) @compileError("NamedFlowMapImpl defines both init and initOwn");
         if (comptime @hasDecl(NamedFlowMapImpl, "init")) return NamedFlowMapImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(NamedFlowMapImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

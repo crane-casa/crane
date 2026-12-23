@@ -955,8 +955,7 @@ pub const Element = struct {
 
     /// Extended attributes: [CEReactions], [Unscopable]
     pub fn get_slot(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_slot) @compileError("ElementImpl declares no get_slot: Element.slot is not implemented");
-        return try ElementImpl.get_slot(instance);
+        return if (comptime @hasDecl(ElementImpl, "get_slot")) try ElementImpl.get_slot(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_slot);
     }
 
     /// Extended attributes: [CEReactions], [Unscopable]
@@ -2006,6 +2005,8 @@ pub const Element = struct {
     pub const direct_set_id = ElementImpl.direct_set_id;
     pub const direct_className = ElementImpl.direct_className;
     pub const direct_set_className = ElementImpl.direct_set_className;
+    pub const direct_slot = ElementImpl.direct_slot;
+    pub const direct_set_slot = ElementImpl.direct_set_slot;
     pub const direct_shadowRoot = ElementImpl.direct_shadowRoot;
     pub const direct_firstElementChild = mixins.ParentNode.direct_firstElementChild;
     pub const direct_lastElementChild = mixins.ParentNode.direct_lastElementChild;
@@ -2019,6 +2020,7 @@ pub const Element = struct {
     pub const direct_removeAttribute = ElementImpl.direct_removeAttribute;
     pub const direct_toggleAttribute = ElementImpl.direct_toggleAttribute;
     pub const direct_hasAttribute = ElementImpl.direct_hasAttribute;
+    pub const direct_attachShadow = ElementImpl.direct_attachShadow;
     pub const direct_closest = ElementImpl.direct_closest;
     pub const direct_matches = ElementImpl.direct_matches;
     pub const direct_getElementsByTagName = ElementImpl.direct_getElementsByTagName;
@@ -2080,6 +2082,11 @@ pub const Element = struct {
     pub const direct_set_ariaValueMin = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueMin")) mixins.ARIAMixin.direct_set_ariaValueMin else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuemin" }, false);
     pub const direct_set_ariaValueNow = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueNow")) mixins.ARIAMixin.direct_set_ariaValueNow else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuenow" }, false);
     pub const direct_set_ariaValueText = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueText")) mixins.ARIAMixin.direct_set_ariaValueText else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuetext" }, false);
+
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onfullscreenchange = event_handlers.directSetter("onfullscreenchange", @hasDecl(ElementImpl, "set_onfullscreenchange"));
+    pub const direct_set_onfullscreenerror = event_handlers.directSetter("onfullscreenerror", @hasDecl(ElementImpl, "set_onfullscreenerror"));
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
@@ -2266,7 +2273,7 @@ pub const Element = struct {
         .set_className = @hasDecl(ElementImpl, "set_className"),
         .get_classList = @hasDecl(ElementImpl, "get_classList"),
         .set_classList = @hasDecl(ElementImpl, "get_classList"),
-        .get_slot = @hasDecl(ElementImpl, "get_slot"),
+        .get_slot = true,
         .set_slot = @hasDecl(ElementImpl, "set_slot"),
         .get_attributes = @hasDecl(ElementImpl, "get_attributes"),
         .get_shadowRoot = true,

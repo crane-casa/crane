@@ -207,6 +207,10 @@ pub const AudioSession = struct {
         try event_handlers.setValue(EventHandler, instance, "onstatechange", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onstatechange = event_handlers.directSetter("onstatechange", @hasDecl(AudioSessionImpl, "set_onstatechange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onstatechange"};
 

@@ -413,6 +413,10 @@ pub const Performance = struct {
     pub const direct_timeOrigin = PerformanceImpl.direct_timeOrigin;
     pub const direct_now = PerformanceImpl.direct_now;
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onresourcetimingbufferfull = event_handlers.directSetter("onresourcetimingbufferfull", @hasDecl(PerformanceImpl, "set_onresourcetimingbufferfull"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onresourcetimingbufferfull"};
 

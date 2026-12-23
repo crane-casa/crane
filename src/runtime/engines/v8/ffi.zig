@@ -1839,11 +1839,14 @@ pub const ValueDeserializer = opaque {};
 /// (its wrapper, BORROWED), its deserializer delegate calls `read` where one
 /// was written. `write` returns false, and `read` null, with an exception
 /// pending. `read` returns the new object's wrapper as a Global the caller
-/// disposes. `data` is handed back to both.
+/// disposes. `refuse` throws the "DataCloneError" DOMException for a value that
+/// V8 itself cannot clone, `length` bytes of UTF-8 its message (BORROWED).
+/// `data` is handed back to all three.
 pub const HostObjectSteps = extern struct {
     write: *const fn (data: ?*anyopaque, object: *Value, serializer: *ValueSerializer) callconv(.c) bool,
     read: *const fn (data: ?*anyopaque, deserializer: *ValueDeserializer) callconv(.c) ?*Value,
     data: ?*anyopaque,
+    refuse: *const fn (data: ?*anyopaque, message: [*]const u8, length: usize) callconv(.c) void,
 };
 
 // The primitives HostObjectSteps write and read a record with - only inside
@@ -1862,9 +1865,6 @@ pub extern fn v8_ValueDeserializer_ReadUint64(deserializer: *ValueDeserializer, 
 pub extern fn v8_ValueDeserializer_ReadDouble(deserializer: *ValueDeserializer, value: *f64) bool;
 pub extern fn v8_ValueDeserializer_ReadRawBytes(deserializer: *ValueDeserializer, length: usize, data: *?*const anyopaque) bool;
 pub extern fn v8_ValueDeserializer_ReadValue(deserializer: *ValueDeserializer) ?*Value;
-/// Throw a "DataCloneError" DOMException with `message` in the current
-/// context. Serialization only: it runs the DOMException constructor.
-pub extern fn v8_ThrowDataCloneError(message: [*]const u8, length: usize) void;
 /// Abort a deserialization with `message`, running no script (V8
 /// deserializes inside a DisallowJavascriptExecutionScope); the caller of the
 /// deserialization reports the failure.
@@ -1983,6 +1983,10 @@ pub extern fn v8_FunctionCallbackInfo_ArgumentBytes(info: *const FunctionCallbac
 pub extern fn v8_FunctionCallbackInfo_ArgumentCharacters(info: *const FunctionCallbackInfo, index: c_int, length: *usize) ?[*]const u8;
 pub extern fn v8_FunctionCallbackInfo_SetReturnUint8Array(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: usize) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
+/// A new Array of `count` objects as the call's result, of the function's realm: `wrap(data, i)` gives the wrapper of each in turn,
+/// BORROWED until the next is asked for. False, with nothing set, where one is null: the wrappers it was given are kept for the rest of
+/// the callback, by handles of the callback's own scope.
+pub extern fn v8_FunctionCallbackInfo_SetReturnObjects(info: *const FunctionCallbackInfo, count: i32, wrap: *const fn (data: ?*anyopaque, index: i32) callconv(.c) ?*Value, data: ?*anyopaque) bool;
 
 /// Create an array [] in a specific context (for cross-realm support).
 /// The array's prototype will be the target context's Array.prototype.

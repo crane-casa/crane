@@ -27,8 +27,9 @@
 //!
 //! WHEN it ends: with the document; when the document's custom element registry changes, which moves where a new element's
 //! registry is (`forget`); and with every other document's of its Browser when the event loop is idle or the system is
-//! short of memory (`forgetAll`; the storage at the first idle turn, `letGoOfStorage`). Nothing else a prepared State says can change while the document stands. A document has
-//! one for each name of HTML's it made an element of, at most.
+//! short of memory (`forgetAll`; the storage at the first idle turn, `letGoOfStorage`, or at a collection when nobody used it
+//! since the one before, runtime.DeadStorage.Busy.collectionOver). Nothing else a prepared State says can change while the
+//! document stands. A document has one for each name of HTML's it made an element of, at most.
 //!
 //! The browsers run the constructors: Blink's Document::CreateElementForBinding finds the tag's factory by the address of
 //! its AtomicString and calls MakeGarbageCollected<HTMLDivElement>, whose constructor chain is inlined (core/dom/
@@ -64,24 +65,22 @@ pub const PreparedElements = struct {
     /// The document's.
     realm: runtime.Context,
     /// By the tag's place among HTML's tag names (html_core.tag_name_intern.html_tag_names): null for one the document
-    /// made no element of, or whose elements are more than their State.
-    of_tag: []?*const Prepared,
-    /// The storage of dead elements, one of these an interface the document prepared elements of. OWNED.
+    /// made no element of, or whose elements are more than their State. Empty before the first (`learn`).
+    of_tag: []?*const Prepared = &.{},
+    /// The storage of dead nodes, one for each interface the document prepared elements of, or made copies of
+    /// (`storageForCopies`). OWNED.
     storage: ?*Storage = null,
+    /// Those asked for last, by their interface (`recentOf`).
+    recent: [recent_storages]?*Storage = @splat(null),
     /// The document's field that names this one, and its place among its Browser's (instance_bridge.Bridge.prepared).
     field: *?*PreparedElements,
     next: ?*PreparedElements = null,
     previous: ?*PreparedElements = null,
 
-    fn create(document: *runtime.Instance, field: *?*PreparedElements, tags: usize) ?*PreparedElements {
+    fn create(document: *runtime.Instance, field: *?*PreparedElements) ?*PreparedElements {
         const allocator = document.ctx.allocator;
         const scope = runtime.BrowserScope.ofInstance(document);
         const elements = allocator.create(PreparedElements) catch return null;
-        const of_tag = allocator.alloc(?*const Prepared, tags) catch {
-            allocator.destroy(elements);
-            return null;
-        };
-        @memset(of_tag, null);
         // The document is a node of the Browser, and counted: both are there.
         const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge).?;
         elements.* = .{
@@ -90,7 +89,6 @@ pub const PreparedElements = struct {
             .bridge = bridge,
             .counts = refcount.documentCounts(document).?,
             .realm = document.ctx,
-            .of_tag = of_tag,
             .field = field,
             .next = bridge.prepared,
         };
@@ -114,10 +112,23 @@ pub const PreparedElements = struct {
         self.allocator.destroy(self);
     }
 
-    /// The storage of the interface whose vtable is `vtable`, or null when the document prepared none of its elements.
-    fn storageOf(self: *const PreparedElements, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+    /// The storage of the interface whose vtable is `vtable`, or null when the document has none for it. A page's next node
+    /// is, as a rule, of one of the few interfaces its last ones were.
+    pub inline fn storageOf(self: *PreparedElements, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+        // The seventeen interfaces most of a page's nodes are of have a place each.
+        const recent = &self.recent[(vtable.interface_key *% 0x51BC758F) >> 16 & (recent_storages - 1)];
+        if (recent.*) |storage| if (storage.dead.vtable == vtable) return &storage.dead;
+        return self.findStorage(vtable, recent);
+    }
+
+    const recent_storages = 64;
+
+    noinline fn findStorage(self: *PreparedElements, vtable: *const runtime.VTable, recent: *?*Storage) ?*runtime.DeadStorage {
         var at = self.storage;
-        while (at) |storage| : (at = storage.next) if (storage.dead.vtable == vtable) return &storage.dead;
+        while (at) |storage| : (at = storage.next) if (storage.dead.vtable == vtable) {
+            recent.* = storage;
+            return &storage.dead;
+        };
         return null;
     }
 
@@ -310,15 +321,18 @@ inline fn another(comptime State: type, prepared: *const Prepared, elements: *co
 /// The State of most elements a page makes: a div, a span, a p, an li, a section. Theirs is copied in line.
 const MostStates = interfaces.HTMLDivElement.State;
 
-/// Where a Document's prepared elements are from its own NodeBase: both are in its State block (as its counts are:
-/// refcount.countsOfDocumentNode).
-const from_node: usize = @offsetOf(interfaces.Document.State, "_embedded") +
-    @offsetOf(@FieldType(interfaces.Document.State, "_embedded"), "prepared_elements") - node_base.offset_in_state;
+const DocumentState = @FieldType(interfaces.Document.State, "_embedded");
 
-/// The field of `document`, a live Document's node.
-inline fn fieldOf(document: *const NodeBase) *?*PreparedElements {
+/// The state of `document`, a live Document's node: both are in its State block (as its counts are:
+/// refcount.countsOfDocumentNode).
+inline fn stateOf(document: *const NodeBase) *DocumentState {
     if (comptime builtin.mode == .debug) invariant.assert(document.node_type == NodeBase.DOCUMENT_NODE, @src());
-    return @ptrFromInt(@intFromPtr(document) + from_node);
+    return @ptrFromInt(@intFromPtr(document) + comptime (@offsetOf(interfaces.Document.State, "_embedded") - node_base.offset_in_state));
+}
+
+/// Its prepared elements' field.
+inline fn fieldOf(document: *const NodeBase) *?*PreparedElements {
+    return &stateOf(document).prepared_elements;
 }
 
 /// What `document`, a live Document's node, has prepared, or null: it made no element for script since it last let go, or a
@@ -360,7 +374,12 @@ pub fn learn(document: *runtime.Instance, tag: u8, tags: usize, comptime Interfa
     invariant.assert(element.vtable == &Interface.vtable and tag < tags, @src());
     if (!allNull(element.state, comptime nullsOf(Interface.State, 0).?) or !plain_teardown.isAsMade(node_base.ofState(element.state))) return;
     const field = fieldOf(node_base.ofState(document.state));
-    const elements = field.* orelse PreparedElements.create(document, field, tags) orelse return;
+    const elements = field.* orelse PreparedElements.create(document, field) orelse return;
+    if (elements.of_tag.len == 0) {
+        const of_tag = elements.allocator.alloc(?*const Prepared, tags) catch return;
+        @memset(of_tag, null);
+        elements.of_tag = of_tag;
+    }
     if (elements.of_tag[tag] == null) elements.of_tag[tag] = Like(Interface).keep(elements, element);
 }
 
@@ -376,28 +395,64 @@ pub fn forgetAll(scope: *runtime.BrowserScope) void {
     while (bridge.prepared) |elements| elements.destroy();
 }
 
-/// A safe point is about to free up to `dead` lone nodes of `scope`'s Browser: every document that made elements since the
-/// last one or keeps some storage (DeadStorage.Busy) gives the heap what it did not use, and may be left some of theirs
-/// until `closeStorage`.
-pub fn openStorage(scope: *runtime.BrowserScope, dead: usize) void {
+/// A safe point is about to free nodes of `scope`'s Browser that script held, those of `step`, and what hangs from them, up to
+/// `most` in all: every document that made nodes since the last one or keeps some storage (DeadStorage.Busy) gives the heap what
+/// it did not use, unless they are few beside it, and may be left some of theirs until `closeStorage`. When some of these went
+/// in a step before, what these leave joins what those left.
+pub fn openStorage(scope: *runtime.BrowserScope, step: *const runtime.lifetime.ReleaseStep, most: usize) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
+    // Whose storage it is that the end of each collection is told of from here.
+    if (step.queue) |queue| queue.dead_nodes = &bridge.busy_storages;
+    if (step.goes_on) return bridge.busy_storages.openMore();
     if (comptime builtin.mode == .debug) {
         var at = bridge.busy_storages.first;
         while (at) |one| : (at = one.next_busy) bridge.storages_opened += 1;
     }
-    bridge.busy_storages.open(dead);
+    bridge.busy_storages.openFor(step.of, most);
 }
 
-pub fn closeStorage(scope: *runtime.BrowserScope) void {
+/// `goes_on`: some of the dead that `openStorage` was told of go in a later step.
+pub fn closeStorage(scope: *runtime.BrowserScope, goes_on: bool) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
-    bridge.busy_storages.close();
+    if (goes_on) bridge.busy_storages.closeForNow() else bridge.busy_storages.close();
 }
 
-/// Where a dead element of `document`, a live Document's node, whose vtable is `vtable` leaves its storage; null when the
-/// document makes none like it.
+/// The document in whose storage the copies made in `document`, a live Document's node, are written: itself, but for the inert
+/// one of templates' contents (HTML 4.12.3 "appropriate template contents owner document"). A page copies its components' rows
+/// from there, `template.content.cloneNode(true)`, and puts them into itself, where they die: those are of the document that
+/// made it, while that lives.
+pub inline fn keeperOf(document: *const NodeBase) *const NodeBase {
+    const state = stateOf(document);
+    return if (state.is_template_owner_document) madeBy(state) orelse document else document;
+}
+
+fn madeBy(state: *const DocumentState) ?*const NodeBase {
+    const maker = (state.rare orelse return null).made_for_templates_of orelse return null;
+    return if (maker.isLive()) node_base.ofState(maker.instance.state) else null;
+}
+
+/// Where a dead node of `document`, a live Document's node, whose vtable is `vtable` leaves its storage, between `openStorage`
+/// and `closeStorage`; null when neither the document nor its keeper makes any like it that asks here for its storage.
 pub fn storageIn(document: *const NodeBase, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
-    const elements = fieldOf(document).* orelse return null;
+    if (fieldOf(document).*) |elements| if (elements.storageOf(vtable)) |storage| return storage;
+    const keeper = keeperOf(document);
+    if (keeper == document) return null;
+    const elements = fieldOf(keeper).* orelse return null;
     return elements.storageOf(vtable);
+}
+
+/// The storage of `document`'s dead nodes of the interface whose vtable is `vtable`, for one who makes such nodes in it, or in
+/// one whose keeper it is (dom.node_copy), and takes from it for each (`runtime.DeadStorage.take`), which is also how it knows
+/// how many the document makes. The first of them makes it; null without memory. Good until script runs, or the event loop turns.
+pub inline fn storageForCopies(document: *const NodeBase, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+    if (fieldOf(document).*) |elements| if (elements.storageOf(vtable)) |storage| return storage;
+    return makeStorageIn(document, vtable);
+}
+
+noinline fn makeStorageIn(document: *const NodeBase, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
+    const field = fieldOf(document);
+    const elements = field.* orelse PreparedElements.create(document.instance(), field) orelse return null;
+    return elements.makeStorage(vtable);
 }
 
 /// Every document of `scope`'s Browser gives the heap the dead elements' storage it has: the event loop has nothing to do.

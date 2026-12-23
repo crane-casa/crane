@@ -225,6 +225,11 @@ pub fn WithState(comptime State: type) type {
     return struct { instance: *const @import("runtime").Instance, state: *const State };
 }
 
+/// The same for a writer, which is given both to write.
+pub fn ToWrite(comptime State: type) type {
+    return struct { instance: *@import("runtime").Instance, state: *State };
+}
+
 /// The result of a direct member whose operation answers with a list of texts, which the member writes. Each is BORROWED, as a text
 /// result is: the binding makes a String of it before anything else runs.
 pub const TextList = struct {

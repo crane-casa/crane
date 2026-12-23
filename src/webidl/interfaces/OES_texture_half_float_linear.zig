@@ -105,7 +105,7 @@ pub const OES_texture_half_float_linear = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(OES_texture_half_float_linearImpl, "init") and @hasDecl(OES_texture_half_float_linearImpl, "initOwn")) @compileError("OES_texture_half_float_linearImpl defines both init and initOwn");
         if (comptime @hasDecl(OES_texture_half_float_linearImpl, "init")) return OES_texture_half_float_linearImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(OES_texture_half_float_linearImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

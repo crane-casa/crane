@@ -119,7 +119,7 @@ pub const BarcodeDetector = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(BarcodeDetectorImpl, "init") and @hasDecl(BarcodeDetectorImpl, "initOwn")) @compileError("BarcodeDetectorImpl defines both init and initOwn");
         if (comptime @hasDecl(BarcodeDetectorImpl, "init")) return BarcodeDetectorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(BarcodeDetectorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

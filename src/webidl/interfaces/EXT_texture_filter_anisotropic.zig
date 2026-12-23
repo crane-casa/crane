@@ -129,7 +129,7 @@ pub const EXT_texture_filter_anisotropic = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_texture_filter_anisotropicImpl, "init") and @hasDecl(EXT_texture_filter_anisotropicImpl, "initOwn")) @compileError("EXT_texture_filter_anisotropicImpl defines both init and initOwn");
         if (comptime @hasDecl(EXT_texture_filter_anisotropicImpl, "init")) return EXT_texture_filter_anisotropicImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_texture_filter_anisotropicImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

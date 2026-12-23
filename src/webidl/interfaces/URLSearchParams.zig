@@ -142,7 +142,7 @@ pub const URLSearchParams = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(URLSearchParamsImpl, "init") and @hasDecl(URLSearchParamsImpl, "initOwn")) @compileError("URLSearchParamsImpl defines both init and initOwn");
         if (comptime @hasDecl(URLSearchParamsImpl, "init")) return URLSearchParamsImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(URLSearchParamsImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

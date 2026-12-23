@@ -1077,6 +1077,11 @@ pub const HTMLMediaElement = struct {
     pub const direct_set_controls = reflection.directSetter(bool, .{ .name = "controls" }, @hasDecl(HTMLMediaElementImpl, "set_controls"));
     pub const direct_set_defaultMuted = reflection.directSetter(bool, .{ .name = "muted" }, @hasDecl(HTMLMediaElementImpl, "set_defaultMuted"));
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onencrypted = event_handlers.directSetter("onencrypted", @hasDecl(HTMLMediaElementImpl, "set_onencrypted"));
+    pub const direct_set_onwaitingforkey = event_handlers.directSetter("onwaitingforkey", @hasDecl(HTMLMediaElementImpl, "set_onwaitingforkey"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onencrypted", "set_onwaitingforkey" };
 

@@ -143,7 +143,7 @@ pub const EXT_color_buffer_half_float = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_color_buffer_half_floatImpl, "init") and @hasDecl(EXT_color_buffer_half_floatImpl, "initOwn")) @compileError("EXT_color_buffer_half_floatImpl defines both init and initOwn");
         if (comptime @hasDecl(EXT_color_buffer_half_floatImpl, "init")) return EXT_color_buffer_half_floatImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_color_buffer_half_floatImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

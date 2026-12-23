@@ -101,7 +101,7 @@ pub const FragmentDirective = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(FragmentDirectiveImpl, "init") and @hasDecl(FragmentDirectiveImpl, "initOwn")) @compileError("FragmentDirectiveImpl defines both init and initOwn");
         if (comptime @hasDecl(FragmentDirectiveImpl, "init")) return FragmentDirectiveImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(FragmentDirectiveImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

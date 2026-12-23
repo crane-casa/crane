@@ -131,7 +131,7 @@ pub const Client = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ClientImpl, "init") and @hasDecl(ClientImpl, "initOwn")) @compileError("ClientImpl defines both init and initOwn");
         if (comptime @hasDecl(ClientImpl, "init")) return ClientImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ClientImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -271,6 +271,16 @@ pub const XMLHttpRequestEventTarget = struct {
         try event_handlers.setValue(EventHandler, instance, "onloadend", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onloadstart = event_handlers.directSetter("onloadstart", @hasDecl(XMLHttpRequestEventTargetImpl, "set_onloadstart"));
+    pub const direct_set_onprogress = event_handlers.directSetter("onprogress", @hasDecl(XMLHttpRequestEventTargetImpl, "set_onprogress"));
+    pub const direct_set_onabort = event_handlers.directSetter("onabort", @hasDecl(XMLHttpRequestEventTargetImpl, "set_onabort"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(XMLHttpRequestEventTargetImpl, "set_onerror"));
+    pub const direct_set_onload = event_handlers.directSetter("onload", @hasDecl(XMLHttpRequestEventTargetImpl, "set_onload"));
+    pub const direct_set_ontimeout = event_handlers.directSetter("ontimeout", @hasDecl(XMLHttpRequestEventTargetImpl, "set_ontimeout"));
+    pub const direct_set_onloadend = event_handlers.directSetter("onloadend", @hasDecl(XMLHttpRequestEventTargetImpl, "set_onloadend"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onloadstart", "set_onprogress", "set_onabort", "set_onerror", "set_onload", "set_ontimeout", "set_onloadend" };
 

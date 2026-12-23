@@ -130,7 +130,7 @@ pub const HTMLCollection = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(HTMLCollectionImpl, "init") and @hasDecl(HTMLCollectionImpl, "initOwn")) @compileError("HTMLCollectionImpl defines both init and initOwn");
         if (comptime @hasDecl(HTMLCollectionImpl, "init")) return HTMLCollectionImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(HTMLCollectionImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

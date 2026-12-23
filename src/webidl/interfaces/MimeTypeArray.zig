@@ -129,7 +129,7 @@ pub const MimeTypeArray = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MimeTypeArrayImpl, "init") and @hasDecl(MimeTypeArrayImpl, "initOwn")) @compileError("MimeTypeArrayImpl defines both init and initOwn");
         if (comptime @hasDecl(MimeTypeArrayImpl, "init")) return MimeTypeArrayImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MimeTypeArrayImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

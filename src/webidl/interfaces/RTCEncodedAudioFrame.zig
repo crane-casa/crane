@@ -121,7 +121,7 @@ pub const RTCEncodedAudioFrame = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RTCEncodedAudioFrameImpl, "init") and @hasDecl(RTCEncodedAudioFrameImpl, "initOwn")) @compileError("RTCEncodedAudioFrameImpl defines both init and initOwn");
         if (comptime @hasDecl(RTCEncodedAudioFrameImpl, "init")) return RTCEncodedAudioFrameImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RTCEncodedAudioFrameImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -284,6 +284,11 @@ pub const SerialPort = struct {
         return try SerialPortImpl.call_open(instance, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onconnect = event_handlers.directSetter("onconnect", @hasDecl(SerialPortImpl, "set_onconnect"));
+    pub const direct_set_ondisconnect = event_handlers.directSetter("ondisconnect", @hasDecl(SerialPortImpl, "set_ondisconnect"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onconnect", "set_ondisconnect" };
 

@@ -3,11 +3,10 @@
 //! Spec: https://w3c.github.io/event-timing/#sec-performance-event-timing
 //!
 //! An entry has no constructor: Event Timing's processing model makes one
-//! per considered event (§3.7 "initialize event timing", dom.event_timing)
-//! through `dom.performance_timeline.createEventTiming`, which this impl
-//! installs, and a copy for "first-input" (§3.9). Its Event Timing fields
-//! are a `dom.event_timing.Record` the processing model writes after the
-//! entry is made (processingEnd, interactionId, the duration); its
+//! for a considered event that it queues (dom.event_timing `queue`) through
+//! `dom.performance_timeline.createEventTiming`, which this impl installs,
+//! and another for "first-input" (§3.9). Its Event Timing fields are a
+//! `dom.event_timing.Record`, complete when it is made; its
 //! eventTarget (§3.8 step 6) is a WEAK reference, with the targetSelector of
 //! step 7: an entry - buffered for the page's life, as first-input is - never
 //! keeps its target alive. All three engines hold it weakly: Blink
@@ -55,9 +54,6 @@ pub const InternalState = struct {
 pub fn installHooks() void {
     performance_timeline.installEventTimings(.{
         .create = &create,
-        .record = &recordOf,
-        .set_target = &setTarget,
-        .copy = &copy,
     });
 }
 
@@ -83,49 +79,17 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     state.own._internal = null;
 }
 
-/// §3.7 steps 2-8: a new PerformanceEventTiming of `realm` - the event's
-/// relevant realm - its PerformanceEntry part initialized (name the event's
-/// type, startTime its timeStamp, the duration unset).
-fn create(realm: runtime.Context, init: performance_timeline.EventTimingInit) anyerror!*runtime.Instance {
-    const instance = try PerformanceEventTiming.initWith(realm.allocator, realm, .{ .record = event_timing.Record{
-        .processing_start = init.processing_start,
-        .cancelable = init.cancelable,
-        .interaction_id = init.interaction_id,
-    } });
+/// A new PerformanceEventTiming of `realm` - the event's relevant realm -
+/// that says what `entry` does (§3.7 steps 2-8, §3.8, §3.9 step 6.1).
+fn create(realm: runtime.Context, name: []const u8, entry_type: performance_timeline.EntryType, entry: *const event_timing.Entry) anyerror!*runtime.Instance {
+    const instance = try PerformanceEventTiming.initWith(realm.allocator, realm, .{ .record = entry.record });
     errdefer runtime.Instance.deinit(instance);
-    try performance_timeline.initializeEntry(instance, init.start_time, init.entry_type, init.name, 0);
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    internal.target = entry.target;
+    if (entry.selector.len > 0) internal.target_selector = try internal.allocator.dupe(u8, entry.selector);
+    try performance_timeline.initializeEntry(instance, entry.start_time, entry_type, name, 0);
+    performance_timeline.setEntryDuration(instance, entry.record.duration);
     return instance;
-}
-
-/// §3.9's "a copy of timingEntry" with entryType `entry_type`: the same
-/// times, fields, eventTarget and targetSelector.
-fn copy(entry: *runtime.Instance, entry_type: performance_timeline.EntryType) anyerror!*runtime.Instance {
-    const internal = getInternal(entry) orelse return error.InvalidStateError;
-    const data = performance_timeline.dataOf(entry) orelse return error.InvalidStateError;
-    const realm = entry.ctx;
-    const instance = try PerformanceEventTiming.initWith(realm.allocator, realm, .{ .record = internal.record });
-    errdefer runtime.Instance.deinit(instance);
-    try performance_timeline.initializeEntry(instance, data.start_time, entry_type, data.name, 0);
-    performance_timeline.setEntryDuration(instance, internal.record.duration);
-    const copied = getInternal(instance) orelse return error.InvalidStateError;
-    copied.target = internal.target;
-    if (internal.target_selector.len > 0) copied.target_selector = try copied.allocator.dupe(u8, internal.target_selector);
-    return instance;
-}
-
-fn recordOf(entry: *runtime.Instance) ?*event_timing.Record {
-    const internal = getInternal(entry) orelse return null;
-    return &internal.record;
-}
-
-/// §3.8 steps 6-7: eventTarget (a weak reference to the Node) and
-/// targetSelector (copied).
-fn setTarget(entry: *runtime.Instance, target: *runtime.Instance, selector: []const u8) anyerror!void {
-    const internal = getInternal(entry) orelse return error.InvalidStateError;
-    const copied = try internal.allocator.dupe(u8, selector);
-    if (internal.target_selector.len > 0) internal.allocator.free(internal.target_selector);
-    internal.target_selector = copied;
-    internal.target = if (dom.instance_bridge.getNodeBase(@ptrCast(target))) |base| WeakNode.of(base) else null;
 }
 
 fn internalOf(instance: *runtime.Instance) !*InternalState {

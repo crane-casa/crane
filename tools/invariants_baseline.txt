@@ -29,7 +29,6 @@ src/dom/style/rules.zig std.debug.assert 3
 src/dom/style/rules.zig unreachable 2
 src/dom/style/svg_hints.zig std.debug.assert 1
 src/dom/style/svg_resources.zig std.debug.assert 2
-src/dom/style/svg_resources.zig unreachable 1
 src/dom/style/typed_om.zig std.debug.assert 1
 src/dom/style/typed_om.zig unreachable 10
 src/dom/style/ua_sheet.zig std.debug.assert 2

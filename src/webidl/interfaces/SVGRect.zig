@@ -121,7 +121,7 @@ pub const SVGRect = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGRectImpl, "init") and @hasDecl(SVGRectImpl, "initOwn")) @compileError("SVGRectImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGRectImpl, "init")) return SVGRectImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGRectImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

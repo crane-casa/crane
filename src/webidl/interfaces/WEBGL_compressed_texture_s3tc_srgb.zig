@@ -143,7 +143,7 @@ pub const WEBGL_compressed_texture_s3tc_srgb = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_compressed_texture_s3tc_srgbImpl, "init") and @hasDecl(WEBGL_compressed_texture_s3tc_srgbImpl, "initOwn")) @compileError("WEBGL_compressed_texture_s3tc_srgbImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_compressed_texture_s3tc_srgbImpl, "init")) return WEBGL_compressed_texture_s3tc_srgbImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_compressed_texture_s3tc_srgbImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

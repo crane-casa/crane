@@ -117,7 +117,7 @@ pub const MutationObserver = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MutationObserverImpl, "init") and @hasDecl(MutationObserverImpl, "initOwn")) @compileError("MutationObserverImpl defines both init and initOwn");
         if (comptime @hasDecl(MutationObserverImpl, "init")) return MutationObserverImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MutationObserverImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
@@ -200,6 +200,10 @@ pub const MutationObserver = struct {
         if (comptime !implemented.call_takeRecords) @compileError("MutationObserverImpl declares no call_takeRecords: MutationObserver.takeRecords is not implemented");
         return try MutationObserverImpl.call_takeRecords(instance);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_takeRecords = MutationObserverImpl.direct_takeRecords;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

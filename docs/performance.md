@@ -371,10 +371,24 @@ has to end right before the samples.)
 | `events.target-listener-object` | at one whose listener is an object | |
 | `events.window-listener` | at the window, with one listener | |
 | `events.signal-handler` | `abort` at an AbortSignal with an `onabort`, dispatched by script | |
+| `events.target-new-event` | a `new CustomEvent` with a detail made for each dispatch, at an EventTarget with one listener | |
+| `events.window-new-event` | the same at the window | |
+| `events.click` | `click()` of a button that nobody listens to: the browser makes the event (GitHub #665) | |
+| `events.click-heard` | the same with one listener | |
+| `events.target-add-remove` | a listener added to an EventTarget that has none, and removed | |
 | `events.listener-once` | a listener added with `{ once: true }`, and one dispatch that calls it | |
 | `events.add-remove-once` | the same listener added and removed | |
 | `events.target-many-types` | an event at an EventTarget with a thousand listeners, each of a type of its own (GitHub #891) | |
 | `events.add-remove-many` | a listener added to an EventTarget that has a thousand of its type, and the oldest removed | |
+| `events.create-init` | an event made by `document.createEvent()` and `initEvent()` (GitHub #947) | |
+| `events.handler-set` | an element's `onclick` set, and set to null | |
+| `events.composed-path` | a dispatch at an element five deep, whose one listener, on the document, asks for `composedPath()` | |
+| `events.check` | `click()` of a checkbox that nobody listens to: a `click`, an `input` and a `change` event | |
+| `signals.controller-heard` | an AbortController made, its signal given one `abort` listener, and aborted with a number (GitHub #927; this row to `exceptions.failed-call`: workloads/aborts.html) | |
+| `signals.controller-unheard` | one whose signal nobody listens to, aborted with no reason: the browser makes the DOMException | |
+| `signals.any` | `AbortSignal.any()` of two signals | |
+| `exceptions.construct` | `new DOMException(message, name)` (GitHub #928) | |
+| `exceptions.failed-call` | a DOM call that throws, caught | |
 | `dom.tree-walker-next` | a TreeWalker's `nextNode()` over 1,000 elements that script holds, round and round (GitHub #785; this row to `dom.node-iterator-next`: workloads/traversal.html) | |
 | `dom.tree-walker-filter-function` | the same with a filter function that accepts (GitHub #881) | |
 | `dom.tree-walker-filter-object` | the same with a filter object, whose `acceptNode` is read at each call | |
@@ -388,9 +402,16 @@ has to end right before the samples.)
 | `dom.attribute-unobserved` | `setAttribute()` of one that it does not | |
 | `dom.dialog-modal` | `showModal()` then `close()` of one `<dialog>`: the top layer, inertness and `:modal` (from crane/dl1-modal-cost.html, lane perfmove1, 2026-12-03) | |
 | `dom.slot-assignment` | 1,000 shadow hosts built from a template with a named and a default slot, filled, a child moved between slots by renaming, a slot removed and re-inserted, the hosts removed; time per host (from crane/sl-shadow-heavy-1000-hosts.html) | |
+| `dom.attach-shadow` | a div and its empty shadow root, made and dropped (this and the one below: `workloads/components.html`, GitHub #921) | |
+| `dom.component-drop` | the same with a clone of a template's content in the shadow root: a component that script makes and never puts in the page | |
+| `dom.element-drop` | `document.createElement('div')`, looked at and dropped, 200,000 in one go, outside any callback, as every other row's loop runs (this and the six below: `workloads/callbacks.html`, GitHub #680; one op is one node) | |
+| `dom.element-drop-in-timer`, `dom.element-drop-in-listener` | the same loop in a timer's callback, and in the listener of a message. So many are made that the collections come in the middle of the callback; an engine that treats what the callback itself dropped like any other garbage reads as in the row above | |
+| `dom.text-drop`, `dom.text-drop-in-listener` | `document.createTextNode('some text')`, outside a callback and in a listener | |
+| `dom.listened-drop`, `dom.listened-drop-in-listener` | a div that is given one listener, 100,000 of them, outside a callback and in a listener | |
 | `observers.mutation-construct` | `new MutationObserver(fn)`, `observe` and `disconnect`: a callback converted and kept per op (from lane bind1, 2026-11-23) | |
 | `observers.mutation-deliver` | 20,000 MutationObserver deliveries one after another, each callback making the next mutation | |
 | `dom.tree-walker-filter` | one `nextNode()` of a tree walker over 10,000 elements, called by a message listener, whose filter makes one object a node: the callbacks of one native loop, inside which no script is back in the listener (GitHub #874; workloads/native-loops.html); one op is one node | |
+| `observers.mutation-take` | an observed attribute written and its record taken with `takeRecords()` (GitHub #947) | |
 | `observers.mutation-deliver-in-listener` | 10,000 deliveries as in `observers.mutation-deliver`, in the microtask checkpoint at the end of a message listener, as after every event and timer of a page | |
 | `observers.resize-construct` | `new ResizeObserver(fn)`, `observe` and `disconnect` (observations are the rendering steps', so none is delivered) | |
 | `observers.intersection-construct` | `new IntersectionObserver(fn)`, `observe` and `disconnect`, as above | |

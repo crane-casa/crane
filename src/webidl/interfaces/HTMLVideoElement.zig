@@ -594,6 +594,11 @@ pub const HTMLVideoElement = struct {
     pub const direct_set_poster = reflection.directSetter(runtime.USVString, .{ .name = "poster", .url = true }, @hasDecl(HTMLVideoElementImpl, "set_poster"));
     pub const direct_set_playsInline = reflection.directSetter(bool, .{ .name = "playsinline" }, @hasDecl(HTMLVideoElementImpl, "set_playsInline"));
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onenterpictureinpicture = event_handlers.directSetter("onenterpictureinpicture", @hasDecl(HTMLVideoElementImpl, "set_onenterpictureinpicture"));
+    pub const direct_set_onleavepictureinpicture = event_handlers.directSetter("onleavepictureinpicture", @hasDecl(HTMLVideoElementImpl, "set_onleavepictureinpicture"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onenterpictureinpicture", "set_onleavepictureinpicture" };
 

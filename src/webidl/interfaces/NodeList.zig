@@ -128,7 +128,7 @@ pub const NodeList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(NodeListImpl, "init") and @hasDecl(NodeListImpl, "initOwn")) @compileError("NodeListImpl defines both init and initOwn");
         if (comptime @hasDecl(NodeListImpl, "init")) return NodeListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(NodeListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

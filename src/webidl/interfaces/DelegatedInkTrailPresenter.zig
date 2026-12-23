@@ -116,7 +116,7 @@ pub const DelegatedInkTrailPresenter = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(DelegatedInkTrailPresenterImpl, "init") and @hasDecl(DelegatedInkTrailPresenterImpl, "initOwn")) @compileError("DelegatedInkTrailPresenterImpl defines both init and initOwn");
         if (comptime @hasDecl(DelegatedInkTrailPresenterImpl, "init")) return DelegatedInkTrailPresenterImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(DelegatedInkTrailPresenterImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

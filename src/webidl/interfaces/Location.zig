@@ -160,7 +160,7 @@ pub const Location = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(LocationImpl, "init") and @hasDecl(LocationImpl, "initOwn")) @compileError("LocationImpl defines both init and initOwn");
         if (comptime @hasDecl(LocationImpl, "init")) return LocationImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(LocationImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
