@@ -8,8 +8,8 @@
 //! - the storage goes to an object of the same interface of the same realm and to nothing else;
 //! - an event made in it is one as any other, whatever was done to the dead one;
 //! - it is free memory, and no object in any count;
-//! - it goes: at the next safe point that ends dead events if nobody took it, when the event loop is idle, at a critical
-//!   memory-pressure event, and with the realm.
+//! - it goes: at the safe point after the next collection if nobody took it, whatever that collection found, when the event
+//!   loop is idle, at a critical memory-pressure event, and with the realm.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -211,6 +211,16 @@ fn goes() !void {
     try page.run("for (let i = 0; i < 10; i++) new Event('x'); TestUtils.gc();");
     try testing.expectEqual(@as(usize, 0), objects.resting());
 
+    // The safe point after the next collection, a full one or a young one, that finds no dead object of these kinds.
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+    try page.run("TestUtils.gc();");
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+    try page.run("globalThis.last = []; (function () { for (let i = 0; i < 3000000; i++) last = [last.length, i]; })(); document.createElement('i');");
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+
     // An idle event loop.
     try twice(page, event);
     try testing.expect(objects.resting() >= round_size - 100);
@@ -227,6 +237,12 @@ fn goes() !void {
     const notice: platform.PlatformEvent = .{ .kind = .memory_pressure, .memory_pressure = .critical };
     platform.adapter.postEvent(html.platform_state.of(realm) orelse return error.NoBrowserPlatform, &notice);
     _ = try page.browser.runEventLoopUntilIdle(give_up.hostCall(60_000));
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+
+    // One that comes while the last round's events are dead and no collection has found them: its own does.
+    try twice(page, event);
+    try page.run(round(event));
+    h.engine.notifyMemoryPressure(realm.agent orelse return error.NoAgent, .critical);
     try testing.expectEqual(@as(usize, 0), objects.resting());
 }
 
