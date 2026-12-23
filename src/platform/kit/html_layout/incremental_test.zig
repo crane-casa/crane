@@ -712,6 +712,32 @@ test "rows moved between two lists in one batch: each list's level is generated 
     try testing.expectEqual(@as(f64, many_rows), (try f.rect(other)).height);
 }
 
+test "a level made again for a changed style asks the source for no child's parent, one made for a child list for each child's once (GitHub #821)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const list, const after = try rowList(&f);
+    const row = f.tree.at(list).children.items[many_rows / 2];
+    for ([_]LayoutStyle{ test_tree.none(), sized(test_tree.block(), null, 2) }) |style| {
+        f.tree.at(row).style = style;
+        f.restyled(row);
+        const asked = f.tree.parents_asked;
+        _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+        // A row with no box asks for its own.
+        try testing.expect(f.tree.parents_asked - asked <= 1);
+        try f.expectWhole();
+    }
+    for ([_]usize{ 0, many_rows / 2 }) |at| {
+        const gone = f.tree.at(list).children.items[at];
+        f.tree.remove(gone);
+        f.removed(list, gone);
+    }
+    const asked = f.tree.parents_asked;
+    _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+    try testing.expect(f.tree.parents_asked - asked <= many_rows);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, (many_rows - 2) * 2), (try f.rect(after)).y);
+}
+
 // ---------------------------------------------------------------------------
 // More changes in one batch than the layout keeps reports for. Crane resolves
 // a style when the layout reads it, and reports that its children inherit
