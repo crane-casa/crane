@@ -136,7 +136,7 @@ pub const VideoColorSpace = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(VideoColorSpaceImpl, "init") and @hasDecl(VideoColorSpaceImpl, "initOwn")) @compileError("VideoColorSpaceImpl defines both init and initOwn");
         if (comptime @hasDecl(VideoColorSpaceImpl, "init")) return VideoColorSpaceImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(VideoColorSpaceImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

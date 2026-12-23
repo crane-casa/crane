@@ -143,7 +143,7 @@ pub const EXT_sRGB = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_sRGBImpl, "init") and @hasDecl(EXT_sRGBImpl, "initOwn")) @compileError("EXT_sRGBImpl defines both init and initOwn");
         if (comptime @hasDecl(EXT_sRGBImpl, "init")) return EXT_sRGBImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_sRGBImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

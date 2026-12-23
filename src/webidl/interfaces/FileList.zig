@@ -125,7 +125,7 @@ pub const FileList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(FileListImpl, "init") and @hasDecl(FileListImpl, "initOwn")) @compileError("FileListImpl defines both init and initOwn");
         if (comptime @hasDecl(FileListImpl, "init")) return FileListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(FileListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

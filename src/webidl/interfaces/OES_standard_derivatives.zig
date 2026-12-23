@@ -122,7 +122,7 @@ pub const OES_standard_derivatives = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(OES_standard_derivativesImpl, "init") and @hasDecl(OES_standard_derivativesImpl, "initOwn")) @compileError("OES_standard_derivativesImpl defines both init and initOwn");
         if (comptime @hasDecl(OES_standard_derivativesImpl, "init")) return OES_standard_derivativesImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(OES_standard_derivativesImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

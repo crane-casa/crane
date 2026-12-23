@@ -105,7 +105,7 @@ pub const WEBGL_render_shared_exponent = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_render_shared_exponentImpl, "init") and @hasDecl(WEBGL_render_shared_exponentImpl, "initOwn")) @compileError("WEBGL_render_shared_exponentImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_render_shared_exponentImpl, "init")) return WEBGL_render_shared_exponentImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_render_shared_exponentImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

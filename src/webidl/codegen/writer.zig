@@ -2852,7 +2852,7 @@ pub fn writeLifecycleFunctions(
     if (options.has_parent) {
         try writer.writeAll("        const instance = try Meta.ParentInterface.initChain(allocator, StateType, vtable_ptr, ctx, args);\n");
     } else {
-        try writer.writeAll("        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);\n");
+        try writer.writeAll("        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);\n");
     }
     try writer.print("        if (comptime @hasDecl({s}, \"initOwn\")) {{\n", .{impl_name});
     try writer.writeAll("            errdefer {\n");

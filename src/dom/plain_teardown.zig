@@ -86,6 +86,8 @@ const ElementStyle = @import("style/root.zig").ElementStyle;
 const instance_bridge = @import("instance_bridge.zig");
 const refcount = @import("refcount.zig");
 const refcount_audit = @import("refcount_audit.zig");
+const tree_helpers = @import("tree_helpers.zig");
+const tree_ordered_map = @import("tree_ordered_map.zig");
 
 const SlabAllocator = runtime.SlabAllocator;
 
@@ -99,19 +101,29 @@ pub const Level = union(enum) {
     /// table's `rows`), so that its live bit is clear on every other node, or in a block of its own
     /// (a button's validity), so that its pointer to one is null.
     nothing_until_made,
+    /// Nothing while a word of its state is 0, which stands this many bytes from the state's start: a level whose state is
+    /// made with the node, and which owns nothing before something writes that word (a slot's lists).
+    nothing_until_marked: usize,
     /// Node's: what `Slice` and the node's words cover.
     node,
     /// CharacterData's: the text in the leaf word goes.
     text,
     /// Element's: its name record, its attribute list and its style state go.
     element: ElementFields,
+    /// DocumentFragment's: nothing. A template's contents are not freed so while their template has them: their flags say
+    /// that they are hosted.
+    fragment,
+    /// ShadowRoot's: its tree scope's maps and its slots' index go, and nothing else while it holds nothing else
+    /// (`ShadowFields`). It is freed so with its host alone (`Slice.freeShadowRoot`): its flags are no node's (`Plain.flags`).
+    shadow_root: ShadowFields,
 
     pub const Composed = Plain;
 
     /// `runtime.plainTeardownOf`'s: the teardown of a State chain whose levels declare `levels`,
-    /// base first. Null for a chain that is no node's, for a node that is neither an element nor
-    /// character data, for one with a level that makes a block of its own with the node, and for
-    /// one with two words `keepsObject` would have to read (no type here has).
+    /// base first. Null for a chain that is no node's, for a node that is none of an element, character
+    /// data and a fragment, for one with a level that makes a block of its own with the node, and for
+    /// one with more words than `keepsObject` reads: one, and a shadow root's two (its children, its
+    /// style sheets).
     pub fn compose(comptime levels: []const Level, comptime shape: runtime.PlainTeardownShape) ?Plain {
         comptime {
             var node_level: ?usize = null;
@@ -127,23 +139,32 @@ pub const Level = union(enum) {
                 }
                 switch (level) {
                     .nothing, .nothing_until_made => {},
+                    .nothing_until_marked => |word| asked = asked ++ [_]usize{(shape.states[i] orelse return null) + word},
                     .node => node_level = i,
                     .text => content = .text,
                     .element => |fields| content = .{ .element = fields },
+                    .fragment => content = .fragment,
+                    .shadow_root => |fields| content = .{ .shadow_root = fields.from((shape.states[i] orelse return null) - node_base.offset_in_state) },
                 }
                 const above = i - (node_level orelse continue);
                 if (shape.kept[i] and level != .nothing_until_made) live |= @as(u8, 1) << @intCast(above);
             }
             if (node_level == null) return null;
             const what = content orelse return null;
-            if (asked.len > 1) return null;
+            if (asked.len > @as(usize, if (what == .shadow_root) 2 else 1)) return null;
             // The audit keeps a copy of the State on its stack.
             if (shape.size > max_state_bytes) @compileError(std.fmt.comptimePrint("a plain node type's State is {d} bytes: raise dom.plain_teardown.max_state_bytes", .{shape.size}));
             return .{
                 .content = what,
                 .storage_bytes = SlabAllocator.nodeBytes(shape.size, shape.alignment),
                 .object = if (asked.len == 0) 0 else asked[0] - node_base.offset_in_state,
-                .flags = @bitCast(Flags{ .live = live, .child_facts = if (what == .text) a_leaf else 0, .element = if (what == .text) 0 else uncustomized }),
+                .second = if (asked.len < 2) 0 else asked[1] - node_base.offset_in_state,
+                .flags = @bitCast(Flags{
+                    .live = live,
+                    .child_facts = if (what == .text) a_leaf else 0,
+                    .element = if (what == .element) uncustomized else 0,
+                    .rc_flags = if (what == .shadow_root) hosted_and_foreign else 0,
+                }),
             };
         }
     }
@@ -161,6 +182,38 @@ pub const ElementFields = struct {
     release_kept: *const fn (holder: *rare_data.Holder) void,
 };
 
+/// Where a shadow root keeps what its own teardown ends: in bytes from its level's state, as its impl declares them, and from its
+/// NodeBase in a `Plain`.
+pub const ShadowFields = struct {
+    /// Its tree scope's maps (tree_ordered_map.Maps), which end before its tree goes, since they name elements by their
+    /// addresses, and with it where it has none.
+    maps: usize,
+    /// The first slots of its tree (slot_helpers.RootSlots): memory, which goes with it.
+    slots: usize,
+    /// The three that are for its destruction chain to end once they hold something: its adopted style sheets, the edge to a
+    /// custom element registry that its document does not keep, and its StyleSheetList.
+    adopted: usize,
+    registry: usize,
+    sheets: usize,
+
+    fn from(comptime self: ShadowFields, comptime state: usize) ShadowFields {
+        var fields = self;
+        for (@typeInfo(ShadowFields).@"struct".field_names) |name| @field(fields, name) += state;
+        return fields;
+    }
+
+    inline fn at(self: *const ShadowFields, node: *const NodeBase, comptime T: type, comptime name: []const u8) *T {
+        return @ptrFromInt(@intFromPtr(node) + @field(self, name));
+    }
+
+    /// Whether `shadow` holds none of the three.
+    fn holdNothing(self: *const ShadowFields, shadow: *const NodeBase) bool {
+        return self.at(shadow, @import("style/adopted.zig").AdoptedSheets, "adopted").records.capacity == 0 and
+            !self.at(shadow, custom_elements.RegistryAssociation, "registry").traced and
+            self.at(shadow, @import("same_object.zig").KeptChild, "sheets").link == null;
+    }
+};
+
 /// A node type's plain teardown (VTable.plain_teardown).
 pub const Plain = struct {
     content: Content,
@@ -168,13 +221,18 @@ pub const Plain = struct {
     /// (instance_bridge.storageBytes).
     storage_bytes: usize,
     /// Where the type keeps the object its [SameObject] attribute answers, or the pointer to a
-    /// level's state made on first use in a block of its own, in bytes from the NodeBase; 0 for a
-    /// type that keeps neither.
+    /// level's state made on first use in a block of its own, or the word a level says by that it
+    /// owns something, in bytes from the NodeBase; 0 for a type that keeps none of them.
     object: usize,
-    /// What the node's flag bytes read, under `flags_mask`.
+    /// As `object`, of a type that has two: a shadow root's alone (`Level.compose`). 0 for any other.
+    second: usize,
+    /// What the node's flag bytes read, under `flags_mask`. A shadow root's say that it has its host and is a detached tree of
+    /// its document's, which no node is: so nothing that goes by itself, with its wrapper or its tree, is taken for one that may
+    /// go (`plainOf`), while its host stands or once that has gone. Its host's end asks for it, and for more
+    /// (`hostedPlainOf`).
     flags: u64,
 
-    pub const Content = union(enum) { text, element: ElementFields };
+    pub const Content = union(enum) { text, element: ElementFields, fragment, shadow_root: ShadowFields };
 
     /// `instance`'s type's, or null.
     pub inline fn of(instance: *const runtime.Instance) ?*const Plain {
@@ -182,10 +240,14 @@ pub const Plain = struct {
     }
 
     /// Whether `node`, of the type, keeps the object of its [SameObject] attribute, or has made the state that is made on
-    /// first use: a pointer to either is no longer null.
+    /// first use, or owns something: a pointer to either, or that word, is no longer 0.
     inline fn keepsObject(self: *const Plain, node: *const NodeBase) bool {
         if (self.object == 0) return false;
-        return @as(*const ?*anyopaque, @ptrFromInt(@intFromPtr(node) + self.object)).* != null;
+        return isSet(node, self.object) or (self.second != 0 and isSet(node, self.second));
+    }
+
+    inline fn isSet(node: *const NodeBase, at: usize) bool {
+        return @as(*const ?*anyopaque, @ptrFromInt(@intFromPtr(node) + at)).* != null;
     }
 };
 
@@ -243,6 +305,12 @@ const flags_mask: u64 = @bitCast(Flags{
 const foreign_root: u64 = @bitCast(Flags{ .rc_flags = @bitCast(NodeBase.RcFlags{ .foreign = true, .creator = false }) });
 const root_mask: u64 = flags_mask & ~foreign_root;
 
+/// The marks of a shadow root in `Plain.flags`; the one it has while it has its host is the first alone.
+const hosted_and_foreign: u8 = @bitCast(NodeBase.RcFlags{ .hosted = true, .foreign = true, .creator = false });
+
+/// The mark of a shadow host, which goes when its shadow root goes before it.
+const a_host: u64 = @bitCast(Flags{ .is_shadow_host = 1 });
+
 comptime {
     // The one bit of `registry_place` left out of the mask is node_document's alone.
     if (@backingInt(custom_elements.RegistryPlace.none) != 0 or @backingInt(custom_elements.RegistryPlace.node_document) != 1 or @backingInt(custom_elements.RegistryPlace.rare) != 2)
@@ -291,9 +359,9 @@ inline fn nothingBound(flags: u8) bool {
 pub const Word = enum { type, slot, rare, counts, flags, object };
 pub const Words = std.EnumSet(Word);
 
-/// The words that send `node` through its destruction chain: none for a node freed the plain way.
-/// The one check, spelled out - `plainOf` is it, run together - for the tests and the Debug check
-/// of every free.
+/// The words that send `node` through its destruction chain: none for a node freed the plain way, and the flags alone for a
+/// shadow root that goes so with its host (`Plain.flags`). The one check, spelled out - `plainOf` is it, run together - for the
+/// tests and the Debug check of every free.
 pub fn refusedBy(node: *const NodeBase) Words {
     var words: Words = .empty;
     const instance = node.registeredInstance() orelse return .initOne(.type);
@@ -312,11 +380,37 @@ pub fn refusedBy(node: *const NodeBase) Words {
 inline fn plainOf(node: *const NodeBase, instance: *const runtime.Instance, comptime mask: u64) ?*const Plain {
     const plain = Plain.of(instance) orelse return null;
     if (flagsOf(node) & mask != plain.flags) return null;
-    if (plain.keepsObject(node)) return null;
-    if (!rare_data.isSpent(node.rare)) return null;
-    if (countsOf(node) & counts_mask != 0) return null;
-    if (!nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return null;
-    return plain;
+    return if (hasNothingElse(node, instance, plain)) plain else null;
+}
+
+/// All that `refusedBy` asks but the flags.
+inline fn hasNothingElse(node: *const NodeBase, instance: *const runtime.Instance, plain: *const Plain) bool {
+    if (plain.keepsObject(node)) return false;
+    if (!rare_data.isSpent(node.rare)) return false;
+    if (countsOf(node) & counts_mask != 0) return false;
+    return nothingBound(SlabAllocator.lifecycleBitsOf(instance));
+}
+
+/// How `shadow`, a shadow root whose host goes with it, is freed when nothing hangs from it but its tree, which goes before it,
+/// and its slots' index. Null for any other.
+fn hostedPlainOf(shadow: *const NodeBase) ?*const Plain {
+    const instance = shadow.registeredInstance() orelse return null;
+    const plain = Plain.of(instance) orelse return null;
+    const fields = switch (plain.content) {
+        .shadow_root => |*fields| fields,
+        else => return null,
+    };
+    if (flagsOf(shadow) & flags_mask != plain.flags & ~foreign_root or !hasNothingElse(shadow, instance, plain)) return null;
+    return if (fields.holdNothing(shadow)) plain else null;
+}
+
+/// Whether `host`, a shadow host and the root of a tree nobody holds, is freed the plain way with its shadow root
+/// (`Slice.freeShadowRoot`): nothing else hangs from either. Asked before the first of its tree goes.
+fn isPlainHost(host: *NodeBase, instance: *const runtime.Instance) bool {
+    const plain = Plain.of(instance) orelse return false;
+    if (flagsOf(host) & root_mask != plain.flags | a_host or plain.keepsObject(host) or !rare_data.holdsShadowRootAlone(host.rare)) return false;
+    if (countsOf(host) & counts_mask != 0 or !nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return false;
+    return hostedPlainOf(tree_helpers.shadowRootForHost(host) orelse return false) != null;
 }
 
 /// Whether `node` is an element as its type's construction and "create an element" leave it: the root of a detached tree
@@ -327,7 +421,7 @@ pub fn isAsMade(node: *const NodeBase) bool {
     const plain = Plain.of(instance) orelse return false;
     const fields = switch (plain.content) {
         .element => |fields| fields,
-        .text => return false,
+        .text, .fragment, .shadow_root => return false,
     };
     const made: NodeBase.RcFlags = .{ .creator = true, .foreign = true };
     const flags = flagsOf(node);
@@ -374,8 +468,8 @@ pub const Slice = struct {
     document: u64 = 0,
     counts: ?*refcount.DocumentCounts = null,
     left: usize = 0,
-    /// Of its nodes, the ones that were detached trees of it, held until now (`freeLone`), and its own
-    /// node, which may have waited for them.
+    /// Of its nodes, the ones that were detached trees of it, held until now (`freeLone`, `freeTree`), and
+    /// its own node, which may have waited for them.
     lone: u32 = 0,
     document_node: ?*NodeBase = null,
     /// Whether each node freed was a tree no queue ever had (`beginLone`).
@@ -390,6 +484,10 @@ pub const Slice = struct {
     alike: bool = false,
     /// How many `freeAlike` freed.
     in_a_loop: usize = 0,
+    /// How many whole trees `freeLone`, `freeTree` and `freeAlike` freed.
+    trees: usize = 0,
+    /// How many nodes `freeTree` may still free beside the roots.
+    below: usize = most_below,
     /// The nodes freed whose storage is still to go back to the heap, `waiting` of them.
     storage: [16]*runtime.Instance = undefined,
     waiting: usize = 0,
@@ -417,6 +515,7 @@ pub const Slice = struct {
         const before = parent.unlinkDead(node);
         if (audits) refcount.unlinkForTeardown(node);
         self.owe(node, plain.storage_bytes + releaseContent(node, plain, self.scope));
+        if (self.whole_trees and self.leaveStorage(instance)) return before orelse parent;
         self.freeNode(instance);
         return before orelse parent;
     }
@@ -436,6 +535,7 @@ pub const Slice = struct {
         };
         if (builtin.mode == .debug) invariant.assert(node.wrapper.isEmpty() and node.parent_node == null and refusedBy(node).count() == 0, @src());
         self.owe(node, plain.storage_bytes);
+        self.trees += 1;
         self.lone += @intFromBool(node.rc_flags.foreign);
         self.alike = false;
         const nothing = self.holdsNothing(node, plain);
@@ -445,16 +545,100 @@ pub const Slice = struct {
             // The node's storage was predicted dead, or was not (ExternalMemory.freeDead): its text's block is taken off by itself.
             if (held != 0) self.scope.dom_memory.sub(held);
         }
-        if (instance.vtable != self.kept_type) {
-            self.kept_type = instance.vtable;
-            self.kept_in = if (self.document_node) |document| @import("prepared_elements.zig").storageIn(document, instance.vtable) else null;
-        }
-        // Its document's next element of the type is written there.
-        if (self.kept_in) |storage| if (storage.keep(instance)) return true;
+        if (self.leaveStorage(instance)) return true;
         self.alike = false;
         self.freeNode(instance);
         return true;
     }
+
+    /// Free the shadow root of `host`, whose light children and whose shadow tree have gone, the plain way: the last of what goes
+    /// before the host, which is an element like another from here on (`free`, `freeRoot`), unless more hangs from it. False, and
+    /// nothing changed, when the shadow root has to go through its chain, or lives on: something holds it (`goes`:
+    /// refcount.goesWithItsHost), which the caller of `freeTree` knows of its whole tree.
+    pub noinline fn freeShadowRoot(self: *Slice, host: *NodeBase, goes: enum { ask, all_of_the_tree }) bool {
+        if (!self.allowed) return false;
+        const shadow = tree_helpers.shadowRootForHost(host) orelse return false;
+        if (goes == .ask and !refcount.goesWithItsHost(shadow)) return false;
+        const plain = hostedPlainOf(shadow) orelse return false;
+        const instance = shadow.instance();
+        if (builtin.mode == .debug) invariant.assert(shadow.firstChild() == null and shadow.parent_node == null and shadow.subtree_holds == 0 and shadow.wrapper.isEmpty() and refusedBy(shadow).eql(.initOne(.flags)), @src());
+        // Its host's no more, and nobody's: `refcount.hostTornDown`'s answer for one that goes with its host.
+        refcount.hostedGoes(shadow);
+        rare_data.shadowRootGone(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &host.rare);
+        host.is_shadow_host = false;
+        self.owe(shadow, plain.storage_bytes + releaseContent(shadow, plain, self.scope));
+        if (!self.whole_trees or !self.leaveStorage(instance)) self.freeNode(instance);
+        return true;
+    }
+
+    /// The storage of a node whose content is released is where its document's next one of the type is written; false when
+    /// it has to go back to the heap. Of a lone node, or one of a tree beside them (`whole_trees`).
+    inline fn leaveStorage(self: *Slice, instance: *runtime.Instance) bool {
+        if (instance.vtable != self.kept_type) {
+            self.kept_type = instance.vtable;
+            self.kept_in = if (self.document_node) |document| @import("prepared_elements.zig").storageIn(document, instance.vtable) else null;
+        }
+        const storage = self.kept_in orelse return false;
+        return storage.keep(instance);
+    }
+
+    /// Free the whole tree of `root`, a detached one that a dead wrapper's reference was the last hold of
+    /// (refcount.wrapperReleaseHere), where `freeLone` frees a lone node: leaves first, as the queue's slices would. A copy of
+    /// a template's row that script put nowhere or took out again, or a list it made and dropped, with a wrapper for each row.
+    ///
+    /// So is a component: a host, what is in it, and its shadow tree, which goes before it.
+    ///
+    /// False when there is more of it than goes in one go, or a node that takes its chain: the nodes freed by then have left
+    /// the tree, and the rest, `root` among it, is the caller's to queue.
+    pub noinline fn freeTree(self: *Slice, root: *NodeBase) bool {
+        if (!self.allowed) return false;
+        const instance = root.registeredInstance() orelse return false;
+        if (if (root.is_shadow_host) !isPlainHost(root, instance) else plainOf(root, instance, root_mask) == null) return false;
+        var left: usize = @min(most_of_a_tree, self.below);
+        var at = root;
+        while (true) {
+            while (at.lastChild()) |child| at = child;
+            if (at.is_shadow_host) {
+                const shadow = tree_helpers.shadowRootForHost(at) orelse return false;
+                if (shadow.lastChild()) |child| {
+                    // The tree scope that it is ends here.
+                    tree_ordered_map.scopeEnds(shadow);
+                    at = child;
+                    continue;
+                }
+                if (left == 0 or !self.freeShadowRoot(at, .all_of_the_tree)) return false;
+                left -= 1;
+                self.below -= 1;
+                continue;
+            }
+            if (at == root) break;
+            const parent = at.parent_node orelse {
+                // A shadow root whose tree has gone: its host is next.
+                at = refcount.hostIncludingParent(at) orelse return false;
+                continue;
+            };
+            const of_node = at.registeredInstance() orelse return false;
+            if (left == 0) return false;
+            at = self.free(parent, at, of_node) orelse return false;
+            left -= 1;
+            self.below -= 1;
+        }
+        // Asked again: a host is none any more.
+        const plain = plainOf(root, instance, root_mask) orelse return false;
+        if (builtin.mode == .debug) invariant.assert(root.wrapper.isEmpty() and root.parent_node == null and refusedBy(root).count() == 0, @src());
+        self.owe(root, plain.storage_bytes + releaseContent(root, plain, self.scope));
+        self.trees += 1;
+        self.lone += @intFromBool(root.rc_flags.foreign);
+        self.alike = false;
+        if (!self.leaveStorage(instance)) self.freeNode(instance);
+        return true;
+    }
+
+    /// How many nodes beside its root `freeTree` frees of one tree, and of all the trees of one safe point. The time a safe
+    /// point takes to let the dead wrappers' references go is bounded by their number, and what is in the trees below them is
+    /// not: a few times what the queue itself frees in one go when it has too much (DeferredTeardown.high_water).
+    pub const most_of_a_tree = 64;
+    const most_below = 4 * runtime.gc.DeferredTeardown.high_water;
 
     /// `freeLone` for the last ones of `dead`, while each is an element like the one it freed last (`alike`): how many. A page
     /// that makes and drops elements has a hundred thousand of a kind at one safe point, and each was asked, found and entered
@@ -473,6 +657,7 @@ pub const Slice = struct {
             self.freeWhileAlike(plain, dead, &keeper, places, false);
         storage.kept(keeper);
         self.plain += freed;
+        self.trees += freed;
         self.bytes += freed * plain.storage_bytes;
         self.lone += @intCast(freed);
         self.in_a_loop += freed;
@@ -492,7 +677,7 @@ pub const Slice = struct {
         fn of(plain: *const Plain, state_bytes: usize) ?Places {
             const fields = switch (plain.content) {
                 .element => |fields| fields,
-                .text => return null,
+                .text, .fragment, .shadow_root => return null,
             };
             return .{
                 .state_bytes = state_bytes,
@@ -571,7 +756,7 @@ pub const Slice = struct {
     inline fn holdsNothing(self: *Slice, node: *const NodeBase, plain: *const Plain) bool {
         const fields = switch (plain.content) {
             .element => |fields| fields,
-            .text => return false,
+            .text, .fragment, .shadow_root => return false,
         };
         const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
         const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
@@ -648,10 +833,13 @@ pub const Slice = struct {
 };
 
 /// Whether `root`, the root of a garbage tree whose children are still there, is a node `freeRoot` frees: what the frees of
-/// its tree cost, by one of its nodes. A shadow host, a node with listeners or an assigned slot, or one that a wrapper still
-/// keeps, takes its whole destruction chain.
-pub fn rootIsPlain(root: *const NodeBase, instance: *const runtime.Instance) bool {
-    return allowed() and Plain.of(instance) != null and rare_data.isSpent(root.rare) and !root.is_shadow_host and nothingBound(SlabAllocator.lifecycleBitsOf(instance));
+/// its tree cost, by one of its nodes. A node with listeners, or one that a wrapper still keeps, takes its whole destruction
+/// chain, and so does a shadow host from which, or from whose shadow root, more hangs than the one of the other.
+pub fn rootIsPlain(root: *NodeBase, instance: *const runtime.Instance) bool {
+    if (!allowed() or Plain.of(instance) == null or !nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return false;
+    if (!root.is_shadow_host) return rare_data.isSpent(root.rare);
+    const shadow = tree_helpers.shadowRootForHost(root) orelse return false;
+    return rare_data.holdsShadowRootAlone(root.rare) and hostedPlainOf(shadow) != null;
 }
 
 /// Free `root`, a garbage tree's root with no children left, the plain way; false, and nothing
@@ -688,6 +876,13 @@ inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.B
             const text = character_data.Data.ofLeaf(node);
             held = text.release(scope.allocator);
             if (audits) text.reset();
+        },
+        .fragment => {},
+        .shadow_root => |fields| {
+            // A tree that had lost its last child before keeps its maps for the next one, with their memory.
+            const maps = fields.at(node, tree_ordered_map.Maps, "maps");
+            if (!maps.ended) maps.deinit();
+            fields.at(node, @import("slot_helpers.zig").RootSlots, "slots").deinit();
         },
         .element => |fields| {
             const style: *?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);

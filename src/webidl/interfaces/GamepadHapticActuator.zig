@@ -133,7 +133,7 @@ pub const GamepadHapticActuator = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GamepadHapticActuatorImpl, "init") and @hasDecl(GamepadHapticActuatorImpl, "initOwn")) @compileError("GamepadHapticActuatorImpl defines both init and initOwn");
         if (comptime @hasDecl(GamepadHapticActuatorImpl, "init")) return GamepadHapticActuatorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GamepadHapticActuatorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

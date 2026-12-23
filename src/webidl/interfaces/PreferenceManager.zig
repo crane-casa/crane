@@ -121,7 +121,7 @@ pub const PreferenceManager = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PreferenceManagerImpl, "init") and @hasDecl(PreferenceManagerImpl, "initOwn")) @compileError("PreferenceManagerImpl defines both init and initOwn");
         if (comptime @hasDecl(PreferenceManagerImpl, "init")) return PreferenceManagerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PreferenceManagerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

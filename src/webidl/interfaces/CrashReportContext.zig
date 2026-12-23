@@ -114,7 +114,7 @@ pub const CrashReportContext = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CrashReportContextImpl, "init") and @hasDecl(CrashReportContextImpl, "initOwn")) @compileError("CrashReportContextImpl defines both init and initOwn");
         if (comptime @hasDecl(CrashReportContextImpl, "init")) return CrashReportContextImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CrashReportContextImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

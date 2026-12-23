@@ -262,6 +262,15 @@ pub fn documentBaseURL(document: *runtime.Instance) ?[]const u8 {
     return @import("document_lifecycle.zig").aboutFallbackBaseUrl(document) orelse url;
 }
 
+/// `documentBaseURL` of most documents, with one look at the document's state: its own URL, where it has no base element, no
+/// override, and no other document's URL to fall back to. Null for any other: `documentBaseURL` says.
+pub fn ownBaseURL(document: *runtime.Instance) ?[]const u8 {
+    const internal = getInternal(document) orelse return null;
+    if (internal.rareData()) |rare| if (rare.frozen_base_url != null or rare.base_url_override != null) return null;
+    if (internal.about_base_url != null or internal.url.len == 0) return null;
+    return internal.url;
+}
+
 /// Get the document type (html or xml).
 pub fn getDocumentType(instance: *runtime.Instance) ?DocType {
     const internal = getInternal(instance) orelse return null;

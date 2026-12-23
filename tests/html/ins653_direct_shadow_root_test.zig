@@ -35,8 +35,8 @@ const generic = [_]Direct{
     .{ "const r = doc.createElement('div').attachShadow({ mode: 'open' }); r.append(doc.createElement('b')); r.replaceChildren(doc.createElement('i')); if (r.firstChild.localName === 'i' && r.childNodes.length === 1) k++;", 1 },
     // assign() says who has whom.
     .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open', slotAssignment: 'manual' }); r.append(doc.createElement('slot')); r.append(doc.createElement('b')); if (r.childNodes.length === 2) k++;", 0 },
-    // A host in its own shadow root.
-    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open' }); let threw = 0; try { r.append(h); } catch (e) { if (e.name === 'HierarchyRequestError') threw++; } const box = doc.createElement('p'); box.append(h); try { r.append(box); } catch (e) { if (e.name === 'HierarchyRequestError') threw++; } if (threw === 2 && !r.firstChild) k++;", 0 },
+    // A host in its own shadow root. The paragraph takes it by the direct path.
+    .{ "const h = doc.createElement('div'), r = h.attachShadow({ mode: 'open' }); let threw = 0; try { r.append(h); } catch (e) { if (e.name === 'HierarchyRequestError') threw++; } const box = doc.createElement('p'); box.append(h); try { r.append(box); } catch (e) { if (e.name === 'HierarchyRequestError') threw++; } if (threw === 2 && !r.firstChild) k++;", 1 },
     // The contents of a template, which have a host too.
     .{ "const t = doc.createElement('template'), n = t.content.ownerDocument.createElement('b'); t.content.append(n); if (t.content.firstChild === n) k++;", 0 },
 };

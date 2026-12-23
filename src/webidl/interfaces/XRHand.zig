@@ -121,7 +121,7 @@ pub const XRHand = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRHandImpl, "init") and @hasDecl(XRHandImpl, "initOwn")) @compileError("XRHandImpl defines both init and initOwn");
         if (comptime @hasDecl(XRHandImpl, "init")) return XRHandImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRHandImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

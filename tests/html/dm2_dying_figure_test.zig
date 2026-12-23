@@ -416,10 +416,11 @@ fn onChurnPage(comptime name: []const u8, comptime steps: fn (page: h.Page) anye
 }
 
 /// THE DESIGN'S HOST-SIDE RED (tmp/plans/dom-memory-figure-design.md 6,
-/// batch A): a script makes and drops 400,000 divs in one task, in pairs, one
-/// in the other, and the figure never holds a queued tree. The divs' wrappers
+/// batch A): a script makes and drops 400,000 divs in one task, 200 in one
+/// more, and the figure never holds a queued tree. The divs' wrappers
 /// die in young collections; the agent's safe points release their references
-/// and the counts queue each pair (a div alone is freed at once, GitHub #650).
+/// and the counts queue each tree, or what is left of it (a div alone and a small
+/// tree are freed at once, GitHub #650 and #758).
 /// On main the figure was the counter: with P divs queued it read P x 224 B
 /// more than was alive (5.6, 14.3 and 26.8 MB at V8's three full collections
 /// of this script), nothing but the queue's own bound (100,000 queued nodes)
@@ -445,7 +446,7 @@ fn theFigureHoldsNoDroppedDivInOneTask(page: h.Page) !void {
     var most_over: usize = 0;
     for (0..8) |_| {
         // One chunk of the task: no event loop turn before or after it.
-        try page.run("for (let i = 0; i < 25000; i++) document.createElement('div').appendChild(document.createElement('div'));");
+        try page.run("for (let i = 0; i < 250; i++) { const tree = document.createElement('div'); for (let k = 0; k < 200; k++) tree.appendChild(document.createElement('div')); }");
         const queued = queue.pendingNodes();
         most_queued = @max(most_queued, queued);
         // Divs not freed yet, less those queued: the ones whose
@@ -459,10 +460,10 @@ fn theFigureHoldsNoDroppedDivInOneTask(page: h.Page) !void {
     }
     if (most_over > 4096) std.debug.print("400,000 dropped divs in one task: the figure read up to {d} B more than was alive, with up to {d} divs queued\n", .{ most_over, most_queued });
     try testing.expect(most_over <= 4096);
-    // The task did drop them: its own collections queued the pairs.
+    // The task did drop them: its own collections queued the trees.
     const queued_in_all = queue.queued_total - queued_before;
-    if (queued_in_all < 50_000) std.debug.print("400,000 dropped divs in one task: its collections queued {d} pairs of them\n", .{queued_in_all});
-    try testing.expect(queued_in_all >= 50_000);
+    if (queued_in_all < 500) std.debug.print("400,000 dropped divs in one task: its collections queued {d} trees of them\n", .{queued_in_all});
+    try testing.expect(queued_in_all >= 500);
 }
 
 test "a script that drops 400,000 divs in one task: the figure never holds a queued tree" {
@@ -519,11 +520,13 @@ test "a script that replaces a list of 4,200 nodes 32 times in one task: the fig
 
 /// `n` shadow hosts in the document, each with `rows` paragraphs and their texts, and three nodes in its shadow tree, which
 /// the queue does not count. A host's wrapper stays for as long as its tree is reached, since it has a shadow root to keep.
+/// The shadow root is listened to, so it takes its whole destruction chain, and so does its host (dom.plain_teardown).
 const make_hosts =
     \\globalThis.root = document.body.appendChild(document.createElement('section'));
     \\globalThis.fill = (n, rows) => { for (let i = 0; i < n; i++) {
-    \\  const host = document.createElement('div');
-    \\  host.attachShadow({ mode: 'open' }).innerHTML = '<header><slot></slot></header>';
+    \\  const host = document.createElement('div'), shadow = host.attachShadow({ mode: 'open' });
+    \\  shadow.innerHTML = '<header><slot></slot></header>';
+    \\  shadow.addEventListener('click', () => {});
     \\  host.innerHTML = '<p>x</p>'.repeat(rows);
     \\  root.append(host);
     \\} };
@@ -534,6 +537,12 @@ const make_hosts =
 /// keeps what it named. One host of 700 stayed so in one run of 25, for as long as the same frames came and went.
 const may_stay = 8;
 
+/// The dead trees let go of so far: queued, or freed at the safe point where the last wrapper let its reference go
+/// (dom.plain_teardown Slice.freeTree).
+fn letGoOf(queue: *const DeferredTeardown) usize {
+    return queue.queued_total + @as(usize, @intCast(queue.books.freed_lone));
+}
+
 /// Runs script that makes no node and never lets the event loop turn until the collector, of its own accord, has let go of
 /// `trees` dead trees more than `from`, but for the few that may stay. (TestUtils.gc() would not do: a collection that script
 /// asks for frees all it finds, there and then.) Answers the most nodes, of trees of `nodes_a_tree`, that a run of it found
@@ -543,7 +552,7 @@ fn untilLetGo(page: h.Page, from: usize, trees: usize, nodes_a_tree: usize) !usi
     const queue = queueOf(page);
     var most: usize = 0;
     for (0..4000) |_| {
-        const all = queue.queued_total - from + may_stay >= trees and !queue.finalizersWaiting();
+        const all = letGoOf(queue) - from + may_stay >= trees and !queue.finalizersWaiting();
         const queued = queue.queued_total;
         try page.run(if (all) a_binding_exit else "globalThis.last = new ArrayBuffer(8 << 20); " ++ a_binding_exit);
         most = @max(most, queue.pendingNodes() -| nodes_a_tree * (queue.queued_total - queued));
@@ -570,8 +579,9 @@ fn aCostlyTreeWaits(page: h.Page) !void {
     try turnUntilFreed(page);
     const nodes_before = dom.instance_bridge.entryCount(page.browser.scope);
     const queued_before = queue.queued_total;
+    const let_go_before = letGoOf(queue);
     try page.run("root.textContent = '';");
-    _ = try untilLetGo(page, queued_before, hosts, 3);
+    _ = try untilLetGo(page, let_go_before, hosts, 3);
     for (0..8) |_| try page.run(a_binding_exit);
     // A host, its paragraph and the text in it.
     const went = queue.queued_total - queued_before;
@@ -601,9 +611,9 @@ fn aRowWhoseStyleWasReadGoesAtAReturn(page: h.Page) !void {
     try page.run(std.fmt.comptimePrint("globalThis.box = document.body.appendChild(document.createElement('div')); box.innerHTML = '<p>x</p>'.repeat({d}); (() => {{ for (const row of box.children) row.style; }})();", .{rows}));
     try page.collect();
     try turnUntilFreed(page);
-    const queued_before = queue.queued_total;
+    const let_go_before = letGoOf(queue);
     try page.run("box.textContent = '';");
-    _ = try untilLetGo(page, queued_before, rows, 2);
+    _ = try untilLetGo(page, let_go_before, rows, 2);
     for (0..8) |_| try page.run(a_binding_exit);
     if (queue.pendingNodes() >= rows / 4) std.debug.print("{d} nodes of {d} dead rows wait for the event loop\n", .{ queue.pendingNodes(), rows });
     try testing.expect(queue.pendingNodes() < rows / 4);
@@ -625,9 +635,9 @@ fn costlyTreesAreBounded(page: h.Page) !void {
     const hosts = 3000;
     try page.run(make_hosts);
     try page.run(std.fmt.comptimePrint("fill({d}, 20);", .{hosts}));
-    const queued_before = queue.queued_total;
+    const let_go_before = letGoOf(queue);
     try page.run("root.textContent = '';");
-    const most = try untilLetGo(page, queued_before, hosts, 41);
+    const most = try untilLetGo(page, let_go_before, hosts, 41);
     // The bound every tree has: what waits past it is freed at the return that finds it so.
     if (most > DeferredTeardown.high_water or most < DeferredTeardown.high_water / 4) std.debug.print("at most {d} nodes of dead shadow hosts waited in one task\n", .{most});
     try testing.expect(most <= DeferredTeardown.high_water);

@@ -115,7 +115,7 @@ pub const USBInTransferResult = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(USBInTransferResultImpl, "init") and @hasDecl(USBInTransferResultImpl, "initOwn")) @compileError("USBInTransferResultImpl defines both init and initOwn");
         if (comptime @hasDecl(USBInTransferResultImpl, "init")) return USBInTransferResultImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(USBInTransferResultImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

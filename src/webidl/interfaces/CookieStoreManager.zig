@@ -118,7 +118,7 @@ pub const CookieStoreManager = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CookieStoreManagerImpl, "init") and @hasDecl(CookieStoreManagerImpl, "initOwn")) @compileError("CookieStoreManagerImpl defines both init and initOwn");
         if (comptime @hasDecl(CookieStoreManagerImpl, "init")) return CookieStoreManagerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CookieStoreManagerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

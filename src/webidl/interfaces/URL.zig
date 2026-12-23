@@ -189,7 +189,7 @@ pub const URL = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(URLImpl, "init") and @hasDecl(URLImpl, "initOwn")) @compileError("URLImpl defines both init and initOwn");
         if (comptime @hasDecl(URLImpl, "init")) return URLImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(URLImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -121,7 +121,7 @@ pub const ImageBitmap = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ImageBitmapImpl, "init") and @hasDecl(ImageBitmapImpl, "initOwn")) @compileError("ImageBitmapImpl defines both init and initOwn");
         if (comptime @hasDecl(ImageBitmapImpl, "init")) return ImageBitmapImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ImageBitmapImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

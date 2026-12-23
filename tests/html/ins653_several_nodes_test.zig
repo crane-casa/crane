@@ -83,6 +83,8 @@ const direct_beside = [_]Case{
     .{ "const [a, b] = parts(); range.setStart(el, 1); range.setEnd(el, 3); el.prepend(a, b); const grown = range.startOffset === 3 && range.endOffset === 5; mine[1].before(b); a.remove(); b.remove(); if (grown && range.startOffset === 1 && range.endOffset === 3) k++; range.selectNodeContents(away);", 4 },
     .{ "const [a, b] = parts(); shadowed.append(a, b); if (is(shadowed, a, b) && a.getRootNode() === shadow) k++; a.remove(); b.remove();", 3 },
     .{ "const p = doc.createElement('p'); p.innerHTML = '<b></b>text'; shadowed.append(p); p.replaceChildren(); if (!p.firstChild && p.getRootNode() === shadow) k++; p.remove();", 3 },
+    // A shadow host, filled by the direct path too (ins653_direct_hosts_test.zig).
+    .{ "const n = doc.createElement('p'), [a] = parts(); const inside = n.attachShadow({ mode: 'open' }).appendChild(doc.createElement('u')); el.append(a, n); if (inside.isConnected && is(el, ...mine, a, n)) k++; n.remove(); a.remove();", 4 },
     .{ "range.setStart(el, 1); range.setEnd(el, 3); el.prepend('t' + i); const grown = range.startOffset === 2 && range.endOffset === 4; el.firstChild.remove(); if (grown && range.startOffset === 1 && range.endOffset === 3) k++; range.selectNodeContents(away);", 2 },
 };
 
@@ -117,8 +119,7 @@ const generic = [_]Case{
     .{ "const p = doc.createElement('p'), q = p.appendChild(doc.createElement('q')), [a] = parts(); el.append(p); try { q.append(a, p); } catch (e) { if (e.name === 'HierarchyRequestError' && a.parentNode === p.parentNode && is(el, ...mine)) k++; }", 2 },
     // One that is under another.
     .{ "const p = doc.createElement('p'), q = p.appendChild(doc.createElement('q')); el.append(p); el.append(p, q); if (is(el, ...mine, p, q) && !p.firstChild) k++; p.remove(); q.remove();", 4 },
-    // A shadow host, a template, a custom element.
-    .{ "const n = doc.createElement('p'), [a] = parts(); const inside = n.attachShadow({ mode: 'open' }).appendChild(doc.createElement('u')); el.append(a, n); if (inside.isConnected) k++; n.remove(); a.remove();", 2 },
+    // A template, a custom element.
     .{ "const n = doc.createElement('template'), [a] = parts(); el.append(a, n); if (is(el, ...mine, a, n)) k++; n.remove(); a.remove();", 2 },
     .{ "const n = doc.createElement('x-several'), [a] = parts(); told.length = 0; el.append(a, n); if (told.join() === 'in') k++; n.remove(); a.remove(); if (told.join() !== 'in,out') k--;", 1 },
     // More children than go in one call; a parent that somebody hears of; and a child whose kind has steps.

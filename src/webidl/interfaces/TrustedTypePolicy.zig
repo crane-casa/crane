@@ -135,7 +135,7 @@ pub const TrustedTypePolicy = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(TrustedTypePolicyImpl, "init") and @hasDecl(TrustedTypePolicyImpl, "initOwn")) @compileError("TrustedTypePolicyImpl defines both init and initOwn");
         if (comptime @hasDecl(TrustedTypePolicyImpl, "init")) return TrustedTypePolicyImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(TrustedTypePolicyImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

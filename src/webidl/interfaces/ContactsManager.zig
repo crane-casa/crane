@@ -113,7 +113,7 @@ pub const ContactsManager = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ContactsManagerImpl, "init") and @hasDecl(ContactsManagerImpl, "initOwn")) @compileError("ContactsManagerImpl defines both init and initOwn");
         if (comptime @hasDecl(ContactsManagerImpl, "init")) return ContactsManagerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ContactsManagerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
