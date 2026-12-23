@@ -103,6 +103,11 @@ test "toggleAttribute and an emptied textContent are direct changes" {
     defer fixture.stop();
     try fixture.expectOk(page_start);
     try expectDirect(&fixture, &direct_toggles);
+    // An observer hears of a toggled attribute, by its name and its old value.
+    try fixture.expectOk("globalThis.watch = new MutationObserver(() => {}); watch.observe(el, { attributes: true, attributeOldValue: true }); 'ok'");
+    try expectDirect(&fixture, &.{
+        .{ "el.toggleAttribute('data-on'); const [record] = watch.takeRecords(); if (record.attributeName === 'data-on' && record.oldValue === (i % 2 ? '' : null)) k++;", 1 },
+    });
 }
 
 test "a value whose text is made by script, or that has none, and a name to lowercase are the generic callback's" {
@@ -111,11 +116,6 @@ test "a value whose text is made by script, or that has none, and a name to lowe
     defer fixture.stop();
     try fixture.expectOk(page_start);
     try expectDirect(&fixture, &generic);
-    // An observer hears of a toggled attribute, by its name and its old value.
-    try fixture.expectOk("globalThis.watch = new MutationObserver(() => {}); watch.observe(el, { attributes: true, attributeOldValue: true }); 'ok'");
-    try expectDirect(&fixture, &.{
-        .{ "el.toggleAttribute('data-on'); const [record] = watch.takeRecords(); if (record.attributeName === 'data-on' && record.oldValue === (i % 2 ? '' : null)) k++;", 0 },
-    });
 }
 
 const property_start =

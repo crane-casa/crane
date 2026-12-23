@@ -49,6 +49,7 @@ const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
+const value_operations = @import("value_operations.zig");
 const dom = @import("dom");
 const CallText = dom.CallText;
 const Short = CallText.Short;
@@ -683,6 +684,51 @@ pub inline fn returnKeptProperty(isolate: *Isolate, info: *const PropertyCallbac
 /// `keepResult` of an interceptor's call.
 pub fn keepPropertyResult(isolate: *Isolate, info: *const PropertyCallbackInfo, bytes: []const u8) void {
     keepAny(isolate, .{ .property = info }, bytes);
+}
+
+/// `bytes`, a text a call into script passes, in the form that call takes it (ffi.KnownValue): the String the agent keeps
+/// of it, or its bytes. A short one is kept from its second time on, as a result is, but for one whose place `before`, the
+/// call's other values, need. Null for a text that is no UTF-8: one with a lone surrogate.
+pub fn known(isolate: *Isolate, bytes: []const u8, before: []const ffi.KnownValue) ?ffi.KnownValue {
+    if (bytes.len -% 1 < longest) {
+        if (existing(isolate) orelse make(isolate)) |caches| {
+            const results = &caches.results;
+            const words = Words.of(bytes);
+            const slot = words.slot();
+            const kept: ffi.KnownValue = .{ .kind = .kept, .length = slot, .of = .{ .kept = results.strings } };
+            if (results.lengths[slot] == bytes.len and words.same(&results.texts[slot], bytes.len)) {
+                protocol_agents.countReadPath(isolate, "result_string_hits");
+                return kept;
+            }
+            if (results.seen[slot] != words.hash or words.hash == 0) {
+                results.seen[slot] = words.hash;
+            } else if (!takesSlot(before, slot)) {
+                const ascii = isAscii(bytes);
+                if (!ascii and value_operations.hasSurrogateCodePoint(bytes)) return null;
+                results.lengths[slot] = 0;
+                if (ffi.v8_ResultStrings_KeepText(results.strings, slot, isolate, bytes.ptr, @intCast(bytes.len), ascii)) {
+                    results.texts[slot] = words.text;
+                    results.lengths[slot] = @intCast(bytes.len);
+                    return kept;
+                }
+            }
+        }
+    }
+    if (bytes.len > std.math.maxInt(c_int)) return null;
+    const ascii = isAscii(bytes);
+    if (!ascii and value_operations.hasSurrogateCodePoint(bytes)) return null;
+    return .{ .kind = if (ascii) .ascii else .utf8, .length = @intCast(bytes.len), .of = .{ .bytes = bytes.ptr } };
+}
+
+/// Whether one of `values` is the kept String in `slot`.
+fn takesSlot(values: []const ffi.KnownValue, slot: Index) bool {
+    for (values) |value| if (value.kind == .kept and value.length == slot) return true;
+    return false;
+}
+
+fn isAscii(bytes: []const u8) bool {
+    for (bytes) |byte| if (byte >= 0x80) return false;
+    return true;
 }
 
 const AnyCall = union(enum) { call: *const FunctionCallbackInfo, property: *const PropertyCallbackInfo };

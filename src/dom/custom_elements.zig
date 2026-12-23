@@ -573,3 +573,14 @@ pub fn hasDefinitions(realm: runtime.Context) bool {
 pub fn enqueueCallback(element: *runtime.Instance, kind: CallbackType, args: CallbackArgs) void {
     (implementation.read().owner orelse return).enqueue_callback(element, kind, args);
 }
+
+/// `enqueueCallback` for a change that a direct writer made (runtime.gc.DeferredTeardown.oweReactions): the writer runs no
+/// script and opened no [CEReactions] scope, so one is opened for the reaction here, and the writer's exit pops it. One call of
+/// a writer makes one change, so there is no scope of its already.
+pub fn oweCallback(element: *runtime.Instance, kind: CallbackType, args: CallbackArgs) void {
+    // Asked for by the writer, before its first store.
+    const queue = @import("refcount_teardown.zig").queueOf(element) orelse invariant.fail(@src(), "a direct writer's agent has its teardown queue");
+    const scope = runtime.CEReactions.begin(element);
+    enqueueCallback(element, kind, args);
+    queue.oweReactions(scope);
+}

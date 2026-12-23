@@ -4858,6 +4858,8 @@ pub fn V8Interface(comptime Interface: type) type {
                         const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
                         if (comptime direct_members.changesListeners(member)) {
                             if (direct_members.answerListener(member, info)) return;
+                        } else if (comptime direct_members.dispatches(member)) {
+                            if (direct_members.answerDispatch(Interface, argumentInterface(Interface, zig_name, 0).?, member, info)) return;
                         } else if (comptime direct_members.isWriter(Interface, member)) {
                             if (direct_members.write(Interface, checked, member, if (has_variadic_param) .any_number else .declared, info)) return;
                         } else return direct_members.answer(Interface, checked, direct_members.ofResult(direct_members.ofArgument(member, FirstArgument), returnsByteString(Interface, zig_name)), info, indirect);
