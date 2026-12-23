@@ -2528,6 +2528,17 @@ pub const JointHistory = struct {
         return current;
     }
 
+    /// The step that `navigationEntries` lists with the id `id`, or null when it
+    /// lists none.
+    pub fn stepOfRecord(self: *JointHistory, id: u64) ?u32 {
+        const top = self.top_navigable orelse return null;
+        for (self.entries.steps.items) |of| {
+            const at_step = self.entryAt(top, of.step) orelse continue;
+            if (id == if (self.stepRecord(of.step)) |record| record.id else at_step.id) return of.step;
+        }
+        return null;
+    }
+
     /// "Get all used history steps", sorted and unique, into `out`.
     pub fn usedSteps(self: *const JointHistory, allocator: Allocator, out: *std.ArrayListUnmanaged(u32)) !void {
         out.clearRetainingCapacity();
@@ -2784,9 +2795,15 @@ pub const JointHistory = struct {
     /// Counted from the step the documents read (`viewStep`), taken as its
     /// used step.
     pub fn stepByDelta(self: *const JointHistory, delta: i64) ?u32 {
+        return self.stepFrom(self.viewStep(), delta);
+    }
+
+    /// The used step `delta` away from the one for `step`, or null when there is
+    /// none.
+    pub fn stepFrom(self: *const JointHistory, step: u32, delta: i64) ?u32 {
         const steps = self.entries.steps.items;
         if (steps.len == 0) return null;
-        const target = @as(i64, @intCast(self.usedIndex(self.viewStep()))) + delta;
+        const target = @as(i64, @intCast(self.usedIndex(step))) + delta;
         if (target < 0 or target >= @as(i64, @intCast(steps.len))) return null;
         return steps[@intCast(target)].step;
     }

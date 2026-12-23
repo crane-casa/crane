@@ -446,6 +446,8 @@ pub const ApplyItem = struct {
             }
         }
 
+        if (self.goesWithADocument()) return .done;
+
         // Step 5: "If checkForCancelation is true, and the result of checking
         // if unloading is canceled given navigablesCrossingDocuments,
         // traversable, targetStep, and userInvolvement is not "continue",
@@ -684,6 +686,35 @@ pub const ApplyItem = struct {
             if (std.mem.indexOfScalar(u64, self.item.waiting_on.items, c.navigable) != null) return true;
         }
         return false;
+    }
+
+    /// Whether all that this traversal or reload changes is in a document that
+    /// something behind it in the queue replaces (`endUnder`).
+    fn goesWithADocument(self: *const ApplyItem) bool {
+        if (self.kind != .traverse and self.kind != .reload) return false;
+        const top = self.navigables.byId(self.top_id) orelse return false;
+        const queue = top.traversal_queue orelse return false;
+        for (queue.items.items) |item| {
+            if (item.run != &run) continue;
+            const other: *const ApplyItem = @fieldParentPtr("item", item);
+            const navigable = self.navigables.byId(switch (other.kind) {
+                .push_replace => other.commit_navigable,
+                .reload => other.reload_navigable,
+                .traverse, .update => continue,
+            }) orelse continue;
+            if (self.isUnder(navigable)) return true;
+        }
+        return false;
+    }
+
+    /// Whether every navigable that this one changes is a descendant of
+    /// `navigable`.
+    fn isUnder(self: *const ApplyItem, navigable: *BrowsingContext) bool {
+        for (self.changes.items) |c| {
+            const bc = self.navigables.byId(c.navigable) orelse continue;
+            if (bc == navigable or !isSelfOrUnder(bc, navigable)) return false;
+        }
+        return self.changes.items.len > 0;
     }
 
     /// Whether this traversal, running or still to run, takes `navigable` to
@@ -1005,6 +1036,7 @@ pub fn reload(navigable: *BrowsingContext, allocator: Allocator, entry_id: u64, 
     const top = navigable.getTop();
     const self = ApplyItem.make(top, allocator, .reload) orelse return;
     self.asked_at = timeOf(top);
+    endUnder(navigable);
     self.ended_navigation = replaceReloads(navigable, .user).ended_navigation;
     dom.form_submission.cancelPlannedNavigationsTo(navigable);
     if (dom.navigables.endNavigationForReload(@ptrCast(navigable))) self.ended_navigation = true;
@@ -1077,6 +1109,7 @@ pub fn finalizeCrossDocument(navigable: *BrowsingContext, allocator: Allocator, 
     const self = ApplyItem.make(top, allocator, .push_replace) orelse return false;
     self.commit_navigable = navigable.id;
     self.commit_id = navigation_id;
+    endUnder(navigable);
     // Out of memory, the queue destroys it unrun - and the caller, told so,
     // commits itself: that destroy must not end the navigation.
     self.commit_ran = true;
@@ -1227,7 +1260,7 @@ pub fn pendingCrossDocumentDelta(top: *BrowsingContext, navigable: ?u64) ?*Apply
 fn crossDocumentDelta(item: *Item, navigable: ?u64) ?*ApplyItem {
     if (item.run != &ApplyItem.run) return null;
     const apply: *ApplyItem = @fieldParentPtr("item", item);
-    if (apply.kind != .traverse or apply.target != .delta or !apply.cross_document_delta) return null;
+    if (apply.kind != .traverse or !apply.cross_document_delta) return null;
     if (navigable) |id| if (apply.delta_navigable != id) return null;
     // Running, it is pending until its cross-document populations have made
     // their documents active (the rules' "target document is not yet
@@ -1249,9 +1282,14 @@ pub fn coalesceDelta(top: *BrowsingContext, pending: *ApplyItem, delta: i32) voi
     const queue = top.traversal_queue orelse return;
     const running = if (queue.running) |item| item == &pending.item else false;
     if (!running) {
-        const sum = pending.target.delta + delta;
-        if (history.stepByDelta(sum) == null) return;
-        pending.target = .{ .delta = sum };
+        switch (pending.target) {
+            .delta => |before| if (history.stepByDelta(before + delta) != null) {
+                pending.target = .{ .delta = before + delta };
+            },
+            .step => |before| if (history.stepFrom(before, delta)) |step| {
+                pending.target = .{ .step = step };
+            },
+        }
         return;
     }
     if (history.stepByDelta(delta) == null) return;
@@ -1316,18 +1354,22 @@ pub const Asker = union(enum) {
 pub fn giveWay(navigable: *BrowsingContext, asker: Asker) void {
     const top = navigable.getTop();
     const queue = top.traversal_queue orelse return;
-    if (navigable == top) {
-        var i: usize = 0;
-        while (i < queue.items.items.len) {
-            const item = queue.items.items[i];
-            if (givesWay(item, asker)) {
-                _ = queue.items.orderedRemove(i);
-                replace(item);
-            } else i += 1;
-        }
-    }
+    if (navigable == top) giveWayQueued(queue, asker);
     const item = queue.running orelse return;
     if (givesWay(item, asker)) giveUp(queue, navigable, item);
+}
+
+/// The traversals and the reloads that wait in `queue` and give way to what
+/// `asker` asks for are not run.
+fn giveWayQueued(queue: *TraversalQueue, asker: Asker) void {
+    var i: usize = 0;
+    while (i < queue.items.items.len) {
+        const item = queue.items.items[i];
+        if (givesWay(item, asker)) {
+            _ = queue.items.orderedRemove(i);
+            replace(item);
+        } else i += 1;
+    }
 }
 
 /// Whether `item` is a traversal or a reload that gives way to what `asker` asks
@@ -1384,6 +1426,112 @@ fn giveUp(queue: *TraversalQueue, navigable: *BrowsingContext, item: *Item) void
     if (alone) {
         TraversalQueue.completeById(queue.navigables, top.id, item.token);
     } else TraversalQueue.populationEnded(queue.navigables, top.id, item.token, navigable.id);
+}
+
+/// The running traversal or reload `item` ends, whatever it changes: the history
+/// stays at its step, unless one of its pages is there already. Then the others'
+/// navigables stay on the entries that they display.
+fn abandon(queue: *TraversalQueue, top: *BrowsingContext, item: *Item) void {
+    const self: *ApplyItem = @fieldParentPtr("item", item);
+    if (item.in_run) {
+        self.gave_way = true;
+        self.replaced = true;
+        return;
+    }
+    if (self.phase != .changes) return;
+    const partly = for (self.changes.items) |c| {
+        if (self.mustWait(c.navigable)) break true;
+    } else false;
+    if (partly) {
+        // The item goes on, from the service, once the last of them has ended.
+        for (0..self.changes.items.len) |i| {
+            if (self.navigables.byId(self.changes.items[i].navigable)) |bc| giveUp(queue, bc, item);
+        }
+        return;
+    }
+    self.replaced = true;
+    if (top.joint_history) |history| history.abandonApply(item.token);
+    for (self.changes.items) |*c| {
+        c.given_up = true;
+        const bc = self.navigables.byId(c.navigable) orelse continue;
+        const integration = dom.navigables.integrationOf(@ptrCast(bc)) orelse continue;
+        if (integration.ongoing_navigation == .traversal) integration.clearOngoingNavigation();
+    }
+    TraversalQueue.completeById(queue.navigables, top.id, item.token);
+}
+
+/// `navigable`'s document is about to go, for another page of it is there or it is
+/// loaded again: the traversal or the reload that runs for its frames alone ends.
+///
+/// STATED DEVIATION ([ruling str652-66]; docs/deviations.md; GitHub #983): HTML
+/// finalizes a cross-document navigation on the traversal queue, behind the
+/// traversal that runs, and that waits for each of its pages (steps 12 to 14): a
+/// tab whose frame went back to a page that did not answer never left. In Chrome
+/// 160 and Firefox 162 the tab's page is shown when it has come, and the frame's
+/// Back goes with the page that the frame is in: the new entry comes after the step
+/// that was shown before it.
+fn endUnder(navigable: *BrowsingContext) void {
+    const top = navigable.getTop();
+    const queue = top.traversal_queue orelse return;
+    const item = queue.running orelse return;
+    if (item.run != &ApplyItem.run) return;
+    const apply: *ApplyItem = @fieldParentPtr("item", item);
+    if ((apply.kind == .traverse or apply.kind == .reload) and apply.isUnder(navigable)) abandon(queue, top, item);
+}
+
+/// The step that `top`'s history is on its way to: the last traversal's that runs
+/// or waits. Null with none.
+pub fn stepOnItsWay(top: *BrowsingContext) ?u32 {
+    const queue = top.traversal_queue orelse return null;
+    const history = top.joint_history orelse return null;
+    var on_its_way: ?u32 = null;
+    if (queue.running) |item| on_its_way = targetOf(item, history, history.viewStep());
+    for (queue.items.items) |item| on_its_way = targetOf(item, history, on_its_way orelse history.viewStep()) orelse on_its_way;
+    return on_its_way;
+}
+
+/// The step that `item`, a traversal, goes to from `step`.
+fn targetOf(item: *Item, history: *JointHistory, step: u32) ?u32 {
+    if (item.run != &ApplyItem.run) return null;
+    const apply: *ApplyItem = @fieldParentPtr("item", item);
+    if (apply.kind != .traverse or apply.gave_way) return null;
+    if (apply.phase != .start) return apply.target_step;
+    return switch (apply.target) {
+        .delta => |delta| history.stepFrom(step, delta),
+        .step => |target| history.usedStepAtOrBefore(target),
+    };
+}
+
+/// The browser's own side goes to the step `step` of `top`'s history: its Back and
+/// Forward, and an entry picked from its list. Whatever is on its way in the tab
+/// ends, its frames' too, so only what that step has is loaded, and nothing is
+/// waited for (GitHub #984): Chrome's NavigationController has one pending entry,
+/// and a new one takes its place. HTML adds each press to the queue, and each
+/// loads its page there. When the history is at the step, that is all.
+pub fn goToStep(top: *BrowsingContext, allocator: Allocator, step: u32) void {
+    var ended: std.ArrayListUnmanaged(u64) = .empty;
+    defer ended.deinit(allocator);
+    if (top.traversal_queue) |queue| {
+        giveWayQueued(queue, .user);
+        if (queue.running) |item| if (givesWay(item, .user)) {
+            const self: *ApplyItem = @fieldParentPtr("item", item);
+            for (self.changes.items) |c| ended.append(allocator, c.navigable) catch {};
+            abandon(queue, top, item);
+        };
+    }
+    const history = top.joint_history orelse return;
+    if (history.usedStepAtOrBefore(history.viewStep()) != step) {
+        return traverse(top, allocator, .{ .step = step }, .{
+            .cross_document_delta = changesDocument(top, history, step),
+            .delta_navigable = top.id,
+            .browser_ui = true,
+        });
+    }
+    // The tab stays: an address or a reload whose page is on its way ends too.
+    const stopped = dom.navigables.endNavigationForReload(@ptrCast(top));
+    if (stopped and std.mem.indexOfScalar(u64, ended.items, top.id) == null) ended.append(allocator, top.id) catch {};
+    const navigables = top.navigables orelse return;
+    for (ended.items) |id| if (navigables.byId(id)) |bc| dom.navigables.reloadEnded(@ptrCast(bc), true);
 }
 
 /// `item`, taken off its queue unrun, is destroyed: something else has taken its
