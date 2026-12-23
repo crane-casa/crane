@@ -5585,6 +5585,8 @@ pub extern fn v8_Context_IsCodeGenerationFromStringsAllowed(context: *Context) b
 /// handles are created. On V8 upgrade,
 /// remove address translation at >= 13.3 and separately recheck realm fallback.
 pub extern fn v8_WebAssembly_InstallAddressDescriptors(isolate: *Isolate, context: *Context) void;
+/// Whether the context's first use of WebAssembly has made its adapters (for tests).
+pub extern fn v8_Debug_WebAssemblyAdaptersMade(isolate: *Isolate, context: *Context) bool;
 // ---- end lane: wasmh ----
 // ---- lane: csp2 ----
 /// The top frame of the current stack trace (StackTrace::CurrentStackTrace,

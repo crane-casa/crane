@@ -11576,14 +11576,20 @@ enum CraneContextSlot : int {
     /// script still holds (v8_Context_KeepEndedOrigin): a String whose
     /// characters are the host's bytes, or true for every origin.
     kEndedOriginIndex,
+    /// The realm's WebAssembly record, two Arrays the WebAssembly JS API
+    /// adaptation reads and writes (wasmRecordOf): what it is made from, until
+    /// the realm first needs it, and the originals it keeps from then on.
+    kWasmPreparationIndex,
+    kWasmIntrinsicsIndex,
     /// The first of the realm's prepared objects, one slot an interface to the
     /// array's end (v8_FunctionTemplate_NewWrapper): THE LAST USER, whose
     /// slots grow. Any other goes above it.
     kPreparedObjectsIndex,
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
-                  kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kPreparedObjectsIndex == 6,
-              "a context's embedder-data slots are 1..5, one user each, and the prepared objects from 6");
+                  kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kWasmPreparationIndex == 6 &&
+                  kWasmIntrinsicsIndex == 7 && kPreparedObjectsIndex == 8,
+              "a context's embedder-data slots are 1..7, one user each, and the prepared objects from 8");
 
 // Get the raw internal address of a context (for stable identity)
 // Returns a unique identifier for the context that stays constant across Global/Local conversions
@@ -27502,12 +27508,15 @@ bool v8_Context_IsCodeGenerationFromStringsAllowed(Global<Context>* context) {
 // "resolves through the promising realm's intrinsics": the evidence).
 extern "C" {
 
-static Local<Private> wasmIntrinsicPrototypesKey(Isolate* isolate) {
-    return Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane.wasm.intrinsicPrototypes"));
-}
-
-static Local<Private> wasmPreparationKey(Isolate* isolate) {
-    return Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane.wasm.preparation"));
+/// A realm's WebAssembly record is the realm's own: one of its two parts,
+/// undefined before it is set. It is in the context's embedder data because
+/// that goes with the context. A property of Context::Global() does not: that
+/// object is the WindowProxy, and a property set or read through it is the
+/// global object's of the document shown now (LookupIterator::GetStoreTarget,
+/// src/objects/lookup-inl.h:395 at 15.7.112.43).
+static Local<Value> wasmRecordOf(Isolate* isolate, Local<Context> context, CraneContextSlot part) {
+    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(part)) return Undefined(isolate);
+    return context->GetEmbedderDataV2(part).As<Value>();
 }
 
 // Only traced references are retained before first use. The private constructor
@@ -27707,8 +27716,7 @@ static MaybeLocal<Value> wasmConstructorPrototype(Isolate* isolate, Local<Contex
     Local<Context> target_realm;
     if (!constructorFunctionRealm(isolate, new_target).ToLocal(&target_realm)) return {};
     if (!ensureWasmAdapters(target_realm)) return {};
-    Local<Value> intrinsics;
-    if (!target_realm->Global()->GetPrivate(target_realm, wasmIntrinsicPrototypesKey(isolate)).ToLocal(&intrinsics)) return {};
+    Local<Value> intrinsics = wasmRecordOf(isolate, target_realm, kWasmIntrinsicsIndex);
     if (!intrinsics->IsArray()) {
         isolate->ThrowException(Exception::TypeError(
             String::NewFromUtf8Literal(isolate, "WebAssembly constructor realm is not initialized")));
@@ -27872,7 +27880,7 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
         Integer::New(isolate, fast_script->GetUnboundScript()->ScriptId()), replacements[0], replacements[2]};
     Local<Array> intrinsics = Array::New(isolate, intrinsic_values, 12);
     if (!intrinsics->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return false;
-    if (!context->Global()->SetPrivate(context, wasmIntrinsicPrototypesKey(isolate), intrinsics).FromMaybe(false)) return false;
+    context->SetEmbedderDataV2(kWasmIntrinsicsIndex, intrinsics);
     for (uint32_t i = 0; i < 6; ++i) {
         // A received Module/Memory can expose its prototype before namespace
         // access. Leave its lazy constructor alone: its getter returns the
@@ -27933,15 +27941,14 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
 
 static bool ensureWasmAdapters(Local<Context> context) {
     Isolate* isolate = Isolate::GetCurrent();  // V8 >= 14: no Context::GetIsolate (98282b9b8fa); a callback runs on its isolate
-    Local<Value> intrinsics, preparation;
-    if (!context->Global()->GetPrivate(context, wasmIntrinsicPrototypesKey(isolate)).ToLocal(&intrinsics)) return false;
-    if (intrinsics->IsArray()) return true;
-    if (!context->Global()->GetPrivate(context, wasmPreparationKey(isolate)).ToLocal(&preparation)) return false;
+    if (wasmRecordOf(isolate, context, kWasmIntrinsicsIndex)->IsArray()) return true;
+    Local<Value> preparation = wasmRecordOf(isolate, context, kWasmPreparationIndex);
     // Unprepared contexts retain the caller's existing missing-intrinsics
     // check. Do not recreate a deleted or overwritten public namespace.
     if (!preparation->IsArray()) return true;
     if (!initializeWasmAdapters(context, preparation.As<Array>())) return false;
-    return context->Global()->DeletePrivate(context, wasmPreparationKey(isolate)).FromMaybe(false);
+    context->SetEmbedderDataV2(kWasmPreparationIndex, Undefined(isolate));
+    return true;
 }
 
 static void WasmNamespaceGet(Local<Name>, const PropertyCallbackInfo<Value>& info) {
@@ -27964,8 +27971,8 @@ static void WasmPrototypeConstructorGet(const PropertyCallbackInfo<Value>& info,
     if (!preparation->GetCreationContext(isolate).ToLocal(&context)) return;
     Context::Scope context_scope(context);
     if (!ensureWasmAdapters(context)) return;
-    Local<Value> intrinsics, constructor;
-    if (!context->Global()->GetPrivate(context, wasmIntrinsicPrototypesKey(isolate)).ToLocal(&intrinsics) || !intrinsics->IsArray()) return;
+    Local<Value> intrinsics = wasmRecordOf(isolate, context, kWasmIntrinsicsIndex), constructor;
+    if (!intrinsics->IsArray()) return;
     if (intrinsics.As<Array>()->Get(context, intrinsic_index).ToLocal(&constructor)) info.GetReturnValue().Set(constructor);
 }
 
@@ -27975,6 +27982,13 @@ static void WasmModuleConstructorGet(Local<Name>, const PropertyCallbackInfo<Val
 
 static void WasmMemoryConstructorGet(Local<Name>, const PropertyCallbackInfo<Value>& info) {
     WasmPrototypeConstructorGet(info, 11);
+}
+
+/// Whether `context`'s adapters have been made, which its first use of the
+/// namespace does (for tests: nothing asks that must not make them).
+bool v8_Debug_WebAssemblyAdaptersMade(Isolate* isolate, Global<Context>* context) {
+    HandleScope handle_scope(isolate);
+    return wasmRecordOf(isolate, context->Get(isolate), kWasmIntrinsicsIndex)->IsArray();
 }
 
 /// Prepare once before script in every Window, worker, worklet and ShadowRealm.
@@ -28021,8 +28035,8 @@ void v8_WebAssembly_InstallAddressDescriptors(Isolate* isolate, Global<Context>*
         !get(global, "Array", &array) || !get(array, "prototype", &array_prototype) ||
         !get(array_prototype, "slice", &values[kWasmSlice])) return;
     Local<Array> preparation = Array::New(isolate, values, kWasmPreparationSize);
-    if (!preparation->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false) ||
-        !global->SetPrivate(context, wasmPreparationKey(isolate), preparation).FromMaybe(false)) return;
+    if (!preparation->SetIntegrityLevel(context, IntegrityLevel::kFrozen).FromMaybe(false)) return;
+    context->SetEmbedderDataV2(kWasmPreparationIndex, preparation);
     // A native Module or shared Memory can arrive by structured clone before
     // this realm reads WebAssembly (V8 13.1.203 value-serializer.cc:654-658).
     // These are the only cloneable native Wasm object types. Their constructor
@@ -28071,8 +28085,8 @@ bool v8_Isolate_RunningScriptLocation(Isolate* isolate, char** url, size_t* url_
     if (frame.IsEmpty()) return false;
     Local<Context> context = isolate->GetCurrentContext();
     Local<Value> intrinsics, script_id;
-    if (!context.IsEmpty() &&
-        context->Global()->GetPrivate(context, wasmIntrinsicPrototypesKey(isolate)).ToLocal(&intrinsics) && intrinsics->IsArray() &&
+    if (!context.IsEmpty()) intrinsics = wasmRecordOf(isolate, context, kWasmIntrinsicsIndex);
+    if (!intrinsics.IsEmpty() && intrinsics->IsArray() &&
         intrinsics.As<Array>()->Get(context, 9).ToLocal(&script_id) && script_id->IsInt32() &&
         frame->GetScriptId() == script_id.As<Int32>()->Value()) {
         // Usually just the constructor frame precedes the caller. Capture
