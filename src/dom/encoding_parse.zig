@@ -107,7 +107,7 @@ pub fn parseAndSerializeAgainst(allocator: std.mem.Allocator, of: *runtime.Insta
 }
 
 /// The document of `object` when that is a node (a Document its own), null for any other object.
-fn nodeDocumentOf(object: *runtime.Instance) ?*runtime.Instance {
+pub fn nodeDocumentOf(object: *runtime.Instance) ?*runtime.Instance {
     const node = @import("instance_bridge.zig").getNodeBase(object) orelse return null;
     return if (node.node_type == @TypeOf(node.*).DOCUMENT_NODE) object else node.documentInstance();
 }

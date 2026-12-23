@@ -74,9 +74,10 @@ pub const ParseContext = struct {
 pub fn inlineParseContext(element: *runtime.Instance, allocator: Allocator, quirks: bool, text: []const u8) Allocator.Error!ParseContext {
     var result: ParseContext = .{ .parse = .{ .allocator = allocator, .quirks = quirks }, .look = .at(text) };
     if (!lookMayHaveResources(&result.look.?)) return result;
-    // `baseURI`, borrowed: the source has a copy.
-    const node = instance_bridge.getNodeBase(element);
-    const document = if (node) |base| base.documentInstance() else null;
+    // `baseURI`, borrowed: the source has a copy. What script gives as a text outside any element - a FontFace's source, a
+    // registered property's initial value, CSSStyleValue.parse() - comes with the document itself, whose node document is
+    // null in its own state.
+    const document = @import("../encoding_parse.zig").nodeDocumentOf(element);
     const base = if (document) |known| @import("../document_internals.zig").documentBaseURL(known) orelse "" else "";
     const engine = if (document) |known| hooks.engineOf(known) else null;
     const source = if (engine) |its| try its.inlineSource(allocator, base) else try css.style_values.ResourceSource.create(allocator, .{ .base_url = base });
