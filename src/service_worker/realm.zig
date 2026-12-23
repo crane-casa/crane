@@ -1722,10 +1722,21 @@ pub fn register(container: *runtime.Instance, script_url: []const u8, options: R
         .worker_type = options.worker_type,
         .update_via_cache = options.update_via_cache,
         .client = .{ .environment = environment.id, .promise = made.id, .fetch_client = try fetchClientOf(realm, environment.manager) },
-        .referrer = environment.creation_url,
+        .referrer = referrerOf(realm, environment.creation_url),
+        .origin = environment.origin,
     });
     // 8. Return p.
     return made.promise.take();
+}
+
+/// The referrer of a job of `realm`'s client: its creation URL, or for a document that has no address of its own, `srcdoc`, the one that a
+/// request of it names (Fetch "determine request's referrer": its container's). Borrowed.
+fn referrerOf(realm: runtime.Context, creation_url: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, creation_url, "about:")) return creation_url;
+    const global = globalOf(realm) orelse return creation_url;
+    const settings = dom.global_settings.of(global) orelse return creation_url;
+    const source_of = settings.referrer_source orelse return creation_url;
+    return source_of(global) orelse creation_url;
 }
 
 /// Would a request for the service worker script `url` (serialized), with
@@ -1867,7 +1878,8 @@ pub fn update(registration: *runtime.Instance, data: *const objects.Registration
         .worker_type = target.worker_type,
         .update_via_cache = target.update_via_cache,
         .client = .{ .environment = environment.id, .promise = made.id, .fetch_client = try fetchClientOf(realm, environment.manager) },
-        .referrer = environment.creation_url,
+        .referrer = referrerOf(realm, environment.creation_url),
+        .origin = environment.origin,
     });
     return made.promise.take();
 }
