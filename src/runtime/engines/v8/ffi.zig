@@ -5817,6 +5817,8 @@ pub extern fn v8_Inspector_StackTrace(inspector: *Inspector, max_frames: c_uint,
 /// `state` (BORROWED for the call): V8Inspector::connect's savedState,
 /// inspector_json.session_state or one of v8_InspectorSession_State.
 pub extern fn v8_InspectorSession_New(inspector: *Inspector, group: c_int, send: InspectorSend, host: ?*anyopaque, state: [*]const u8, state_length: usize) ?*InspectorSession;
+/// The host lets go of `session`: nothing more reaches its `host` from here. Callable inside a command of the session's own, in
+/// the loop a pause runs; V8's session goes when that command is over.
 pub extern fn v8_InspectorSession_Delete(session: ?*InspectorSession) void;
 /// The session's state (V8InspectorSession::state()), handed to `sink`
 /// (BORROWED for the call).
