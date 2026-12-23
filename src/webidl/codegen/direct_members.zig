@@ -825,6 +825,30 @@ test "an operation that makes an object is a direct member of its own kind: a [N
     try check("Box", &.{}, &.{op}, &.{.{ .definer = "Box", .member = "make", .makes = true }}, Typed{ .answer = "" });
 }
 
+test "an operation that makes a walker is a direct member: after a node, with an optional number and what a call may leave out" {
+    var made = [_]types.ExtendedAttribute{.{ .name = "NewObject" }};
+    const root: types.Argument = .{ .name = "root", .idlType = .{ .type = "Node" } };
+    const shows: types.Argument = .{ .name = "whatToShow", .idlType = .{ .type = "unsigned long" }, .optional = true };
+    const filter: types.Argument = .{ .name = "filter", .idlType = .{ .type = "NodeFilter", .nullable = true }, .optional = true };
+    var whole = [_]types.Argument{ root, shows, filter };
+    for ([_][]const u8{ "TreeWalker", "NodeIterator" }) |name| {
+        const walker: types.IDLType = .{ .type = name };
+        const op: types.Operation = .{ .name = "walk", .idlType = walker, .extAttrs = &made, .arguments = &whole };
+        try testing.expectEqual(@as(?[]const u8, null), makerRefusal(op, 1));
+        try testing.expect(makerRefusal(op, 2) != null);
+        try check("Box", &.{}, &.{op}, &.{.{ .definer = "Box", .member = "walk", .makes = true }}, Typed{ .answer = "" });
+        var no_number = [_]types.Argument{ root, filter };
+        var required = [_]types.Argument{ root, .{ .name = "n", .idlType = .{ .type = "unsigned long" } } };
+        var signed = [_]types.Argument{ root, .{ .name = "n", .idlType = .{ .type = "long" }, .optional = true } };
+        var maybe_node = [_]types.Argument{ .{ .name = "root", .idlType = .{ .type = "Node", .nullable = true } }, shows, filter };
+        var more = [_]types.Argument{ root, shows, .{ .name = "f", .idlType = .{ .type = "NodeFilter" } } };
+        for ([_][]types.Argument{ &no_number, &required, &signed, &maybe_node, &more, whole[0..1], whole[1..] }) |arguments|
+            try testing.expect(makerRefusal(.{ .name = "walk", .idlType = walker, .extAttrs = &made, .arguments = arguments }, 1) != null);
+    }
+    // A node is no walker: it takes no number.
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Node" }, .extAttrs = &made, .arguments = &whole }, 1) != null);
+}
+
 test "an entry is checked against its definer's own member, and one that names none is no error" {
     const attributes = [_]types.Attribute{
         .{ .name = "nodeType", .idlType = .{ .type = "unsigned short" }, .readonly = true },
