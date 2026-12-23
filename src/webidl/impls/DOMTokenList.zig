@@ -242,6 +242,14 @@ fn supportedTokens(element: *runtime.Instance, local_name: []const u8) ?[]const 
     // link-type feature, not implied by token syntax.
     if (std.mem.eql(u8, local_name, "rel") and element.stateAs(interfaces.HTMLLinkElement.State) != null)
         return &.{ "stylesheet", "preload", "modulepreload", "prefetch", "expect" };
+    // HTML 4.6.1 and 4.10.3, SVG 2 16.4.1: of the link types allowed on
+    // these, those that change how the hyperlink is followed or the form
+    // submitted (HTMLIFrameElement's followHyperlink, html.forms.targetPolicy).
+    if (std.mem.eql(u8, local_name, "rel") and
+        (element.stateAs(interfaces.HTMLAnchorElement.State) != null or
+            element.stateAs(interfaces.HTMLAreaElement.State) != null or
+            element.stateAs(interfaces.HTMLFormElement.State) != null or
+            element.stateAs(interfaces.SVGAElement.State) != null)) return &.{ "noreferrer", "noopener", "opener" };
     // HTML 4.8.5: the sandbox attribute's supported tokens are its
     // allowed values the user agent supports.
     if (std.mem.eql(u8, local_name, "sandbox") and element.stateAs(interfaces.HTMLIFrameElement.State) != null)
