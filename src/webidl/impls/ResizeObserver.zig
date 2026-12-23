@@ -260,6 +260,15 @@ pub fn call_constructor(instance: *runtime.Instance, callback: callbacks.ResizeO
     getInternal(instance).callback = callback.keepTraced();
 }
 
+/// `new ResizeObserver(callback)`, answered from the call's own words
+/// (engines/v8 direct_members.zig `tryConstruct`): what `call_constructor`
+/// makes for it.
+pub fn direct_constructor(realm: runtime.Context, callback: callbacks.ResizeObserverCallback) error{AskGeneric}!*runtime.Instance {
+    const instance = ResizeObserver.init(realm.allocator, realm) catch return error.AskGeneric;
+    getInternal(instance).callback = callback.keepTraced();
+    return instance;
+}
+
 /// observe(target, options)
 pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, options: webidl.Opt(dictionaries.ResizeObserverOptions)) anyerror!void {
     const internal = getInternal(instance);
