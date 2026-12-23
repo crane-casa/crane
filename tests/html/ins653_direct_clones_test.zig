@@ -3,8 +3,9 @@
 //! `tryAnswerMade`; Node's `clonePlain`): no exception text, no reaction scope, no arguments converted. The copy and its wrapper
 //! are the generic callback's own.
 //!
-//! The first test counts that it engaged, once a call; the second that it did not where somebody is told, where the standard
-//! throws, and for an argument that must be converted; the third that the copies are freed when script drops them.
+//! The first test counts that it engaged, once a call but for the few that find something owed; the second that it did not
+//! where somebody is told, where the standard throws, and for an argument that must be converted; the third that the copies
+//! are freed when script drops them.
 const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");
@@ -59,7 +60,9 @@ test "a clone that nobody is told of is made by the direct path, once a call" {
         const before = try fixture.counter("direct_makes");
         try fixture.expectOk(comptime loopOf(case.make ++ " k++;"));
         const calls = try fixture.counter("direct_makes") - before;
-        if (calls != 100) {
+        // A call that finds the agent owing something at its return - what a collection found dead, a report of its memory -
+        // leaves the copy to the generic callback, whose end pays (runtime.gc DeferredTeardown.owesHere).
+        if (calls < 90 or calls > 100) {
             std.debug.print("{d} direct clones, not 100: {s}\n", .{ calls, case.make });
             failed = true;
         }
