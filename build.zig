@@ -2724,6 +2724,11 @@ const ModuleConfig = struct {
     /// (engine_build.ProductStartup; GitHub #211).
     startup_data: *std.Build.Module,
     optimize: std.builtin.OptimizeMode,
+    /// The mode every Crane module of the graph is compiled in, where that is
+    /// not its program's root's: the bug-finding runner's, Debug modules under
+    /// a ReleaseSafe root (`runnerGraph`). Null: a module names no mode and
+    /// takes its root's.
+    module_mode: ?std.builtin.OptimizeMode = null,
     build_options: *std.Build.Step.Options,
     /// `build_options` as ONE module, which every module that imports it
     /// shares: Zig refuses a compilation that reaches one file through two
@@ -2822,6 +2827,16 @@ fn graphModule(b: *std.Build, public: bool, name: []const u8, options: std.Build
     return if (public) b.addModule(name, options) else b.createModule(options);
 }
 
+/// Whether `module` is rooted at a file of this build under src/: one of
+/// Crane's own, not a program's root, an options module, a translate-c output
+/// or a dependency's.
+fn isCraneModule(b: *std.Build, module: *const std.Build.Module) bool {
+    return switch (module.root_source_file orelse return false) {
+        .src_path => |p| p.owner == b and std.mem.startsWith(u8, p.sub_path, "src/"),
+        else => false,
+    };
+}
+
 /// Give every module reachable from `roots` through imports the import
 /// `name` of `module` (queue 273: every Crane module imports `invariant`, and
 /// `sorting` since GitHub #302).
@@ -2840,12 +2855,7 @@ fn importInEveryModule(b: *std.Build, roots: []const *std.Build.Module, name: []
         const entry = seen.getOrPut(arena, m) catch @panic("OOM");
         if (entry.found_existing) continue;
         stack.appendSlice(arena, m.import_table.values()) catch @panic("OOM");
-        const root = m.root_source_file orelse continue;
-        const in_src = switch (root) {
-            .src_path => |p| p.owner == b and std.mem.startsWith(u8, p.sub_path, "src/"),
-            else => false,
-        };
-        if (!in_src) continue;
+        if (!isCraneModule(b, m)) continue;
         if (m.import_table.get(name)) |existing| {
             // A module of two graphs would import two copies of one file
             // in a compile that reaches both.
@@ -3334,7 +3344,13 @@ pub fn build(b: *std.Build) void {
     );
     const optimize_given = b.user_input_options.contains("optimize") or b.graph.release_mode != .off;
     const production_build = runner_build_mode.runnerBuild(.production, runner_release, runner_optimize_option, optimize, optimize_given);
-    const bug_finding_build = runner_build_mode.runnerBuild(.bug_finding, runner_release, runner_optimize_option, optimize, optimize_given);
+    const bug_finding_build = build: {
+        var made = runner_build_mode.runnerBuild(.bug_finding, runner_release, runner_optimize_option, optimize, optimize_given);
+        // With the kit's system library a runner is built on the shared graph
+        // (runnerGraph), whose modules take their root's mode.
+        if (system_library) made.modes.crane_modules = made.modes.root;
+        break :build made;
+    };
     // gc_bench keeps the runner rule it was built with: the bug-finding
     // root's mode, or the release build under -Dwpt-runner-release.
     const gc_bench_modes = if (runner_release) |release| runner_build_mode.releaseRunner(release) else bug_finding_build.modes;
@@ -6019,8 +6035,8 @@ pub fn build(b: *std.Build) void {
     // `-Dwpt-runner-optimize=Debug` for both): its timings are bars beside the
     // runner's pages, and a Debug gc_bench measures a different engine - at -O0
     // the engine adapter's inlined C++ helpers were 45% of an indexed read
-    // (tmp/plans/lane-idxfast-handoff.md). Its Crane modules and C libraries
-    // are -Doptimize's, as the runner's modules are.
+    // (tmp/plans/lane-idxfast-handoff.md). Its Crane modules take its root's
+    // mode, and its C libraries are -Doptimize's.
     const gc_bench_exe = b.addExecutable(.{
         .name = "gc_bench",
         .root_module = b.createModule(.{
@@ -8440,16 +8456,18 @@ pub fn build(b: *std.Build) void {
     // bug-finding runner carries `.full` everywhere, every kit C library
     // included, and the runtime it calls.
     const checked_builds = [_]CheckedBuild{
-        .{ .exe = wpt_runner_exe.exe, .root = .root(production_build.modes), .c = production_c, .lto = production_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = production_build.modes.engine_headers_checked, .step = wpt_runner_step },
-        .{ .exe = bug_finding_runner.exe, .root = .root(bug_finding_build.modes), .c = bug_finding_c, .lto = bug_finding_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = bug_finding_build.modes.engine_headers_checked, .step = bug_finding_step },
+        .{ .exe = wpt_runner_exe.exe, .root = .root(production_build.modes), .c = production_c, .lto = production_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = production_build.modes.engine_headers_checked, .crane_modules = ownModuleMode(production_build.modes, system_library), .step = wpt_runner_step },
+        .{ .exe = bug_finding_runner.exe, .root = .root(bug_finding_build.modes), .c = bug_finding_c, .lto = bug_finding_build.modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = bug_finding_build.modes.engine_headers_checked, .crane_modules = ownModuleMode(bug_finding_build.modes, system_library), .step = bug_finding_step },
         // The release crane, Crane as it ships, on the production graph in
         // its modes (lane norepl1: the binary the merge smoke proves).
-        .{ .exe = crane_release_exe, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_release_modes.engine_headers_checked, .step = crane_release_step },
+        .{ .exe = crane_release_exe, .root = .root(crane_release_modes), .c = production_c, .lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_release_modes.engine_headers_checked, .crane_modules = ownModuleMode(crane_release_modes, system_library), .step = crane_release_step },
         // The library as it is developed against, and as it ships
         // (libcrane.a), the second on the release crane's graph.
-        .{ .name = "libcrane.a (crane-lib)", .exe = crane_lib, .root = shared_c, .c = shared_c, .lto = null, .engine_headers_checked = true, .step = null },
-        .{ .name = "libcrane.a (crane-lib-release)", .exe = crane_lib_release, .root = .root(crane_lib_release_modes), .c = production_c, .lto = crane_lib_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_lib_release_modes.engine_headers_checked, .step = null },
-        .{ .exe = gc_bench_exe, .root = .root(gc_bench_modes), .c = shared_c, .lto = gc_bench_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = gc_bench_modes.engine_headers_checked, .step = null },
+        .{ .name = "libcrane.a (crane-lib)", .exe = crane_lib, .root = shared_c, .c = shared_c, .lto = null, .engine_headers_checked = true, .crane_modules = optimize, .step = null },
+        .{ .name = "libcrane.a (crane-lib-release)", .exe = crane_lib_release, .root = .root(crane_lib_release_modes), .c = production_c, .lto = crane_lib_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = crane_lib_release_modes.engine_headers_checked, .crane_modules = ownModuleMode(crane_lib_release_modes, system_library), .step = null },
+        // gc_bench is built on the shared graph, and its modules take its
+        // root's mode: it measures, and Crane's Debug checks are not measured.
+        .{ .exe = gc_bench_exe, .root = .root(gc_bench_modes), .c = shared_c, .lto = gc_bench_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result)), .engine_headers_checked = gc_bench_modes.engine_headers_checked, .crane_modules = null, .step = null },
     };
     checkLinkedC(b, &engine, &checked_builds);
     // And once built, each of the three binaries is read back: its symbol
@@ -8603,6 +8621,10 @@ const CheckedBuild = struct {
     c: CModes,
     lto: ?std.zig.LtoMode,
     engine_headers_checked: bool,
+    /// The mode of its Crane modules; null for a program built on the shared
+    /// graph under a root of another mode: its modules take the root's, all but
+    /// the two that name -Doptimize's themselves (webcrypto, eventsource).
+    crane_modules: ?std.builtin.OptimizeMode,
     step: ?*std.Build.Step,
 
     fn label(self: CheckedBuild) []const u8 {
@@ -8613,6 +8635,13 @@ const CheckedBuild = struct {
         return runner_build_mode.needsUbsanRuntimeFor(self.root.optimize, self.root.sanitize_c, self.c.optimize, self.c.sanitize_c);
     }
 };
+
+/// The mode of the Crane modules of a build with a graph of its own; null with
+/// the kit's system library, where every build is on the shared graph
+/// (`runnerGraph`, `CheckedBuild.crane_modules`).
+fn ownModuleMode(modes: runner_build_mode.RunnerModes, system_library: bool) ?std.builtin.OptimizeMode {
+    return if (system_library) null else modes.crane_modules;
+}
 
 /// A build of Crane as the engine adapter's sanitizer tests see it
 /// (`Engine.addSanitizerTestPrograms`): its root's mode and C sanitizer, and
@@ -8637,8 +8666,9 @@ fn engineRequest(modes: runner_build_mode.RunnerModes) engine_build.LinkRequest 
 /// (build_mode.zig checkCLibraries): its root, and every C library it links,
 /// in its modes' mode and C sanitizer; Zig's UBSan runtime linked exactly
 /// when they need it; the executable optimized at link time as they say
-/// (checkLinkTimeOptimization); and the engine's own header code compiled with
-/// the C sanitizer's checks, or without, as they say (checkEngineHeaders). What a build links is found from its executable: every
+/// (checkLinkTimeOptimization); the engine's own header code compiled with
+/// the C sanitizer's checks, or without, as they say (checkEngineHeaders); and
+/// Crane's own modules in the mode they say (checkCraneModules). What a build links is found from its executable: every
 /// library artifact reachable through the link entries of the modules in its
 /// graph, and of those libraries in turn (what the kit's network library
 /// links). A kit library whose sanitizer is its own in every mode is held
@@ -8649,6 +8679,7 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
     var runtimes: std.ArrayList(runner_build_mode.LinkedUbsanRuntime) = .empty;
     var executables: std.ArrayList(runner_build_mode.LinkedExecutable) = .empty;
     var engine_headers: std.ArrayList(runner_build_mode.LinkedEngineHeaders) = .empty;
+    var crane_modules: std.ArrayList(runner_build_mode.BuiltModule) = .empty;
     for (builds) |checked| {
         // An engine that cannot be built is linked into nothing: what needs it
         // fails with the adapter's reason.
@@ -8682,6 +8713,12 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
         var next: usize = 0;
         while (next < modules.count()) : (next += 1) {
             const module = modules.keys()[next];
+            if (checked.crane_modules) |want| if (isCraneModule(b, module)) crane_modules.append(gpa, .{
+                .build = checked.label(),
+                .module = moduleRootName(b, module),
+                .has = module.optimize orelse root_optimize,
+                .want = want,
+            }) catch @panic("OOM");
             for (module.import_table.values()) |imported| modules.put(gpa, imported, {}) catch @panic("OOM");
             for (module.link_objects.items) |object| switch (object) {
                 .other_step => |other| if (other.kind == .lib) {
@@ -8706,9 +8743,10 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
     var report: std.Io.Writer.Allocating = .init(gpa);
     const problems = (runner_build_mode.checkCLibraries(&report.writer, linked.items, runtimes.items) catch @panic("OOM")) +
         (runner_build_mode.checkLinkTimeOptimization(&report.writer, executables.items) catch @panic("OOM")) +
-        (runner_build_mode.checkEngineHeaders(&report.writer, engine_headers.items) catch @panic("OOM"));
+        (runner_build_mode.checkEngineHeaders(&report.writer, engine_headers.items) catch @panic("OOM")) +
+        (runner_build_mode.checkCraneModules(&report.writer, crane_modules.items) catch @panic("OOM"));
     if (problems == 0) return;
-    std.debug.print("error: build.zig: {d} problem(s) with the C a build compiles and links, or with its link (tests/wpt_runner/build_mode.zig checkCLibraries, checkLinkTimeOptimization, checkEngineHeaders):\n{s}", .{ problems, report.written() });
+    std.debug.print("error: build.zig: {d} problem(s) with the C a build compiles and links, with its link, or with the mode of its Crane modules (tests/wpt_runner/build_mode.zig checkCLibraries, checkLinkTimeOptimization, checkEngineHeaders, checkCraneModules):\n{s}", .{ problems, report.written() });
     std.process.exit(1);
 }
 
@@ -8976,6 +9014,7 @@ fn runnerGraph(b: *std.Build, target: std.Build.ResolvedTarget, runner: runner_b
     if (!runner.modes.ownGraph(ctx.module_config.optimize) or ctx.module_config.kit_options.system_library) return existing;
     var config = ctx.module_config;
     config.optimize = runner.modes.crane_modules;
+    if (runner.modes.crane_modules != runner.modes.root) config.module_mode = runner.modes.crane_modules;
     config.libraries = kit_build.libraries(b, target, runner.modes.c_libraries, runner.modes.sanitize_c, platform_build.prepareC(target), .{
         .options = config.kit_options,
         .without = config.platform_without,
@@ -10580,6 +10619,16 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     inline for (@typeInfo(CraneModules).@"struct".field_names) |name| {
         importInEveryModule(b, &.{@field(result, name)}, "sorting", sorting_mod);
         importInEveryModule(b, &.{@field(result, name)}, "invariant", invariant_mod);
+    }
+    if (config.module_mode) |mode| {
+        var seen: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
+        inline for (@typeInfo(CraneModules).@"struct".field_names) |name| seen.put(b.allocator, @field(result, name), {}) catch @panic("OOM");
+        var next: usize = 0;
+        while (next < seen.count()) : (next += 1) {
+            const module = seen.keys()[next];
+            for (module.import_table.values()) |imported| seen.put(b.allocator, imported, {}) catch @panic("OOM");
+            if (isCraneModule(b, module) and module.optimize == null) module.optimize = mode;
+        }
     }
     return result;
 }
