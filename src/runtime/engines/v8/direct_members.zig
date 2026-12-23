@@ -401,6 +401,8 @@ inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, c
     if (comptime checks) invariant.assert(node.instance().ctx == realm, @src());
     // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
     if (plain_node_wrap.wrapIn(table, isolate, node, node.instance(), .in_a_callback) != null) {
+        // A copy is counted when it is made as one that may live long; this one is as young as its wrapper (GitHub #837, plain_node_wrap.wrap).
+        dom.instance_bridge.youngFromHere(node.instance());
         invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
     } else if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
         dom.node_creation.destroyUninserted(node.instance());
