@@ -1570,8 +1570,10 @@ pub inline fn invokeCallbackFunctionAs(
 }
 
 /// `invokeCallbackFunctionAs` for a call the one call into V8 does not cover:
-/// the caller's realm entered, then the callback's.
-fn invokeCallbackFunctionTheLongWay(
+/// the caller's realm entered, then the callback's. Never in line: its variables
+/// took 1.7 KB of the caller's frame at each level of events that a page nests,
+/// which goes the short way (GitHub #911).
+noinline fn invokeCallbackFunctionTheLongWay(
     comptime R: type,
     comptime return_options: engine.ReturnOptions,
     realm: Context,
@@ -1986,8 +1988,10 @@ pub inline fn callUserObjectOperationAs(
 }
 
 /// `callUserObjectOperationAs` for a call the one call into V8 does not cover:
-/// the caller's realm entered, then the callback's.
-fn callUserObjectOperationTheLongWay(
+/// the caller's realm entered, then the callback's. Never in line: its variables
+/// took 1.7 KB of the caller's frame at each level of events that a page nests,
+/// which goes the short way (GitHub #911).
+noinline fn callUserObjectOperationTheLongWay(
     comptime R: type,
     comptime return_options: engine.ReturnOptions,
     realm: Context,
