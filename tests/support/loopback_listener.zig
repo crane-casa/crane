@@ -125,6 +125,24 @@ pub const LoopbackListener = struct {
     }
 };
 
+/// A loopback port nothing listens on: a stopped listener's, which the kernel
+/// may hand out again (GitHub #859).
+pub const RefusingPort = struct {
+    number: u16,
+
+    pub fn hold() !RefusingPort {
+        var listener = try LoopbackListener.open(.{ .reuse_address = false });
+        defer listener.close();
+        return .{ .number = listener.port() };
+    }
+
+    pub fn port(self: *const RefusingPort) u16 {
+        return self.number;
+    }
+
+    pub fn release(_: *const RefusingPort) void {}
+};
+
 /// Close `stream` with a reset (SO_LINGER 0) instead of a FIN: neither end
 /// waits out a TIME_WAIT. For connections whose bytes no longer matter - a
 /// wake-up, a stress test's clients.
