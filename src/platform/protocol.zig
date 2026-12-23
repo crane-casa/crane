@@ -1906,7 +1906,8 @@ pub const LayoutStyle = extern struct {
     /// has no baseline. With either of the two the box holds its contents: it
     /// is an independent formatting context, a stacking context, and the
     /// containing block of the absolutely and the fixed positioned boxes in
-    /// it.
+    /// it. A box that skips its contents (`content_visibility_hidden`) has the
+    /// two set.
     layout_containment: bool = false,
     visibility: BoxVisibility = .visible,
     pointer_events_none: bool = false,
@@ -1983,6 +1984,23 @@ pub const LayoutStyle = extern struct {
     /// `container-type`). An `html` or `body` box with one keeps the body's
     /// overflow on the body: it does not propagate to the viewport.
     contained: bool = false,
+
+    /// Whether the box holds its contents, the fixed positioned ones too: it
+    /// has paint or layout containment. Asked of every box that is laid out.
+    pub inline fn holdsContents(self: *const LayoutStyle) bool {
+        return !self.allZero(&.{ "paint_containment", "layout_containment" });
+    }
+
+    /// Whether these fields, of a byte each, are all zero: they stand beside
+    /// one another, and are read as one word.
+    pub inline fn allZero(self: *const LayoutStyle, comptime fields: []const []const u8) bool {
+        const at = @offsetOf(LayoutStyle, fields[0]);
+        comptime for (fields, 0..) |field, i| {
+            std.debug.assert(@offsetOf(LayoutStyle, field) == at + i and @sizeOf(@FieldType(LayoutStyle, field)) == 1);
+        };
+        const Word = @Int(.unsigned, 8 * fields.len);
+        return std.mem.readInt(Word, std.mem.asBytes(self)[at..][0..fields.len], .native) == 0;
+    }
 
     pub const current_version: u32 = 1;
 

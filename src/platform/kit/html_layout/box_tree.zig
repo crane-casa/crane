@@ -309,7 +309,7 @@ pub const Box = struct {
     /// Whether it is the containing block of the fixed positioned boxes in it: it has layout or paint containment (CSS Contain 2 3.3,
     /// 3.4), as one that skips its contents does (4).
     pub fn holdsFixed(self: *const Box) bool {
-        return self.style.layout_containment or self.style.paint_containment or self.style.content_visibility_hidden;
+        return self.style.holdsContents();
     }
 
     /// Whether its children are laid out in its own content box (a block

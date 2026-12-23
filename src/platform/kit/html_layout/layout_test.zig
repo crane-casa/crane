@@ -1060,6 +1060,8 @@ test "contents that are skipped take no room and are not hit, and have their geo
     skips.content_visibility_hidden = true;
     skips.size_containment = .size;
     skips.contained = true;
+    skips.paint_containment = true;
+    skips.layout_containment = true;
     const outer = try f.tree.element(body, "div", skips);
     const part = try f.tree.element(outer, "div", withMargins(sized(test_tree.block(), 100, 50), .{ 10, 0, 0, 5 }));
     var far_style = sized(test_tree.block(), 7, 2000);

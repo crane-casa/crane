@@ -1371,8 +1371,10 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
     const containment: Containment = .of(computed, out.display);
     out.size_containment = containment.size;
     out.contained = containment.any;
-    out.paint_containment = containment.paint;
-    out.layout_containment = containment.layout;
+    // A box that skips its contents holds what it would have (the layout asks
+    // these two alone), whether the containments have an effect on it or not.
+    out.paint_containment = containment.paint or out.content_visibility_hidden;
+    out.layout_containment = containment.layout or out.content_visibility_hidden;
     if (containment.paint or out.overflow_x == .clip or out.overflow_y == .clip) clipEdge(computed.get(.overflow_clip_margin), out);
     out.contain_intrinsic_width = containIntrinsic(computed.get(.contain_intrinsic_width));
     out.contain_intrinsic_height = containIntrinsic(computed.get(.contain_intrinsic_height));

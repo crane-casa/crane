@@ -700,16 +700,10 @@ inline fn takesOverflow(box: *const Box) bool {
 
 /// Whether a box of `style` lets out all that overflows it: `overflow` is
 /// `visible` on both axes, and it has neither paint nor layout containment.
-/// Asked for each child of each box whose extent is found again, so the four
-/// bytes, which stand beside one another, are read as one word.
+/// Asked for each child of each box whose extent is found again.
 pub inline fn letsAllOut(style: *const platform.LayoutStyle) bool {
-    const at = @offsetOf(platform.LayoutStyle, "overflow_x");
-    comptime {
-        const beside = [_][]const u8{ "overflow_x", "overflow_y", "paint_containment", "layout_containment" };
-        for (beside, 0..) |name, i| std.debug.assert(@offsetOf(platform.LayoutStyle, name) == at + i);
-        std.debug.assert(@backingInt(platform.LayoutStyle.Overflow.visible) == 0);
-    }
-    return std.mem.readInt(u32, std.mem.asBytes(style)[at..][0..4], .native) == 0;
+    comptime std.debug.assert(@backingInt(platform.LayoutStyle.Overflow.visible) == 0);
+    return style.allZero(&.{ "overflow_x", "overflow_y", "paint_containment", "layout_containment" });
 }
 
 /// The axes on which `index`'s box clips what is in it at its overflow clip
