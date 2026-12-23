@@ -326,6 +326,12 @@ pub const Candidates = struct {
         return if (self.refs) |refs| refs.len else self.nodes.len;
     }
 
+    /// All of them, in their order, to `to`, which has room for `count`.
+    pub fn copyTo(self: Candidates, to: []*NodeBase) void {
+        const refs = self.refs orelse return @memcpy(to, self.nodes);
+        for (to, refs) |*slot, ref| slot.* = self.nodes[ref.position];
+    }
+
     pub fn iterator(self: Candidates) Iterator {
         return .{ .nodes = self.nodes, .refs = if (self.refs) |refs| refs.ptr else null, .len = self.count() };
     }

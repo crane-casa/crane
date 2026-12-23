@@ -192,6 +192,11 @@ inline fn querySelectorAllWith(operands: *AttributeOperands, in_quirks: *Narrowi
             try self.list.append(self.allocator, node);
             return true;
         }
+
+        /// Every one of `found`: room for them is made once.
+        fn takeAll(self: *const @This(), found: query_index.Candidates) error{OutOfMemory}!void {
+            found.copyTo(try self.list.addManyAsSlice(self.allocator, found.count()));
+        }
     };
     const sink: Sink = .{ .list = out, .allocator = allocator };
     if (try forEachById(&matcher, scope_node, list, fast, narrowing, &sink, Sink.take)) return;
@@ -1926,10 +1931,15 @@ fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *Node
     if (whole and plan.isAllOf(fast)) if (plan.requirements[0].made(index)) |made| {
         // The list's elements are the matches: nothing is left to test.
         var each = made.iterator();
-        while (each.next()) |node| {
-            if (debug_checks) invariant.assert(matcher.matchesForQuery(node, list, fast), @src());
-            if (!try take(context, node)) break;
+        if (debug_checks) {
+            var checked = each;
+            while (checked.next()) |node| invariant.assert(matcher.matchesForQuery(node, list, fast), @src());
         }
+        if (all) {
+            try context.takeAll(made);
+            return made.count();
+        }
+        while (each.next()) |node| if (!try take(context, node)) break;
         return each.at;
     };
     const own = if (all and whole) filterKey(matcher, fast, scope) else null;
