@@ -39,7 +39,9 @@ const Test = struct {
         self.waiting = .{ .steps = waitingSteps, .data = self.page.agent };
         try engine.defineBuiltinFunction(self.page.realm, "scavenge", 0, &self.scavenge);
         try engine.defineBuiltinFunction(self.page.realm, "waiting", 0, &self.waiting);
-        try fixture.ok(self.page.realm, "globalThis.root = document.createElement('div'); for (let i = 0; i < 600; i++) root.append(document.createElement('p')); globalThis.target = new EventTarget(); globalThis.go = new Event('go'); 'ok'");
+        try fixture.ok(self.page.realm, "globalThis.root = document.createElement('div'); for (let i = 0; i < 600; i++) root.append(document.createElement('p')); globalThis.target = new EventTarget(); globalThis.go = new Event('go');" ++
+            // How many wait once script here has made calls enough for a slice after each: a look has half a millisecond.
+            "globalThis.rest = () => { for (let k = 0; k < 1000000 && waiting() >= 10; k++) new Event('y'); return waiting(); }; 'ok'");
     }
 
     fn end(self: *Test) void {
@@ -61,15 +63,14 @@ const Test = struct {
 };
 
 /// A walk of 600 nodes whose filter makes an event a node and has the young generation collected at every hundredth: five
-/// collections find a hundred each while the loop goes on, and script back in the listener makes one more call.
+/// collections find a hundred each while the loop goes on, and script back in the listener makes calls of its own.
 const walk =
     \\let i = 0;
     \\const walker = document.createTreeWalker(root, 1, { acceptNode() { if (++i % 100 === 0) scavenge(); new Event('x'); return 3; } });
     \\walker.nextNode();
     \\globalThis.calls = i;
     \\scavenge();
-    \\new Event('y');
-    \\globalThis.left = waiting();
+    \\globalThis.left = rest();
 ;
 
 test "gh874: what the callbacks of a native loop dropped is looked at twice at most, however many callbacks follow" {
@@ -96,11 +97,11 @@ test "gh874: so it is when every look runs out of its time" {
     ffi.v8_test_SetFinalizerSlicing(@ptrCast(one.page.agent), &.{ .in_script_ns = 0, .gap_ns = 0, .skip_exits = 0 });
     defer ffi.v8_test_SetFinalizerSlicing(@ptrCast(one.page.agent), &.{});
     const before = one.looked();
-    try one.run(walk ++ "for (let k = 0; k < 200; k++) new Event('z'); globalThis.left = waiting();");
+    try one.run(walk);
     const looked = one.looked() - before;
     errdefer std.debug.print("{d} looked at\n", .{looked});
     try testing.expect(looked >= 600);
-    try testing.expect(looked <= 2 * 850);
+    try testing.expect(looked <= 2 * 650);
     try fixture.expect(one.page.realm, "left < 10", "true");
 }
 
@@ -125,8 +126,7 @@ test "gh874: what a listener inside a filter made goes when script is back in th
         \\  return 3;
         \\} });
         \\walker.nextNode();
-        \\new Event('y');
-        \\globalThis.left = waiting();
+        \\globalThis.left = rest();
     );
     // Each filter's own event, and its seven by a listener: a hundred filters' eight hundred at the first collection, which
     // the filter's return leaves but for the five its own first listener had just made.
