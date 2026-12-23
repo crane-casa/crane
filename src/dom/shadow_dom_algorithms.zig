@@ -137,7 +137,7 @@ fn nextInTree(node: *NodeBase, root: *NodeBase) ?*NodeBase {
 }
 
 /// Whether `node` has an inclusive descendant that is a slot.
-fn hasInclusiveDescendantSlot(node: *NodeBase) bool {
+pub fn hasInclusiveDescendantSlot(node: *NodeBase) bool {
     var current: ?*NodeBase = node;
     while (current) |n| : (current = nextInTree(n, node)) {
         if (slot_helpers.isSlot(n)) return true;
