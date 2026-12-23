@@ -719,17 +719,17 @@ fn dimensionAttribute(instance: *runtime.Instance, name: []const u8) ?u32 {
 }
 
 /// The img's box, when it is being rendered: the box the platform's
-/// renderer gives (layoutBox, docs/platform-protocol.md 6.9) - Crane never
+/// renderer gives (boxSize, docs/platform-protocol.md 6.9) - Crane never
 /// computes one itself (D3, the user 2026-11-09 22:21 UTC). HTML's width and
 /// height return the rendered size only when the image is being rendered;
-/// null when it is not - or with no layout at all.
+/// null when it is not - or with no layout at all. Read through
+/// html.layout_reads, as every geometry read: from the first one on the
+/// layout is told what the page changes (GitHub #862).
 fn renderedSize(instance: *runtime.Instance) ?struct { u32, u32 } {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser = @import("html").platform_state.of(instance.ctx) orelse return null;
-        const document = interfaces.Node.get_ownerDocument(instance) catch null;
-        const box = platform.layoutBox(browser, dom.image_sources.layoutNode(document), dom.image_sources.layoutNode(instance)) orelse return null;
+        const box = @import("html").layout_reads.boxSize(instance) orelse return null;
         return .{ roundedCss(box.client.width), roundedCss(box.client.height) };
     }
 }

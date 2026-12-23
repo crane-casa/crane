@@ -8,9 +8,6 @@
 //! includes them - read and write them through this module: each owner
 //! installs its steps at process start, and the mixins never name an impl.
 //!
-//! It also names the node ids Crane's geometry reads pass the platform's
-//! layout operations (`layoutNode`).
-//!
 //! It also reaches, for the same mixins, the two canvas objects with no IDL
 //! member for what they hold: a Path2D's path (CanvasPath and CanvasDrawPath
 //! build and read it) and whether a CanvasPattern is origin-clean (the
@@ -20,7 +17,6 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
-const platform = @import("platform");
 const typedefs = @import("typedefs");
 const Hook = @import("hook.zig").Hook;
 const image_bitmaps = @import("image_bitmaps.zig");
@@ -166,13 +162,6 @@ pub fn installImageElement(
 pub fn updateImageData(image: *runtime.Instance) void {
     const steps = implementation.read().update_image_data orelse return;
     steps(image);
-}
-
-/// The layout node id of `node` that a geometry read passes the platform's
-/// layout operations (docs/platform-protocol.md 6.9): dom.layout_source's,
-/// which cannot outlive its node. 0 is none.
-pub fn layoutNode(node: ?*runtime.Instance) platform.LayoutNode {
-    return @import("layout_source.zig").nodeId(node);
 }
 
 pub fn installCanvasElement(usability: *const fn (*runtime.Instance) Usability) void {
