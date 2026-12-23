@@ -340,12 +340,19 @@ fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params, 
     pointer.tilt_x = if (params.tiltX) |t| @intFromFloat(@round(t)) else null;
     pointer.tilt_y = if (params.tiltY) |t| @intFromFloat(@round(t)) else null;
     pointer.twist = if (params.twist) |t| @intCast(t) else 0;
-    if (params.type == .mousePressed and drag_and_drop.isDirected(pointer)) {
+    const button = buttonIndex(params.button orelse .none);
+    const bit: u16 = if (button) |b| user_input.buttonBit(b) else 0;
+    if (params.type == .mousePressed) {
         // A client that directs a drag and presses again has given it up (Chrome
         // cancels it for a press of the user's, InputHandler::DragController::
         // OnInputEvent; for a client's the page would hear no mouse any more).
-        drag_and_drop.cancel(pointer, modifiers, .both);
-        user_input.releaseButtons(pointer);
+        if (drag_and_drop.isDirected(pointer)) drag_and_drop.cancel(pointer, modifiers, .both);
+        // What is pressed has come up before: a client need not say so. Playwright
+        // does not, of the button whose drag it has dropped.
+        user_input.releaseButtons(pointer, pointer.buttons & bit);
+    } else if (params.type == .mouseMoved and pointer.drag == null) {
+        // Its `buttons`, where it gives any, says it too.
+        if (params.buttons) |down| user_input.releaseButtons(pointer, pointer.buttons & ~@as(u16, @truncate(@as(u64, @bitCast(down)))));
     }
     pointer.place(.{ .origin = Weak.of(root), .x = params.x, .y = params.y, .from_viewport = true });
     switch (params.type) {
@@ -357,16 +364,22 @@ fn dispatchMouseNow(session: *PageSession, params: I.dispatchMouseEvent.Params, 
             // A press or release where the pointer is not yet: Chrome finds
             // the element there, and tells the page of no move.
             const over = pointer.currentTarget();
-            if (over == null or over.? != hit) user_input.pointerFound(pointer, hit, modifiers);
-            const button = buttonIndex(params.button orelse .none) orelse return .{};
+            if (over == null or over.? != hit or pointer.stream_ended) {
+                // The events that bring it there for a release say that the button is up.
+                const held = if (params.type == .mouseReleased) pointer.buttons & bit else 0;
+                pointer.buttons &= ~held;
+                user_input.pointerFound(pointer, hit, modifiers);
+                pointer.buttons |= held;
+            }
+            if (button == null) return .{};
             if (params.type == .mousePressed) {
                 // The click count the press reports: its mousedown's,
                 // mouseup's and click's detail (input_handler.cc
                 // "click_count = click_count.value_or(0)"; Blink's
                 // SetClickCount at the press).
                 pointer.click_count = @intCast(std.math.clamp(params.clickCount orelse 0, 0, std.math.maxInt(i32)));
-                user_input.pointerDown(pointer, button, modifiers);
-            } else user_input.pointerUp(pointer, button, modifiers);
+                user_input.pointerDown(pointer, button.?, modifiers);
+            } else user_input.pointerUp(pointer, button.?, modifiers);
         },
         // One wheel event at the hit: Chrome's precise-pixel
         // WebMouseWheelEvent (delta_units kScrollByPrecisePixel ->

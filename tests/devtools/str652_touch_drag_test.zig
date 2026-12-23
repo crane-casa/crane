@@ -295,8 +295,8 @@ test "a drag that the client takes: it is told what is dragged, and the page hea
         \\dragenter target 250,120 [text/plain] uninitialized/copy
         \\dragleave other 250,120 [text/plain] uninitialized/none
     );
-    // The button is not released besides (Playwright does not), and the next click
-    // is one.
+    // The button is not released besides (Playwright does not), and the next press is
+    // one all the same.
     try drag(&f, "drop", target, data);
     try expectHeard(&f,
         \\dragover target 250,120 [text/plain] uninitialized/copy
@@ -310,6 +310,55 @@ test "a drag that the client takes: it is told what is dragged, and the page hea
         \\mouseup other 450,120
         \\click other 450,120
     );
+    // Released, as Puppeteer does, it is heard, and is no click.
+    const again = try takeDrag(&f);
+    try drag(&f, "dragEnter", target, again);
+    try drag(&f, "drop", target, again);
+    _ = try f.evaluate("heard()");
+    try mouse(&f, "mouseReleased", target, released);
+    try expectHeard(&f, "mouseup target 250,120");
+    // A move that says that no button is down ends the press too.
+    try mouse(&f, "mousePressed", source, pressed);
+    try mouse(&f, "mouseMoved", other, ",\"buttons\":0");
+    try mouse(&f, "mousePressed", other, pressed);
+    try mouse(&f, "mouseReleased", other, released);
+    try expectHeard(&f,
+        \\mousemove other 450,120
+        \\mouseup other 450,120
+        \\click other 450,120
+    );
+}
+
+test "a drag that is over tells its source what became of it, whether the page cancels the drop or not" {
+    var f: Fixture = .{};
+    try open(&f, "'dragenter', 'drop', 'dragend'");
+    defer f.stop();
+    _ = try f.evaluate("source.addEventListener('dragstart', e => { e.dataTransfer.effectAllowed = allowed }), other.addEventListener('dragover', e => e.preventDefault()), ''");
+    for ([_][3][]const u8{
+        .{ "uninitialized", "uninitialized/copy", "copy" },
+        .{ "copy", "copy/copy", "copy" },
+        .{ "link", "link/link", "link" },
+        .{ "move", "move/move", "move" },
+        .{ "copyLink", "copyLink/copy", "copy" },
+        // A drag with no key held moves, where the source allows it.
+        .{ "copyMove", "copyMove/move", "move" },
+        .{ "linkMove", "linkMove/move", "move" },
+        .{ "all", "all/copy", "copy" },
+    }) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        const arena = f.arena_state.allocator();
+        _ = try f.evaluate(try std.fmt.allocPrint(arena, "allowed = '{s}', said.length = 0, ''", .{row[0]}));
+        try mouse(&f, "mouseMoved", source, "");
+        try mouse(&f, "mousePressed", source, pressed);
+        try mouse(&f, "mouseMoved", other, held);
+        try mouse(&f, "mouseReleased", other, released);
+        // Nothing cancels the drop there.
+        try expectHeard(&f, try std.fmt.allocPrint(arena,
+            \\dragenter other 450,120 [text/plain] {s}
+            \\drop other 450,120 [text/plain] {s}
+            \\dragend source 450,120 [text/plain] {s}/{s}
+        , .{ row[1], row[1], row[0], row[2] }));
+    }
 }
 
 test "a drag that the client takes in a frame says where it is there" {

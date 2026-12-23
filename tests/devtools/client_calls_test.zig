@@ -380,10 +380,19 @@ const Calls = struct {
     }
 
     /// What the page heard since: an event that comes twice in a row is one, for a
-    /// browser sends as many of some as it finds time for.
+    /// browser sends as many of some as it finds time for. Those that a browser queues,
+    /// or sends with its next frame, come when they come: they stand at the end, after
+    /// "then".
     fn said(self: *Calls) ![]const u8 {
         try self.settle();
-        return self.script("w.said.splice(0).filter((x, i, a) => x !== a[i - 1]).join('; ')");
+        return self.script(
+            \\(all => {
+            \\  const queued = l => /^(select|selectionchange|scroll) /.test(l);
+            \\  const now = all.filter(l => !queued(l)).filter((x, i, a) => x !== a[i - 1]).join('; ');
+            \\  const then = [...new Set(all.filter(queued))].sort().join(', ');
+            \\  return now + (then ? (now ? '; ' : '') + 'then ' + then : '');
+            \\})(w.said.splice(0))
+        );
     }
 };
 

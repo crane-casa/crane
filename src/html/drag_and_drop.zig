@@ -73,6 +73,7 @@ const dom = @import("dom");
 const user_input = @import("user_input.zig");
 const form_associated = @import("form_associated.zig");
 const file_selection = @import("file_selection.zig");
+const focus = @import("focus.zig");
 
 const Instance = runtime.Instance;
 const Weak = user_input.Weak;
@@ -172,6 +173,9 @@ pub const DragOperation = struct {
     modifiers: Modifiers = .{},
     /// Step 1 of an iteration: one at a time.
     in_iteration: bool = false,
+    /// What the mouse was over when the drag began: the last that the page heard of
+    /// it.
+    began_over: ?Weak = null,
 
     /// What its targets are shown.
     fn shown(self: *DragOperation) *Data {
@@ -376,14 +380,8 @@ pub fn direct(pointer: *Pointer, hit: *Instance, given: Given, modifiers: Modifi
         operation.over_due = changeTarget(operation) and step != .drop;
     }
     if (!operation.over_due) dragOver(operation);
-    if (step != .drop) {
-        operation.in_iteration = false;
-        return;
-    }
-    finish(operation);
-    // The drop is the release of the button that held the drag. A client need
-    // not say so besides (Playwright does not).
-    user_input.releaseButtons(pointer);
+    if (step == .drop) return finish(operation);
+    operation.in_iteration = false;
 }
 
 /// Whether a client directs `pointer`'s drag.
@@ -504,6 +502,7 @@ fn start(pointer: *Pointer, candidate: *Instance, hit: *Instance, modifiers: Mod
     user_input.suppressPointerStream(pointer, modifiers);
     // The move that began the drag put the pointer over `hit`: the first
     // immediate user selection.
+    operation.began_over = pointer.hit;
     if (over.get()) |still| pointer.placeOver(still);
     // 11. "Initiate the drag-and-drop operation": the pointer's moves are
     // the operation's from now on; its first iteration runs at once, the
@@ -708,7 +707,14 @@ fn finish(operation: *DragOperation) void {
             .text => insertTextData(operation, drop_target),
             .files => if (operation.shown().store()) |store| file_selection.setFilesOf(drop_target, store) catch |err|
                 log.debug("dropped files not taken: {}", .{err}),
-            .nothing => operation.operation = .none,
+            // The spec has it "none" now: "Otherwise: Reset the current drag operation
+            // to "none"". The page took the drop, by canceling dragover, and most pages
+            // cancel no drop, so the source would be told that nothing became of it -
+            // and would keep what it has moved. Every browser tells it the operation of
+            // the last dragover (Chrome 160; Playwright's test asks for it of Firefox
+            // and WebKit too, and html/editing/dnd/drop/030.html of all). docs/
+            // deviations.md.
+            .nothing => {},
         }
     }
     // 4.2. "Fire a DND event named dragend at the source node."
@@ -716,8 +722,9 @@ fn finish(operation: *DragOperation) void {
     // 4.3. dragend's default action: Crane drags no selection, so nothing
     // is deleted; a failed drag is the host's to show.
     // The pointer's event stream was suppressed when the drag began: its
-    // next move enters what it is over afresh (pointerover, pointerenter).
-    operation.pointer.hit = null;
+    // next move enters what it is over afresh (pointerover, pointerenter), and its
+    // mouse goes on from where the page heard it last.
+    if (liveTarget(operation.began_over)) |element| operation.pointer.placeOver(element);
     // The press that began it is no click, though its button may be down still
     // (Blink's MouseEventManager::InvalidateClick).
     user_input.forgetPresses(operation.pointer);
@@ -738,6 +745,8 @@ fn insertTextData(operation: *DragOperation, target: *Instance) void {
     const text = operation.allocator.dupe(u8, data) catch return;
     defer operation.allocator.free(text);
     if (user_input.isMutableTextControl(target)) {
+        // The user goes on in the field that he has dropped into (Chrome 160).
+        focus.focusForUserGesture(target);
         user_input.dropIntoTextControl(target, text);
         return;
     }
@@ -877,11 +886,13 @@ fn dropEffectFor(operation: *DragOperation, allowed: []const u8, comptime event_
     if (comptime std.mem.eql(u8, event_type, "dragstart") or std.mem.eql(u8, event_type, "drag") or std.mem.eql(u8, event_type, "dragleave")) return "none";
     if (comptime std.mem.eql(u8, event_type, "drop") or std.mem.eql(u8, event_type, "dragend")) return operation.operation.name();
     // dragenter and dragover: from effectAllowed and the drag-and-drop
-    // source (the first of each row's values; no platform override).
+    // source. Where the source allows a move that is what a drag is with no key
+    // held, on every platform ("copy, or, if appropriate, move"; Chrome 160, and
+    // Playwright asks it of Firefox and WebKit); else the first of the row's values.
     if (std.mem.eql(u8, allowed, "none")) return "none";
-    if (oneOf(allowed, &.{ "copy", "copyLink", "copyMove", "all" })) return "copy";
-    if (oneOf(allowed, &.{ "link", "linkMove" })) return "link";
-    if (std.mem.eql(u8, allowed, "move")) return "move";
+    if (oneOf(allowed, &.{ "move", "copyMove", "linkMove" })) return "move";
+    if (oneOf(allowed, &.{ "copy", "copyLink", "all" })) return "copy";
+    if (std.mem.eql(u8, allowed, "link")) return "link";
     // "uninitialized": an a element with an href, link; anything else that
     // Crane drags (no selection), copy.
     return if (operation.link_drag) "link" else "copy";

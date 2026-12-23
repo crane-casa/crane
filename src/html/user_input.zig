@@ -504,6 +504,9 @@ pub const Pointer = struct {
     /// A cancelled pointerdown suppresses the compatibility mouse events
     /// until the last button is released (Pointer Events 11).
     compatibility_suppressed: bool = false,
+    /// The page has been told that the pointer left (`suppressPointerStream`) and not
+    /// yet that it is there again; to its mouse events it is still over `hit`.
+    stream_ended: bool = false,
     /// Pointer Events 3.1.2: whether this is the primary pointer of its
     /// type - a mouse always is; a touch contact or a pen is when no other
     /// of its type was in contact as it became active (`touchFrame`, the
@@ -898,7 +901,7 @@ fn areaContains(area: *Instance, point: [2]f64, width: f64, height: f64) bool {
 
 /// The button number's bit in `buttons` (UI Events: primary 1, auxiliary
 /// 4, secondary 2, back 8, forward 16).
-fn buttonBit(button: u3) u16 {
+pub fn buttonBit(button: u3) u16 {
     return switch (button) {
         0 => 1,
         1 => 4,
@@ -937,19 +940,24 @@ fn moveOver(pointer: *Pointer, target: *Instance, modifiers: Modifiers) void {
     // each page - set before the boundary events, so their listeners see it. A
     // page that the pointer left designates nothing.
     for (old[same..]) |element| if (nodeDocument(element)) |document| dom.pointer_states.set(document, .hovered, null);
-    for (new, 0..) |element, i| if (i >= same or old[i] != element) {
+    // A pointer whose events were suppressed has left the innermost page's element
+    // already, and enters the one that it is over now from nowhere.
+    const resumes = pointer.stream_ended;
+    pointer.stream_ended = false;
+    for (new, 0..) |element, i| if (i >= same or old[i] != element or resumes) {
         if (nodeDocument(element)) |document| dom.pointer_states.set(document, .hovered, element);
     };
     pointer.setOver(new);
+    if (resumes) firePointerBoundaries(pointer, null, target, modifiers);
     var i = old.len;
     while (i > same) {
         i -= 1;
-        fireBoundaries(pointer, old[i], null, modifiers);
+        fireBoundaries(pointer, old[i], null, modifiers, resumes and i + 1 == old.len);
     }
     // Of the pages that it stays in, the innermost alone can have it over
     // another element: in the others it is over the same frame.
-    if (same != 0 and old[same - 1] != new[same - 1]) fireBoundaries(pointer, old[same - 1], new[same - 1], modifiers);
-    for (new[same..]) |element| fireBoundaries(pointer, null, element, modifiers);
+    if (same != 0 and old[same - 1] != new[same - 1]) fireBoundaries(pointer, old[same - 1], new[same - 1], modifiers, resumes);
+    for (new[same..], same + 1..) |element, count| fireBoundaries(pointer, null, element, modifiers, resumes and count == new.len);
 }
 
 /// How deep frames go here, as in `focus.topLevelDocumentOf`.
@@ -971,44 +979,64 @@ fn elementsAround(target: *Instance, buffer: *[frame_depth]*Instance) []*Instanc
 
 /// The boundary events of one page whose element under the pointer was `old`
 /// and is `new` (null: the pointer comes into the page, or goes out of it): the
-/// pointer's, then the mouse's. Out and leave at the old one, innermost first,
-/// over and enter at the new, outermost first; leave and enter stop at the
-/// deepest ancestor that the two share.
-fn fireBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers) void {
-    var old_chain: [64]*Instance = undefined;
-    var new_chain: [64]*Instance = undefined;
-    const old_len = if (old) |element| ancestors(element, &old_chain) else 0;
-    const new_len = if (new) |element| ancestors(element, &new_chain) else 0;
-    var common: usize = 0;
-    while (common < old_len and common < new_len and
-        old_chain[old_len - 1 - common] == new_chain[new_len - 1 - common]) : (common += 1)
-    {}
-    const left = old_chain[0 .. old_len - common];
-    const entered = new_chain[0 .. new_len - common];
+/// pointer's, unless it was told of those (`mouse_only`), then the mouse's.
+fn fireBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers, mouse_only: bool) void {
+    if (!mouse_only) firePointerBoundaries(pointer, old, new, modifiers);
+    if (!pointer.compatibility_suppressed) fireMouseBoundaries(pointer, old, new, modifiers);
+}
+
+/// Out and leave at the old element, innermost first, over and enter at the new,
+/// outermost first; leave and enter stop at the deepest ancestor that the two
+/// share.
+const Boundaries = struct {
+    old_chain: [64]*Instance = undefined,
+    new_chain: [64]*Instance = undefined,
+    old_len: usize,
+    new_len: usize,
+    common: usize = 0,
+
+    fn between(self: *Boundaries, old: ?*Instance, new: ?*Instance) void {
+        self.old_len = if (old) |element| ancestors(element, &self.old_chain) else 0;
+        self.new_len = if (new) |element| ancestors(element, &self.new_chain) else 0;
+        self.common = 0;
+        while (self.common < self.old_len and self.common < self.new_len and
+            self.old_chain[self.old_len - 1 - self.common] == self.new_chain[self.new_len - 1 - self.common]) self.common += 1;
+    }
+
+    fn left(self: *const Boundaries) []const *Instance {
+        return self.old_chain[0 .. self.old_len - self.common];
+    }
+
+    fn entered(self: *const Boundaries) []const *Instance {
+        return self.new_chain[0 .. self.new_len - self.common];
+    }
+};
+
+fn firePointerBoundaries(pointer: *Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers) void {
+    var way: Boundaries = .{ .old_len = 0, .new_len = 0 };
+    way.between(old, new);
     if (old) |element| {
         _ = firePointerEvent(element, "pointerout", pointer, modifiers, -1, 0, new);
-        for (left) |each| _ = firePointerEvent(each, "pointerleave", pointer, modifiers, -1, 0, new);
+        for (way.left()) |each| _ = firePointerEvent(each, "pointerleave", pointer, modifiers, -1, 0, new);
     }
     if (new) |element| {
         _ = firePointerEvent(element, "pointerover", pointer, modifiers, -1, 0, old);
-        var i = entered.len;
-        while (i > 0) {
-            i -= 1;
-            _ = firePointerEvent(entered[i], "pointerenter", pointer, modifiers, -1, 0, old);
-        }
+        var entered = std.mem.reverseIterator(way.entered());
+        while (entered.next()) |each| _ = firePointerEvent(each, "pointerenter", pointer, modifiers, -1, 0, old);
     }
-    if (pointer.compatibility_suppressed) return;
+}
+
+fn fireMouseBoundaries(pointer: *const Pointer, old: ?*Instance, new: ?*Instance, modifiers: Modifiers) void {
+    var way: Boundaries = .{ .old_len = 0, .new_len = 0 };
+    way.between(old, new);
     if (old) |element| {
         _ = fireMouseEvent(element, "mouseout", modifiers, 0, pointer, 0, new);
-        for (left) |each| _ = fireMouseEvent(each, "mouseleave", modifiers, 0, pointer, 0, new);
+        for (way.left()) |each| _ = fireMouseEvent(each, "mouseleave", modifiers, 0, pointer, 0, new);
     }
     if (new) |element| {
         _ = fireMouseEvent(element, "mouseover", modifiers, 0, pointer, 0, old);
-        var i = entered.len;
-        while (i > 0) {
-            i -= 1;
-            _ = fireMouseEvent(entered[i], "mouseenter", modifiers, 0, pointer, 0, old);
-        }
+        var entered = std.mem.reverseIterator(way.entered());
+        while (entered.next()) |each| _ = fireMouseEvent(each, "mouseenter", modifiers, 0, pointer, 0, old);
     }
 }
 
@@ -3313,13 +3341,14 @@ fn insertText(target: *Instance, kind: TextControl, text_in: []const u8, input_t
 }
 
 /// Whether a text control's beforeinput and input of `input_type` carry the
-/// inserted text as data: insertText, and insertFromPaste - Input Events
-/// 2's data "for ... insertFromPaste ... in a text control" (its
-/// dataTransfer is null there; editing/other/
+/// inserted text as data: insertText, insertFromPaste and insertFromDrop -
+/// Input Events 2's data "for ... insertFromPaste ... insertFromDrop ... in a
+/// text control" (its dataTransfer is null there; editing/other/
 /// data_transfer_on_input_event_with_insertfrompaste_type.html, all three
-/// browsers).
+/// browsers; Chrome 160 for a drop).
 fn carriesData(input_type: []const u8) bool {
-    return std.mem.eql(u8, input_type, "insertText") or std.mem.eql(u8, input_type, "insertFromPaste");
+    for ([_][]const u8{ "insertText", "insertFromPaste", "insertFromDrop" }) |carries| if (std.mem.eql(u8, input_type, carries)) return true;
+    return false;
 }
 
 /// The focused area of `document` when it is a text control (an input
@@ -3381,7 +3410,7 @@ pub fn suppressPointerStream(pointer: *Pointer, modifiers: Modifiers) void {
         for (chain[0..len]) |element| _ = firePointerEventOnly(element, "pointerleave", pointer, modifiers, -1, 0, null);
     }
     if (nodeDocument(target)) |document| dom.pointer_states.set(document, .hovered, null);
-    pointer.hit = null;
+    pointer.stream_ended = true;
 }
 
 /// What `pointer`'s buttons went down on is forgotten: their release makes no click,
@@ -3391,13 +3420,16 @@ pub fn forgetPresses(pointer: *Pointer) void {
         if (down.*) |weak| if (weak.get()) |pressed| if (nodeDocument(pressed)) |document| dom.pointer_states.set(document, .pointed, null);
         down.* = null;
     }
+    pointer.press_click_count = 0;
 }
 
-/// `pointer`'s buttons are up, and nobody is told: what they did ended with them
-/// (the drop of a drag that a client directs).
-pub fn releaseButtons(pointer: *Pointer) void {
+/// `buttons` of `pointer`'s have gone up, and nobody said when: the page is not told.
+pub fn releaseButtons(pointer: *Pointer, buttons: u16) void {
+    pointer.buttons &= ~buttons;
+    if (pointer.buttons != 0) return;
+    letGoOfSlider(pointer);
     forgetPresses(pointer);
-    pointer.buttons = 0;
+    pointer.drag_press = null;
     pointer.compatibility_suppressed = false;
 }
 
