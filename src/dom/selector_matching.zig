@@ -2243,7 +2243,7 @@ const IndexPlan = struct {
         /// Its elements, when there is a list of them.
         fn made(self: *const Requirement, index: *query_index.Index) ?query_index.Candidates {
             const nodes = switch (index.standing(self.key)) {
-                .made => |nodes| nodes,
+                .made => |list| list.items,
                 .paid, .unpaid => return null,
             };
             const value = self.value orelse return .{ .nodes = nodes };
@@ -2344,7 +2344,7 @@ const IndexPlan = struct {
         for (requirements, lists[0..requirements.len]) |requirement, *nodes| {
             nodes.* = null;
             switch (index.standing(requirement.key)) {
-                .made => |made| nodes.* = made,
+                .made => |list| nodes.* = list.items,
                 .paid => {
                     to_make[count] = requirement.key;
                     count += 1;
@@ -2369,7 +2369,7 @@ const IndexPlan = struct {
                 stats.listed += listed;
             };
             if (count > 0) for (requirements, lists[0..requirements.len]) |requirement, *nodes| switch (index.standing(requirement.key)) {
-                .made => |made| nodes.* = made,
+                .made => |list| nodes.* = list.items,
                 .paid, .unpaid => {},
             };
         }

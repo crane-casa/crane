@@ -763,13 +763,15 @@ pub const Index = struct {
     }
 
     /// How `key` stands: its list, the queries that asked for it paid for it,
-    /// or neither.
-    pub const Standing = union(enum) { made: []const *NodeBase, paid, unpaid };
+    /// or neither. The list by its address: a slice in the answer was two
+    /// stores that the query read back in one load, and such a load waits
+    /// until both are in the cache.
+    pub const Standing = union(enum) { made: *const std.ArrayList(*NodeBase), paid, unpaid };
 
     pub fn standing(self: *Index, key: Key) Standing {
         const entry = self.entries.getPtr(key) orelse return .unpaid;
         if (entry.list) |*list| {
-            if (self.read(list, .{ .key = key })) |nodes| return .{ .made = nodes };
+            if (self.read(list, .{ .key = key }) != null) return .{ .made = &list.nodes };
             self.letGo(entry);
         }
         return if (entry.paid >= self.nodes) .paid else .unpaid;
