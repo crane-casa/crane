@@ -85,6 +85,8 @@ const changes = [_]Change{
     .{ "box.style.width = 'var(--own, 111px)'", "[111, line]" },
     .{ "CSS.registerProperty({ name: '--own', syntax: '<length>', inherits: false, initialValue: '44px' })", "[44, line]" },
 };
+/// How many of them, the last, are of a property that the page registers.
+const of_a_registered_property = 2;
 
 const observe =
     \\globalThis.heard = [];
@@ -122,7 +124,9 @@ fn noObserverNoFrame() !void {
     try page.run(markup);
     try page.settle();
     const before = try updates(page);
-    inline for (changes) |change| {
+    // But for a value with var() in it, whose document looks for the resources that its
+    // styles use from there on, at a frame of its own (dom.style resource_loading).
+    inline for (changes[0 .. changes.len - of_a_registered_property]) |change| {
         try page.run(change[0] ++ ";");
         try page.settle();
         errdefer std.debug.print("after: {s}\n", .{change[0]});
