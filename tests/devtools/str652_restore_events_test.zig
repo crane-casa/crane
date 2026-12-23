@@ -425,6 +425,30 @@ test "how a navigation began and what kind it is: a reload, a traversal that loa
 
 const not_used: Fixture.Only = .{ .methods = &.{ "frameNavigated Navigation F1", "backForwardCacheNotUsed", "contextCreated" } };
 
+test "the fixture waits for what a page starts, however long its server takes" {
+    var f: Fixture = .{};
+    try f.start(.{ .back_forward_cache_size = 0 }, &pages);
+    defer f.stop();
+    try f.enable();
+    try f.navigate("/a");
+    try f.navigate("/form");
+    for ([_]struct { []const u8, []const u8, u32 }{
+        .{ "history.back()", "a", 1000 },
+        .{ "history.forward()", "form", 200 },
+        .{ "document.forms[0].submit(), ''", "posted", 200 },
+        .{ "location.href = '/framed', ''", "framed /f1", 200 },
+        .{ "title = 'left', location.reload()", "framed /f1", 200 },
+        .{ "frames[0].location = '/f2', ''", "framed /f2", 200 },
+        .{ "history.back()", "framed /f1", 200 },
+        .{ "document.body.append(Object.assign(document.createElement('a'), { id: 'link', href: '/b' })), link.click()", "b", 200 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        f.site.takes_ms.store(case[2], .release);
+        try f.run(case[0]);
+        try testing.expectEqualStrings(case[1], try f.evaluate("[window.title || document.title, ...[...document.querySelectorAll('iframe')].map(f => f.contentWindow.location.pathname)].join(' ')"));
+    }
+}
+
 test "a traversal that has to load its page says why the back/forward cache had none, once the page is there" {
     // Chrome adds BrowsingInstanceNotSwapped to a page that could not be kept
     // and was left for one of its own site: its processes' own reason, which

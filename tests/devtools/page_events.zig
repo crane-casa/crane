@@ -41,6 +41,8 @@ pub const Site = struct {
     /// The page whose answer waits (`hold`), and how many requests do.
     held: ?[]const u8 = null,
     waiting: u32 = 0,
+    /// How long every answer takes, for a test that must not count on a quick one.
+    takes_ms: std.atomic.Value(u32) = .init(0),
     lock: std.Io.Mutex = .init,
     listener: LoopbackListener,
     thread: ?std.Thread = null,
@@ -98,6 +100,8 @@ pub const Site = struct {
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
         try self.note(target, head);
         self.waitFor(path);
+        const takes = self.takes_ms.load(.acquire);
+        if (takes != 0) std.Io.sleep(std.testing.io, .fromMilliseconds(takes), .awake) catch {};
         var output: [2048]u8 = undefined;
         var writer = stream.writer(std.testing.io, &output);
         const out = &writer.interface;
