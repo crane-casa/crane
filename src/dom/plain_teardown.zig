@@ -114,7 +114,7 @@ pub const Level = union(enum) {
     /// that they are hosted.
     fragment,
     /// ShadowRoot's: its tree scope's maps and its slots' index go, and nothing else while it holds nothing else
-    /// (`ShadowFields`). Its flags say that it is hosted, so it is freed so with its host alone (`Slice.freeShadowRoot`).
+    /// (`ShadowFields`). It is freed so with its host alone (`Slice.freeShadowRoot`): its flags are no node's (`Plain.flags`).
     shadow_root: ShadowFields,
 
     pub const Composed = Plain;
@@ -163,8 +163,7 @@ pub const Level = union(enum) {
                     .live = live,
                     .child_facts = if (what == .text) a_leaf else 0,
                     .element = if (what == .element) uncustomized else 0,
-                    // Without its host it is another thing, and takes its chain: only its host's end asks what it holds (`hostedPlainOf`).
-                    .rc_flags = if (what == .shadow_root) hosted else 0,
+                    .rc_flags = if (what == .shadow_root) hosted_and_foreign else 0,
                 }),
             };
         }
@@ -227,7 +226,10 @@ pub const Plain = struct {
     object: usize,
     /// As `object`, of a type that has two: a shadow root's alone (`Level.compose`). 0 for any other.
     second: usize,
-    /// What the node's flag bytes read, under `flags_mask`.
+    /// What the node's flag bytes read, under `flags_mask`. A shadow root's say that it has its host and is a detached tree of
+    /// its document's, which no node is: so nothing that goes by itself, with its wrapper or its tree, is taken for one that may
+    /// go (`plainOf`), while its host stands or once that has gone. Its host's end asks for it, and for more
+    /// (`hostedPlainOf`).
     flags: u64,
 
     pub const Content = union(enum) { text, element: ElementFields, fragment, shadow_root: ShadowFields };
@@ -303,8 +305,8 @@ const flags_mask: u64 = @bitCast(Flags{
 const foreign_root: u64 = @bitCast(Flags{ .rc_flags = @bitCast(NodeBase.RcFlags{ .foreign = true, .creator = false }) });
 const root_mask: u64 = flags_mask & ~foreign_root;
 
-/// The mark of a shadow root that has its host: the host's to end.
-const hosted: u8 = @bitCast(NodeBase.RcFlags{ .hosted = true, .creator = false });
+/// The marks of a shadow root in `Plain.flags`; the one it has while it has its host is the first alone.
+const hosted_and_foreign: u8 = @bitCast(NodeBase.RcFlags{ .hosted = true, .foreign = true, .creator = false });
 
 /// The mark of a shadow host, which goes when its shadow root goes before it.
 const a_host: u64 = @bitCast(Flags{ .is_shadow_host = 1 });
@@ -357,9 +359,9 @@ inline fn nothingBound(flags: u8) bool {
 pub const Word = enum { type, slot, rare, counts, flags, object };
 pub const Words = std.EnumSet(Word);
 
-/// The words that send `node` through its destruction chain: none for a node freed the plain way.
-/// The one check, spelled out - `plainOf` is it, run together - for the tests and the Debug check
-/// of every free.
+/// The words that send `node` through its destruction chain: none for a node freed the plain way, and the flags alone for a
+/// shadow root that goes so with its host (`Plain.flags`). The one check, spelled out - `plainOf` is it, run together - for the
+/// tests and the Debug check of every free.
 pub fn refusedBy(node: *const NodeBase) Words {
     var words: Words = .empty;
     const instance = node.registeredInstance() orelse return .initOne(.type);
@@ -378,21 +380,28 @@ pub fn refusedBy(node: *const NodeBase) Words {
 inline fn plainOf(node: *const NodeBase, instance: *const runtime.Instance, comptime mask: u64) ?*const Plain {
     const plain = Plain.of(instance) orelse return null;
     if (flagsOf(node) & mask != plain.flags) return null;
-    if (plain.keepsObject(node)) return null;
-    if (!rare_data.isSpent(node.rare)) return null;
-    if (countsOf(node) & counts_mask != 0) return null;
-    if (!nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return null;
-    return plain;
+    return if (hasNothingElse(node, instance, plain)) plain else null;
+}
+
+/// All that `refusedBy` asks but the flags.
+inline fn hasNothingElse(node: *const NodeBase, instance: *const runtime.Instance, plain: *const Plain) bool {
+    if (plain.keepsObject(node)) return false;
+    if (!rare_data.isSpent(node.rare)) return false;
+    if (countsOf(node) & counts_mask != 0) return false;
+    return nothingBound(SlabAllocator.lifecycleBitsOf(instance));
 }
 
 /// How `shadow`, a shadow root whose host goes with it, is freed when nothing hangs from it but its tree, which goes before it,
 /// and its slots' index. Null for any other.
 fn hostedPlainOf(shadow: *const NodeBase) ?*const Plain {
-    const plain = plainOf(shadow, shadow.registeredInstance() orelse return null, flags_mask) orelse return null;
-    return switch (plain.content) {
-        .shadow_root => |*fields| if (fields.holdNothing(shadow)) plain else null,
-        else => null,
+    const instance = shadow.registeredInstance() orelse return null;
+    const plain = Plain.of(instance) orelse return null;
+    const fields = switch (plain.content) {
+        .shadow_root => |*fields| fields,
+        else => return null,
     };
+    if (flagsOf(shadow) & flags_mask != plain.flags & ~foreign_root or !hasNothingElse(shadow, instance, plain)) return null;
+    return if (fields.holdNothing(shadow)) plain else null;
 }
 
 /// Whether `host`, a shadow host and the root of a tree nobody holds, is freed the plain way with its shadow root
@@ -555,7 +564,7 @@ pub const Slice = struct {
         if (goes == .ask and !refcount.goesWithItsHost(shadow)) return false;
         const plain = hostedPlainOf(shadow) orelse return false;
         const instance = shadow.instance();
-        if (builtin.mode == .debug) invariant.assert(shadow.firstChild() == null and shadow.parent_node == null and shadow.subtree_holds == 0 and shadow.wrapper.isEmpty() and refusedBy(shadow).count() == 0, @src());
+        if (builtin.mode == .debug) invariant.assert(shadow.firstChild() == null and shadow.parent_node == null and shadow.subtree_holds == 0 and shadow.wrapper.isEmpty() and refusedBy(shadow).eql(.initOne(.flags)), @src());
         // Its host's no more, and nobody's: `refcount.hostTornDown`'s answer for one that goes with its host.
         refcount.hostedGoes(shadow);
         rare_data.shadowRootGone(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &host.rare);
