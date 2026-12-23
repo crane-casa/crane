@@ -1139,8 +1139,10 @@ pub const DeferredTeardown = struct {
                 .goes_on = true,
                 .leaves_some = true,
             });
-            self.last_held -= @intCast(ended);
+            self.last_held -= @intCast(ended.count);
             if (self.last_held == 0) return;
+            // As many trees went as may in one go inside a callback.
+            if (ended.waits) continue;
             // One whose end does more than count goes by itself.
             self.last_held -= 1;
             lifetime.wrapperReleased(self.last_holds[self.last_held].target);
