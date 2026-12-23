@@ -72,7 +72,8 @@ test "bst598 dashed attributes: they are the parent prototype's, and the others 
     // As WebIDL 3.7.6 defines an attribute.
     try page.expectText("const a = Object.getOwnPropertyDescriptor(D, 'margin-left'); [a.enumerable, a.configurable, a.get.name, a.set.name, a.get.length, a.set.length, 'prototype' in a.get].join()", "true,true,get margin-left,set margin-left,0,1,false");
     // V8's fast form of an object has room for 1,020 properties; a page may add its own.
-    try page.expectText("[P, D].map((o) => Reflect.ownKeys(o).length < 1000).join()", "true,true");
+    // The number is said when there is no room any more.
+    try page.expectText("[P, D].map((o) => { const n = Reflect.ownKeys(o).length; return n < 1000 || n; }).join()", "true,true");
 }
 
 test "bst598 dashed attributes: an element's, a rule's and a computed style have them as they have the others" {

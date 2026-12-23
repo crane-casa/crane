@@ -1,9 +1,8 @@
 //! The style system through the real binding (lane style1): an element's
 //! `style` (CSSStyleProperties) and getComputedStyle()'s object, whose
-//! camel-cased and dashed CSS attributes are accessors on
-//! CSSStyleProperties.prototype (lane css3; tests/v8/css3_style_attributes_test.zig),
-//! so `cssText`, `length` and an expando reach the ordinary [[Set]] and
-//! [[Get]]. And the
+//! camel-cased and dashed CSS attributes are accessors on its prototypes (lane
+//! css3; tests/v8/css3_style_attributes_test.zig), so `cssText`, `length` and an
+//! expando reach the ordinary [[Set]] and [[Get]]. And the
 //! style engine (dom.style) over documents script builds: the UA sheet, a
 //! <style> element's rules and the style attribute cascade into each
 //! element's computed style, cached and resolved again when an input moves.

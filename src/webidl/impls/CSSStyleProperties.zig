@@ -5,8 +5,10 @@
 //! are CSSStyleDeclaration's (the construction chain makes its state, and
 //! the inherited members run its impl); this level adds `cssFloat` and the
 //! camel-cased, webkit-cased and dashed attributes, which the binding
-//! defines as accessors on the prototype (`css_property_attributes`): no
-//! named property of the object itself, as in Firefox and Safari
+//! defines as accessors on the prototype (`css_property_attributes`), the
+//! dashed ones on CSSStyleDeclaration's, where V8 keeps both prototypes fast
+//! (GitHub #872; docs/deviations.md): no named property of the object
+//! itself, as in Firefox and Safari
 //! (css/cssom/cssstyledeclaration-properties.html: Firefox 160 1/1, Safari
 //! 27.2 1/1, Chrome 157 0/1 - Blink's named interceptor - at wpt.fyi runs
 //! 4877168468033536, 6479119966273536, 4786307730243584).
