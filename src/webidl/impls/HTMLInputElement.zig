@@ -1047,8 +1047,7 @@ fn coordinateOf(event: *runtime.Instance) [2]i32 {
 }
 
 fn selectedCoordinate(instance: *runtime.Instance) [2]i32 {
-    const internal = getInternal(instance) orelse return .{ 0, 0 };
-    return internal.selected_coordinate;
+    return stateOf(instance).selected_coordinate;
 }
 
 /// An event's "user navigation involvement": "activation" when it is
