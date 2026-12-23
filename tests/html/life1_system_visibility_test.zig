@@ -198,15 +198,18 @@ fn hiddenTabSkipsItsViewTransition() !void {
         \\  log.push(document.visibilityState + ':' + (document.activeViewTransition === t));
         \\  queueMicrotask(() => log.push('microtask:' + (document.activeViewTransition === t)));
         \\});
-        \\globalThis.t = document.startViewTransition(() => { log.push('update'); });
+        \\globalThis.t = document.startViewTransition(() => { log.push('update'); return new Promise(done => { globalThis.done = done; }); });
         \\t.ready.then(() => log.push('ready'), e => log.push('ready:' + e.name));
         \\t.finished.then(() => log.push('finished'), e => log.push('finished:' + e.name));
     );
+    // Its update callback has begun, and is not over before the page is hidden.
+    try until(browser, "log.length === 1");
     try postVisibility(browser, tab, .hidden);
-    try until(browser, "log.includes('finished')");
-    // Skipping it rejects ready, calls the update callback that was still to
-    // come, and resolves finished.
-    try expectEval(page, "[log.join(), document.activeViewTransition === null].join('|')", "hidden:true,microtask:true,ready:InvalidStateError,update,finished|true");
+    // Skipping it rejects ready at once; finished waits for the callback.
+    try until(browser, "log.includes('ready:InvalidStateError')");
+    try expectEval(page, "[log.join(), document.activeViewTransition === null].join('|')", "update,hidden:true,microtask:true,ready:InvalidStateError|true");
+    try page.runScript("done()");
+    try until(browser, "log.at(-1) === 'finished'");
 }
 
 test "a hidden tab's document skips its view transition, in a task after visibilitychange" {

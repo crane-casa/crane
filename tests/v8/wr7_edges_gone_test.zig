@@ -375,21 +375,18 @@ test "a fragment and a shadow root whose children script read go in a scavenge o
     defer queue.deinit();
     const page = try Page.open(&queue);
     defer page.close();
-    try page.run(
-        \\globalThis.h = new Document().implementation.createHTMLDocument('wr7');
-        \\globalThis.fragments = Array.from({ length: 100 }, () => { const f = h.createDocumentFragment(); f.append(h.createElement('b'), 't'); return f; });
-        \\globalThis.roots = Array.from({ length: 100 }, () => { const r = h.createElement('div').attachShadow({ mode: 'open' }); r.append(h.createElement('b'), 't'); return r; });
-        \\globalThis.read = list => { for (const e of list) if (e.children.length !== 1 || e.children !== e.children) throw new Error('children'); };
-        \\read(fragments); read(roots);
-    );
-    inline for (.{ "fragments", "roots" }) |kind| {
-        const last = try page.instance(kind ++ "[99]");
+    try page.run("globalThis.h = new Document().implementation.createHTMLDocument('wr7');");
+    // One kind after the other: a wrapper that has lived through the scavenges of the first is old, and goes in none.
+    inline for (.{ "h.createDocumentFragment()", "h.createElement('div').attachShadow({ mode: 'open' })" }) |make| {
+        try page.run("globalThis.read = Array.from({ length: 100 }, () => { const e = " ++ make ++ "; e.append(h.createElement('b'), 't'); return e; });" ++
+            "for (const e of read) if (e.children.length !== 1 || e.children !== e.children) throw new Error('children');");
+        const last = try page.instance("read[99]");
         const generation = runtime.SlabAllocator.generationOf(last);
         const before = page.dropped();
-        try page.run("globalThis." ++ kind ++ " = null;");
+        try page.run("globalThis.read = null;");
         try page.minorGC(4);
         const gone = page.dropped() - before;
-        if (gone < 100) std.debug.print("{s}: {d} of 100 went in a scavenge\n", .{ kind, gone });
+        if (gone < 100) std.debug.print("{s}: {d} of 100 went in a scavenge\n", .{ make, gone });
         try testing.expect(gone >= 100);
         // The list holds its node: it is freed, so the list is.
         try testing.expect(runtime.SlabAllocator.generationOf(last) != generation);
