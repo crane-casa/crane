@@ -861,7 +861,7 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
         // it (html.layout_reads, the read Element.getBoundingClientRect
         // takes) - or step 4's zero rect for a skipped target.
         const rects_allocator = realm.allocator;
-        const rects: []const @import("platform").Rect = if (skipped) &.{} else try @import("html").layout_reads.clientRects(target, rects_allocator);
+        const rects: []const @import("platform").Rect = if (skipped or !@import("html").layout_reads.isShown(target)) &.{} else try @import("html").layout_reads.clientRects(target, rects_allocator);
         defer rects_allocator.free(rects);
         // A target with NO BOX - display:none on it or an ancestor,
         // display:contents, disconnected - intersects nothing: its one entry

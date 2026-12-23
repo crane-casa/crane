@@ -822,8 +822,24 @@ pub fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: 
     const counts = countsOfDocumentNode(document orelse return) orelse return;
     const node = @import("node_base.zig").ofState(element.state);
     if (counts.version.forms_watch) counts.formsChanged(form_watch.attributeMatters(node, name, old, counts.formsWatch()));
-    const change: QueryChange = if (counts.version.mayList(name)) .{ .attribute = .{ .element = node, .name = name, .old = old } } else .none;
+    const change: QueryChange = if (!counts.version.mayList(name)) .none else change: {
+        // A list of a class's elements does not follow the attribute of an
+        // element whose class is an SVG animation's.
+        if (name == comptime @import("attribute_names.zig").comptimeLocalId("class")) {
+            if (@import("element_data.zig").ofNode(node)) |data| if (data.hasAnimatedClass()) break :change .all;
+        }
+        break :change .{ .attribute = .{ .element = node, .name = name, .old = old } };
+    };
     bumpTreeVersion(counts, .{ .instance = element }, .attribute, change);
+}
+
+/// The class that selectors match on `element` is another, and no attribute
+/// changed: an SVG animation gives it, or gives it no more (dom.smil; GitHub
+/// #140). Its node document's tree version moves as for the attribute, and
+/// the lists of its queries are made again.
+pub fn animatedClassChanged(element: *runtime.Instance) void {
+    const node = @import("node_base.zig").ofState(element.state);
+    if (countsOfNodeDocument(node)) |counts| bumpTreeVersion(counts, .{ .instance = element }, .attribute, .all);
 }
 
 /// `node`'s data changed (DOM "replace data", steps 5-7): its node

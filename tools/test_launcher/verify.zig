@@ -28,6 +28,7 @@ const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
 const sched = @import("scheduler.zig");
+const report = @import("report.zig");
 
 pub const Options = struct {
     /// Runs of the whole selection in one process.
@@ -45,6 +46,8 @@ pub const Outcome = struct {
     batched_ok: u32 = 0,
     alone_runs: u32 = 0,
     alone_ok: u32 = 0,
+    /// What the fastest of the runs took: the others waited for the host.
+    fastest_ns: u64 = std.math.maxInt(u64),
     /// The first run that was not a pass: its phase, its number (from 1)
     /// and status; `output` is what it printed.
     first_bad: ?struct { phase: Phase, run: u32, status: sched.Status } = null,
@@ -178,6 +181,7 @@ pub const Verify = struct {
         defer v.lock.unlock(v.io);
         const o = &v.outcomes[position];
         const ok = res.status.ok();
+        if (res.status != .launcher_error) o.fastest_ns = @min(o.fastest_ns, res.ns);
         switch (phase) {
             .batched => {
                 o.batched_runs += 1;
@@ -202,7 +206,7 @@ pub const Verify = struct {
 
     /// One line per test: "VERIFY PASS|FAIL <name>: batched a/b in one
     /// process, alone c/d", then for a failure its first bad run and the
-    /// tail of what it printed.
+    /// tail of what it printed. After them the slow tests.
     pub fn writeReport(v: *const Verify, w: *Io.Writer, names: []const []const u8) Io.Writer.Error!void {
         for (v.tests, v.outcomes) |t, o| {
             try w.print("VERIFY {s} {s}: batched {d}/{d} in one process, alone {d}/{d}\n", .{
@@ -223,6 +227,9 @@ pub const Verify = struct {
                 }
             }
         }
+        var slowest: report.Slowest = .{};
+        for (v.tests, v.outcomes) |t, o| if (o.fastest_ns != std.math.maxInt(u64)) slowest.add(t, o.fastest_ns);
+        try slowest.write(w, names);
     }
 };
 
@@ -242,6 +249,8 @@ const Fake = struct {
     /// Per worker: how often each test ran in its current process.
     in_process: [4][4]u32 = @splat(@splat(0)),
     starts: std.atomic.Value(u32) = .init(0),
+    /// How long a run of each test takes: its first run half as long again, as on a busy host.
+    takes: [4]u64 = @splat(1),
 
     fn executor(f: *Fake) sched.Executor {
         return .{ .ptr = f, .vtable = &.{ .start = start, .run = run, .stop = stop } };
@@ -264,9 +273,22 @@ const Fake = struct {
             else => .pass,
         };
         const out: []u8 = if (status.ok()) &.{} else try std.fmt.allocPrint(f.gpa, "test {d} said no on run {d}\n", .{ t, overall });
-        return .{ .status = status, .ns = 1, .output = out };
+        return .{ .status = status, .ns = if (overall == 1) f.takes[t] + f.takes[t] / 2 else f.takes[t], .output = out };
     }
 };
+
+test "verify: a test whose every run takes more than ten seconds is named with its fastest, the slowest first" {
+    const seconds = std.time.ns_per_s;
+    var fake: Fake = .{ .gpa = testing.allocator, .takes = .{ 11 * seconds, 63 * seconds, 9 * seconds, 1 } };
+    var v = try Verify.init(testing.allocator, testing.io, fake.executor(), &.{ 0, 1, 2, 3 }, .{ .batched = 2, .alone = 2, .jobs = 1 });
+    defer v.deinit();
+    try v.execute();
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try v.writeReport(&out.writer, &.{ "a.test.zero", "a.test.one", "a.test.two", "a.test.three" });
+    const slow = out.written()[std.mem.indexOf(u8, out.written(), "  slow: ") orelse return error.NoSlowTestNamed ..];
+    try testing.expectEqualStrings("  slow: 63.0 s: a.test.one\n  slow: 11.0 s: a.test.zero\n", slow);
+}
 
 test "verify: a test that passes every run passes; one that fails once in ten, or only after itself, fails, naming its first bad run" {
     var fake: Fake = .{ .gpa = testing.allocator };

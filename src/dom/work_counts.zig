@@ -21,6 +21,8 @@ pub const Counts = struct {
     /// Clones that nobody is told of and that read their documents, and had not what they need from the last one (node_copy.zig
     /// Last).
     clone_documents: u64 = 0,
+    /// Nodes that the axes of an XPath expression's steps came to (xpath/evaluation.zig).
+    xpath_nodes: u64 = 0,
 };
 
 const test_build = if (builtin.is_test) struct {

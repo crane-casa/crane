@@ -217,6 +217,9 @@ has to end right before the samples.)
 | `dom.attribute-number` | `setAttribute` of two numbers, a chart's `x` and `y` | |
 | `dom.attribute-toggle` | `toggleAttribute` of a `data-` attribute | |
 | `dom.append-node-used`, `dom.before-replace-used`, `dom.replace-children-used`, `dom.reorder-used`, `dom.small-tree-used`, `dom.fragment-used`, `dom.template-mount-used`, `dom.class-on-off-used`, `dom.attribute-on-off-used`, `dom.append-several-used`, `dom.attribute-number-used`, `dom.attribute-toggle-used` | the twelve rows above in a page somebody has used (`dom.insert-remove-used`): the bar is the clean rows' | |
+| `dom.spread-list` | `[...list]` of a 1,000-item NodeList, which is what `Array.from(list)` and `f(...list)` are to the engine (this and the two below: `workloads/list-arrays.html`, GitHub #864) | |
+| `dom.list-for-of` | `for (const item of list)` over the same list | |
+| `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
 | `dom.query-selector` | `querySelector('#n-i .leaf')` in a 3,000-element document | |
 | `dom.query-selector-all` | `querySelectorAll` of a four-step selector | |
 | `dom.matches` | `Element.matches` of a descendant/child selector | |
@@ -267,6 +270,13 @@ has to end right before the samples.)
 | `query.agent-by-test-id-small` | `querySelector('[data-testid=...]')` of a card's test id, in turn, on a document of about 3,000 elements | |
 | `query.agent-aria-scan-small` | every element with an ARIA attribute or a role (`querySelectorAll` of seven attribute selectors), its `role` and `aria-label` read, on a document of about 3,000 elements | |
 | `query.agent-interactive-small` | the elements an agent can act on (links, enabled buttons and inputs, tabbable and editable elements), each tested for a hidden ancestor with `closest`, on a document of about 3,000 elements | |
+| `query.xpath-name` | `document.evaluate('//em', ...)`, a snapshot of every element of one name (this and the six below: `workloads/xpath.html`, a document of about 3,000 elements, GitHub #883) | |
+| `query.xpath-attribute` | `//button[@aria-expanded="false"]` | |
+| `query.xpath-position` | `//li[2]`: each list's second item | |
+| `query.xpath-class` | `//article[contains(concat(" ", normalize-space(@class), " "), " pinned ")]`, a class as XPath 1.0 has to write it | |
+| `query.xpath-text` | `//button[contains(., "Go 3")]`, the text of 400 buttons looked through | |
+| `query.xpath-id` | `//*[@id="f-<i>"]`, the first node: what recorders write | |
+| `query.xpath-cell` | `header/h3` asked at each of 100 cards in turn: a table's row and its cell | |
 | `query.get-element-by-id-hit-large` | `getElementById` of an id the document has, 1,700 or 100 in turn, on a document of about 53,000 elements | |
 | `query.get-element-by-id-miss-large` | `getElementById` of an id it has not, on a document of about 53,000 elements | |
 | `query.get-element-by-id-renamed-large` | an element's id changed, looked up under the new id (hit) and the old (miss), then changed back: the lookup table's update, on a document of about 53,000 elements | |

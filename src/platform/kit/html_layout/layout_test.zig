@@ -992,6 +992,66 @@ test "a customizable select lays out its button; its picker's content only while
     }
 }
 
+test "a details lays out its first summary first and the rest under it, which takes no room while it is closed (HTML 15.5.5; GitHub #713)" {
+    for ([_]bool{ false, true }) |open| for ([_]bool{ false, true }) |with_summary| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var details_style = test_tree.block();
+        details_style.line_height = .{ .kind = .length, .value = 18 };
+        details_style.details = true;
+        details_style.details_open = open;
+        const details = try f.tree.element(body, "details", details_style);
+        const before = try f.tree.element(details, "p", sized(test_tree.block(), 40, 50));
+        const first = if (with_summary) try f.tree.element(details, "summary", sized(test_tree.block(), null, 20)) else 0;
+        const second = if (with_summary) try f.tree.element(details, "summary", sized(test_tree.block(), null, 10)) else 0;
+        const after = try f.tree.element(body, "div", sized(test_tree.block(), 40, 30));
+        f.start();
+        // The summary, or a line for the legend a user agent gives.
+        const lead: f64 = if (with_summary) 20 else 18;
+        const rest: f64 = if (!open) 0 else if (with_summary) 60 else 50;
+        for (0..2) |_| {
+            try expectRect(.{ .x = 0, .y = 0, .width = 800, .height = lead + rest }, try f.rect(details));
+            try expectRect(.{ .x = 0, .y = lead + rest, .width = 40, .height = 30 }, try f.rect(after));
+            try testing.expectEqual(@as(?u64, if (open) before else after), try f.hit(5, lead + 5));
+            try testing.expectEqual(open, f.layout.isRendered(TestTree.document, .{ .id = before }));
+            if (with_summary) try expectRect(.{ .x = 0, .y = 0, .width = 800, .height = 20 }, try f.rect(first));
+            // Asked for, the rest is where it would be, and what is above still holds.
+            try expectRect(.{ .x = 0, .y = lead, .width = 40, .height = 50 }, try f.rect(before));
+            if (with_summary) try expectRect(.{ .x = 0, .y = 70, .width = 800, .height = 10 }, try f.rect(second));
+        }
+    };
+}
+
+test "contents that are skipped take no room and are not hit, and have their geometry for who asks (CSS Contain 2 4)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const html, const body = try test_tree.page(&f.tree);
+    var skips = test_tree.block();
+    skips.content_visibility_hidden = true;
+    skips.size_containment = .size;
+    skips.contained = true;
+    const outer = try f.tree.element(body, "div", skips);
+    const part = try f.tree.element(outer, "div", withMargins(sized(test_tree.block(), 100, 50), .{ 10, 0, 0, 5 }));
+    var far_style = sized(test_tree.block(), 7, 2000);
+    far_style.position = .absolute;
+    far_style.inset[0] = LayoutLength.fixed(3);
+    far_style.inset[3] = LayoutLength.fixed(4);
+    const far = try f.tree.element(part, "i", far_style);
+    const after = try f.tree.element(body, "div", sized(test_tree.block(), 100, 50));
+    f.start();
+    for (0..2) |_| {
+        try expectRect(.{ .x = 0, .y = 0, .width = 800, .height = 0 }, try f.rect(outer));
+        // Its first child's margin stays in it.
+        try expectRect(.{ .x = 0, .y = 0, .width = 100, .height = 50 }, try f.rect(after));
+        try testing.expectEqual(@as(?u64, after), try f.hit(5, 12));
+        try testing.expectEqual(@as(f64, 600), f.layout.layoutBox(TestTree.document, .{ .id = html }).?.scroll_height);
+        try testing.expect(!f.layout.isRendered(TestTree.document, .{ .id = part }));
+        try expectRect(.{ .x = 5, .y = 10, .width = 100, .height = 50 }, try f.rect(part));
+        try expectRect(.{ .x = 4, .y = 3, .width = 7, .height = 2000 }, try f.rect(far));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Memory: what a laid-out document holds ([rulings geo2-20, geo2-21]). The
 // release console measured 3.8 KB per element on a 3,000-element page
