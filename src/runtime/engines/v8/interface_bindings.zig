@@ -1647,9 +1647,12 @@ fn outsideCounter(comptime Target: type) ?*const fn (block: *const anyopaque) us
 }
 
 fn saysOutsideBytes(comptime T: type) bool {
-    // hasdecl: a field type of an impl's internal state; those that say what
-    // they keep (dom.node_holds.Holder, infra.List) declare it pub.
-    return @typeInfo(T) == .@"struct" and @hasDecl(T, "outsideBytes");
+    return switch (@typeInfo(T)) {
+        // hasdecl: a field type of an impl's internal state; those that say what
+        // they keep (dom.node_holds.Holder, infra.List) declare it pub.
+        .@"struct", .@"union" => @hasDecl(T, "outsideBytes"),
+        else => false,
+    };
 }
 
 /// The internal state blocks `State` - an interface's generated State - can

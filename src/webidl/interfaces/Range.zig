@@ -489,6 +489,18 @@ pub const Range = struct {
         return try RangeImpl.call_cloneRange(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_setStart = RangeImpl.direct_setStart;
+    pub const direct_setEnd = RangeImpl.direct_setEnd;
+    pub const direct_setStartBefore = RangeImpl.direct_setStartBefore;
+    pub const direct_setStartAfter = RangeImpl.direct_setStartAfter;
+    pub const direct_setEndBefore = RangeImpl.direct_setEndBefore;
+    pub const direct_setEndAfter = RangeImpl.direct_setEndAfter;
+    pub const direct_collapse = RangeImpl.direct_collapse;
+    pub const direct_selectNode = RangeImpl.direct_selectNode;
+    pub const direct_selectNodeContents = RangeImpl.direct_selectNodeContents;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,

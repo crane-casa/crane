@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The first read of what an element keeps, on an element just made</title>
+<!-- A page that builds its content makes an element and then asks it, once, for an object that the element keeps from there on: its
+     class list, its dataset, its children. Every other row of the suite reads such an object once and uses it for the whole run
+     (GitHub #945). An op is an element made (dom.create-element is that alone), the one read, and the end of both. -->
+<script src="../harness.js"></script>
+<body>
+<script>
+const row = (read, ops = 40000) => ({
+  ops,
+  setup() { this.sink = 0; },
+  run(n) { for (let i = 0; i < n; i++) if (read(document.createElement('div'))) this.sink++; },
+});
+perf.add('dom.first-class-list', row((e) => e.classList));
+perf.add('dom.first-dataset', row((e) => e.dataset));
+perf.add('dom.first-attributes', row((e) => e.attributes));
+perf.add('dom.first-style', row((e) => e.style));
+perf.add('dom.first-child-nodes', row((e) => e.childNodes));
+perf.add('dom.first-children', row((e) => e.children));
+perf.add('dom.first-by-tag', row((e) => e.getElementsByTagName('b')));
+perf.add('dom.first-by-class', row((e) => e.getElementsByClassName('x')));
+// What the first read is mostly for.
+perf.add('dom.first-class-add', row((e) => { e.classList.add('x'); return true; }));
+perf.add('dom.first-dataset-set', row((e) => { e.dataset.x = '1'; return true; }));
+perf.add('dom.first-style-set', row((e) => { e.style.color = 'red'; return true; }));
+</script>

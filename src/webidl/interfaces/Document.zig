@@ -2757,6 +2757,8 @@ pub const Document = struct {
     pub const direct_importNode = DocumentImpl.direct_importNode;
     pub const direct_createEvent = DocumentImpl.direct_createEvent;
     pub const direct_createRange = DocumentImpl.direct_createRange;
+    pub const direct_createNodeIterator = DocumentImpl.direct_createNodeIterator;
+    pub const direct_createTreeWalker = DocumentImpl.direct_createTreeWalker;
     pub const direct_getElementsByName = DocumentImpl.direct_getElementsByName;
     pub const direct_hasFocus = DocumentImpl.direct_hasFocus;
     pub const direct_getSelection = DocumentImpl.direct_getSelection;
@@ -2765,6 +2767,7 @@ pub const Document = struct {
     pub const direct_append = mixins.ParentNode.direct_append;
     pub const direct_replaceChildren = mixins.ParentNode.direct_replaceChildren;
     pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
+    pub const direct_evaluate = mixins.XPathEvaluatorBase.direct_evaluate;
 
     /// The event handler setters as direct members (codegen writer.zig
     /// writeHandlerSetters).

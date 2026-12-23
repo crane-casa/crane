@@ -3,6 +3,7 @@
 //! has changed what a list is iterated by, across realms and in an isolated world.
 const std = @import("std");
 const testing = std.testing;
+const dom = @import("dom");
 const isolated_worlds = @import("browser").isolated_worlds;
 const bind621_page = @import("bind621_page.zig");
 const Fixture = bind621_page.Fixture;
@@ -43,6 +44,52 @@ test "an Array of a list asks the list once, and a look-up in it too" {
         try fixture.expectOk(try std.fmt.bufPrint(&buffer, "Array.prototype.indexOf.call({s}, ul.lastChild) === 49 ? 'ok' : 'no'", .{list}));
         // Three: `length`, the look-up and `lastChild`.
         try testing.expect(try fixture.counter("direct_member_calls") - before <= 3);
+    }
+}
+
+test "an Array of a list, and a look-up in one, ask it for no item alone" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(page);
+    // Script has seen every item.
+    try fixture.expectOk(
+        \\globalThis.found = document.querySelectorAll('li'); globalThis.children = ul.childNodes; globalThis.elements = ul.children; globalThis.tags = document.getElementsByTagName('li');
+        \\for (const list of [found, children, elements, tags]) read(list);
+        \\'ok'
+    );
+    var made: dom.work_counts.Counts = .{};
+    const counting = dom.work_counts.overrideForTest(&made);
+    defer counting.restore();
+    inline for (.{ "found", "children", "elements", "tags" }) |list| {
+        inline for (.{
+            "same([..." ++ list ++ "], [...ul.children])",
+            "Array.from(" ++ list ++ ")[49] === ul.lastChild",
+            "Array.prototype.indexOf.call(" ++ list ++ ", ul.lastChild) === 49",
+            "Array.prototype.indexOf.call(" ++ list ++ ", ul.firstChild, 1) === -1",
+            "Array.prototype.indexOf.call(" ++ list ++ ", ul.lastChild, -1) === 49",
+            "Array.prototype.indexOf.call(" ++ list ++ ", ul) === -1",
+        }) |ask| {
+            errdefer std.debug.print("{s}: {d} items\n", .{ ask, made.list_items });
+            try fixture.expectOk(ask ++ " ? 'ok' : 'no'");
+            try testing.expectEqual(0, made.list_items);
+        }
+    }
+}
+
+test "an Array of nodes that script never saw asks for no item alone either" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(page);
+    var made: dom.work_counts.Counts = .{};
+    const counting = dom.work_counts.overrideForTest(&made);
+    defer counting.restore();
+    inline for (.{ "host.querySelectorAll('i')", "host.firstChild.childNodes", "host.firstChild.children", "host.getElementsByTagName('i')" }) |list| {
+        errdefer std.debug.print("{s}: {d} items\n", .{ list, made.list_items });
+        try fixture.expectOk("host.innerHTML = '<p>' + '<i>a</i>'.repeat(200) + '</p>'; 'ok'");
+        try fixture.expectOk("globalThis.array = [..." ++ list ++ "]; array.length === 200 ? 'ok' : 'no'");
+        try testing.expectEqual(0, made.list_items);
+        try fixture.expectOk("array.every((item, i) => item.localName === 'i' && item === host.firstChild.childNodes[i]) ? 'ok' : 'another'");
+        made = .{};
     }
 }
 

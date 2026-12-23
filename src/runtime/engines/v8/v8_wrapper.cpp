@@ -18245,7 +18245,11 @@ void v8_PropertyCallbackInfo_SetReturnValue(const PropertyCallbackInfo<Value>* i
 /// An indexed interceptor's `iterable_to_list` answers with an Array of the current realm: the holder's `length` items, or with
 /// `length` -1 as many as reading its `length` says. `wrappers` writes where the wrappers of the items from `from` on are - each a
 /// TracedReference, a node's slot or a wrapper record's - at most `room` of them, and says how many: none from the first on that it
-/// has none for, which is read here as script reads it. It makes nothing, so no collection comes between a place and its handle.
+/// has none for, which is read here as script reads it. No collection comes between a place and its handle: it makes a wrapper for
+/// the first item alone, and then names no other.
+///
+/// It is asked for more items at a time while all of them have a wrapper, and for one after an item that had none: of a list that
+/// script never saw most have none.
 ///
 /// The handles are the scope's, a word an item, as Blink's are (a LocalVector, bind_gen/interface.py): Array::New takes them all at once.
 void v8_PropertyCallbackInfo_ReturnList(const PropertyCallbackInfo<Value>* info, int64_t length, uint32_t (*wrappers)(const PropertyCallbackInfo<Value>* info, uint32_t from, const TracedReference<Value>** places, uint32_t room)) {
@@ -18260,20 +18264,22 @@ void v8_PropertyCallbackInfo_ReturnList(const PropertyCallbackInfo<Value>* info,
         if (!said->Uint32Value(context).To(&count)) return;
         length = count;
     }
-    LocalVector<Value> items(isolate);
-    items.reserve(static_cast<size_t>(length));
+    const uint32_t count = static_cast<uint32_t>(length);
+    LocalVector<Value> items(isolate, count);
     const TracedReference<Value>* places[64];
-    while (items.size() < static_cast<size_t>(length)) {
-        const uint32_t from = static_cast<uint32_t>(items.size());
-        const uint32_t room = std::min<uint32_t>(static_cast<uint32_t>(length) - from, 64);
-        const uint32_t named = wrappers ? wrappers(info, from, places, room) : 0;
-        for (uint32_t i = 0; i < named; i++) items.push_back(places[i]->Get(isolate));
-        if (named == room) continue;
+    uint32_t room = 8;
+    for (uint32_t at = 0; at < count;) {
+        const uint32_t asked = std::min(count - at, room);
+        const uint32_t named = wrappers ? wrappers(info, at, places, asked) : 0;
+        for (uint32_t i = 0; i < named; i++) items[at + i] = places[i]->Get(isolate);
+        at += named;
+        room = named == asked ? std::min<uint32_t>(2 * asked, 64) : 1;
+        if (named != 0) continue;
         Local<Value> item;
-        if (!list->Get(context, from + named).ToLocal(&item)) return;
-        items.push_back(item);
+        if (!list->Get(context, at).ToLocal(&item)) return;
+        items[at++] = item;
     }
-    info->GetReturnValue().Set(Array::New(isolate, items.data(), items.size()));
+    info->GetReturnValue().Set(Array::New(isolate, items.data(), count));
 }
 
 // PropertyCallbackInfo - set return value to undefined
