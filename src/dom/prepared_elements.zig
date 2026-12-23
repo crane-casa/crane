@@ -345,8 +345,8 @@ const namespaces = @import("infra").namespaces;
 /// The name of an element that a document prepares: its place in HTML's tag names, or behind them in SVG's, or behind those in
 /// MathML's.
 pub const Place = CallText.ElementPlace;
-const svg_starts = names.html_tag_names.len;
-const mathml_starts = svg_starts + names.svg_tag_names.len;
+const svg_starts: u16 = names.html_tag_names.len;
+const mathml_starts: u16 = svg_starts + names.svg_tag_names.len;
 const place_count = mathml_starts + names.mathml_tag_names.len;
 
 inline fn placeAmong(comptime namespace: CallText.Tabled, tag: u8) Place {
