@@ -414,13 +414,6 @@ pub const Maps = struct {
     degraded: bool = false,
     /// The scope's teardown has begun: nothing is kept from here on.
     ended: bool = false,
-    /// A document's named-property collections, by name (owned).
-    collections: std.StringHashMapUnmanaged(Collections) = .empty,
-    /// Gives the places of the ones that went back: a page that stays open asks for names without end (GitHub #953).
-    collections_guard: tombstones.TombstoneGuard = .{},
-    /// The size at which remembering a collection first sweeps out the names
-    /// whose collections are all gone.
-    sweep_at: u32 = 16,
     /// A document's query caches (`QueryCaches`), made when script first
     /// asks for a list or a selector: one pointer here keeps the Document's
     /// state in its allocation class (tests/html/document_size_class.zig),
@@ -448,10 +441,6 @@ pub const Maps = struct {
     pub fn deinit(self: *Maps) void {
         self.clear();
         self.map.deinit(self.allocator);
-        var names = self.collections.keyIterator();
-        while (names.next()) |name| self.allocator.free(name.*);
-        self.collections.deinit(self.allocator);
-        self.collections = .empty;
         if (self.query_caches) |caches| {
             caches.deinit(self.allocator);
             self.allocator.destroy(caches);
@@ -1378,16 +1367,17 @@ fn documentMaps(document: *runtime.Instance) ?*Maps {
 /// while its wrapper lives; null for none (a gone one's link is dropped).
 pub fn cachedCollection(document: *runtime.Instance, kind: NamedKind, name: []const u8) ?*runtime.Instance {
     const maps = documentMaps(document) orelse return null;
-    const collections = maps.collections.getPtr(name) orelse return null;
+    const caches = maps.query_caches orelse return null;
+    const collections = caches.collections.getPtr(name) orelse return null;
     const slot = collections.of(kind);
     if (slot.*) |link| {
         if (link.get()) |collection| return collection;
         slot.* = null;
     }
     if (!collections.live()) {
-        const owned = maps.collections.getKey(name).?;
-        _ = maps.collections.remove(name);
-        maps.collections_guard.noteRemoval(&maps.collections);
+        const owned = caches.collections.getKey(name).?;
+        _ = caches.collections.remove(name);
+        caches.collections_guard.noteRemoval(&caches.collections);
         maps.allocator.free(owned);
     }
     return null;
@@ -1400,13 +1390,14 @@ pub fn cachedCollection(document: *runtime.Instance, kind: NamedKind, name: []co
 /// makes another.
 pub fn rememberCollection(document: *runtime.Instance, kind: NamedKind, name: []const u8, collection: *runtime.Instance) void {
     const maps = documentMaps(document) orelse return;
-    if (maps.collections.count() >= maps.sweep_at) sweepCollections(maps);
-    maps.collections_guard.beforeInsert(&maps.collections);
-    const gop = maps.collections.getOrPut(maps.allocator, name) catch return;
+    const caches = queryCachesIn(document, maps) orelse return;
+    if (caches.collections.count() >= caches.collections_sweep_at) sweepCollections(caches, maps.allocator);
+    caches.collections_guard.beforeInsert(&caches.collections);
+    const gop = caches.collections.getOrPut(maps.allocator, name) catch return;
     if (!gop.found_existing) {
         gop.key_ptr.* = maps.allocator.dupe(u8, name) catch {
-            maps.collections.removeByPtr(gop.key_ptr);
-            maps.collections_guard.noteRemoval(&maps.collections);
+            caches.collections.removeByPtr(gop.key_ptr);
+            caches.collections_guard.noteRemoval(&caches.collections);
             return;
         };
         gop.value_ptr.* = .{};
@@ -1414,19 +1405,19 @@ pub fn rememberCollection(document: *runtime.Instance, kind: NamedKind, name: []
     gop.value_ptr.of(kind).* = Link.to(collection);
 }
 
-fn sweepCollections(maps: *Maps) void {
+fn sweepCollections(caches: *QueryCaches, allocator: std.mem.Allocator) void {
     var gone: std.ArrayList([]const u8) = .empty;
-    defer gone.deinit(maps.allocator);
-    var it = maps.collections.iterator();
+    defer gone.deinit(allocator);
+    var it = caches.collections.iterator();
     while (it.next()) |kv| {
-        if (!kv.value_ptr.live()) gone.append(maps.allocator, kv.key_ptr.*) catch break;
+        if (!kv.value_ptr.live()) gone.append(allocator, kv.key_ptr.*) catch break;
     }
     for (gone.items) |name| {
-        _ = maps.collections.remove(name);
-        maps.collections_guard.noteRemoval(&maps.collections);
-        maps.allocator.free(name);
+        _ = caches.collections.remove(name);
+        caches.collections_guard.noteRemoval(&caches.collections);
+        allocator.free(name);
     }
-    maps.sweep_at = @max(16, 2 * maps.collections.count());
+    caches.collections_sweep_at = @max(16, 2 * caches.collections.count());
 }
 
 /// HTML 3.1.7 / 7.2.2.3 step 4: the live named-property collection of
@@ -1447,7 +1438,7 @@ pub fn namedCollection(document: *runtime.Instance, kind: NamedKind, name: []con
 /// How many names `document`'s collection cache holds (tests).
 pub fn cachedCollectionNames(document: *runtime.Instance) usize {
     const maps = documentMaps(document) orelse return 0;
-    return maps.collections.count();
+    return (maps.query_caches orelse return 0).collections.count();
 }
 
 // =============================================================================
@@ -1549,6 +1540,12 @@ pub const QueryCaches = struct {
     /// Gives the places of the gone ones back. A sweep makes them empty and not free, and a look-up that finds nothing ends at a
     /// free place: after 800,000 lists had come and gone, one call was 332,500 instructions for 13,000 (GitHub #953).
     lists_guard: tombstones.TombstoneGuard = .{},
+    /// The document's named-property collections, by name (owned): here, and not in every scope's maps, since a page has one only once
+    /// it read a name that several elements have.
+    collections: std.StringHashMapUnmanaged(Collections) = .empty,
+    collections_guard: tombstones.TombstoneGuard = .{},
+    /// The size at which remembering a collection first sweeps out the names whose collections are all gone.
+    collections_sweep_at: u32 = 16,
     /// The parsed selectors, by their text: Blink's SelectorQueryCache.
     selectors: SelectorQueryCache,
     /// The query index (dom.query_index; lane qperf1): read only while the
@@ -1570,6 +1567,9 @@ pub const QueryCaches = struct {
         var keys = self.lists.keyIterator();
         while (keys.next()) |key| freeKeyStrings(allocator, key.*);
         self.lists.deinit(allocator);
+        var names = self.collections.keyIterator();
+        while (names.next()) |name| allocator.free(name.*);
+        self.collections.deinit(allocator);
         self.selectors.deinit();
         self.index.deinit();
         self.image_maps.deinit();
@@ -1749,7 +1749,7 @@ pub fn listPlaces(document: *runtime.Instance) tombstones.SlotCounts {
 /// The places of the table of `document`'s named collections (tests).
 pub fn collectionPlaces(document: *runtime.Instance) tombstones.SlotCounts {
     const maps = documentMaps(document) orelse return .{};
-    return tombstones.slotCounts(&maps.collections);
+    return tombstones.slotCounts(&(maps.query_caches orelse return .{}).collections);
 }
 
 /// `document`'s parsed-selector cache, made on first use; null when it has
@@ -2056,10 +2056,8 @@ pub fn inspectTable(scope_root: *runtime.Instance) ?TableInspection {
 pub fn useAllocatorForTest(scope_root: *runtime.Instance, allocator: std.mem.Allocator) void {
     const root = instance_bridge.getNodeBase(scope_root) orelse return;
     const maps = mapsOfRoot(root) orelse return;
-    invariant.assert(maps.map.count == 0 and maps.collections.count() == 0 and maps.query_caches == null, @src());
+    invariant.assert(maps.map.count == 0 and maps.query_caches == null, @src());
     maps.map.deinit(maps.allocator);
-    maps.collections.deinit(maps.allocator);
-    maps.collections = .empty;
     maps.allocator = allocator;
 }
 
