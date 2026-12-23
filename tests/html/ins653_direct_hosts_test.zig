@@ -63,6 +63,8 @@ const generic = [_]Case{
     .{ "const h = templates[i]; el.append(h); const t = h.shadowRoot.firstChild, there = all(h, true) && !t.content.firstChild.isConnected; h.remove(); if (there && all(h, false)) k++;", 0 },
     // A registry of its own remembers the document it comes to. One that goes tells it nothing.
     .{ "const h = scoped[i]; el.append(h); const there = all(h, true); h.remove(); if (there && all(h, false)) k++;", 1 },
+    // To a document that never had a shadow tree, from its place in one that has, and back.
+    .{ "const h = cards[i], other = doc.implementation.createHTMLDocument(''), b = other.body; el.append(h); b.appendChild(h); const there = inside(h).every((n) => n.ownerDocument === other && n.isConnected); el.insertBefore(h, el.firstChild); if (there && inside(h).every((n) => n.ownerDocument === doc && n.isConnected) && !b.firstChild) k++; h.remove();", 2 },
     // More nodes than are read, with those of the shadow tree.
     .{ "const h = large[i]; el.append(h); const there = all(h, true); h.remove(); if (there && all(h, false)) k++;", 0 },
     // A host does not come under its own shadow root: not itself, not what it is under, by no member, in a document or in none.

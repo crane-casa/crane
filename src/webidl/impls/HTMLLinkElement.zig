@@ -541,7 +541,7 @@ fn sheetArrived(element: *runtime.Instance, text: []const u8, url: []const u8, o
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);
-    if (dom_module.style.engine.engineOf(document)) |engine| engine.addOwner(element) catch {};
+    if (dom_module.style.engine.engineOf(document)) |engine| engine.addOwner(document, element) catch {};
 }
 
 /// CSSOM "remove a CSS style sheet" of the element's sheet, if it has one.
@@ -550,7 +550,7 @@ fn removeSheet(element: *runtime.Instance, internal: *InternalState) void {
     internal.sheet = null;
     if (internal.sheet_document) |document| {
         if (runtime.SlabAllocator.generationOf(document) == internal.sheet_document_generation) {
-            if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(element);
+            if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(document, element);
         }
     }
     internal.sheet_document = null;

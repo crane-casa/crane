@@ -316,19 +316,13 @@ pub const MouseEvent = struct {
     }
 
     pub fn get_layerX(instance: *runtime.Instance) anyerror!i32 {
-        return instance.getState(State).own.layerX;
-    }
-
-    pub inline fn direct_layerX(state: *const State) i32 {
-        return state.own.layerX;
+        if (comptime !implemented.get_layerX) @compileError("MouseEventImpl declares no get_layerX: MouseEvent.layerX is not implemented");
+        return try MouseEventImpl.get_layerX(instance);
     }
 
     pub fn get_layerY(instance: *runtime.Instance) anyerror!i32 {
-        return instance.getState(State).own.layerY;
-    }
-
-    pub inline fn direct_layerY(state: *const State) i32 {
-        return state.own.layerY;
+        if (comptime !implemented.get_layerY) @compileError("MouseEventImpl declares no get_layerY: MouseEvent.layerY is not implemented");
+        return try MouseEventImpl.get_layerY(instance);
     }
 
     pub fn get_ctrlKey(instance: *runtime.Instance) anyerror!bool {
@@ -416,19 +410,13 @@ pub const MouseEvent = struct {
     }
 
     pub fn get_offsetX(instance: *runtime.Instance) anyerror!f64 {
-        return instance.getState(State).own.offsetX;
-    }
-
-    pub inline fn direct_offsetX(state: *const State) f64 {
-        return state.own.offsetX;
+        if (comptime !implemented.get_offsetX) @compileError("MouseEventImpl declares no get_offsetX: MouseEvent.offsetX is not implemented");
+        return try MouseEventImpl.get_offsetX(instance);
     }
 
     pub fn get_offsetY(instance: *runtime.Instance) anyerror!f64 {
-        return instance.getState(State).own.offsetY;
-    }
-
-    pub inline fn direct_offsetY(state: *const State) f64 {
-        return state.own.offsetY;
+        if (comptime !implemented.get_offsetY) @compileError("MouseEventImpl declares no get_offsetY: MouseEvent.offsetY is not implemented");
+        return try MouseEventImpl.get_offsetY(instance);
     }
 
     pub fn get_movementX(instance: *runtime.Instance) anyerror!f64 {
@@ -481,8 +469,8 @@ pub const MouseEvent = struct {
         .get_screenY = true,
         .get_clientX = true,
         .get_clientY = true,
-        .get_layerX = true,
-        .get_layerY = true,
+        .get_layerX = @hasDecl(MouseEventImpl, "get_layerX"),
+        .get_layerY = @hasDecl(MouseEventImpl, "get_layerY"),
         .get_ctrlKey = true,
         .get_shiftKey = true,
         .get_altKey = true,
@@ -494,8 +482,8 @@ pub const MouseEvent = struct {
         .get_pageY = true,
         .get_x = true,
         .get_y = true,
-        .get_offsetX = true,
-        .get_offsetY = true,
+        .get_offsetX = @hasDecl(MouseEventImpl, "get_offsetX"),
+        .get_offsetY = @hasDecl(MouseEventImpl, "get_offsetY"),
         .get_movementX = true,
         .get_movementY = true,
         .call_getModifierState = @hasDecl(MouseEventImpl, "call_getModifierState"),

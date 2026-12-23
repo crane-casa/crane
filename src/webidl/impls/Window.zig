@@ -2380,20 +2380,21 @@ fn viewportScroll(internal: *InternalState) [2]f64 {
     return .{ internal.scroll_x, internal.scroll_y };
 }
 
-/// Move the viewport's scroll position to (`x`, `y`), both finite and at
-/// least 0: through the renderer, which clamps it to the scrolling area
-/// (CSSOM View 1 window scroll() steps 7-8; "perform a scroll" of the
-/// viewport), or the Window's own fields with no layout capability. Whether
-/// the position moved - "if position is the same as the viewport's current
-/// scroll position ... abort" (step 10): no scroll event then.
+/// Move the viewport's scroll position to (`x`, `y`), both finite: through
+/// the renderer, which clamps it to the scrolling area - x to 0 and less on a
+/// page that overflows to the left (CSSOM View 1 window scroll() steps 7-8;
+/// "perform a scroll" of the viewport) - or the Window's own fields with no
+/// layout capability, which know no end but the origin. Whether the position
+/// moved - "if position is the same as the viewport's current scroll position
+/// ... abort" (step 10): no scroll event then.
 fn setViewportScroll(internal: *InternalState, x: f64, y: f64) bool {
     const old = viewportScroll(internal);
     if (internal.document) |document| {
         if (@import("html").layout_reads.scrollViewportTo(document, x, y)) |point| return point.x != old[0] or point.y != old[1];
     }
-    internal.scroll_x = x;
-    internal.scroll_y = y;
-    return x != old[0] or y != old[1];
+    internal.scroll_x = @max(0, x);
+    internal.scroll_y = @max(0, y);
+    return internal.scroll_x != old[0] or internal.scroll_y != old[1];
 }
 
 /// It lays nothing out (html.layout_reads.viewportScrollPosition).
@@ -3336,8 +3337,8 @@ fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime
     if (!internal.closed) {
         // Steps 3-4: an absent member keeps the current position on its axis.
         const current = viewportScroll(internal);
-        const x = if (left) |value| @max(0, normalizeNonFinite(value)) else current[0];
-        const y = if (top) |value| @max(0, normalizeNonFinite(value)) else current[1];
+        const x = if (left) |value| normalizeNonFinite(value) else current[0];
+        const y = if (top) |value| normalizeNonFinite(value) else current[1];
         // Steps 7-12: clamped to the scrolling area, and no scroll when the
         // position stays.
         if (setViewportScroll(internal, x, y)) {
@@ -3358,7 +3359,7 @@ fn scrollViewportTo(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime
 fn performViewportScroll(window: *runtime.Instance, x: f64, y: f64) void {
     const internal = getInternal(window) orelse return;
     if (internal.closed) return;
-    if (setViewportScroll(internal, @max(0, normalizeNonFinite(x)), @max(0, normalizeNonFinite(y)))) {
+    if (setViewportScroll(internal, normalizeNonFinite(x), normalizeNonFinite(y))) {
         if (internal.document) |doc| @import("dom").scroll_events.queueViewportScroll(doc);
     }
 }

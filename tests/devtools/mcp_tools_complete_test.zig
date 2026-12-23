@@ -111,7 +111,7 @@ test "click_at with --experimentalVision clicks what the renderer's estimated bo
     try configureOptions(&h, .{ .experimental_vision = true }, null);
     const list_resp = try h.send("tools/list", "{}");
     try testing.expectEqual(@as(usize, 33 + 2), list_resp.object.get("result").?.object.get("tools").?.array.items.len);
-    const setup = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { document.body.innerHTML = '<button id=b style=\\\"display:block;width:100px;height:40px\\\">go</button>'; window.hits = []; document.getElementById('b').addEventListener('click', (e) => hits.push(e.detail + '@' + e.target.id)); return 1; }\"}");
+    const setup = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { document.body.innerHTML = '<button id=b style=\\\"display:block;width:100px;height:40px\\\">go</button>'; window.hits = []; document.getElementById('b').addEventListener('click', (e) => hits.push(e.detail + '@' + e.target.id + ':' + [e.clientX, e.clientY])); return 1; }\"}");
     try testing.expect(!setup.is_error);
     const click_at = try h.tool("click_at", "{\"pageId\":1,\"x\":20,\"y\":20}");
     if (platform.capabilities.layout == .unsupported) {
@@ -128,11 +128,9 @@ test "click_at with --experimentalVision clicks what the renderer's estimated bo
     // A click at a point outside the button reaches no listener of it.
     const outside = try h.tool("click_at", "{\"pageId\":1,\"x\":300,\"y\":300}");
     try testing.expect(!outside.is_error);
-    // GH #525: the clicks' coordinates (clientX/clientY) are not checked
-    // yet - point-targeted pointer events carry 0; extend this when fixed.
     const read = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => hits.join(';')\"}");
-    if (std.mem.indexOf(u8, read.text, "1@b;1@b;2@b\"") == null) std.debug.print("the button's clicks: {s}\n", .{read.text});
-    try testing.expect(std.mem.indexOf(u8, read.text, "1@b;1@b;2@b\"") != null);
+    if (std.mem.indexOf(u8, read.text, "1@b:20,20;1@b:30,25;2@b:30,25\"") == null) std.debug.print("the button's clicks: {s}\n", .{read.text});
+    try testing.expect(std.mem.indexOf(u8, read.text, "1@b:20,20;1@b:30,25;2@b:30,25\"") != null);
 }
 
 test "slim mode lists only navigate, evaluate, screenshot and runs without pageId" {

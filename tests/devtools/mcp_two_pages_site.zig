@@ -99,7 +99,7 @@ pub const Site = struct {
         const body: []const u8 = if (std.mem.eql(u8, path, "/first.html"))
             "<!doctype html><title>first</title><img src=/image><script>addEventListener('load', () => fetch('/loaded'))</script>"
         else if (crash)
-            "<!doctype html><title>crash</title><script>const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });</script>"
+            "<!doctype html><title>crash</title><script>const keep = []; for (;;) keep.push(new Array(8192).fill(0));</script>"
         else if (std.mem.eql(u8, path, "/hang.html"))
             "<!doctype html><title>hang</title><img src=/never>"
         else if (std.mem.eql(u8, path, "/plain.html"))

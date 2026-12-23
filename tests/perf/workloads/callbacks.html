@@ -8,7 +8,9 @@
      stands beside itself: the row's name alone is the loop outside, `-in-timer` and `-in-listener` are the same loop in a timer's
      callback and in the listener of a message, with nothing else on the stack. An engine that treats all alike reads the same
      in each group. The loops are long on purpose: with 20,000 nodes to a callback the collections come between two of them,
-     and nothing differs. One op is one node. -->
+     and nothing differs. One op is one node.
+     No loop has a listener on its nodes: only a full collection finds those, and how many of these fall among a row's samples
+     decided what it read, not where the loop ran. -->
 <script src="../harness.js"></script>
 <script>
 // `work` in the listener of a message, a task of its own.
@@ -49,18 +51,4 @@ const text = row(200000, (n) => {
 });
 perf.add('dom.text-drop', text(outside));
 perf.add('dom.text-drop-in-listener', text(inListener));
-
-// With one listener of its own, as a row of a list or a button has.
-const listened = row(100000, (n) => {
-  const listener = () => {};
-  let sum = 0;
-  for (let i = 0; i < n; i++) {
-    const node = document.createElement('div');
-    node.addEventListener('click', listener);
-    sum += node.nodeType;
-  }
-  return sum;
-});
-perf.add('dom.listened-drop', listened(outside));
-perf.add('dom.listened-drop-in-listener', listened(inListener));
 </script>

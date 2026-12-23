@@ -185,17 +185,6 @@ pub fn associatedDocument(realm: runtime.Context) ?*runtime.Instance {
     return interfaces.Window.get_document(global) catch null;
 }
 
-/// `url` parsed relative to `base` and serialized, owned by `instance`'s
-/// allocator; null when it does not parse.
-pub fn parseUrl(instance: *runtime.Instance, url: []const u8, base: []const u8) ?[]u8 {
-    const webidl = @import("webidl");
-    const base_arg = if (base.len > 0) webidl.Opt(runtime.USVString).passed(base) else webidl.Opt(runtime.USVString).notPassed();
-    const parsed = (interfaces.URL.call_static_parse(instance, url, base_arg) catch null) orelse return null;
-    defer runtime.Instance.deinit(parsed);
-    const href = interfaces.URL.get_href(parsed) catch return null;
-    return @constCast(href);
-}
-
 /// The document a rule's media are evaluated against: its sheet's owner
 /// node's document, else its sheet's constructor document (through the
 /// sheets an @import chain leads to).

@@ -596,9 +596,9 @@ fn worldRealm(main: runtime.Context, navigable: u64, name: []const u8, universal
 
 /// HTML navigate the frame (the tab's main frame by default) as the
 /// browser's UI does, answered when the navigation is ready to commit: its
-/// loaderId, or errorText for a navigation that fails, isDownload for one
-/// handed to a download; at once, with no loaderId, for a navigation that
-/// stays in the document (Chrome's same-document navigation).
+/// loaderId, or errorText for a navigation that fails or does not begin,
+/// isDownload for one handed to a download; at once, with no loaderId, for a
+/// navigation that stays in the document (Chrome's same-document navigation).
 pub fn navigate(session: *PageSession, params: P.navigate.Params, reply: Reply(P.navigate)) !void {
     const browser = session.browser orelse return session.fail("No frame for given id found");
     const bc = frames.frameNamed(session, params.frameId) orelse return session.fail("No frame with given id found");
@@ -619,7 +619,7 @@ pub fn navigate(session: *PageSession, params: P.navigate.Params, reply: Reply(P
         s.navigating = false;
         flushDeferred(session);
     }
-    const navigation_id = browser.navigateNavigable(navigable, params.url, .{
+    const outcome = browser.navigateNavigable(navigable, params.url, .{
         .referrer = params.referrer,
         .referrer_policy = referrerPolicyOf(params.referrerPolicy),
         .transition = transition,
@@ -629,11 +629,12 @@ pub fn navigate(session: *PageSession, params: P.navigate.Params, reply: Reply(P
         else => return err,
     };
     const frame_id = session.frameId(navigable);
-    if (navigation_id == 0) {
-        reply.ok(.{ .frameId = frame_id.slice() });
-        return;
+    switch (outcome) {
+        .started => |navigation_id| try s.pending.append(session.allocator, .{ .navigation_id = navigation_id, .navigable = navigable, .reply = reply }),
+        .same_document => reply.ok(.{ .frameId = frame_id.slice() }),
+        // Refused: a client must not take it for one that has gone through.
+        .none => reply.ok(.{ .frameId = frame_id.slice(), .errorText = "net::ERR_ABORTED" }),
     }
-    try s.pending.append(session.allocator, .{ .navigation_id = navigation_id, .navigable = navigable, .reply = reply });
 }
 
 /// The navigatedWithinDocument events a Page.navigate held, after its answer.

@@ -25,6 +25,13 @@ const tokenizer = @import("tokenizer.zig");
 const box_transform_values = @import("box_transform_values.zig");
 const color_values = @import("color_values.zig");
 const font_family = @import("font_family.zig");
+const transform_values = @import("transform_values.zig");
+const filter_values = @import("filter_values.zig");
+const math_values = @import("math_values.zig");
+const animation_values = @import("animation_values.zig");
+const gradient_values = @import("gradient_values.zig");
+const image_values = @import("image_values.zig");
+const border_radius = @import("border_radius.zig");
 
 const Longhand = properties.Longhand;
 const Shorthand = properties.Shorthand;
@@ -41,8 +48,9 @@ const Takes = struct {
     lengths: enum(u8) { none, nonnegative, any } = .none,
     /// With `%` as well.
     percentages: bool = false,
-    /// A number alone, by what it is to the property.
-    numbers: enum(u8) { none, opacity, integer, weight, line_height } = .none,
+    /// A number alone, by what it is to the property. `.stroke`'s is of the
+    /// sign of its lengths, and 0 is one of them.
+    numbers: enum(u8) { none, opacity, integer, weight, nonnegative, stroke } = .none,
     colors: bool = false,
     display: bool = false,
     keywords: []const Keyword = &.{},
@@ -58,7 +66,11 @@ const Takes = struct {
             .line_width => .{ .lengths = .nonnegative, .keywords = &.{ .thin, .medium, .thick } },
             .font_size => .{ .lengths = .nonnegative, .percentages = true, .keywords = &.{ .xx_small, .x_small, .small, .medium, .large, .x_large, .xx_large, .xxx_large, .larger, .smaller } },
             .font_weight => .{ .numbers = .weight, .keywords = &.{ .normal, .bold, .bolder, .lighter } },
-            .line_height => .{ .lengths = .nonnegative, .percentages = true, .numbers = .line_height, .keywords = &.{.normal} },
+            .line_height => .{ .lengths = .nonnegative, .percentages = true, .numbers = .nonnegative, .keywords = &.{.normal} },
+            .flex_factor => .{ .numbers = .nonnegative },
+            .box => if (l == .order) .{ .numbers = .integer } else .{},
+            .stroke_width => .{ .lengths = .nonnegative, .percentages = true, .numbers = .stroke },
+            .dashoffset => .{ .lengths = .any, .percentages = true, .numbers = .stroke },
             .letter_spacing => .{ .lengths = .any, .percentages = true, .keywords = &.{.normal} },
             .signed_length => .{ .lengths = .any },
             .scroll_padding => .{ .lengths = .nonnegative, .percentages = true, .keywords = &.{.auto} },
@@ -67,8 +79,25 @@ const Takes = struct {
             .z_index => .{ .numbers = .integer, .keywords = &.{.auto} },
             .color => .{ .colors = true },
             .display => .{ .display = true },
-            .transform_list => .{ .keywords = &.{.none} },
-            else => .{},
+            .perspective, .block_step_size => .{ .lengths = .nonnegative, .keywords = &.{.none} },
+            .column_size => .{ .lengths = .nonnegative, .keywords = &.{.auto} },
+            .motion_distance => .{ .lengths = .any, .percentages = true },
+            .content => .{ .keywords = &.{ .normal, .none } },
+            .cursor => .{ .keywords = &@import("cursor_values.zig").keywords },
+            .box_overflow => if (l == .overflow_x or l == .overflow_y) .{ .keywords = &.{ .visible, .hidden, .clip, .scroll, .auto, .overlay } } else initial(l),
+            else => initial(l),
+        };
+    }
+
+    /// The word of its initial value alone: `none` for a filter, a shadow, a
+    /// background's image, whose other values are their grammars'.
+    fn initial(comptime l: Longhand) Takes {
+        const value = l.info().initial;
+        return switch (l) {
+            // Of the word too these make a list, a pair or a set of words.
+            .font_family, .grid_auto_columns, .grid_auto_rows, .mask_size, .mask_border_width, .background_size, .hyphenate_limit_chars => .{},
+            // `center` stands for a position (properties.serializeValue).
+            else => if (value == .keyword and value.keyword != .center) .{ .keywords = &.{value.keyword} } else .{},
         };
     }
 };
@@ -102,47 +131,205 @@ inline fn look(l: Longhand, text: []const u8) ?Value {
     };
 }
 
-/// `read`, and a transform's functions or a font's families, which take one block
-/// of `allocator`: one reference, the caller's.
-pub fn readIn(allocator: std.mem.Allocator, l: Longhand, text: []const u8) std.mem.Allocator.Error!?Value {
-    const value: Value = switch (l) {
+/// What a text gives a longhand whose declaration has a value already: another, one
+/// reference, the caller's; or the one it has, which `was` is, with what the text says
+/// `written` over it, or the `same` as it was (owned_room.Over).
+pub const Over = union(enum) { new: Value, written, same };
+
+/// `read`, and what takes a block of `allocator`: a transform's functions, one of
+/// its parts by itself, a filter's functions, a font's families, a length that is a
+/// sum in calc(), a background's gradient, a corner's radius.
+///
+/// `was` is the value that the declaration has now, if it has one.
+pub fn readOver(allocator: std.mem.Allocator, l: Longhand, text: []const u8, was: ?Value) std.mem.Allocator.Error!?Over {
+    const over: Over = switch (l) {
         .transform => if (text.len != 0 and text[text.len - 1] == ')')
-            .{ .transform_list = try box_transform_values.readPlain(allocator, text) orelse return null }
+            overOf(.transform_list, try box_transform_values.readPlain(allocator, text, if (was) |value| if (value == .transform_list) value.transform_list else null else null) orelse return null)
         else
-            return read(l, text),
-        .font_family => .{ .font_family = try font_family.readPlain(allocator, text) orelse return null },
-        else => return read(l, text),
+            return newOf(read(l, text)),
+        .translate, .rotate, .scale => if (text.len != 0 and text[0] < 'A')
+            overOf(.transform, try transform_values.readPlain(allocator, if (l == .translate) .translate else if (l == .rotate) .rotate else .scale, text, if (was) |value| if (value == .transform) value.transform else null else null) orelse return null)
+        else
+            return newOf(read(l, text)),
+        .filter, .backdrop_filter => if (text.len != 0 and text[text.len - 1] == ')')
+            .{ .new = .{ .filter = try filter_values.readPlain(allocator, text) orelse return null } }
+        else
+            return newOf(read(l, text)),
+        .font_family => .{ .new = .{ .font_family = try font_family.readPlain(allocator, text) orelse return null } },
+        .background_image => if (text.len != 0 and text[text.len - 1] == ')')
+            .{ .new = try gradient(allocator, text) orelse return null }
+        else
+            return newOf(read(l, text)),
+        .border_top_left_radius, .border_top_right_radius, .border_bottom_right_radius, .border_bottom_left_radius => .{ .new = try radius(allocator, text) orelse return null },
+        else => if (calculationsOf(l, text)) |grammar|
+            overOf(.calculation, try math_values.readPlain(allocator, text, grammar, if (was) |value| if (value == .calculation) value.calculation else null else null) orelse return null)
+        else
+            return newOf(read(l, text)),
     };
-    if (builtin.mode == .debug) properties.checkPlain(l, text, value);
-    return value;
+    return checked(l, text, was, over);
 }
 
-/// What a shorthand's text gives its longhands, each one's value read as `read`
-/// reads a longhand's: nothing here is counted.
+/// What `l` takes of a calculation, when `text` begins and ends as one and the property
+/// is one of lengths (properties.lengthPercentage). One that takes a number as well has
+/// a kind of its own.
+fn calculationsOf(l: Longhand, text: []const u8) ?math_values.Grammar {
+    const takes = &takes_of[@backingInt(l)];
+    if (takes.lengths == .none or takes.numbers != .none or text.len == 0 or text[0] != 'c' or text[text.len - 1] != ')') return null;
+    return .{
+        .kind = if (takes.percentages) .length_percentage else .length,
+        .minimum = if (takes.lengths == .any) -std.math.floatMax(f64) else 0,
+    };
+}
+
+/// `over`, in a Debug build once the grammar has said the same of `text`.
+inline fn checked(l: Longhand, text: []const u8, was: ?Value, over: Over) Over {
+    if (builtin.mode == .debug) properties.checkPlain(l, text, if (over == .new) over.new else was.?);
+    return over;
+}
+
+/// `readOver` for a declaration that is not there yet. One reference, the caller's.
+pub fn readIn(allocator: std.mem.Allocator, l: Longhand, text: []const u8) std.mem.Allocator.Error!?Value {
+    const over = try readOver(allocator, l, text, null) orelse return null;
+    return over.new;
+}
+
+inline fn newOf(value: ?Value) ?Over {
+    return if (value) |plain| .{ .new = plain } else null;
+}
+
+/// What a reader says of the `kind` of value, about a value of it.
+inline fn overOf(comptime kind: std.meta.Tag(Value), over: anytype) Over {
+    return switch (over) {
+        .new => |value| .{ .new = @unionInit(Value, @tagName(kind), value) },
+        .written => .written,
+        .same => .same,
+    };
+}
+
+/// The value that the text of the script Number `n` gives `l` (ECMA-262
+/// Number::toString), as `read` reads it, with no text made: a frame's
+/// `opacity = 0.5`. Null for a text that `read` leaves to the grammar.
+pub fn ofNumber(l: Longhand, n: f64) ?Value {
+    // From 1e21 and below 1e-6 a text has an exponent, and NaN and the
+    // infinities are words. The digits are the shortest that name the Number,
+    // so it is what they are read as.
+    const size = @abs(n);
+    if (!(size < 1e15) or (size != 0 and size < 1e-6)) return null;
+    // The text of -0 is "0".
+    return alone(&takes_of[@backingInt(l)], if (n == 0) 0 else n, n == @trunc(n));
+}
+
+/// What a shorthand's text gives its longhands, each one's value read at one look.
 pub const Set = struct {
-    values: [4]Value,
-    /// Which of them each of the shorthand's longhands has, in their order; those
-    /// past its end have their initial values (`border` resets `border-image`).
+    values: [5]Value,
+    /// How many of them, from the first, hold a reference: the set's (`release`).
+    counted: usize = 0,
+    /// Which of them each of the shorthand's longhands has, in their order, or
+    /// `initial`; those past its end have their initial values too (`border` resets
+    /// `border-image`).
     of: []const u8,
 
+    const initial = 0xff;
+
+    /// Borrowed from the set.
     pub inline fn valueAt(self: *const Set, l: Longhand, index: usize) Value {
-        return if (index < self.of.len) self.values[self.of[index]] else l.info().initial;
+        return if (index < self.of.len and self.of[index] != initial) self.values[self.of[index]] else l.info().initial;
+    }
+
+    pub fn release(self: *const Set) void {
+        for (self.values[0..self.counted]) |value| value.release();
     }
 };
 
 /// The values `text` gives the longhands of `s`: of a shorthand for the sides of a
-/// box, one to four of them (properties.fourSides, twoSides), and of a border's or
-/// one of its sides', a width, a style and a color in any order (borderSide). Null
-/// for another shorthand, and where one part is none that `read` takes.
-pub fn readSet(s: Shorthand, text: []const u8) ?Set {
+/// box, one to four of them (properties.fourSides, twoSides), of a border's, one of
+/// its sides' or an outline's, a width, a style and a color in any order (borderSide),
+/// of the radius of a box's corners, of flex's two factors and basis, of a background
+/// that is a color, none or a gradient, and of one transition. Null for another
+/// shorthand, and where one part is none that is read at one look. The caller owes the
+/// set its `release`.
+pub fn readSet(allocator: std.mem.Allocator, s: Shorthand, text: []const u8) std.mem.Allocator.Error!?Set {
     const set = switch (s) {
         .margin, .padding, .scroll_margin, .scroll_padding, .inset, .border_width, .border_style, .border_color => sides(s, text, 4),
-        .margin_block, .margin_inline, .padding_block, .padding_inline, .inset_block, .inset_inline, .gap => sides(s, text, 2),
-        .border, .border_top, .border_right, .border_bottom, .border_left => border(s, text),
+        .margin_block, .margin_inline, .padding_block, .padding_inline, .inset_block, .inset_inline, .gap, .overflow => sides(s, text, 2),
+        .border, .border_top, .border_right, .border_bottom, .border_left, .outline => border(s, text),
+        .border_radius => try corners(allocator, text),
+        .flex => flex(text),
+        .background => try background(allocator, text),
+        .transition => if (try animation_values.readPlain(allocator, text)) |all| Set{ .values = all, .counted = all.len, .of = &.{ 0, 1, 2, 3, 4 } } else null,
         else => null,
     } orelse return null;
     if (builtin.mode == .debug) properties.checkPlainSet(s, text, &set);
     return set;
+}
+
+/// One radius for every corner of a box, of nonnegative lengths or percentages: one to
+/// four of them.
+fn corners(allocator: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error!?Set {
+    var set: Set = .{ .values = undefined, .of = &.{} };
+    var kept = false;
+    defer if (!kept) set.release();
+    var parts: Parts = .{ .text = text };
+    while (parts.next()) |part| {
+        if (set.counted == 4) return null;
+        set.values[set.counted] = try radius(allocator, part) orelse return null;
+        set.counted += 1;
+    }
+    set.of = quad(set.counted) orelse return null;
+    kept = true;
+    return set;
+}
+
+/// A corner that is as wide as it is high.
+fn radius(allocator: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error!?Value {
+    const length = look(.padding_top, text) orelse return null;
+    return .{ .corner_radius = try border_radius.Corner.create(allocator, length, length) };
+}
+
+fn gradient(allocator: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error!?Value {
+    var stops = gradient_values.PlainStops.init();
+    return .{ .image = try image_values.Image.ofPlain(allocator, gradient_values.readPlain(text, &stops) orelse return null) };
+}
+
+/// A background of one layer, all of it initial but for its color or its image.
+fn background(allocator: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error!?Set {
+    const none = Set.initial;
+    if (look(.background_color, text)) |color| {
+        var set: Set = .{ .values = undefined, .of = &.{ none, none, none, none, none, none, none, none, 0 } };
+        set.values[0] = color;
+        return set;
+    }
+    if (std.mem.eql(u8, text, "none")) return .{ .values = undefined, .of = &.{} };
+    var set: Set = .{ .values = undefined, .counted = 1, .of = &.{0} };
+    set.values[0] = if (text.len != 0 and text[text.len - 1] == ')') try gradient(allocator, text) orelse return null else return null;
+    return set;
+}
+
+/// Flexbox 1 7.1.1: `none`, or a grow factor with a shrink factor behind it, if any,
+/// before a basis or after it (flex_values.consumeShorthand).
+fn flex(text: []const u8) ?Set {
+    var set: Set = .{ .values = undefined, .of = &.{ 0, 1, 2 } };
+    set.values[0..3].* = .{ .{ .number = 1 }, .{ .number = 1 }, .{ .length = Length.percent(0) } };
+    if (std.mem.eql(u8, text, "none")) {
+        set.values[0..3].* = .{ .{ .number = 0 }, .{ .number = 0 }, Value.kw(.auto) };
+        return set;
+    }
+    var parts: Parts = .{ .text = text };
+    var factors: usize = 0;
+    // Which part the basis is, from 1.
+    var basis: usize = 0;
+    while (parts.next()) |part| {
+        // The factors stand together: none follows a basis that another precedes.
+        if (factors < 2 and (factors == 0 or basis < 2)) if (look(.flex_grow, part)) |factor| {
+            set.values[factors] = factor;
+            factors += 1;
+            continue;
+        };
+        if (basis != 0) return null;
+        set.values[2] = look(.flex_basis, part) orelse return null;
+        basis = parts.count;
+    }
+    return if (parts.count != 0) set else null;
 }
 
 fn sides(s: Shorthand, text: []const u8, comptime most: usize) ?Set {
@@ -154,14 +341,20 @@ fn sides(s: Shorthand, text: []const u8, comptime most: usize) ?Set {
         if (count == most) return null;
         set.values[count] = look(longhands[count], part) orelse return null;
     }
-    set.of = switch (count) {
-        1 => &[4]u8{ 0, 0, 0, 0 },
-        2 => &[4]u8{ 0, 1, 0, 1 },
-        3 => &[4]u8{ 0, 1, 2, 1 },
-        4 => &[4]u8{ 0, 1, 2, 3 },
-        else => return null,
-    }[0..most];
+    set.of = (quad(count) orelse return null)[0..most];
     return set;
+}
+
+/// Which of `count` values each side of a box has, in the order that shorthands name
+/// them; of two values, each axis's of `block` and `inline` in its first two.
+inline fn quad(count: usize) ?*const [4]u8 {
+    return switch (count) {
+        1 => &.{ 0, 0, 0, 0 },
+        2 => &.{ 0, 1, 0, 1 },
+        3 => &.{ 0, 1, 2, 1 },
+        4 => &.{ 0, 1, 2, 3 },
+        else => null,
+    };
 }
 
 fn border(s: Shorthand, text: []const u8) ?Set {
@@ -211,15 +404,7 @@ fn numeric(takes: *const Takes, text: []const u8) ?Value {
     const decimal = tokenizer.Decimal.at(text) orelse return null;
     const n = decimal.value;
     const unit = text[decimal.len..];
-    if (unit.len == 0) return switch (takes.numbers) {
-        // 0 is a length without its unit. Another number is one in quirks
-        // mode, for the grammar to say.
-        .none => if (n == 0 and takes.lengths != .none) .{ .length = Length.px(0) } else null,
-        .opacity => .{ .number = n },
-        .integer => if (decimal.is_integer) .{ .integer = @intFromFloat(std.math.clamp(n, std.math.minInt(i32), std.math.maxInt(i32))) } else null,
-        .weight => if (n >= 1 and n <= 1000) .{ .number = n } else null,
-        .line_height => if (n >= 0) .{ .number = n } else null,
-    };
+    if (unit.len == 0) return alone(takes, n, decimal.is_integer);
     if (unit.len == 1 and unit[0] == '%') {
         if (takes.numbers == .opacity) return .{ .number = n / 100 };
         if (!takes.percentages) return null;
@@ -227,6 +412,20 @@ fn numeric(takes: *const Takes, text: []const u8) ?Value {
     if (takes.lengths == .nonnegative and n < 0) return null;
     const known: LengthUnit = if (unit.len == 2 and unit[0] == 'p' and unit[1] == 'x') .px else LengthUnit.fromString(unit) orelse return null;
     return .{ .length = Length.init(n, known) };
+}
+
+/// A number with no unit.
+fn alone(takes: *const Takes, n: f64, is_integer: bool) ?Value {
+    return switch (takes.numbers) {
+        // 0 is a length without its unit. Another number is one in quirks
+        // mode, for the grammar to say.
+        .none => if (n == 0 and takes.lengths != .none) .{ .length = Length.px(0) } else null,
+        .opacity => .{ .number = n },
+        .integer => if (is_integer) .{ .integer = @intFromFloat(std.math.clamp(n, std.math.minInt(i32), std.math.maxInt(i32))) } else null,
+        .weight => if (n >= 1 and n <= 1000) .{ .number = n } else null,
+        .nonnegative => if (n >= 0) .{ .number = n } else null,
+        .stroke => if (n == 0) .{ .length = Length.px(0) } else if (n > 0 or takes.lengths == .any) .{ .number = n } else null,
+    };
 }
 
 /// A keyword in lower case, as nearly every one is written.
@@ -282,6 +481,21 @@ fn byGrammar(l: Longhand, text: []const u8, quirks: bool) !?properties.Assigned 
     return out.items[0].value;
 }
 
+test "each word that a longhand takes at one look is its grammar's" {
+    // Before `read` is asked, which ends the process at the first that is not.
+    var wrong: usize = 0;
+    for (std.meta.tags(Longhand)) |l| for (takes_of[@backingInt(l)].keywords) |keyword| {
+        // A prefixed one begins as a number does: the grammar's.
+        if (keyword.name()[0] == '-') continue;
+        const whole = try byGrammar(l, keyword.name(), false);
+        defer if (whole) |value| value.release();
+        if (whole != null and whole.? == .value and whole.?.value.isKeyword(keyword)) continue;
+        std.debug.print("{s}: {s} is {s}\n", .{ l.name(), keyword.name(), if (whole) |value| (if (value == .value) @tagName(value.value) else "a CSS-wide keyword") else "no value" });
+        wrong += 1;
+    };
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
 test "every longhand's value that is read at one look is its grammar's, in both modes" {
     const texts = [_][]const u8{
         "0",                     "-0",                  "+0",           "0.0",                "0px",                  "-0px",        "10px",                "+10px",
@@ -303,22 +517,58 @@ test "every longhand's value that is read at one look is its grammar's, in both 
         "auto ",                 "-moz-none",           "_x",           "\u{e9}",             "",                     " ",           "translate(1px)",      "url(a)",
         "var(--x)",              "\"a\"",               "row",          "column",             "scroll",               "pointer",
     } ++ color_texts;
-    for (std.meta.tags(Longhand)) |l| for (texts) |text| {
-        const plain = read(l, text) orelse continue;
-        errdefer std.debug.print("{s}: {s}\n", .{ l.name(), text });
-        for ([_]bool{ false, true }) |quirks| {
-            const whole = try byGrammar(l, text, quirks) orelse return error.TheGrammarTakesNone;
-            defer whole.release();
-            try testing.expect(whole == .value and whole.value.eql(plain) and std.meta.activeTag(whole.value) == std.meta.activeTag(plain));
-            var a: std.ArrayList(u8) = .empty;
-            defer a.deinit(testing.allocator);
-            var b: std.ArrayList(u8) = .empty;
-            defer b.deinit(testing.allocator);
-            try properties.serializeAssigned(l, whole, &a, testing.allocator);
-            try properties.serializeAssigned(l, .{ .value = plain }, &b, testing.allocator);
-            try testing.expectEqualStrings(a.items, b.items);
+    for (std.meta.tags(Longhand)) |l| {
+        for (texts) |text| try expectGrammars(l, text);
+        // The word of its initial value, which each is read at one look by.
+        if (l.info().initial == .keyword) try expectGrammars(l, l.info().initial.keyword.name());
+        for (takes_of[@backingInt(l)].keywords) |keyword| {
+            try expectGrammars(l, keyword.name());
+            // A prefixed one begins as a number does: the grammar's.
+            try testing.expectEqual(keyword.name()[0] != '-', read(l, keyword.name()) != null);
+        }
+    }
+}
+
+/// Where `read` gives `l` a value for `text`, its grammar gives it that one.
+fn expectGrammars(l: Longhand, text: []const u8) !void {
+    const plain = read(l, text) orelse return;
+    errdefer std.debug.print("{s}: {s}\n", .{ l.name(), text });
+    for ([_]bool{ false, true }) |quirks| {
+        const whole = try byGrammar(l, text, quirks) orelse return error.TheGrammarTakesNone;
+        defer whole.release();
+        try testing.expect(whole == .value and whole.value.eql(plain) and std.meta.activeTag(whole.value) == std.meta.activeTag(plain));
+        var a: std.ArrayList(u8) = .empty;
+        defer a.deinit(testing.allocator);
+        var b: std.ArrayList(u8) = .empty;
+        defer b.deinit(testing.allocator);
+        try properties.serializeAssigned(l, whole, &a, testing.allocator);
+        try properties.serializeAssigned(l, .{ .value = plain }, &b, testing.allocator);
+        try testing.expectEqualStrings(a.items, b.items);
+    }
+}
+
+test "a Number gives every longhand what its text does, and one whose text has an exponent is left to it" {
+    var taken: usize = 0;
+    for ([_]struct { f64, []const u8 }{
+        .{ 0, "0" },                                     .{ -0.0, "0" },                  .{ 1, "1" },       .{ 0.5, "0.5" },              .{ -3, "-3" },             .{ 7.25, "7.25" },
+        .{ -2.5, "-2.5" },                               .{ 1000, "1000" },               .{ 1001, "1001" }, .{ 1e14, "100000000000000" }, .{ 0.000001, "0.000001" }, .{ 123456.789, "123456.789" },
+        .{ 0.30000000000000004, "0.30000000000000004" }, .{ 99999999999, "99999999999" },
+    }) |row| for (std.meta.tags(Longhand)) |l| {
+        errdefer std.debug.print("{s}: {s}\n", .{ l.name(), row[1] });
+        const value = ofNumber(l, row[0]);
+        taken += @intFromBool(value != null);
+        const whole = try byGrammar(l, row[1], false);
+        defer if (whole) |held| held.release();
+        if (value) |plain| {
+            try testing.expect(whole.?.value.eql(plain) and std.meta.activeTag(whole.?.value) == std.meta.activeTag(plain));
+        } else {
+            // It says nothing: the text is asked.
+            try testing.expectEqual(null, read(l, row[1]));
         }
     };
+    try testing.expect(taken > 100);
+    for ([_]f64{ 1e15, 1e21, 1e-7, -1e300, std.math.nan(f64), std.math.inf(f64), -std.math.inf(f64) }) |n|
+        for (std.meta.tags(Longhand)) |l| try testing.expectEqual(null, ofNumber(l, n));
 }
 
 /// rgb() and hsl() as scripts write them, and as the grammar alone reads them or refuses them.
@@ -333,9 +583,35 @@ const color_texts = [_][]const u8{
     "rgb(1, 2, 3))",          "rgb((1, 2, 3)",       "rgb(1% 2% 3% / 4%)", "rgb(+1 +2 +3)",                 "rgb(1 / 2 / 3)",        "hsl(120deg 50% 50%)",       "hsl(120dega 50% 50%)", "color(srgb 1 0 0)",
 };
 
+/// A text, and what its value is written as: null for one that `readIn` leaves to the grammar.
+const Row = struct { []const u8, ?[]const u8 };
+
+/// Whether `readIn` reads each text to the value that its row says, in `blocks` blocks of memory. (To the grammar's value: it
+/// compares the two for every text it reads, properties.checkPlain.)
+fn expectReadIn(l: Longhand, blocks: usize, rows: []const Row) !void {
+    for (rows) |row| {
+        errdefer std.debug.print("{s}\n", .{row[0]});
+        var counting: testing.FailingAllocator = .init(testing.allocator, .{});
+        const value = try readIn(counting.allocator(), l, row[0]) orelse {
+            try testing.expect(row[1] == null);
+            continue;
+        };
+        defer value.release();
+        try testing.expectEqual(blocks, counting.allocations);
+        var text: std.ArrayList(u8) = .empty;
+        defer text.deinit(testing.allocator);
+        try properties.serializeAssigned(l, .{ .value = value }, &text, testing.allocator);
+        try testing.expectEqualStrings(row[1] orelse return error.TheGrammarsToRead, text.items);
+        // Without memory there is no value, and nothing is left behind.
+        for (0..blocks) |fails| {
+            var none: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = fails });
+            try testing.expectError(error.OutOfMemory, readIn(none.allocator(), l, row[0]));
+        }
+    }
+}
+
 test "a transform read at one look is its grammar's, and takes one block of memory" {
-    // The grammar's: readIn compares the two for every text it reads (properties.checkPlain).
-    for ([_]struct { []const u8, ?[]const u8 }{
+    try expectReadIn(.transform, 1, &.{
         .{ "translate(10px, 2px)", "translate(10px, 2px)" },
         .{ "translate(10px,2px)", "translate(10px, 2px)" },
         .{ " translate( 10px , -2.5px ) ", null },
@@ -384,23 +660,125 @@ test "a transform read at one look is its grammar's, and takes one block of memo
         .{ "scale(1) scale(1) scale(1) scale(1) scale(1)", null },
         .{ "(10px)", null },
         .{ ")", null },
-    }) |row| {
-        errdefer std.debug.print("{s}\n", .{row[0]});
-        var counting: testing.FailingAllocator = .init(testing.allocator, .{});
-        const value = try readIn(counting.allocator(), .transform, row[0]) orelse {
-            try testing.expect(row[1] == null);
-            continue;
-        };
-        defer value.release();
-        try testing.expectEqual(@as(usize, 1), counting.allocations);
-        var text: std.ArrayList(u8) = .empty;
-        defer text.deinit(testing.allocator);
-        try properties.serializeAssigned(.transform, .{ .value = value }, &text, testing.allocator);
-        try testing.expectEqualStrings(row[1] orelse return error.TheGrammarsToRead, text.items);
-        // Without memory there is no value, and nothing is left behind.
-        var none: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
-        try testing.expectError(error.OutOfMemory, readIn(none.allocator(), .transform, row[0]));
-    }
+    });
+}
+
+test "a transform's part by itself is read so too" {
+    try expectReadIn(.translate, 1, &.{
+        .{ "10px", "10px" },
+        .{ "10px 2px", "10px 2px" },
+        .{ " -1.5px  50% ", "-1.5px 50%" },
+        .{ "10px 2px 3px", "10px 2px 3px" },
+        .{ "0", "0px" },
+        .{ "0 0 0", "0px" },
+        .{ "10px 0", "10px" },
+        // The grammar's to read, or to refuse.
+        .{ "10px 2px 50%", null },
+        .{ "10px 2px 3px 4px", null },
+        .{ "10px, 2px", null },
+        .{ "10", null },
+        .{ "1em", null },
+        .{ "10px/2px", null },
+        .{ "\t10px", null },
+        .{ " ", null },
+    });
+    try expectReadIn(.scale, 1, &.{
+        .{ "1.5", "1.5" },
+        .{ "1.5 2", "1.5 2" },
+        .{ "50% 2 3", "0.5 2 3" },
+        .{ "-1", "-1" },
+        .{ "0", "0" },
+        .{ "1px", null },
+        .{ "1 2 3 4", null },
+        .{ "1.5,2", null },
+    });
+    try expectReadIn(.rotate, 1, &.{
+        .{ "45deg", "45deg" },
+        .{ "-0.5deg", "-0.5deg" },
+        .{ "0deg", "0deg" },
+        .{ "0", null },
+        .{ "45", null },
+        .{ "1turn", null },
+        .{ "45deg 45deg", null },
+        .{ "0 0 1 45deg", null },
+    });
+    // The words are read with no block.
+    for ([_]Longhand{ .translate, .scale, .rotate, .filter }) |l| try testing.expect((try readIn(testing.failing_allocator, l, "none")).?.isKeyword(.none));
+}
+
+test "a filter read at one look is its grammar's, and takes one block of memory" {
+    try expectReadIn(.filter, 1, &.{
+        .{ "blur(4px)", "blur(4px)" },
+        .{ "blur(0)", "blur(0px)" },
+        .{ "blur(4px) brightness(1.2)", "blur(4px) brightness(1.2)" },
+        .{ " BLUR(4px)brightness(120%)", "blur(4px) brightness(120%)" },
+        .{ "grayscale(100%)", "grayscale(100%)" },
+        .{ "grayscale(3)", "grayscale(1)" },
+        .{ "opacity(0.5)", "opacity(0.5)" },
+        .{ "contrast(3)", "contrast(3)" },
+        .{ "hue-rotate(90deg)", "hue-rotate(90deg)" },
+        .{ "invert(1) sepia(1) saturate(2) opacity(1)", "invert(1) sepia(1) saturate(2) opacity(1)" },
+        // The grammar's to read, or to refuse.
+        .{ "blur()", null },
+        .{ "blur(4)", null },
+        .{ "blur(-4px)", null },
+        .{ "blur( 4px )", null },
+        .{ "blur(1em)", null },
+        .{ "blur(4px, 2px)", null },
+        .{ "blur (4px)", null },
+        .{ "brightness(-1)", null },
+        .{ "brightness(1px)", null },
+        .{ "hue-rotate(0)", null },
+        .{ "hue-rotate(1turn)", null },
+        .{ "drop-shadow(1px 1px red)", null },
+        .{ "blur(1px) blur(1px) blur(1px) blur(1px) blur(1px)", null },
+        .{ "blur(calc(1px))", null },
+        .{ "blur(4px))", null },
+        .{ "blur((4px)", null },
+        .{ "url(#a) blur(4px)", null },
+        .{ "4px)", null },
+        .{ ")", null },
+    });
+}
+
+test "a length that is a sum in calc() read at one look is its grammar's, and takes one block of memory" {
+    const rows = [_]Row{
+        .{ "calc(100% - 10px)", "calc(100% - 10px)" },
+        .{ "calc(100% + 10px)", "calc(100% + 10px)" },
+        .{ "calc( 50%  -  1.5em )", "calc(50% - 1.5em)" },
+        .{ "calc(10px)", "calc(10px)" },
+        .{ "calc(1in + 4px)", "calc(100px)" },
+        .{ "calc(10px + 1em - 4px)", "calc(1em + 6px)" },
+        .{ "calc(10PX - -5px)", "calc(15px)" },
+        .{ "calc(1px + 2em - 3% + 4vw)", "calc(-3% + 2em + 1px + 4vw)" },
+        .{ "calc(1px - 1px)", "calc(0px)" },
+        .{ "calc(0px - 0px)", "calc(0px)" },
+        // The grammar's to read, or to refuse.
+        .{ "calc(1px + 2em - 3% + 4vw + 5vh)", null },
+        .{ "calc(1px + 0)", null },
+        .{ "calc(5)", null },
+        .{ "calc(1px+ 2px)", null },
+        .{ "calc(1px +2px)", null },
+        .{ "calc(1px+2px)", null },
+        .{ "calc(1px * 2)", null },
+        .{ "calc((1px + 2px) * 2)", null },
+        .{ "calc(1px + (2px))", null },
+        .{ "calc(1px + var(--x))", null },
+        .{ "calc(1px + 2foo)", null },
+        .{ "calc(1px + 2deg)", null },
+        .{ "calc(1px, 2px)", null },
+        .{ "calc()", null },
+        .{ "calc(+)", null },
+        .{ "calc(1px + )", null },
+        .{ "calc(1px + 2px))", null },
+        .{ "calc(1px) 2px)", null },
+        .{ "CALC(1px)", null },
+        .{ "calc(1px\t+ 2px)", null },
+    };
+    for ([_]Longhand{ .left, .width, .margin_top, .font_size }) |l| try expectReadIn(l, 1, &rows);
+    // No percentage, and nothing of a property with a number.
+    try expectReadIn(.border_top_width, 1, &.{ .{ "calc(1px + 1em)", "calc(1em + 1px)" }, .{ "calc(1px + 1%)", null } });
+    for ([_]Longhand{ .line_height, .stroke_width, .opacity, .color, .display }) |l| try expectReadIn(l, 0, &.{.{ "calc(1px + 1em)", null }});
 }
 
 test "a font's families read at one look are its grammar's, and take one block of memory" {
@@ -485,6 +863,10 @@ test "a shorthand read at one look gives its longhands what its grammar gives th
         .{ .margin_inline, "1px 2px 3px", false },
         .{ .gap, "4px 8px", true },
         .{ .gap, "normal", true },
+        .{ .overflow, "hidden", true },
+        .{ .overflow, "hidden scroll", true },
+        .{ .overflow, "hidden scroll auto", false },
+        .{ .overflow, "none", false },
         .{ .border, "1px solid red", true },
         .{ .border, "red 1px solid", true },
         .{ .border, "solid", true },
@@ -497,20 +879,174 @@ test "a shorthand read at one look gives its longhands what its grammar gives th
         .{ .border, "", false },
         .{ .border_top, "1px solid #0af", true },
         .{ .border_left, "thick double currentcolor", true },
-        .{ .background, "red", false },
+        .{ .outline, "none", true },
+        .{ .outline, "2px solid blue", true },
+        .{ .outline, "auto", true },
+        .{ .outline, "2px 2px", false },
+        .{ .flex, "1", true },
+        .{ .flex, "0", true },
+        .{ .flex, "1 1 0", true },
+        .{ .flex, "1 1 0%", true },
+        .{ .flex, "0 0 auto", true },
+        .{ .flex, "2 1", true },
+        .{ .flex, "1 30px", true },
+        .{ .flex, "30px 2 3", true },
+        .{ .flex, "30px 2", true },
+        .{ .flex, "auto", true },
+        .{ .flex, "none", true },
+        .{ .flex, "content", true },
+        .{ .flex, "1 30px 1", false },
+        .{ .flex, "1 2 3", false },
+        .{ .flex, "1 1 0 0", false },
+        .{ .flex, "30px 30px", false },
+        .{ .flex, "-1", false },
+        .{ .flex, "none 1", false },
+        .{ .flex, "", false },
+        .{ .background, "red", true },
+        .{ .background, "#0af", true },
+        .{ .background, "rgba(0, 0, 0, 0.5)", true },
+        .{ .background, "transparent", true },
+        .{ .background, "none", true },
+        .{ .background, "red none", false },
+        .{ .background, "NONE", false },
+        .{ .background, "0", false },
+        .{ .background, "", false },
         .{ .font, "12px serif", false },
     }) |row| {
         errdefer std.debug.print("{s}: {s}\n", .{ row[0].name(), row[1] });
-        try testing.expectEqual(row[2], readSet(row[0], row[1]) != null);
+        try expectReadSet(0, row[0], row[1], row[2]);
     }
+}
+
+/// Whether `text` is read for `s` at one look, in at most `most` blocks of memory: with
+/// less there is no set, and nothing is left behind.
+fn expectReadSet(most: usize, s: Shorthand, text: []const u8, is_read: bool) !void {
+    var counting: testing.FailingAllocator = .init(testing.allocator, .{});
+    const set = try readSet(counting.allocator(), s, text) orelse return testing.expect(!is_read);
+    defer set.release();
+    try testing.expect(is_read);
+    try testing.expectEqual(most, counting.allocations);
+    for (0..most) |fails| {
+        var none: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = fails });
+        try testing.expectError(error.OutOfMemory, readSet(none.allocator(), s, text));
+    }
+}
+
+test "a transition, the radius of corners and a background's gradient are read at one look" {
+    // To their grammars' values (properties.checkPlainSet).
+    for ([_]struct { Shorthand, usize, []const u8, bool }{
+        .{ .transition, 0, "none", true },
+        .{ .transition, 0, "all", true },
+        .{ .transition, 0, "all 0.3s ease", true },
+        .{ .transition, 0, "all 0s ease 0s", true },
+        .{ .transition, 0, "0.3s", true },
+        .{ .transition, 0, " .3s  ease 1s normal ", true },
+        .{ .transition, 0, "none 1s allow-discrete", true },
+        .{ .transition, 1, "opacity 0.3s ease", true },
+        .{ .transition, 1, "ease opacity 0.3s -1s", true },
+        .{ .transition, 1, "transform", true },
+        .{ .transition, 1, "-webkit-transform 1s", true },
+        .{ .transition, 1, "margin 1s", true },
+        .{ .transition, 2, "opacity 300ms", true },
+        .{ .transition, 3, "opacity 300ms ease 50ms", true },
+        .{ .transition, 2, "all 0.3s ease-in-out", true },
+        .{ .transition, 5, "opacity 300ms linear 50ms", true },
+        // The grammar's to read, or to refuse.
+        .{ .transition, 0, "opacity 0.3s ease, transform 1s", false },
+        .{ .transition, 0, "opacity 0.3s cubic-bezier(0, 0, 1, 1)", false },
+        .{ .transition, 0, "opacity 0.3s step-end", false },
+        .{ .transition, 0, "Opacity 0.3s", false },
+        .{ .transition, 0, "opacity 0.3S", false },
+        .{ .transition, 0, "opacity 0.3", false },
+        .{ .transition, 0, "opacity -0.3s", false },
+        .{ .transition, 0, "opacity 1s -0s", false },
+        .{ .transition, 0, "opacity 1s 1s 1s", false },
+        .{ .transition, 0, "opacity transform 1s", false },
+        .{ .transition, 0, "none all", false },
+        .{ .transition, 0, "ease ease", false },
+        .{ .transition, 0, "ease linear", false },
+        .{ .transition, 0, "normal normal", false },
+        .{ .transition, 0, "--mine 1s", false },
+        .{ .transition, 0, "nothing 1s", false },
+        .{ .transition, 0, "inherit", false },
+        .{ .transition, 0, "inherit 1s", false },
+        .{ .transition, 0, "", false },
+        .{ .transition, 0, "  ", false },
+        .{ .border_radius, 0, "0", true },
+        .{ .border_radius, 1, "10px", true },
+        .{ .border_radius, 1, "50%", true },
+        .{ .border_radius, 2, "10px 5px", true },
+        .{ .border_radius, 3, "1px 2px 3px", true },
+        .{ .border_radius, 4, " 1px 2px 3px 4em", true },
+        .{ .border_radius, 0, "10px / 5px", false },
+        .{ .border_radius, 0, "1px 2px 3px 4px 5px", false },
+        .{ .border_radius, 0, "-1px", false },
+        .{ .border_radius, 0, "auto", false },
+        .{ .border_radius, 0, "10", false },
+        .{ .border_radius, 0, "", false },
+        .{ .background, 1, "linear-gradient(red, blue)", true },
+        .{ .background, 0, "linear-gradient(red, blue) no-repeat", false },
+        .{ .background, 0, "url(a.png)", false },
+    }) |row| {
+        errdefer std.debug.print("{s}: {s}\n", .{ row[0].name(), row[2] });
+        try expectReadSet(row[1], row[0], row[2], row[3]);
+    }
+}
+
+test "a gradient read at one look is its grammar's, and takes one block of memory" {
+    try expectReadIn(.background_image, 1, &.{
+        .{ "linear-gradient(red, blue)", "linear-gradient(red, blue)" },
+        .{ "linear-gradient( red , blue )", "linear-gradient(red, blue)" },
+        .{ "linear-gradient(red,blue)", "linear-gradient(red, blue)" },
+        .{ "linear-gradient(to right, red, blue)", "linear-gradient(to right, red, blue)" },
+        .{ "linear-gradient(to bottom, red, blue)", "linear-gradient(red, blue)" },
+        .{ "linear-gradient(to top left, red, blue)", "linear-gradient(to left top, red, blue)" },
+        .{ "linear-gradient(45deg, red, blue)", "linear-gradient(45deg, red, blue)" },
+        .{ "linear-gradient(-22.5deg, rgba(1, 2, 3, 0.5) 10px 20%, #0af 50%, transparent)", "linear-gradient(-22.5deg, rgba(1, 2, 3, 0.5) 10px, rgba(1, 2, 3, 0.5) 20%, rgb(0, 170, 255) 50%, transparent)" },
+        .{ "linear-gradient(red 0, currentcolor 100%)", "linear-gradient(red 0px, currentcolor 100%)" },
+        .{ "linear-gradient(red)", "linear-gradient(red)" },
+        .{ "linear-gradient(tomato, teal)", "linear-gradient(tomato, teal)" },
+        // The grammar's to read, or to refuse.
+        .{ "linear-gradient(red, 50%, blue)", null },
+        .{ "linear-gradient(0, red, blue)", null },
+        .{ "linear-gradient(1turn, red, blue)", null },
+        .{ "linear-gradient(45deg red, blue)", null },
+        .{ "linear-gradient(45deg)", null },
+        .{ "linear-gradient(45deg,)", null },
+        .{ "linear-gradient(to, red, blue)", null },
+        .{ "linear-gradient(to left right, red, blue)", null },
+        .{ "linear-gradient(to left top left, red, blue)", null },
+        .{ "linear-gradient(to left red, blue)", null },
+        .{ "linear-gradient(to left)", null },
+        .{ "linear-gradient(in oklab, red, blue)", null },
+        .{ "linear-gradient(red, blue 1px 2px 3px)", null },
+        .{ "linear-gradient(red, blue auto)", null },
+        .{ "linear-gradient(red, blue 5)", null },
+        .{ "linear-gradient(red,, blue)", null },
+        .{ "linear-gradient(red, )", null },
+        .{ "linear-gradient(, red)", null },
+        .{ "linear-gradient()", null },
+        .{ "linear-gradient(red, blue", null },
+        .{ "linear-gradient(red, blue))", null },
+        .{ "linear-gradient(red, blue) linear-gradient(red)", null },
+        .{ "linear-gradient(red, blue), linear-gradient(red)", null },
+        .{ "linear-gradient(red, color-mix(in srgb, red, blue))", null },
+        .{ "linear-gradient(a, b, c)", null },
+        .{ "linear-gradient(red, red, red, red, red, red, red, red, red)", null },
+        .{ "Linear-Gradient(red, blue)", null },
+        .{ "radial-gradient(red, blue)", null },
+        .{ "repeating-linear-gradient(red, blue)", null },
+        .{ "url(a.png)", null },
+        .{ ")", null },
+    });
 }
 
 test "texts of any functions and any parts are read at one look as by their grammars" {
     const pieces = [_][]const u8{
-        "translate", "translateX", "translate3d", "scale", "rotate", "skewY", "matrix", "perspective", "rgb",     "rgba", "hsl",    "hsla", "calc", "var",  "(",  "(",      "(",    ")",          ")",
-        ")",         ",",          ",",           ", ",    " ",      " ",     " ",      "/",           "0",       "-0",   "1",      "2.5",  "-3",   "100",  "50", "255",    "1e2",  "px",         "px",
-        "px",        "%",          "%",           "deg",   "deg",    "em",    "turn",   "solid",       "red",     "none", "dashed", "thin", "auto", "#0af", "\t", "rgb(1,", "2,3)", "10px, 2px)", "\\",
-        "\u{e9}",    "/**/",       "x",           "serif", "Foo",    "\"",    "'",      "-",           "inherit",
+        "translate", "translateX", "translate3d", "scale", "rotate", "skewY", "matrix", "perspective", "rgb",     "rgba",                  "hsl",                 "hsla", "calc", "var",  "(",    "(",      "(",       ")",          ")",
+        ")",         ",",          ",",           ", ",    " ",      " ",     " ",      "/",           "0",       "-0",                    "1",                   "2.5",  "-3",   "100",  "50",   "255",    "1e2",     "px",         "px",
+        "px",        "%",          "%",           "deg",   "deg",    "em",    "turn",   "solid",       "red",     "none",                  "dashed",              "thin", "auto", "#0af", "\t",   "rgb(1,", "2,3)",    "10px, 2px)", "\\",
+        "\u{e9}",    "/**/",       "x",           "serif", "Foo",    "\"",    "'",      "-",           "inherit", "linear-gradient(red, ", "linear-gradient(to ", "left", "blue", "1s",   "20ms", "ease",   "opacity", "all",        "normal",
     };
     var random = std.Random.DefaultPrng.init(testing.random_seed);
     var text: std.ArrayList(u8) = .empty;
@@ -529,9 +1065,14 @@ test "texts of any functions and any parts are read at one look as by their gram
             value.release();
             found += 1;
         }
-        for ([_]Shorthand{ .margin, .border, .border_color, .gap }) |s| if (readSet(s, text.items) != null) {
+        for ([_]Shorthand{ .margin, .border, .border_color, .gap, .outline, .flex, .background, .border_radius, .transition }) |s| if (try readSet(testing.allocator, s, text.items)) |set| {
+            set.release();
             found += 1;
         };
+        if (try readIn(testing.allocator, .background_image, text.items)) |value| {
+            value.release();
+            found += 1;
+        }
     }
     try testing.expect(found > 300);
 }

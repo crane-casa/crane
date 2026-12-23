@@ -107,18 +107,18 @@ fn runawayBeside(comptime page: []const u8) !void {
 }
 
 test "a promise chain that exhausts its Browser's heap crashes that Browser, never the process; another Browser loads and answers throughout" {
-    try runawayBeside("data:text/html,<title>runaway</title><script>function step() { return Promise.resolve().then(step) } step()</script>");
+    try runawayBeside("data:text/html,<title>runaway</title><script>function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step()</script>");
 }
 
 test "an array that grows without bound crashes its Browser the same way" {
-    try runawayBeside("data:text/html,<title>runaway</title><script>const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });</script>");
+    try runawayBeside("data:text/html,<title>runaway</title><script>const keep = []; for (;;) keep.push(new Array(8192).fill(0));</script>");
 }
 
 test "a runaway that holds its Browser's thread for longer than an evaluation waits still crashes it, and only the crash ends the bystander's watch" {
     // A's thread is busy for 2.5 s before the heap fills: every evaluation
     // of A times out meanwhile, as one did when a ThreadSanitizer build on a
     // loaded host slowed the plain runaway (Linux verify, 3ce9b5272).
-    try runawayBeside("data:text/html,<title>runaway</title><script>const until = Date.now() + 2500; while (Date.now() < until) {} const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });</script>");
+    try runawayBeside("data:text/html,<title>runaway</title><script>const until = Date.now() + 2500; while (Date.now() < until) {} const keep = []; for (;;) keep.push(new Array(8192).fill(0));</script>");
 }
 
 /// How many times the page answers while its worker runs away.
@@ -136,7 +136,7 @@ test "a dedicated worker that exhausts its heap is killed alone: its page and it
     defer host.stop();
     const tab = try firstTab(host, allocator);
     const started = try host.evaluate(allocator, tab,
-        \\globalThis.w = new Worker(URL.createObjectURL(new Blob(["postMessage('up'); const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });"])));
+        \\globalThis.w = new Worker(URL.createObjectURL(new Blob(["postMessage('up'); const keep = []; for (;;) keep.push(new Array(8192).fill(0));"])));
         \\globalThis.up = new Promise((resolve) => { w.onmessage = (e) => resolve(e.data); });
         \\up
     , .{ .await_promise = true }, give_up.hostCall(give_up.default_ms));
@@ -528,8 +528,8 @@ fn writeAndEnd(b: *Browser, source: []const u8) !void {
 }
 
 /// A page's script that reaches the memory limit: its array grows without
-/// bound.
-const runaway_source = "const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });";
+/// bound, 64 KB a step, so that the limit is a few hundred steps away.
+const runaway_source = "const keep = []; for (;;) keep.push(new Array(8192).fill(0));";
 /// The crashing task's script: a write before its kill, then the runaway.
 const before_and_runaway = "localStorage.setItem('before', '1'); " ++ runaway_source;
 

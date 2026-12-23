@@ -1302,11 +1302,15 @@ pub const MLGraphBuilder = struct {
         .{ "call_gru", 0b11000 },
         .{ "call_argMin", 0b10 },
         .{ "call_softmax", 0b10 },
+        .{ "call_expand", 0b10 },
+        .{ "call_reshape", 0b10 },
+        .{ "call_slice", 0b110 },
         .{ "call_lstmCell", 0b100000 },
         .{ "call_lstm", 0b11000 },
         .{ "call_gruCell", 0b10000 },
         .{ "call_concat", 0b10 },
         .{ "call_argMax", 0b10 },
+        .{ "call_pad", 0b110 },
     };
 
     /// WebIDL: operations whose return type is a promise - an exception in

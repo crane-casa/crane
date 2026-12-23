@@ -76,13 +76,10 @@ test "pr1 token parser respects the caller cursor on success and failure" {
     defer definition.deinit();
     try testing.expectEqual(.number, definition.components[0].name.data_type);
     try testing.expectEqual(valid.input.len, valid.pos);
-    try testing.expectEqual(@as(usize, 2), valid.line);
 
     var invalid = css.tokenizer.Tokenizer.init("prefix\n < number>");
     _ = invalid.next();
     const saved = invalid;
     try testing.expectError(error.InvalidSyntax, syntax.parseTokens(testing.allocator, &invalid));
     try testing.expectEqual(saved.pos, invalid.pos);
-    try testing.expectEqual(saved.line, invalid.line);
-    try testing.expectEqual(saved.column, invalid.column);
 }

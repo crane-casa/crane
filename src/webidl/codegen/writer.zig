@@ -3039,10 +3039,23 @@ fn sequenceElementOf(t: types.IDLType, type_registry: ?*const ir.TypeRegistry, d
 }
 
 /// A sequence's element type from the text the parser keeps for it ("Node",
-/// "Node?", "sequence<Node>", "[EnforceRange] unsigned long"). The element's
-/// own extended attributes are not carried: [EnforceRange] and [Clamp] on a
-/// sequence's elements convert by wrapping, as they did when the impl
-/// converted the sequence.
+/// "Node?", "sequence<Node>", "[EnforceRange] unsigned long"), without the
+/// element's own extended attributes: `elementsCarry` tells of those.
+/// Whether `t` is a sequence whose elements' type is annotated with
+/// [`attribute`] (WebIDL 2.13.31, "annotated types"): `sequence<[EnforceRange]
+/// unsigned long>`, sequences of such sequences included. The parser keeps an
+/// element's annotation in the type's text.
+fn elementsCarry(t: types.IDLType, comptime attribute: []const u8) bool {
+    if (!std.mem.eql(u8, t.type, "sequence")) return false;
+    var text = std.mem.trim(u8, t.generic orelse return false, " \t\n");
+    while (std.mem.startsWith(u8, text, "sequence<")) text = std.mem.trimStart(u8, text["sequence<".len..], " \t\n");
+    if (text.len == 0 or text[0] != '[') return false;
+    const end = std.mem.indexOfScalar(u8, text, ']') orelse return false;
+    var names = std.mem.tokenizeAny(u8, text[1..end], ", \t\n");
+    while (names.next()) |name| if (std.mem.eql(u8, name, attribute)) return true;
+    return false;
+}
+
 fn sequenceElementOfText(text: []const u8) types.IDLType {
     var name = std.mem.trim(u8, text, " \t\n");
     if (name.len > 0 and name[0] == '[') {
@@ -4165,12 +4178,12 @@ fn integerSetter(attr: types.Attribute, comptime attribute: []const u8) bool {
     return !attr.readonly and !attr.static and hasExtendedAttribute(attr.extAttrs, attribute);
 }
 
-/// Bit i set when argument i carries `attribute`.
+/// Bit i set when argument i carries `attribute`, or the elements of its sequence do.
 fn argumentMask(arguments: []const types.Argument, comptime attribute: []const u8) u32 {
     var mask: u32 = 0;
     for (arguments, 0..) |arg, i| {
         if (i >= 32) break;
-        if (hasExtendedAttribute(arg.extAttrs, attribute)) mask |= @as(u32, 1) << @intCast(i);
+        if (hasExtendedAttribute(arg.extAttrs, attribute) or elementsCarry(arg.idlType, attribute)) mask |= @as(u32, 1) << @intCast(i);
     }
     return mask;
 }
@@ -4231,19 +4244,20 @@ pub fn writeConstructorRestrictedFloats(
 ///
 ///     pub const enforce_range_members = .{ "count" };
 ///
-/// Written inside the dictionary's struct; nothing when it has none.
+/// Written inside the dictionary's struct; nothing when it has none. A
+/// sequence member whose elements carry the attribute is one.
 pub fn writeIntegerMembers(writer: anytype, members: []const types.DictionaryMember) !void {
     inline for (.{ .{ "EnforceRange", "enforce_range_members" }, .{ "Clamp", "clamp_members" } }) |kind| {
         var any = false;
         for (members) |member| {
-            if (hasExtendedAttribute(member.extAttrs, kind[0])) any = true;
+            if (hasExtendedAttribute(member.extAttrs, kind[0]) or elementsCarry(member.idlType, kind[0])) any = true;
         }
         if (any) {
             try writer.writeAll("\n    /// [" ++ kind[0] ++ "] members: converted with that branch of ConvertToInt.\n");
             try writer.writeAll("    pub const " ++ kind[1] ++ " = .{");
             var first = true;
             for (members) |member| {
-                if (!hasExtendedAttribute(member.extAttrs, kind[0])) continue;
+                if (!hasExtendedAttribute(member.extAttrs, kind[0]) and !elementsCarry(member.idlType, kind[0])) continue;
                 try writer.print("{s}\"{s}\"", .{ if (first) " " else ", ", member.name });
                 first = false;
             }
@@ -5890,6 +5904,8 @@ pub fn writeHeldMembers(
             "        pub const setCssPropertyAttribute = runtime.CEReactions.reacting({s}." ++ view ++ "_setCssPropertyAttribute);\n"
         else
             "        pub const setCssPropertyAttribute = {s}." ++ view ++ "_setCssPropertyAttribute;\n", .{impl_name});
+        // The same of a Number, or false and nothing done where its text has to say.
+        if (kind == .kept) try writer.print("        pub const setCssPropertyNumber = runtime.CEReactions.reacting({s}." ++ view ++ "_setCssPropertyNumber);\n", .{impl_name});
     }
     try writer.writeAll("\n");
     try writeLegacyNullToEmpty(writer, own_attributes, overload_ops);

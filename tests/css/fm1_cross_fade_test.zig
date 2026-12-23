@@ -58,7 +58,7 @@ fn retained(allocator: h.Allocator) !void {
     block_owned = false;
     source.unref();
     source_owned = false;
-    const urls = copy.text.resource_urls;
+    const urls = copy.resourceUrls();
     try std.testing.expectEqual(@as(usize, 2), urls.len);
     try std.testing.expectEqualStrings("a", urls[0].url);
     try std.testing.expectEqualStrings("b", urls[1].url);
