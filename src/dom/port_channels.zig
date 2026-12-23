@@ -165,8 +165,11 @@ pub const TransferDataHolder = union(enum) {
 /// holders. OWNED by the queue it waits on, then by the receiver.
 pub const PortMessage = struct {
     allocator: Allocator,
-    /// The engine's serialization. Owned.
+    /// The engine's serialization, or a primitive string's characters
+    /// (`Primitive`). Owned.
     serialized: []u8,
+    /// The message is a primitive value: null for the engine's serialization.
+    primitive: ?Primitive = null,
     /// Each transferred ArrayBuffer's contents, in transfer-list order. Owned.
     array_buffers: [][]u8,
     /// OWNED shared backing stores; safe to release on any drop thread.
@@ -179,6 +182,53 @@ pub const PortMessage = struct {
     /// this message until the receiver takes them (`takeHolders`), discarded
     /// with it otherwise.
     holders: []TransferDataHolder,
+
+    /// HTML StructuredSerializeInternal step 5: "If value is undefined, null,
+    /// a Boolean, a Number, a BigInt, or a String, then return { [[Type]]:
+    /// "primitive", [[Value]]: value }." Its record is the value, which no
+    /// realm or thread owns, so a message of one is neither written by the
+    /// engine nor read by it - and most messages a page posts to itself are
+    /// one: a scheduler wakes itself with `port.postMessage(null)` (GitHub
+    /// #851). A window's messages travel the same way (Window.zig,
+    /// SerializedMessage). A string's characters are the message's
+    /// `serialized`; a BigInt is the engine's to write.
+    pub const Primitive = union(enum) { undefined, null, boolean: bool, number: f64, string };
+
+    /// A message of `value`, posted with no transfer list, when it is a
+    /// primitive `Primitive` names: null for any other, which the engine
+    /// serializes.
+    pub fn ofPrimitive(allocator: Allocator, value: runtime.JSValue) Allocator.Error!?*PortMessage {
+        const primitive: Primitive = switch (value) {
+            .undefined => .undefined,
+            .null => .null,
+            .boolean => |b| .{ .boolean = b },
+            .number => |n| .{ .number = n },
+            .string => .string,
+            .handle, .instance => return null,
+        };
+        const self = try allocator.create(PortMessage);
+        errdefer allocator.destroy(self);
+        self.* = .{
+            .allocator = allocator,
+            .serialized = if (value == .string) try allocator.dupe(u8, value.string.data) else &.{},
+            .primitive = primitive,
+            .array_buffers = &.{},
+            .holders = &.{},
+        };
+        return self;
+    }
+
+    /// The value of a message `ofPrimitive` made; null for any other. A
+    /// string's characters are BORROWED from the message.
+    pub fn primitiveValue(self: *const PortMessage) ?runtime.JSValue {
+        return switch (self.primitive orelse return null) {
+            .undefined => .undefined,
+            .null => .null,
+            .boolean => |b| .{ .boolean = b },
+            .number => |n| .{ .number = n },
+            .string => .{ .string = .{ .data = self.serialized, .owned = false } },
+        };
+    }
 
     /// A message of `result` (taken: its serialization and buffers - its
     /// platform object list is the caller's) and `holders` (taken).

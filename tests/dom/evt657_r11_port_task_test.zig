@@ -157,3 +157,28 @@ test "evt657 r11: a task a closed loop drops gives its place back, and the next 
     try testing.expectEqualStrings("a", next.got.items);
     try testing.expectEqual(before, counted.memory.allocations);
 }
+
+test "evt657 r11: a primitive's message is the value, and no other value's is made here" {
+    const text = "a \xc3\xa9 \xed\xa0\x80";
+    const primitives = [_]runtime.JSValue{ .undefined, .null, .{ .boolean = true }, .{ .boolean = false }, .{ .number = -0.0 }, .{ .number = 1.5 }, .{ .string = .{ .data = "", .owned = false } }, .{ .string = .{ .data = text, .owned = false } } };
+    for (primitives) |value| {
+        const message = (try PortMessage.ofPrimitive(testing.allocator, value)).?;
+        defer message.destroy();
+        const read = message.primitiveValue().?;
+        switch (value) {
+            .number => |n| try testing.expectEqual(@as(u64, @bitCast(n)), @as(u64, @bitCast(read.number))),
+            // The characters are the message's own.
+            .string => |s| {
+                try testing.expectEqualStrings(s.data, read.string.data);
+                try testing.expect(s.data.len == 0 or s.data.ptr != read.string.data.ptr);
+                try testing.expectEqual(@as(u64, s.data.len), message.byteSize());
+            },
+            else => try testing.expectEqual(value, read),
+        }
+    }
+    try testing.expectEqual(@as(?*PortMessage, null), try PortMessage.ofPrimitive(testing.allocator, .{ .handle = .{ .ptr = @ptrFromInt(8) } }));
+    // One the engine wrote is not a primitive's.
+    const written = try messageOf('a');
+    defer written.destroy();
+    try testing.expectEqual(@as(?runtime.JSValue, null), written.primitiveValue());
+}

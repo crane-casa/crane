@@ -440,6 +440,12 @@ fn postMessageSteps(source: *runtime.Instance, message: runtime.JSValue, transfe
     // else this realm's own, as before.
     const allocator = if (end) |e| e.channel.allocator else source.ctx.allocator;
 
+    // A primitive with nothing to transfer: its serialization is itself, and
+    // cannot fail (PortMessage.Primitive). Then steps 6 and 7.
+    if (transfer.len == 0) if (try PortMessage.ofPrimitive(allocator, message)) |posted| {
+        return if (has_target) end.?.post(posted) else posted.destroy();
+    };
+
     // Steps 2 and 5: StructuredSerializeWithTransfer(message, transfer) -
     // which throws a DataCloneError when transfer contains sourcePort
     // (`transferableFrom`) - and, step 5.5, the transfer steps of every
@@ -592,6 +598,13 @@ fn deliver(port: *runtime.Instance, message: *PortMessage) void {
     // (streams/transferable/worker.html, 'terminating a worker should not
     // error the stream' - Chrome, Firefox and Safari pass it).
     if (workerClosing(port)) return;
+
+    // A primitive's record is its value (StructuredDeserialize step 3),
+    // whichever realm reads it.
+    if (message.primitiveValue()) |value| {
+        if (native) |receiver| return receiver.message(receiver.ctx, value);
+        return fire(port, "message", value, &.{});
+    }
 
     // 7.3-7.4: StructuredDeserializeWithTransfer(serializeWithTransferResult,
     // targetRealm). The transferred objects first (their transfer-receiving
