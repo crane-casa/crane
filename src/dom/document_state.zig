@@ -120,6 +120,8 @@ pub const LifecycleLink = struct {
 /// Document's state, which stays in its 2,048-byte allocation class. Only
 /// the Browser's window agent's thread queues and runs them.
 pub const PendingLifecycleTasks = struct {
+    pub const scope_slot: runtime.BrowserScope.Slot = .pending_lifecycle_tasks;
+
     head: ?*LifecycleLink = null,
 
     pub fn init(_: std.mem.Allocator) PendingLifecycleTasks {
@@ -737,8 +739,8 @@ pub const InternalState = struct {
             if (self.dispose_module_loader) |dispose| dispose(loader);
         }
         // Clean up lists (don't own the items, just the list storage)
-        self.ranges.deinit(self.allocator);
-        self.node_iterators.deinit(self.allocator);
+        // Inside a walk of either, nothing may end their document.
+        invariant.assert(self.ranges.walks == null and self.node_iterators.walks == null, @src());
 
         // Free owned strings
         if (self.parsed_base_url) |parsed| {

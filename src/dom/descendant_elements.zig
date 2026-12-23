@@ -67,6 +67,19 @@ pub inline fn forEach(root: *NodeBase, context: anytype) void {
     }
 }
 
+/// The element after `node`, one of `root`'s descendants, and all that is below it, in tree order among them.
+pub fn elementPast(node: *NodeBase, root: *NodeBase) ?*NodeBase {
+    var at = node;
+    while (at != root) {
+        while (at.next_sibling) |sibling| {
+            if (sibling.node_type == NodeBase.ELEMENT_NODE) return sibling;
+            at = sibling;
+        }
+        at = at.parent_node orelse return null;
+    }
+    return null;
+}
+
 /// What `filter` says of each element's name, asked once for a name and not once for an element. A name is a record its
 /// Browser has one of for all the elements with it, so its address is the name for as long as the walk. `Filter` compares
 /// bytes - the name it wants may be no element's, and then has no record - with `matches(*const ElementName) bool`.

@@ -292,11 +292,18 @@ pub const NodeBase = extern struct {
         /// A childNodes list asks the parent's kept count
         /// (dom.child_index).
         elements_known: bool = false,
-        /// On a Document: it is an HTML document (DOM 4.5 "type"), what the
-        /// Document's state says (document_state doc_type), kept here for a
-        /// read of an element's node document (Element.tagName). False on
-        /// every other node.
-        html_document: bool = false,
+        /// One fact of the node's own type, which says what it is a fact of;
+        /// false on every node not named here.
+        of_type: packed union(u1) {
+            /// On a Document: it is an HTML document (DOM 4.5 "type"), what
+            /// the Document's state says (document_state doc_type), kept here
+            /// for a read of an element's node document (Element.tagName).
+            html_document: bool,
+            /// On a form: it holds, or held, a control or an image that is
+            /// not below it - one that named it, or one the parser gave it
+            /// (html.forms.held_elements; never cleared).
+            holds_outside: bool,
+        } = .{ .html_document = false },
         /// On an element: its style state was made (dom.style.element_style.of), so its removal
         /// has a style and transitions to end. `DocumentBits.element_styles_seen` says that some
         /// element of the document has one. Never cleared, like the document's.

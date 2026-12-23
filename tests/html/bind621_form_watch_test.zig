@@ -67,20 +67,18 @@ const touching = [_][]const u8{
     "pic.name = 'x'; pic.name = 'photo'",
     "two.type = 'password'; two.type = 'text'",
     "one.setAttribute('form', 'f'); one.removeAttribute('form')",
-    // An ID can be the one a control's form attribute names.
-    "other.id = 'y'; other.id = 'other'",
+    // The ID a control's form attribute names.
     "f.id = 'g'; f.id = 'f'",
+    "other.id = 'f'; other.id = 'other'",
     "f.append(document.createElement('output')); f.lastChild.remove()",
     "other.innerHTML = '<p><b><button></button></b></p>'",
     "document.body.append(document.createElement('form')); document.body.lastChild.remove()",
     "para.append(Object.assign(document.createElement('img'), { name: 'i' })); para.lastChild.remove()",
     "document.body.append(document.createElement('x-control')); document.body.lastChild.remove()",
     "f.remove(); document.body.append(f)",
-    // An element that comes or goes with an ID: it can be the one a control's form attribute names, in front of the form.
-    "italic.remove()",
-    "document.body.append(other)",
+    // An element that comes or goes with that ID, in front of the form or behind it.
     "document.body.prepend(Object.assign(document.createElement('div'), { id: 'f' })); document.body.firstChild.remove()",
-    "document.body.append(document.createElement('div')); document.body.lastChild.innerHTML = '<p><b id=anyone></b></p>'; document.body.lastChild.remove()",
+    "document.body.append(document.createElement('div')); document.body.lastChild.innerHTML = '<p><b id=f></b></p>'; document.body.lastChild.remove()",
     "two.remove(); one.after(two)",
 };
 
@@ -95,7 +93,7 @@ test "the number of what the forms hold moves with a change that can touch one, 
         defer fixture.stop();
         errdefer std.debug.print("change: {s}\n", .{change});
         try fixture.expectOk(page);
-        // With a control in the page that names its form by an ID, and then without.
+        // With a control in the page that names its form by an ID.
         const before = try formsVersion(&fixture);
         try fixture.expectOk("{ " ++ change ++ "; } 'ok'");
         try testing.expectEqual(before, try formsVersion(&fixture));
@@ -113,7 +111,7 @@ test "the number of what the forms hold moves with a change that can touch one, 
     }
 }
 
-test "an ID moves the number only while a control of the page names its form by one" {
+test "an ID moves the number only where a control of the page names its form by it" {
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(page);
@@ -122,8 +120,17 @@ test "an ID moves the number only while a control of the page names its form by 
     try fixture.expectOk("other.id = 'y'; para.id = 'z'; other.append(Object.assign(document.createElement('b'), { id: 'new' })); f.user === one ? 'ok' : 'wrong'");
     try testing.expectEqual(before, try formsVersion(&fixture));
     try fixture.expectOk("document.body.append(out); f.outside === out ? 'ok' : 'wrong'");
+    // The document keeps a bit of each ID that is named, so another ID may be taken for it: few are.
+    var taken: usize = 0;
+    for (0..10) |i| {
+        const last = try formsVersion(&fixture);
+        var source: [256]u8 = undefined;
+        try fixture.expectOk(try std.fmt.bufPrint(&source, "other.id = 'y{d}'; para.append(Object.assign(document.createElement('b'), {{ id: 'z{d}' }})); f.outside === out ? 'ok' : 'wrong'", .{ i, i }));
+        if (last != try formsVersion(&fixture)) taken += 1;
+    }
+    try testing.expect(taken < 5);
     const again = try formsVersion(&fixture);
-    try fixture.expectOk("other.id = 'f2'; f.outside === out ? 'ok' : 'wrong'");
+    try fixture.expectOk("document.body.prepend(other); other.id = 'f'; f.outside === undefined && out.form === null ? 'ok' : 'wrong'");
     try testing.expect(again != try formsVersion(&fixture));
 }
 

@@ -78,7 +78,7 @@ pub fn setDocumentType(instance: *runtime.Instance, doc_type: DocType) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const node = @import("instance_bridge.zig").getNodeBase(instance) orelse return error.InvalidStateError;
     internal.doc_type = doc_type;
-    node.child_facts.html_document = doc_type == .html;
+    node.child_facts.of_type.html_document = doc_type == .html;
 }
 
 /// Set the document's mode (DOM "document mode"): the HTML parser's "initial"
@@ -322,11 +322,11 @@ pub fn getDoctype(instance: *runtime.Instance) ?*runtime.Instance {
 /// `LiveObjects.Walk`, never a slice.
 pub const LiveObjects = @import("live_range_list.zig").LiveList(*runtime.Instance);
 
-/// Register a live range with this document.
+/// Register a live range with this document, by its `link`.
 /// Spec: https://dom.spec.whatwg.org/#concept-live-range
-pub fn registerRange(instance: *runtime.Instance, range: *runtime.Instance) !void {
+pub fn registerRange(instance: *runtime.Instance, range: *runtime.Instance, link: *LiveObjects.Link) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    try internal.ranges.add(internal.allocator, range);
+    internal.ranges.add(link, range);
     // From now on insert and remove look for live ranges (lane ins653 D6; never cleared).
     documentBits(instance).live_ranges_seen = true;
 }
@@ -340,9 +340,9 @@ fn documentBits(instance: *runtime.Instance) *@import("node_base.zig").NodeBase.
 /// Unregister a live range from this document: the range's teardown, or its
 /// move to another document's list. A walk of the list in progress - this
 /// may run inside one - visits every range still on it.
-pub fn unregisterRange(instance: *runtime.Instance, range: *runtime.Instance) void {
+pub fn unregisterRange(instance: *runtime.Instance, link: *LiveObjects.Link) void {
     const internal = getInternal(instance) orelse return;
-    internal.ranges.remove(range);
+    internal.ranges.remove(link);
 }
 
 /// This document's live ranges, for the live-range steps of the mutation
@@ -352,19 +352,19 @@ pub fn liveRanges(instance: *runtime.Instance) ?*LiveObjects {
     return &internal.ranges;
 }
 
-/// Register a node iterator with this document.
-pub fn registerNodeIterator(instance: *runtime.Instance, iterator: *runtime.Instance) !void {
+/// Register a node iterator with this document, by its `link`.
+pub fn registerNodeIterator(instance: *runtime.Instance, iterator: *runtime.Instance, link: *LiveObjects.Link) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    try internal.node_iterators.add(internal.allocator, iterator);
+    internal.node_iterators.add(link, iterator);
     // From now on remove runs the NodeIterator pre-removing steps (lane ins653 D6; never cleared).
     documentBits(instance).node_iterators_seen = true;
 }
 
 /// Unregister a node iterator from this document (its teardown), during a
 /// walk of the list or not.
-pub fn unregisterNodeIterator(instance: *runtime.Instance, iterator: *runtime.Instance) void {
+pub fn unregisterNodeIterator(instance: *runtime.Instance, link: *LiveObjects.Link) void {
     const internal = getInternal(instance) orelse return;
-    internal.node_iterators.remove(iterator);
+    internal.node_iterators.remove(link);
 }
 
 /// This document's NodeIterators, for the NodeIterator pre-removing steps.
@@ -523,20 +523,12 @@ pub fn hasDefaultView(instance: *runtime.Instance) bool {
 
 /// A listed or form-associated element the HTML parser associated with the
 /// form element pointer's form ("create an element for a token" step 15)
-/// where the tree alone would not: the two instances and their slab
-/// generations when the association was made. A document keeps a list of
-/// them (html/form_associated.zig owns their rules); empty for nearly every
-/// document.
-pub const ParserFormAssociation = struct {
-    control: *runtime.Instance,
-    control_generation: u64,
-    form: *runtime.Instance,
-    form_generation: u64,
-};
+/// where the tree alone would not.
+pub const ParserFormAssociation = @import("parser_form_owners.zig").Association;
 
 /// `document`'s parser form associations, for reading and removing in place,
 /// or null when it has none (it never recorded one: they are rare data).
-pub fn parserFormAssociations(instance: *runtime.Instance) ?*std.ArrayListUnmanaged(ParserFormAssociation) {
+pub fn parserFormAssociations(instance: *runtime.Instance) ?*@import("parser_form_owners.zig").Associations {
     const internal = getInternal(instance) orelse return null;
     const rare = internal.rareData() orelse return null;
     return &rare.parser_form_associations;
@@ -546,9 +538,30 @@ pub fn parserFormAssociations(instance: *runtime.Instance) ?*std.ArrayListUnmana
 pub fn addParserFormAssociation(instance: *runtime.Instance, association: ParserFormAssociation) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const rare = try internal.ensureRareData(instance);
-    try rare.parser_form_associations.append(internal.allocator, association);
+    try rare.parser_form_associations.add(internal.allocator, association);
     // From now on a mutation looks for an association it parts (lane ins653 D17; never cleared).
     documentBits(instance).form_owners_seen = true;
+}
+
+/// An element that a form owns and that is not below it; or the form itself, for its place among them.
+pub const HeldElsewhere = struct { form: *@import("node_base.zig").NodeBase, node: *@import("node_base.zig").NodeBase };
+
+/// What each form of `document`'s own tree holds that is not below it: by the form, and in tree order, the form among them
+/// (html.forms.held_elements makes it). It stands while the document's forms are known (dom.refcount.formsKnown), and is not to be
+/// read after: an element of it may be gone.
+pub fn heldElsewhere(instance: *runtime.Instance) []const HeldElsewhere {
+    const internal = getInternal(instance) orelse return &.{};
+    const rare = internal.rareData() orelse return &.{};
+    return rare.held_elsewhere.items;
+}
+
+/// Keeps `held` as that list: a copy.
+pub fn keepHeldElsewhere(instance: *runtime.Instance, held: []const HeldElsewhere) !void {
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    // Nearly every document has none, and needs no rare data to say so.
+    const rare = if (held.len == 0) internal.rareData() orelse return else try internal.ensureRareData(instance);
+    rare.held_elsewhere.clearRetainingCapacity();
+    try rare.held_elsewhere.appendSlice(internal.allocator, held);
 }
 
 /// Set the document's stored "allow declarative shadow roots".

@@ -66,10 +66,11 @@ pub const InternalState = struct {
     /// Owner document - needed for per-document range tracking
     owner_document: ?*runtime.Instance,
     /// The owner document's slab generation when this range registered with
-    /// it. The document keeps a plain list of its live ranges and walks it on
+    /// it. The document lists its live ranges, by `link`, and walks them on
     /// every mutation, so a range must leave the list when it is freed - but
     /// only if the document it joined is still the object at that address.
     owner_generation: u64 = 0,
+    link: document_internals.LiveObjects.Link = .{},
 
     /// What keeps the two boundary points' containers, for the range and for
     /// script (GitHub #785): one counted reference on each, named to the
@@ -247,7 +248,7 @@ pub fn deinit(instance: *runtime.Instance) void {
             if (internal.owner_generation != 0 and
                 runtime.SlabAllocator.generationOf(doc) == internal.owner_generation)
             {
-                document_internals.unregisterRange(doc, instance);
+                document_internals.unregisterRange(doc, &internal.link);
             }
         }
         runtime.arenaOf(instance).destroy(InternalState, internal);
@@ -312,14 +313,14 @@ fn updateOwnerDocument(range: *runtime.Instance) anyerror!void {
     else
         false;
     if (joined_live and internal.owner_document.? == document) return;
-    if (joined_live) document_internals.unregisterRange(internal.owner_document.?, range);
+    if (joined_live) document_internals.unregisterRange(internal.owner_document.?, &internal.link);
     try joinDocument(internal, range, document);
 }
 
 /// Register `range` as one of `document`'s live ranges, remembering which
 /// document it joined so `deinit` can leave again.
 fn joinDocument(internal: *InternalState, range: *runtime.Instance, document: *runtime.Instance) !void {
-    try document_internals.registerRange(document, range);
+    try document_internals.registerRange(document, range, &internal.link);
     internal.owner_document = document;
     internal.owner_generation = runtime.SlabAllocator.generationOf(document);
 }

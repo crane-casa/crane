@@ -348,8 +348,8 @@ pub const BrowserScope = struct {
     };
     const table_count = @typeInfo(Table).@"enum".field_names.len;
 
-    /// The supplements read on every style and geometry read, one slot each
-    /// (GitHub #598): a supplement type that declares `pub const scope_slot:
+    /// The supplements read on a path as hot as every style and geometry
+    /// read, one slot each (GitHub #598): a supplement type that declares `pub const scope_slot:
     /// BrowserScope.Slot = .<tag>;` is found by `existing` with one acquire
     /// load - no lock, no search - and stays a supplement in every other
     /// respect: made on first use by `of`, ended with the scope in the order
@@ -357,6 +357,9 @@ pub const BrowserScope = struct {
     pub const Slot = enum(u8) {
         /// html.platform_state.PlatformState: the Browser's platform.
         platform_state,
+        /// dom.document_state.PendingLifecycleTasks: asked for at the end of each reference on a document, so by every range
+        /// and node iterator that is collected (lane bind621, GitHub #827).
+        pending_lifecycle_tasks,
     };
     const slot_count = @typeInfo(Slot).@"enum".field_names.len;
 

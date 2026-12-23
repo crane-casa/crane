@@ -95,7 +95,7 @@ pub fn subtreeMoved(node: *Instance, old_parent: ?*Instance, new_parent: ?*Insta
 pub fn ownersKept(node: *Instance) bool {
     const base = dom.instance_bridge.getNodeBase(node) orelse return false;
     if (base.getNodeDocument()) |document| if (document.registeredInstance()) |instance| {
-        if (dom.document_internals.parserFormAssociations(instance)) |list| if (list.items.len != 0) return true;
+        if (dom.document_internals.parserFormAssociations(instance)) |associations| if (associations.count() != 0) return true;
     };
     if (past_names.registryOf(node.ctx)) |registry| if (registry.hasFormIn(dom.form_past_names.documentOf(base))) return true;
     const state = activeState(node.ctx) orelse return false;

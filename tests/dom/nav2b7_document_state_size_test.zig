@@ -83,11 +83,13 @@ test "Document's state keeps none of what few Documents set: that is its rare da
 // is the same): 1,616 -> 1,624 bytes. Then three lanes at once, each measured
 // against 1,624: sel667 made a hold of a node two words (dom.node_holds.Hold),
 // 8 bytes less; node650 (GitHub #650) added the pointer to what the document's
-// next elements are made from (dom.prepared_elements), 8 more.
+// next elements are made from (dom.prepared_elements), 8 more and
+// bind621 (GitHub #827) linked the live ranges, the node iterators and the
+// media query lists to one another, 16 less.
 //
 // The pin has one line of its own, and what moved it is told above, not in
 // the test's name: two lanes that move it meet in that line alone.
-const pinned = 1624;
+const pinned = 1608;
 
 test "Document's state has the size pinned here in a safe build" {
     const T = document_state.InternalState;
