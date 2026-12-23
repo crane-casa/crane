@@ -146,7 +146,7 @@ pub const Sanitizer = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SanitizerImpl, "init") and @hasDecl(SanitizerImpl, "initOwn")) @compileError("SanitizerImpl defines both init and initOwn");
         if (comptime @hasDecl(SanitizerImpl, "init")) return SanitizerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SanitizerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

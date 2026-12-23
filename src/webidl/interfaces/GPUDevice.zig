@@ -504,6 +504,10 @@ pub const GPUDevice = struct {
         return try GPUDeviceImpl.call_createBuffer(instance, descriptor);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onuncapturederror = event_handlers.directSetter("onuncapturederror", @hasDecl(GPUDeviceImpl, "set_onuncapturederror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onuncapturederror"};
 

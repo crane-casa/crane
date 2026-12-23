@@ -110,7 +110,7 @@ pub const EyeDropper = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EyeDropperImpl, "init") and @hasDecl(EyeDropperImpl, "initOwn")) @compileError("EyeDropperImpl defines both init and initOwn");
         if (comptime @hasDecl(EyeDropperImpl, "init")) return EyeDropperImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EyeDropperImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -76,6 +76,15 @@ pub fn install(impl: Implementation) void {
     implementation.install(impl);
 }
 
+/// Whether `realm` is a Window's whose associated Document can never be fully
+/// active again, or that has none: its navigable was destroyed. What would
+/// begin there - a request, a module's fetch - has nobody to end for.
+pub fn isGone(realm: runtime.Context) bool {
+    if (!realm.isWindow()) return false;
+    const window = runtime.global_tasks.realmGlobal(realm) orelse return false;
+    return activity(window, runtime.SlabAllocator.generationOf(window)) == .gone;
+}
+
 /// The activity of the document a task names - `document` as queued, with
 /// the slab generation it had then. A document freed since, or whose realm
 /// has ended, is gone. Without an installed implementation (a context built

@@ -117,7 +117,7 @@ pub const PermissionsPolicy = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PermissionsPolicyImpl, "init") and @hasDecl(PermissionsPolicyImpl, "initOwn")) @compileError("PermissionsPolicyImpl defines both init and initOwn");
         if (comptime @hasDecl(PermissionsPolicyImpl, "init")) return PermissionsPolicyImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PermissionsPolicyImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

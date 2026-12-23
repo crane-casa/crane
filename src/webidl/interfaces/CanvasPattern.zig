@@ -111,7 +111,7 @@ pub const CanvasPattern = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CanvasPatternImpl, "init") and @hasDecl(CanvasPatternImpl, "initOwn")) @compileError("CanvasPatternImpl defines both init and initOwn");
         if (comptime @hasDecl(CanvasPatternImpl, "init")) return CanvasPatternImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CanvasPatternImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

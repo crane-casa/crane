@@ -206,6 +206,11 @@ pub const IDBOpenDBRequest = struct {
         try event_handlers.setValue(EventHandler, instance, "onupgradeneeded", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onblocked = event_handlers.directSetter("onblocked", @hasDecl(IDBOpenDBRequestImpl, "set_onblocked"));
+    pub const direct_set_onupgradeneeded = event_handlers.directSetter("onupgradeneeded", @hasDecl(IDBOpenDBRequestImpl, "set_onupgradeneeded"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onblocked", "set_onupgradeneeded" };
 

@@ -1650,7 +1650,23 @@ inline fn styleOf(node: *NodeBase) ?*element_style.ElementStyle {
 /// The layout of `document`, `node`'s, if it was laid out, reads its style again.
 inline fn layoutHears(node: *NodeBase, document: *NodeBase) void {
     const counts = refcount.countsOfDocumentNode(document) orelse return;
-    if (counts.version.layout_watch) layout_source.changedNode(node, .style);
+    if (counts.version.layout_watch) layoutIsTold(node, document);
+}
+
+/// `layoutHears` for a change of `node`'s own style, which a script may write many
+/// times before anything is laid out: once between two questions of the layout for
+/// the document's revision (`StyleEngine.layoutAsks`).
+inline fn layoutHearsOnce(node: *NodeBase, document: *NodeBase, engine: *engine_mod.StyleEngine) void {
+    const counts = refcount.countsOfDocumentNode(document) orelse return;
+    if (!counts.version.layout_watch) return;
+    const rare = engine.rare orelse return layoutIsTold(node, document);
+    if (rare.invalidation.layout_told == node) return;
+    layoutIsTold(node, document);
+    rare.invalidation.layout_told = node;
+}
+
+noinline fn layoutIsTold(node: *NodeBase, document: *NodeBase) void {
+    layout_source.changedIn(document, node.registeredInstance() orelse return, .style);
 }
 
 /// The parent element in the shadow-including tree: a shadow root's host
@@ -1764,7 +1780,7 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     if (reads.isNobodyElse()) if (numbers) |known| if (!of.isMentioned(known, which)) {
         if (audits and !changeAsBefore(features, which, &of).eql(&.{})) invariant.fail(@src(), "a change of names and values that no selector mentions reaches something by their texts");
         if (which == .style) {
-            if (invalidateOwn(node, document_base, styleOf(node))) handled(engine);
+            if (invalidateOwn(node, document_base, engine, styleOf(node))) handled(engine);
         } else if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
         return;
     };
@@ -2027,7 +2043,7 @@ pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *en
         const of: AttributeChange = .{ .node = node, .scope = runtime.BrowserScope.ofInstance(node.instance()), .name = style_attribute, .record = record, .old = old, .new = .unwritten };
         if (!of.readers().isNobodyElse() or !countsSerials(engine, document_base) or !changeAsBefore(engine.rare.?.invalidation.features.?, .style, &of).eql(&.{})) invariant.fail(@src(), "a style attribute that no selector names is read by more than its element");
     }
-    if (invalidateOwn(node, document_base, state)) handled(engine);
+    if (invalidateOwn(node, document_base, engine, state)) handled(engine);
 }
 
 /// `invalidateIn` of `node`, whose style state `state` is, for a change of its
@@ -2035,8 +2051,8 @@ pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *en
 /// attribute declares, and the rules that matched the element still do, unless
 /// one names the attribute (engine.styleAttributeNamed, which its resolution
 /// asks).
-inline fn invalidateOwn(node: *NodeBase, document_base: *NodeBase, state: ?*element_style.ElementStyle) bool {
-    layoutHears(node, document_base);
+inline fn invalidateOwn(node: *NodeBase, document_base: *NodeBase, engine: *engine_mod.StyleEngine, state: ?*element_style.ElementStyle) bool {
+    layoutHearsOnce(node, document_base, engine);
     const its = state orelse return true;
     const rules_moved = its.known.rules_moved;
     defer its.known.rules_moved = rules_moved;
@@ -2475,6 +2491,19 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
         }
     }
     return true;
+}
+
+/// `slotAssignmentChanged` in its two parts (engine.SlotChange): this is `slot`'s own, whose node document is `document`.
+pub fn slotChanged(slot: *NodeBase, document: *NodeBase) bool {
+    if (refcount.countsOfDocumentNode(document)) |counts| if (counts.version.layout_watch) layout_source.changedNode(slot, .tree);
+    _ = styledDocument(document) orelse return false;
+    return invalidateIn(slot, document, !slot.is_shadow_host);
+}
+
+/// ... and this the part of `node`, which came to the slot or went from it.
+pub fn slottedMoved(node: *NodeBase, document: *NodeBase) bool {
+    if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return true;
+    return invalidateIn(node, document, !node.is_shadow_host);
 }
 
 fn listHolds(list: []const slot_helpers.NodeRef, node: *NodeBase) bool {

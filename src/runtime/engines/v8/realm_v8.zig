@@ -135,6 +135,7 @@ pub fn populateIntrinsics(realm: *Realm) bool {
     const isolate = v8.v8_Isolate_GetCurrent() orelse return false;
 
     // Get the global object to access built-in constructors
+    // realm-global: the realm is being made, and its record keeps what is read here
     const global = v8.v8_Context_Global(context) orelse return false;
     defer v8.v8_Object_Dispose(global);
 

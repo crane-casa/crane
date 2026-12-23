@@ -121,7 +121,7 @@ pub const XPathEvaluator = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XPathEvaluatorImpl, "init") and @hasDecl(XPathEvaluatorImpl, "initOwn")) @compileError("XPathEvaluatorImpl defines both init and initOwn");
         if (comptime @hasDecl(XPathEvaluatorImpl, "init")) return XPathEvaluatorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XPathEvaluatorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
@@ -194,6 +194,10 @@ pub const XPathEvaluator = struct {
     pub const call_evaluate = mixins.XPathEvaluatorBase.call_evaluate;
 
     pub const call_createExpression = mixins.XPathEvaluatorBase.call_createExpression;
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_evaluate = mixins.XPathEvaluatorBase.direct_evaluate;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

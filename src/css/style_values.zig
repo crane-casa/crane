@@ -1100,11 +1100,21 @@ pub const SharedText = struct {
 
     const immortal: u32 = std.math.maxInt(u32);
 
+    /// One block of memory: the text stands behind this.
     pub fn create(allocator: Allocator, bytes: []const u8) Allocator.Error!*SharedText {
-        const self = try allocator.create(SharedText);
-        errdefer allocator.destroy(self);
-        self.* = .{ .refs = 1, .allocator = allocator, .bytes = try allocator.dupe(u8, bytes) };
+        // std's `create` and `alloc` fill what they give, in every safe build.
+        const memory = allocator.rawAlloc(@sizeOf(SharedText) + bytes.len, .of(SharedText), @returnAddress()) orelse return error.OutOfMemory;
+        const own = memory[@sizeOf(SharedText)..][0..bytes.len];
+        @memcpy(own, bytes);
+        const self: *SharedText = @ptrCast(@alignCast(memory));
+        self.* = .{ .refs = 1, .allocator = allocator, .bytes = own };
         return self;
+    }
+
+    fn destroy(self: *SharedText) void {
+        resources.releaseAll(self.allocator, self.resource_urls);
+        const memory: [*]u8 = @ptrCast(self);
+        self.allocator.rawFree(memory[0 .. @sizeOf(SharedText) + self.bytes.len], .of(SharedText), @returnAddress());
     }
 
     /// Copies both text and occurrences, retaining every occurrence's source.
@@ -1128,10 +1138,7 @@ pub const SharedText = struct {
 
     pub fn destroyImmortal(self: *SharedText) void {
         invariant.assert(self.refs == immortal, @src());
-        if (self.fixed) return;
-        resources.releaseAll(self.allocator, self.resource_urls);
-        self.allocator.free(self.bytes);
-        self.allocator.destroy(self);
+        if (!self.fixed) self.destroy();
     }
 
     pub fn ref(self: *SharedText) void {
@@ -1142,10 +1149,7 @@ pub const SharedText = struct {
     pub fn unref(self: *SharedText) void {
         if (self.refs == immortal) return;
         self.refs -= 1;
-        if (self.refs > 0) return;
-        resources.releaseAll(self.allocator, self.resource_urls);
-        self.allocator.free(self.bytes);
-        self.allocator.destroy(self);
+        if (self.refs == 0) self.destroy();
     }
 };
 
@@ -1255,10 +1259,22 @@ pub const Value = union(enum) {
             .cursor => |c| c.text.resource_urls,
             .paint => |v| v.url.resourceUrls(),
             .motion_path => |path| path.resourceUrls(),
-            .filter => |v| v.text.resource_urls,
-            .layers => |v| v.text.resource_urls,
-            .image => |v| v.text.resource_urls,
+            .filter => |v| v.resourceUrls(),
+            .layers => |v| v.resourceUrls(),
+            .image => |v| v.resourceUrls(),
             else => &.{},
+        };
+    }
+
+    /// Whether it has its own text beside what it is made of, as every value that
+    /// may name a resource has: the bytes that its `resourceUrls` are places in.
+    pub fn keepsText(self: Value) bool {
+        return switch (self) {
+            .text, .content, .cursor => true,
+            .filter => |v| v.text != null,
+            .layers => |v| v.text != null,
+            .image => |v| v.text != null,
+            else => false,
         };
     }
 
@@ -1270,6 +1286,11 @@ pub const Value = union(enum) {
 
     /// Take a reference to what the value holds (a copy of it is kept).
     pub fn retain(self: Value) void {
+        // What nearly every one is, before the kinds are asked for one by one.
+        switch (self) {
+            .keyword, .length, .number, .integer, .display => return,
+            else => {},
+        }
         if (self == .text_values) return self.text_values.ref();
         if (self == .text_shadow) return self.text_shadow.ref();
         if (self == .gap_list) return self.gap_list.ref();
@@ -1328,6 +1349,11 @@ pub const Value = union(enum) {
 
     /// Drop the reference `retain` took.
     pub fn release(self: Value) void {
+        // As in `retain`.
+        switch (self) {
+            .keyword, .length, .number, .integer, .display => return,
+            else => {},
+        }
         if (self == .text_values) return self.text_values.unref();
         if (self == .text_shadow) return self.text_shadow.unref();
         if (self == .gap_list) return self.gap_list.unref();

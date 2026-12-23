@@ -227,8 +227,6 @@ pub const PropertyParser = struct {
         // For mixed properties, try each parser in order
         // Save position to restore on failure
         const saved_pos = tok.pos;
-        const saved_line = tok.line;
-        const saved_column = tok.column;
 
         // Try color first (for properties like 'background')
         if (quirks.isColorProperty(property)) {
@@ -237,8 +235,6 @@ pub const PropertyParser = struct {
             } else |_| {
                 // Restore position and try next parser
                 tok.pos = saved_pos;
-                tok.line = saved_line;
-                tok.column = saved_column;
             }
         }
 
@@ -248,8 +244,6 @@ pub const PropertyParser = struct {
                 return PropertyValue{ .length = length_result };
             } else |_| {
                 tok.pos = saved_pos;
-                tok.line = saved_line;
-                tok.column = saved_column;
             }
         }
 

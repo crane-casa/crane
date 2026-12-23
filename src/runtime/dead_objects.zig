@@ -12,8 +12,10 @@
 //!
 //! WHEN. An agent's safe point that ends what a collection found dead leaves with a realm as many of an interface as the realm
 //! made since the last such safe point (`Agent.storageFor`, `Agent.close`); what of them the realm has not taken by the next
-//! one goes back to the heap there, whether another of them died or not. All of them go when the realm leaves its agent (`destroy`), when the agent's event loop
-//! has nothing to do and at a critical memory notice (`Agent.letGo`). A realm that never drops one has none of this.
+//! one goes back to the heap there, whether another of them died or not. A page that makes them no more has no such safe point:
+//! there it goes after the next collection of any kind (`Agent.collectionOver`). All of them go when the realm leaves its
+//! agent (`destroy`), when the agent's event loop has nothing to do and at a critical memory notice (`Agent.letGo`). A realm
+//! that never drops one has none of this.
 //!
 //! On the agent's thread, outside its collector.
 
@@ -25,7 +27,7 @@ const Instance = @import("instance.zig").Instance;
 const VTable = @import("instance.zig").VTable;
 
 /// The interfaces whose dead objects leave their storage with their realm.
-pub const interfaces = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver" };
+pub const interfaces = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver", "URL" };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0
 /// for one that is not there.
@@ -95,6 +97,8 @@ pub const DeadObjects = struct {
         busy: DeadObjectStorage.Busy = .{},
         /// The collection whose dead the last safe point ended.
         collection: u32 = 0,
+        /// The collection that `collectionOver` was last told of.
+        over: u32 = 0,
 
         /// Where a dead object of `realm`, of the interface whose vtable is `vtable`, leaves its storage at the safe point that
         /// ends what `collection` found dead, `waiting` objects at most; null for the heap. It takes some until `close`.
@@ -142,6 +146,18 @@ pub const DeadObjects = struct {
                 kind.open = false;
                 kind.storage.close();
             }
+        }
+
+        /// The agent's safe point after `collection`, a short one or a full one, once a collection, when the end of what that
+        /// found dead has begun. What waits goes back to the heap when neither it nor another one since the last such safe point
+        /// found a dead object of these interfaces. That one's own may have ended after it, a slice at a time: they are none.
+        ///
+        /// A page made and dropped 150,000 events in a round, and measured or drew after it: 10 MB of the heap waited for the next
+        /// dead event until the page came to rest.
+        pub fn collectionOver(self: *Agent, collection: u32) void {
+            const found_some = @as(i32, @bitCast(self.collection -% self.over)) > 0;
+            self.over = collection;
+            if (!found_some) self.busy.giveBack();
         }
 
         /// Every realm's storage goes back to the heap: the event loop has nothing to do, or the system is short of memory.

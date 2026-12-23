@@ -113,7 +113,7 @@ pub const RTCRtpSFrameEncryptor = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RTCRtpSFrameEncryptorImpl, "init") and @hasDecl(RTCRtpSFrameEncryptorImpl, "initOwn")) @compileError("RTCRtpSFrameEncryptorImpl defines both init and initOwn");
         if (comptime @hasDecl(RTCRtpSFrameEncryptorImpl, "init")) return RTCRtpSFrameEncryptorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RTCRtpSFrameEncryptorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

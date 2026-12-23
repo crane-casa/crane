@@ -41,4 +41,6 @@ pub fn get(document: *runtime.Instance) ?*runtime.Instance {
 pub fn set(document: *runtime.Instance, element: ?*runtime.Instance) void {
     const impl = implementation.get() orelse return;
     impl.set(document, element);
+    // The styles that `:target` chooses may be others now.
+    @import("update_the_rendering.zig").changed(document);
 }

@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Components that script makes and drops</title>
+<!-- What a page draws again makes and drops: a row of a list, a cell, a tooltip. Here each is a component
+     (GitHub #921), a div with a shadow root of its own, that script lets go without having put it in the page:
+     its shadow root, its host and what is in it die together, and the next one is made in their place.
+     `dom.attach-shadow` is the host and its empty shadow root alone; `dom.component-drop` fills the shadow root
+     with a clone of a template's content, as every component library does. One op is one component. -->
+<script src="../harness.js"></script>
+<script>
+function supported() {
+  if (typeof Element.prototype.attachShadow !== 'function') throw new perf.Unsupported('attachShadow');
+}
+
+perf.add('dom.attach-shadow', {
+  ops: 20000,
+  setup: supported,
+  run(n) {
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += document.createElement('div').attachShadow({ mode: 'open' }).nodeType;
+    this.sum = sum;
+  },
+});
+
+perf.add('dom.component-drop', {
+  ops: 10000,
+  setup() {
+    supported();
+    this.template = document.createElement('template');
+    this.template.innerHTML = '<header><slot name="title"></slot></header><main><slot></slot></main>';
+  },
+  run(n) {
+    let sum = 0;
+    for (let i = 0; i < n; i++) {
+      const host = document.createElement('div');
+      host.attachShadow({ mode: 'open' }).appendChild(this.template.content.cloneNode(true));
+      sum += host.nodeType;
+    }
+    this.sum = sum;
+  },
+});
+</script>

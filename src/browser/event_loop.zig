@@ -109,6 +109,12 @@ pub const EventLoop = struct {
     drain_kept: usize = 0,
     drain_read: usize = 0,
     draining: bool = false,
+    /// While a drain runs: where the tasks begin in `tasks` that are queued
+    /// meanwhile, and how many of them were there when a refresh moment
+    /// passed (`noteRefreshMoment`), `drain_mark_due_ns` - null while none has.
+    drain_end: usize = 0,
+    drain_mark: ?usize = null,
+    drain_mark_due_ns: i64 = 0,
 
     /// Track if we're inside runOnce to prevent reentrancy
     in_run_once: bool,
@@ -194,6 +200,11 @@ pub const EventLoop = struct {
     /// reads it, so a callback costs one load of the flag; GH #418).
     timer_poll_stopped: bool = false,
 
+    /// How many of the loop's tasks are over, each with its microtask
+    /// checkpoint: what tells the task that runs now from the last. The
+    /// loop's thread's (BrowserHost.zig ScriptAbort).
+    tasks_ended: u64 = 0,
+
     /// The documents the back/forward cache holds, each with the tasks that
     /// wait for it (`suspendDocument`), in the order they were suspended.
     suspended: std.ArrayListUnmanaged(SuspendedGroup) = .empty,
@@ -226,9 +237,9 @@ pub const EventLoop = struct {
     waiting_for_input_response: bool = false,
     /// Where the rendering task of the refresh moment `render_mark_due_ns`
     /// goes in `tasks` - behind the tasks queued before that moment, ahead
-    /// of those queued after it - when the moment passed during this turn's
-    /// drain (`drainTasks`); null otherwise (it is appended). Valid until the
-    /// turn ends.
+    /// of those queued after it - when one was queued after it during this
+    /// turn's drain (`noteRefreshMoment`); null otherwise (it is appended).
+    /// Valid until the turn ends.
     render_mark: ?usize = null,
     render_mark_due_ns: i64 = 0,
 
@@ -562,6 +573,8 @@ pub const EventLoop = struct {
             const task = self.tasks.items[at];
             const named = task.document orelse continue;
             if (named != document or task.document_generation != generation) continue;
+            // It settles a promise: that is done, whatever became of the document (`Task.settles`).
+            if (task.settles) continue;
             self.tasks.items[at] = .{ .callback = discardedTask, .context = null, .source = task.source };
             if (task.drop) |drop| drop(task.context);
         }
@@ -1333,7 +1346,7 @@ pub const EventLoop = struct {
     /// the poster): it becomes the task's document, so the drain classifies
     /// it as any task queued here (runtime.global_tasks, lane queuetask1).
     fn taskOfPosted(item: runtime.CrossThreadTask) Task {
-        return .{ .callback = item.run, .context = item.data, .drop = item.drop, .document = item.global, .document_generation = item.global_generation, .source = item.source };
+        return .{ .callback = item.run, .context = item.data, .drop = item.drop, .document = item.global, .document_generation = item.global_generation, .settles = item.settles, .source = item.source };
     }
 
     /// Move what other threads posted to the end of the task queue, in the
@@ -1398,7 +1411,7 @@ pub const EventLoop = struct {
             switch (classify(task)) {
                 .fully_active => self.runTask(task, after),
                 .inactive => queueTask(self, task),
-                .gone => if (task.drop) |drop| drop(task.context),
+                .gone => self.runOrDrop(task, after),
             }
         }
         return true;
@@ -1482,6 +1495,7 @@ pub const EventLoop = struct {
         // runs - before the loop's crashed check.
         if (self.storage_checkpoint) |slot| if (slot.load(.acquire)) |areas| dom.storage_checkpoint.flush(areas);
         if (self.heap) |h| h.purge();
+        self.tasks_ended += 1;
     }
 
     /// The end of a DevTools session message the CPU throttle's pause ran
@@ -1621,6 +1635,8 @@ pub const EventLoop = struct {
         self.draining = true;
         self.drain_kept = 0;
         self.drain_read = 0;
+        self.drain_end = end;
+        self.drain_mark = null;
         self.render_mark = null;
         self.documents_are_real = classify == classifyTask;
         defer {
@@ -1629,11 +1645,6 @@ pub const EventLoop = struct {
             self.drain_kept = 0;
             self.drain_read = 0;
         }
-        // While a frame is armed, where its refresh moment falls among the
-        // tasks this drain runs (`markRefresh`): a count of the tasks queued
-        // meanwhile.
-        var mark: ?usize = null;
-        var mark_due: i64 = 0;
         // Whether `[drain_read, end)` may still hold a rendering task.
         var rendering_in_drain = self.rendering_queued != 0;
         // The input events queued before the drain began, `input_read` the
@@ -1714,32 +1725,10 @@ pub const EventLoop = struct {
                     self.drain_kept += 1;
                 },
                 .gone => {
-                    if (task.drop) |drop| drop(task.context);
+                    self.runOrDrop(task, after);
                     progressed = true;
                 },
                 .fully_active => {
-                    if (mark == null and self.frame_clocks.items.len != 0) {
-                        if (rendering.nextRenderDeadlineOf(self)) |due| {
-                            const meanwhile = self.tasks.items.len - end;
-                            if (self.nowNs() >= due) {
-                                // The moment passed before this task began:
-                                // everything queued so far is ahead of it.
-                                mark = meanwhile;
-                                mark_due = due;
-                            } else {
-                                self.runTask(task, after);
-                                // The moment passed while the task ran: what
-                                // it queued counts as after it (Chromium
-                                // posts BeginMainFrame mid-task).
-                                if (self.nowNs() >= due) {
-                                    mark = meanwhile;
-                                    mark_due = due;
-                                }
-                                progressed = true;
-                                continue;
-                            }
-                        }
-                    }
                     self.runTask(task, after);
                     progressed = true;
                 },
@@ -1758,11 +1747,30 @@ pub const EventLoop = struct {
             self.tasks.shrinkRetainingCapacity(kept + queued_meanwhile);
         }
         self.waiting = kept;
-        if (mark) |count| {
+        if (self.drain_mark) |count| {
             self.render_mark = kept + count;
-            self.render_mark_due_ns = mark_due;
+            self.render_mark_due_ns = self.drain_mark_due_ns;
         }
         return progressed;
+    }
+
+    /// A task is about to be queued while a drain runs. When the refresh
+    /// moment of a frame that is asked for has passed by now, the frame's
+    /// place is here (`queueRenderingTask`): behind what was queued so far and
+    /// ahead of this task, as Chromium posts BeginMainFrame at the vsync,
+    /// whatever the main thread is running. Whoever asked for the frame, and
+    /// when: the task under way may have, and then run past its moment (GitHub
+    /// #157). A moment that nothing is queued after needs no mark: the frame's
+    /// place is the end of the queue.
+    ///
+    /// Read off the clock at each task queued while a frame is asked for, and
+    /// at no other: a clock read a task.
+    inline fn noteRefreshMoment(self: *Self) void {
+        if (!self.draining or self.drain_mark != null or self.frame_clocks.items.len == 0) return;
+        const due = rendering.nextRenderDeadlineOf(self) orelse return;
+        if (self.nowNs() < due) return;
+        self.drain_mark = self.tasks.items.len - self.drain_end;
+        self.drain_mark_due_ns = due;
     }
 
     /// Whether anything waits to run between tasks: a step in parallel, an
@@ -1882,6 +1890,19 @@ pub const EventLoop = struct {
             @branchHint(.unlikely);
             self.frameEnded();
         }
+    }
+
+    /// A task whose document can never be fully active again: dropped, its
+    /// `drop` freeing what it carries ("destroy a document" step 5) - but for
+    /// one that only settles a promise, which runs with no document
+    /// (`Task.settles`).
+    fn runOrDrop(self: *Self, task: Task, after: AfterTask) void {
+        if (task.settles) {
+            var settling = task;
+            settling.document = null;
+            return self.runTask(settling, after);
+        }
+        if (task.drop) |drop| drop(task.context);
     }
 
     /// The next input event of the drain, then its checkpoint. One that
@@ -2435,6 +2456,7 @@ pub const EventLoop = struct {
             };
             return;
         }
+        self.noteRefreshMoment();
         self.tasks.append(self.allocator, task) catch {
             // The interface cannot fail, so the task is dropped - and a task
             // that will never run frees what it carries, as at the loop's end:
@@ -2452,9 +2474,9 @@ pub const EventLoop = struct {
     /// BeginMainFrame, posted when the vsync arrives, takes the enqueue order
     /// of that moment (base/task/sequence_manager/task_queue_selector.cc
     /// SelectWorkQueueToService, oldest first within a priority). When the
-    /// moment passed during this turn's drain, the drain marked the place
-    /// (`render_mark`); otherwise it is the end of the queue. `task.source`
-    /// is `.rendering`.
+    /// moment passed during this turn's drain and a task was queued after it,
+    /// the place is marked (`render_mark`); otherwise it is the end of the
+    /// queue. `task.source` is `.rendering`.
     pub fn queueRenderingTask(self: *Self, task: Task, due_ns: i64) void {
         invariant.assert(task.source == .rendering, @src());
         invariant.assert(task.document == null, @src());

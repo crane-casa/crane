@@ -27,7 +27,10 @@ pub const ImplError = error{
 /// Internal state for implementation-specific data. None: the url is the
 /// href attribute's, parsed on every access (HyperlinkElementUtils does
 /// the same: "reinitialize url" has nothing cached to reinitialize).
-pub const InternalState = struct {};
+pub const InternalState = struct {
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .nothing;
+};
 
 const element_data = dom.element_data;
 

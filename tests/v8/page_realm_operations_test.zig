@@ -375,7 +375,7 @@ test "clearTimeout and clearInterval convert the id with ToInt32" {
     try std.testing.expectEqual(@as(?i32, 6), seen.cleared);
 }
 
-test "requestAnimationFrame takes a callable; cancelAnimationFrame a handle in range" {
+test "requestAnimationFrame takes a callable; cancelAnimationFrame a handle, an unsigned long" {
     defer test_agent.close();
     const ctx = try installed();
     _ = try run("globalThis.handle = requestAnimationFrame(function () {});");
@@ -394,10 +394,17 @@ test "requestAnimationFrame takes a callable; cancelAnimationFrame a handle in r
     }
     try std.testing.expectEqual(@as(usize, 1), seen.frames);
 
-    _ = try run("cancelAnimationFrame(0); cancelAnimationFrame(NaN); cancelAnimationFrame('9');");
+    // The handle is required, and converted as in Chrome, Firefox and Safari (GitHub #925): whatever the host is given names a callback of its
+    // map or none.
+    const reports = try run("cancelAnimationFrame();");
+    try std.testing.expectEqual(@as(usize, 1), reports.count);
+    try std.testing.expect(std.mem.indexOf(u8, reports.messageText(), "TypeError") != null);
     try std.testing.expectEqual(@as(?u32, null), seen.cancelled);
-    _ = try run("cancelAnimationFrame(9);");
-    try std.testing.expectEqual(@as(?u32, 9), seen.cancelled);
+    for ([_]struct { []const u8, u32 }{ .{ "NaN", 0 }, .{ "'9'", 9 }, .{ "8.9", 8 }, .{ "-1", 4294967295 }, .{ "4294967303", 7 } }) |handle| {
+        var source: [64]u8 = undefined;
+        _ = try run(try std.fmt.bufPrint(&source, "cancelAnimationFrame({s});", .{handle[0]}));
+        try std.testing.expectEqual(@as(?u32, handle[1]), seen.cancelled);
+    }
 }
 
 // ============================================================================

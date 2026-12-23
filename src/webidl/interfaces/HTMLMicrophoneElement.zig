@@ -442,6 +442,12 @@ pub const HTMLMicrophoneElement = struct {
         return try HTMLMicrophoneElementImpl.call_setConstraints(instance, constraints);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_ontrack = event_handlers.directSetter("ontrack", @hasDecl(HTMLMicrophoneElementImpl, "set_ontrack"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(HTMLMicrophoneElementImpl, "set_onerror"));
+    pub const direct_set_oncancel = event_handlers.directSetter("oncancel", @hasDecl(HTMLMicrophoneElementImpl, "set_oncancel"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_ontrack", "set_onerror", "set_oncancel" };
 

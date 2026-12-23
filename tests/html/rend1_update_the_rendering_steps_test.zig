@@ -320,8 +320,9 @@ fn frameTimingAndPaintTimingSteps() !void {
     dom.frame_timing.recordTaskStartTime(document, long_start_ns);
     // Period before style-and-layout start must be ignored; a period far in the
     // future (relative ms > style_and_layout_start) must be accumulated.
-    dom.frame_timing.recordStyleOrLayoutPeriod(document, .style, 0.0, 2.0);
-    dom.frame_timing.recordStyleOrLayoutPeriod(document, .style, 1.0e15, 1.0e15 + 3.5);
+    const later: i64 = 1 << 62;
+    dom.frame_timing.recordStyleOrLayoutPeriod(document, .style, 0, 2 * std.time.ns_per_ms);
+    dom.frame_timing.recordStyleOrLayoutPeriod(document, .style, later, later + 3_500_000);
     try page.run("requestAnimationFrame(() => {});");
     try page.settle();
 

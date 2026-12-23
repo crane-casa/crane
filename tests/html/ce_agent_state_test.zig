@@ -102,6 +102,30 @@ test "CE agent: realm teardown during invocation leaves no stale element access"
     try testing.expectEqualSlices(u32, &.{ 1, 3, 4 }, log.values[0..log.len]);
 }
 
+test "CE agent: an element waits while a reaction is in its own queue, not while one of them runs" {
+    var state = State.init(testing.allocator);
+    defer state.deinit();
+    var counts = Counts{};
+    const Asked = struct {
+        state: *State,
+        answers: [2][2]bool = undefined,
+        len: usize = 0,
+        fn invoke(self: *@This(), _: u32, _: *Payload) void {
+            self.answers[self.len] = .{ self.state.waitsFor(1), self.state.waitsFor(2) };
+            self.len += 1;
+        }
+    };
+    var asked: Asked = .{ .state = &state };
+    try testing.expect(!state.waitsFor(1));
+    state.begin();
+    _ = try state.enqueue(&counts, 1, 10, .{ .value = 1, .counts = &counts }, acquire);
+    _ = try state.enqueue(&counts, 2, 10, .{ .value = 2, .counts = &counts }, acquire);
+    try testing.expect(state.waitsFor(1) and state.waitsFor(2) and !state.waitsFor(3));
+    state.end(&asked, Asked.invoke);
+    try testing.expectEqualSlices([2]bool, &.{ .{ false, true }, .{ false, false } }, asked.answers[0..asked.len]);
+    try testing.expect(!state.waitsFor(1) and !state.waitsFor(2));
+}
+
 test "CE agent: a cancelled backup microtask can later run safely" {
     var state = State.init(testing.allocator);
     defer state.deinit();

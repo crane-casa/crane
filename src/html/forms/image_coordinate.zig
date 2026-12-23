@@ -1,13 +1,14 @@
 //! HTML Image Button state: the submitter's selected coordinate.
 const runtime = @import("runtime");
+const dom = @import("dom");
 
 /// The image submitter's selected coordinate in CSS pixels.
-pub const Coordinate = struct { x: u32, y: u32 };
+pub const Coordinate = struct { x: i32, y: i32 };
 
-/// Synthetic activation currently selects the default origin. Form entries
-/// and method=dialog both read this source; host hit coordinates belong here
-/// when the image-input activation path supplies them.
+/// What form entries and method=dialog read: the point that the click which
+/// activated the button last was at, from the button's padding edge, or (0, 0)
+/// (HTMLInputElement's activation behavior selects it).
 pub fn selected(submitter: *runtime.Instance) Coordinate {
-    _ = submitter;
-    return .{ .x = 0, .y = 0 };
+    const x, const y = dom.form_controls.selectedCoordinate(submitter);
+    return .{ .x = x, .y = y };
 }

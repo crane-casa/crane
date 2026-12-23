@@ -206,6 +206,7 @@ pub fn insertIntoPrototypeChain(
     // Get Window.prototype from the chain. Every handle below is owned and
     // released on the way out: each points into `context`, and one leaked per
     // context kept every page and frame alive.
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = v8.v8_Context_Global(context) orelse return false;
     defer v8.v8_Object_Dispose(global);
     const window_key = v8.v8_String_NewFromUtf8(isolate, "Window", 6) orelse return false;

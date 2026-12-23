@@ -224,7 +224,7 @@ const Left = struct {
 
 fn readLeft(fixture: *Fixture) !Left {
     const frames = try fixture.frames();
-    const waiting = frames.pending.items.len != 0;
+    const waiting = frames.waitingCallbacks() != 0;
     return .{ .waiting = waiting, .unarmed = waiting and frames.timer_id == null and frames.rendering_task == null, .frame_number = frames.frame_number };
 }
 
@@ -239,8 +239,8 @@ fn expectRecovers(fixture: *Fixture, round: usize, left: Left, ran_before: usize
     }
     try loop_settle.settle(fixture.browser);
     const frames = try fixture.frames();
-    if (frames.pending.items.len != 0) {
-        std.debug.print("round {d}: {d} animation frame callback(s) still waiting once the loop settled with memory\n", .{ round, frames.pending.items.len });
+    if (frames.waitingCallbacks() != 0) {
+        std.debug.print("round {d}: {d} animation frame callback(s) still waiting once the loop settled with memory\n", .{ round, frames.waitingCallbacks() });
         return error.CallbackLeftWaiting;
     }
     if (left.waiting) {
@@ -358,7 +358,7 @@ test "clk574: while memory stays out the loop retries the frame clock once per r
     const turns_before = event_loop.turns;
     _ = try fixture.browser.runEventLoopBlocking(exhausted_span_ms);
     const turns = event_loop.turns - turns_before;
-    const still_waiting = frames.pending.items.len != 0;
+    const still_waiting = frames.waitingCallbacks() != 0;
     const pending_work = event_loop.hasPendingWork();
     const induced = fixture.injector.disarm();
     if (!induced) return error.NothingFailed;
@@ -379,7 +379,7 @@ test "clk574: while memory stays out the loop retries the frame clock once per r
     // Memory back: the next frame runs the callback and the loop goes idle.
     try loop_settle.settle(fixture.browser);
     if (try fixture.ran() != 2) return error.CallbackNeverRan;
-    if (frames.pending.items.len != 0) return error.CallbackLeftWaiting;
+    if (frames.waitingCallbacks() != 0) return error.CallbackLeftWaiting;
     if (event_loop.hasPendingWork()) return error.LoopNeverIdle;
 }
 
@@ -446,7 +446,7 @@ test "clk574: a settled loop with no clock waiting to arm still waits for its wh
 fn clockStalled(event_loop: *EventLoop) bool {
     for (event_loop.frame_clocks.items) |frames| {
         if (frames.timer_id != null or frames.rendering_task != null or frames.dispatch_token != null) continue;
-        if (frames.pending.items.len != 0) return true;
+        if (frames.waitingCallbacks() != 0) return true;
     }
     return false;
 }

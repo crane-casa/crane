@@ -130,7 +130,7 @@ pub const HTMLCollection = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(HTMLCollectionImpl, "init") and @hasDecl(HTMLCollectionImpl, "initOwn")) @compileError("HTMLCollectionImpl defines both init and initOwn");
         if (comptime @hasDecl(HTMLCollectionImpl, "init")) return HTMLCollectionImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(HTMLCollectionImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
@@ -195,6 +195,8 @@ pub const HTMLCollection = struct {
     /// object alone, which the binding answers a call with.
     pub const direct_length = HTMLCollectionImpl.direct_length;
     pub const direct_item = HTMLCollectionImpl.direct_item;
+    pub const direct_item_run = HTMLCollectionImpl.direct_item_run;
+    pub const direct_item_place = HTMLCollectionImpl.direct_item_place;
     pub const direct_namedItem = HTMLCollectionImpl.direct_namedItem;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether

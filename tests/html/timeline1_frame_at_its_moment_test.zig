@@ -200,10 +200,11 @@ test "a frame whose refresh moment a task passed runs before the tasks queued af
     if (scenario.failed) |err| return err;
     const log = try evaluate(browser, "log.join(' ')");
     defer testing.allocator.free(log);
-    // The frame was due before 'second' was queued (by the long task) and
-    // long before 'third' was (by 'second'): Chromium's BeginMainFrame,
-    // posted at the vsync, runs behind 'second' and ahead of 'third'.
-    try testing.expectEqualStrings("second raf third", log);
+    // The frame's moment came while the long task ran, before that queued
+    // 'second': Chromium's BeginMainFrame, posted at the vsync, runs ahead of
+    // it (GitHub #157; it ran behind it while the place was looked for at the
+    // ends of a task alone, though the task itself had asked for the frame).
+    try testing.expectEqualStrings("raf second third", log);
 }
 
 test "an iframe shown after a frame's refresh moment passed reads a positive timeline time at its next animation frame" {

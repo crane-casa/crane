@@ -133,7 +133,7 @@ pub const Headers = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(HeadersImpl, "init") and @hasDecl(HeadersImpl, "initOwn")) @compileError("HeadersImpl defines both init and initOwn");
         if (comptime @hasDecl(HeadersImpl, "init")) return HeadersImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(HeadersImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

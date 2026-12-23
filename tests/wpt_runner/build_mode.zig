@@ -206,6 +206,48 @@ pub fn checkLinkTimeOptimization(w: *std.Io.Writer, executables: []const LinkedE
     return problems;
 }
 
+/// One of Crane's own modules in one build, as build.zig finds it: the mode it
+/// is compiled in - its own, or its program's root's where it names none - and
+/// the one the build's modes say (`RunnerModes.crane_modules`).
+pub const BuiltModule = struct {
+    build: []const u8,
+    /// Its root file, as the build names it.
+    module: []const u8,
+    has: Mode,
+    want: Mode,
+};
+
+/// The builds whose Crane modules are not in the mode their modes say: one line
+/// each, with how many modules and the first of them. `modules` holds each
+/// build's together. Returns how many builds.
+///
+/// A module that names no mode takes its root's, and nothing says so: the
+/// bug-finding runner's were ReleaseSafe from the day it was made, while it
+/// printed "Crane modules Debug", and no check Crane makes in Debug alone ever
+/// ran in it (GitHub #940).
+pub fn checkCraneModules(w: *std.Io.Writer, modules: []const BuiltModule) std.Io.Writer.Error!usize {
+    var problems: usize = 0;
+    var from: usize = 0;
+    while (from < modules.len) {
+        var to = from;
+        var wrong: usize = 0;
+        var first: ?BuiltModule = null;
+        while (to < modules.len and std.mem.eql(u8, modules[to].build, modules[from].build)) : (to += 1) {
+            if (modules[to].has == modules[to].want) continue;
+            wrong += 1;
+            if (first == null) first = modules[to];
+        }
+        if (first) |module| {
+            try w.print("{s}: {d} of its {d} Crane modules are not in the mode its modes say: {s} is compiled {s}, not {s}\n", .{
+                module.build, wrong, to - from, module.module, modeName(module.has), modeName(module.want),
+            });
+            problems += 1;
+        }
+        from = to;
+    }
+    return problems;
+}
+
 /// Whether one build's engine header code is compiled with the C sanitizer's
 /// checks, as build.zig finds it (what the build asked when it linked the
 /// engine, `Engine.linkRequest`; null: it links none), and what its modes say
@@ -868,6 +910,23 @@ test "a counting console is the release crane's code, not optimized at link time
     try testing.expect(!runnerBuild(.production, null, null, .Debug, false).modes.counting_console);
     try testing.expect(!runnerBuild(.bug_finding, null, null, .Debug, false).modes.counting_console);
     try testing.expect(!releaseLibrary(releaseCrane(.safe).modes).counting_console);
+}
+
+test "a build whose Crane modules are not in the mode its modes say is named, with how many and the first (GitHub #940)" {
+    var out: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    const modules = [_]BuiltModule{
+        .{ .build = "wpt_runner", .module = "src/dom/root.zig", .has = .safe, .want = .safe },
+        .{ .build = "wpt_runner_bug_finding", .module = "src/webcrypto/root.zig", .has = .debug, .want = .debug },
+        .{ .build = "wpt_runner_bug_finding", .module = "src/dom/root.zig", .has = .safe, .want = .debug },
+        .{ .build = "wpt_runner_bug_finding", .module = "src/webidl/impls/Node.zig", .has = .safe, .want = .debug },
+    };
+    try testing.expectEqual(@as(usize, 1), try checkCraneModules(&out.writer, &modules));
+    try testing.expectEqualStrings("wpt_runner_bug_finding: 2 of its 3 Crane modules are not in the mode its modes say: src/dom/root.zig is compiled ReleaseSafe, not Debug\n", out.written());
+    // A Debug check in the program that ships is as wrong.
+    out.clearRetainingCapacity();
+    try testing.expectEqual(@as(usize, 1), try checkCraneModules(&out.writer, &.{.{ .build = "crane", .module = "src/dom/root.zig", .has = .debug, .want = .safe }}));
+    try testing.expectEqual(@as(usize, 0), try checkCraneModules(&out.writer, modules[0..2]));
 }
 
 test "the link-time check names each executable that is not linked as its modes say, in both directions" {

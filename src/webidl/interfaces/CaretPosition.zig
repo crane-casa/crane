@@ -118,7 +118,7 @@ pub const CaretPosition = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CaretPositionImpl, "init") and @hasDecl(CaretPositionImpl, "initOwn")) @compileError("CaretPositionImpl defines both init and initOwn");
         if (comptime @hasDecl(CaretPositionImpl, "init")) return CaretPositionImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CaretPositionImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

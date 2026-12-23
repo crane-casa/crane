@@ -29,6 +29,15 @@ pub const InternalState = struct {
     pub const embedded_in_state = true;
     /// As aligned as what comes above it, so that it is first in every range's State (tests/dom/state_layout_test.zig).
     _: [0]u64 = .{},
+
+    /// runtime.VTable.ends_plainly: there is nothing here.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{"_"});
+        }
+        return true;
+    }
 };
 
 /// Initialize instance (creates the instance)

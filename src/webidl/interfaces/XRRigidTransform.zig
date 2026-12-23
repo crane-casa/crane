@@ -133,7 +133,7 @@ pub const XRRigidTransform = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRRigidTransformImpl, "init") and @hasDecl(XRRigidTransformImpl, "initOwn")) @compileError("XRRigidTransformImpl defines both init and initOwn");
         if (comptime @hasDecl(XRRigidTransformImpl, "init")) return XRRigidTransformImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRRigidTransformImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

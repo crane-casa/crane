@@ -133,7 +133,7 @@ pub const PressureRecord = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PressureRecordImpl, "init") and @hasDecl(PressureRecordImpl, "initOwn")) @compileError("PressureRecordImpl defines both init and initOwn");
         if (comptime @hasDecl(PressureRecordImpl, "init")) return PressureRecordImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PressureRecordImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

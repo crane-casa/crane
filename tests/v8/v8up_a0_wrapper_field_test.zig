@@ -195,7 +195,7 @@ test "another realm's accessor and method take this realm's object of their inte
     try expectOk(here, "delete globalThis.other ? 'ok' : 'not deleted'");
 }
 
-test "a platform object's wrapper has no internal field: its anchor reaches the instance, a node's or not" {
+test "a platform object's wrapper has no internal field but for an edge: its anchor reaches the instance, a node's or not" {
     test_process.start();
     const agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &no_hooks, .host = null, .allocator = std.heap.c_allocator });
     defer protocol.destroyAgent(agent);
@@ -208,13 +208,15 @@ test "a platform object's wrapper has no internal field: its anchor reaches the 
     // platform object's since lane wrap1 b2: each points at an anchor through
     // Object::Wrap, and the binding's one read of a platform object's
     // instance answers through the anchor. So no wrapper pays V8 15.7's
-    // EmbedderDataSlotWrapper at all.
+    // EmbedderDataSlotWrapper at all. An Event's has a field of 8 bytes for
+    // the wrapper of a target that is no node, which was a private property
+    // of every such event (dom.event_dispatch `target_slot`; GitHub #873).
     const names = [_]struct { name: []const u8, fields: c_int }{
         .{ .name = "div", .fields = 0 },
         .{ .name = "text", .fields = 0 },
-        .{ .name = "made", .fields = 0 },
+        .{ .name = "made", .fields = 1 },
         .{ .name = "url", .fields = 0 },
-        .{ .name = "event", .fields = 0 },
+        .{ .name = "event", .fields = 1 },
         .{ .name = "disguised", .fields = 0 },
         .{ .name = "params", .fields = 0 },
     };

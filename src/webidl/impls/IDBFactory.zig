@@ -189,12 +189,15 @@ pub fn call_databases(instance: *runtime.Instance) anyerror!runtime.JSValue {
     // Step 3 and 4.4: return a new promise, resolved from a database task.
     var capability = try engine.createPromise(realm);
     errdefer engine.releasePromiseCapability(&capability);
+    engine.promiseAnswerComes(&capability);
     const promise = try engine.retainValue(realm, capability.promiseValue().?);
     errdefer promise.release();
     const task = try realm.allocator.create(DatabasesTask);
     errdefer realm.allocator.destroy(task);
     task.* = .{ .realm = realm, .capability = capability, .snapshot = snapshot };
-    _ = dom.indexeddb.queueDatabaseTask(realm, .{ .callback = DatabasesTask.run, .context = task, .drop = DatabasesTask.drop, .source = .database_access }) catch {
+    // An answer: the snapshot is taken, and a removed frame's window gets it
+    // too, as in Firefox and Safari (runtime.global_tasks; GitHub #156).
+    runtime.global_tasks.queueAnswer(realm, .database_access, DatabasesTask.run, task, DatabasesTask.drop) catch {
         // Without a queue, reject the returned promise; never run the
         // database-access task synchronously or leave its promise pending.
         const reason = try engine.createDOMException(realm, "UnknownError", "The database task could not be queued");
@@ -216,9 +219,7 @@ const DatabasesTask = struct {
     fn run(context: ?*anyopaque) void {
         const self: *DatabasesTask = @ptrCast(@alignCast(context.?));
         defer self.finish();
-        if (self.realm.hasEngine()) {
-            engine.runTaskInRealm(self.realm, steps, self) catch {};
-        }
+        _ = runtime.global_tasks.answerInRealm(self.realm, steps, self);
     }
 
     fn steps(data: ?*anyopaque) void {

@@ -120,7 +120,7 @@ pub const SpeechSynthesisVoice = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SpeechSynthesisVoiceImpl, "init") and @hasDecl(SpeechSynthesisVoiceImpl, "initOwn")) @compileError("SpeechSynthesisVoiceImpl defines both init and initOwn");
         if (comptime @hasDecl(SpeechSynthesisVoiceImpl, "init")) return SpeechSynthesisVoiceImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SpeechSynthesisVoiceImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

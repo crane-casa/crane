@@ -524,17 +524,17 @@ fn hostNavigationReferrer() !void {
 
     var url_buf: [128]u8 = undefined;
     const url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/page", .{server.listener.port()});
-    var started: u64 = 0;
+    var outcome: html.navigation.navigate_steps.Outcome = .none;
     // N5: a host navigation names its referrer and policy (CDP
     // Page.navigate), and learns the id of the navigation it started.
     dom.top_level_traversables.navigate(page.traversable orelse return error.NoTraversable, url, .{
         .referrer = "http://127.0.0.1/referring/page?q",
         .referrer_policy = .unsafe_url,
-        .started_navigation_id = &started,
+        .outcome = &outcome,
     });
-    try testing.expect(started != 0);
+    try testing.expect(outcome == .started);
     try until(browser, "document.title === 'served'");
-    try testing.expectEqual(started, recorder.first(tab, .committed).?.navigation_id);
+    try testing.expectEqual(outcome.started, recorder.first(tab, .committed).?.navigation_id);
     try testing.expectEqualStrings("http://127.0.0.1/referring/page?q", server.referer[0..server.referer_len]);
     try expectEval(page, "document.referrer", "http://127.0.0.1/referring/page?q");
 }
@@ -554,13 +554,12 @@ fn contextNavigateReturnsItsId() !void {
     const tab = browser.hostTraversableId() orelse return error.NoTab;
     // The host's navigation of its page: the id it started is the one its
     // milestones carry (CDP Page.navigate's loaderId).
-    const started = try page.navigateWithOptions("data:text/html,<title>by id</title>", .{});
-    try testing.expect(started != 0);
+    const started = (try page.navigateWithOptions("data:text/html,<title>by id</title>", .{})).started;
     try until(browser, "document.title === 'by id'");
     try testing.expectEqual(started, recorder.first(tab, .started).?.navigation_id);
     try testing.expectEqual(started, recorder.first(tab, .committed).?.navigation_id);
     // A same-document navigation starts none.
-    try testing.expectEqual(@as(u64, 0), try page.navigateWithOptions("data:text/html,<title>by id</title>#frag", .{}));
+    try testing.expect(try page.navigateWithOptions("data:text/html,<title>by id</title>#frag", .{}) == .same_document);
 }
 
 test "Context.navigateWithOptions returns the id of the navigation it started" {

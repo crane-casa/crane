@@ -82,36 +82,76 @@ const TimerId = runtime.TimerId;
 const update_the_rendering = dom_mod.update_the_rendering;
 const Allocator = std.mem.Allocator;
 
-/// An entry of a document's map of animation frame callbacks.
-pub const AnimationFrameEntry = struct {
-    handle: u32,
-    /// OWNED: the engine handed it over with requestAnimationFrame. Released
-    /// once the callback has run, once it has been cancelled, or at teardown.
+/// An animation frame callback as its document's map has it.
+pub const FrameCallback = struct {
+    /// OWNED: the engine handed it over with requestAnimationFrame. Released once
+    /// it has run, when it is cancelled, or with the map.
     callback: runtime.JSValue,
-    /// The realm of the requestAnimationFrame that registered the callback:
-    /// each Window has its own map of animation frame callbacks, so the
-    /// callback runs, and reports what it throws, in the window it came from.
-    /// Not owned: the context manager keeps a realm until teardown, and a
-    /// destroyed window's entries go with it (`windowDestroyed`).
+    /// The realm of the requestAnimationFrame that registered it: its Window's,
+    /// or that of one of the Window's isolated worlds. The callback runs, and
+    /// reports what it throws, there. Not owned: the context manager keeps a
+    /// realm until teardown, and a destroyed window's callbacks go with it
+    /// (`windowDestroyed`).
     realm: runtime.Context,
-    /// Window reuse must not move the old Document's callback map to its
-    /// successor. Borrowed identity, checked by slab generation before use.
-    target_document: ?*runtime.Instance = null,
-    target_document_generation: u64 = 0,
-    cancelled: bool = false,
-    /// Removed from the callback map immediately before invocation. The local
-    /// batch continues to own its callback until the invocation returns.
-    consumed: bool = false,
 
-    fn deinit(self: *AnimationFrameEntry) void {
-        releaseValue(self.takeCallback());
+    fn release(self: FrameCallback) void {
+        releaseValue(self.callback);
     }
 
-    fn takeCallback(self: *AnimationFrameEntry) runtime.JSValue {
-        const callback = self.callback;
-        self.callback = .undefined;
-        self.consumed = true;
-        return callback;
+    fn isOf(realm: runtime.Context, self: *const FrameCallback) bool {
+        return self.realm == realm;
+    }
+};
+
+const FrameCallbacks = html_mod.animation_frame_callbacks.Callbacks(FrameCallback);
+
+/// A Document's map of animation frame callbacks and its identifier: HTML 8.12's
+/// target object for a Window is its associated Document, whose first
+/// requestAnimationFrame returns 1 (no-interference-timers.html). Handles are
+/// their own space, not the timer id space: cancelAnimationFrame(someTimeoutId)
+/// does nothing.
+///
+/// The map is the document's whatever world asked: an isolated world's realm
+/// (engine section 4.2a) is its main realm's Window, whose callbacks run in one
+/// order, each in the realm it came from, and cancelAnimationFrame from any
+/// world cancels the document's callback of that handle. Blink's
+/// FrameRequestCallbackCollection is the document's
+/// ScriptedAnimationController's, one per document for every world
+/// (third_party/blink/renderer/core/dom/frame_request_callback_collection.cc,
+/// BSD-3 - reproduced, not copied).
+pub const DocumentCallbacks = struct {
+    /// BORROWED identities, checked by slab generation before every use.
+    window: *runtime.Instance,
+    window_generation: u64,
+    /// Null until the Window has a document. Another document has a map of its
+    /// own: a Window that is used again does not move the old one's callbacks
+    /// to its successor.
+    document: ?*runtime.Instance = null,
+    document_generation: u64 = 0,
+    callbacks: FrameCallbacks = .{},
+
+    fn init(window: *runtime.Instance, document: ?*runtime.Instance) DocumentCallbacks {
+        var map: DocumentCallbacks = .{ .window = window, .window_generation = runtime.SlabAllocator.generationOf(window) };
+        if (document) |one| map.setDocument(one);
+        return map;
+    }
+
+    fn setDocument(self: *DocumentCallbacks, document: *runtime.Instance) void {
+        self.document = document;
+        self.document_generation = runtime.SlabAllocator.generationOf(document);
+    }
+
+    /// Whether the Window and its document are there still.
+    fn stands(self: *const DocumentCallbacks) bool {
+        return isThere(self.window, self.window_generation) and (self.document == null or isThere(self.document.?, self.document_generation));
+    }
+
+    fn isThere(instance: *const runtime.Instance, generation: u64) bool {
+        return generation != runtime.SlabAllocator.dead_generation and runtime.SlabAllocator.generationOf(instance) == generation;
+    }
+
+    fn end(self: *DocumentCallbacks, allocator: Allocator) void {
+        self.callbacks.deinit(allocator, FrameCallback.release);
     }
 };
 
@@ -158,13 +198,6 @@ const FrameRequest = struct {
     event_timing_only: bool = false,
 };
 
-/// One document's animation frame callback identifier.
-const Identifier = struct {
-    document: *runtime.Instance,
-    generation: u64,
-    last: u32 = 0,
-};
-
 /// A tab's frame clock and its documents' rendering state (the tab scope's
 /// `frames` slot; `framesOf`).
 pub const Frames = struct {
@@ -191,32 +224,25 @@ pub const Frames = struct {
     /// The queued rendering task, until it runs or is dropped: it names
     /// these frames through this record, which the frames' end detaches.
     rendering_task: ?*RenderingTask = null,
-    /// Every document's map of animation frame callbacks, interleaved in
-    /// registration order. An entry stays here until its document's turn
-    /// snapshots its handles (HTML "run the animation frame callbacks" 1-2).
-    pending: std.ArrayListUnmanaged(AnimationFrameEntry) = .empty,
+    /// The map of animation frame callbacks of every document that asked for a
+    /// frame, in no order: a document whose Window is gone leaves at the next
+    /// retirement.
+    maps: std.ArrayListUnmanaged(DocumentCallbacks) = .empty,
     /// The documents that asked for a rendering opportunity
     /// (`requestFrame`). Borrowed identities: their navigables own them.
     requests: std.ArrayListUnmanaged(FrameRequest) = .empty,
-    /// The batch currently being run, borrowed from `updateTheRendering`'s
-    /// stack for the duration of the loop. cancelAnimationFrame has to be able
-    /// to reach it: per HTML's "run the animation frame callbacks", cancelling
-    /// from INSIDE a callback must still suppress a later callback in the SAME
-    /// frame, and those entries are no longer in `pending`.
-    running: []AnimationFrameEntry = &.{},
+    /// What the frame in progress took of a document's map, borrowed from
+    /// `updateTheRendering`'s stack while it runs them, and whose map that is.
+    /// cancelAnimationFrame has to be able to reach it: per HTML's "run the
+    /// animation frame callbacks", cancelling from INSIDE a callback must still
+    /// suppress a later callback in the SAME frame, which is no longer in its
+    /// map.
+    running: []FrameCallbacks.Entry = &.{},
+    running_document: ?*const runtime.Instance = null,
     /// Borrowed stack identity for the entire rendering turn, including gaps
     /// between document batches. Replaced state never inherits the identity.
     dispatch_token: ?*const u8 = null,
-    /// Each target object's "animation frame callback identifier" (HTML
-    /// 8.12): a Window's target is its associated Document, whose first
-    /// requestAnimationFrame returns 1 (no-interference-timers.html). Keyed
-    /// by borrowed document identity and slab generation; a document that
-    /// is gone leaves at the next retirement. Handles are their own space,
-    /// not the timer id space: cancelAnimationFrame(someTimeoutId) does
-    /// nothing.
-    identifiers: std.ArrayListUnmanaged(Identifier) = .empty,
-    /// The identifier of a Window that has no document to key it by (a
-    /// realm that ended, a navigable between documents).
+    /// The identifier of the realms whose Window ended, which have no map.
     unkeyed_identifier: u32 = 0,
     /// The tab's animations (Web Animations): the global animation list,
     /// each document's default timeline, animation time and pending
@@ -289,11 +315,8 @@ pub const Frames = struct {
         }
         self.timer_id = null;
         self.detachRenderingTask();
-        for (self.running) |*entry| entry.cancelled = true;
-        for (self.pending.items) |*entry| entry.deinit();
-        self.pending.deinit(self.allocator);
+        self.dropCallbacks();
         self.requests.deinit(self.allocator);
-        self.identifiers.deinit(self.allocator);
         self.animations.deinit();
     }
 
@@ -305,13 +328,29 @@ pub const Frames = struct {
         self.event_loop = null;
         self.timer_id = null;
         self.detachRenderingTask();
-        for (self.running) |*entry| entry.cancelled = true;
-        for (self.pending.items) |*entry| entry.deinit();
-        self.pending.clearAndFree(self.allocator);
+        self.dropCallbacks();
         self.requests.clearAndFree(self.allocator);
-        self.identifiers.clearAndFree(self.allocator);
         self.animations.deinit();
         self.animations = dom_mod.animations.Registry.init(self.allocator);
+    }
+
+    /// Every map goes, with its callbacks, and so do those that a frame in
+    /// progress took and has not come to: none of them runs.
+    fn dropCallbacks(self: *Frames) void {
+        dropRunning(self, {}, struct {
+            fn goes(_: void, _: *const FrameCallback) bool {
+                return true;
+            }
+        }.goes);
+        for (self.maps.items) |*map| map.end(self.allocator);
+        self.maps.clearAndFree(self.allocator);
+    }
+
+    /// How many animation frame callbacks wait for a frame, of every document.
+    pub fn waitingCallbacks(self: *const Frames) usize {
+        var count: usize = 0;
+        for (self.maps.items) |*map| count += map.callbacks.count();
+        return count;
     }
 
     /// The queued rendering task no longer names these frames: when the loop
@@ -349,7 +388,7 @@ pub fn nextRenderDeadline(frames: *const Frames) ?i64 {
 /// animation frame callbacks, or asked for a frame for more than Event
 /// Timing's dispatch (`FrameRequest.event_timing_only`).
 fn wantsRenderingUpdate(frames: *const Frames) bool {
-    if (frames.pending.items.len != 0) return true;
+    if (frames.waitingCallbacks() != 0) return true;
     for (frames.requests.items) |request| {
         if (!request.event_timing_only) return true;
     }
@@ -409,26 +448,29 @@ pub fn requestAnimationFrame(realm: runtime.Context, callback: runtime.JSValue) 
 }
 
 fn requestAnimationFrameIn(frames: *Frames, realm: runtime.Context, callback: runtime.JSValue) u32 {
-    // 2. "Let target be this's target object": the Window's associated
-    // Document (a cached page's Window has no navigable: untargeted, its map
-    // waits for its document's restore).
-    const target = targetDocument(realm);
+    const window = windowOf(realm) orelse {
+        // Retaining an engine callback here would root a realm no rendering
+        // turn can visit.
+        releaseValue(callback);
+        frames.unkeyed_identifier +%= 1;
+        return frames.unkeyed_identifier;
+    };
+    // 2. "Let target be this's target object": the Window's associated Document.
+    const map = mapFor(frames, window, targetDocument(realm, window)) orelse {
+        releaseValue(callback);
+        return 0;
+    };
     // 3. "Increment target's animation frame callback identifier by one,
     // and let handle be the result."
-    const handle = nextIdentifier(frames, target);
+    const handle = map.callbacks.nextHandle();
     if (realmIsTerminal(realm)) {
-        // A saved removed Window remains callable, but retaining an engine
-        // callback here would root a realm no rendering turn can visit.
+        // A saved removed Window remains callable, and no frame visits it.
         releaseValue(callback);
         return handle;
     }
-    frames.pending.append(frames.allocator, .{
-        .handle = handle,
-        .callback = callback,
-        .realm = realm,
-        .target_document = target,
-        .target_document_generation = if (target) |document| runtime.SlabAllocator.generationOf(document) else 0,
-    }) catch {
+    // 4-5. "Let callbacks be target's map of animation frame callbacks. Set
+    // callbacks[handle] to callback."
+    map.callbacks.set(frames.allocator, handle, .{ .callback = callback, .realm = realm }) catch {
         releaseValue(callback);
         return 0;
     };
@@ -436,81 +478,71 @@ fn requestAnimationFrameIn(frames: *Frames, realm: runtime.Context, callback: ru
     return handle;
 }
 
-/// The active document of `realm`'s Window's navigable: its target object.
-/// Null for a realm that ended, or a Window no navigable shows.
-fn targetDocument(realm: runtime.Context) ?*runtime.Instance {
-    if (!realm.hasEngine()) return null;
-    const window = Context.realmWindow(realm) orelse return null;
-    const navigable = Context.realmNavigable(realm, window) orelse return null;
-    const active = navigable.active_document orelse return null;
-    return @ptrCast(@alignCast(active));
+/// `realm`'s Window, or null for one that ended with it.
+fn windowOf(realm: runtime.Context) ?*runtime.Instance {
+    return if (realm.hasEngine()) Context.realmWindow(realm) else null;
 }
 
-/// `target`'s animation frame callback identifier, incremented (HTML 8.12
-/// requestAnimationFrame step 3).
-fn nextIdentifier(frames: *Frames, target: ?*runtime.Instance) u32 {
-    const document = target orelse {
-        frames.unkeyed_identifier +%= 1;
-        return frames.unkeyed_identifier;
-    };
-    const generation = runtime.SlabAllocator.generationOf(document);
-    for (frames.identifiers.items) |*identifier| {
-        if (identifier.document == document and identifier.generation == generation) {
-            identifier.last +%= 1;
-            return identifier.last;
-        }
+/// `window`'s associated Document: its navigable's active document while it is
+/// shown. The Window of a page that the back/forward cache keeps, and one whose
+/// frame is gone, have no navigable, and their document still. Null before a
+/// Window has one.
+fn targetDocument(realm: runtime.Context, window: *runtime.Instance) ?*runtime.Instance {
+    if (Context.realmNavigable(realm, window)) |navigable| {
+        if (navigable.active_document) |active| return @ptrCast(@alignCast(active));
     }
-    frames.identifiers.append(frames.allocator, .{ .document = document, .generation = generation, .last = 1 }) catch {
-        frames.unkeyed_identifier +%= 1;
-        return frames.unkeyed_identifier;
-    };
-    return 1;
+    return interfaces.Window.get_document(window) catch null;
+}
+
+/// The map of `document`, `window`'s, if that ever asked for a frame.
+fn mapOf(frames: *Frames, window: *runtime.Instance, document: ?*runtime.Instance) ?*DocumentCallbacks {
+    for (frames.maps.items) |*map| {
+        if (map.window != window or !map.stands()) continue;
+        const its = map.document orelse {
+            // Asked for before the Window had a document: this one's.
+            if (document) |first| map.setDocument(first);
+            return map;
+        };
+        if (document == null or its == document.?) return map;
+    }
+    return null;
+}
+
+/// `mapOf`, made for the first request; null without memory.
+fn mapFor(frames: *Frames, window: *runtime.Instance, document: ?*runtime.Instance) ?*DocumentCallbacks {
+    if (mapOf(frames, window, document)) |map| return map;
+    const map = frames.maps.addOne(frames.allocator) catch return null;
+    map.* = .init(window, document);
+    return map;
 }
 
 /// cancelAnimationFrame(handle). An unknown handle must do nothing.
 pub fn cancelAnimationFrame(realm: runtime.Context, handle: u32) void {
-    const frames = framesOf(realm) orelse return;
+    const frames = existingFramesOf(realm) orelse return;
     cancelAnimationFrameIn(frames, realm, handle);
 }
 
 fn cancelAnimationFrameIn(frames: *Frames, realm: runtime.Context, handle: u32) void {
-    // Mark rather than remove: the batch may already be running, and removing
-    // from under the loop in updateTheRendering would shift its indices.
-    // The frame in progress first: a callback cancelling a sibling registered
-    // for the same frame is the case `pending` alone cannot answer.
-    //
-    // A handle names a callback in THIS target's map only (each document
-    // numbers its own from 1), so another window's callback with that
-    // handle - or the previous document's of a reused Window - is not
-    // cancelled. The map is the document's whatever world asked: an
-    // isolated world's realm (engine section 4.2a) is its main realm's
-    // Window, and cancelAnimationFrame from any world cancels the document's
-    // callback of that id - Blink's FrameRequestCallbackCollection is the
-    // document's ScriptedAnimationController's, one per document for every
-    // world (third_party/blink/renderer/core/dom/
-    // frame_request_callback_collection.cc, BSD-3 - reproduced, not copied).
-    const target = targetDocument(realm);
-    for (frames.running) |*entry| {
-        if (!entry.consumed and entry.handle == handle and sameWindow(entry.realm, realm) and entry.target_document == target) {
-            entry.cancelled = true;
-            return;
-        }
-    }
-    for (frames.pending.items) |*entry| {
-        if (entry.handle == handle and sameWindow(entry.realm, realm) and entry.target_document == target) {
-            entry.cancelled = true;
-            return;
-        }
-    }
+    const window = windowOf(realm) orelse return;
+    const map = mapOf(frames, window, targetDocument(realm, window)) orelse return;
+    // "Remove target's map of animation frame callbacks[handle]": what waits for
+    // the next frame, or for its turn in the one in progress.
+    const removed = map.callbacks.cancel(handle) orelse running: {
+        if (frames.running_document == null or frames.running_document != map.document) return;
+        break :running FrameCallbacks.takeOut(frames.running, handle) orelse return;
+    };
+    removed.release();
 }
 
-/// Whether two realms are one Window's: the same realm - the fast path, and
-/// the only answer with no isolated world - or a Window's main realm and one
-/// of its world realms, or two of its world realms (engine.mainRealmOf, which
-/// asks nothing for a Browser that made no world).
-fn sameWindow(a: runtime.Context, b: runtime.Context) bool {
-    if (a == b) return true;
-    return engine.mainRealmOf(a) == engine.mainRealmOf(b);
+/// Let go of the callbacks that the frame in progress took and has not come to,
+/// where `goes` says so of one: it runs them no more.
+fn dropRunning(frames: *Frames, context: anytype, comptime goes: fn (@TypeOf(context), *const FrameCallback) bool) void {
+    for (frames.running) |*entry| {
+        const one = entry.value orelse continue;
+        if (!goes(context, &one)) continue;
+        entry.value = null;
+        one.release();
+    }
 }
 
 // ============================================================================
@@ -643,21 +675,30 @@ fn requestStands(request: FrameRequest) bool {
 /// A document that is gone takes its identifier with it.
 fn retireAnimationFrameCallbacks(frames: *Frames) void {
     var at: usize = 0;
-    while (at < frames.identifiers.items.len) {
-        const identifier = frames.identifiers.items[at];
-        if (runtime.SlabAllocator.generationOf(identifier.document) != identifier.generation) {
-            _ = frames.identifiers.swapRemove(at);
-        } else at += 1;
-    }
-    var index: usize = 0;
-    while (index < frames.pending.items.len) {
-        const entry = frames.pending.items[index];
-        if (entry.cancelled or realmIsTerminal(entry.realm) or targetReplaced(entry)) {
-            var removed = frames.pending.orderedRemove(index);
-            removed.deinit();
-        } else index += 1;
+    while (at < frames.maps.items.len) {
+        const map = &frames.maps.items[at];
+        if (!map.stands() or targetReplaced(map)) {
+            map.end(frames.allocator);
+            _ = frames.maps.swapRemove(at);
+            continue;
+        }
+        var ended: EndedRealms = .{};
+        map.callbacks.removeWhere(&ended, EndedRealms.hold, FrameCallback.release);
+        at += 1;
     }
 }
+
+/// Which callbacks' realms no frame visits any more, a realm looked at once for
+/// all that follow one another.
+const EndedRealms = struct {
+    last: ?runtime.Context = null,
+    ended: bool = false,
+
+    fn hold(self: *EndedRealms, callback: *const FrameCallback) bool {
+        if (self.last != callback.realm) self.* = .{ .last = callback.realm, .ended = realmIsTerminal(callback.realm) };
+        return self.ended;
+    }
+};
 
 /// Arm the clock for the next rendering opportunity, if anything may use
 /// one (`waitsToArm`). Documents that cannot have one - kept by the
@@ -744,7 +785,7 @@ fn waitsToArm(frames: *const Frames) bool {
     if (frames.dispatch_token != null) return false;
     const loop = frames.event_loop orelse return false;
     if (loop.timer_manager == null) return false;
-    if (frames.pending.items.len == 0 and !anyRequestStands(frames)) return false;
+    if (frames.waitingCallbacks() == 0 and !anyRequestStands(frames)) return false;
     return anyMayRender(frames);
 }
 
@@ -788,8 +829,8 @@ fn anyMayRender(frames: *const Frames) bool {
         if (!requestStands(request)) continue;
         if (realmMayRender(request.document.realm)) return true;
     }
-    for (frames.pending.items) |entry| {
-        if (realmMayRender(entry.realm)) return true;
+    for (frames.maps.items) |*map| {
+        if (map.callbacks.count() != 0 and map.stands() and realmMayRender(map.window.ctx)) return true;
     }
     return false;
 }
@@ -888,16 +929,19 @@ fn recordUpdate(frames: *Frames, start_ns: i64, documents: []const FrameDocument
 /// document-to-TabId mapping, the realm's tab; 0, every tab, for a test's
 /// clock).
 fn refreshIntervalFromPlatform(frames: *Frames) void {
-    const seed = if (frames.pending.items.len != 0)
-        frames.pending.items[0].realm
-    else if (frames.requests.items.len != 0)
-        frames.requests.items[0].document.realm
-    else
-        return;
-    const browser = html_mod.platform_state.of(seed) orelse return;
+    const browser = html_mod.platform_state.of(waitingRealm(frames) orelse return) orelse return;
     const interval = platform.displayRefreshInterval(browser, if (frames.tab) |tab| tab.id else 0);
     if (interval == 0 or interval > std.math.maxInt(i32)) return;
     frames.interval_ns = @intCast(interval);
+}
+
+/// A realm of a document that waits for a frame: which Browser's platform is
+/// asked of the display, and whose documents a frame visits.
+fn waitingRealm(frames: *const Frames) ?runtime.Context {
+    for (frames.maps.items) |*map| {
+        if (map.callbacks.count() != 0 and map.stands()) return map.window.ctx;
+    }
+    return if (frames.requests.items.len != 0) frames.requests.items[0].document.realm else null;
 }
 
 /// HTML 8.1.7.3, the window event loop's in-parallel steps, at the first
@@ -1059,12 +1103,7 @@ fn updateTheRendering(frames: *Frames) void {
     // when reserving the next document snapshot would fail.
     retireAnimationFrameCallbacks(frames);
     retireRequests(frames);
-    const seed = if (frames.pending.items.len != 0)
-        frames.pending.items[0].realm
-    else if (frames.requests.items.len != 0)
-        frames.requests.items[0].document.realm
-    else
-        return;
+    const seed = waitingRealm(frames) orelse return;
 
     // Steps 2-3: every fully active, renderable document of the loop, in
     // order - including documents with no callback and no request: an
@@ -1110,7 +1149,6 @@ fn updateTheRendering(frames: *Frames) void {
     var token: u8 = 0;
     frames.dispatch_token = &token;
     defer if (dispatchState(frames, &token)) |current| {
-        current.running = &.{};
         current.dispatch_token = null;
         // Before the next opportunity is armed (`schedule`, below): whether
         // this update paces it (GitHub #427).
@@ -1183,35 +1221,54 @@ fn updateTheRendering(frames: *Frames) void {
         // Removal cancels a turn; adding/removing a render blocker does not
         // recalculate the eligibility captured before JS began.
         if (!document.current()) continue;
-        var batch = takeAnimationFrameBatch(current.allocator, current, document.realm) catch break;
-        defer batch.deinit(current.allocator);
-        current.running = batch.items;
-        defer if (dispatchState(frames, &token)) |live| {
-            live.running = &.{};
-        };
+        // "Run the animation frame callbacks" steps 1-2, when this document's
+        // turn begins: what a callback of another document before it asked for
+        // is this frame's, and what its own ask for from here on is the next's.
+        const map = mapOf(current, document.window, document.document) orelse continue;
+        if (map.callbacks.count() == 0) continue;
+        const allocator = current.allocator;
+        var taken = map.callbacks.take();
+        current.running = taken.items;
+        current.running_document = document.document;
         const timestamp = runtime.JSValue{ .number = relativeHighResolutionTime(document.realm, frame.timestamp_ns) };
-        for (batch.items) |*entry| {
-            defer entry.deinit();
-            if (entry.cancelled or dispatchState(frames, &token) == null) continue;
-            if (!document.current() or targetReplaced(entry.*)) continue;
-            // HTML run-animation-callbacks step 3.2: remove the handle before
-            // JS so cancellation of an already-invoked handle is a no-op.
-            entry.consumed = true;
-            // Only active documents' callbacks were collected.
-            dom_mod.bfcache.assertNotCached(entry.realm);
+        for (taken.items) |*entry| {
+            // Step 3: "if handle exists in callbacks": one before it may have
+            // cancelled it.
+            const one = entry.value orelse continue;
+            // Steps 3.1-3.2: it is removed before it runs, so cancelling it from
+            // now on does nothing.
+            entry.value = null;
+            defer one.release();
+            if (dispatchState(frames, &token) == null or !document.current()) continue;
+            // Only active documents' callbacks were taken.
+            dom_mod.bfcache.assertNotCached(one.realm);
             // Timed for a host's handler violation (Blink's
             // FrameRequestCallbackCollection probe::UserCallback
             // "requestAnimationFrame", recurring) - one load while none
             // listens.
-            const monitor = dom_mod.performance_monitor.active(entry.realm);
+            const monitor = dom_mod.performance_monitor.active(one.realm);
             const started: ?i64 = if (monitor) |m| m.willCallback(true) else null;
-            Context.invokeFrameRequestCallback(entry.realm, entry.callback, timestamp.number);
-            if (monitor) |m| if (m.didCallback(true, started)) |duration| m.reportHandler(entry.realm, "requestAnimationFrame", true, duration);
-            last_realm = entry.realm;
+            Context.invokeFrameRequestCallback(one.realm, one.callback, timestamp.number);
+            if (monitor) |m| if (m.didCallback(true, started)) |duration| m.reportHandler(one.realm, "requestAnimationFrame", true, duration);
+            last_realm = one.realm;
         }
+        const live = dispatchState(frames, &token) orelse {
+            taken.deinit(allocator);
+            break;
+        };
+        live.running = &.{};
+        live.running_document = null;
+        if (mapOf(live, document.window, document.document)) |its| its.callbacks.giveBack(allocator, taken) else taken.deinit(allocator);
     }
     if (dispatchState(frames, &token) != null) {
         if (last_realm) |realm| if (realm.hasEngine()) Context.performMicrotaskCheckpoint(realm);
+    }
+
+    // While an observer of the tab waits, what changes from here on asks for
+    // the opportunity that tells it (update_the_rendering.changed).
+    for (documents.items) |document| {
+        if (dispatchState(frames, &token) == null) break;
+        if (document.current()) update_the_rendering.watchObserved(document.document);
     }
 
     // 15. Let unsafeStyleAndLayoutStartTime be the unsafe shared current time.
@@ -1302,40 +1359,6 @@ fn dispatchState(frames: *Frames, token: *const u8) ?*Frames {
 fn relativeHighResolutionTime(realm: runtime.Context, moment: i64) f64 {
     const unsafe_ms = @as(f64, @floatFromInt(moment)) / std.time.ns_per_ms;
     return dom_mod.performance_timeline.relativeCoarseTime(realm, unsafe_ms) orelse 0;
-}
-
-/// Reserve storage before moving any callback owner. Snapshot only THIS
-/// document's handles when its turn starts (HTML run-animation-callbacks 1–2).
-/// Parent callbacks can therefore register callbacks for a later child turn.
-///
-/// The document's map holds every world's callbacks (`sameWindow`): an
-/// isolated world's requestAnimationFrame registers in the same document map
-/// as the page's, and runs in the same frame, in handle order, each in the
-/// realm it came from - Blink's FrameRequestCallbackCollection is one per
-/// document for every world (frame_request_callback_collection.cc, BSD-3 -
-/// reproduced, not copied), as cancelAnimationFrame already reads it. The
-/// batch was collected by `realm == document.realm` alone, so a world's
-/// callback was never taken and never ran (lane tpf: Playwright's and
-/// Puppeteer's utility worlds wait on requestAnimationFrame).
-fn takeAnimationFrameBatch(
-    allocator: Allocator,
-    frames: *Frames,
-    realm: runtime.Context,
-) error{OutOfMemory}!std.ArrayListUnmanaged(AnimationFrameEntry) {
-    var count: usize = 0;
-    for (frames.pending.items) |entry| if (sameWindow(entry.realm, realm)) {
-        count += 1;
-    };
-    var batch: std.ArrayListUnmanaged(AnimationFrameEntry) = .empty;
-    errdefer batch.deinit(allocator);
-    try batch.ensureTotalCapacity(allocator, count);
-    var index: usize = 0;
-    while (index < frames.pending.items.len) {
-        if (sameWindow(frames.pending.items[index].realm, realm)) {
-            batch.appendAssumeCapacity(frames.pending.orderedRemove(index));
-        } else index += 1;
-    }
-    return batch;
 }
 
 /// HTML update-rendering steps 2–3 collect and filter all documents before JS.
@@ -1604,17 +1627,15 @@ fn realmIsTerminal(realm: runtime.Context) bool {
     return false;
 }
 
-/// The rAF map belongs to the associated Document, not a reusable Window.
-/// When the Window adopts its successor, retire the old document's owners.
-fn targetReplaced(entry: AnimationFrameEntry) bool {
-    const target = entry.target_document orelse return false;
-    if (entry.target_document_generation == runtime.SlabAllocator.dead_generation) return true;
-    if (runtime.SlabAllocator.generationOf(target) != entry.target_document_generation) return true;
-    const window = Context.realmWindow(entry.realm) orelse return true;
+/// The map belongs to the associated Document, not a reusable Window. When the
+/// Window adopts its successor, retire the old document's owners.
+fn targetReplaced(map: *const DocumentCallbacks) bool {
+    const target = map.document orelse return false;
+    const realm = map.window.ctx;
     // A cached page's map stays its document's (`realmIsTerminal`).
-    const navigable = Context.realmNavigable(entry.realm, window) orelse return !windowIsCached(entry.realm, window);
+    const navigable = Context.realmNavigable(realm, map.window) orelse return !windowIsCached(realm, map.window);
     // A temporarily unassigned active document is deferred. A different
-    // document is a permanent replacement of this entry's target map.
+    // document is a permanent replacement of this map's target.
     const active = navigable.active_document orelse return false;
     return active != @as(*anyopaque, @ptrCast(target));
 }
@@ -1640,19 +1661,9 @@ fn disposition(realm: runtime.Context) Disposition {
 /// animation frame callbacks and its requests.
 pub fn windowDestroyed(realm: runtime.Context) void {
     const frames = existingFramesOf(realm) orelse return;
-    // The batch in progress sees its own entries through `running`; one of
-    // this window's is skipped rather than removed from under the loop.
-    for (frames.running) |*entry| {
-        if (entry.realm == realm) entry.cancelled = true;
-    }
+    dropRunning(frames, realm, FrameCallback.isOf);
+    for (frames.maps.items) |*map| map.callbacks.removeWhere(realm, FrameCallback.isOf, FrameCallback.release);
     var index: usize = 0;
-    while (index < frames.pending.items.len) {
-        if (frames.pending.items[index].realm == realm) {
-            var removed = frames.pending.orderedRemove(index);
-            removed.deinit();
-        } else index += 1;
-    }
-    index = 0;
     while (index < frames.requests.items.len) {
         if (frames.requests.items[index].document.realm == realm) {
             _ = frames.requests.orderedRemove(index);
@@ -1688,9 +1699,8 @@ pub fn windowResumed(realm: runtime.Context) void {
 
 /// The page ends (Context.deinit, before its realm ends) - its tab's: the
 /// tab's frame timer is cancelled and every callback still in its maps is
-/// released, never run. Another tab's frames are its own. A turn in progress
-/// only has its entries cancelled: it releases each one exactly once when it
-/// reaches it.
+/// released, never run, with those a turn in progress has not come to. Another
+/// tab's frames are its own.
 pub fn endPage(realm: runtime.Context) void {
     const frames = existingFramesOf(realm) orelse return;
     if (frames.timer_id) |id| {
@@ -1699,11 +1709,8 @@ pub fn endPage(realm: runtime.Context) void {
         };
         frames.timer_id = null;
     }
-    for (frames.running) |*entry| entry.cancelled = true;
-    for (frames.pending.items) |*entry| entry.deinit();
-    frames.pending.clearAndFree(frames.allocator);
+    frames.dropCallbacks();
     frames.requests.clearAndFree(frames.allocator);
-    frames.identifiers.clearAndFree(frames.allocator);
     // The queued animation events are released, never dispatched.
     frames.animations.endPage();
     // A turn in progress keeps its token, and finds its state emptied.
@@ -1746,68 +1753,107 @@ test "a paced update puts the next opportunity 3 times its cost after its start,
     try std.testing.expectEqual(20 * interval, pacedFrom(20 * interval, 0, interval));
 }
 
-test "per-document frame batches include parent additions but defer their own additions" {
+/// For the tests of the maps: a realm with a Window on a navigable of its
+/// Browser, and no engine that an operation could reach.
+const Shown = struct {
+    const vtable: runtime.VTable = .{ .name = "Window", .deinit = null, .methods_ptr = &no_methods };
+    const no_methods: u32 = 0;
+
+    scope: runtime.BrowserScope,
+    realm: runtime.ContextData,
+    record: *runtime.Realm,
+    window: *runtime.Instance,
+    navigable: *html_mod.window.BrowsingContext,
+    engine: u32 = 0,
+
+    fn init(self: *Shown, allocator: Allocator) !void {
+        self.* = .{ .scope = .init(allocator), .realm = undefined, .record = undefined, .window = undefined, .navigable = undefined };
+        errdefer self.scope.deinit();
+        self.realm = try runtime.ContextData.init(allocator, .{ .engine_ctx = &self.engine });
+        errdefer self.realm.deinit();
+        self.realm.browser_scope = &self.scope;
+        // The Window is one of the heap's: whether its cleanup has started is a
+        // flag of its stamp, and where an instance's stamp is, its span says
+        // (SlabAllocator.generationOf).
+        self.window = try self.instance();
+        errdefer self.scope.slab.free(self.window);
+        self.record = try runtime.Realm.init(allocator, .{ .global_object = self.window });
+        errdefer self.record.deinit();
+        self.realm.setRealm(self.record);
+        self.navigable = try html_mod.window.BrowsingContext.init(allocator, try self.scope.table(.navigables, html_mod.Navigables));
+        self.navigable.active_window = self.window;
+    }
+
+    fn instance(self: *Shown) !*runtime.Instance {
+        const made = try self.scope.slab.alloc(&vtable);
+        made.ctx = &self.realm;
+        return made;
+    }
+
+    fn deinit(self: *Shown) void {
+        self.navigable.deinit();
+        self.realm.clearRealm();
+        self.record.deinit();
+        self.scope.slab.free(self.window);
+        self.realm.deinit();
+        self.scope.deinit();
+    }
+};
+
+test "a map is its document's: a Window that has another one gets another map, and the old one's callbacks go" {
     const allocator = std.testing.allocator;
-    var parent = try runtime.ContextData.init(allocator, .{});
-    defer parent.deinit();
-    var child = try runtime.ContextData.init(allocator, .{});
-    defer child.deinit();
+    var shown: Shown = undefined;
+    try shown.init(allocator);
+    defer shown.deinit();
+    const realm = &shown.realm;
     var frames = Frames.init(allocator, 0);
-    defer frames.pending.deinit(allocator);
-    try frames.pending.appendSlice(allocator, &.{
-        .{ .handle = 1, .callback = .{ .number = 1 }, .realm = &child },
-        .{ .handle = 2, .callback = .{ .number = 2 }, .realm = &parent },
-    });
-    var parent_batch = try takeAnimationFrameBatch(allocator, &frames, &parent);
-    defer parent_batch.deinit(allocator);
-    try std.testing.expectEqual(@as(u32, 2), parent_batch.items[0].handle);
-    try frames.pending.append(allocator, .{ .handle = 3, .callback = .{ .number = 3 }, .realm = &child });
-    var child_batch = try takeAnimationFrameBatch(allocator, &frames, &child);
-    defer child_batch.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 2), child_batch.items.len);
-    try std.testing.expectEqual(@as(u32, 1), child_batch.items[0].handle);
-    try std.testing.expectEqual(@as(u32, 3), child_batch.items[1].handle);
-    try frames.pending.append(allocator, .{ .handle = 4, .callback = .{ .number = 4 }, .realm = &child });
-    try std.testing.expectEqual(@as(usize, 1), frames.pending.items.len);
-    try std.testing.expectEqual(@as(u32, 4), frames.pending.items[0].handle);
-    // Three distinct owners moved once; the new child owner remains pending.
-    try std.testing.expectEqual(@as(f64, 6), parent_batch.items[0].callback.number + child_batch.items[0].callback.number + child_batch.items[1].callback.number);
+    defer frames.deinit();
+    // Asked for before the Window has a document: the first one's.
+    try std.testing.expectEqual(1, requestAnimationFrameIn(&frames, realm, .undefined));
+    const first = try shown.instance();
+    defer shown.scope.slab.free(first);
+    shown.navigable.setActiveDocument(first, shown.window);
+    try std.testing.expectEqual(2, requestAnimationFrameIn(&frames, realm, .undefined));
+    try std.testing.expectEqual(1, frames.maps.items.len);
+    try std.testing.expectEqual(first, frames.maps.items[0].document.?);
+    cancelAnimationFrameIn(&frames, realm, 1);
+    try std.testing.expectEqual(1, frames.waitingCallbacks());
+    // No document for a while: they wait.
+    shown.navigable.active_document = null;
+    retireAnimationFrameCallbacks(&frames);
+    try std.testing.expectEqual(3, requestAnimationFrameIn(&frames, realm, .undefined));
+    try std.testing.expectEqual(2, frames.waitingCallbacks());
+    const second = try shown.instance();
+    defer shown.scope.slab.free(second);
+    shown.navigable.setActiveDocument(second, shown.window);
+    try std.testing.expectEqual(1, requestAnimationFrameIn(&frames, realm, .undefined));
+    // The old map's 2 is no callback of the new one.
+    cancelAnimationFrameIn(&frames, realm, 2);
+    try std.testing.expectEqual(3, frames.waitingCallbacks());
+    retireAnimationFrameCallbacks(&frames);
+    try std.testing.expectEqual(1, frames.maps.items.len);
+    try std.testing.expectEqual(second, frames.maps.items[0].document.?);
+    try std.testing.expectEqual(1, frames.waitingCallbacks());
+    // The Window is shown no more, and its handles count on.
+    shown.navigable.is_closed = true;
+    try std.testing.expectEqual(2, requestAnimationFrameIn(&frames, realm, .undefined));
+    retireAnimationFrameCallbacks(&frames);
+    try std.testing.expectEqual(0, frames.waitingCallbacks());
+    try std.testing.expectEqual(1, frames.maps.items.len);
+    try std.testing.expect(frames.timer_id == null);
 }
 
-test "per-document frame reserve failure leaves every owner and handle pending" {
+test "a realm that ended counts its handles and keeps nothing" {
     const allocator = std.testing.allocator;
     var realm = try runtime.ContextData.init(allocator, .{});
     defer realm.deinit();
     var frames = Frames.init(allocator, 0);
-    defer frames.pending.deinit(allocator);
-    try frames.pending.append(allocator, .{ .handle = 7, .callback = .{ .number = 17 }, .realm = &realm });
-    var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
-    try std.testing.expectError(error.OutOfMemory, takeAnimationFrameBatch(failing.allocator(), &frames, &realm));
-    try std.testing.expectEqual(@as(usize, 1), frames.pending.items.len);
-    try std.testing.expectEqual(@as(u32, 7), frames.pending.items[0].handle);
-    try std.testing.expectEqual(@as(f64, 17), frames.pending.items[0].callback.number);
-    var batch = try takeAnimationFrameBatch(allocator, &frames, &realm);
-    defer batch.deinit(allocator);
-    try std.testing.expectEqual(@as(usize, 0), frames.pending.items.len);
-    try std.testing.expectEqual(@as(usize, 1), batch.items.len);
-}
-
-test "terminal frame requests advance handles without retaining owners" {
-    const allocator = std.testing.allocator;
-    var realm = try runtime.ContextData.init(allocator, .{});
-    defer realm.deinit();
-    var frames = Frames.init(allocator, 0);
-    defer frames.pending.deinit(allocator);
-    defer frames.identifiers.deinit(allocator);
+    defer frames.deinit();
     try std.testing.expectEqual(Disposition.terminal, disposition(&realm));
     try std.testing.expectEqual(@as(u32, 1), requestAnimationFrameIn(&frames, &realm, .undefined));
     try std.testing.expectEqual(@as(u32, 2), requestAnimationFrameIn(&frames, &realm, .undefined));
-    try std.testing.expectEqual(@as(usize, 0), frames.pending.items.len);
+    try std.testing.expectEqual(0, frames.waitingCallbacks());
     try std.testing.expect(frames.timer_id == null);
-    // An entry accepted before its realm ended is retired as well.
-    try frames.pending.append(allocator, .{ .handle = 3, .callback = .undefined, .realm = &realm });
-    retireAnimationFrameCallbacks(&frames);
-    try std.testing.expectEqual(@as(usize, 0), frames.pending.items.len);
 }
 
 test "an opportunity armed only for Event Timing is no rendering deadline; work for a whole update makes it one" {
@@ -1831,105 +1877,75 @@ test "an opportunity armed only for Event Timing is no rendering deadline; work 
     try std.testing.expect(wantsRenderingUpdate(&frames));
 }
 
-test "animation frame callback owner is released exactly once after transfer" {
-    const allocator = std.testing.allocator;
-    var realm = try runtime.ContextData.init(allocator, .{});
-    defer realm.deinit();
-    var frames = Frames.init(allocator, 0);
-    defer frames.pending.deinit(allocator);
-    try frames.pending.append(allocator, .{ .handle = 7, .callback = .{ .number = 17 }, .realm = &realm });
-    var batch = try takeAnimationFrameBatch(allocator, &frames, &realm);
-    defer batch.deinit(allocator);
-    const Counter = struct {
-        fn release(count: *usize, value: runtime.JSValue) void {
-            if (value == .number) {
-                std.debug.assert(value.number == 17);
-                count.* += 1;
-            }
-        }
-    };
-    var released: usize = 0;
-    Counter.release(&released, batch.items[0].takeCallback());
-    Counter.release(&released, batch.items[0].takeCallback());
-    try std.testing.expectEqual(@as(usize, 1), released);
-    try std.testing.expect(batch.items[0].consumed);
-    try std.testing.expect(batch.items[0].callback == .undefined);
-    try std.testing.expectEqual(@as(usize, 0), frames.pending.items.len);
-}
-
 test "frame cancellation reaches pending and running maps without canceling a consumed handle" {
     const allocator = std.testing.allocator;
-    var realm = try runtime.ContextData.init(allocator, .{});
-    defer realm.deinit();
+    var shown: Shown = undefined;
+    try shown.init(allocator);
+    defer shown.deinit();
+    const realm = &shown.realm;
+    const document = try shown.instance();
+    defer shown.scope.slab.free(document);
+    shown.navigable.setActiveDocument(document, shown.window);
     var frames = Frames.init(allocator, 0);
-    defer frames.pending.deinit(allocator);
-    var running = [_]AnimationFrameEntry{
-        .{ .handle = 1, .callback = .undefined, .realm = &realm, .consumed = true },
-        .{ .handle = 2, .callback = .undefined, .realm = &realm },
-    };
-    frames.running = &running;
-    try frames.pending.append(allocator, .{ .handle = 3, .callback = .undefined, .realm = &realm });
-    cancelAnimationFrameIn(&frames, &realm, 1);
-    try std.testing.expect(!running[0].cancelled);
-    cancelAnimationFrameIn(&frames, &realm, 2);
-    try std.testing.expect(running[1].cancelled);
-    cancelAnimationFrameIn(&frames, &realm, 3);
-    retireAnimationFrameCallbacks(&frames);
-    try std.testing.expectEqual(@as(usize, 0), frames.pending.items.len);
+    defer frames.deinit();
+    for (1..4) |handle| try std.testing.expectEqual(handle, requestAnimationFrameIn(&frames, realm, .undefined));
+    var taken = frames.maps.items[0].callbacks.take();
+    defer taken.deinit(allocator);
+    frames.running = taken.items;
+    frames.running_document = document;
+    // The first one runs.
+    taken.items[0].value = null;
+    try std.testing.expectEqual(4, requestAnimationFrameIn(&frames, realm, .undefined));
+    for ([_]u32{ 1, 2, 2, 5 }) |handle| cancelAnimationFrameIn(&frames, realm, handle);
+    try std.testing.expect(taken.items[1].value == null and taken.items[2].value != null);
+    try std.testing.expectEqual(1, frames.waitingCallbacks());
+    cancelAnimationFrameIn(&frames, realm, 4);
+    try std.testing.expectEqual(0, frames.waitingCallbacks());
+    // Another document's handle is not this frame's.
+    const other = try shown.instance();
+    defer shown.scope.slab.free(other);
+    shown.navigable.setActiveDocument(other, shown.window);
+    for (1..4) |handle| try std.testing.expectEqual(handle, requestAnimationFrameIn(&frames, realm, .undefined));
+    cancelAnimationFrameIn(&frames, realm, 3);
+    try std.testing.expect(taken.items[2].value != null);
+    try std.testing.expectEqual(2, frames.waitingCallbacks());
+    // The page ends in the middle of the frame: what is left of it runs no more.
+    frames.dropCallbacks();
+    try std.testing.expect(taken.items[2].value == null);
+    try std.testing.expectEqual(0, frames.maps.items.len);
+    frames.running = &.{};
+    frames.running_document = null;
 }
 
 test "callable removed Window is terminal but a live navigable awaiting its document is deferred" {
-    const allocator = std.testing.allocator;
-    var dummy_engine: u32 = 0;
-    // The realm's Browser, whose list its navigable is on.
-    var scope = runtime.BrowserScope.init(allocator);
-    defer scope.deinit();
-    var realm = try runtime.ContextData.init(allocator, .{ .engine_ctx = &dummy_engine });
-    defer realm.deinit();
-    realm.browser_scope = &scope;
-    // No engine operation reaches the fake context. The Window is one of the
-    // heap's: whether its cleanup has started is a flag of its stamp, and where
-    // an instance's stamp is, its span says (SlabAllocator.generationOf).
-    const vtable: runtime.VTable = .{ .name = "Window", .deinit = null, .methods_ptr = &dummy_engine };
-    const window = try scope.slab.alloc(&vtable);
-    defer scope.slab.free(window);
-    window.ctx = &realm;
-    const record = try runtime.Realm.init(allocator, .{ .global_object = window });
-    defer record.deinit();
-    realm.setRealm(record);
-    defer realm.clearRealm();
-    const navigable = try html_mod.window.BrowsingContext.init(allocator, try scope.table(.navigables, html_mod.Navigables));
-    defer navigable.deinit();
-    navigable.active_window = window;
-    try std.testing.expectEqual(Disposition.deferred, disposition(&realm));
-    navigable.is_closed = true;
-    try std.testing.expectEqual(Disposition.terminal, disposition(&realm));
-    navigable.is_closed = false;
-    navigable.orphaned = true;
-    try std.testing.expectEqual(Disposition.terminal, disposition(&realm));
-    navigable.orphaned = false;
-    navigable.active_window = null;
-    try std.testing.expectEqual(Disposition.terminal, disposition(&realm));
+    var shown: Shown = undefined;
+    try shown.init(std.testing.allocator);
+    defer shown.deinit();
+    const realm = &shown.realm;
+    try std.testing.expectEqual(Disposition.deferred, disposition(realm));
+    shown.navigable.is_closed = true;
+    try std.testing.expectEqual(Disposition.terminal, disposition(realm));
+    shown.navigable.is_closed = false;
+    shown.navigable.orphaned = true;
+    try std.testing.expectEqual(Disposition.terminal, disposition(realm));
+    shown.navigable.orphaned = false;
+    shown.navigable.active_window = null;
+    try std.testing.expectEqual(Disposition.terminal, disposition(realm));
     try std.testing.expect(realm.hasEngine());
 }
 
 test "frame document collection reserve failure leaves callback owners untouched" {
     const allocator = std.testing.allocator;
-    var scope = runtime.BrowserScope.init(allocator);
-    defer scope.deinit();
-    var realm = try runtime.ContextData.init(allocator, .{});
-    defer realm.deinit();
-    realm.browser_scope = &scope;
-    const navigable = try html_mod.window.BrowsingContext.init(allocator, try scope.table(.navigables, html_mod.Navigables));
-    defer navigable.deinit();
+    var shown: Shown = undefined;
+    try shown.init(allocator);
+    defer shown.deinit();
     var frames = Frames.init(allocator, 0);
-    defer frames.pending.deinit(allocator);
-    try frames.pending.append(allocator, .{ .handle = 7, .callback = .{ .number = 17 }, .realm = &realm });
+    defer frames.deinit();
+    try std.testing.expectEqual(1, requestAnimationFrameIn(&frames, &shown.realm, .undefined));
+    try std.testing.expectEqual(&shown.realm, waitingRealm(&frames).?);
     var failing = std.testing.FailingAllocator.init(allocator, .{ .fail_index = 0 });
-    try std.testing.expectError(error.OutOfMemory, collectDocuments(failing.allocator(), null, &realm));
-    try std.testing.expectEqual(@as(usize, 1), frames.pending.items.len);
-    try std.testing.expectEqual(@as(f64, 17), frames.pending.items[0].callback.number);
-    try std.testing.expectEqual(@as(u32, 7), frames.pending.items[0].handle);
+    try std.testing.expectError(error.OutOfMemory, collectDocuments(failing.allocator(), null, waitingRealm(&frames).?));
+    try std.testing.expectEqual(1, frames.waitingCallbacks());
 }
 
 test "whole frame dispatch token survives empty document batches and detects replaced state" {
@@ -1986,18 +2002,12 @@ test "frame document identities reject replacement and slab reuse of the same ad
                 .document_generation = runtime.SlabAllocator.generationOf(original),
                 .realm = &realm,
             };
-            const callback: AnimationFrameEntry = .{
-                .handle = 1,
-                .callback = .undefined,
-                .realm = &realm,
-                .target_document = original,
-                .target_document_generation = document.document_generation,
-            };
+            const map: DocumentCallbacks = .init(window, original);
             try std.testing.expect(document.current());
-            try std.testing.expect(!targetReplaced(callback));
+            try std.testing.expect(map.stands() and !targetReplaced(&map));
             navigable.setActiveDocument(replacement, window);
             try std.testing.expect(!document.current());
-            try std.testing.expect(targetReplaced(callback));
+            try std.testing.expect(map.stands() and targetReplaced(&map));
             navigable.setActiveDocument(original, window);
             slab.free(original);
             original_alive = false;
@@ -2008,7 +2018,7 @@ test "frame document identities reject replacement and slab reuse of the same ad
             reused.ctx = &realm;
             try std.testing.expect(reused == original);
             try std.testing.expect(!document.current());
-            try std.testing.expect(targetReplaced(callback));
+            try std.testing.expect(!map.stands());
         }
     };
     var failure: ?anyerror = null;

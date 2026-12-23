@@ -105,7 +105,7 @@ pub const ViewTransitionTypeSet = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ViewTransitionTypeSetImpl, "init") and @hasDecl(ViewTransitionTypeSetImpl, "initOwn")) @compileError("ViewTransitionTypeSetImpl defines both init and initOwn");
         if (comptime @hasDecl(ViewTransitionTypeSetImpl, "init")) return ViewTransitionTypeSetImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ViewTransitionTypeSetImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

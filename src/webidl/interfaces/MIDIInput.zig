@@ -192,6 +192,10 @@ pub const MIDIInput = struct {
         try event_handlers.setValue(EventHandler, instance, "onmidimessage", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onmidimessage = event_handlers.directSetter("onmidimessage", @hasDecl(MIDIInputImpl, "set_onmidimessage"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onmidimessage"};
 

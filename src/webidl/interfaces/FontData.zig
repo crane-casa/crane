@@ -124,7 +124,7 @@ pub const FontData = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(FontDataImpl, "init") and @hasDecl(FontDataImpl, "initOwn")) @compileError("FontDataImpl defines both init and initOwn");
         if (comptime @hasDecl(FontDataImpl, "init")) return FontDataImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(FontDataImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

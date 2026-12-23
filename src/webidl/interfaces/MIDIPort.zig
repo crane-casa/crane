@@ -265,6 +265,10 @@ pub const MIDIPort = struct {
         return try MIDIPortImpl.call_open(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onstatechange = event_handlers.directSetter("onstatechange", @hasDecl(MIDIPortImpl, "set_onstatechange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onstatechange"};
 

@@ -447,8 +447,6 @@ const Parser = struct {
     fn typedImage(self: *Parser, start: Token) Allocator.Error!?Item {
         var stream = properties.Stream{ .tok = self.tok, .text = self.input };
         stream.tok.pos = @intFromPtr(start.value.ptr) - @intFromPtr(self.input.ptr);
-        stream.tok.line = start.line;
-        stream.tok.column = start.column;
         const image = try @import("image_values.zig").parse(self.imageOptions(), &stream, .{}) orelse return null;
         self.tok = stream.tok;
         self.peeked = stream.peeked;
@@ -459,8 +457,6 @@ const Parser = struct {
     fn solidColorImage(self: *Parser, start: Token) Allocator.Error!?Item {
         var stream = properties.Stream{ .tok = self.tok, .text = self.input };
         stream.tok.pos = @intFromPtr(start.value.ptr) - @intFromPtr(self.input.ptr);
-        stream.tok.line = start.line;
-        stream.tok.column = start.column;
         // Leave our post-'(' state intact on a non-match, so the legacy path
         // parses once and preserves its empty-body guard and EOF closure.
         const image_values = @import("image_values.zig");

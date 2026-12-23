@@ -117,7 +117,7 @@ pub const GPUBindGroup = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUBindGroupImpl, "init") and @hasDecl(GPUBindGroupImpl, "initOwn")) @compileError("GPUBindGroupImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUBindGroupImpl, "init")) return GPUBindGroupImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUBindGroupImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

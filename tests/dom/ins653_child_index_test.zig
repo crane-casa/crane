@@ -64,6 +64,16 @@ const Model = struct {
         try testing.expectEqual(wanted, child_index.item(self.parent, index));
     }
 
+    /// A run is the children from `index` on, and leaves the cursor at its last one.
+    fn expectRun(self: *Model, index: u32, room: usize) !void {
+        var given: [70]*const NodeBase = undefined;
+        const wanted = self.children.items[@min(index, self.children.items.len)..];
+        const count = child_index.run(self.parent, index, given[0..room]);
+        try testing.expectEqual(@min(wanted.len, room), count);
+        for (given[0..count], wanted[0..count]) |child, other| try testing.expect(child == other);
+        if (count > 1) if (child_index.keptCursor(self.parent)) |at| try testing.expectEqual(index + count - 1, at);
+    }
+
     /// The cursor, where there is one, is the child at its index.
     fn expectCursor(self: *Model, wanted: ?u32) !void {
         try testing.expectEqual(wanted, child_index.keptCursor(self.parent));
@@ -89,7 +99,7 @@ test "a seeded sequence of changes and reads: the kept count and every index agr
     var counted = false;
     for (0..6_000) |_| {
         const len = model.children.items.len;
-        switch (random.uintLessThan(u8, 8)) {
+        switch (random.uintLessThan(u8, 9)) {
             0, 1, 2 => if (free.items.len > 0) {
                 const at = switch (random.uintLessThan(u8, 3)) {
                     0 => 0,
@@ -107,6 +117,7 @@ test "a seeded sequence of changes and reads: the kept count and every index agr
                 try testing.expectEqual(@as(u32, @intCast(len)), if (random.boolean()) child_index.lengthHere(model.parent) else child_index.length(model.parent));
                 if (len > child_index.keep_above) counted = true;
             },
+            6 => try model.expectRun(random.uintLessThan(u32, 70), random.uintAtMost(usize, 70)),
             else => try model.expectItem(random.uintLessThan(u32, 70)),
         }
         // Once counted, every change leaves the count right with no read between.

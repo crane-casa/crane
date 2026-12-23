@@ -261,7 +261,7 @@ fn leftWaiting(event_loop: *EventLoop) !bool {
     if (event_loop.hasPendingWork()) return error.LoopNeverSettled;
     for (event_loop.frame_clocks.items) |frames| {
         if (frames.timer_id != null or frames.rendering_task != null) continue;
-        if (frames.pending.items.len != 0 or frames.requests.items.len != 0) return true;
+        if (frames.waitingCallbacks() != 0 or frames.requests.items.len != 0) return true;
     }
     return false;
 }

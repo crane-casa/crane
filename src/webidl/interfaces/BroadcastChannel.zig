@@ -251,6 +251,11 @@ pub const BroadcastChannel = struct {
         return try BroadcastChannelImpl.call_close(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onmessage = event_handlers.directSetter("onmessage", @hasDecl(BroadcastChannelImpl, "set_onmessage"));
+    pub const direct_set_onmessageerror = event_handlers.directSetter("onmessageerror", @hasDecl(BroadcastChannelImpl, "set_onmessageerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onmessage", "set_onmessageerror" };
 

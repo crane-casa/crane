@@ -335,6 +335,8 @@ pub const ImageDecodes = struct {
             .source = .dom_manipulation,
             .global = job.global.global,
             .global_generation = job.global.generation,
+            // decode()'s promises, a removed frame's too (runtime.global_tasks.queueAnswer).
+            .settles = true,
         });
     }
 };

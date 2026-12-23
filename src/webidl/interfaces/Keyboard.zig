@@ -213,6 +213,10 @@ pub const Keyboard = struct {
         return try KeyboardImpl.call_lock(instance, keyCodes);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onlayoutchange = event_handlers.directSetter("onlayoutchange", @hasDecl(KeyboardImpl, "set_onlayoutchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onlayoutchange"};
 

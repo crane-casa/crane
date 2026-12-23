@@ -132,7 +132,7 @@ pub const MediaDeviceInfo = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MediaDeviceInfoImpl, "init") and @hasDecl(MediaDeviceInfoImpl, "initOwn")) @compileError("MediaDeviceInfoImpl defines both init and initOwn");
         if (comptime @hasDecl(MediaDeviceInfoImpl, "init")) return MediaDeviceInfoImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MediaDeviceInfoImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

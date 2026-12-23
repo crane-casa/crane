@@ -27,6 +27,7 @@
 //!
 //! Spec: https://html.spec.whatwg.org/multipage/webappapis.html#queue-a-global-task
 
+const engine = @import("engine");
 const Instance = @import("instance.zig").Instance;
 const Context = @import("context.zig").Context;
 const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
@@ -114,4 +115,49 @@ pub fn queueRealmGlobalTask(realm: Context, source: Source, callback: Callback, 
     if (realmGlobal(realm)) |global| return queueGlobalTask(global, source, callback, context, drop);
     const loop = realm.getOptionalEventLoop() orelse return error.NoEventLoop;
     loop.queueTask(.{ .callback = callback, .context = context, .drop = drop, .source = source });
+}
+
+/// "Queue a global task on `source` given `realm`'s global object to resolve,
+/// or reject, promise": the host has the answer to a promise of `realm`'s, and
+/// `callback` does nothing but give it, through `answerInRealm`. The answer is
+/// given whether the Window's navigable still stands or not.
+///
+/// A deviation from HTML, whose "destroy a document" removes the tasks of a
+/// removed frame, so that such a promise never settles, and a page that awaits
+/// it waits for good. No browser goes by that (GitHub #156; 52 works asked of
+/// Chrome 160, Firefox 162 and Safari 27.3, each begun before the frame's
+/// removal and after it). All three settle crypto.subtle's promises and
+/// reject fetch()'s; Firefox and Safari resolve createImageBitmap(),
+/// indexedDB.databases() and a Response's text(), and one or the other does
+/// most of the rest, where Chrome waits. Crane gives each the answer that it
+/// has. What a removed frame's window is not told stays as it is: no event, no
+/// message, no timer, no callback (docs/deviations.md).
+///
+/// On success the loop owns `context`, as `queueGlobalTask`: `drop` runs when
+/// the loop ends first, or a page that the back/forward cache kept is let go.
+/// Say of the capability that its answer comes (engine.promiseAnswerComes), or
+/// the collector may take the promise of a removed frame first.
+pub fn queueAnswer(realm: Context, source: Source, callback: Callback, context: ?*anyopaque, drop: Drop) Error!void {
+    const loop = realm.getOptionalEventLoop() orelse return error.NoEventLoop;
+    const window: ?*Instance = if (realm.isWindow()) realmGlobal(realm) else null;
+    loop.queueTask(.{
+        .callback = callback,
+        .context = context,
+        .drop = drop,
+        .document = window,
+        .document_generation = if (window) |w| SlabAllocator.generationOf(w) else 0,
+        .settles = true,
+        .source = source,
+    });
+}
+
+/// The run side of `queueAnswer`: `steps`, which settle a promise of `realm`'s
+/// and do nothing else, as a task of it - in the realm of a removed frame too,
+/// in which `engine.runTaskInRealm` runs nothing. False when the realm has
+/// ended: they did not run, and nobody is left to be told.
+pub fn answerInRealm(realm: Context, steps: engine.RealmSteps, data: ?*anyopaque) bool {
+    // It fails before it runs anything: the realm was detached, or has ended.
+    engine.runTaskInRealm(realm, steps, data) catch
+        engine.runInRealm(realm, steps, data) catch return false;
+    return true;
 }

@@ -2852,7 +2852,7 @@ pub fn writeLifecycleFunctions(
     if (options.has_parent) {
         try writer.writeAll("        const instance = try Meta.ParentInterface.initChain(allocator, StateType, vtable_ptr, ctx, args);\n");
     } else {
-        try writer.writeAll("        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);\n");
+        try writer.writeAll("        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);\n");
     }
     try writer.print("        if (comptime @hasDecl({s}, \"initOwn\")) {{\n", .{impl_name});
     try writer.writeAll("            errdefer {\n");
@@ -5685,29 +5685,51 @@ pub fn writeDirectMembers(
     try direct_members.check(definer, own_attributes, overload_ops, list, GetterReturnTypes{ .registry = type_registry });
     var any = false;
     for (own_attributes) |attr| {
-        if (direct_members.has(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, "", attr.name, &any);
-        if (direct_members.hasSetter(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, "set_", attr.name, &any);
+        if (direct_members.has(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, "", attr.name, "", &any);
+        if (direct_members.hasSetter(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, "set_", attr.name, "", &any);
     }
     var buffer: [32]u8 = undefined;
     for (own_operations, 0..) |op, at| {
         const name = direct_members.memberName(own_operations, at, &buffer) orelse continue;
-        if (direct_members.has(list, op.mixin orelse definer, name)) try writeDirectMember(writer, impl_name, op.mixin, "", name, &any);
+        const entry = direct_members.find(list, op.mixin orelse definer, name) orelse continue;
+        try writeDirectMember(writer, impl_name, op.mixin, "", name, "", &any);
+        if (!entry.whole) continue;
+        try writeDirectMember(writer, impl_name, op.mixin, "", name, "_run", &any);
+        try writeDirectMember(writer, impl_name, op.mixin, "", name, "_place", &any);
     }
     if (any) try writer.writeAll("\n");
 }
 
-fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8, comptime prefix: []const u8, member: []const u8, any: *bool) !void {
+fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8, comptime prefix: []const u8, member: []const u8, comptime suffix: []const u8, any: *bool) !void {
     if (!any.*) {
         any.* = true;
         try writer.writeAll("    /// Direct members (codegen direct_members.zig): each is a function of its\n");
         try writer.writeAll("    /// object alone, which the binding answers a call with.\n");
     }
-    const declared = "direct_" ++ prefix ++ "{s}";
+    const declared = "direct_" ++ prefix ++ "{s}" ++ suffix;
     if (mixin) |name| {
         try writer.print("    pub const " ++ declared ++ " = mixins.{s}." ++ declared ++ ";\n", .{ member, name, member });
     } else {
         try writer.print("    pub const " ++ declared ++ " = {s}." ++ declared ++ ";\n", .{ member, impl_name, member });
     }
+}
+
+/// The setter of each event handler IDL attribute as a direct member, `direct_set_<member>`: HTML's for every one of them, so no entry
+/// names it (dom.event_handlers.directSetter, which is void where the impl has a setter of its own). An includer has its mixin's.
+fn writeHandlerSetters(writer: anytype, impl_name: []const u8, own_attributes: []const types.Attribute) !void {
+    var any = false;
+    for (own_attributes) |attr| {
+        if (!isEventHandlerAttribute(attr)) continue;
+        if (!any) {
+            any = true;
+            try writer.writeAll("    /// The event handler setters as direct members (codegen writer.zig\n");
+            try writer.writeAll("    /// writeHandlerSetters).\n");
+        }
+        if (attr.mixin) |mixin| {
+            try writer.print("    pub const direct_set_{s} = mixins.{s}.direct_set_{s};\n", .{ attr.name, mixin, attr.name });
+        } else try writer.print("    pub const direct_set_{s} = event_handlers.directSetter(\"{s}\", @hasDecl({s}, \"set_{s}\"));\n", .{ attr.name, attr.name, impl_name, attr.name });
+    }
+    if (any) try writer.writeAll("\n");
 }
 
 /// The setter of each attribute that reflects a content attribute (reflect.zig) as a direct member, `direct_set_<member>`: what
@@ -5882,6 +5904,8 @@ pub fn writeHeldMembers(
             "        pub const setCssPropertyAttribute = runtime.CEReactions.reacting({s}." ++ view ++ "_setCssPropertyAttribute);\n"
         else
             "        pub const setCssPropertyAttribute = {s}." ++ view ++ "_setCssPropertyAttribute;\n", .{impl_name});
+        // The same of a Number, or false and nothing done where its text has to say.
+        if (kind == .kept) try writer.print("        pub const setCssPropertyNumber = runtime.CEReactions.reacting({s}." ++ view ++ "_setCssPropertyNumber);\n", .{impl_name});
     }
     try writer.writeAll("\n");
     try writeLegacyNullToEmpty(writer, own_attributes, overload_ops);
@@ -6791,6 +6815,7 @@ pub fn writeDelegateFunctions(
     try field_attributes.check(options.definer, own_attributes, &field_attributes.entries, GetterReturnTypes{ .registry = type_registry });
     try writeDirectMembers(writer, impl_name, options.definer, own_attributes, own_operations, overload_ops, type_registry, &direct_members.entries);
     if (options.reflect_on_element) try writeReflectingSetters(allocator, writer, impl_name, options.definer, own_attributes, &direct_members.entries);
+    try writeHandlerSetters(writer, impl_name, own_attributes);
 
     // Which string arguments and attribute values null converts to "" for.
     try writeLegacyNullToEmpty(writer, own_attributes, overload_ops);
@@ -7481,7 +7506,7 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
         .{ .definer = "Box", .member = "nodeType" },
         .{ .definer = "Box", .member = "contains" },
         .{ .definer = "Box", .member = "getter" },
-        .{ .definer = "Box", .member = "getter__1" },
+        .{ .definer = "Box", .member = "getter__1", .whole = true },
         .{ .definer = "ParentNode", .member = "childElementCount" },
         .{ .definer = "Box", .member = "title", .setter = true },
     };
@@ -7499,6 +7524,10 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
     try testing.expect(std.mem.indexOf(u8, output, "pub const direct_getter = BoxImpl.direct_getter;") != null);
     // The second of the keyword, declared twice.
     try testing.expectEqual(1, std.mem.count(u8, output, "pub const direct_getter__1 = BoxImpl.direct_getter__1;"));
+    // The one whose impl answers for its whole list says so, and no other.
+    try testing.expectEqual(1, std.mem.count(u8, output, "pub const direct_getter__1_run = BoxImpl.direct_getter__1_run;"));
+    try testing.expectEqual(1, std.mem.count(u8, output, "pub const direct_getter__1_place = BoxImpl.direct_getter__1_place;"));
+    try testing.expectEqual(1, std.mem.count(u8, output, "_run = "));
     try testing.expect(std.mem.indexOf(u8, output, "direct_deleter") == null and std.mem.indexOf(u8, output, "getter__2") == null);
     try testing.expect(std.mem.indexOf(u8, output, "nodeName") == null);
     try testing.expect(std.mem.indexOf(u8, output, "normalize") == null);

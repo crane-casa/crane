@@ -112,7 +112,7 @@ pub const FileSystem = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(FileSystemImpl, "init") and @hasDecl(FileSystemImpl, "initOwn")) @compileError("FileSystemImpl defines both init and initOwn");
         if (comptime @hasDecl(FileSystemImpl, "init")) return FileSystemImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(FileSystemImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

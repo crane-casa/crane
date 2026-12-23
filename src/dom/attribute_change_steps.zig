@@ -228,15 +228,16 @@ inline fn factsOf(bits: DocumentBits) u64 {
 }
 
 /// In which documents Element's own steps for each static name have anything to do beside the element's place in its
-/// tree scope's ID map, which is the tree's own book (`mayTell`): the ID's and `disabled`'s form steps where a form
-/// owner is kept, every other step everywhere - headingoffset's fact of its document too, which is no step here
-/// (dom.heading_offsets).
+/// tree scope's ID map and among the nodes its parent's slots have, which are the tree's own books (`mayTell`): the ID's and
+/// `disabled`'s form steps where a form owner is kept, every other step everywhere - headingoffset's fact of its document
+/// too, which is no step here (dom.heading_offsets).
 const own_tells_in: [attribute_names.names.len]u64 = blk: {
     @setEvalBranchQuota(1_000_000);
     var table: [attribute_names.names.len]u64 = @splat(0);
     for (&table, own_by_name, 0..) |*tells, own, index| {
         var others = own;
         others.id = false;
+        others.slot = false;
         others.form_past_names = false;
         others.form_owner = false;
         if (others.any() or @import("heading_offsets.zig").names(NameId.ofStatic(index))) {
@@ -249,8 +250,8 @@ const own_tells_in: [attribute_names.names.len]u64 = blk: {
 };
 
 /// Whether a change of the attribute `name`, in no namespace, of `element` can have a step of the name's - Element's
-/// own, or one installed for it (`installForAttribute`) - with anything to do beside the ID map and the quiet steps, in a
-/// document with the facts `seen`. One of the questions of a direct writer (Element's `tellsNobody`): a name whose steps are
+/// own, or one installed for it (`installForAttribute`) - with anything to do beside the ID map, the parent's slots and the
+/// quiet steps, in a document with the facts `seen`. One of the questions of a direct writer (Element's `tellsNobody`): a name whose steps are
 /// not known to be idle answers yes.
 pub inline fn mayTell(name: NameId, element: *const element_name.ElementName, seen: DocumentBits) bool {
     // A name of a Browser's own table has no step in no namespace (`Key.ofDynamic`).
@@ -857,11 +858,12 @@ test "a step that needs a fact of the document is skipped where the document has
     const none: DocumentBits = .{};
     const linked: DocumentBits = .{ .expect_links_seen = true };
     const forms: DocumentBits = .{ .form_owners_seen = true };
-    // Element's own: an ID's form steps where an owner is kept, a class's nowhere, a style's everywhere.
+    // Element's own: an ID's form steps where an owner is kept, a class's and a slot's nowhere, a style's everywhere.
     const html = &element_name.ElementName.initStatic(html_uri, "div");
     const other = &element_name.unnamed;
     try std.testing.expect(!mayTell(id, html, none) and mayTell(id, html, forms) and !mayTell(class, html, forms));
-    inline for (.{ "style", "slot", "name", "onclick", "aria-labelledby", "background", "form", "headingoffset", "headingreset" }) |name| {
+    try std.testing.expect(!mayTell(comptime attribute_names.comptimeLocalId("slot"), html, .{ .form_owners_seen = true, .shadow_trees_seen = true }));
+    inline for (.{ "style", "name", "onclick", "aria-labelledby", "background", "form", "headingoffset", "headingreset" }) |name| {
         try std.testing.expect(mayTell(comptime attribute_names.comptimeLocalId(name), html, none));
     }
     try std.testing.expect(!mayTell(comptime attribute_names.comptimeLocalId("disabled"), html, none));

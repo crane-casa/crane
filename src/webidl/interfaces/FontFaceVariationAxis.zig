@@ -123,7 +123,7 @@ pub const FontFaceVariationAxis = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(FontFaceVariationAxisImpl, "init") and @hasDecl(FontFaceVariationAxisImpl, "initOwn")) @compileError("FontFaceVariationAxisImpl defines both init and initOwn");
         if (comptime @hasDecl(FontFaceVariationAxisImpl, "init")) return FontFaceVariationAxisImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(FontFaceVariationAxisImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

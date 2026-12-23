@@ -112,7 +112,7 @@ pub const ByteLengthQueuingStrategy = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ByteLengthQueuingStrategyImpl, "init") and @hasDecl(ByteLengthQueuingStrategyImpl, "initOwn")) @compileError("ByteLengthQueuingStrategyImpl defines both init and initOwn");
         if (comptime @hasDecl(ByteLengthQueuingStrategyImpl, "init")) return ByteLengthQueuingStrategyImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ByteLengthQueuingStrategyImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -109,7 +109,7 @@ pub const AuthenticatorResponse = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(AuthenticatorResponseImpl, "init") and @hasDecl(AuthenticatorResponseImpl, "initOwn")) @compileError("AuthenticatorResponseImpl defines both init and initOwn");
         if (comptime @hasDecl(AuthenticatorResponseImpl, "init")) return AuthenticatorResponseImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(AuthenticatorResponseImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -610,11 +610,13 @@ pub const Server = struct {
 
     /// How often an abort the Browser's thread kept undecided - it found a
     /// microtask checkpoint running (BrowserHost.ScriptAbort.Decision.wait)
-    /// - is asked again, and for how long at most: past the checkpoint bound
+    /// - is asked again, and how often at most: past the checkpoint bound
     /// (ScriptAbort.microtask_bound_ns), after which a checkpoint still
-    /// running is aborted where it stands.
+    /// running is aborted where it stands. A number of times and no end in
+    /// time: on a host that holds this thread back they come later, and none
+    /// is left out.
     pub const abort_renew_ms: i64 = host_bridge.abort_renew_ms;
-    pub const abort_renew_for_ms: i64 = host_bridge.abort_renew_for_ms;
+    const abort_renewals: u32 = @intCast(@divTrunc(host_bridge.abort_renew_for_ms, host_bridge.abort_renew_ms));
 
     /// Devtools thread: an abort was just asked for `tab` of `context`
     /// (host_bridge.abortTabScript). Renew it every `abort_renew_ms` while
@@ -629,10 +631,10 @@ pub const Server = struct {
         const now = platform.monotonicMillis();
         for (self.abort_watches.items) |*w| {
             if (w.context != context or w.tab != tab) continue;
-            w.end_ms = now + abort_renew_for_ms;
+            w.left = abort_renewals;
             return;
         }
-        self.abort_watches.append(self.allocator, .{ .context = context, .tab = tab, .next_ms = now + abort_renew_ms, .end_ms = now + abort_renew_for_ms }) catch {};
+        self.abort_watches.append(self.allocator, .{ .context = context, .tab = tab, .next_ms = now + abort_renew_ms }) catch {};
     }
 
     fn checkAbortWatches(self: *Server) void {
@@ -650,10 +652,11 @@ pub const Server = struct {
                 i += 1;
                 continue;
             }
-            if (now >= w.end_ms or !host_bridge.renewTabAbort(w.context.side.host, w.tab)) {
+            if (w.left == 0 or !host_bridge.renewTabAbort(w.context.side.host, w.tab)) {
                 _ = self.abort_watches.swapRemove(i);
                 continue;
             }
+            w.left -= 1;
             w.next_ms = now + abort_renew_ms;
             i += 1;
         }
@@ -3595,12 +3598,12 @@ const CancelledTab = struct {
 
 /// A Page.navigate's wait on its tab's running script (Server.watchNavigate).
 /// An abort asked for `tab`, renewed every `Server.abort_renew_ms` from
-/// `next_ms` while undecided, until `end_ms`.
+/// `next_ms` while it is pending, `left` times more.
 const AbortWatch = struct {
     context: *targets.Context,
     tab: host_bridge.TabId,
     next_ms: i64,
-    end_ms: i64,
+    left: u32 = Server.abort_renewals,
 };
 
 const NavigateWatch = struct {

@@ -121,9 +121,10 @@ test "each body read settles in a task of its own, in the order of the calls" {
     try probe.onFreshThread(oneTaskEach);
 }
 
-/// The task is the object's relevant global's: a frame's is not run once the
-/// frame is gone, and frees what it holds - its error too, a value of the
-/// frame's realm. A page closed with reads waiting frees them.
+/// The task is the object's relevant global's, and an answer: it runs though
+/// the frame is gone, and gives an error of the frame's realm too (GitHub
+/// #156, docs/deviations.md; before, it was dropped with the frame, as HTML
+/// has it). A page closed with reads waiting frees them.
 fn endedRealms() !void {
     const page = try Page.open("<iframe></iframe>");
     defer page.close();
@@ -134,20 +135,20 @@ fn endedRealms() !void {
         \\const errored = new inner.ReadableStream({ start(c) { c.error(new inner.Error('gone')); } });
         \\new inner.Response('abc').text().then(...tell('frame text'));
         \\new inner.Response(errored).text().then(...tell('frame errored'));
-        \\// Borrowed: the task is the object's global's, not the function's.
+        \\// Borrowed: the task is the object's global's, not the function's, so a page that is left has its own.
         \\inner.Response.prototype.text.call(new Response('abc')).then(...tell('borrowed'));
         \\Response.prototype.text.call(new inner.Response('abc')).then(...tell('frame borrowed'));
         \\frame.remove();
         \\setTimeout(() => { globalThis.done = true; }, 5);
     );
     try finish(page);
-    try page.expect("log.join(', ')", "borrowed abc");
+    try page.expect("log.join(', ')", "frame text abc, frame errored Error, borrowed abc, frame borrowed abc");
     try page.run(
         \\globalThis.waiting = [new Response('abc').text(), new Response('{').json(), new Response(new ReadableStream({ start(c) { c.error({ page: globalThis }); } })).text()];
         \\waiting.forEach((p) => p.catch(() => {}));
     );
 }
 
-test "a frame's body reads end with the frame, and a closed page's are freed" {
+test "a removed frame's body reads are answered, and a closed page's are freed" {
     try probe.onFreshThread(endedRealms);
 }

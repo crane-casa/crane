@@ -248,6 +248,11 @@ pub const CloseWatcher = struct {
         return try CloseWatcherImpl.call_destroy(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_oncancel = event_handlers.directSetter("oncancel", @hasDecl(CloseWatcherImpl, "set_oncancel"));
+    pub const direct_set_onclose = event_handlers.directSetter("onclose", @hasDecl(CloseWatcherImpl, "set_onclose"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_oncancel", "set_onclose" };
 

@@ -253,6 +253,10 @@ pub const SpeechSynthesis = struct {
         return try SpeechSynthesisImpl.call_cancel(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onvoiceschanged = event_handlers.directSetter("onvoiceschanged", @hasDecl(SpeechSynthesisImpl, "set_onvoiceschanged"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onvoiceschanged"};
 

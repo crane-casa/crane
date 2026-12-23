@@ -76,6 +76,28 @@ pub const Entry = union(enum) {
             .custom => |c| c.important,
         };
     }
+
+    /// A declaration of transition-* or animation-* (the shorthands included: a
+    /// block stores a shorthand as its longhands).
+    pub fn animates(self: *const Entry) bool {
+        return switch (self.*) {
+            .typed => |d| animation_longhands[@backingInt(d.longhand)],
+            .unparsed => |u| namesAnimation(u.name),
+            .custom => false,
+        };
+    }
+};
+
+fn namesAnimation(name: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(name, "transition") or std.ascii.startsWithIgnoreCase(name, "animation");
+}
+
+/// `namesAnimation` of each longhand.
+const animation_longhands: [Longhand.count]bool = blk: {
+    @setEvalBranchQuota(100_000);
+    var out: [Longhand.count]bool = undefined;
+    for (&out, 0..) |*animates, i| animates.* = namesAnimation(@as(Longhand, @fromBackingInt(@intCast(i))).name());
+    break :blk out;
 };
 
 pub const DeclarationBlock = struct {
@@ -105,7 +127,7 @@ pub const DeclarationBlock = struct {
     /// directly (page descriptors, font faces, font requests, animation
     /// effect blocks) never writes an element's own block, the only blocks
     /// whose hash is read; Debug builds recompute every cached hash read.
-    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "setProperty", "setSupportedProperty", "setPlain", "setPlainSet", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
+    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "setProperty", "setSupportedProperty", "setPlain", "setPlainText", "setPlainSet", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
 
     pub const Kind = packed struct(u8) {
         /// Anchor Position 1 §6.4 limits position-try descriptors at every
@@ -115,7 +137,15 @@ pub const DeclarationBlock = struct {
         /// `entries` is the one place that the block's owner has beside it
         /// (`initIn`), no memory of `allocator`.
         in_place: bool = false,
-        _: u4 = 0,
+        /// Some entry since the block was empty last animates (`Entry.animates`):
+        /// asked at every write of an element's own block, few of which ever
+        /// had one.
+        animated: bool = false,
+        /// Some entry since then is of a logical property (`margin-inline-start`): what
+        /// a change of a declaration asks of all that stand behind it, a border's
+        /// seventeen of each other, begins with this (`mappingConflictAfter`).
+        logical: bool = false,
+        _: u2 = 0,
     };
 
     pub const Context = enum(u3) {
@@ -198,6 +228,8 @@ pub const DeclarationBlock = struct {
     fn append(self: *DeclarationBlock, entry: Entry) Allocator.Error!void {
         try self.makeRoom(1);
         self.entries.appendAssumeCapacity(entry);
+        if (entry.animates()) self.kind.animated = true;
+        if (entry == .typed and logical_longhands[@backingInt(entry.typed.longhand)]) self.kind.logical = true;
     }
 
     /// The list's memory, its entries freed or another's by now.
@@ -212,6 +244,8 @@ pub const DeclarationBlock = struct {
         self.contentChanged();
         for (self.entries.items) |*e| self.freeEntry(e);
         self.entries.clearRetainingCapacity();
+        self.kind.animated = false;
+        self.kind.logical = false;
         invariant.assert(self.custom_count == 0, @src());
     }
 
@@ -370,8 +404,13 @@ pub const DeclarationBlock = struct {
             const value = try properties.parseLonghandDeclaration(options, property.longhand, value_text) orelse return;
             return self.putParsed(property.longhand, value, important);
         }
-        if (plain_values.readSet(property.shorthand, value_text)) |set| {
-            for (property.shorthand.longhands(), 0..) |l, i| try self.putParsed(l, .{ .value = set.valueAt(l, i) }, important);
+        if (try plain_values.readSet(self.allocator, property.shorthand, value_text)) |set| {
+            defer set.release();
+            for (property.shorthand.longhands(), 0..) |l, i| {
+                const value = set.valueAt(l, i);
+                if (set.counted != 0) value.retain();
+                try self.putParsed(l, .{ .value = value }, important);
+            }
             return;
         }
         var assignments: std.ArrayList(Assignment) = .empty;
@@ -698,7 +737,10 @@ pub const DeclarationBlock = struct {
             const value = try properties.parseLonghandDeclaration(eof_options, property.longhand, value_text) orelse return false;
             return self.setDeclaration(property.longhand, value, important);
         }
-        if (plain_values.readSet(property.shorthand, value_text)) |set| return self.setPlainSet(property.shorthand, &set, important);
+        if (!options.leavesToGrammar(value_text)) if (try plain_values.readSet(self.allocator, property.shorthand, value_text)) |set| {
+            defer set.release();
+            return self.setPlainSet(property.shorthand, &set, important);
+        };
         var assignments: std.ArrayList(Assignment) = .empty;
         defer assignments.deinit(self.allocator);
         if (!try properties.parseDeclaration(eof_options, property, value_text, &assignments)) return false;
@@ -722,9 +764,33 @@ pub const DeclarationBlock = struct {
         return self.setDeclaration(l, .{ .value = value }, false);
     }
 
+    /// `setSupportedProperty` of the longhand `l` to `value_text`, with no importance,
+    /// when that is read at one look (plain_values.readOver), written over the value
+    /// that is there where that can be: whether it changed the block. Null, and nothing
+    /// is done, for a text that the grammar is to read. An element's own block.
+    pub fn setPlainText(self: *DeclarationBlock, l: Longhand, value_text: []const u8) Allocator.Error!?bool {
+        invariant.assert(self.kind.context == .style, @src());
+        const found = self.indexOf(l);
+        const was: ?values.Value = if (found) |i| was: {
+            // One that is to stand behind another from here on is a new one there.
+            if (self.mappingConflictAfter(l, i)) break :was null;
+            const declaration = &self.entries.items[i].typed;
+            break :was if (!declaration.important and declaration.value == .value) declaration.value.value else null;
+        } else null;
+        switch (try plain_values.readOver(self.allocator, l, value_text, was) orelse return null) {
+            .new => |value| return try self.setFound(found, l, .{ .value = value }, false),
+            .same => return false,
+            // Its place in the block is what it was.
+            .written => {
+                self.contentChanged();
+                return true;
+            },
+        }
+    }
+
     /// `setSupportedProperty` of the shorthand `s`, which this block allows, and
     /// whose longhands' values were read at one look (`plain_values.readSet`): from
-    /// its step 6.
+    /// its step 6. The set stays the caller's.
     pub fn setPlainSet(self: *DeclarationBlock, s: Shorthand, set: *const plain_values.Set, important: bool) Allocator.Error!bool {
         const longhands = s.longhands();
         if (self.indexOf(longhands[0]) == null) try self.makeRoom(longhands.len);
@@ -734,7 +800,9 @@ pub const DeclarationBlock = struct {
         for (longhands, 0..) |l, i| {
             const entries = self.entries.items;
             const found = if (next < entries.len and entries[next] == .typed and entries[next].typed.longhand == l) next else self.indexOf(l);
-            if (try self.setFound(found, l, .{ .value = set.valueAt(l, i) }, important)) changed = true;
+            const value = set.valueAt(l, i);
+            if (set.counted != 0) value.retain();
+            if (try self.setFound(found, l, .{ .value = value }, important)) changed = true;
             next = if (found) |index| index + 1 else 0;
         }
         return changed;
@@ -819,7 +887,7 @@ pub const DeclarationBlock = struct {
             const needs_append = self.mappingConflictAfter(l, i);
             const existing = &self.entries.items[i].typed;
             if (!needs_append) {
-                if (existing.important == important and assignedEql(existing.value, value)) {
+                if (existing.important == important and assignedEql(&existing.value, &value)) {
                     value.release();
                     return false;
                 }
@@ -839,7 +907,12 @@ pub const DeclarationBlock = struct {
         return true;
     }
 
-    fn mappingConflictAfter(self: *const DeclarationBlock, l: Longhand, index: usize) bool {
+    inline fn mappingConflictAfter(self: *const DeclarationBlock, l: Longhand, index: usize) bool {
+        // Every mapping is the same, `l`'s among them, while no entry is of a logical one.
+        return self.kind.logical and self.conflictAfter(l, index);
+    }
+
+    noinline fn conflictAfter(self: *const DeclarationBlock, l: Longhand, index: usize) bool {
         const after = self.entries.items[index + 1 ..];
         if (after.len == 0) return false;
         const group = logical_groups[@backingInt(l)] orelse return false;
@@ -937,6 +1010,8 @@ pub const DeclarationBlock = struct {
         self.freeEntries();
         self.entries = parsed.entries;
         self.custom_count = parsed.custom_count;
+        self.kind.animated = parsed.kind.animated;
+        self.kind.logical = parsed.kind.logical;
         parsed.entries = .empty;
         parsed.custom_count = 0;
     }
@@ -1178,7 +1253,7 @@ pub const DeclarationBlock = struct {
     /// the entry as it was. `allocator` owns the copy (deinit releases it).
     pub fn snapshot(self: *const DeclarationBlock, allocator: Allocator) Allocator.Error!DeclarationBlock {
         var copy = DeclarationBlock.init(allocator);
-        copy.kind.context = self.kind.context;
+        copy.kind = .{ .context = self.kind.context, .animated = self.kind.animated, .logical = self.kind.logical };
         copy.content_hash = self.content_hash;
         try copy.entries.ensureTotalCapacity(allocator, self.entries.items.len);
         for (self.entries.items) |e| switch (e) {
@@ -1361,6 +1436,14 @@ const logical_groups: [Longhand.count]?properties.Logical.Group = blk: {
     break :blk groups;
 };
 
+/// Whether each longhand is one of a flow-relative mapping (`DeclarationBlock.Kind.logical`).
+const logical_longhands: [Longhand.count]bool = blk: {
+    @setEvalBranchQuota(100_000);
+    var out: [Longhand.count]bool = undefined;
+    for (&out, 0..) |*logical, i| logical.* = @as(Longhand, @fromBackingInt(@intCast(i))).logical() != null;
+    break :blk out;
+};
+
 fn logicalGroup(comptime l: Longhand) ?properties.Logical.Group {
     if (l.logical()) |lg| return lg.group;
     switch (l) {
@@ -1518,10 +1601,14 @@ fn samePending(a: *const pending_values.Pending, b: *const pending_values.Pendin
     return true;
 }
 
-fn assignedEql(a: Assigned, b: Assigned) bool {
-    return switch (a) {
-        .css_wide => |k| b == .css_wide and b.css_wide == k,
-        .value => |v| b == .value and v.eql(b.value) and (v.holdsNothing() or v.resourcesEql(b.value)),
+inline fn assignedEql(a: *const Assigned, b: *const Assigned) bool {
+    if (a.* != .value or b.* != .value) return a.* == .css_wide and b.* == .css_wide and a.css_wide == b.css_wide;
+    // Nearly every one that is written is a word, a length or a number.
+    return switch (a.value) {
+        .keyword => |k| b.value == .keyword and k == b.value.keyword,
+        .length => |l| b.value == .length and l.value == b.value.length.value and l.unit == b.value.length.unit,
+        .number => |n| b.value == .number and n == b.value.number,
+        else => a.value.eql(b.value) and (a.value.holdsNothing() or a.value.resourcesEql(b.value)),
     };
 }
 
@@ -1547,6 +1634,109 @@ fn expectValue(block: *const DeclarationBlock, property: []const u8, expected: [
     defer out.deinit(testing.allocator);
     try block.getPropertyValue(property, &out);
     try testing.expectEqualStrings(expected, out.items);
+}
+
+test "a value is written over where it stands, unless somebody else has it or it has another form" {
+    for ([_]struct { Longhand, []const u8, [3][]const u8, []const u8 }{
+        .{ .transform, "transform", .{ "translate(1px, 2px) scale(2)", "translate(3px, 50%) scale(1.5)", "translate(0px, 0px) scale(1)" }, "rotate(1deg)" },
+        .{ .translate, "translate", .{ "1px 2px", "3px", "0px 4px 5px" }, "none" },
+        .{ .rotate, "rotate", .{ "1deg", "2.5deg", "-3deg" }, "none" },
+        .{ .scale, "scale", .{ "1.5", "2 3", "4" }, "none" },
+        .{ .left, "left", .{ "calc(100% - 10px)", "calc(50% + 2.5px)", "calc(0% + 1px)" }, "calc(100% - 1em)" },
+        .{ .width, "width", .{ "calc(4px)", "calc(5px)", "calc(0px)" }, "4px" },
+    }) |row| {
+        const l, const name, const texts, const other = row;
+        errdefer std.debug.print("{s}\n", .{name});
+        var counting: testing.FailingAllocator = .init(testing.allocator, .{});
+        const allocator = counting.allocator();
+        var block = DeclarationBlock.init(allocator);
+        defer block.deinit();
+        try testing.expectEqual(true, try block.setPlainText(l, texts[0]));
+        const before = counting.allocations;
+        try testing.expectEqual(true, try block.setPlainText(l, texts[1]));
+        // The value it has is no change.
+        try testing.expectEqual(false, try block.setPlainText(l, texts[1]));
+        try testing.expectEqual(before, counting.allocations);
+        try expectValue(&block, name, texts[1]);
+        // Another block has it too, as a cache of matched declarations does.
+        var other_block = try block.snapshot(allocator);
+        defer other_block.deinit();
+        const shared = counting.allocations;
+        try testing.expectEqual(true, try block.setPlainText(l, texts[2]));
+        try testing.expectEqual(shared + 1, counting.allocations);
+        try expectValue(&block, name, texts[2]);
+        try expectValue(&other_block, name, texts[1]);
+        const alone = counting.allocations;
+        try testing.expectEqual(true, try other_block.setPlainText(l, texts[0]));
+        try testing.expectEqual(alone, counting.allocations);
+        // One of another form, and one with importance, are let go.
+        try testing.expectEqual(true, try block.setPlainText(l, other));
+        try expectValue(&block, name, other);
+        try testing.expect(try block.setProperty(.{ .allocator = allocator }, name, texts[0], "important"));
+        try testing.expectEqual(true, try block.setPlainText(l, texts[0]));
+        try testing.expect(!block.getPropertyPriority(name));
+        try expectValue(&block, name, texts[0]);
+    }
+}
+
+test "a block says that a declaration of it animates, or is of a logical property, until it is empty again" {
+    for ([_]struct { []const u8, bool, bool }{
+        .{ "color: red; left: calc(1px + 1em)", false, false },
+        .{ "transition: opacity 1s", true, false },
+        .{ "color: red; animation-name: a", true, false },
+        .{ "transition-duration: 1s", true, false },
+        .{ "all: initial", true, true },
+        .{ "--transition: 1s", false, false },
+        .{ "margin-inline: 1px", false, true },
+        .{ "margin-left: 1px; block-size: 2px", false, true },
+        .{ "margin: 1px; width: 2px", false, false },
+        .{ "", false, false },
+    }) |row| for ([_][]const u8{ "", "color: red", "transition: none; inset-inline: 0" }) |before| {
+        errdefer std.debug.print("{s} after {s}\n", .{ row[0], before });
+        var block = DeclarationBlock.init(testing.allocator);
+        defer block.deinit();
+        try block.setCssText(testOptions(), before);
+        try block.setCssText(testOptions(), row[0]);
+        var copy = try block.snapshot(testing.allocator);
+        defer copy.deinit();
+        for ([_]*const DeclarationBlock{ &block, &copy }) |each| {
+            try testing.expectEqual(row[1], each.kind.animated);
+            try testing.expectEqual(row[2], each.kind.logical);
+            for (each.entries.items) |*entry| if (entry.animates()) try testing.expect(each.kind.animated);
+        }
+        _ = try block.setProperty(testOptions(), "transition-property", "left", "");
+        _ = try block.setProperty(testOptions(), "margin-inline-start", "5px", "");
+        try testing.expect(block.kind.animated and block.kind.logical);
+        block.clear();
+        try testing.expect(!block.kind.animated and !block.kind.logical);
+    };
+}
+
+test "a change of a declaration that a logical one follows is put behind it" {
+    var block = DeclarationBlock.init(testing.allocator);
+    defer block.deinit();
+    const Change = struct { []const u8, []const u8, []const u8 };
+    for ([_]Change{
+        .{ "margin-left", "1px", "margin-left: 1px;" },
+        .{ "margin-left", "2px", "margin-left: 2px;" },
+        .{ "margin-inline-start", "3px", "margin-left: 2px; margin-inline-start: 3px;" },
+        .{ "margin-left", "4px", "margin-inline-start: 3px; margin-left: 4px;" },
+        .{ "margin-left", "5px", "margin-inline-start: 3px; margin-left: 5px;" },
+        .{ "margin-inline-start", "6px", "margin-left: 5px; margin-inline-start: 6px;" },
+        // Of another group: it stays where it is.
+        .{ "padding-left", "1px", "margin-left: 5px; margin-inline-start: 6px; padding-left: 1px;" },
+        .{ "margin-inline-start", "7px", "margin-left: 5px; margin-inline-start: 7px; padding-left: 1px;" },
+        // One that would be written over where it stands moves too.
+        .{ "margin-left", "calc(1px + 1em)", "margin-inline-start: 7px; padding-left: 1px; margin-left: calc(1em + 1px);" },
+        .{ "margin-left", "calc(2px + 1em)", "margin-inline-start: 7px; padding-left: 1px; margin-left: calc(1em + 2px);" },
+        .{ "margin-inline-start", "calc(3px + 1em)", "padding-left: 1px; margin-left: calc(1em + 2px); margin-inline-start: calc(1em + 3px);" },
+        .{ "margin-left", "calc(2px + 1em)", "padding-left: 1px; margin-inline-start: calc(1em + 3px); margin-left: calc(1em + 2px);" },
+    }) |change| {
+        errdefer std.debug.print("{s}: {s}\n", .{ change[0], change[1] });
+        const l = properties.lookup(change[0]).?.longhand;
+        try testing.expectEqual(true, try block.setPlainText(l, change[1]));
+        try expectCssText(&block, change[2]);
+    }
 }
 
 test "parse: invalid declarations dropped, duplicates keep the last, important wins" {

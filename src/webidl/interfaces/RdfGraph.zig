@@ -114,7 +114,7 @@ pub const RdfGraph = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RdfGraphImpl, "init") and @hasDecl(RdfGraphImpl, "initOwn")) @compileError("RdfGraphImpl defines both init and initOwn");
         if (comptime @hasDecl(RdfGraphImpl, "init")) return RdfGraphImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RdfGraphImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

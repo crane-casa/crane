@@ -366,14 +366,17 @@ pub fn blockBytesFor(n: u32) usize {
 /// that has nothing else rare. Readers take the holder by value; writers pass
 /// its address, and a write that makes or moves the block updates it.
 pub const Holder = extern struct {
-    /// The block's address and `has_block`; without that bit the lone hold's
-    /// address, null for none. A pointer, null in a new element, and no number:
-    /// a document makes most of its elements as copies of one, and only of a type
-    /// whose fields say so of themselves (prepared_elements.nullsOf).
+    /// The block's address, or with `lone` the hold's; null for neither. A pointer,
+    /// null in a new element, and no number: a document makes most of its elements as
+    /// copies of one, and only of a type whose fields say so of themselves
+    /// (prepared_elements.nullsOf).
     word: ?*align(1) anyopaque = null,
 
-    /// Clear in a hold's address: a hold is aligned to a word at the least.
-    const has_block: usize = 1;
+    /// The word's sign: set beside a hold's address, and clear in a block's, as it is in
+    /// every address of a process. So one question tells a block from a hold and from
+    /// nothing, is the word more than 0, where the child count of a parent, the `children`
+    /// of an element and its listeners are each read through it.
+    const lone: usize = 1 << (@bitSizeOf(usize) - 1);
 
     /// Whether the element has nothing rare: no block, and no hold.
     pub inline fn isEmpty(self: Holder) bool {
@@ -386,17 +389,20 @@ pub const Holder = extern struct {
 
     /// The block, or null.
     pub inline fn block(self: Holder) ?*Block {
-        if (self.address() & has_block == 0) return null;
-        return @ptrFromInt(self.address() - has_block);
+        if (@as(isize, @bitCast(self.address())) <= 0) return null;
+        // Read as what `setBlock` wrote: a cast would ask its alignment each time.
+        const Word = extern union { word: ?*align(1) anyopaque, block: ?*Block };
+        return (Word{ .word = self.word }).block;
     }
 
     /// `style_object`'s hold of an element with no block, or null.
     inline fn loneHold(self: Holder) ?*anyopaque {
-        return if (self.address() & has_block == 0) self.word else null;
+        return if (@as(isize, @bitCast(self.address())) < 0) @ptrFromInt(self.address() - lone) else null;
     }
 
     fn setBlock(self: *Holder, b: *Block) void {
-        self.word = @ptrFromInt(@intFromPtr(b) | has_block);
+        invariant.assert(@intFromPtr(b) & lone == 0, @src());
+        self.word = b;
     }
 
     /// The block's bytes as its allocator was asked for them; 0 for none.
@@ -589,8 +595,8 @@ fn write(ctx: Context, holder: *Holder, comptime fields: []const Field, values: 
 /// `hold`, or 0, is `style_object`'s of a holder with no block.
 fn putLoneHold(holder: *Holder, hold: Slot) void {
     const word: usize = @intCast(hold);
-    invariant.assert(word & Holder.has_block == 0 and holder.block() == null, @src());
-    holder.word = @ptrFromInt(word);
+    invariant.assert(word & Holder.lone == 0 and holder.block() == null, @src());
+    holder.word = if (word == 0) null else @ptrFromInt(word | Holder.lone);
 }
 
 fn freeBlock(ctx: Context, b: *Block) void {
@@ -1010,6 +1016,26 @@ pub fn destroy(ctx: Context, holder: *Holder) void {
 pub inline fn isSpent(holder: Holder) bool {
     if (holder.block() != null) return false;
     return (engine.TracedHold{ .handle = holder.loneHold() }).isEmpty();
+}
+
+/// The block of an element that has a shadow root and nothing else beside it.
+const host_alone: u64 = @bitCast(Block.Head{ .present = bit(.shadow_root) | bit(.shadow_root_generation) });
+
+/// Whether `holder` is a shadow host's whose shadow root is all it holds.
+pub inline fn holdsShadowRootAlone(holder: Holder) bool {
+    const b = holder.block() orelse return false;
+    return @as(u64, @bitCast(b.head)) == host_alone;
+}
+
+/// The shadow root of a host went before the host (dom.plain_teardown Slice.freeShadowRoot): its place reads as never set,
+/// and the block goes when it held nothing else, which leaves the host an element like another.
+pub fn shadowRootGone(ctx: Context, holder: *Holder) void {
+    const alone = holdsShadowRootAlone(holder.*);
+    keptClear(holder, .shadow_root);
+    if (!alone) return;
+    const b = holder.block().?;
+    holder.* = .{};
+    freeBlock(ctx, b);
 }
 
 /// What the node-level fields hold of their Browser's DOM memory in blocks

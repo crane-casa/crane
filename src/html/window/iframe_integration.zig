@@ -89,10 +89,9 @@ pub const NavigateRequest = struct {
     /// A "browser UI" navigation's request referrer, a URL (a host's: CDP
     /// Page.navigate `referrer`); with `referrer_policy`. BORROWED.
     referrer_url: ?[]const u8 = null,
-    /// Where the navigation ID of the cross-document navigation started is
-    /// written, when one started (the navigation observer's navigation_id).
-    /// BORROWED for the call.
-    started_navigation_id: ?*u64 = null,
+    /// Where what came of the navigation is written: left as it was when
+    /// nothing did. BORROWED for the call.
+    outcome: ?*navigate_steps.Outcome = null,
     /// A "browser UI" navigation's page transition, as the host names it
     /// for the browser's record of the history step (CDP Page.navigate's
     /// transitionType; joint_history.NavigationEntryRecord, user agent data

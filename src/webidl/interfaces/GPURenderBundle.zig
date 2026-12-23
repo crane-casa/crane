@@ -117,7 +117,7 @@ pub const GPURenderBundle = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPURenderBundleImpl, "init") and @hasDecl(GPURenderBundleImpl, "initOwn")) @compileError("GPURenderBundleImpl defines both init and initOwn");
         if (comptime @hasDecl(GPURenderBundleImpl, "init")) return GPURenderBundleImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPURenderBundleImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -525,11 +525,11 @@ test "a removed node freed by the read: its boxes still go - by the id kept, or 
 }
 
 test "a details element's first summary removed with no box leaves its place to the next summary, and the last one's to the user agent's line (GitHub #713)" {
-    for ([_]bool{ false, true }) |freed| {
+    for ([_]LayoutStyle{ test_tree.block(), test_tree.contents() }) |of| for ([_]bool{ false, true }) |freed| {
         var f = try Fixture.init();
         defer f.deinit();
         _, const body = try test_tree.page(&f.tree);
-        var style = test_tree.block();
+        var style = of;
         style.line_height = .{ .kind = .length, .value = 18 };
         style.details = true;
         const details = try f.tree.element(body, "details", style);
@@ -553,12 +553,14 @@ test "a details element's first summary removed with no box leaves its place to 
         f.tree.at(next).style = test_tree.contents();
         try f.tree.insertBefore(body, next, after);
         f.inserted(body, next);
+        f.restyled(next);
         try f.expectWhole();
         f.tree.remove(next);
         f.removed(body, next);
         f.tree.at(next).style = test_tree.none();
         try f.tree.insertBefore(details, next, 0);
         f.inserted(details, next);
+        f.restyled(next);
         try f.expectWhole();
         try testing.expectEqual(@as(f64, 0), (try f.rect(after)).y);
         f.tree.remove(next);
@@ -567,7 +569,7 @@ test "a details element's first summary removed with no box leaves its place to 
         try f.expectWhole();
         try testing.expectEqual(@as(f64, 18), (try f.rect(after)).y);
         try testing.expectEqual(full, f.layout.full_passes);
-    }
+    };
 }
 
 test "a display: contents element removed with no box regenerates the level it was generated into, found by that level's node - never by a box index another box has taken since" {
@@ -1821,7 +1823,8 @@ const Fuzz = struct {
     /// their contents, and now and then a box is asked for that has none for
     /// being skipped; 10: the boxes of 8, of which a third clip or scroll, by
     /// the axis, and a third are lower than what is in them; 11: and a third
-    /// are right-to-left; 12: all of 9 and 11).
+    /// are right-to-left; 12: all of 9 and 11; 14: the positioned boxes have
+    /// insets on any side, automatic margins and sizes).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -1957,6 +1960,18 @@ const Fuzz = struct {
         if (r.uintLessThan(u8, 16) == 0) s.margin_trim_block_end = true;
         if (self.version < 11) return s;
         if (r.uintLessThan(u8, 3) == 0) s.direction = .rtl;
+        if (self.version < 14) return s;
+        if (s.position == .absolute or s.position == .fixed) {
+            for (&s.inset) |*inset| if (r.boolean()) {
+                const value: f64 = @floatFromInt(r.uintLessThan(u32, 60));
+                inset.* = if (r.boolean()) LayoutLength.fixed(value) else LayoutLength.percentage(value);
+            };
+            for (&s.margin) |*margin| if (r.boolean()) {
+                margin.* = if (r.boolean()) .{} else LayoutLength.percentage(@floatFromInt(r.uintLessThan(u32, 20)));
+            };
+            if (r.boolean()) s.width = .{};
+            if (r.boolean()) s.height = .{};
+        }
         return s;
     }
 
@@ -2286,6 +2301,11 @@ test "a fuzz round that once differed (version 12): in a document with right-to-
 test "fuzz (version 12): boxes that scroll, clip and are right-to-left, with details, summaries and contents that are skipped in and around them (GitHub #713, #839, #895)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x839713);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 12);
+}
+
+test "fuzz (version 14): absolutely positioned boxes that fill their insets, take their size from what they hold, or are centred by automatic margins, in boxes whose size changes (GitHub #980)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x980);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 14);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both
