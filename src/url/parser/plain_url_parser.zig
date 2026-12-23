@@ -34,6 +34,7 @@
 //! tests/url/bind621_plain_urls_test.zig over generated inputs and WPT's own.
 
 const std = @import("std");
+const invariant = @import("invariant");
 const url_record = @import("url_record");
 const URLRecord = url_record.URLRecord;
 const path = @import("path");
@@ -552,8 +553,9 @@ const Reading = struct {
     inline fn asWritten(self: *const Reading, of: Of, base: ?*const URLRecord) url_record.Written {
         const input = self.input;
         // `read` says `.base` and `.scheme` of what it had one for.
+        const no_base = "a URL was read against a base URL that nobody gave";
         if (of == .base) {
-            const from = base orelse unreachable;
+            const from = base orelse invariant.fail(@src(), no_base);
             const kept = self.keptOf(from);
             const past = kept + @intFromBool(self.has_path);
             var at = from.at;
@@ -576,7 +578,7 @@ const Reading = struct {
         const domain = past + self.domain;
         const authority_end = past + self.authority_end;
         return .{
-            .head = if (of == .scheme) (base orelse unreachable).text[0..past] else "",
+            .head = if (of == .scheme) (base orelse invariant.fail(@src(), no_base)).text[0..past] else "",
             .tail = input,
             .at = .{
                 .after_scheme = @intCast(after_scheme),
