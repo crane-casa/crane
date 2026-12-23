@@ -188,7 +188,7 @@ pub const Fixture = struct {
 fn dumpContentEnds(tree: *root.box_tree.Tree) void {
     for (tree.content_ends.keys(), tree.content_ends.values()) |index, end| {
         const box = tree.get(index);
-        std.debug.print("  box {d}, node {d}, {s}{s}, {d}x{d}, laid out {}: its content ends at {d}\n", .{ index, box.node.id, @tagName(box.kind), if (box.flags.promoted) " (an inline box)" else if (box.flags.free) " (free)" else "", box.width, box.height, box.flags.laid_out, end });
+        std.debug.print("  box {d}, node {d}, {s}{s}, {d}x{d}, laid out {}: its content ends at {d}\n", .{ index, box.node.id, @tagName(box.kind), if (box.flags.free) " (free)" else "", box.width, box.height, box.flags.laid_out, end });
     }
 }
 

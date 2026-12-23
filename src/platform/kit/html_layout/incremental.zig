@@ -414,11 +414,14 @@ const Pass = struct {
         const parent_box = tree.get(p);
         if (parent_box.node_kind == .text) return;
         // A replaced element's children, a hidden content's, a customizable
-        // select's, a details element's, a block-in-inline's: the level as before.
-        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.style.details or parent_box.flags.promoted)
+        // select's, a details element's: the level as before.
+        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.content_visibility_hidden or parent_box.style.base_select or parent_box.style.details)
             return self.regenerateLevel(p, true);
-        const level_block = parent_box.flags.level_block;
-        const level_inline = parent_box.flags.level_inline;
+        // An inline box has blocks and lines beside each other as they are:
+        // no anonymous blocks to move, and none whose white space goes.
+        const wraps = parent_box.kind != .inline_box;
+        const level_block = wraps and parent_box.flags.level_block;
+        const level_inline = wraps and parent_box.flags.level_inline;
         // What box it makes: none, a block-level one or an inline-level one,
         // in flow or not.
         var block_level = false;
@@ -447,9 +450,8 @@ const Pass = struct {
         if (level_block and level_inline) return self.regenerateLevel(p, true);
         if (in_flow) {
             if (block_level) {
-                // Its inline content would be wrapped, or an inline box
-                // would hold a block (block-in-inline).
-                if (level_inline or parent_box.kind == .inline_box) return self.regenerateLevel(p, true);
+                // Its inline content would be wrapped.
+                if (level_inline) return self.regenerateLevel(p, true);
             } else if (level_block) {
                 // An anonymous block around it, and the white space beside it.
                 return self.regenerateLevel(p, true);
@@ -488,9 +490,6 @@ const Pass = struct {
             tree.linkAfter(p, anchor, made);
         }
         try builder.fixup(made);
-        // An inline box that holds a block is laid out as one: its level's
-        // inline runs are wrapped.
-        if (tree.get(made).isBlockLevel() != block_level) return self.regenerateLevel(p, true);
         if (in_flow) {
             if (block_level) tree.get(p).flags.level_block = true else tree.get(p).flags.level_inline = true;
         }
@@ -544,10 +543,10 @@ const Pass = struct {
             if (level == none) return error.Whole;
             return self.regenerateLevel(level, true);
         }
-        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.base_select or parent_box.style.details or parent_box.flags.promoted)
+        if (parent_box.node_kind != .element or parent_box.replaced != .no or parent_box.style.base_select or parent_box.style.details)
             return self.regenerateLevel(up, true);
         const box = tree.get(index);
-        if (box.inFlow() and box.isBlockLevel()) {
+        if (box.inFlow() and box.isBlockLevel() and parent_box.kind != .inline_box) {
             // Between anonymous blocks, which merge; or the last block,
             // whose going gives the white space beside it boxes.
             if (parent_box.flags.level_inline or !self.otherBlock(up, index)) return self.regenerateLevel(up, true);
@@ -1202,9 +1201,7 @@ const Pass = struct {
     /// Generate the children of element (or pseudo-element) box `index`
     /// again from the source: the element boxes it had linked again as they
     /// are when `reuse` (but the `remade`), every other box made again, the old
-    /// ones freed; then its anonymous blocks, and `index` laid out again. A
-    /// box whose kind this moves (an inline box that holds a block now, or
-    /// no longer) has its own level generated again.
+    /// ones freed; then its anonymous blocks, and `index` laid out again.
     fn regenerateLevel(self: *Pass, index: Index, reuse: bool) Error!void {
         const tree = self.tree;
         const allocator = self.allocator;
@@ -1317,12 +1314,12 @@ const Pass = struct {
         if (can_reuse) {
             for (offered.made.items) |child| try builder.fixup(child);
             var inner = std.mem.reverseIterator(offered.inner.items);
-            while (inner.next()) |box_of_contents| _ = try builder.fixupLevel(box_of_contents);
+            while (inner.next()) |box_of_contents| try builder.fixupLevel(box_of_contents);
         } else {
             var it = tree.children(index);
             while (it.next()) |child| try builder.fixup(child);
         }
-        const moved = try builder.fixupLevel(index);
+        try builder.fixupLevel(index);
         try self.generated.put(self.scratch, node.id, {});
         // A linked box in another parent (a new anonymous block, or none
         // now) reads another parent: laid out again.
@@ -1330,12 +1327,6 @@ const Pass = struct {
             if (entry.linked and tree.get(entry.box).parent != entry.parent) tree.get(entry.box).flags.needs_layout = true;
         }
         try self.markLayout(index);
-        if (moved) {
-            if (index == tree.root) return error.Whole;
-            const up = self.levelParent(index);
-            if (up == none) return error.Whole;
-            try self.regenerateLevel(up, true);
-        }
     }
 
     // ------------------------------------------------------------------

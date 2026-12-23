@@ -76,7 +76,15 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
     const box = tree.get(index);
     const parent = offsetParent(tree, index);
     var offset: Rect = .{ .width = box.width, .height = box.height };
-    const x, const y = tree.absolute(index);
+    var x, var y = tree.absolute(index);
+    // An inline box is where its first line has it, though a later one begins
+    // further left (offsetLeft step 3: "the first CSS layout box associated
+    // with the element"); it is as large as its lines together.
+    if (box.fragment_count > 1) {
+        const first = tree.fragmentsOf(box)[0];
+        x += first.x - box.x;
+        y += first.y - box.y;
+    }
     if (box.html_role == .body) {
         // offsetTop and offsetLeft step 1: zero for the body.
     } else if (parent) |p| {
@@ -148,7 +156,7 @@ pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
 pub fn usedBox(tree: *const Tree, frame: Frame, index: Index) platform.UsedBox {
     const box = tree.get(index);
     const style = box.style;
-    const inline_box = isInline(box) or box.kind == .line_break or box.flags.promoted;
+    const inline_box = isInline(box) or box.kind == .line_break;
     const around = basisOf(tree, frame.viewport, index);
     const content = contentBox(box);
     // A margin has no effect on the boxes in a table (CSS 2 8.3).
@@ -182,7 +190,7 @@ fn basisOf(tree: *const Tree, viewport: platform.Size, index: Index) Basis {
     if (around == box_tree.none) return .{ .width = viewport.width, .height = viewport.height };
     const container = tree.get(around);
     const content = contentBox(container);
-    const definite: ?f64 = if (container.kind == .anonymous_block or container.flags.promoted)
+    const definite: ?f64 = if (container.kind == .anonymous_block)
         given(container.cache.height)
     else if (!style_mod.isAuto(container.style.height, given(container.cache.height)) or (container.out_of_flow.isPositioned() and fillsDown(container)))
         content.height
@@ -465,7 +473,7 @@ fn flatReach(tree: *const Tree, index: Index) Reach {
 /// floated.
 inline fn isFlat(box: *const Box) bool {
     if (hasArea(box) or !box.isBlockLevel()) return false;
-    return !box.out_of_flow.isPositioned() and !box.flags.promoted;
+    return !box.out_of_flow.isPositioned();
 }
 
 /// Where the positions of `box`'s children are from, from its border box's
@@ -638,7 +646,6 @@ fn escapedLeft(tree: *const Tree, index: Index, up: Held) f64 {
 fn ownLeft(tree: *const Tree, index: Index, contents: f64) f64 {
     const box = tree.get(index);
     const in_left = if (letsAllOut(box.style)) contents else clippedLeft(tree, index, contents);
-    if (box.flags.promoted) return in_left;
     if (in_left == no_left and !hasArea(box)) return no_left;
     return @min(0, in_left);
 }
@@ -661,7 +668,7 @@ fn inFlowLeft(tree: *const Tree, box: *const Box, contents: f64) f64 {
         .line_break => no_left,
         .atomic_inline => if (box.margin[left] + box.width + box.margin[right] > 0) -box.margin[left] else no_left,
         .inline_box => if (hasArea(box)) @min(inlineStart(tree, box), contents) else contents,
-        .block, .anonymous_block => if (box.flags.promoted) contents else no_left,
+        .block, .anonymous_block => no_left,
     };
 }
 
@@ -682,7 +689,6 @@ fn flowEndLeft(tree: *const Tree, container: *const Box, child: Index) f64 {
         .no => {},
     }
     if (box.isInlineLevel()) return lineStart(tree, child);
-    if (box.flags.promoted) return 0;
     const border = container.border();
     const room = container.width - border[left] - border[right] - container.padding[left] - container.padding[right];
     return -style_mod.resolveOr(box.style.margin[left], room, 0);
@@ -776,24 +782,19 @@ fn escaped(tree: *Tree, index: Index, up: Held) Reach {
 /// (`clippedContents`).
 /// "Border boxes with zero area do not affect the scrollable overflow
 /// area", but the overflow of what is in them does, and the box's own edges
-/// with it, as in Chrome, Firefox and Safari. An inline box laid out as a
-/// block, for the block it holds, has no box there itself: the block is a
-/// sibling of the anonymous boxes around the inline box's pieces (CSS 2
-/// 9.2.1.1).
+/// with it, as in Chrome, Firefox and Safari.
 inline fn reach(tree: *const Tree, index: Index, contents: Reach) Reach {
     const box = tree.get(index);
     const in_right, const in_bottom = if (letsAllOut(box.style)) contents else clippedContents(tree, index, contents);
     const holds = in_right != nothing and in_bottom != nothing;
-    if (box.flags.promoted) return if (holds) .{ in_right, in_bottom } else nowhere;
     if (!holds and !hasArea(box)) return nowhere;
     return .{ @max(box.width, in_right), @max(box.height, in_bottom) };
 }
 
 /// Whether `overflow` applies to `box`: to "block containers, flex containers,
-/// and grid containers" (CSS Overflow 3 3.1), so to no text and no inline box,
-/// one that is laid out as a block for the block it holds neither.
+/// and grid containers" (CSS Overflow 3 3.1), so to no text and no inline box.
 inline fn takesOverflow(box: *const Box) bool {
-    return box.isFrame() and !box.flags.promoted;
+    return box.isFrame();
 }
 
 /// Whether a box of `style` lets out all that overflows it: `overflow` is
@@ -878,7 +879,7 @@ inline fn inFlowReach(tree: *const Tree, box: *const Box, contents: Reach) Reach
             const in_right, const in_bottom = contents;
             return if (hasArea(box)) .{ @max(inlineEnd(tree, box), in_right), @max(box.height, in_bottom) } else contents;
         },
-        .block, .anonymous_block => return if (box.flags.promoted) contents else nowhere,
+        .block, .anonymous_block => return nowhere,
     }
 }
 
@@ -913,7 +914,6 @@ fn flowEnd(tree: *const Tree, container: *const Box, child: Index) Reach {
         .no => {},
     }
     if (box.isInlineLevel()) return .{ lineEnd(tree, child), nothing };
-    if (box.flags.promoted) return .{ box.width, nothing };
     const border = container.border();
     const room = container.width - border[left] - border[right] - container.padding[left] - container.padding[right];
     return .{ box.width + style_mod.resolveOr(box.style.margin[right], room, 0), nothing };

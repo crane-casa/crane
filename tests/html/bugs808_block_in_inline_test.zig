@@ -87,6 +87,25 @@ test "a block in an inline element is laid out as if the inline element were aro
     try helpers.onFreshThread(blocks);
 }
 
+fn offsets() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    // Where the first line has it, and as wide as all of them: a line and a block, and two lines of another block.
+    const got = try page.evaluate(
+        \\document.head.innerHTML = '<style>*{margin:0}body{font:10px/12px monospace}i{display:inline-block;height:5px;width:20px}</style>';
+        \\['<i></i><span id=s><i></i><div>x</div></span>', '<div style="width:50px"><i></i><span id=s><i></i><i></i></span></div>'].map(markup => {
+        \\  document.body.innerHTML = '<div style="width:200px;margin-left:7px">' + markup + '</div>';
+        \\  const s = document.getElementById('s'); return [s.offsetLeft, s.offsetWidth].join(' ');
+        \\}).join()
+    );
+    defer testing.allocator.free(got);
+    try testing.expectEqualStrings("27 200,27 40", got);
+}
+
+test "an inline element's offsetLeft is its first line's" {
+    try helpers.onFreshThread(offsets);
+}
+
 fn changes() !void {
     const page = try helpers.Page.open();
     defer page.close();
