@@ -300,22 +300,35 @@ pub fn overflow(tree: *Tree, index: Index) struct { f64, f64 } {
 /// own values", but for containment (CSS Writing Modes 4 8). Chrome and Firefox
 /// do so; Safari reads the root's own. An inline box scrolls nowhere, and the
 /// tree is not told of one's direction (`Tree.keepLefts`).
+///
+/// A direction is along the lines, so it says left and right of horizontal ones
+/// alone. (A vertical box is scrolled to the right, as before: `vertical-rl`
+/// goes to the left, but vertical writing modes are not laid out yet. And a flex
+/// container's reversed main axis turns the side round, which LayoutStyle does
+/// not say.)
 pub fn scrollsToTheLeft(tree: *const Tree, index: Index) bool {
     const box = tree.get(index);
     if (index == tree.root and box.html_role == .root and !box.style.contained) {
         var it = tree.children(index);
         while (it.next()) |child| {
             const c = tree.get(child);
-            if (c.html_role == .body and !c.style.contained) return c.style.direction == .rtl;
+            if (c.html_role == .body and !c.style.contained) return isRightToLeft(c.style);
         }
     }
-    return box.style.direction == .rtl and takesOverflow(box);
+    return isRightToLeft(box.style) and takesOverflow(box);
+}
+
+fn isRightToLeft(style: *const platform.LayoutStyle) bool {
+    return style.direction == .rtl and style.writing_mode == .horizontal_tb;
 }
 
 /// How far the children of `index`'s box reach that have no area (`isFlat`),
 /// from its border box's origin, where the flow put them - wherever relative
-/// positioning moves them, as in a scroll container (`inFlowReach`). They
-/// count in its own scroll size alone.
+/// positioning moves them, as in a scroll container (`flowEnd`), and as there
+/// with the box's own end padding after them: `overflow` changes nothing in what
+/// scrollHeight says of them (WPT css/cssom-view/
+/// scrollWidthHeight-contain-layout.html). They count in its own scroll size
+/// alone.
 fn flatReach(tree: *const Tree, index: Index) Reach {
     var max_right, var max_bottom = nowhere;
     const child_x, const child_y = childOrigin(tree.get(index));
@@ -326,7 +339,8 @@ fn flatReach(tree: *const Tree, index: Index) Reach {
         max_right = @max(max_right, child_x + c.x + c.width);
         max_bottom = @max(max_bottom, child_y + c.y + c.height);
     }
-    return .{ max_right, max_bottom };
+    const box = tree.get(index);
+    return .{ max_right + box.padding[right], max_bottom + box.padding[bottom] };
 }
 
 /// Whether child `box` is a block-level one with no area, in the flow or
@@ -438,7 +452,8 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     // holds it.
     kept.flat_reaches = flat_right != nothing and flat: {
         const border = kept.border();
-        break :flat flat_right > @max(max_right, kept.width - border[right]) or flat_bottom > @max(max_bottom, kept.height - border[bottom]);
+        break :flat flat_right + kept.padding[right] > @max(max_right, kept.width - border[right]) or
+            flat_bottom + kept.padding[bottom] > @max(max_bottom, kept.height - border[bottom]);
     };
     if (tree.has_rtl) tree.lefts.items[index] = leftReach(tree, index, scrolls, contains);
     kept.flags.overflow_valid = true;
@@ -458,7 +473,7 @@ const no_left = std.math.inf(f64);
 /// are known.
 noinline fn leftReach(tree: *const Tree, index: Index, scrolls: bool, contains: bool) f64 {
     const box = tree.get(index);
-    const ends_left = scrolls and box.style.direction == .rtl;
+    const ends_left = scrolls and isRightToLeft(box.style);
     var min_left = no_left;
     var end_left = no_left;
     const child_x, _ = childOrigin(box);
