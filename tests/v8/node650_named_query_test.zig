@@ -86,15 +86,72 @@ test "the names of an object are answered in one list, with no handle for each" 
     var page = try Page.make();
     defer page.end();
     try page_mod.ok(page.realm, objects);
-    // (A copy, `{ ...data }`, asks for each name's property as well.)
-    inline for (.{ "Object.keys(data)", "Reflect.ownKeys(data)", "Object.getOwnPropertyNames(data)" }) |names| {
+    try expectFewHandles(&page, &.{ "Object.keys(data)", "Reflect.ownKeys(data)", "Object.getOwnPropertyNames(data)" });
+}
+
+/// Each of `lists`, three names or entries of `data`'s, makes less than a handle a time.
+fn expectFewHandles(page: *Page, comptime lists: []const []const u8) !void {
+    inline for (lists) |names| {
         try page_mod.ok(page.realm, names ++ ".length === 3 ? 'ok' : 'no'");
-        const before = try counterOf(&page, "globals_created");
+        const before = try counterOf(page, "globals_created");
         try page_mod.ok(page.realm, "(() => { let there = 0; for (let i = 0; i < 100; i++) there += " ++ names ++ ".length; return there === 300 ? 'ok' : 'no'; })()");
-        const made = try counterOf(&page, "globals_created") - before;
+        const made = try counterOf(page, "globals_created") - before;
         errdefer std.debug.print("{s}: {d} handles for a hundred\n", .{ names, made });
         try testing.expect(made < 100);
     }
+}
+
+test "what copies the properties of an object with a named setter makes no object for the descriptor of each" {
+    if (!counts) return error.SkipZigTest;
+    var page = try Page.make();
+    defer page.end();
+    try page_mod.ok(page.realm, objects);
+    try expectFewHandles(&page, &.{ "Object.keys({ ...data })", "Object.entries(data)", "Object.values(Object.assign({}, data))", "Object.keys(Object.getOwnPropertyDescriptors(data))" });
+}
+
+test "a named property's descriptor is a data property's, writable where there is a named setter" {
+    var page = try Page.make();
+    defer page.end();
+    try page_mod.ok(page.realm, objects);
+    const told = "globalThis.told = (o, n) => { const d = Object.getOwnPropertyDescriptor(o, n); return d ? [typeof d.value, Reflect.ownKeys(d).join('.'), Number(d.writable), Number(d.enumerable), Number(d.configurable)].join() : 'none'; }; 'ok'";
+    try page_mod.ok(page.realm, told);
+    const keys = "value.writable.enumerable.configurable";
+    // With a setter: a data set, whose index-like names are names too.
+    try page_mod.ok(page.realm, "el.setAttribute('data-5', 'five'); 'ok'");
+    try page_mod.expect(page.realm, "['id', 'toString', '', '5', 'none', 'valueOf'].map((n) => told(data, n)).join(' ')", "string," ++ keys ++ ",1,1,1 string," ++ keys ++ ",1,1,1 string," ++ keys ++ ",1,1,1 string," ++ keys ++ ",1,1,1 none none");
+    try page_mod.expect(page.realm, "JSON.stringify({ ...data }) + JSON.stringify(Object.entries(data).length) + Object.assign({ late: 1 }, data)[5]", "{\"5\":\"five\",\"id\":\"7\",\"toString\":\"s\",\"\":\"empty\"}4five");
+    // Without one: an attribute map, whose names are not enumerable, and a form.
+    try page_mod.expect(page.realm, "[told(attrs, 'title'), told(attrs, 0), told(attrs, 'item'), told(form, 'one'), told(form, 0), told(form, 'none')].join(' ')", "object," ++ keys ++ ",0,0,1 object," ++ keys ++ ",0,1,1 none object," ++ keys ++ ",0,0,1 object," ++ keys ++ ",0,1,1 none");
+    // What a definition asks of the descriptor it finds.
+    try page_mod.expect(page.realm, "[Reflect.defineProperty(data, 'id', { value: '8' }), data.id, Reflect.defineProperty(data, 'id', { get() { return 9; } }), data.id, Object.isFrozen(data)].join()", "true,8,false,8,false");
+}
+
+// The three token lists, each gone through every way that script has.
+test "a token list's items are read from the element, and go into an Array together" {
+    if (!counts) return error.SkipZigTest;
+    var page = try Page.make();
+    defer page.end();
+    try page_mod.ok(page.realm, "globalThis.a = document.createElement('a'); a.className = 'one two  three'; a.rel = 'r s one'; a.setAttribute('part', 'p\\u00e9 q \\u65e5\\u672c'); globalThis.lists = [a.classList, a.relList, a.part]; 'ok'");
+    inline for (.{ 0, 1, 2 }) |at| {
+        const list = std.fmt.comptimePrint("lists[{d}]", .{at});
+        // The text of each index, and none past the last.
+        try page_mod.ok(page.realm, "((l) => [0, 1, 2].every((i) => l[i] === l.item(i) && typeof l[i] === 'string') && l[3] === undefined && l.item(3) === null && l.item(-1) === null && l.length === 3 ? 'ok' : 'no')(" ++ list ++ ")");
+        inline for (.{ .{ "for (const t of " ++ list ++ ") k += t.length > 0 ? 1 : 0;", 600 }, .{ "for (let j = 0; j < 3; j++) k += " ++ list ++ "[j].length > 0 ? 1 : 0;", 300 }, .{ "k += [..." ++ list ++ "].length;", 100 }, .{ list ++ ".forEach((t) => { k++; });", 100 } }) |way| {
+            const direct = try directCalls(&page);
+            const handles = try counterOf(&page, "globals_created");
+            try page_mod.ok(page.realm, "(() => { let k = 0; for (let i = 0; i < 100; i++) { " ++ way[0] ++ " } return k === 300 ? 'ok' : 'k=' + k; })()");
+            const answered = try directCalls(&page) - direct;
+            errdefer std.debug.print("{s}: {d} answered at once, {d} handles\n", .{ way[0], answered, (counterOf(&page, "globals_created") catch 0) - handles });
+            try testing.expect(answered >= way[1]);
+            if (std.mem.indexOf(u8, way[0], "forEach") == null) try testing.expect(try counterOf(&page, "globals_created") - handles < 100);
+        }
+    }
+    try page_mod.expect(page.realm, "lists.map((l) => [...l].join('|')).join(' ')", "one|two|three r|s|one p\u{e9}|q|\u{65e5}\u{672c}");
+    // While the element's attribute changes under it, and of a list with more than most have.
+    try page_mod.expect(page.realm, "(() => { const seen = []; for (const t of a.classList) { seen.push(t); if (t === 'one') a.classList.remove('two'); if (seen.length < 4) a.classList.add('x' + seen.length); } return seen.join(); })()", "one,three,x1,x2,x3");
+    try page_mod.expect(page.realm, "(() => { const names = Array.from({ length: 200 }, (_, i) => 'c' + i); a.className = names.join(' '); return [[...a.classList].join() === names.join(), Array.from(a.classList).length, a.classList[199], a.classList[200]].join(); })()", "true,200,c199,");
+    // Script's own @@iterator, a property of the list's own, and an heir of one.
+    try page_mod.expect(page.realm, "(() => { a.className = 'x y'; const l = a.classList; l.own = 1; const heir = Object.create(l); let first = [...l].join(), of_heir = heir[1]; DOMTokenList.prototype[Symbol.iterator] = function* () { yield 'mine'; }; const mine = [...l].join(); DOMTokenList.prototype[Symbol.iterator] = Array.prototype[Symbol.iterator]; return [first, of_heir, mine, [...l]].join(' '); })()", "x,y y mine x,y");
 }
 
 test "every name that shows is listed, in its order: none, more than most objects have, and any text" {
