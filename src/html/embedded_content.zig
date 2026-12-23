@@ -483,12 +483,34 @@ fn runTask(data: ?*anyopaque) void {
     };
 }
 
+/// load at the element. An object that stays at its navigable's initial
+/// about:blank has that document's load before it and its pageshow after it,
+/// as a frame has (impls/HTMLIFrameElement.zig InitialAboutBlank, [ruling
+/// parse2-68]): in Chrome 160 and Firefox 162 its performance.timing says so.
+fn fireLoad(content: *Content) void {
+    const document = aboutBlankOf(content) orelse return dom.navigables.fireSimpleEvent(content.element, "load");
+    const generation = runtime.SlabAllocator.generationOf(document);
+    // A host's scripts for new documents, which waited to know that it stays.
+    content.integration.?.browsing_context.?.startWaitingDocument();
+    if (runtime.SlabAllocator.generationOf(document) != generation or !dom.document_lifecycle.loadInitialAboutBlank(document)) return;
+    dom.navigables.fireSimpleEvent(content.element, "load");
+    if (runtime.SlabAllocator.generationOf(document) == generation) dom.document_lifecycle.showInitialAboutBlank(document);
+}
+
+/// The initial about:blank that `content`, an object, shows and that has had no load of its own; null for any other load.
+fn aboutBlankOf(content: *const Content) ?*runtime.Instance {
+    if (content.kind != .object or content.represents != .navigable) return null;
+    const browsing_context = (content.integration orelse return null).browsing_context orelse return null;
+    const document: *runtime.Instance = @ptrCast(@alignCast(browsing_context.getActiveDocument() orelse return null));
+    return if (dom.document_lifecycle.lendsItsWindow(document)) document else null;
+}
+
 fn taskSteps(data: ?*anyopaque) void {
     const task: *Task = @ptrCast(@alignCast(data.?));
     const content = task.content;
     if (task.id != content.current) return;
     switch (task.step) {
-        .fire_load => dom.navigables.fireSimpleEvent(content.element, "load"),
+        .fire_load => fireLoad(content),
         .fire_error => dom.navigables.fireSimpleEvent(content.element, "error"),
         .process => {
             switch (content.kind) {
