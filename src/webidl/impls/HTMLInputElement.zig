@@ -422,12 +422,9 @@ fn matchesPattern(instance: *runtime.Instance, pattern: []const u8, value: []con
 fn radioValueMissing(instance: *runtime.Instance) bool {
     // HTML 4.10.5.1.16: some group member is required, none is checked.
     // An empty name has no group (Blink RadioInputType::ValueMissing).
-    const name = groupName(instance) orelse return false;
-    defer instance.ctx.allocator.free(name);
+    var group = form_associated.radioGroup(instance) orelse return false;
     var required = false;
-    var owned = form_associated.ownedAs(instance);
-    while (owned.next()) |member| {
-        if (member != instance and !isRadioNamed(member, name)) continue;
+    while (group.next()) |member| {
         if (getInternal(member)) |state| if (state.checkedness) return false;
         required = required or hasAttribute(member, "required");
     }
@@ -869,57 +866,27 @@ fn isRadio(instance: *const runtime.Instance) bool {
     return value.len == "radio".len and std.ascii.eqlIgnoreCase(value, "radio");
 }
 
-/// The radio button group's name: a name attribute that is not empty.
-/// Owned by the element's allocator.
-fn groupName(instance: *runtime.Instance) ?[]u8 {
-    const name = attribute(instance, "name") orelse return null;
-    if (name.len == 0) {
-        instance.ctx.allocator.free(name);
-        return null;
-    }
-    return name;
-}
-
-/// Whether `other` is in `instance`'s radio button group: a radio button in
-/// the same tree, with the same form owner (or none for both) and the same
-/// non-empty name.
-fn inSameGroup(instance: *runtime.Instance, name: []const u8, owner: ?*runtime.Instance, other: *runtime.Instance) bool {
-    return other != instance and isRadioNamed(other, name) and form_associated.formOwner(other) == owner;
-}
-
-/// Whether `other` is a radio button named `name`, which is not empty: in the group of one so named if they have one tree and
-/// one form owner, or none.
-fn isRadioNamed(other: *runtime.Instance, name: []const u8) bool {
-    if (!form_associated.isInput(other)) return false;
-    // Its name is asked first: a group is few of a form's controls.
-    const data = dom.element_data.of(other) orelse return false;
-    if (!std.mem.eql(u8, name, dom.element_data.getAttributeValue(data, "name", null))) return false;
-    return typeOf(other) == .radio;
+/// Whether `other` is another button of `instance`'s radio button group.
+fn inSameGroup(instance: *runtime.Instance, other: *runtime.Instance) bool {
+    if (other == instance) return false;
+    var group = form_associated.radioGroup(instance) orelse return false;
+    while (group.next()) |button| if (button == other) return true;
+    return false;
 }
 
 /// "The checkedness state of all the other elements in the same radio
 /// button group must be set to false."
 fn uncheckOthersInGroup(instance: *runtime.Instance) void {
-    const name = groupName(instance) orelse return;
-    defer instance.ctx.allocator.free(name);
-    var owned = form_associated.ownedAs(instance);
-    while (owned.next()) |n| {
-        if (n == instance or !isRadioNamed(n, name)) continue;
-        if (getInternal(n)) |other| other.checkedness = false;
-    }
+    var group = form_associated.radioGroup(instance) orelse return;
+    while (group.next()) |button| if (button != instance) if (getInternal(button)) |other| {
+        other.checkedness = false;
+    };
 }
 
 /// The checked radio button in `instance`'s group other than itself, if any.
 fn checkedInGroup(instance: *runtime.Instance) ?*runtime.Instance {
-    const name = groupName(instance) orelse return null;
-    defer instance.ctx.allocator.free(name);
-    var owned = form_associated.ownedAs(instance);
-    while (owned.next()) |n| {
-        if (n == instance or !isRadioNamed(n, name)) continue;
-        if (getInternal(n)) |other| {
-            if (other.checkedness) return n;
-        }
-    }
+    var group = form_associated.radioGroup(instance) orelse return null;
+    while (group.next()) |button| if (button != instance) if (getInternal(button)) |other| if (other.checkedness) return button;
     return null;
 }
 
@@ -973,17 +940,10 @@ fn legacyCanceledActivation(instance: *runtime.Instance) void {
             // is checked again; otherwise this element is unchecked.
             const saved = internal.saved_checked_radio;
             internal.saved_checked_radio = null;
-            if (saved) |radio| {
-                if (radio.isLive()) {
-                    if (groupName(instance)) |name| {
-                        defer instance.ctx.allocator.free(name);
-                        if (inSameGroup(instance, name, form_associated.formOwner(instance), radio.element)) {
-                            setCheckedness(radio.element, true);
-                            return;
-                        }
-                    }
-                }
-            }
+            if (saved) |radio| if (radio.isLive() and inSameGroup(instance, radio.element)) {
+                setCheckedness(radio.element, true);
+                return;
+            };
             internal.checkedness = false;
             dom.style.dynamicStateChanged(instance);
         },
