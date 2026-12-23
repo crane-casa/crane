@@ -1559,7 +1559,13 @@ const Part = struct {
     style: platform.LayoutStyle = .{},
     name: []const u8 = "div",
     text: []const u8 = "",
+    /// The element's own text, before its `parts` (`Paragraph`).
+    content: []const u8 = "",
     parts: []const Part = &.{},
+    /// Where the element's rectangles are (`Paragraph`); null: not asked.
+    rects: ?[]const Rect = null,
+
+    const Made = struct { node: u64, rects: []const Rect };
 
     fn add(self: Part, tree: *TestTree, parent: u64) !void {
         if (self.text.len > 0) {
@@ -1568,6 +1574,11 @@ const Part = struct {
         }
         const node = try tree.element(parent, self.name, self.style);
         for (self.parts) |part| try part.add(tree, node);
+    }
+
+    /// A span with `data`, whose text is in `rects`.
+    fn span(data: []const u8, rects: []const Rect) Part {
+        return .{ .name = "span", .style = test_tree.inlineBox(), .content = data, .rects = rects };
     }
 };
 
@@ -1734,6 +1745,156 @@ test "a box with overflow: clip on an axis adds nothing past its padding box the
     };
     try testing.expectEqual(@as(usize, 0), wrong);
     try expectScrollSize(&f, around, 310, 160);
+}
+
+/// One paragraph of a line test: 180 wide, its lines 20 high, its text 10.
+const Paragraph = struct {
+    what: []const u8,
+    parts: []const Part,
+    height: f64,
+    scroll_width: f64 = 180,
+    /// What its text and its spans have besides.
+    collapse: platform.LayoutStyle.WhiteSpaceCollapse = .collapse,
+    wrap: platform.LayoutStyle.TextWrapMode = .wrap,
+    text_align: platform.LayoutStyle.TextAlign = .start,
+    indent: f64 = 0,
+
+    fn styled(self: Paragraph, style: platform.LayoutStyle) platform.LayoutStyle {
+        var s = lineHeight(style, 20);
+        s.white_space_collapse = self.collapse;
+        s.text_wrap_mode = self.wrap;
+        s.text_align = self.text_align;
+        return s;
+    }
+
+    /// `part` with the paragraph's inherited values on what stands in lines.
+    fn make(self: Paragraph, part: Part, tree: *TestTree, parent: u64, made: *std.ArrayList(Part.Made)) !void {
+        if (part.text.len > 0) {
+            _ = try tree.text(parent, part.text);
+            return;
+        }
+        const node = try tree.element(parent, part.name, if (part.style.float == .none) self.styled(part.style) else part.style);
+        if (part.rects) |rects| try made.append(testing.allocator, .{ .node = node, .rects = rects });
+        if (part.content.len > 0) _ = try tree.text(node, part.content);
+        for (part.parts) |inner| try self.make(inner, tree, node, made);
+    }
+};
+
+/// Lays out each paragraph, alone in a formatting context, and compares.
+fn expectParagraphs(cases: []const Paragraph) !void {
+    var wrong: usize = 0;
+    for (cases) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var root_style = test_tree.block();
+        root_style.display = .{ .outer = .block, .inner = .flow_root };
+        const context = try f.tree.element(body, "div", root_style);
+        var style = case.styled(sized(test_tree.block(), 180, null));
+        style.text_indent = fixed(case.indent);
+        const box = try f.tree.element(context, "p", style);
+        var made: std.ArrayList(Part.Made) = .empty;
+        defer made.deinit(testing.allocator);
+        for (case.parts) |part| try case.make(part, &f.tree, box, &made);
+        f.start();
+        const metrics = f.layout.layoutBox(TestTree.document, .{ .id = box }).?;
+        var same = metrics.offset.height == case.height and metrics.scroll_width == case.scroll_width;
+        if (!same) std.debug.print("{s}: {d} high, {d} to scroll; {d} and {d} expected\n", .{ case.what, metrics.offset.height, metrics.scroll_width, case.height, case.scroll_width });
+        for (made.items, 0..) |one, i| {
+            const rects = try f.layout.clientRects(TestTree.document, .{ .id = one.node }, testing.allocator);
+            defer testing.allocator.free(rects);
+            var as_expected = rects.len == one.rects.len;
+            if (as_expected) for (rects, one.rects) |actual, expected| {
+                if (@abs(actual.x - expected.x) > 0.01 or @abs(actual.y - expected.y) > 0.01 or @abs(actual.width - expected.width) > 0.01 or @abs(actual.height - expected.height) > 0.01) as_expected = false;
+            };
+            if (as_expected) continue;
+            same = false;
+            std.debug.print("{s}: box {d} is at", .{ case.what, i });
+            for (rects) |r| std.debug.print(" {d},{d} {d}x{d}", .{ r.x, r.y, r.width, r.height });
+            std.debug.print(", expected at", .{});
+            for (one.rects) |r| std.debug.print(" {d},{d} {d}x{d}", .{ r.x, r.y, r.width, r.height });
+            std.debug.print("\n", .{});
+        }
+        if (!same) wrong += 1;
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+fn xywh(x: f64, y: f64, width: f64, height: f64) Rect {
+    return .{ .x = x, .y = y, .width = width, .height = height };
+}
+
+/// A float 15 high, or with no height to speak of, and where it is.
+fn floatAt(side: platform.LayoutStyle.Float, width: f64, rects: []const Rect) Part {
+    return .{ .style = floated(sized(test_tree.block(), width, 15), side), .rects = rects };
+}
+
+test "a float that does not fit beside the text before it goes below that line, with those after it; one that does stays on it, the space before it not counted (CSS 2 9.5.1; as Chrome 159, Firefox 161 and Safari 27.3; GitHub #896)" {
+    const fifteen = "XXXXXXXXXXXXXXX";
+    var clearing = floated(sized(test_tree.block(), 20, 15), .left);
+    clearing.clear = .left;
+    const pulled = withMargins(floated(sized(test_tree.block(), 100, 15), .left), .{ 0, 0, 0, -60 });
+    var break_clear = test_tree.inlineBox();
+    break_clear.clear = .left;
+    const atomic = sized(test_tree.inlineBlock(), 150, 50);
+    try expectParagraphs(&.{
+        .{ .what = "wider than the line", .height = 20, .scroll_width = 300, .parts = &.{ .span("X", &.{xywh(0, 5, 10, 10)}), floatAt(.left, 300, &.{xywh(0, 20, 300, 15)}), .span("X", &.{xywh(10, 5, 10, 10)}) } },
+        .{ .what = "wider than the rest", .height = 20, .parts = &.{ .span(fifteen, &.{xywh(0, 5, 150, 10)}), floatAt(.left, 100, &.{xywh(0, 20, 100, 15)}), .span("X", &.{xywh(150, 5, 10, 10)}) } },
+        .{ .what = "to the right", .height = 20, .parts = &.{ .span(fifteen, &.{xywh(0, 5, 150, 10)}), floatAt(.right, 100, &.{xywh(80, 20, 100, 15)}), .span("X", &.{xywh(150, 5, 10, 10)}) } },
+        .{ .what = "as wide as the rest", .height = 20, .parts = &.{ .span("XX", &.{xywh(150, 5, 20, 10)}), floatAt(.left, 150, &.{xywh(0, 0, 150, 15)}), .span("X", &.{xywh(170, 5, 10, 10)}) } },
+        .{ .what = "as wide as the rest but for a space", .height = 40, .parts = &.{ .span("XXXXXXXXXX ", &.{xywh(80, 5, 100, 10)}), floatAt(.left, 80, &.{xywh(0, 0, 80, 15)}), .span("X", &.{xywh(0, 25, 10, 10)}) } },
+        .{ .what = "one after it that would fit", .height = 20, .parts = &.{ .span(fifteen, &.{xywh(0, 5, 150, 10)}), floatAt(.left, 100, &.{xywh(0, 20, 100, 15)}), floatAt(.right, 20, &.{xywh(160, 20, 20, 15)}), .span("X", &.{xywh(150, 5, 10, 10)}) } },
+        .{ .what = "one before it that fits", .height = 20, .parts = &.{ .span("XXXXX", &.{xywh(100, 5, 50, 10)}), floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), floatAt(.left, 100, &.{xywh(0, 20, 100, 15)}), .span("X", &.{xywh(150, 5, 10, 10)}) } },
+        .{ .what = "the lines after it are beside it", .height = 40, .parts = &.{ .span(fifteen, &.{xywh(0, 5, 150, 10)}), floatAt(.left, 100, &.{xywh(0, 20, 100, 15)}), .span(" XX XX XX", &.{ xywh(150, 5, 30, 10), xywh(100, 25, 50, 10) }) } },
+        .{ .what = "in an inline box", .height = 20, .parts = &.{ .span(fifteen, &.{xywh(0, 5, 150, 10)}), .{ .name = "span", .style = test_tree.inlineBox(), .content = "X", .rects = &.{xywh(150, 5, 10, 10)}, .parts = &.{floatAt(.left, 100, &.{xywh(0, 20, 100, 15)})} } } },
+        .{ .what = "in a word that goes to the next line", .height = 40, .parts = &.{ .span("XXX XXXXXXXXXXXX", &.{ xywh(0, 5, 30, 10), xywh(30, 25, 120, 10) }), floatAt(.left, 30, &.{xywh(0, 20, 30, 15)}), .span("XXX", &.{xywh(150, 25, 30, 10)}) } },
+        .{ .what = "in a word that goes to the next line for it", .height = 40, .parts = &.{ .span("XX XXX", &.{ xywh(0, 5, 20, 10), xywh(20, 25, 30, 10) }), floatAt(.left, 20, &.{xywh(0, 20, 20, 15)}), .span("XXXXXXXXXXXX", &.{xywh(50, 25, 120, 10)}) } },
+        .{ .what = "that clears it", .height = 40, .parts = &.{ .span(fifteen, &.{xywh(0, 5, 150, 10)}), floatAt(.left, 100, &.{xywh(0, 20, 100, 15)}), .{ .name = "br", .style = test_tree.inlineBox() }, .span("X", &.{xywh(100, 25, 10, 10)}), .{ .style = clearing, .rects = &.{xywh(0, 35, 20, 15)} } } },
+        .{ .what = "with a <br> that clears it", .height = 55, .parts = &.{ .span(fifteen, &.{xywh(0, 5, 150, 10)}), floatAt(.left, 100, &.{xywh(0, 20, 100, 15)}), .{ .name = "br", .style = break_clear }, .span("X", &.{xywh(0, 40, 10, 10)}) } },
+        .{ .what = "with a negative margin that makes it fit", .height = 20, .parts = &.{ .span("XXXXXXXXXXXXX", &.{xywh(40, 5, 130, 10)}), .{ .style = pulled, .rects = &.{xywh(-60, 0, 100, 15)} }, .span("X", &.{xywh(170, 5, 10, 10)}) } },
+        .{ .what = "after text that does not wrap", .wrap = .nowrap, .height = 20, .scroll_width = 210, .parts = &.{ .span("XXXXXXXXXX XXXXXXXXX", &.{xywh(0, 5, 200, 10)}), floatAt(.left, 10, &.{xywh(0, 20, 10, 15)}), .span("X", &.{xywh(200, 5, 10, 10)}) } },
+        .{ .what = "below a tall line", .height = 57, .parts = &.{ .{ .name = "b", .style = atomic, .rects = &.{xywh(0, 0, 150, 50)} }, floatAt(.left, 100, &.{xywh(0, 57, 100, 15)}), .span("X", &.{xywh(150, 42, 10, 10)}) } },
+        .{ .what = "on the line after a tall one", .height = 77, .parts = &.{ .{ .name = "b", .style = atomic, .rects = &.{xywh(0, 0, 150, 50)} }, .{ .name = "br", .style = test_tree.inlineBox() }, .span("X", &.{xywh(30, 62, 10, 10)}), floatAt(.left, 30, &.{xywh(0, 57, 30, 15)}) } },
+    });
+}
+
+test "a line whose first word has no room beside a float begins below it, in a block that wraps its lines (CSS 2 9.5 `shifted downward until either some content fits or there are no more floats present`; as Chrome 159, Firefox 161 and Safari 27.3; GitHub #896)" {
+    const twelve = "XXXXXXXXXXXX";
+    var padded = test_tree.inlineBox();
+    padded.padding[3] = fixed(60);
+    try expectParagraphs(&.{
+        .{ .what = "a word", .height = 35, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .span(twelve, &.{xywh(0, 20, 120, 10)}) } },
+        .{ .what = "a float with no room beside it", .height = 35, .scroll_width = 300, .parts = &.{ floatAt(.left, 300, &.{xywh(0, 0, 300, 15)}), .span("X", &.{xywh(0, 20, 10, 10)}) } },
+        .{ .what = "an inline-block", .height = 35, .parts = &.{ floatAt(.right, 100, &.{xywh(80, 0, 100, 15)}), .{ .name = "b", .style = sized(test_tree.inlineBlock(), 120, 10), .rects = &.{xywh(0, 18, 120, 10)} } } },
+        .{ .what = "below two", .height = 50, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), floatAt(.left, 110, &.{xywh(0, 15, 110, 15)}), .span(twelve, &.{xywh(0, 35, 120, 10)}) } },
+        .{ .what = "a second word", .height = 40, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .span("XX XXXXXXXXXXXX", &.{ xywh(100, 5, 20, 10), xywh(0, 25, 120, 10) }) } },
+        .{ .what = "an indent", .indent = 50, .height = 35, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .span("XXXX", &.{xywh(50, 20, 40, 10)}) } },
+        .{ .what = "an inline box's padding", .height = 35, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .{ .name = "span", .style = padded, .content = "XXX", .rects = &.{xywh(0, 20, 90, 10)} } } },
+        .{ .what = "a word of two boxes", .height = 35, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .span("XXXXX", &.{xywh(0, 20, 50, 10)}), .span("XXXXX", &.{xywh(50, 20, 50, 10)}) } },
+        .{ .what = "a block that does not wrap", .wrap = .nowrap, .height = 20, .scroll_width = 220, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .span(twelve, &.{xywh(100, 5, 120, 10)}) } },
+    });
+}
+
+test "preserved spaces at a line's end hang: those past the line's room take none, and the box does not scroll for them; those of white-space: pre and break-spaces do not hang (CSS Text 3 4.1.2; as Firefox 161, whose text rectangles end at the line's room, and Chrome 159 and Safari 27.3 but for those; GitHub #897)" {
+    const ten = "XXXXXXXXXX";
+    const twenty = "                    ";
+    var padded = test_tree.inlineBox();
+    padded.padding[1] = fixed(20);
+    const y: Part = .span("Y", &.{xywh(0, 25, 10, 10)});
+    try expectParagraphs(&.{
+        .{ .what = "past the line's room", .collapse = .preserve, .height = 20, .parts = &.{.span(ten ++ twenty, &.{xywh(0, 5, 180, 10)})} },
+        .{ .what = "in the line's room", .collapse = .preserve, .height = 20, .parts = &.{.span(ten ++ "   ", &.{xywh(0, 5, 130, 10)})} },
+        .{ .what = "a word after them", .collapse = .preserve, .height = 40, .parts = &.{ .span(ten ++ twenty, &.{xywh(0, 5, 180, 10)}), y } },
+        .{ .what = "a line break after them", .collapse = .preserve, .height = 40, .parts = &.{.span(ten ++ twenty ++ "\nY", &.{ xywh(0, 5, 180, 10), xywh(0, 25, 10, 10) })} },
+        .{ .what = "nothing else", .collapse = .preserve, .height = 20, .parts = &.{.span(twenty, &.{xywh(0, 5, 180, 10)})} },
+        .{ .what = "before a word", .collapse = .preserve, .height = 40, .parts = &.{.span("   XXXXXXXXXXXXXXXXX", &.{ xywh(0, 5, 30, 10), xywh(0, 25, 170, 10) })} },
+        .{ .what = "in a box with padding", .collapse = .preserve, .height = 20, .parts = &.{.{ .name = "span", .style = padded, .content = ten ++ twenty, .rects = &.{xywh(0, 5, 180, 10)} }} },
+        .{ .what = "set to the right", .collapse = .preserve, .text_align = .right, .height = 20, .parts = &.{.span(ten ++ "   ", &.{xywh(50, 5, 130, 10)})} },
+        .{ .what = "past the room, set to the right", .collapse = .preserve, .text_align = .right, .height = 20, .parts = &.{.span(ten ++ twenty, &.{xywh(0, 5, 180, 10)})} },
+        .{ .what = "white-space: pre", .collapse = .preserve, .wrap = .nowrap, .height = 20, .scroll_width = 300, .parts = &.{.span(ten ++ twenty, &.{xywh(0, 5, 300, 10)})} },
+        .{ .what = "break-spaces", .collapse = .break_spaces, .height = 40, .parts = &.{.span(ten ++ twenty, &.{ xywh(0, 5, 180, 10), xywh(0, 25, 120, 10) })} },
+        .{ .what = "break-spaces in the line's room", .collapse = .break_spaces, .text_align = .right, .height = 20, .parts = &.{.span(ten ++ "   ", &.{xywh(50, 5, 130, 10)})} },
+    });
 }
 
 /// A 300px wide block with a 50x80 left float and a 60x110 right one, then
