@@ -1483,9 +1483,9 @@ test "a box's scroll size is the same whatever its overflow says, when its conte
     for (overflows, 0..) |overflow, o| for (0..displays.len) |d| {
         errdefer std.debug.print("overflow {t}, display {d}: ", .{ overflow, d });
         try expectScrollSize(&f, boxes[o][d][0], 0, 2000);
-        // A scroll container's end padding is scrolled to (GitHub #839).
-        const scrolls = overflow != .visible and overflow != .clip;
-        try expectScrollSize(&f, boxes[o][d][1], 4, if (scrolls) 2004 else 2002);
+        // The end padding after it, which a scroll container is scrolled to
+        // (GitHub #839).
+        try expectScrollSize(&f, boxes[o][d][1], 4, 2004);
     };
     try expectScrollSize(&f, inside, 0, 2000);
     try expectScrollSize(&f, around, 200, 100);
@@ -1640,7 +1640,7 @@ test "a scroll container is scrolled to the end of its in-flow and floated conte
         .{ .what = "a negative end margin", .scrolls = .{ 310, 100 }, .visible = .{ 310, 100 }, .parts = &.{.{ .style = withMargins(sized(plain, 300, 15), .{ 0, -40, 0, 0 }) }} },
         .{ .what = "a negative bottom margin", .scrolls = .{ 200, 160 }, .visible = .{ 200, 160 }, .parts = &.{.{ .style = withMargins(sized(plain, 100, 150), .{ 0, 0, -40, 0 }) }} },
         .{ .what = "the farthest of two", .scrolls = .{ 420, 100 }, .visible = .{ 360, 100 }, .parts = &.{ .{ .style = withMargins(sized(plain, 300, 10), .{ 0, 100, 0, 0 }) }, .{ .style = sized(plain, 350, 10) } } },
-        .{ .what = "a child with no area", .scrolls = .{ 370, 100 }, .visible = .{ 310, 100 }, .parts = &.{.{ .style = withMargins(sized(plain, 300, 0), .{ 0, 50, 0, 0 }) }} },
+        .{ .what = "a child with no area", .scrolls = .{ 370, 100 }, .visible = .{ 320, 100 }, .parts = &.{.{ .style = withMargins(sized(plain, 300, 0), .{ 0, 50, 0, 0 }) }} },
         .{ .what = "a margin alone", .scrolls = .{ 200, 170 }, .visible = .{ 200, 100 }, .parts = &.{.{ .style = withMargins(plain, .{ 0, 0, 150, 0 }) }} },
         .{ .what = "margins that collapse into one", .scrolls = .{ 200, 170 }, .visible = null, .parts = &.{ .{ .style = withMargins(plain, .{ 150, 0, 150, 0 }) }, .{ .style = withMargins(plain, .{ 20, 0, 20, 0 }) } } },
         .{ .what = "a grandchild's bottom margin, the child's too", .scrolls = .{ 200, 200 }, .visible = .{ 200, 160 }, .parts = &.{.{ .style = plain, .parts = &.{.{ .style = withMargins(sized(plain, 100, 150), .{ 0, 0, 30, 0 }) }} }} },
@@ -1818,6 +1818,28 @@ test "a right-to-left box is scrolled to what reaches out of it to the left, to 
         };
     };
     try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "a direction is along the lines: a vertical box with a right-to-left one is scrolled to the right as ever (CSS Writing Modes 4 2.1; vertical writing modes are not laid out yet; GitHub #895)" {
+    const Mode = platform.LayoutStyle.WritingMode;
+    for ([_]struct { Mode, f64 }{ .{ .horizontal_tb, 230 }, .{ .vertical_rl, 260 }, .{ .vertical_lr, 260 }, .{ .sideways_rl, 260 }, .{ .sideways_lr, 260 } }) |case| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const box = try scrollBox(&f, body, .hidden);
+        f.tree.at(box).style.direction = .rtl;
+        f.tree.at(box).style.writing_mode = case[0];
+        for ([_]f64{ -30, 250 }) |x| {
+            var child = sized(test_tree.block(), 10, 10);
+            child.position = .absolute;
+            child.inset[0] = fixed(0);
+            child.inset[3] = fixed(x);
+            _ = try f.tree.element(box, "div", child);
+        }
+        f.start();
+        errdefer std.debug.print("{t}: ", .{case[0]});
+        try expectScrollSize(&f, box, case[1], 100);
+    }
 }
 
 test "a page scrolls to the left when its body is right-to-left, whatever its html is (CSS Writing Modes 4 8, the principal writing mode; as Chrome 159 and Firefox 161, and Safari 27.3 where the two are the same; GitHub #895)" {
