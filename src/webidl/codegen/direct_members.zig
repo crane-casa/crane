@@ -62,6 +62,7 @@
 //!
 //! and, for an interface whose objects are no nodes, `state: *State` first, its generated State:
 //!
+//!     fn (state: *State, node: *NodeBase) error{AskGeneric}!void                  `direct_set_<attribute>`, of a `Node`
 //!     fn (state: *State, texts: *const dom.CallTexts) error{AskGeneric}!void      any number of `DOMString`s, of which the call
 //!                                                                                 has one to eight
 //!     fn (state: *State, text: *dom.CallText, other: *dom.CallText) error{AskGeneric}!bool        two of them
@@ -254,6 +255,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Event", .member = "preventDefault" },
 } ++
     // The nodes and the words of what a page observes and walks.
+    [_]Entry{.{ .definer = "TreeWalker", .member = "currentNode", .setter = true }} ++
     of("MutationRecord", &.{ "type", "target" }) ++
     of("TreeWalker", &.{ "root", "currentNode", "parentNode", "firstChild", "lastChild", "previousSibling", "nextSibling", "previousNode", "nextNode" }) ++
     of("NodeIterator", &.{ "root", "referenceNode", "pointerBeforeReferenceNode", "nextNode", "previousNode" }) ++
@@ -426,12 +428,12 @@ pub fn setterRefusal(attr: types.Attribute) ?[]const u8 {
     if (setterStepsRefusal(attr)) |refused| return refused;
     // Of a nullable one the direct path takes a String too: null and undefined are the generic callback's.
     for (setter_types) |name| if (std.mem.eql(u8, attr.idlType.type, name)) return null;
-    return "its value is not a `DOMString` or a `boolean`";
+    return "its value is not a `DOMString`, a `boolean` or a `Node`";
 }
 
-/// The types of the attributes whose setter is a direct member: a String's, a boolean's, and `hidden`'s, a union by the name
-/// argument_unions.zig gives it, of which the member is given the boolean that most of its writes are.
-const setter_types = [_][]const u8{ "DOMString", "boolean", "BooleanOrUnrestrictedDoubleOrDOMString" };
+/// The types of the attributes whose setter is a direct member: a String's, a boolean's, a node's, and `hidden`'s, a union by
+/// the name argument_unions.zig gives it, of which the member is given the boolean that most of its writes are.
+const setter_types = [_][]const u8{ "DOMString", "boolean", "Node", "BooleanOrUnrestrictedDoubleOrDOMString" };
 
 /// `setterRefusal` on account of its steps, whatever its type.
 pub fn setterStepsRefusal(attr: types.Attribute) ?[]const u8 {
