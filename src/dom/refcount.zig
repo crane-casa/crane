@@ -1169,6 +1169,14 @@ pub inline fn treeIsHeldBesides(node: *const NodeBase, ends: u32) bool {
     return (node.parent_node orelse return false).subtree_holds > ends;
 }
 
+/// Whether the tree of `node` is kept by a reference on its document itself, which a page's Window has: whatever else of the tree is let go,
+/// nothing is freed. Not said of a node in no document's tree.
+pub inline fn isKeptByDocument(node: *const NodeBase) bool {
+    if (!node.is_connected) return false;
+    const document = node.documentBase() orelse return false;
+    return isHeld(document) and !document.rc_flags.garbage;
+}
+
 noinline fn lastHolderDeref(node: *NodeBase) void {
     unledgeredDeref(node, "a holder");
 }

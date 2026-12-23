@@ -28,6 +28,8 @@ test "the position of two nodes is answered from the call, outside the DOM-algor
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(page);
+    // A node's first wrapper may be the generic callback's to make.
+    try fixture.expectOk("globalThis.wrapped = [host.firstChild, host.lastChild]; 'ok'");
     // Each body, and how many direct members it reads or calls.
     inline for (.{
         .{ "k += host.compareDocumentPosition(host);", 1 },

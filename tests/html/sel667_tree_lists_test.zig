@@ -57,7 +57,7 @@ const ways = [_][]const u8{
     "(() => { const r = new Range(); r.selectNode(middle); r.surroundContents(element('u')); })()",
     "(() => { const s = document.getSelection(); s.selectAllChildren(host); s.deleteFromDocument(); })()",
     "host.remove()",
-    "(() => { const parent = host.parentNode; parent.innerHTML = '<u></u>'; })()",
+    "(() => { const parent = host.parentNode; if (parent) parent.innerHTML = '<u></u>'; })()",
     "document.body.innerHTML = ''",
     "document.body.remove()",
     "document.body = element('body')",

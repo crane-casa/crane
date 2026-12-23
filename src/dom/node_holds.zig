@@ -1179,7 +1179,7 @@ pub const ListNodes = struct {
         if (self.how.way != .few or keeps_node_edges) return false;
         for (self.holds()) |*held| {
             const node = Hold.treeNodeOf(held.get() orelse return false);
-            if (!refcount.isHeldBesides(node) and !refcount.treeIsHeldBesides(node, self.len)) return false;
+            if (!refcount.isHeldBesides(node) and !refcount.treeIsHeldBesides(node, self.len) and !refcount.isKeptByDocument(node)) return false;
         }
         return true;
     }
