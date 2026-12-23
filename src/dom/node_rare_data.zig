@@ -945,6 +945,27 @@ pub fn destroy(ctx: Context, holder: *Holder) void {
     freeBlock(ctx, b);
 }
 
+/// Whether the block of `holder`, if it has one, holds nothing: it has the
+/// place of the hold of `element.style`'s object (`style_object`) and of no
+/// other field, and the collector took that object. Script read the style of an
+/// element and let both go, as a page does with nearly each element whose style
+/// it sets.
+pub inline fn isSpent(holder: Holder) bool {
+    const b = holder.block orelse return true;
+    const alone: u64 = comptime @bitCast(Block.Head{ .present = bit(.style_object) });
+    if (@as(u64, @bitCast(b.head)) != alone) return false;
+    return (engine.TracedHold{ .handle = get(holder, .style_object) }).isEmpty();
+}
+
+/// `destroy` of a block that `isSpent`, its hold ended (`releaseKeptObjects`):
+/// its memory goes back.
+pub fn freeSpent(ctx: Context, holder: *Holder) void {
+    const b = holder.block orelse return;
+    if (builtin.mode == .debug) invariant.assert(isSpent(holder.*) and b.slots()[0] == 0, @src());
+    holder.block = null;
+    freeBlock(ctx, b);
+}
+
 /// What the node-level fields hold of their Browser's DOM memory in blocks
 /// of their own (the registered observer list's head, the node name's
 /// record) - dom.tree_teardown's sum for a dying tree. The sparse block

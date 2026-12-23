@@ -92,6 +92,7 @@ pub const InternalState = struct {
     pub const plain_teardown: dom.plain_teardown.Level = .{ .element = .{
         .data = @offsetOf(State, "_embedded") + @offsetOf(InternalState, "data") - dom.node_base.offset_in_state,
         .style = @offsetOf(State, "_embedded") + @offsetOf(InternalState, "style") - dom.node_base.offset_in_state,
+        .release_kept = &rare_data.releaseKeptObjects,
     } };
 
     /// An element's State block lives in the heap's node partition with

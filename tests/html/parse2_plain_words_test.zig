@@ -288,6 +288,20 @@ test "an element whose style object went with its wrapper is freed the plain way
     try h.onFreshThread(styleObject);
 }
 
+fn styleObjectKept() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const first = try furnish(page, "'<p><b>x</b></p>'");
+    try testing.expect(!plain_teardown.refusedBy(first).contains(.rare));
+    try page.run("globalThis.kept = host.firstChild.style;");
+    try page.collect();
+    try testing.expect(plain_teardown.refusedBy(first).contains(.rare));
+}
+
+test "a node whose rare block has a style object that lives is refused by the block" {
+    try h.onFreshThread(styleObjectKept);
+}
+
 fn style() !void {
     const page = try h.Page.open();
     defer page.close();
