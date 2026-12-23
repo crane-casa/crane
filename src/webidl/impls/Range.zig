@@ -619,10 +619,10 @@ pub fn direct_selectNode(state: *State, node: *NodeBase) error{AskGeneric}!void 
 
 /// Debug: `node`'s place among its siblings, by a walk that no test counts.
 fn placeNow(node: *const NodeBase) u32 {
-    var place: u32 = 0;
+    var siblings: u32 = 0;
     var before = node.previousSibling();
-    while (before) |sibling| : (before = sibling.previousSibling()) place += 1;
-    return place;
+    while (before) |sibling| : (before = sibling.previousSibling()) siblings += 1;
+    return siblings;
 }
 
 pub fn direct_selectNodeContents(state: *State, node: *NodeBase) error{AskGeneric}!void {
