@@ -12,8 +12,9 @@
 //! while it waited is found when it is issued (wakeNode). It is no live object to a walk, a count or a leak report.
 //!
 //! WHEN IT IS ISSUED AGAIN. Never while it is one of the newest: `least_age_bytes` of its type have to be freed after it, as
-//! the quarantine asks of every block (heap/root.zig), and no fewer than `least_age_nodes`. Past that a draw says which goes,
-//! so what a page frees and makes does not say what it gets. And only as a node of the same type for the same maker: a
+//! the quarantine asks of every block (heap/root.zig), and no fewer than `least_age_nodes`. Past that a draw says where among
+//! what one safe point left the next one is, so what a page frees and makes does not say what it gets first. And only as a
+//! node of the same type for the same maker: a
 //! stale pointer finds a node of its own type, never another's bytes under its fields. Reuse of an address by its own
 //! type alone is what makes a dangling pointer harmless in P. Akritidis, "Cling: A Memory Allocator to Mitigate Dangling
 //! Pointers" (USENIX Security 2010), and what WebKit's isolated heaps do for each type of its DOM (bmalloc IsoHeap,
@@ -21,12 +22,14 @@
 //! L. de Moura, "Counting Immutable Beans" (IFL 2019), and A. Reinking and others, "Perceus: Garbage Free Reference Counting
 //! with Reuse" (PLDI 2021). Blink and Gecko give a dead object's block to their sweeper or allocator.
 //!
-//! A RUN AT A TIME. The draw is among runs of `run_length` that died one after another, and a run is issued from its last to
-//! its first. A page that makes a hundred thousand elements between two collections writes each into memory it last touched
-//! that long ago, and one drawn by itself was five reads of main memory that nothing could foresee: 1,400 cycles of an
-//! element whose instructions take 700. What the next run is is known a run ahead, so each block is asked for while the one
-//! before it in its place is written (`take`); and nodes that died together were mostly made together, side by side, as the
-//! next ones are again.
+//! ONE AFTER ANOTHER. The last that may go is issued first, and then the one that died before it, a run of `run_length` after
+//! the other: what died last is what the processor still has, and neighbours follow neighbours, which it foresees. A page
+//! that makes a hundred thousand elements between two collections writes each into memory it last touched that long ago, and
+//! one drawn by itself was five reads of main memory that nothing could foresee: 1,400 cycles of an element whose
+//! instructions take 700. A draw among the 64 newest runs was no better than the heap: 13 lines an event that the second
+//! cache had not, 898 cycles, where one run after another has 7 and 724. What the next run is is known a run ahead, so each
+//! block is asked for while the one before it in its place is written (`take`); and nodes that died together were mostly made
+//! together, side by side, as the next ones are again.
 //!
 //! SIDE BY SIDE. A collection finds its dead a block of its handles at a time, in the blocks' order: what a page keeps between
 //! its elements moves the cuts at each one, a stretch of neighbours only ever gets shorter, and nothing here made it longer.
@@ -93,8 +96,8 @@ const NodeBlock = struct {
         askFor(heap.nodeStateAt(StateType, one), @sizeOf(StateType));
     }
 
-    inline fn issue(one: Stored, slab: *SlabAllocator, vtable: *const VTable, comptime StateType: type, reads_zero: bool) *Instance {
-        slab.issueAgain(one, vtable, StateType, reads_zero);
+    inline fn issue(one: Stored, vtable: *const VTable, comptime StateType: type, generation: u64, reads_zero: bool) *Instance {
+        SlabAllocator.issueAgain(one, vtable, StateType, generation, reads_zero);
         return one;
     }
 
@@ -127,8 +130,8 @@ const ObjectBlocks = struct {
         askFor(one.block, comptime SlabAllocator.headFor(StateType) + @sizeOf(StateType));
     }
 
-    inline fn issue(one: Stored, slab: *SlabAllocator, vtable: *const VTable, comptime StateType: type, _: bool) *Instance {
-        slab.issueObjectAgain(one.instance, vtable, StateType, one.block);
+    inline fn issue(one: Stored, vtable: *const VTable, comptime StateType: type, generation: u64, _: bool) *Instance {
+        SlabAllocator.issueObjectAgain(one.instance, vtable, StateType, generation, one.block);
         return one.instance;
     }
 
@@ -159,15 +162,17 @@ fn StorageOf(comptime Kind: type) type {
         /// to be issued: `open` makes its room.
         dead: std.ArrayListUnmanaged(Stored) = .empty,
         newest: u32 = 0,
-        /// OWNED. The runs to be issued, by their place in `dead`: neither the one under way nor the one drawn after it. The
-        /// newer ones are at the end, where the draw is.
+        /// OWNED. The runs to be issued, by their place in `dead`: neither the one under way nor the one after it. The last is
+        /// the next.
         runs: std.ArrayListUnmanaged(u32) = .empty,
         /// The run under way, `left` of its objects still to be issued, and the one after it: the same one again when there is
-        /// none (`next_is_drawn`). Runs of `dead`, or of nothing while `left` is 0 and none is drawn.
+        /// none (`has_next`). Runs of `dead`, or of nothing while `left` is 0 and none is drawn.
         now: [*]const Stored = &nothing,
         next: [*]const Stored = &nothing,
         left: u32 = 0,
-        next_is_drawn: bool = false,
+        has_next: bool = false,
+        /// The first of the generations of the run under way, one for each of its objects (SlabAllocator.takeGenerations).
+        generations: u64 = 0,
         /// How many more the slice under way may leave here, and those after it.
         room: u32 = 0,
         room_after: u32 = 0,
@@ -281,9 +286,6 @@ fn StorageOf(comptime Kind: type) type {
         /// None is issued before this much of its type was freed after it: the quarantine's least age, a quarter of its cap.
         pub const least_age_bytes = 128 * 1024;
         pub const least_age_count = 512;
-        /// The draw is among this many runs, the newest that may go: enough that a page cannot say which, few enough to be near in
-        /// the cache.
-        const drawn_among = 64;
         pub const run_length = 16;
 
         const nothing: [run_length]Stored = undefined;
@@ -332,7 +334,7 @@ fn StorageOf(comptime Kind: type) type {
         pub inline fn take(self: *Self, comptime StateType: type) ?*Instance {
             if (self.left == 0) {
                 // Nothing waits, as for most of what a page makes and keeps: one more is counted.
-                if (self.is_busy and !self.next_is_drawn) {
+                if (self.is_busy and !self.has_next) {
                     self.made +|= 1;
                     return null;
                 }
@@ -343,7 +345,7 @@ fn StorageOf(comptime Kind: type) type {
             const one = self.now[self.left];
             // The lines of the one issued a run from now.
             Kind.ask(self.next[self.left], StateType);
-            return Kind.issue(one, self.slab, self.vtable, StateType, self.reads_zero);
+            return Kind.issue(one, self.vtable, StateType, self.generations +% self.left, self.reads_zero);
         }
 
         /// The run drawn before is the one under way, and another is drawn to follow it. False when there is none. The first
@@ -351,28 +353,30 @@ fn StorageOf(comptime Kind: type) type {
         noinline fn startNext(self: *Self) bool {
             if (!self.is_busy) if (self.busy) |busy| busy.join(self);
             self.used = true;
-            if (!self.next_is_drawn) {
+            if (!self.has_next) {
                 self.made +|= 1;
                 return false;
             }
             self.made +|= run_length;
             self.now = self.next;
             self.left = run_length;
-            self.drawNext();
+            self.generations = self.slab.takeGenerations(run_length);
+            self.setNext();
             return true;
         }
 
-        fn drawNext(self: *Self) void {
-            const there = self.runs.items.len;
-            self.next_is_drawn = there != 0;
-            if (there == 0) return;
+        fn setNext(self: *Self) void {
+            const run = self.runs.pop();
+            self.has_next = run != null;
+            if (run) |place| self.next = self.dead.items.ptr + place * run_length;
+        }
+
+        /// A number below `count`, which is not 0.
+        fn drawBelow(self: *Self, count: usize) usize {
             self.draw ^= self.draw << 13;
             self.draw ^= self.draw >> 7;
             self.draw ^= self.draw << 17;
-            const among: u64 = @min(there, drawn_among);
-            // The last one takes its place, and the next older one is among them from here.
-            const run = self.runs.swapRemove(there - @as(usize, @intCast((self.draw >> 32) * among >> 32)) - 1);
-            self.next = self.dead.items.ptr + run * run_length;
+            return @intCast((self.draw >> 32) * @as(u64, count) >> 32);
         }
 
         /// `count` objects are about to be freed, some of this type and this maker: what was not taken since the last time goes
@@ -423,7 +427,7 @@ fn StorageOf(comptime Kind: type) type {
 
         /// How many wait that may be issued: all but the newest.
         fn issuable(self: *const Self) usize {
-            return (self.runs.items.len + @intFromBool(self.next_is_drawn)) * run_length + self.left;
+            return (self.runs.items.len + @intFromBool(self.has_next)) * run_length + self.left;
         }
 
         /// The newest are the oldest of the period that begins, and the few beside them that were not taken go. How many those are.
@@ -501,12 +505,15 @@ fn StorageOf(comptime Kind: type) type {
             if (whole > before) {
                 // Without memory for their places they wait with the newest, and go back with them.
                 const places = self.runs.addManyAsSlice(self.allocator, whole - before) catch return;
-                for (places, before..) |*place, run| place.* = @intCast(run);
+                // They are issued from the last on, and then those that a draw put before the first.
+                const turned = self.drawBelow(places.len);
+                for (places[0 .. places.len - turned], before + turned..) |*place, run| place.* = @intCast(run);
+                for (places[places.len - turned ..], before..) |*place, run| place.* = @intCast(run);
                 self.newest = whole * run_length;
                 self.used = true;
                 self.putInOrder(self.dead.items[before * run_length .. self.newest]);
             }
-            if (!self.next_is_drawn) self.drawNext();
+            if (!self.has_next) self.setNext();
         }
 
         /// `waits`, which may be issued from here, in the order of their addresses, when most of them are not and it is time.
@@ -582,10 +589,10 @@ fn StorageOf(comptime Kind: type) type {
         /// `giveBack` of all but the newest, which stay where they are.
         fn giveBackIssuable(self: *Self) void {
             for (self.runs.items) |run| self.freeAll(self.dead.items[run * run_length ..][0..run_length]);
-            if (self.next_is_drawn) self.freeAll(self.next[0..run_length]);
+            if (self.has_next) self.freeAll(self.next[0..run_length]);
             self.freeAll(self.now[0..self.left]);
             self.runs.clearRetainingCapacity();
-            self.next_is_drawn = false;
+            self.has_next = false;
             self.left = 0;
         }
 
