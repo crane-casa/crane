@@ -192,6 +192,37 @@ test "Execute Script: JSON clone of results, JSON deserialize of arguments, this
     try h.onFreshThread(clonesResultsAndDeserializesArguments);
 }
 
+fn answersWhatToJsonReturns() !void {
+    var harness = try h.Harness.start(page);
+    defer harness.deinit();
+    const cases = [_]struct { []const u8, []const u8 }{
+        // A toJSON that the value has is called, and none of what that one returns, so a chain without an end has one here (GitHub #860).
+        .{ "const o = {n: 1, toJSON() { return {n: this.n + 1, toJSON: o.toJSON}; }}; return o;", "{\"n\":3}" },
+        .{ "return {toJSON() { return {toJSON() { return 5; }}; }};", "5" },
+        // As JSON.stringify writes it, no clone of it: what is undefined is left out, and a Date is its text.
+        .{ "return {toJSON() { return {a: 1, b: undefined, when: new Date(0)}; }};", "{\"a\":1,\"when\":\"1970-01-01T00:00:00.000Z\"}" },
+        .{ "return {in: {toJSON() { return [1, undefined]; }}};", "{\"in\":[1,null]}" },
+        .{ "return {toJSON() { return undefined; }};", "null" },
+    };
+    for (cases) |case| {
+        const answer = try harness.eval(case[0]);
+        defer testing.allocator.free(answer);
+        try testing.expectEqualStrings(case[1], answer);
+    }
+    for ([_][]const u8{
+        "{\"script\":\"return {toJSON() { const o = {}; o.o = o; return o; }};\",\"args\":[]}",
+        "{\"script\":\"return {toJSON() { return {get a() { throw new Error('no'); }}; }};\",\"args\":[]}",
+    }) |command| {
+        const failed = try harness.send(.execute_script, command);
+        defer failed.deinit();
+        try testing.expectEqual(h.ErrorCode.javascript_error, try failed.errorCode());
+    }
+}
+
+test "Execute Script: what a toJSON returns is the answer, as JSON.stringify writes it (13.2)" {
+    try h.onFreshThread(answersWhatToJsonReturns);
+}
+
 fn runsAsyncScripts() !void {
     var harness = try h.Harness.start(page);
     defer harness.deinit();
