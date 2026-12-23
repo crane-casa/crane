@@ -1,0 +1,238 @@
+//! The storage of a document's dead nodes is its next copies' (GitHub #758; dom.node_copy Destination.takeDead,
+//! dom.prepared_elements storageForDead).
+//!
+//! A page that copies a template's row for each item, puts it somewhere and takes it out again drops as many nodes as it
+//! makes. Each was the heap's again: its block freed, kept waiting among all the others, cleared, and handed out anew, and
+//! read from main memory each time. An element that `createElement` makes was spared that before (GitHub #650,
+//! tests/html/node650_reused_elements_test.zig). What this file pins, beside that one and
+//! tests/runtime/node650_dead_storage_test.zig:
+//! - it engages, for cloneNode, importNode and the nodes of a small tree that is dropped whole, a Text as an element;
+//! - a copy made in it is the copy that is made without, whatever the dead node was;
+//! - it is free memory, goes to a node of its own interface in its own document alone, and goes back when nobody takes it;
+//! - a document that copies nothing keeps none.
+const h = @import("refcount_holders_helpers.zig");
+const std = h.std;
+const testing = h.testing;
+const dom = h.dom;
+const runtime = h.runtime;
+const prepared_elements = dom.prepared_elements;
+
+/// Copies a round makes and drops.
+const copies = 3000;
+
+fn scopeOf(page: h.Page) !*runtime.BrowserScope {
+    return runtime.BrowserScope.ofInstance((try page.node("document")).instance());
+}
+
+/// How many nodes a script asked the heap for.
+fn askedOf(scope: *runtime.BrowserScope, page: h.Page, source: []const u8) !usize {
+    const before = scope.slab.stats().total_allocated;
+    try page.run(source);
+    return scope.slab.stats().total_allocated - before;
+}
+
+const page_start =
+    \\globalThis.row = document.createElement('li');
+    \\row.innerHTML = '<a href="#item" class="link">Item</a> and a text that is longer than a node has room for in its own words';
+    \\globalThis.pattern = document.createElement('template'); pattern.innerHTML = '<li id="r"><a href="#x">Item</a> text</li>';
+    \\globalThis.place = document.body.appendChild(document.createElement('ul'));
+    \\globalThis.inert = document.implementation.createHTMLDocument('');
+;
+
+fn openPage() !h.Page {
+    const page = try h.Page.open();
+    errdefer page.close();
+    try page.run(page_start);
+    return page;
+}
+
+const Round = struct {
+    what: []const u8,
+    /// A copy made and dropped.
+    make: []const u8,
+    /// How many nodes that is.
+    nodes: usize,
+};
+
+const rounds = [_]Round{
+    .{ .what = "a Text", .make = "row.lastChild.cloneNode(false).nodeType;", .nodes = 1 },
+    .{ .what = "an element without its children", .make = "row.cloneNode(false).nodeType;", .nodes = 1 },
+    .{ .what = "a row, put nowhere", .make = "row.cloneNode(true).nodeType;", .nodes = 4 },
+    .{ .what = "a row, put in the page and taken out", .make = "const n = row.cloneNode(true); place.append(n); n.remove();", .nodes = 4 },
+    .{ .what = "a template's contents, put in the page and taken out", .make = "place.append(document.importNode(pattern.content, true)); place.lastChild.remove();", .nodes = 5 },
+};
+
+fn script(allocator: std.mem.Allocator, make: []const u8) ![]u8 {
+    return std.fmt.allocPrint(allocator, "(function () {{ for (let i = 0; i < {d}; i++) {{ {s} }} }})();", .{ copies, make });
+}
+
+fn engages() !void {
+    for (rounds) |round| {
+        const page = try openPage();
+        defer page.close();
+        const scope = try scopeOf(page);
+        const source = try script(testing.allocator, round.make);
+        defer testing.allocator.free(source);
+        errdefer std.debug.print("{s}\n", .{round.what});
+        // The first collection finds nodes of interfaces the document has no storage for, and the next one those it counted.
+        for (0..2) |_| {
+            try testing.expect(try askedOf(scope, page, source) >= copies * round.nodes);
+            try page.run("TestUtils.gc(); TestUtils.gc();");
+        }
+        for (0..2) |_| {
+            try testing.expect(prepared_elements.resting(scope) >= copies * round.nodes * 9 / 10);
+            // All but the newest five hundred or so of each interface were written into dead ones.
+            const asked = try askedOf(scope, page, source);
+            errdefer std.debug.print("asked for {d}\n", .{asked});
+            try testing.expect(asked <= round.nodes * 700);
+            try page.run("TestUtils.gc(); TestUtils.gc();");
+        }
+    }
+}
+
+test "past the second collection a page that makes and drops copies asks the heap for few" {
+    try h.onFreshThread(engages);
+}
+
+fn aWholeTree() !void {
+    const page = try openPage();
+    defer page.close();
+    const scope = try scopeOf(page);
+    // A wrapper for each node, or for none but the root: the tree goes with the last of them.
+    const source = "(function () { for (let i = 0; i < 3000; i++) { const p = document.createElement('p'); for (let k = 0; k < 4; k++) p.appendChild(document.createElement('b')); } })();";
+    for (0..2) |_| {
+        _ = try askedOf(scope, page, source);
+        try page.run("TestUtils.gc(); TestUtils.gc();");
+    }
+    try testing.expect(prepared_elements.resting(scope) >= 5 * copies * 9 / 10);
+    const asked = try askedOf(scope, page, source);
+    errdefer std.debug.print("asked for {d}\n", .{asked});
+    try testing.expect(asked <= 2 * 700);
+}
+
+test "the nodes of a list that is made and dropped are written into the ones of the lists before it" {
+    try h.onFreshThread(aWholeTree);
+}
+
+fn isTheSameCopy() !void {
+    const page = try openPage();
+    defer page.close();
+    const scope = try scopeOf(page);
+    // What dies had been anything but a new copy: other attributes, other text, a style, a listener, a child more or less.
+    const use =
+        \\(function () {
+        \\  for (let i = 0; i < 4000; i++) {
+        \\    const n = row.cloneNode(true);
+        \\    n.id = 'dead' + i; n.firstChild.className = 'dead'; n.firstChild.firstChild.data = 'dead'.repeat(i % 9);
+        \\    if (i % 3 === 0) n.style.color = 'red';
+        \\    if (i % 5 === 0) n.lastChild.remove();
+        \\    if (i % 7 === 0) n.addEventListener('click', () => {});
+        \\    if (i % 11 === 0) n.append('more', document.createElement('b'));
+        \\  }
+        \\})();
+        \\TestUtils.gc(); TestUtils.gc();
+    ;
+    try page.run(use);
+    try page.run(use);
+    try testing.expect(prepared_elements.resting(scope) >= 4000);
+    const asked = scope.slab.stats().total_allocated;
+    const said = try h.engine.evaluateClassicScriptToString(page.browser.getRealm() orelse return error.NoRealm, .{ .utf8 =
+        \\(function () {
+        \\  const wrong = [], all = [];
+        \\  const whole = row.outerHTML;
+        \\  for (let i = 0; i < 2000; i++) {
+        \\    const n = row.cloneNode(true), a = n.firstChild, t = a.firstChild, l = n.lastChild;
+        \\    if (n.outerHTML !== whole || n.attributes.length || n.parentNode || n.isConnected || n.nextSibling || n.ownerDocument !== document) wrong.push(i + ' row');
+        \\    if (n.childNodes.length !== 2 || a.parentNode !== n || a.nextSibling !== l || l.previousSibling !== a || a.previousSibling || l.nextSibling) wrong.push(i + ' links');
+        \\    if (a.className !== 'link' || a.getAttribute('href') !== '#item' || a.style.cssText || t.data !== 'Item' || t.nextSibling || l.data !== row.lastChild.data) wrong.push(i + ' data');
+        \\    if (!n.isEqualNode(row)) wrong.push(i + ' not equal');
+        \\    all.push(n);
+        \\  }
+        \\  if (new Set(all).size !== 2000) wrong.push('not each its own');
+        \\  place.append(...all);
+        \\  if (place.querySelectorAll('li > a.link').length !== 2000 || document.links.length !== 2000) wrong.push('the tree');
+        \\  all[3].firstChild.className = 'other'; all[4].lastChild.data = 'other';
+        \\  if (row.firstChild.className !== 'link' || all[5].outerHTML !== whole || place.querySelectorAll('a.other').length !== 1) wrong.push('they share');
+        \\  place.replaceChildren();
+        \\  return wrong.length ? wrong.slice(0, 5).join() : 'ok';
+        \\})()
+    }, "", null, testing.allocator, .{ .report = ignore });
+    defer testing.allocator.free(said);
+    try testing.expectEqualStrings("ok", said);
+    // It was dead ones they were written into, for the greater part.
+    try testing.expect(scope.slab.stats().total_allocated - asked < 4 * 2000 / 2);
+}
+
+fn ignore(_: ?*anyopaque, _: *const h.engine.ErrorInfo) void {}
+
+test "a copy made in a dead node's storage is the copy that is made without, whatever the dead node was" {
+    try h.onFreshThread(isTheSameCopy);
+}
+
+fn staysInItsDocument() !void {
+    const page = try openPage();
+    defer page.close();
+    const scope = try scopeOf(page);
+    const here = "(function () { for (let i = 0; i < 3000; i++) row.cloneNode(true).nodeType; })();";
+    const there = "(function () { for (let i = 0; i < 3000; i++) inert.importNode(row, true).nodeType; })();";
+    for (0..2) |_| {
+        try page.run(here);
+        try page.run("TestUtils.gc(); TestUtils.gc();");
+    }
+    const resting = prepared_elements.resting(scope);
+    try testing.expect(resting >= 4 * copies * 9 / 10);
+    // The other document's copies are the heap's, and leave this one's where it is.
+    try testing.expect(try askedOf(scope, page, there) >= 4 * copies);
+    try testing.expect(prepared_elements.resting(scope) >= resting - 100);
+    try testing.expect(try askedOf(scope, page, here) <= 4 * 700);
+}
+
+test "a dead node's storage goes to a copy in its own document alone" {
+    try h.onFreshThread(staysInItsDocument);
+}
+
+fn isFreeMemory() !void {
+    const page = try openPage();
+    defer page.close();
+    const scope = try scopeOf(page);
+    const source = "(function () { for (let i = 0; i < 3000; i++) row.cloneNode(true).nodeType; })();";
+    try page.run(source);
+    try page.run("TestUtils.gc(); TestUtils.gc();");
+    const held = scope.dom_memory.held();
+    const nodes = dom.instance_bridge.entryCount(scope);
+    const live = scope.slab.stats().currently_allocated;
+    for (0..2) |_| {
+        try page.run(source);
+        try testing.expect(dom.instance_bridge.entryCount(scope) >= nodes + 4 * copies - 100);
+        try page.run("TestUtils.gc(); TestUtils.gc();");
+    }
+    try testing.expect(prepared_elements.resting(scope) >= 4 * copies * 9 / 10);
+    // The last one a loop made may be named by a register still.
+    try testing.expect(scope.dom_memory.held() <= held + 8 * 600);
+    try testing.expect(dom.instance_bridge.entryCount(scope) <= nodes + 8);
+    try testing.expect(scope.slab.stats().currently_allocated <= live + 64);
+    // Nobody takes it: it goes at the next safe point that frees nodes.
+    try page.run("for (let i = 0; i < 10; i++) document.createElement('u'); TestUtils.gc(); TestUtils.gc();");
+    try testing.expectEqual(@as(usize, 0), prepared_elements.resting(scope));
+}
+
+test "what waits is free memory in every figure, and goes back to the heap when no copy takes it" {
+    try h.onFreshThread(isFreeMemory);
+}
+
+fn keepsNone() !void {
+    const page = try openPage();
+    defer page.close();
+    const scope = try scopeOf(page);
+    // Made by the parser, looked at, and dropped: nobody asks for the storage of its next one.
+    const source = "(function () { for (let i = 0; i < 600; i++) { place.innerHTML = '<li><b>a</b><i>b</i></li>'.repeat(5); for (const e of place.querySelectorAll('*')) e.nodeType; } place.textContent = ''; })();";
+    for (0..3) |_| {
+        try page.run(source);
+        try page.run("TestUtils.gc(); TestUtils.gc();");
+        try testing.expectEqual(@as(usize, 0), prepared_elements.resting(scope));
+    }
+}
+
+test "a document whose dead nodes no copy and no createElement() made keeps none of their storage" {
+    try h.onFreshThread(keepsNone);
+}
