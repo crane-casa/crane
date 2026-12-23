@@ -19,10 +19,12 @@
 //!     `slot`   - its slab slot's lifecycle flags. An engine object is bound to it in some realm
 //!                or world, or its teardown has begun. One that was bound and is gone left
 //!                nothing (below).
-//!     `rare`   - its rare block: event listeners, registered and transient observers, an Attr
-//!                node, a shadow root, a custom element definition. Not the hold of an inline
-//!                style object that the engine alone kept and the collector took
-//!                (dom.node_rare_data.isSpent): it ends with the node.
+//!     `rare`   - its rare block: registered and transient observers, an Attr node, a shadow
+//!                root, a custom element definition. Not its event listeners where it has nothing
+//!                rare beside them (dom.node_rare_data.hasListenersAlone), which are its content,
+//!                as its attributes are; nor the hold of an inline style object that the engine
+//!                alone kept and the collector took (dom.node_rare_data.isSpent): it ends with
+//!                the node.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
 //!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a
@@ -43,7 +45,7 @@
 //!       they hold it weakly, and only script gives them one - `flags`, a mark its own
 //!       (NodeBase.TracesHeld.observed), never cleared;
 //!     mutation observers registered on it, and transient ones: in the rare block - `rare`;
-//!     its event listeners and event handlers: `rare`;
+//!     its event listeners and event handlers: `rare`, or its content (`releaseContent`);
 //!     its custom element reactions are cancelled: its flags say one was ever enqueued - `flags`;
 //!     its scoped registry, its shadow root's back link, its element references, the edges of its
 //!       NamedNodeMap, inline style and ElementInternals objects: `rare`;
@@ -381,7 +383,7 @@ pub fn refusedBy(node: *const NodeBase) Words {
         if (plain.keepsObject(node)) words.insert(.object);
     } else words.insert(.type);
     if (!nothingBound(SlabAllocator.lifecycleBitsOf(instance))) words.insert(.slot);
-    if (!rare_data.isSpent(node.rare)) words.insert(.rare);
+    if (!rare_data.endsPlainly(node.rare)) words.insert(.rare);
     if (countsOf(node) & counts_mask != 0) words.insert(.counts);
     return words;
 }
@@ -396,7 +398,7 @@ inline fn plainOf(node: *const NodeBase, instance: *const runtime.Instance, comp
 /// All that `refusedBy` asks but the flags.
 inline fn hasNothingElse(node: *const NodeBase, instance: *const runtime.Instance, plain: *const Plain) bool {
     if (plain.keepsObject(node)) return false;
-    if (!rare_data.isSpent(node.rare)) return false;
+    if (!rare_data.endsPlainly(node.rare)) return false;
     if (countsOf(node) & counts_mask != 0) return false;
     return nothingBound(SlabAllocator.lifecycleBitsOf(instance));
 }
@@ -451,6 +453,7 @@ pub fn isAsMade(node: *const NodeBase) bool {
 /// to or observed. So nobody can tell its removal from its never having been there (dom.mutation dropChildren). Null for
 /// any other.
 pub inline fn untouched(node: *const NodeBase, instance: *const runtime.Instance) ?*const Plain {
+    if (rare_data.hasListenersAlone(node.rare)) return null;
     return plainOf(node, instance, flags_mask);
 }
 
@@ -863,11 +866,11 @@ pub const Slice = struct {
 };
 
 /// Whether `root`, the root of a garbage tree whose children are still there, is a node `freeRoot` frees: what the frees of
-/// its tree cost, by one of its nodes. A node with listeners, or one that a wrapper still keeps, takes its whole destruction
+/// its tree cost, by one of its nodes. A node with an observer, or one that a wrapper still keeps, takes its whole destruction
 /// chain, and so does a shadow host from which, or from whose shadow root, more hangs than the one of the other.
 pub fn rootIsPlain(root: *NodeBase, instance: *const runtime.Instance) bool {
     if (!allowed() or Plain.of(instance) == null or !nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return false;
-    if (!root.is_shadow_host) return rare_data.isSpent(root.rare);
+    if (!root.is_shadow_host) return rare_data.endsPlainly(root.rare);
     const shadow = tree_helpers.shadowRootForHost(root) orelse return false;
     return rare_data.holdsShadowRootAlone(root.rare) and hostedPlainOf(shadow) != null;
 }
@@ -900,6 +903,7 @@ fn documentCountsOf(node: *const NodeBase) ?*refcount.DocumentCounts {
 /// counts of it still: a text's block. The words that name what went go with the node's storage, so they are written for the
 /// audit alone.
 inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.BrowserScope) usize {
+    if (rare_data.hasListenersAlone(node.rare)) @import("event_handlers.zig").releaseNodeListeners(node.instance());
     var held: usize = 0;
     switch (plain.content) {
         .text => {
