@@ -1258,6 +1258,7 @@ const Shape = struct {
 /// axis, so a copy per candidate would grow the evaluation's memory with
 /// every axis walked (`//*/following::*` walks N axes of up to N nodes).
 fn matches(node: *Node, axis_kind: Axis, node_test: Test) anyerror!bool {
+    dom.work_counts.add(.xpath_nodes);
     const node_kind = try nodeKind(node);
     // XPath's node model has no DocumentType nodes.
     if (node_kind == 10) return false;
