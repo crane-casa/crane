@@ -37,6 +37,7 @@ const dom = @import("dom");
 const v8 = @import("ffi.zig");
 const conv = @import("conversions.zig");
 const interface = @import("interface.zig");
+const context_manager = @import("context_manager.zig");
 
 const Kind = enum { image, audio, option };
 
@@ -204,13 +205,11 @@ fn applyNewTargetPrototype(
     return true;
 }
 
-/// The Document of the Window whose global `context` is.
+/// The associated Document of `context`'s realm's own Window, as the realm's creator recorded it; null for a realm that has
+/// ended or has none. Not the Window that the context's global object leads to: that object is the browsing context's
+/// WindowProxy, which stands for the window of the document that is active now.
 fn documentOf(context: *v8.Context) ?*runtime.Instance {
-    const global = v8.v8_Context_Global(context) orelse return null;
-    defer v8.v8_Object_Dispose(global);
-    const ptr = v8.v8_Object_GetAlignedPointerFromInternalField(global, 0) orelse return null;
-    const window: *runtime.Instance = @ptrCast(@alignCast(ptr));
-    if (window.stateAs(interfaces.Window.State) == null) return null;
+    const window = context_manager.getWindowForContext(context) orelse return null;
     return interfaces.Window.get_document(window) catch null;
 }
 

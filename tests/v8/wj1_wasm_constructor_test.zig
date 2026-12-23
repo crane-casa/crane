@@ -151,8 +151,8 @@ fn inPlatformRealm(source: []const u8, kind: PlatformKind, from_snapshot: bool) 
     const other_global = ffi.v8_Context_Global(other) orelse return error.NoOtherGlobal;
     defer ffi.v8_Object_Dispose(other_global);
     // Platform setup, including snapshot restoration, must leave Wasm pending.
-    try expectWasmInstalled(global, false);
-    try expectWasmInstalled(other_global, false);
+    try expectWasmInstalled(isolate, context, false);
+    try expectWasmInstalled(isolate, other, false);
     const key = ffi.v8_String_NewFromUtf8(isolate, "other", 5) orelse return error.NoKey;
     defer ffi.v8_String_Dispose(key);
     if (!ffi.v8_Object_Set(global, context, @ptrCast(key), @ptrCast(other_global))) return error.ShareFailed;
@@ -928,11 +928,9 @@ test "wasm constructor argument counts match native under poisoned argument help
     );
 }
 
-fn expectWasmInstalled(global: *ffi.Object, expected: bool) !void {
-    const key = "crane.wasm.intrinsicPrototypes";
-    const value = ffi.v8_Object_GetPrivateRef(global, key.ptr, key.len);
-    defer if (value) |held| ffi.v8_Value_Dispose(held);
-    try std.testing.expectEqual(expected, value != null);
+/// The realm's record is asked, without reading the namespace.
+fn expectWasmInstalled(isolate: *ffi.Isolate, context: *ffi.Context, expected: bool) !void {
+    try std.testing.expectEqual(expected, ffi.v8_Debug_WebAssemblyAdaptersMade(isolate, context));
 }
 
 fn checkLazyWasm(source: []const u8, installed_after: bool) !void {
@@ -951,8 +949,6 @@ fn checkLazyWasm(source: []const u8, installed_after: bool) !void {
             defer ffi.v8_Context_Dispose(context);
             ffi.v8_Context_Enter(context);
             defer ffi.v8_Context_Exit(context);
-            const global = ffi.v8_Context_Global(context) orelse return error.NoGlobal;
-            defer ffi.v8_Object_Dispose(global);
             try evaluate(isolate, context,
                 \\globalThis.wj1NativeNamespace = WebAssembly;
                 \\globalThis.wj1NativeModule = WebAssembly.Module;
@@ -960,11 +956,9 @@ fn checkLazyWasm(source: []const u8, installed_after: bool) !void {
                 \\"ok";
             );
             ffi.v8_WebAssembly_InstallAddressDescriptors(isolate, context);
-            // Probe the existing traced slot, without reading the namespace
-            // or adding a production counter/root just for the test.
-            try expectWasmInstalled(global, false);
+            try expectWasmInstalled(isolate, context, false);
             try evaluate(isolate, context, self.source);
-            try expectWasmInstalled(global, self.installed_after);
+            try expectWasmInstalled(isolate, context, self.installed_after);
         }
 
         fn thread(self: *@This()) void {
@@ -1206,9 +1200,7 @@ const FirstWasmDelivery = struct {
         defer ffi.v8_Isolate_Exit(isolate);
         ffi.v8_Context_Enter(context);
         defer ffi.v8_Context_Exit(context);
-        const global = ffi.v8_Context_Global(context) orelse return error.NoGlobal;
-        defer ffi.v8_Object_Dispose(global);
-        try expectWasmInstalled(global, false);
+        try expectWasmInstalled(isolate, context, false);
         const source = switch (kind) {
             .module => "const received=receive().payload; const ctor=received.constructor; ctor===WebAssembly.Module ? 'ok' : 'received Module constructor changed'",
             .memory => "const received=receive().payload; const ctor=received.constructor; ctor===WebAssembly.Memory ? 'ok' : 'received Memory constructor changed'",
@@ -1216,7 +1208,7 @@ const FirstWasmDelivery = struct {
             .shared_buffer => "receive().payload.byteLength===8 ? 'ok' : 'shared buffer'",
         };
         try evaluate(isolate, context, source);
-        try expectWasmInstalled(global, kind == .module or kind == .memory);
+        try expectWasmInstalled(isolate, context, kind == .module or kind == .memory);
     }
 
     fn check(comptime kind: Kind) !void {
