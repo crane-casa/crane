@@ -16981,6 +16981,51 @@ test "mg825: a member with a corrected test and others has a verify file by file
     try testing.expect(reportHas(&red, "MISSING test-verify (plain) on linux", "train-earlier/verify-again.log"));
 }
 
+/// A verify on Linux at the train's tree over `tests`, stamped `stamp`, that
+/// failed.
+fn verifyFailed(comptime stamp: []const u8, comptime tests: []const u8) []const u8 {
+    return remoteLogAt(stamp, "tree " ++ sha_t ++ " clean", "linux", "zig build test-verify -Dverify-files=" ++ tests ++ " --summary line", "VERIFY FAIL css.d_test.test.x: batch: 3 of 10\ntest_launcher: tests-css: verify: 3 of 4 tests PASS, 1 FAIL; 21 processes\nBuild Summary: 59/60 steps succeeded (1 failed)\n", "1");
+}
+
+test "the newest verify that covers a file decides for it, whether or not an older one covers every file (#888)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const second = "tests/css/d_test.zig";
+    const both = mg825_tests ++ "," ++ second;
+    const paths = "src/css/c.zig\x00" ++ mg825_tests ++ "\x00" ++ second ++ "\x00";
+    var g: FakeGit = .{};
+    try earlierRepo(ar, &g, "docs/lessons/l.md\x00", "");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, paths);
+    try g.put(ar, "diff --name-only --no-renames -z --diff-filter=AMR " ++ sha_n ++ " " ++ sha_c, paths);
+    try g.put(ar, "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ second ++ "\x00");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_b ++ " " ++ sha_t, paths);
+    const shared = try withOwnCost(ar, try trainShared(ar, "train-earlier", sha_e, train2_tests ++ "," ++ second, train_text, abCompareAt(sha_n, sha_e), bug_text));
+    // Each file's own run, both newer than the failure over the two of them
+    // and both passing; then a later one of the second file that fails, over
+    // the runs that passed, the one of every file among them.
+    const passes = [_]EvidenceFile{ mg825_own[1], .{ .path = "train-earlier/verify-second.log", .text = verifyOnly(sha_t, "linux", second) } };
+    const cases = [_]struct { failed: EvidenceFile, stands: bool }{
+        .{ .failed = .{ .path = "train-earlier/verify-failed.log", .text = verifyFailed("20261222T210000", both) }, .stands = true },
+        .{ .failed = .{ .path = "train-earlier/verify-failed.log", .text = verifyFailed("20261222T230000", second) }, .stands = false },
+    };
+    for (cases) |case| for ([_]bool{ false, true }) |first| {
+        // The runs in either order in the evidence folder.
+        var files: std.ArrayList(EvidenceFile) = .empty;
+        if (first) try files.append(ar, case.failed);
+        try files.appendSlice(ar, &passes);
+        try files.appendSlice(ar, shared);
+        if (!first) try files.append(ar, case.failed);
+        const r = try check(ar, g.git(), train2_lane2_opts, try readEvidence(ar, files.items), held_text, train_policy);
+        const refused = reportHas(&r, "MISSING test-verify (plain) on linux", "train-earlier/verify-failed.log");
+        if (refused == case.stands or (r.problems == 0) != case.stands) {
+            reportPrint(&r);
+            return error.TestUnexpectedResult;
+        }
+        if (case.stands) try testing.expect(reportHas(&r, "OK test-verify (plain) on linux: train-earlier/verify-second.log", "for tests/css/d_test.zig"));
+    };
+}
+
 test "mg825: a corrected test with no run of its own at the train's tree, or one that fails there, leaves the whole test run standing for nothing" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
