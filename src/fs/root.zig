@@ -13,7 +13,7 @@
 //! - **Entry** (`entry.zig`): File and directory entry types
 //! - **Lock** (`lock.zig`): File locking utilities
 //! - **Errors** (`errors.zig`): Error types and access results
-//! - **Context** (`context.zig`): File system queue and task scheduling
+//! - **File names** (`context.zig`): what a valid file name is
 //! - **Backend** (`backend.zig`): Backend trait for platform abstraction
 //!
 //! ## Usage
@@ -23,10 +23,6 @@
 //!
 //! ```zig
 //! const fs = @import("fs");
-//!
-//! // Create a file system context
-//! var ctx = fs.FileSystemContext.init(allocator);
-//! defer ctx.deinit();
 //!
 //! // Create a locator for a bucket file system root
 //! var locator = try fs.FileSystemLocator.bucketRoot(allocator, "bucket:origin");
@@ -77,12 +73,8 @@ pub const LockOperationResult = lock.LockOperationResult;
 pub const canAcquireLock = lock.canAcquireLock;
 pub const describeLockState = lock.describeLockState;
 
-// Context and queue
+// File names
 pub const context = @import("context.zig");
-pub const FileSystemContext = context.FileSystemContext;
-pub const FileSystemQueue = context.FileSystemQueue;
-pub const FileSystemTask = context.FileSystemTask;
-pub const TaskPriority = context.TaskPriority;
 pub const isValidFileName = context.isValidFileName;
 pub const path_separator = context.path_separator;
 

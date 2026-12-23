@@ -134,9 +134,6 @@ pub const deserializeAbortReason = fetch_controller.deserializeAbortReason;
 
 pub const fetch_params = @import("fetch_params.zig");
 pub const FetchParams = fetch_params.FetchParams;
-pub const TaskDestination = fetch_params.TaskDestination;
-pub const ParallelQueue = fetch_params.ParallelQueue;
-pub const queueFetchTask = fetch_params.queueFetchTask;
 pub const createAppropriateNetworkError = fetch_params.createAppropriateNetworkError;
 
 pub const body_extraction = @import("body_extraction.zig");
