@@ -2693,7 +2693,8 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             if (@import("isolate_templates.zig").getTemplateStorage(entered.isolate)) |storage| {
                 if (storage.strings) |strings| strings.forgetResults();
             }
-            // And the storage its realms keep for their next objects.
+            // And the storage its realms keep for their next objects, to which
+            // this collection's own dead add nothing (DeadStorage.letGo).
             if (deferredTeardownOf(entered.isolate)) |queue| queue.dead_objects.letGo();
             // This collection takes the page a navigation left, too: what
             // that navigation owed is paid (navigation_collection.zig).
