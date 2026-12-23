@@ -81,6 +81,11 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     if (dict.data) |data| try internal.data.set(instance.ctx.allocator, data.asSlice());
 }
 
+/// `new CompositionEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const dom.CallText) error{AskGeneric}!*runtime.Instance {
+    return event_construction.startOfType(CompositionEvent, realm, event_type);
+}
+
 /// data: what the event was initialized to. A direct member (codegen direct_members.zig) and nothing more.
 pub fn direct_data(state: *const State) []const u8 {
     return if (Own.ofState(state)) |internal| internal.data.slice() else "";

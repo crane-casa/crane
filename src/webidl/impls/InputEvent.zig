@@ -154,6 +154,11 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     }
 }
 
+/// `new InputEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const dom.CallText) error{AskGeneric}!*runtime.Instance {
+    return event_construction.startOfType(InputEvent, realm, event_type);
+}
+
 // data, isComposing and inputType: what the event was initialized to, each a direct member (codegen direct_members.zig) and
 // nothing more.
 

@@ -9919,9 +9919,9 @@ extern "C" void v8_NodeWrapper_MakePlainInCallback(Isolate* isolate, const Globa
 }
 
 /// The object V8 made for the construct call `info` is the wrapper of the node
-/// whose empty slot `slot` is from here (plain_node_wrap.takeReceiver): the
-/// receiver of a custom element's class, made from the interface's template for
-/// NewTarget. The call's frame holds it.
+/// whose empty slot `slot` is from here (plain_node_wrap.takeReceiver): made
+/// from the interface's template for NewTarget, the interface itself or a
+/// custom element's class, and bound to nothing yet. The call's frame holds it.
 extern "C" void v8_NodeWrapper_TakeReceiver(const FunctionCallbackInfo<Value>* info, void* slot) {
     Isolate* isolate = info->GetIsolate();
     linkNodeWrapper(isolate, isolateData(isolate), info->This(), slot, true);

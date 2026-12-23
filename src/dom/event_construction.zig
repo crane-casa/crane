@@ -169,6 +169,23 @@ pub inline fn startPlainly(comptime EventPart: type, comptime Made: type, realm:
     }
 }
 
+/// A new event of `Interface`, which inherits from Event, for a constructor that was given `event_type` and nothing else: what
+/// an impl's `direct_constructor` begins with, and ends with where each attribute the interface adds is 0, false, null or ""
+/// before a dictionary says otherwise, as its State is made. A type longer than an event has room for is the generic
+/// callback's.
+pub inline fn startOfType(comptime Interface: type, realm: runtime.Context, event_type: *const CallText) error{AskGeneric}!*runtime.Instance {
+    if (event_type.len > event_dispatch.inline_type_capacity) return error.AskGeneric;
+    const event = Interface.init(realm.allocator, realm) catch return error.AskGeneric;
+    startPlainly(RootOf(Interface.State), Interface.State, realm, event, event_type, null);
+    return event;
+}
+
+/// The State at the root of `State`'s chain: Event's own.
+fn RootOf(comptime State: type) type {
+    const Base = @FieldType(State, "base");
+    return if (Base == void) State else RootOf(Base);
+}
+
 /// "Inner event creation steps" 3, now: "Initialize event's timeStamp attribute to the relative high resolution coarse time
 /// given time and event's relevant global object". `state` is the event's Event level, `internal` its EventState, `realm` its
 /// own. The nanoseconds since that global's time origin are kept, and coarsened and told in milliseconds when the attribute

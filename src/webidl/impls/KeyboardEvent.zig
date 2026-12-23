@@ -110,6 +110,11 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     internal.modifiers = modifier_state.fromInit(modifier_init);
 }
 
+/// `new KeyboardEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const dom.CallText) error{AskGeneric}!*runtime.Instance {
+    return event_construction.startOfType(KeyboardEvent, realm, event_type);
+}
+
 fn hasModifier(state: *const State, modifier: Modifier) bool {
     return if (Own.ofState(state)) |internal| internal.modifiers.contains(modifier) else false;
 }

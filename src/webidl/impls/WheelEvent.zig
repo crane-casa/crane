@@ -70,6 +70,11 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     state.own.deltaMode = event_init.deltaMode orelse 0;
 }
 
+/// `new WheelEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    return event_construction.startOfType(WheelEvent, realm, event_type);
+}
+
 /// Getter for momentum
 pub fn get_momentum(instance: *runtime.Instance) anyerror!bool {
     _ = instance;

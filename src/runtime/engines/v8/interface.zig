@@ -5705,11 +5705,14 @@ pub fn V8Interface(comptime Interface: type) type {
         /// the appropriate Interface.call_constructor() with converted arguments.
         fn constructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             if (comptime has_direct_constructor) if (direct_members.construct(Interface, Interface.direct_constructor, info)) return;
+            if (comptime constructs_plainly) if (direct_members.constructPlainly(Interface, info)) return;
             binding_plumbing.construct(info, &constructor_plumbing);
         }
 
         // hasdecl: codegen writes `direct_constructor` into a generated interface its direct_members.zig lists, and into no other
         const has_direct_constructor = @hasDecl(Interface, "direct_constructor");
+        // hasdecl: codegen writes `constructs_plainly` into a generated interface its direct_members.zig lists, and into no other
+        const constructs_plainly = @hasDecl(Interface, "constructs_plainly");
 
         /// What this interface's constructor callback needs that is its own;
         /// the rest of its steps are binding_plumbing.construct's, shared by
@@ -5733,6 +5736,7 @@ pub fn V8Interface(comptime Interface: type) type {
             .vtable = &Interface.vtable,
             .plain = !is_html_constructor and Interface.vtable.counted == null and !hasConditionalUnforgeables(Interface) and
                 !std.mem.eql(u8, interface_name, "DOMException"),
+            .makes_nodes_directly = Interface.vtable.counted != null and (has_direct_constructor or constructs_plainly),
             .traces_construction = std.mem.eql(u8, interface_name, "Worker") or std.mem.eql(u8, interface_name, "MutationObserver"),
             .dom_exception = std.mem.eql(u8, interface_name, "DOMException"),
             .construct = callConstructorWithArgs,

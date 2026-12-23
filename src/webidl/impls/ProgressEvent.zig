@@ -47,3 +47,8 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     own.loaded = dict.loaded orelse 0;
     own.total = dict.total orelse 0;
 }
+
+/// `new ProgressEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    return event_construction.startOfType(ProgressEvent, realm, event_type);
+}

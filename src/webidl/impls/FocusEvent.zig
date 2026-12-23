@@ -54,6 +54,11 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     setRelatedTarget(instance, dict.relatedTarget);
 }
 
+/// `new FocusEvent(type)`, answered from the call's own words (codegen direct_members.zig `constructors`).
+pub fn direct_constructor(realm: runtime.Context, event_type: *const @import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    return event_construction.startOfType(FocusEvent, realm, event_type);
+}
+
 /// Initialize the event's relatedTarget to `target`, and keep it: the edge
 /// from the event to it replaces the one to the target it had.
 fn setRelatedTarget(instance: *runtime.Instance, target: ?*runtime.Instance) void {

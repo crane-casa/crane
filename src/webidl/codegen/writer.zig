@@ -3512,6 +3512,19 @@ pub fn writeDirectConstructor(writer: anytype, impl_name: []const u8, interface:
     try writer.print("    pub const direct_constructor = {s}.direct_constructor;\n\n", .{impl_name});
 }
 
+/// An interface in codegen's list of constructors that are answered from plain arguments (direct_members.zig
+/// `plain_constructors`): the binding's own marker, `constructs_plainly`. Refused and left out as `writeDirectConstructor` does.
+pub fn writeConstructsPlainly(writer: anytype, interface: []const u8, own: []const types.Constructor, list: []const []const u8) !void {
+    if (own.len == 0 or !direct_members.hasConstructor(list, interface)) return;
+    if (direct_members.plainConstructorRefusal(own)) |why| {
+        std.debug.print("codegen: direct_members.zig: {s}'s constructor cannot be answered from plain arguments: {s}\n", .{ interface, why });
+        return error.DirectMember;
+    }
+    try writer.writeAll("    /// Its constructor's steps make an object and write it, no more: the binding runs them outside its\n");
+    try writer.writeAll("    /// bracket for a call whose arguments are plain (codegen direct_members.zig `plain_constructors`).\n");
+    try writer.writeAll("    pub const constructs_plainly = true;\n\n");
+}
+
 /// Whether an operation's delegate runs a [CEReactions] bracket. The one test
 /// both the bracket and the `ce_reactions` table use.
 fn operationRunsCEReactions(op: types.Operation) bool {
@@ -7683,6 +7696,17 @@ test "writeDirectConstructor writes a listed interface's, refuses one its IDL do
     try testing.expectError(error.DirectMember, writeDirectConstructor(&buffer.writer, "BoxImpl", "Box", &.{.{}}, &.{"Box"}));
     try writeDirectConstructor(&buffer.writer, "BoxImpl", "Box", &own, &.{"Box"});
     try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const direct_constructor = BoxImpl.direct_constructor;") != null);
+}
+
+test "writeConstructsPlainly marks a listed interface, refuses one that has two constructors, and writes nothing for the rest" {
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    try writeConstructsPlainly(&buffer.writer, "Box", &.{.{}}, &.{"Node"});
+    try writeConstructsPlainly(&buffer.writer, "Box", &.{}, &.{"Box"});
+    try testing.expectEqualStrings("", buffer.written());
+    try testing.expectError(error.DirectMember, writeConstructsPlainly(&buffer.writer, "Box", &.{ .{}, .{} }, &.{"Box"}));
+    try writeConstructsPlainly(&buffer.writer, "Box", &.{.{}}, &.{"Box"});
+    try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const constructs_plainly = true;") != null);
 }
 
 test "writeFreshResultAttributes writes the interface's entries and refuses one that is not a fresh platform object of its own" {

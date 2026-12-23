@@ -119,15 +119,23 @@
 //! which say what the member says of each index, in order. A run ends where the member would answer `error.AskGeneric` or null: the binding
 //! asks for the item after it as script does.
 //!
-//! A CONSTRUCTOR whose one required argument is a string is answered so too when its interface is in `constructors`: its impl
-//! declares
+//! A CONSTRUCTOR whose first argument is a string and that asks for no other is answered so too when its interface is in
+//! `constructors`, for a call that gives the string: its impl declares
 //!
 //!     fn (realm: runtime.Context, text: *dom.CallText, init: ?*const Init) error{AskGeneric}!*runtime.Instance
 //!
 //! `direct_constructor`, which makes the object the constructor steps make with no other argument passed, or answers
 //! `error.AskGeneric` with nothing made. The binding ties the object V8 made to it as the call's last step. `Init` is the
 //! dictionary its second, optional argument converts to, all of whose members are booleans, numbers and `any`s; null when it
-//! was not passed. What an `any` holds is lent for the call.
+//! was not passed. What an `any` holds is lent for the call. An impl whose dictionary has others leaves the parameter out: a
+//! call that has options is then the generic callback's.
+//!
+//! A CONSTRUCTOR is answered so too when its interface is in `plain_constructors`, with no function of the impl's own: the
+//! binding calls the generated `call_constructor` outside its bracket, for a call that gives it strings for strings, integers
+//! for numbers and options objects that are plain data - or nothing. An interface is in the list when its steps make the
+//! object, write it, and do nothing else: they run no script, wrap nothing - not `this` either -, keep no value of the
+//! engine's, and one that fails has left nothing. (The generic callback runs them again then, and throws.) One that has a
+//! `direct_constructor` as well is asked for that first.
 //!
 //! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`),
 //! a `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
@@ -394,7 +402,25 @@ pub const entries = [_]Entry{
     of("TransitionEvent", &.{ "propertyName", "pseudoElement" });
 
 /// The interfaces whose constructor the binding answers with their impl's `direct_constructor`.
-pub const constructors = [_][]const u8{ "Event", "CustomEvent" };
+pub const constructors = [_][]const u8{
+    "Event",         "CustomEvent",
+    // Those whose attributes are 0, false, null and "" of themselves, which their State is made with.
+    "FocusEvent",    "WheelEvent",
+    "KeyboardEvent", "InputEvent",
+    "ProgressEvent", "CompositionEvent",
+    // Nodes, of their data.
+    "Comment",       "Text",
+};
+
+/// The interfaces whose constructor the binding answers with their generated `call_constructor` when what it is given is plain.
+pub const plain_constructors = [_][]const u8{
+    "AbortController", "DataTransfer",              "DocumentFragment",     "DOMMatrix",     "DOMMatrixReadOnly", "DOMParser",  "DOMPoint",    "DOMPointReadOnly", "DOMRect",       "DOMRectReadOnly",
+    "EventTarget",     "FileReader",                "FormData",             "Headers",       "Path2D",            "Range",      "TextDecoder", "TextEncoder",      "XMLSerializer", "XPathEvaluator",
+    "StaticRange",     "ByteLengthQueuingStrategy", "CountQueuingStrategy", "CSSStyleSheet",
+    // Events with options: the ones with a type alone have a `direct_constructor`.
+    "UIEvent",           "FocusEvent", "MouseEvent",  "WheelEvent",       "PointerEvent",  "KeyboardEvent",
+    "InputEvent",      "CompositionEvent",          "ProgressEvent",
+};
 
 pub fn hasConstructor(list: []const []const u8, interface: []const u8) bool {
     for (list) |name| if (std.mem.eql(u8, name, interface)) return true;
@@ -409,9 +435,17 @@ pub fn constructorRefusal(own: []const types.Constructor) ?[]const u8 {
     if (arguments.len == 0) return "its constructor takes no argument";
     for (arguments, 0..) |argument, i| {
         if (i == 0) {
-            if (argument.optional or argument.variadic or argument.idlType.nullable or argument.extAttrs.len != 0 or !std.mem.eql(u8, argument.idlType.type, "DOMString")) return "its first argument is not a required `DOMString`";
+            if (argument.variadic or argument.idlType.nullable or argument.extAttrs.len != 0 or !std.mem.eql(u8, argument.idlType.type, "DOMString")) return "its first argument is not a `DOMString`";
         } else if (!argument.optional) return "it takes more than one required argument";
     }
+    return null;
+}
+
+/// Why the constructor of the interface whose own constructors are `own` cannot be answered from plain arguments, or null when
+/// it can: the binding asks each argument itself.
+pub fn plainConstructorRefusal(own: []const types.Constructor) ?[]const u8 {
+    if (own.len != 1) return "it has not one constructor";
+    for (own[0].extAttrs) |ext| if (std.mem.eql(u8, ext.name, "HTMLConstructor")) return "its constructor's steps are HTML's";
     return null;
 }
 
@@ -1098,18 +1132,32 @@ test "an entry is checked against its definer's own member, and one that names n
     try check("Box", &attributes, &.{}, &.{.{ .definer = "Other", .member = "missing" }}, Typed{ .answer = "u16" });
 }
 
-test "a constructor is direct when its one required argument is a string" {
+test "a constructor is direct when its first argument is a string and it asks for no other" {
     var name = [_]types.Argument{ .{ .name = "type", .idlType = .{ .type = "DOMString" } }, .{ .name = "init", .idlType = .{ .type = "BoxInit" }, .optional = true } };
     var maybe = [_]types.Argument{.{ .name = "type", .idlType = .{ .type = "DOMString" }, .optional = true }};
     var two = [_]types.Argument{ .{ .name = "a", .idlType = .{ .type = "DOMString" } }, .{ .name = "b", .idlType = .{ .type = "DOMString" } } };
+    var number = [_]types.Argument{.{ .name = "x", .idlType = .{ .type = "long" } }};
     var html = [_]types.ExtendedAttribute{.{ .name = "HTMLConstructor" }};
     const good: types.Constructor = .{ .arguments = &name };
     try testing.expectEqual(@as(?[]const u8, null), constructorRefusal(&.{good}));
     try testing.expect(constructorRefusal(&.{}) != null);
     try testing.expect(constructorRefusal(&.{ good, good }) != null);
     try testing.expect(constructorRefusal(&.{.{}}) != null);
-    try testing.expect(constructorRefusal(&.{.{ .arguments = &maybe }}) != null);
+    try testing.expectEqual(@as(?[]const u8, null), constructorRefusal(&.{.{ .arguments = &maybe }}));
+    try testing.expect(constructorRefusal(&.{.{ .arguments = &number }}) != null);
     try testing.expect(constructorRefusal(&.{.{ .arguments = &two }}) != null);
     try testing.expect(constructorRefusal(&.{.{ .arguments = &name, .extAttrs = &html }}) != null);
     try testing.expect(hasConstructor(&constructors, "Event") and hasConstructor(&constructors, "CustomEvent") and !hasConstructor(&constructors, "Node"));
+}
+
+test "a constructor is answered from plain arguments when it is the interface's one, and not HTML's" {
+    var arguments = [_]types.Argument{ .{ .name = "type", .idlType = .{ .type = "DOMString" } }, .{ .name = "init", .idlType = .{ .type = "EventInit" }, .optional = true } };
+    var html = [_]types.ExtendedAttribute{.{ .name = "HTMLConstructor" }};
+    try testing.expectEqual(@as(?[]const u8, null), plainConstructorRefusal(&.{.{}}));
+    try testing.expectEqual(@as(?[]const u8, null), plainConstructorRefusal(&.{.{ .arguments = &arguments }}));
+    try testing.expect(plainConstructorRefusal(&.{}) != null);
+    try testing.expect(plainConstructorRefusal(&.{ .{}, .{} }) != null);
+    try testing.expect(plainConstructorRefusal(&.{.{ .extAttrs = &html }}) != null);
+    // One in both lists is asked for its `direct_constructor` first, which has to take less then: Event's takes all there is.
+    try testing.expect(!hasConstructor(&plain_constructors, "Event") and !hasConstructor(&plain_constructors, "CustomEvent"));
 }
