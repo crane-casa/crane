@@ -202,7 +202,7 @@ pub fn isIpAddress(s: []const u8) bool {
 /// matches the url ip address hostname"), Firefox (netwerk/cookie/
 /// CookieParser.cpp FixDomain: "leave the cookie as a non-domain one"), and
 /// Safari 27.3, probed: after `a=b; Domain=127.0.0.1` and `a=c`, each sends
-/// `a=c` alone.
+/// `a=c` alone (of `[::1]` Chrome and Firefox; Safari takes no such cookie).
 pub fn isOwnAddress(host: []const u8, domain: []const u8) bool {
     return isIpAddress(host) and std.ascii.eqlIgnoreCase(host, domain);
 }

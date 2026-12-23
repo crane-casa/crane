@@ -34,6 +34,11 @@ test "a Domain attribute naming another address is refused, and one naming a hos
     defer jar.deinit();
     try testing.expectEqual(cookiestore.StoreResult.ignored, try store(&jar, "127.0.0.1", "a=b; Domain=127.0.0.2"));
     try testing.expectEqual(cookiestore.StoreResult.ignored, try store(&jar, "127.0.0.1", "a=b; Domain=0.0.1"));
+    for ([_][]const u8{ "[::2]", "[::1", "[", "[]", "[::1].example", "[::g]" }) |domain| {
+        const header = try std.fmt.allocPrint(testing.allocator, "a=b; Domain={s}", .{domain});
+        defer testing.allocator.free(header);
+        try testing.expectEqual(cookiestore.StoreResult.ignored, try store(&jar, "[::1]", header));
+    }
     try testing.expectEqual(cookiestore.StoreResult.stored, try store(&jar, "www.example.com", "a=b; Domain=example.com"));
     try testing.expect(!jar.cookies.items[0].host_only);
 }
