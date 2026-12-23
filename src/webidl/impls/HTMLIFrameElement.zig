@@ -1578,17 +1578,38 @@ fn navigationOnItsWay(integration: *IFrameIntegration) navigate_steps.OngoingNav
     return if (navigate_steps.isJavascript(record.url)) .none else integration.ongoing_navigation;
 }
 
+/// `navigationOnItsWay`, unless its page is there and its commit waits for its
+/// turn: that one is mature (`replaceOngoingNavigation`).
+fn navigationStillLoading(integration: *IFrameIntegration) navigate_steps.OngoingNavigation {
+    const id = switch (navigationOnItsWay(integration)) {
+        .id => |id| id,
+        else => return .none,
+    };
+    return if (navigationById(integration.navigables, id).?.committing) .none else .{ .id = id };
+}
+
 /// dom.navigables: a reload of `browsing_context_ptr`'s navigable is asked for.
 fn endNavigationForReload(browsing_context_ptr: *anyopaque) bool {
     const integration = integrationOfBrowsingContext(@ptrCast(@alignCast(browsing_context_ptr))) orelse return false;
-    const id = switch (navigationOnItsWay(integration)) {
-        .id => |id| id,
-        else => return false,
-    };
-    // Its page is there, and its commit waits for its turn: it is mature.
-    if (navigationById(integration.navigables, id).?.committing) return false;
+    if (navigationStillLoading(integration) == .none) return false;
     integration.clearOngoingNavigation();
     return true;
+}
+
+/// The navigations of `integration` whose page is there, and that were asked for
+/// before the navigation `id`, do not commit after it: `id`'s page has come at
+/// once (a script's text, `javascriptNavigationInRealm`), ahead of the turn that
+/// they wait for. A traversal's or a reload's is its apply's.
+fn endMatureNavigationsBefore(integration: *IFrameIntegration, id: u64) void {
+    const list = integration.navigables orelse return;
+    while (true) {
+        var it = list.navigationIterator();
+        const older = while (it.next()) |kv| {
+            const record: *const Navigation = @ptrCast(@alignCast(kv.value_ptr.*));
+            if (record.integration == integration and record.committing and record.id < id) break record.id;
+        } else return;
+        endNavigationFor(list, older, .superseded);
+    }
 }
 
 /// dom.navigables: a reload of the navigable ended before its page's load began.
@@ -2285,8 +2306,9 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // nsJSChannel, and neither ends the frame's navigation before the script
     // has given a text (whatwg/html#2590, open since 2017). The script runs
     // beside the navigation (`runJavascriptNavigation`), which goes on, and
-    // delays the container's load as before.
-    const beside: navigate_steps.OngoingNavigation = if (navigate_steps.isJavascript(url)) navigationOnItsWay(integration) else .none;
+    // delays the container's load as before. Not beside one that is mature: that
+    // one commits all the same, and the script comes after it.
+    const beside: navigate_steps.OngoingNavigation = if (navigate_steps.isJavascript(url)) navigationStillLoading(integration) else .none;
     const delays_from_commit = integration.iframe_element != null and beside == .none and replacesDelayingNavigation(integration, options);
     if (integration.iframe_element != null and beside == .none and !delays_from_commit) {
         if (document_lifecycle.load_delay_traced) traceFrameDelay(integration, "delays from navigate (step 16)", url);
@@ -7585,6 +7607,8 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
         replaceOngoingNavigation(integration, .none, .superseded);
         if (integration.state == .discarded or integration.browsing_context == null) return;
     }
+    // And one whose page is there by now, which would come after the text.
+    endMatureNavigationsBefore(integration, record.id);
     // So does a reload that waits since before the address.
     if (record.after_reload != 0 and html_core.navigation.apply_history_step.pendingReload(integration.browsing_context.?) == record.after_reload) {
         _ = html_core.navigation.apply_history_step.replaceReloads(integration.browsing_context.?, .page);
