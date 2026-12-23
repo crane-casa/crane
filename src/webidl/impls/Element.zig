@@ -318,6 +318,7 @@ pub fn installHooks() void {
         .existing_node_at = &existingAttrNodeAtHook,
         .set_parsed = &setParsedAttributesHook,
         .set_scanned = &setScannedAttributesHook,
+        .run_new_steps = &runNewAttributeStepsHook,
         .clone_from = &cloneAttributesHook,
         .style_write = &styleWriteHook,
         .style_set = &styleSetHook,
@@ -2058,6 +2059,11 @@ fn setParsedAttributesHook(element: *runtime.Instance, attributes: []const dom.e
     handleSetAttributes(element, internal, scope, entries, false);
 }
 
+/// `dom.element_attributes.runNewSteps`: those of setScannedIn.
+fn runNewAttributeStepsHook(element: *runtime.Instance, copies: *dom.attribute_change_steps.Copies) void {
+    runNewAttributeSteps(element, getInternal(element) orelse return, copies, false);
+}
+
 /// `dom.element_attributes.setScanned`: HTML "create an element for the token" step 10, "append each
 /// attribute in the given token to element", for an element of a parser's list: the whole list
 /// first, as setParsedAttributesHook, then the change steps that can do anything for it.
@@ -2344,7 +2350,7 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     // global object, the given value, "Element innerHTML", and "script"."
     // HTML 8.5.5: (compliantString, compliantOptions), with a new
     // SetHTMLUnsafeOptions, this's node document's type, and false.
-    var compliant = try @import("html").parser_options.legacyCompliantInput(runtime.allocatorOf(instance), instance, dom.trusted_types.inputFrom(value), "Element innerHTML");
+    const compliant = try @import("html").parser_options.legacyCompliantInput(runtime.allocatorOf(instance), instance, dom.trusted_types.inputFrom(value), "Element innerHTML");
     defer compliant.deinit(runtime.allocatorOf(instance));
     const html_string: []const u8 = compliant.html;
 
@@ -2369,13 +2375,16 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     }
 
     // Step 1: "Let fragment be the result of invoking the fragment parsing
-    // algorithm steps with context and compliantString."
-    const fragment = @import("html").html_insertion.legacyParse(instance, html_string, if (compliant.options) |*options| options else null) catch |err| switch (err) {
+    // algorithm steps with context and compliantString." An element with no child takes the nodes
+    // where they are made, if nobody could tell (step 3's "replace all" is an append then).
+    const html = @import("html").html_insertion;
+    const parsed: anyerror!?*runtime.Instance = if (target == instance and element_base.firstChild() == null) html.legacyParseAtEnd(instance, html_string, compliant.options) else html.legacyParse(instance, html_string, compliant.options);
+    const fragment = (parsed catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // The XML fragment parsing algorithm's step 7.
         error.SyntaxError => return error.SyntaxError,
         else => return error.NotSupportedError,
-    };
+    }) orelse return;
 
     // The fragment is empty once its children have moved.
     const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
@@ -2401,7 +2410,7 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     // invoking the get trusted type compliant string algorithm with
     // TrustedHTML, this's relevant global object, the given value, "Element
     // outerHTML", and "script"."
-    var compliant = try @import("html").parser_options.legacyCompliantInput(runtime.allocatorOf(instance), instance, dom.trusted_types.inputFrom(value), "Element outerHTML");
+    const compliant = try @import("html").parser_options.legacyCompliantInput(runtime.allocatorOf(instance), instance, dom.trusted_types.inputFrom(value), "Element outerHTML");
     defer compliant.deinit(runtime.allocatorOf(instance));
 
     // Steps 2–4: only a detached element is a no-op; a Document parent is
@@ -2430,7 +2439,7 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     } else parent;
 
     // Step 6: parse with the adjusted parent as context.
-    const fragment = @import("html").html_insertion.legacyParse(context, compliant.html, if (compliant.options) |*options| options else null) catch |err| switch (err) {
+    const fragment = @import("html").html_insertion.legacyParse(context, compliant.html, compliant.options) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // The XML fragment parsing algorithm's step 7.
         error.SyntaxError => return error.SyntaxError,
@@ -3744,16 +3753,19 @@ pub fn call_insertAdjacentHTML(instance: *runtime.Instance, position: runtime.DO
     // type compliant string algorithm with TrustedHTML, this's relevant
     // global object, string, "Element insertAdjacentHTML", and "script"."
     const allocator = instance.ctx.allocator;
-    var compliant = try @import("html").parser_options.legacyCompliantInput(allocator, instance, dom.trusted_types.inputFrom(string), "Element insertAdjacentHTML");
+    const compliant = try @import("html").parser_options.legacyCompliantInput(allocator, instance, dom.trusted_types.inputFrom(string), "Element insertAdjacentHTML");
     defer compliant.deinit(allocator);
     // HTML 8.5.6 steps 2–3: choose a context or throw before parsing.
     const Position = enum { beforebegin, afterbegin, beforeend, afterend };
-    const where: Position = blk: {
-        inline for (comptime std.meta.fieldNames(Position), @typeInfo(Position).@"enum".field_values) |field_name, field_value| {
-            if (std.ascii.eqlIgnoreCase(position.asSlice(), field_name)) break :blk @fromBackingInt(@intCast(field_value));
-        }
-        return error.SyntaxError;
+    // Each has a length of its own, and nearly every page writes them so.
+    const where: Position = switch (position.asSlice().len) {
+        "beforebegin".len => .beforebegin,
+        "afterbegin".len => .afterbegin,
+        "beforeend".len => .beforeend,
+        "afterend".len => .afterend,
+        else => return error.SyntaxError,
     };
+    if (!std.mem.eql(u8, position.asSlice(), @tagName(where)) and !std.ascii.eqlIgnoreCase(position.asSlice(), @tagName(where))) return error.SyntaxError;
     var context = switch (where) {
         .beforebegin, .afterend => (try interfaces.Node.get_parentNode(instance)) orelse return error.NoModificationAllowedError,
         .afterbegin, .beforeend => instance,
@@ -3777,8 +3789,11 @@ pub fn call_insertAdjacentHTML(instance: *runtime.Instance, position: runtime.DO
         temporary_body = context;
     }
 
-    // Step 5: the existing fragment parser owns parsing and upgrades.
-    const fragment = try @import("html").html_insertion.legacyParse(context, compliant.html, if (compliant.options) |*options| options else null);
+    // Step 5: the existing fragment parser owns parsing and upgrades. "beforeend" of this, its context,
+    // takes the nodes where they are made, if nobody could tell.
+    const html = @import("html").html_insertion;
+    const parsed: ?*runtime.Instance = if (where == .beforeend and !use_body) try html.legacyParseAtEnd(context, compliant.html, compliant.options) else try html.legacyParse(context, compliant.html, compliant.options);
+    const fragment = parsed orelse return;
     const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
     defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
     const fragment_base = dom.instance_bridge.getNodeBase(@ptrCast(fragment)) orelse return error.InvalidStateError;

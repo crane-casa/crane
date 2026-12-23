@@ -41,12 +41,15 @@
 //! same order.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const NodeBase = @import("node_base.zig").NodeBase;
 const instance_bridge = @import("instance_bridge.zig");
 const tree_teardown = @import("tree_teardown.zig");
 const DeferredTeardown = runtime.gc.DeferredTeardown;
+const DocumentCounts = @import("refcount.zig").DocumentCounts;
 
 const log = std.log.scoped(.refcount);
 
@@ -112,6 +115,53 @@ pub fn settle(root: *NodeBase, foreign_holds: ?u32) void {
     }
 }
 
+/// The children one "replace all" throws away (dom.mutation dropChildren): roots of one document and one realm that
+/// nobody holds a node of, and nobody will. Each is garbage as it leaves its parent, so they leave together: the first
+/// element among them takes those after it for its last children, and the dead tree this makes is queued once, with the
+/// weight the removal's walk summed. A list of a thousand rows was a thousand items, each weighed, queued, looked for
+/// and settled by itself, which cost as much as freeing its nodes.
+///
+/// A dead tree takes no more than the queue frees at a return to script (DeferredTeardown.small_tree), since a longer one
+/// waits for the event loop: a long list is a few, and its memory is there for the next one, as its rows' was.
+///
+/// WebKit frees such children one by one as it unlinks them (ContainerNode::removeDetachedChildren); Gecko and Blink leave
+/// them to their collectors. No node of a garbage tree is ever read by its place in it again: the weak links to it read
+/// as gone (refcount.weakLinkLive asks the root), and the teardown frees leaves first, whatever they hang from.
+pub const Dropped = struct {
+    root: ?*NodeBase = null,
+    measure: tree_teardown.Measure = .none,
+
+    /// `node`, just unlinked and dropped (refcount.UnlinkHold), whose tree weighs `weight`; `counts` are its document's.
+    pub fn take(self: *Dropped, node: *NodeBase, weight: tree_teardown.Measure, counts: *DocumentCounts) void {
+        const refcount = @import("refcount.zig");
+        if (self.root) |root| if (self.measure.bytes + weight.bytes <= DeferredTeardown.small_tree) {
+            refcount.dropUnder(node, root);
+            return self.measure.join(weight);
+        };
+        refcount.dropAlone(node, counts);
+        // A leaf takes no child: it goes by itself.
+        if (node.child_facts.leaf) return dropRoot(node, weight);
+        self.end();
+        self.root = node;
+        self.measure = weight;
+    }
+
+    /// Every child has gone, or the next begins a tree of its own: the tree is queued.
+    pub fn end(self: *Dropped) void {
+        const root = self.root orelse return;
+        self.root = null;
+        dropRoot(root, self.measure);
+    }
+};
+
+/// `settle` for a root that is garbage and weighs `measure`.
+fn dropRoot(root: *NodeBase, measure: tree_teardown.Measure) void {
+    const instance = instanceOf(root) orelse return;
+    const queue = queueOf(instance) orelse return;
+    root.rc_flags.garbage = true;
+    if (!queueMeasured(root, instance, queue, measure)) root.rc_flags.garbage = false;
+}
+
 /// `document`, a garbage Document whose teardown slice waited for detached
 /// trees of it (refcount.documentWaitsForTrees: their teardown reads it),
 /// has seen the last of them freed: it is queued again, as garbage as it
@@ -169,7 +219,12 @@ fn queueGarbage(root: *NodeBase, instance: *runtime.Instance, queue: *DeferredTe
     // sets its next threshold from what it is told is alive; a tree that
     // only waits for its slices is not. Both browsers tell their collector
     // survivors only (runtime.gc.ExternalMemory.dying has the sources).
-    const measure = tree_teardown.measureUpTo(root, DeferredTeardown.high_water);
+    return queueMeasured(root, instance, queue, tree_teardown.measureUpTo(root, DeferredTeardown.high_water));
+}
+
+/// `queueGarbage` for a tree that weighs `measure`.
+fn queueMeasured(root: *NodeBase, instance: *runtime.Instance, queue: *DeferredTeardown, measure: tree_teardown.Measure) bool {
+    if (builtin.mode == .debug) invariant.assert(isGarbageRoot(root, if (root.node_type == NodeBase.DOCUMENT_NODE) 0 else null), @src());
     if (!queue.push(.{
         .instance = instance,
         .generation = runtime.SlabAllocator.generationOf(instance),

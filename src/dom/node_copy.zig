@@ -324,7 +324,8 @@ pub const Destination = struct {
         self.made_bytes = 0;
     }
 
-    inline fn dataOf(self: *const Destination, node: *const NodeBase) *element_data.ElementData {
+    /// The attribute state of `node`, an element made here.
+    pub inline fn dataOf(self: *const Destination, node: *const NodeBase) *element_data.ElementData {
         return @constCast(self.reader.viewOf(node).data);
     }
 

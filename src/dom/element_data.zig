@@ -374,14 +374,14 @@ pub const AttributeList = struct {
     /// Let go of one holder's `list` - a shared block's holder, or an
     /// element's own list: the last holder releases the entries' references
     /// and frees the block.
-    fn drop(list: *const AttributeList, scope: *runtime.BrowserScope) void {
-        const mutable = @constCast(list);
-        if (list.holders > 1) {
-            mutable.holders -= 1;
-            return;
-        }
+    inline fn drop(list: *const AttributeList, scope: *runtime.BrowserScope) void {
+        if (list.holders <= 1) return list.dropLast(scope);
+        @constCast(list).holders -= 1;
+    }
+
+    noinline fn dropLast(list: *const AttributeList, scope: *runtime.BrowserScope) void {
         for (list.items()) |entry| ElementData.releaseEntry(scope, entry);
-        mutable.destroy(scope);
+        @constCast(list).destroy(scope);
     }
 
     /// An empty list of class `class`, its header written. A block of
@@ -604,6 +604,12 @@ pub const ElementData = struct {
             self.attrs = null;
             list.drop(scope);
         }
+    }
+
+    /// `deinit` of an element whose storage goes next, so nobody reads this again (dom.plain_teardown).
+    pub inline fn release(self: *const ElementData, scope: *runtime.BrowserScope) void {
+        element_name.release(scope, self.name);
+        if (self.attrs) |list| list.drop(scope);
     }
 
     /// Take a reference on each of an entry's records: its name's and its
@@ -844,6 +850,85 @@ pub const ElementData = struct {
     }
 };
 
+/// The shared blocks a document's parsers met more than once, by the text they were written in: a list's rows repeat
+/// their attributes word for word, and so does the same markup set again. A block found here is an element's whole list:
+/// no name and no value is looked up, and no set searched for (GitHub #651).
+///
+/// The key is a start tag's source from its name's end to its last attribute's, and the tag: a parser makes the same names
+/// and values of it each time, and `asks` says the same for each element of the tag. It is compared in full. A set met
+/// once - many of a page's have an id or an address in them - is not kept (`SharingCache.found`).
+///
+/// Blink, WebKit and Gecko find a parsed element's shared data by the hash of its attributes' names and values
+/// (ElementDataCache, DocumentSharedObjectPool; Gecko's AttrArray shares by mapped style alone), which are atoms by then:
+/// each was looked up for it.
+///
+/// LIFETIME: its SharingCache's, whose blocks it names and counts no holder of: the cache forgets all of them here before it
+/// lets go of one.
+pub const SourceMemo = struct {
+    entries: [entry_count]Kept,
+
+    /// 16 KiB, of a document whose markup repeats itself, and until its cache goes: a list of a hundred rows set again has
+    /// two hundred of its own.
+    const entry_count = 256;
+    /// The longest source kept: an entry is one cache line.
+    const max_source = 52;
+
+    pub const Kept = struct {
+        /// Null: nothing is kept here, and the rest says nothing.
+        list: ?*const AttributeList,
+        tag: u16,
+        len: u8,
+        /// A name of the list has a step that may act on an element just made, or the tag's elements have one: they are
+        /// asked each time.
+        asks: bool,
+        source: [max_source]u8,
+
+        comptime {
+            std.debug.assert(@sizeOf(Kept) == 64);
+        }
+    };
+
+    /// The list `source` makes on a `tag`, one holder of it taken for the caller; null for one not kept.
+    inline fn take(self: *SourceMemo, tag: u16, source: []const u8) ?*const Kept {
+        if (source.len > max_source) return null;
+        const kept = &self.entries[indexOf(tag, source)];
+        const list = kept.list orelse return null;
+        if (kept.tag != tag or kept.len != source.len or !std.mem.eql(u8, kept.source[0..source.len], source)) return null;
+        return if (list.hold()) kept else null;
+    }
+
+    /// `list` is what `source` makes on a `tag`: the next one takes it from here.
+    fn keep(self: *SourceMemo, tag: u16, source: []const u8, list: *const AttributeList, asks: bool) void {
+        const kept = &self.entries[indexOf(tag, source)];
+        kept.list = list;
+        kept.tag = tag;
+        kept.len = @intCast(source.len);
+        kept.asks = asks;
+        @memcpy(kept.source[0..source.len], source);
+    }
+
+    fn forget(self: *SourceMemo) void {
+        for (&self.entries) |*kept| kept.list = null;
+    }
+
+    /// The hash picks the entry only.
+    inline fn indexOf(tag: u16, source: []const u8) usize {
+        const odd = 0x9E3779B97F4A7C15;
+        var hash: u64 = (@as(u64, tag) << 8 ^ source.len) *% odd;
+        var at: usize = 0;
+        while (at + 8 <= source.len) : (at += 8) {
+            hash = (hash ^ std.mem.readInt(u64, source[at..][0..8], .little)) *% odd;
+            hash ^= hash >> 29;
+        }
+        if (source.len >= 8) {
+            hash = (hash ^ std.mem.readInt(u64, source[source.len - 8 ..][0..8], .little)) *% odd;
+        } else for (source) |byte| {
+            hash = (hash ^ byte) *% odd;
+        }
+        return @intCast(hash >> comptime (64 - @as(comptime_int, std.math.log2_int(usize, entry_count))));
+    }
+};
+
 /// Shared attribute blocks by content: one per distinct attribute set -
 /// names and values, in order - that its parsers have made (plan-v2 A3). A
 /// parser hands an element's entries to `share` and gets the block every
@@ -871,6 +956,12 @@ pub const SharingCache = struct {
     scope: ?*runtime.BrowserScope = null,
     /// How many blocks the table holds.
     count: usize = 0,
+    /// Whether the last block given was here already: its set was met before.
+    found: bool = false,
+    /// The blocks met before, by the text they were written in; made with the first of them.
+    texts: ?*SourceMemo = null,
+    /// A test's count of the blocks taken by their text.
+    texts_taken: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
     /// The table past `inline_len * 3 / 4` distinct sets: open addressing,
     /// linear probing, a power of two long. Empty while the table is the
     /// inline one.
@@ -900,6 +991,7 @@ pub const SharingCache = struct {
     pub fn deinit(self: *SharingCache) void {
         const scope = self.scope orelse return;
         const sat = scope.satelliteAllocator();
+        if (self.texts) |texts| sat.destroy(texts);
         for (self.slots()) |slot| if (slot) |list| list.drop(scope);
         sat.free(self.heap_slots);
         sat.free(self.heap_hashes);
@@ -939,14 +1031,17 @@ pub const SharingCache = struct {
         const hash = hashOf(entries);
         const mask = table.len - 1;
         var at: usize = hash & mask;
+        self.found = false;
         while (table[at]) |list| : (at = (at + 1) & mask) {
             if (table_hashes[at] != hash or !sameEntries(list, entries)) continue;
+            self.found = true;
             if (list.hold()) {
                 for (entries) |entry| ElementData.releaseEntry(scope, entry);
                 return list;
             }
             const fresh = try AttributeList.createShared(scope, entries, 2);
             table[at] = fresh;
+            self.forgetTexts();
             list.drop(scope);
             return fresh;
         }
@@ -955,6 +1050,35 @@ pub const SharingCache = struct {
         table_hashes[at] = hash;
         self.count += 1;
         return fresh;
+    }
+
+    /// The block of a start tag whose attributes are `source` on a `tag`, one holder of it taken for the caller; null for one
+    /// that was not kept.
+    pub inline fn byText(self: *SharingCache, tag: u16, source: []const u8) ?*const SourceMemo.Kept {
+        const kept = (self.texts orelse return null).take(tag, source) orelse return null;
+        if (builtin.is_test) self.texts_taken += 1;
+        return kept;
+    }
+
+    /// Whether the block just given is one to keep by the text it was written in (`keepText`): its set was met before.
+    pub inline fn keepsText(self: *const SharingCache, source: []const u8) bool {
+        return self.found and source.len <= SourceMemo.max_source;
+    }
+
+    /// `list`, the block just given, is what `source` makes on a `tag`. Without memory it is not kept.
+    pub noinline fn keepText(self: *SharingCache, tag: u16, source: []const u8, list: *const AttributeList, asks: bool) void {
+        const memo = self.texts orelse made: {
+            const memo = self.scope.?.satelliteAllocator().create(SourceMemo) catch return;
+            memo.forget();
+            self.texts = memo;
+            break :made memo;
+        };
+        memo.keep(tag, source, list, asks);
+    }
+
+    /// Before the cache lets go of a block: none is found by its text any more.
+    fn forgetTexts(self: *SharingCache) void {
+        if (self.texts) |texts| texts.forget();
     }
 
     /// Room for one more block. FIRST the blocks no element holds any more
@@ -976,6 +1100,7 @@ pub const SharingCache = struct {
             const list = slot orelse continue;
             if (list.holders > 1) held += 1;
         }
+        if (held != self.count) self.forgetTexts();
         var len: usize = inline_len;
         while ((held + 1) * 2 > len) len *= 4;
 
