@@ -223,6 +223,9 @@ has to end right before the samples.)
 | `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
 | `dom.find-all` | `querySelectorAll('*')` below an element that has 2,000 | |
 | `dom.find-remove-each` | `querySelectorAll()` that finds 1,000 elements, `remove()` of each, and `appendChild()` to put them back | |
+| `query.few-none`, `query.few-two`, `query.few-mixed` | `querySelectorAll()` on an element with ten below it that finds none, two and three (this and the two below: `workloads/query-few.html`) | |
+| `query.few-by-id` | `document.querySelectorAll('#last')` in the same page | |
+| `query.few-read` | the same search with three finds, and `list[i].nodeType` of each | |
 | `dom.query-selector` | `querySelector('#n-i .leaf')` in a 3,000-element document | |
 | `dom.query-selector-all` | `querySelectorAll` of a four-step selector | |
 | `dom.matches` | `Element.matches` of a descendant/child selector | |
