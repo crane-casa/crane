@@ -118,10 +118,8 @@ pub fn direct_lastElementChild(node: *const NodeBase) ?*const NodeBase {
 }
 
 pub fn direct_childElementCount(node: *const NodeBase) u32 {
-    var count: u32 = 0;
-    var child = node.firstChild();
-    while (child) |c| : (child = c.next_sibling) count += @intFromBool(c.node_type == NodeBase.ELEMENT_NODE);
-    return count;
+    // The parent keeps the number of a long list's (dom.child_index).
+    return dom.child_index.elements.lengthHere(@constCast(node));
 }
 
 /// A selector that does not parse is the generic callback's, which throws the SyntaxError.

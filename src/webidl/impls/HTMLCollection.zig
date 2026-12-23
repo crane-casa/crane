@@ -42,7 +42,8 @@ pub const InternalState = struct {
     what: What = .nothing,
     /// The state of the root's document that `elements` were found in.
     seen: live_collections.Seen = .{},
-    /// By link: what was found stands across reads (`Link.get`).
+    /// By link: what was found stands across reads (`Link.get`). None of a node's `children`, which the node finds by itself
+    /// (`Elements`).
     elements: live_collections.LinkList = .{},
     /// Where script's names were found among `elements`.
     answers: name_answers.NameAnswers = .{},
@@ -202,8 +203,8 @@ fn root(collection: *runtime.Instance, node: *runtime.Instance, what: What) void
 
 /// `children` (DOM 4.2.6 ParentNode): "an HTMLCollection collection rooted at this matching only element children".
 fn makeElementChildren(collection: *runtime.Instance, node: *runtime.Instance) void {
-    // What an earlier collection of this node knew is not this one's.
-    if (dom.instance_bridge.getNodeBase(node)) |base| base.child_facts.elements_known = false;
+    // Where an earlier collection of this node found a name is not where this one did.
+    if (dom.instance_bridge.getNodeBase(node)) |base| base.child_facts.names_known = false;
     root(collection, node, .children);
 }
 
@@ -342,20 +343,13 @@ const Taken = struct {
 fn fill(internal: *InternalState, node: *NodeBase) bool {
     // Most elements that are asked for a list have nothing below them, or a text.
     switch (internal.what) {
-        .nothing => return true,
+        .nothing, .children => return true,
         .controls => {},
         else => if (node.firstChild() == null) return true,
     }
     var taken: Taken = .{ .allocator = runtime.allocatorOf(internal.collection), .elements = &internal.elements };
     switch (internal.what) {
-        .nothing => {},
-        .children => {
-            var child = node.firstChild();
-            while (child) |one| : (child = one.next_sibling) {
-                dom.work_counts.add(.children_walked);
-                if (one.node_type == NodeBase.ELEMENT_NODE and !taken.take(one)) break;
-            }
-        },
+        .nothing, .children => {},
         .every => dom.descendant_elements.forEach(node, &struct {
             taken: *Taken,
 
@@ -578,18 +572,12 @@ const BelowFieldset = struct {
 // Whether what it has is what it is of still
 // ============================================================================
 
-/// Whether `elements` is what the collection's root, whose node is `node`, has now. A `children` collection's is until a
-/// child is linked or unlinked, which the node says (NodeBase.ChildFacts.elements_known; a node has one such collection
-/// at a time: [SameObject]); a form's controls until a change that can touch them, by a number of the document's that moves with a
-/// change of any of what they depend on - ancestors, the form attribute and the IDs it names, input types, a parser association, a
-/// form-associated custom element's upgrade (dom.form_watch); a select's selected options are asked for at each read; any other's
-/// until the document's tree version moves.
+/// Whether `elements` is what the collection's root, whose node is `node`, has now. A form's controls are until a change that can
+/// touch them, by a number of the document's that moves with a change of any of what they depend on - ancestors, the form attribute and
+/// the IDs it names, input types, a parser association, a form-associated custom element's upgrade (dom.form_watch); a select's selected
+/// options are asked for at each read; any other's until the document's tree version moves.
 inline fn isUnchanged(internal: *const InternalState, node: *const NodeBase) bool {
     switch (internal.what) {
-        .children => {
-            if (comptime debug_checks) if (node.child_facts.elements_known) checkChildren(internal, node);
-            return node.child_facts.elements_known;
-        },
         .controls => {
             const same = internal.seen.isStill(.forms, node);
             if (comptime debug_checks) if (same) checkControls(@constCast(internal));
@@ -600,14 +588,64 @@ inline fn isUnchanged(internal: *const InternalState, node: *const NodeBase) boo
     }
 }
 
+/// What a collection has now, in tree order. A node's `children` are read off its links, by the count and the place among them that a long
+/// list keeps in the node (dom.child_index); every other collection keeps an array of what it found.
+const Elements = union(enum) {
+    found: []const Link,
+    children: *NodeBase,
+
+    /// Of a link whose element is gone: a change that its document did not tell of.
+    const Gone = error{Gone};
+
+    inline fn len(self: Elements) u32 {
+        return switch (self) {
+            .found => |links| @intCast(links.len),
+            .children => |parent| dom.child_index.elements.lengthHere(parent),
+        };
+    }
+
+    /// The element at `index`, or null past the last one.
+    inline fn at(self: Elements, index: u32) Gone!?*NodeBase {
+        return switch (self) {
+            .found => |links| if (index < links.len) dom.node_base.ofState((links[index].get() orelse return error.Gone).state) else null,
+            .children => |parent| dom.child_index.elements.itemHere(parent, index),
+        };
+    }
+
+    /// One after another.
+    fn iterate(self: Elements) Iterator {
+        return switch (self) {
+            .found => |links| .{ .found = links },
+            .children => |parent| .{ .child = parent.firstElementChild() },
+        };
+    }
+
+    const Iterator = struct {
+        found: []const Link = &.{},
+        child: ?*NodeBase = null,
+
+        inline fn next(self: *Iterator) Gone!?*NodeBase {
+            if (self.child) |one| {
+                self.child = one.nextElementSibling();
+                return one;
+            }
+            if (self.found.len == 0) return null;
+            const link = self.found[0];
+            self.found = self.found[1..];
+            return dom.node_base.ofState((link.get() orelse return error.Gone).state);
+        }
+    };
+};
+
 /// The elements the collection has now: filled again where the tree has changed since it was. Filling reaches nothing of V8's, but a number
 /// for what the collection keeps (engine.instanceStorageChanged), so a direct member does it.
-inline fn elementsNow(internal: *InternalState) []const Link {
+inline fn elementsNow(internal: *InternalState) Elements {
     if (internal.what != .nothing) {
-        const node = internal.root.treeNode() orelse return &.{};
+        const node = internal.root.treeNode() orelse return .{ .found = &.{} };
+        if (internal.what == .children) return .{ .children = node };
         if (!isUnchanged(internal, node)) fillAgain(internal, node);
     }
-    return internal.elements.slice();
+    return .{ .found = internal.elements.slice() };
 }
 
 noinline fn fillAgain(internal: *InternalState, node: *NodeBase) void {
@@ -627,23 +665,6 @@ noinline fn fillAgain(internal: *InternalState, node: *NodeBase) void {
     if (internal.elements.outsideBytes() != kept) engine.instanceStorageChanged(internal.collection);
     // What is not all of them is no answer to keep.
     if (!filled or !lasts) internal.seen = .{};
-    if (internal.what == .children) node.child_facts.elements_known = filled;
-}
-
-/// Debug: a `children` collection that says it is unchanged is the tree's - its first elements, so that a test's loop over
-/// a long one stays one walk.
-fn checkChildren(internal: *const InternalState, node: *const NodeBase) void {
-    const bound = 64;
-    const elements = internal.elements.slice();
-    var at: usize = 0;
-    var child = node.firstChild();
-    while (child) |one| : (child = one.next_sibling) {
-        if (one.node_type != NodeBase.ELEMENT_NODE) continue;
-        if (at == bound) return;
-        invariant.assert(at < elements.len and elements[at].instance == one.registeredInstance(), @src());
-        at += 1;
-    }
-    invariant.assert(at == elements.len, @src());
 }
 
 /// Debug: a list of controls that says it is unchanged is what a walk finds now, asked again whenever the page changed since
@@ -672,13 +693,13 @@ fn checkControls(internal: *InternalState) void {
 
 /// `length`: "the number of nodes represented by the collection" (DOM 4.2.10.2).
 pub fn get_length(collection: *runtime.Instance) anyerror!u32 {
-    return @intCast(elementsNow(Own.get(collection) orelse return 0).len);
+    return elementsNow(Own.get(collection) orelse return 0).len();
 }
 
 /// `item(index)`: "the indexth element in the collection", or null.
 pub fn call_item(collection: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
-    const elements = elementsNow(Own.get(collection) orelse return null);
-    return if (index < elements.len) elements[index].get() else null;
+    const element = elementsNow(Own.get(collection) orelse return null).at(index) catch return null;
+    return (element orelse return null).instance();
 }
 
 /// `namedItem(key)`: "the first element in the collection for which at least one of the following is true: it has an ID which is key; it is
@@ -686,10 +707,10 @@ pub fn call_item(collection: *runtime.Instance, index: u32) anyerror!?*runtime.I
 pub fn call_namedItem(collection: *runtime.Instance, name: runtime.DOMString) anyerror!?*runtime.Instance {
     const key = name.asSlice();
     if (key.len == 0) return null;
-    for (elementsNow(Own.get(collection) orelse return null)) |link| {
-        const element = link.get() orelse continue;
-        const names = namesOf(element) orelse continue;
-        if (names.has(key)) return element;
+    var elements = elementsNow(Own.get(collection) orelse return null).iterate();
+    while (elements.next() catch return null) |element| {
+        const names = namesOf(element.instance()) orelse continue;
+        if (names.has(key)) return element.instance();
     }
     return null;
 }
@@ -713,8 +734,9 @@ pub fn getSupportedPropertyNames(collection: *runtime.Instance, allocator: std.m
         for (names.items) |*n| n.deinit(allocator);
         names.deinit(allocator);
     }
-    for (elementsNow(Own.get(collection) orelse return &.{})) |link| {
-        const element_names = namesOf(link.get() orelse continue) orelse continue;
+    var elements = elementsNow(Own.get(collection) orelse return &.{}).iterate();
+    while (elements.next() catch null) |element| {
+        const element_names = namesOf(element.instance()) orelse continue;
         try appendUniqueName(&names, allocator, element_names.id);
         if (element_names.name) |value| try appendUniqueName(&names, allocator, value);
     }
@@ -777,24 +799,32 @@ inline fn internalOf(state: *const State) error{AskGeneric}!*InternalState {
 }
 
 pub inline fn direct_length(collection: dom.WithState(State)) u32 {
-    return @intCast(elementsNow(internalOf(collection.state) catch return 0).len);
+    return elementsNow(internalOf(collection.state) catch return 0).len();
 }
 
 pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const NodeBase {
     dom.work_counts.add(.list_items);
-    const elements = elementsNow(try internalOf(state));
-    if (index >= elements.len) return null;
-    return dom.node_base.ofState((elements[index].get() orelse return error.AskGeneric).state);
+    return elementsNow(try internalOf(state)).at(index) catch error.AskGeneric;
 }
 
 /// NodeList.direct_item_run's of a collection.
 pub fn direct_item_run(state: *const State, from: u32, nodes: []*const NodeBase) u32 {
-    return live_collections.runOf(elementsNow(internalOf(state) catch return 0), from, nodes);
+    return switch (elementsNow(internalOf(state) catch return 0)) {
+        .found => |links| live_collections.runOf(links, from, nodes),
+        .children => |parent| dom.child_index.elements.run(parent, from, nodes),
+    };
 }
 
 /// NodeList.direct_item_place's.
 pub fn direct_item_place(state: *const State, node: *const NodeBase, from: u32) error{AskGeneric}!?u32 {
-    return live_collections.placeOf(elementsNow(try internalOf(state)), node, from);
+    switch (elementsNow(try internalOf(state))) {
+        .found => |links| return live_collections.placeOf(links, node, from),
+        .children => |parent| {
+            if (node.parent_node != parent or node.node_type != NodeBase.ELEMENT_NODE) return null;
+            const place = dom.child_index.elements.indexOf(parent, @constCast(node));
+            return if (place < from) null else place;
+        },
+    }
 }
 
 /// `namedItem(name)`, and `collection[name]`. Of the controls of a form more than one may have the name, and then
@@ -802,25 +832,24 @@ pub fn direct_item_place(state: *const State, node: *const NodeBase, from: u32) 
 pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const NodeBase {
     const internal = try internalOf(state);
     const elements = elementsNow(internal);
-    const place = if (internal.answers.has(name) and namesKnown(internal)) name_answers.NameAnswers.placeOf(name) else try findPlace(internal, name);
-    if (comptime debug_checks) checkPlace(internal, name, place);
-    if (place < elements.len) return dom.node_base.ofState((elements[place].get() orelse return error.AskGeneric).state);
+    const place = if (internal.answers.has(name) and namesKnown(internal)) name_answers.NameAnswers.placeOf(name) else try findPlace(internal, elements, name);
+    if (comptime debug_checks) checkPlace(internal, elements, name, place);
     if (place == name_answers.several) return error.AskGeneric;
-    return null;
+    if (place == name_answers.nobody) return null;
+    return elements.at(place) catch error.AskGeneric;
 }
 
-/// Whether no element of the list has another ID or name since the answers were given. The document's version says so of most
-/// lists, and `elementsNow` asked it; a node says it of its `children` (NodeBase.ChildFacts.names_known).
+/// Whether the list has the same elements, and none of them another ID or name, since the answers were given. The document's version says
+/// so of most lists, and `elementsNow` asked it; a node says it of its `children` (NodeBase.ChildFacts.names_known).
 inline fn namesKnown(internal: *const InternalState) bool {
     if (internal.what != .children) return true;
     return (internal.root.treeNode() orelse return false).child_facts.names_known;
 }
 
 /// Where `name` is among the elements, looked for and kept.
-noinline fn findPlace(internal: *InternalState, name: *dom.CallText) error{AskGeneric}!name_answers.Place {
-    const elements = internal.elements.slice();
-    if (elements.len == 0 or name.len == 0) return name_answers.nobody;
-    const first = elements[0].get() orelse return error.AskGeneric;
+noinline fn findPlace(internal: *InternalState, elements: Elements, name: *dom.CallText) error{AskGeneric}!name_answers.Place {
+    if (name.len == 0) return name_answers.nobody;
+    const first = ((elements.at(0) catch return error.AskGeneric) orelse return name_answers.nobody).instance();
     const scope = runtime.BrowserScope.ofInstance(first);
     // The name as an attribute value's number: with none, no attribute of the Browser has the value.
     const values = dom.attribute_values.tableOf(scope) orelse return name_answers.nobody;
@@ -836,41 +865,42 @@ noinline fn findPlace(internal: *InternalState, name: *dom.CallText) error{AskGe
     }
     const stamps = dom.agent_hosts.stampsOf(first.ctx);
     internal.answers.begin(stamps);
-    const place = if (wanted == .empty) name_answers.nobody else try placeOf(internal, scope, wanted);
+    const place = if (wanted == .empty) name_answers.nobody else try placeOf(internal, elements, scope, wanted);
     internal.answers.keep(stamps, name, wanted, place);
     return place;
 }
 
 /// Where the element named `wanted` is: the first of them, or `several` when more than one of a form's controls is.
-fn placeOf(internal: *InternalState, scope: *runtime.BrowserScope, wanted: dom.attribute_values.ValueId) error{AskGeneric}!name_answers.Place {
-    const elements = internal.elements.slice();
+fn placeOf(internal: *InternalState, elements: Elements, scope: *runtime.BrowserScope, wanted: dom.attribute_values.ValueId) error{AskGeneric}!name_answers.Place {
     const reader = dom.element_data.NodeReader.of(scope) orelse return error.AskGeneric;
     const unique = namesAreLists(internal);
     var makes_table = false;
-    if (internal.answers.tableNow(elements.len, &makes_table)) |table| return table.places.get(wanted) orelse name_answers.nobody;
-    if (makes_table) if (try tableOfNames(internal, reader)) |table| return table.places.get(wanted) orelse name_answers.nobody;
+    if (internal.answers.tableNow(elements.len(), &makes_table)) |table| return table.places.get(wanted) orelse name_answers.nobody;
+    if (makes_table) if (try tableOfNames(internal, elements, reader)) |table| return table.places.get(wanted) orelse name_answers.nobody;
     var found = name_answers.nobody;
-    for (elements, 0..) |link, place| {
-        const element = link.get() orelse return error.AskGeneric;
-        if (!isNamed(reader.viewOf(dom.node_base.ofState(element.state)), wanted)) continue;
-        if (!unique) return @intCast(place);
+    var place: name_answers.Place = 0;
+    var each = elements.iterate();
+    while (each.next() catch return error.AskGeneric) |element| : (place += 1) {
+        if (!isNamed(reader.viewOf(element), wanted)) continue;
+        if (!unique) return place;
         if (found != name_answers.nobody) return name_answers.several;
-        found = @intCast(place);
+        found = place;
     }
     return found;
 }
 
 /// Every name of the list. Null when there is no memory: the list is walked.
-noinline fn tableOfNames(internal: *InternalState, reader: dom.element_data.NodeReader) error{AskGeneric}!?*name_answers.NameAnswers.Table {
+noinline fn tableOfNames(internal: *InternalState, elements: Elements, reader: dom.element_data.NodeReader) error{AskGeneric}!?*name_answers.NameAnswers.Table {
     const unique = namesAreLists(internal);
     const allocator = runtime.allocatorOf(internal.collection);
     const table = internal.answers.newTable(allocator) catch return null;
-    for (internal.elements.slice(), 0..) |link, place| {
-        const element = link.get() orelse return error.AskGeneric;
-        const data = reader.viewOf(dom.node_base.ofState(element.state));
+    var place: name_answers.Place = 0;
+    var each = elements.iterate();
+    while (each.next() catch return error.AskGeneric) |element| : (place += 1) {
+        const data = reader.viewOf(element);
         for (data.data.stored()) |entry| {
             if (entry.name != id_attribute and !(entry.name == name_attribute and data.name.isHtml())) continue;
-            table.add(allocator, entry.value, @intCast(place), unique) catch return null;
+            table.add(allocator, entry.value, place, unique) catch return null;
         }
     }
     table.stamp = internal.answers.stamp;
@@ -897,12 +927,14 @@ inline fn isNamed(data: dom.element_data.View, wanted: dom.attribute_values.Valu
 }
 
 /// Debug: what a direct read answers is what a walk along the list finds, by the names' own bytes.
-fn checkPlace(internal: *const InternalState, name: *const dom.CallText, place: name_answers.Place) void {
+fn checkPlace(internal: *const InternalState, elements: Elements, name: *const dom.CallText, place: name_answers.Place) void {
     var found = name_answers.nobody;
-    for (internal.elements.slice(), 0..) |link, at| {
-        const names = namesOf(link.get() orelse return) orelse continue;
+    var at: name_answers.Place = 0;
+    var each = elements.iterate();
+    while (each.next() catch return) |element| : (at += 1) {
+        const names = namesOf(element.instance()) orelse continue;
         if (name.len == 0 or !names.has(name.bytes())) continue;
-        found = if (found != name_answers.nobody) name_answers.several else @intCast(at);
+        found = if (found != name_answers.nobody) name_answers.several else at;
         if (found == name_answers.several or !namesAreLists(internal)) break;
     }
     invariant.assert(found == place, @src());

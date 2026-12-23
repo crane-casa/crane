@@ -6,7 +6,7 @@
 //! before was the document's tree version, which every change of the document moves: a loop over a list that set an
 //! attribute per item counted the list again each time.
 //!
-//! A node's `children` collection has the same rule and its own mark.
+//! A node's `children` collection has the same rule, with a count and a place of its own in the parent (GitHub #945).
 //!
 //! - what a list knows outlives an attribute, a text change, another node's children, an adoption of its node;
 //! - it does not outlive one child linked or unlinked, however that came about;
@@ -100,10 +100,10 @@ test "a childNodes list's count outlives every change but its own node's childre
         try fixture.expectOk("el.childNodes.length > 12 && el.children.length > 0 ? 'ok' : 'few'");
         const count: u32 = @intCast(node.childCount());
         try testing.expectEqual(@as(?u32, count), dom.child_index.keptLength(node));
-        try testing.expect(node.child_facts.elements_known);
+        try testing.expect(dom.child_index.elements.keptLength(node) != null);
         try fixture.expectOk("{ " ++ change ++ "; } 'ok'");
         try testing.expectEqual(@as(?u32, count), dom.child_index.keptLength(node));
-        try testing.expect(node.child_facts.elements_known);
+        try testing.expect(dom.child_index.elements.keptLength(node) != null);
         try fixture.expectOk("check()");
     }
 }

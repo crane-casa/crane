@@ -282,16 +282,6 @@ pub const NodeBase = extern struct {
         /// construction), and never cleared - a node's type is fixed. False
         /// on every node that can have children.
         leaf: bool = false,
-        /// This node's `children` collection holds the element children it
-        /// has now (HTMLCollection's `isUnchanged`): none was linked or
-        /// unlinked since it was filled. The two writers of the links clear
-        /// it, so a change anywhere else in the document leaves the
-        /// collection as it is. Blink and WebKit invalidate a `children`
-        /// collection from the same place and for the same changes
-        /// (ContainerNode::ChildrenChanged, ContainerNode::childrenChanged).
-        /// A childNodes list asks the parent's kept count
-        /// (dom.child_index).
-        elements_known: bool = false,
         /// One fact of the node's own type, which says what it is a fact of;
         /// false on every node not named here.
         of_type: packed union(u1) {
@@ -315,9 +305,11 @@ pub const NodeBase = extern struct {
         designated: bool = false,
         /// Where this node's `children` collection found the names script
         /// asked it for is where they are now (HTMLCollection's
-        /// `namesKnown`): since then no child was given, lost or changed an
-        /// id or a name attribute (Element's attribute change). What a child
-        /// that comes or goes changes, `elements_known` says.
+        /// `namesKnown`): since then no child came or went, and none was given,
+        /// lost or changed an id or a name attribute (Element's attribute
+        /// change). Blink and WebKit forget a `children` collection's names from
+        /// the same places (ContainerNode::ChildrenChanged,
+        /// ContainerNode::childrenChanged).
         names_known: bool = false,
         /// On an element whose names script reads as its properties, a form:
         /// script gave a wrapper of it a property of its own, which may hide
@@ -328,9 +320,10 @@ pub const NodeBase = extern struct {
         /// children or the data of a node that no range ever did moves no
         /// boundary point, and asks none of its document's ranges.
         range_point: bool = false,
+        _unused: u1 = 0,
 
         inline fn childrenChanged(self: *ChildFacts) void {
-            self.elements_known = false;
+            self.names_known = false;
         }
     };
 
@@ -1225,7 +1218,7 @@ pub const NodeBase = extern struct {
     noinline fn linkCounted(self: *NodeBase, child: *NodeBase, before: ?*NodeBase) void {
         self.linkIn(child, before);
         // Last, over the links as they are then (dom.child_index).
-        child_index.linked(self, child, before);
+        child_index.linked(self, child);
     }
 
     /// What every link writes, and the one place that does (tools/lint_refcount.zig `link-write`).

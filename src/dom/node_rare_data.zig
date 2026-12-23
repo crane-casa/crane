@@ -259,6 +259,10 @@ pub const Field = enum(u6) {
     /// before the child is unlinked (NodeBase.unlinkChild), so never one
     /// that left. Written only by dom.child_index.
     child_cursor,
+    /// The same two of the children that are elements, for `children` (DOM
+    /// 4.2.6) and childElementCount.
+    element_index,
+    element_cursor,
 };
 
 /// A node's name brand: borrowed bytes (a literal), or bytes the node owns.
@@ -276,8 +280,8 @@ pub fn Value(comptime field: Field) type {
         .class_list_generation, .style_generation, .named_node_map_generation, .shadow_root_generation => u64,
         .element_internals_generation, .dataset_generation, .part_generation => u64,
         .attribute_style_map_generation, .inline_style_generation, .svg_class_name_generation => u64,
-        .child_index => u64,
-        .child_cursor => *NodeBase,
+        .child_index, .element_index => u64,
+        .child_cursor, .element_cursor => *NodeBase,
         .attr_nodes => *element_data.AttrNodeList,
         .custom_element_definition => *custom_elements.Definition,
         .custom_element_registry => *custom_elements.RegistryAssociation,
@@ -894,7 +898,7 @@ fn keptClear(holder: *Holder, comptime kept: Kept) void {
 /// block (`releaseElementFields`) for its NodeBase's (`destroy`).
 fn isNodeField(comptime field: Field) bool {
     return switch (field) {
-        .registered_observers, .node_name, .child_nodes, .event_listeners, .child_index, .child_cursor => true,
+        .registered_observers, .node_name, .child_nodes, .event_listeners, .child_index, .child_cursor, .element_index, .element_cursor => true,
         else => false,
     };
 }
