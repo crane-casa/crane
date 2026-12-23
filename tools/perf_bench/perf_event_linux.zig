@@ -27,6 +27,13 @@
 //! Linux figure. A host that refuses the counters (paranoid 3 or more, as
 //! Ubuntu ships) counts none: the launch runs, and its records carry no
 //! instructions, as before.
+//!
+//! A machine with cores of more than one kind (arm64's big and little
+//! cores, x86's performance and efficiency cores) has a set of counters per
+//! kind, each a device of its own, and the generic hardware event belongs to
+//! one of them: on the other kind's cores it counts nothing, and nothing
+//! says so (GitHub #833). There a `Counter` is one kernel counter for each
+//! kind (`coreKinds`), added up.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -160,6 +167,15 @@ pub fn coreKinds() CoreKinds {
     return found;
 }
 
+/// `attr`'s hardware event, of one kind of core's counters: its device's
+/// type in the upper 32 bits of the config (<linux/perf_event.h>
+/// PERF_PMU_TYPE_SHIFT).
+pub fn forCoreKind(attr: linux.perf_event_attr, kind: CoreKind) linux.perf_event_attr {
+    var out = attr;
+    out.config |= @as(u64, kind.type) << 32;
+    return out;
+}
+
 /// The attributes of one counter: a hardware or software event (`Kind`),
 /// user space only but for a context switch, on any CPU, enabled from the
 /// moment it is opened; `inherit` copies it into every
@@ -231,31 +247,73 @@ pub const Value = struct {
         if (v.running_ns == 0 or v.running_ns >= v.enabled_ns) return v.count;
         return @intCast(@as(u128, v.count) * v.enabled_ns / v.running_ns);
     }
+
+    /// The readings of one event on each kind of core, as one: a thread is on
+    /// one core at a time, so the counts and the running times add up, and
+    /// each was enabled for as long as the thread ran. Without this a
+    /// counter that rests while the thread is on the other kind's cores
+    /// would read as multiplexed, and `estimate` would scale it up.
+    pub fn sum(readings: []const Value) Value {
+        var out: Value = .{ .count = 0, .enabled_ns = 0, .running_ns = 0 };
+        for (readings) |v| {
+            out.count += v.count;
+            out.running_ns += v.running_ns;
+            out.enabled_ns = @max(out.enabled_ns, v.enabled_ns);
+        }
+        return out;
+    }
 };
 
 pub const Counter = struct {
-    fd: linux.fd_t,
+    /// One kernel counter, or one for each kind of core (`coreKinds`).
+    fds: [max_core_kinds]linux.fd_t,
+    len: usize,
 
     /// A counter on thread `pid` (0: the calling thread), any CPU.
     pub fn open(kind: Kind, pid: linux.pid_t, inherit: bool) OpenError!Counter {
         if (comptime !supported) return error.Unsupported;
-        var attr = attrFor(kind, inherit);
-        const rc = linux.perf_event_open(&attr, pid, -1, -1, linux.PERF.FLAG.FD_CLOEXEC);
-        return switch (linux.errno(rc)) {
-            .SUCCESS => .{ .fd = @intCast(rc) },
-            .ACCES, .PERM => error.NotPermitted,
-            .SRCH => error.NoSuchProcess,
-            .NOENT, .NODEV, .OPNOTSUPP, .INVAL => error.Unsupported,
-            else => error.Unexpected,
-        };
+        const attr = attrFor(kind, inherit);
+        var self: Counter = .{ .fds = undefined, .len = 0 };
+        errdefer self.close();
+        const kinds: CoreKinds = if (kind.hardware()) coreKinds() else .{};
+        if (kinds.too_many) return error.Unsupported;
+        // One kind of core, or none named: the generic event counts on every
+        // CPU.
+        if (kinds.len < 2) {
+            try self.add(attr, pid);
+        } else for (kinds.slice()) |core| {
+            try self.add(forCoreKind(attr, core), pid);
+        }
+        return self;
+    }
+
+    fn add(self: *Counter, attr: linux.perf_event_attr, pid: linux.pid_t) OpenError!void {
+        var asked = attr;
+        const rc = linux.perf_event_open(&asked, pid, -1, -1, linux.PERF.FLAG.FD_CLOEXEC);
+        switch (linux.errno(rc)) {
+            .SUCCESS => {
+                self.fds[self.len] = @intCast(rc);
+                self.len += 1;
+            },
+            .ACCES, .PERM => return error.NotPermitted,
+            .SRCH => return error.NoSuchProcess,
+            .NOENT, .NODEV, .OPNOTSUPP, .INVAL => return error.Unsupported,
+            else => return error.Unexpected,
+        }
     }
 
     /// The count and its times now; null when the read fails.
     pub fn read(self: Counter) ?Value {
         if (comptime !supported) return null;
+        var readings: [max_core_kinds]Value = undefined;
+        for (self.fds[0..self.len], readings[0..self.len]) |fd, *v| v.* = readOne(fd) orelse return null;
+        return Value.sum(readings[0..self.len]);
+    }
+
+    fn readOne(fd: linux.fd_t) ?Value {
         var buf: [3]u64 = undefined;
         while (true) {
-            const rc = linux.read(self.fd, @ptrCast(&buf), @sizeOf(@TypeOf(buf)));
+            const rc = linux.read(fd, @ptrCast(&buf), @sizeOf(@TypeOf(buf)));
             switch (linux.errno(rc)) {
                 .SUCCESS => {
                     if (rc != @sizeOf(@TypeOf(buf))) return null;
@@ -269,7 +327,7 @@ pub const Counter = struct {
 
     pub fn close(self: Counter) void {
         if (comptime !supported) return;
-        _ = linux.close(self.fd);
+        for (self.fds[0..self.len]) |fd| _ = linux.close(fd);
     }
 };
 
@@ -738,6 +796,20 @@ test "a spin counts the same on a core of each kind, and one that moves between 
     const moved = b.count - a.count;
     try testing.expect(moved * 100 >= whole * 99 and moved * 100 <= whole * 101);
     try testing.expect(b.estimate() * 100 <= b.count * 105);
+}
+
+test "a hardware event of one kind of core names its counter device in the config's upper half; its count is every kind's, its times one thread's (#833)" {
+    const kind: CoreKind = .{ .type = 11, .cpus = @splat(0) };
+    const ins = forCoreKind(attrFor(.instructions, true), kind);
+    try testing.expectEqual(linux.PERF.TYPE.HARDWARE, ins.type);
+    try testing.expectEqual(@as(u64, 11) << 32 | @backingInt(linux.PERF.COUNT.HW.INSTRUCTIONS), ins.config);
+    try testing.expect(ins.flags.inherit and ins.flags.pinned);
+    try testing.expectEqual(@as(u64, 11) << 32 | 0x10000, forCoreKind(attrFor(.l1d_misses, true), kind).config);
+    // 60 of the thread's 100 ns on one kind of core, 40 on the other: 900
+    // instructions, none of them an estimate.
+    const v: Value = .sum(&.{ .{ .count = 600, .enabled_ns = 100, .running_ns = 60 }, .{ .count = 300, .enabled_ns = 100, .running_ns = 40 } });
+    try testing.expectEqual(Value{ .count = 900, .enabled_ns = 100, .running_ns = 100 }, v);
+    try testing.expectEqual(@as(u64, 900), v.estimate());
 }
 
 test "a counter device's CPU list, as a set of CPUs" {
