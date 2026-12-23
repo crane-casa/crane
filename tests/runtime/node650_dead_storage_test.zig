@@ -8,6 +8,7 @@
 //! - it is not issued while it is young: the newest are never, however often one is asked for; past that a draw says
 //!   which run of them goes, and its nodes go one after another;
 //! - never more stay than were made, none when all would be too young, and what is not taken goes at the next safe point;
+//! - once it is let go of, what its maker made before that leaves nothing in it;
 //! - however their objects died, what waits is issued side by side in memory: put back into the order of its addresses, one
 //!   safe point in eight at most;
 //! - a safe point that frees one collection's dead in slices, with objects made between them, is one: each slice's join the
@@ -480,6 +481,30 @@ test "node650: a safe point has to do with the storage whose maker made an objec
         SlabAllocator.markTornDown(inst);
         SlabAllocator.freeTornDown(&.{inst});
     }
+    try testing.expectEqual(before, case.live());
+    try testing.expectEqual(null, case.engine.takeViolation());
+}
+
+test "node650: a storage that was let go of keeps none of what its maker had made, for nobody would find it on the list" {
+    var case: Case = undefined;
+    try case.start(heap.Config.production);
+    defer case.end();
+    const before = case.live();
+    var busy: DeadStorage.Busy = .{};
+    case.dead.busy = &busy;
+    var made: [plenty]*runtime.Instance = undefined;
+    _ = try case.make(&made);
+    // They live when it goes, and then die: at a memory notice, whose own collection finds them, and at an idle turn.
+    busy.letGo();
+    try testing.expectEqual(null, busy.first);
+    try testing.expectEqual(@as(usize, 0), case.free(&made));
+    try testing.expectEqual(before, case.live());
+    // Its maker makes others: it is on the list again, and keeps as many.
+    _ = try case.make(&made);
+    try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
+    try testing.expectEqual(made.len, case.free(&made));
+    busy.letGo();
+    try testing.expectEqual(@as(usize, 0), case.dead.waiting());
     try testing.expectEqual(before, case.live());
     try testing.expectEqual(null, case.engine.takeViolation());
 }
