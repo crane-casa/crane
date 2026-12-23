@@ -611,7 +611,7 @@ pub fn forgetUnwrappedTracedOwner(owner: *Instance) void {
 pub fn tracedHoldValue(hold: engine.TracedHold) engine.JSValue {
     const handle = hold.handle orelse return engine.JSValue.jsUndefined;
     compareEmpty(hold);
-    if (ffi.v8_TracedHold_IsEmpty(handle)) {
+    if (tracedHoldIsEmpty(hold)) {
         // THE DEBUG GUARD (lane wedge1, GitHub #604, [ruling wedge1-2]): a
         // hold the collector emptied is read. Its owner's trace did not reach
         // it - its owner's wrapper died - while native code still reads the

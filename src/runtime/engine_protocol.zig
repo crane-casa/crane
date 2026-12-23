@@ -3700,7 +3700,8 @@ pub inline fn sameObject(a: JSValue, b: JSValue) bool {
 /// with `sameValue` or `weakHoldIs`. error.TypeError for a value that is not
 /// an object. Lane rejprom1 (ruling rejprom1-2): the outstanding rejected
 /// promises weak set, keyed by promise as WebKit's JSC::WeakGCMap and Gecko's
-/// promise-ID table are.
+/// promise-ID table are. The hash is no realm's: `realm` says whose agent, and
+/// one that has ended will do for a handle while that agent is the thread's.
 pub inline fn identityHash(realm: Context, value: JSValue) Error!u32 {
     return impl.identityHash(realm, value);
 }

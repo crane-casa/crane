@@ -377,10 +377,18 @@ const Listeners = struct {
     /// one handler of the type, as `indexOfHandler`.
     fn indexOfHandlerIn(self: Listeners, key: EventTypeKey, world: HandlerWorld) ?usize {
         const scope = world orelse return self.indexOfHandler(key);
-        for (self.view(), 0..) |listener, i| {
-            if (listener.bits.kind == .handler and listener.type.matches(key) and handlerListenerWorld(listener) == scope) return i;
+        const list = self.current();
+        if (list.isLong()) {
+            var handlers = list.candidates(key, .handler, false, 0);
+            while (handlers.next()) |i| if (isHandlerIn(&list.view()[i], key, scope)) return i;
+            return null;
         }
+        for (list.view(), 0..) |*listener, i| if (isHandlerIn(listener, key, scope)) return i;
         return null;
+    }
+
+    inline fn isHandlerIn(listener: *const Listener, key: EventTypeKey, scope: u32) bool {
+        return listener.isHandler(key) and handlerListenerWorld(listener.*) == scope;
     }
 
     inline fn clone(self: Listeners) ?listener_list.Cursor {
@@ -389,9 +397,9 @@ const Listeners = struct {
 
     /// The next listener of the walk, copied out: what the caller does with
     /// it may move the list.
-    inline fn next(self: Listeners, cursor: *listener_list.Cursor) ?Listener {
-        const entry = self.current().next(cursor) orelse return null;
-        return entry.*;
+    fn next(self: Listeners, cursor: *listener_list.Cursor) ?Listener {
+        while (self.current().next(cursor)) |entry| if (!entry.isGone()) return entry.*;
+        return null;
     }
 
     // The three below change the list inside its block, which stays where
@@ -407,9 +415,9 @@ const Listeners = struct {
         return list.replaceAt(index, listener);
     }
 
-    fn appendAssumeCapacity(self: Listeners, listener: Listener) void {
+    fn appendAssumeCapacity(self: Listeners, listener: Listener, numbers: CallbackNumbers) void {
         var list = self.current();
-        list.appendAssumeCapacity(listener);
+        list.appendAssumeCapacity(listener, numbers);
     }
 
     // The two below can make the list's block or move it. A node's slot is
@@ -417,9 +425,9 @@ const Listeners = struct {
     // can fail after the other succeeded - so a failure leaves the list as
     // it was, and the write-back cannot fail.
 
-    fn ensureUnusedCapacity(self: Listeners, allocator: std.mem.Allocator, count: usize) error{OutOfMemory}!void {
+    fn ensureUnusedCapacity(self: Listeners, allocator: std.mem.Allocator, count: usize, numbers: CallbackNumbers) error{OutOfMemory}!void {
         switch (self.place) {
-            .own => |list| try list.ensureUnusedCapacity(allocator, count),
+            .own => |list| try list.ensureUnusedCapacity(allocator, count, numbers),
             .node => |node| {
                 // A node torn down under this handle keeps nothing.
                 if (!node.stands()) return error.OutOfMemory;
@@ -431,7 +439,7 @@ const Listeners = struct {
                 // `list` names, does not.
                 const made = !node.hasEventListenerBlock();
                 try node.reserveEventListeners();
-                try list.ensureUnusedCapacity(node.satelliteAllocator(), count);
+                try list.ensureUnusedCapacity(node.satelliteAllocator(), count, numbers);
                 node.setEventListeners(list);
                 // Its first block: the walk traces it from here.
                 if (made) if (node.registeredInstance()) |instance| dom_module.wrapper_tracing.noteNodeHoldsValues(instance, node);
@@ -1174,21 +1182,48 @@ fn armAbortSteps(instance: *runtime.Instance, signal: *runtime.Instance, id: Lis
 
 /// The listener of `list` that "add an event listener" step 5 and
 /// removeEventListener() ask for: the one whose type is `key`'s, whose
-/// callback is `callback` (BORROWED) and whose capture is `capture`.
-///
+/// callback is `callback` (BORROWED) and whose capture is `capture`. A long
+/// list is asked by the callback's number (`CallbackNumbers`).
+inline fn indexOfListener(list: ListenerList, key: EventTypeKey, callback: runtime.JSValue, capture: bool, numbers: CallbackNumbers) ?usize {
+    if (list.isLong()) return indexInLongList(list, key, callback, capture, numbers);
+    for (list.view(), 0..) |*listener, i| if (isListener(listener, key, callback, capture)) return i;
+    return null;
+}
+
+noinline fn indexInLongList(list: ListenerList, key: EventTypeKey, callback: runtime.JSValue, capture: bool, numbers: CallbackNumbers) ?usize {
+    var found = list.candidates(key, .listener, capture, numbers.ofObject(callback));
+    while (found.next()) |i| if (isListener(&list.view()[i], key, callback, capture)) return i;
+    return null;
+}
+
 /// Two callback interface values are the same when they are the same object
 /// (engine.sameObject): the binding makes one of nothing but an object (WebIDL
 /// 3.2.16). An event handler's listener is never it: its callback is the event
 /// handler processing algorithm, which script never holds, and only
 /// deactivating the handler removes it.
-inline fn indexOfListener(list: ListenerList, key: EventTypeKey, callback: runtime.JSValue, capture: bool) ?usize {
-    for (list.view(), 0..) |*listener, i| {
-        if (listener.bits.capture != capture or listener.bits.kind != .listener) continue;
-        if (!listener.type.matches(key)) continue;
-        if (engine.sameObject(valueOf(listener.object, listener.bits.traced), callback)) return i;
-    }
-    return null;
+inline fn isListener(listener: *const Listener, key: EventTypeKey, callback: runtime.JSValue, capture: bool) bool {
+    if (listener.bits.capture != capture or listener.bits.kind != .listener) return false;
+    if (!listener.type.matches(key)) return false;
+    return engine.sameObject(valueOf(listener.object, listener.bits.traced), callback);
 }
+
+/// What a long list finds a listener's callback by (dom.event_listener_list
+/// `Index`): the engine's identity hash of its object, which is the object's
+/// for its life, wherever a collection moves it. In an engine that has none
+/// every callback has the same number, and the listeners of one type and
+/// capture are compared one after the other.
+const CallbackNumbers = struct {
+    /// The target's realm: any of its agent's will do.
+    realm: runtime.Context,
+
+    fn ofObject(self: CallbackNumbers, callback: runtime.JSValue) u32 {
+        return engine.identityHash(self.realm, callback) catch 0;
+    }
+
+    pub fn of(self: CallbackNumbers, listener: *const Listener) u32 {
+        return self.ofObject(valueOf(listener.object, listener.bits.traced));
+    }
+};
 
 /// DOM §2.7 - add an event listener
 /// To add an event listener, given an EventTarget object eventTarget and
@@ -1232,11 +1267,12 @@ fn addAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"type"
     //
     // Already there: its abort steps (step 6) would remove a listener that was
     // never appended, which does nothing, so none are added.
-    if (indexOfListener(listeners.current(), key, given.object, options.capture) != null) return;
+    const numbers: CallbackNumbers = .{ .realm = instance.ctx };
+    if (indexOfListener(listeners.current(), key, given.object, options.capture, numbers) != null) return;
 
     const allocator = runtime.allocatorOf(instance);
     const kept_type = listener_list.EventType.initKeyed(allocator, key) catch return error.OutOfMemory;
-    listeners.ensureUnusedCapacity(allocator, 1) catch {
+    listeners.ensureUnusedCapacity(allocator, 1, numbers) catch {
         kept_type.deinit(allocator);
         return error.OutOfMemory;
     };
@@ -1260,7 +1296,7 @@ fn addAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"type"
             .traced = kept.traced,
             .script = if (kept.script_function) .of_context else .unknown,
         },
-    });
+    }, numbers);
     // Appended: its owner hears of it before step 6 can fail.
     if (list.watched()) dom_module.event_listener_changes.changed(instance);
 
@@ -1283,7 +1319,7 @@ fn removeAnEventListener(listeners: Listeners, instance: *runtime.Instance, @"ty
     // One read of the list for the scan, the removal and the owner's flag:
     // the comparison runs no script, and a removal moves no block.
     var list = listeners.current();
-    const index = indexOfListener(list, EventTypeKey.of(@"type"), given.object, capture) orelse return;
+    const index = indexOfListener(list, EventTypeKey.of(@"type"), given.object, capture, .{ .realm = instance.ctx }) orelse return;
 
     // Step 2: Set listener's removed to true and remove listener from
     // eventTarget's event listener list. A listener out of the list is out
@@ -1442,7 +1478,8 @@ fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type
     // then the callback, then the ones registered after" depends on.
     const kept_type = try listener_list.EventType.initKeyed(allocator, key);
     errdefer kept_type.deinit(allocator);
-    try listeners.ensureUnusedCapacity(allocator, 1);
+    const numbers: CallbackNumbers = .{ .realm = target.ctx };
+    try listeners.ensureUnusedCapacity(allocator, 1, numbers);
     var listener: Listener = .{
         .type = kept_type,
         .object = null,
@@ -1450,7 +1487,7 @@ fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type
         .bits = .{ .id = nextListenerId(), .passive = defaultPassiveValue(key, target), .kind = .handler },
     };
     value.keepIn(&listener, tracesValues(listeners, target));
-    listeners.appendAssumeCapacity(listener);
+    listeners.appendAssumeCapacity(listener, numbers);
     listenersChanged(listeners, target);
 }
 
@@ -3024,11 +3061,7 @@ fn hasListeners(instance: *runtime.Instance) bool {
 /// handler's included.
 fn hasListenersOfType(instance: *runtime.Instance, event_type: []const u8) bool {
     const listeners = listenersOf(instance) orelse return false;
-    const key = EventTypeKey.of(event_type);
-    for (listeners.view()) |listener| {
-        if (listener.type.matches(key)) return true;
-    }
-    return false;
+    return listeners.current().holdsType(.of(event_type));
 }
 
 /// dom.event_listener_types: snapshot every active listener on `instance` for
