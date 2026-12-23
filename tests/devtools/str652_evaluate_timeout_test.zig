@@ -82,6 +82,7 @@ fn expectStopped(h: *Harness, rest: []const u8, mark: []const u8) !void {
         const ending = try endingAt(h, rest, ms);
         var arguments: [128]u8 = undefined;
         const r = try h.tool("evaluate_script", try onPage(&arguments, "\"function\":\"() => String(window.ran)\""));
+        errdefer std.debug.print("the call after {s} was stopped at {d} ms: {s}\n", .{ rest, ms, r.text });
         try testing.expect(!r.is_error);
         if (!std.mem.eql(u8, r.text, got_there)) continue;
         // It was in its loop when the time was up.
