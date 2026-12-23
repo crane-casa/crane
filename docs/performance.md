@@ -216,6 +216,9 @@ has to end right before the samples.)
 | `dom.attribute-number` | `setAttribute` of two numbers, a chart's `x` and `y` | |
 | `dom.attribute-toggle` | `toggleAttribute` of a `data-` attribute | |
 | `dom.append-node-used`, `dom.before-replace-used`, `dom.replace-children-used`, `dom.reorder-used`, `dom.small-tree-used`, `dom.fragment-used`, `dom.template-mount-used`, `dom.class-on-off-used`, `dom.attribute-on-off-used`, `dom.append-several-used`, `dom.attribute-number-used`, `dom.attribute-toggle-used` | the twelve rows above in a page somebody has used (`dom.insert-remove-used`): the bar is the clean rows' | |
+| `dom.spread-list` | `[...list]` of a 1,000-item NodeList, which is what `Array.from(list)` and `f(...list)` are to the engine (this and the two below: `workloads/list-arrays.html`, GitHub #864) | |
+| `dom.list-for-of` | `for (const item of list)` over the same list | |
+| `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
 | `dom.query-selector` | `querySelector('#n-i .leaf')` in a 3,000-element document | |
 | `dom.query-selector-all` | `querySelectorAll` of a four-step selector | |
 | `dom.matches` | `Element.matches` of a descendant/child selector | |
