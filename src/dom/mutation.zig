@@ -3144,9 +3144,11 @@ const SteadyWalk = struct {
         } else null;
     }
 
-    /// Whether it has no more than `most` nodes left, the one it is at among them.
-    noinline fn endsWithin(from: SteadyWalk, most: usize) bool {
-        var walk = from;
+    /// Whether a walk of `root` that is at `at`, below `shadows` shadow trees, has no more than `most` nodes left, that one among
+    /// them. Given its parts: a walk that is given away by its address is written to memory at each step from then on, and what
+    /// was read of a node is read again after it.
+    noinline fn endsWithin(root: *NodeBase, at: *NodeBase, shadows: u32, most: usize) bool {
+        var walk: SteadyWalk = .{ .root = root, .at = at, .shadows = shadows };
         var left = most;
         while (walk.at) |node| : (walk.go(node)) {
             if (left == 0) return false;
@@ -3180,7 +3182,7 @@ noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *No
     while (walk.at) |each| : (walk.go(each)) {
         read.nodes += 1;
         if (each.child_facts.range_point) read.range_point = true;
-        if (read.nodes == asked_at_once and !walk.endsWithin(most_direct_nodes - asked_at_once + 1)) return .telling;
+        if (read.nodes == asked_at_once and !SteadyWalk.endsWithin(node, each, walk.shadows, most_direct_nodes - asked_at_once + 1)) return .telling;
         if (read.nodes > most_direct_nodes) return .telling;
         const instance = each.registeredInstance() orelse return .telling;
         switch (each.node_type) {
