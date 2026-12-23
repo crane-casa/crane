@@ -8,35 +8,11 @@
      to cost more. The bar is the clean rows': at or below the browsers, and close to what the same change costs in a clean
      page (lane ins653, GitHub #653). A page cannot move the pointer; the focus stands for the hover too, since an engine
      that asks "was an element ever designated?" asks it of both. -->
-<style>
-  .badge { background-image: url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"); }
-  .row { color: rgb(20, 20, 20); }
-</style>
 <script src="../harness.js"></script>
+<script src="used-page.js"></script>
 <body>
-<svg width="16" height="16"><defs><symbol id="icon" viewBox="0 0 16 16"><path d="M2 2h12v12H2z"></path></symbol></defs><use href="#icon"></use></svg>
-<button id="menu" class="badge">Menu</button>
-<div id="tip" popover>Tip</div>
-<dialog id="question"><button>Close</button></dialog>
-<ul id="feed"><li class="row">News</li></ul>
 <div id="host"></div>
 <script>
-let used = null;
-// What using the page leaves in it, once.
-function usePage() {
-  if (used) return;
-  if (typeof HTMLElement.prototype.showPopover !== 'function' || typeof HTMLDialogElement !== 'function') throw new perf.Unsupported('popovers and dialogs');
-  const $ = (id) => document.getElementById(id);
-  $('menu').focus();
-  $('tip').showPopover();
-  $('tip').hidePopover();
-  $('question').showModal();
-  $('question').close();
-  const read = getComputedStyle($('feed').firstChild).color + getComputedStyle($('menu')).backgroundImage;
-  const observer = new MutationObserver((records) => { used.records += records.length; });
-  observer.observe($('feed'), { childList: true, subtree: true, attributes: true, characterData: true });
-  used = { read, observer, records: 0 };
-}
 perf.add('dom.insert-remove-used', {
   ops: 20000,
   setup() {

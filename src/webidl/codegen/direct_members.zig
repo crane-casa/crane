@@ -26,9 +26,20 @@
 //!     fn (node: *NodeBase, name: *dom.CallText, value: *dom.CallText) error{AskGeneric}!void         ... and with two
 //!     fn (node: *NodeBase, other: *NodeBase) error{AskGeneric}!*NodeBase          an operation with one `Node` argument
 //!     fn (node: *NodeBase, other: *NodeBase, child: ?*NodeBase) error{AskGeneric}!*NodeBase        ... and a `Node?`
+//!     fn (node: *NodeBase, other: *NodeBase, child: *NodeBase) error{AskGeneric}!*NodeBase         ... and a `Node`
+//!     fn (node: *NodeBase, other: *NodeBase) error{AskGeneric}!void               any number of `(Node or DOMString)`s, of
+//!                                                                                 which the call has one, a node
+//!     fn (node: *NodeBase, other: ?*NodeBase) error{AskGeneric}!void              ... or none
 //!
-//! A `*NodeBase` a writer answers with is its first argument, whose value the binding hands back: the one thing such a
-//! member returns, and nothing after the write can fail.
+//! and, for an interface whose objects are no nodes, `state: *State` first, its generated State:
+//!
+//!     fn (state: *State, text: *dom.CallText) error{AskGeneric}!void              any number of `DOMString`s, of which the call
+//!                                                                                 has one
+//!     fn (state: *State, text: *dom.CallText, force: ?bool) error{AskGeneric}!bool        a `DOMString` and an optional
+//!                                                                                 `boolean`, null where the call has none
+//!
+//! A `*NodeBase` a writer answers with is an argument, whose value the binding hands back: the last of the two nodes a member
+//! takes, else the first. It is the one thing such a member returns, and nothing after the write can fail.
 //!
 //! It asks everything that can say no, and takes every byte it needs, BEFORE its first write: `error.AskGeneric` means that
 //! nothing was done, and the generic callback does all of it. A String is the one value whose conversion to a text runs no
@@ -81,13 +92,20 @@ pub const entries = [_]Entry{
     .{ .definer = "Node", .member = "appendChild" },
     .{ .definer = "Node", .member = "insertBefore" },
     .{ .definer = "Node", .member = "removeChild" },
+    .{ .definer = "Node", .member = "replaceChild" },
     .{ .definer = "CharacterData", .member = "data" },
     .{ .definer = "CharacterData", .member = "data", .setter = true },
     .{ .definer = "ChildNode", .member = "remove" },
+    .{ .definer = "ChildNode", .member = "before" },
+    .{ .definer = "ChildNode", .member = "after" },
+    .{ .definer = "ChildNode", .member = "replaceWith" },
     .{ .definer = "ParentNode", .member = "firstElementChild" },
     .{ .definer = "ParentNode", .member = "lastElementChild" },
     .{ .definer = "ParentNode", .member = "childElementCount" },
     .{ .definer = "ParentNode", .member = "querySelector" },
+    .{ .definer = "ParentNode", .member = "append" },
+    .{ .definer = "ParentNode", .member = "prepend" },
+    .{ .definer = "ParentNode", .member = "replaceChildren" },
     .{ .definer = "NonDocumentTypeChildNode", .member = "previousElementSibling" },
     .{ .definer = "NonDocumentTypeChildNode", .member = "nextElementSibling" },
     .{ .definer = "NonElementParentNode", .member = "getElementById" },
@@ -128,6 +146,9 @@ pub const entries = [_]Entry{
     .{ .definer = "DOMStringMap", .member = "getter" },
     .{ .definer = "DOMTokenList", .member = "length" },
     .{ .definer = "DOMTokenList", .member = "contains" },
+    .{ .definer = "DOMTokenList", .member = "add" },
+    .{ .definer = "DOMTokenList", .member = "remove" },
+    .{ .definer = "DOMTokenList", .member = "toggle" },
     .{ .definer = "AbortSignal", .member = "aborted" },
     .{ .definer = "EventTarget", .member = "addEventListener" },
     .{ .definer = "EventTarget", .member = "removeEventListener" },
@@ -239,14 +260,15 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (refusedAttribute(op.extAttrs) != null) return "its extended attribute asks for a step the direct path does not run";
     if (op.arguments.len == 1) {
         const argument = op.arguments[0];
-        const index = !argument.idlType.nullable and argument.extAttrs.len == 0 and std.mem.eql(u8, argument.idlType.type, "unsigned long");
-        if (argument.optional or argument.variadic or !(takesNode(argument) or index or takesText(argument))) return "its argument is not a required `Node`, `DOMString` or `unsigned long`";
+        const taken = if (argument.variadic) takesText(argument) or takesNodeOrText(argument) else takesNode(argument) or takesPlain(argument, "unsigned long") or takesText(argument);
+        if (argument.optional or !taken) return "its argument is not a required `Node`, `DOMString` or `unsigned long`, nor any number of `DOMString`s or of `(Node or DOMString)`s";
     } else if (op.arguments.len == 2) {
         const first = op.arguments[0];
         const second = op.arguments[1];
-        const nodes = takesNode(first) and !first.idlType.nullable and takesNode(second) and second.idlType.nullable;
-        if (first.optional or first.variadic or second.optional or second.variadic or !(nodes or (takesText(first) and takesText(second))))
-            return "its two arguments are not required `DOMString`s, or a `Node` and a `Node?`";
+        const nodes = takesNode(first) and !first.idlType.nullable and takesNode(second);
+        const taken = if (second.optional) takesText(first) and takesPlain(second, "boolean") else nodes or (takesText(first) and takesText(second));
+        if (first.optional or first.variadic or second.variadic or !taken)
+            return "its two arguments are not required `DOMString`s, two `Node`s, nor a `DOMString` and an optional `boolean`";
     } else if (op.arguments.len > 2 and !changesListeners(op)) return "it takes more than two arguments";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
     return "its result is not a boolean, a string, a node, a NodeList, an HTMLCollection or nothing";
@@ -271,6 +293,18 @@ const text_types = [_][]const u8{ "DOMString", "TrustedTypeOrDOMString" };
 
 fn takesNode(argument: types.Argument) bool {
     return argument.extAttrs.len == 0 and std.mem.eql(u8, argument.idlType.type, "Node");
+}
+
+/// An argument of exactly the type `name`, with no conversion but its own.
+fn takesPlain(argument: types.Argument, name: []const u8) bool {
+    return !argument.idlType.nullable and argument.extAttrs.len == 0 and argument.idlType.unionTypes == null and std.mem.eql(u8, argument.idlType.type, name);
+}
+
+/// `(Node or DOMString)`, of which a direct member takes a node.
+fn takesNodeOrText(argument: types.Argument) bool {
+    const members = argument.idlType.unionTypes orelse return false;
+    if (argument.idlType.nullable or argument.extAttrs.len != 0 or members.len != 2) return false;
+    return std.mem.eql(u8, members[0].type, "Node") and std.mem.eql(u8, members[1].type, "DOMString");
 }
 
 fn takesText(argument: types.Argument) bool {
@@ -355,7 +389,7 @@ test "a [SameObject] attribute can be a direct member where its value is a node 
     try testing.expectError(error.DirectMember, check("Box", &attributes, &.{}, &.{.{ .definer = "Box", .member = "target" }}, node));
 }
 
-test "an operation can be a direct member with no argument, one required `Node`, `DOMString` or `unsigned long`, two texts, or a `Node` and a `Node?`" {
+test "an operation can be a direct member with no argument, one required `Node`, `DOMString` or `unsigned long`, two texts, two nodes of which the second may be null, or a text and a boolean that may be left out" {
     var reactions = [_]types.ExtendedAttribute{.{ .name = "CEReactions" }};
     var node_or_null = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node", .nullable = true } }};
     var node = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node" } }};
@@ -406,11 +440,38 @@ test "an operation can be a direct member with no argument, one required `Node`,
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Node" }, .arguments = &two_or_null }, 1) != null);
     var node_and_text = [_]types.Argument{ node_or_null[0], string[0] };
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &node_and_text }, 1) != null);
+    // Two nodes: replaceChild. Not a first that may be null.
+    var node_twice = [_]types.Argument{ node[0], node[0] };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "Node" }, .arguments = &node_twice }, 1));
+    var null_then_node = [_]types.Argument{ node_or_null[0], node[0] };
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Node" }, .arguments = &null_then_node }, 1) != null);
+    // A text and an optional boolean: toggle. No other optional argument.
+    var toggles = [_]types.Argument{ string[0], .{ .name = "force", .idlType = .{ .type = "boolean" }, .optional = true } };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &toggles }, 1));
+    var text_and_optional = [_]types.Argument{ string[0], .{ .name = "more", .idlType = .{ .type = "DOMString" }, .optional = true } };
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &text_and_optional }, 1) != null);
     var three = [_]types.Argument{ string[0], string[0], string[0] };
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &three }, 1) != null);
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "Element", .nullable = true } }, 1));
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "NodeList" } }, 1));
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "TreeWalker" } }, 1) != null);
+}
+
+test "any number of texts, or of nodes and texts, can be a direct member's argument: it answers a call that has one" {
+    var members = [_]types.IDLType{ .{ .type = "Node" }, .{ .type = "DOMString" } };
+    var others = [_]types.IDLType{ .{ .type = "Node" }, .{ .type = "long" } };
+    const nothing: types.IDLType = .{ .type = "undefined" };
+    var tokens = [_]types.Argument{.{ .name = "tokens", .idlType = .{ .type = "DOMString" }, .variadic = true }};
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "add", .idlType = nothing, .arguments = &tokens }, 1));
+    var nodes = [_]types.Argument{.{ .name = "nodes", .idlType = .{ .type = "(Node or DOMString)", .unionTypes = &members }, .variadic = true }};
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "append", .idlType = nothing, .arguments = &nodes }, 1));
+    // One such argument is a conversion by its type, which a direct member has none of.
+    nodes[0].variadic = false;
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = nothing, .arguments = &nodes }, 1) != null);
+    var numbers = [_]types.Argument{.{ .name = "numbers", .idlType = .{ .type = "unsigned long" }, .variadic = true }};
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = nothing, .arguments = &numbers }, 1) != null);
+    var mixed = [_]types.Argument{.{ .name = "mixed", .idlType = .{ .type = "(Node or long)", .unionTypes = &others }, .variadic = true }};
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = nothing, .arguments = &mixed }, 1) != null);
 }
 
 test "a setter can be a direct member when its value is a `DOMString` with no conversion but a String's" {

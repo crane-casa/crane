@@ -123,10 +123,11 @@ pub const InternalState = struct {
 const start_slot: engine.TracedSlot = .{ .name = "startContainer" };
 const end_slot: engine.TracedSlot = .{ .name = "endContainer" };
 
-/// Hold `range`'s current boundary nodes, after a boundary moved.
+/// Hold `range`'s current boundary nodes, after a boundary moved. Each says from here on that a range was there.
 fn keepContainers(range: *runtime.Instance, internal: *InternalState) void {
     internal.start_hold.set(range, internal.start_container, start_slot);
     internal.end_hold.set(range, internal.end_container, end_slot);
+    for ([_]?*runtime.Instance{ internal.start_container, internal.end_container }) |container| if (container) |node| range_boundaries.noteContainer(node);
 }
 
 /// This Range's state, or null when `instance` is not a Range: the brand check,

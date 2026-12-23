@@ -792,6 +792,11 @@ pub fn characterDataChanged(node: *runtime.Instance) void {
     if (countsOfNodeDocument(@import("node_base.zig").ofState(node.state))) |counts| bumpTreeVersion(counts, .{ .instance = node }, .text, .none);
 }
 
+/// `characterDataChanged` for a caller that has `counts`, those of the node document of `node`.
+pub inline fn characterDataChangedIn(node: *NodeBase, counts: *DocumentCounts) void {
+    bumpTreeVersion(counts, .{ .node = node }, .text, .none);
+}
+
 /// Which form owns `element`, or whether it is listed at all, changed without
 /// a tree mutation: the parser recorded its form association (HTML "create
 /// an element for a token" step 15 - after insertion when the inert parser

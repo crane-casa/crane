@@ -677,6 +677,7 @@ pub const Node = struct {
     pub const direct_contains = NodeImpl.direct_contains;
     pub const direct_insertBefore = NodeImpl.direct_insertBefore;
     pub const direct_appendChild = NodeImpl.direct_appendChild;
+    pub const direct_replaceChild = NodeImpl.direct_replaceChild;
     pub const direct_removeChild = NodeImpl.direct_removeChild;
 
     /// WebIDL interface types: the interface each interface-typed argument

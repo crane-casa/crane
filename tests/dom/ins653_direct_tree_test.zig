@@ -174,7 +174,7 @@ test "a generic step that tells nobody runs for a direct change, and any other m
     try testing.expectEqual(@as(usize, 1), Heard.told);
 }
 
-test "what has a child, a parent, another document or a place of its own is left alone" {
+test "what is above its parent, or in another document, or no child of it, is left alone; what has a child or a parent is not" {
     var nodes: real_nodes.Nodes = undefined;
     try nodes.open(testing.allocator);
     defer nodes.close();
@@ -199,12 +199,26 @@ test "what has a child, a parent, another document or a place of its own is left
     // No child of the parent.
     try testing.expectError(error.AskGeneric, mutation.removeDirectly(node, parent));
 
-    // A node that has a parent, or a child.
+    // A node that has a parent goes from there first, and one that has children comes and goes with them.
     try mutation.insertDirectly(node, parent, null);
-    try testing.expectError(error.AskGeneric, mutation.insertDirectly(node, parent, null));
-    try mutation.insertDirectly(baseOf(word), node, null);
-    try testing.expectError(error.AskGeneric, mutation.removeDirectly(node, parent));
-    try mutation.removeDirectly(baseOf(word), node);
+    try mutation.insertDirectly(node, parent, null);
+    try testing.expect(parent.firstChild() == node and parent.lastChild() == node);
+    const line = held(try nodes.element(document, "p"));
+    defer refcount.holderDeref(baseOf(line));
+    try mutation.insertDirectly(baseOf(line), node, null);
+    try mutation.insertDirectly(baseOf(word), baseOf(line), null);
+    // Under itself, by way of its child, and that where no document holds the two.
+    try testing.expectError(error.AskGeneric, mutation.insertDirectly(node, baseOf(line), null));
+    try mutation.removeDirectly(node, parent);
+    try testing.expect(!baseOf(word).is_connected and baseOf(word).parent_node == baseOf(line) and parent.firstChild() == null);
+    try testing.expectError(error.AskGeneric, mutation.insertDirectly(node, baseOf(line), null));
+    try mutation.insertDirectly(node, parent, null);
+    try testing.expect(baseOf(word).is_connected);
+    // Out of the middle of it, to its parent's end.
+    try mutation.insertDirectly(baseOf(line), parent, null);
+    try testing.expect(node.firstChild() == null and parent.lastChild() == baseOf(line));
+    try mutation.removeDirectly(baseOf(word), baseOf(line));
+    try mutation.removeDirectly(baseOf(line), parent);
     try mutation.removeDirectly(node, parent);
 
     // Before each child of two, and between them.
