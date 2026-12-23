@@ -7449,9 +7449,14 @@ pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
 /// Transitions 1 section 3; dom/nodes/moveBefore/continue-css-transition-*,
 /// css/css-transitions/properties-value-*). A document that declares no
 /// transition or animation skips it: there a resolution is unobservable
-/// until something reads a style, and that read resolves it.
+/// until something reads a style, and that read resolves it. An element that is
+/// in no document has no box, and its read brings nothing up to date (Blink's
+/// Document::UpdateStyleAndLayoutForNode asks InActiveDocument first; Gecko
+/// flushes the composed document, of which it has none).
 pub fn updateStyleForRead(element: *runtime.Instance) void {
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    const node = @import("../node_base.zig").ofState(element.state);
+    if (!node.is_connected) return;
+    const document = node.documentInstance() orelse return;
     if (!declaresAnimations(document)) return;
     @import("engine").runInRealm(document.ctx, recalculateForRead, document) catch {};
 }
