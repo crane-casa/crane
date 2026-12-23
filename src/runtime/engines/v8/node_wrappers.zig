@@ -255,6 +255,8 @@ pub const Registry = struct {
     /// builds alone).
     left_in_place: u64 = 0,
     released: std.ArrayListUnmanaged(Released) = .empty,
+    /// How many of `released`, from its start, the last step of the drain left for the next (`step`); 0 for none.
+    left: usize = 0,
     /// The young collection's under way (v8_Isolate_SetDroppedSlots).
     dropped_slots: DroppedSlots = .{},
     /// How many the last young collection dropped: what the next one's block
@@ -390,23 +392,74 @@ pub const Registry = struct {
     /// whether a node nothing holds any more may be freed on the way
     /// (runtime.lifetime.releaseDead): at the agent's own safe point, where
     /// its queue of dead trees frees too; never where a walk just ended, whose
-    /// caller may still use what the walk found.
-    fn drain(self: *Registry, at: enum { safe_point, walks_end }) void {
+    /// caller may still use what the walk found. At a safe point `in_script` a
+    /// step of it goes (`stepIn`), and more may be left.
+    fn drain(self: *Registry, at: enum { in_script, safe_point, walks_end }) void {
         if (self.ended) return;
         if (self.holds) |holds| if (holds.count != 0) return;
         const queue = switch (at) {
-            .safe_point => if (@import("isolate_templates.zig").getTemplateStorage(self.isolate)) |storage| storage.deferred_teardown else null,
+            .in_script, .safe_point => if (@import("isolate_templates.zig").getTemplateStorage(self.isolate)) |storage| storage.deferred_teardown else null,
             .walks_end => null,
         };
-        while (self.released.items.len != 0) {
+        if (at == .in_script) if (queue) |steps| if (steps.freesHere()) return self.stepIn(steps);
+        self.releaseThe(.rest, queue);
+        self.drained();
+    }
+
+    /// ... all of them, or those that the last step `left`, which are the first. A release by itself can run what wraps and
+    /// collects, whose weak processing appends to the list.
+    fn releaseThe(self: *Registry, which: enum { rest, left }, queue: ?*runtime.gc.DeferredTeardown) void {
+        while (true) {
+            const until = if (which == .left) self.left else self.released.items.len;
+            if (until == 0) break;
             // Those that only count, together, by the owner of the counts.
-            const let_go = runtime.lifetime.releaseDead(self.released.items, queue);
-            self.released.shrinkRetainingCapacity(self.released.items.len - let_go);
-            // One by itself, the next taken afresh: its release can run what
-            // wraps and collects, whose weak processing appends here.
-            if (self.released.pop()) |released| releaseOne(released);
+            const went = runtime.lifetime.releaseDead(self.released.items[0..until], queue, .all).count;
+            self.takeOut(until - went, went);
+            // One by itself, the next taken afresh.
+            if (went == until) continue;
+            const one = self.released.items[until - went - 1];
+            self.takeOut(until - went - 1, 1);
+            releaseOne(one);
         }
+        self.left = 0;
         self.judged_old = 0;
+    }
+
+    /// `count` of `released`, from `at` on, went: the ones after them take their places.
+    fn takeOut(self: *Registry, at: usize, count: usize) void {
+        const items = self.released.items;
+        std.mem.copyForwards(Released, items[at..], items[at + count ..]);
+        self.released.shrinkRetainingCapacity(items.len - count);
+        self.left = @min(self.left, if (at < self.left) self.left - @min(count, self.left - at) else self.left);
+    }
+
+    /// A step of the drain, where script goes on: the dead are freed as the page makes its next nodes, which are written where
+    /// they were (dom.refcount_teardown.releaseDead). What the steps after an earlier collection did not reach goes first, all of
+    /// it: no more than one collection's dead ever wait.
+    fn stepIn(self: *Registry, queue: *runtime.gc.DeferredTeardown) void {
+        if (self.left != 0 and self.left != self.released.items.len) {
+            self.releaseThe(.left, queue);
+            @import("external_memory.zig").releasesDone(self.isolate);
+        }
+        var step: runtime.lifetime.Step = if (self.left != 0) .next else .first;
+        while (self.released.items.len != 0) {
+            const went = runtime.lifetime.releaseDead(self.released.items, queue, step);
+            self.released.shrinkRetainingCapacity(self.released.items.len - went.count);
+            if (went.waits) {
+                self.left = self.released.items.len;
+                self.judged_old = @min(self.judged_old, self.left);
+                return @import("external_memory.zig").collectionOver(self.isolate);
+            }
+            if (self.released.pop()) |released| releaseOne(released);
+            step = .next;
+        }
+        self.left = 0;
+        self.judged_old = 0;
+        self.drained();
+    }
+
+    /// Nothing waits any more.
+    fn drained(self: *Registry) void {
         self.shrinkReleased();
         @import("external_memory.zig").collectionOver(self.isolate);
         // Every recorded reference is released: what a collection's end of
@@ -449,6 +502,8 @@ pub const Registry = struct {
         if (self.holds) |holds| if (holds.count != 0) return .{ .done = false, .waiting = 0 };
         self.releasing_fresh = true;
         defer self.releasing_fresh = false;
+        // The list is put in another order: a step after this begins at its start (`stepIn`).
+        self.left = 0;
         var waiting: u32 = 0;
         var at = @min(self.judged_old, self.released.items.len);
         self.judged_old = at;
@@ -491,6 +546,7 @@ pub const Registry = struct {
     /// pass ends every wrapper.
     fn releaseAll(self: *Registry) void {
         self.judged_old = 0;
+        self.left = 0;
         while (self.released.pop()) |released| releaseOne(released);
         var keeps = self.keeps.valueIterator();
         while (keeps.next()) |entry| {
@@ -630,10 +686,12 @@ fn endedCallback(raw_registry: ?*anyopaque, raw_slot: ?*anyopaque) callconv(.c) 
 }
 
 /// The agent's safe point after a collection (v8_wrapper.cpp
-/// `runQueuedFinalizers` -> `drainNodeWrappers`): the agent's drain.
-fn drainCallback(raw_registry: ?*anyopaque) callconv(.c) void {
+/// `runQueuedFinalizers` -> `drainNodeWrappers`): the agent's drain, or
+/// `in_script` a step of it. Whether more is left for another.
+fn drainCallback(raw_registry: ?*anyopaque, in_script: bool) callconv(.c) bool {
     const registry: *Registry = @ptrCast(@alignCast(raw_registry.?));
-    registry.drain(.safe_point);
+    registry.drain(if (in_script) .in_script else .safe_point);
+    return registry.left != 0;
 }
 
 /// The registry's end, at the start of v8_Isolate_Dispose (the isolate and

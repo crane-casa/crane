@@ -191,6 +191,15 @@ fn StorageOf(comptime Kind: type) type {
         /// storage, and where a page removed frames that was 1,000,000 instructions a frame.
         pub const Busy = struct {
             first: ?*Self = null,
+            /// The figure of the Browser whose agent has more of these to free, at the next step of its releases (runtime.lifetime.
+            /// Step): its queue is told once, when the first maker used up what the last step left it. BORROWED: their scope's.
+            wakes: ?*@import("gc_integration.zig").ExternalMemory = null,
+
+            fn wake(self: *Busy) void {
+                const memory = self.wakes orelse return;
+                self.wakes = null;
+                if (memory.queue) |queue| queue.oweReleases();
+            }
 
             pub fn open(self: *Busy, count: usize) void {
                 var at = self.first;
@@ -202,14 +211,20 @@ fn StorageOf(comptime Kind: type) type {
                 while (at) |one| : (at = one.next_busy) one.openFor(dead, most);
             }
 
+            /// Another step of the releases that `openFor` began.
+            pub fn openMore(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| : (at = one.next_busy) one.openMore();
+            }
+
             /// One that keeps nothing is asked no more until its maker makes another: not at the idle turn either, so the memory
-            /// of its list, eight bytes for each it once kept, goes here.
-            pub fn close(self: *Busy) void {
+            /// of its list, eight bytes for each it once kept, goes here - unless `more` steps come, whose dead may be its first.
+            pub fn close(self: *Busy, more: bool) void {
                 var at = self.first;
                 while (at) |one| {
                     at = one.next_busy;
                     one.close();
-                    if (one.waiting() == 0) one.letGo();
+                    if (one.waiting() == 0 and !(more and one.room_after != 0)) one.letGo();
                 }
             }
 
@@ -306,6 +321,8 @@ fn StorageOf(comptime Kind: type) type {
             self.now = self.next;
             self.left = run_length;
             self.drawNext();
+            // The last run: more are asked for while it is issued.
+            if (!self.next_is_drawn) if (self.busy) |busy| busy.wake();
             return true;
         }
 

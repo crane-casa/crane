@@ -299,21 +299,46 @@ pub fn resurrect(root: *NodeBase) void {
 /// themselves are, by what one collection found dead, and less than they took.
 /// So is a tree of up to a thousand nodes that a dead wrapper was the last hold of,
 /// whichever of its nodes that wrapper was (dom.plain_teardown Slice.freeTree).
-pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*DeferredTeardown) usize {
-    if (dead.len == 0) return 0;
+///
+/// IN STEPS, where script goes on (`step`; GitHub #758). What a collection finds dead was made since the one before it: tens of
+/// megabytes, none of which is in the processor's cache any more. Freed at once it was read from main memory to be freed, all
+/// of it, and the page's next nodes, written into it one after another, found their part of it gone from the cache again; and
+/// the trees past `Slice.most_below` were weighed and queued, two walks more. So a step frees half a megabyte, or a quarter
+/// more than the page made since the last one (`stepOf`), and the rest waits with its references: until a document has used up
+/// the storage that the last step left it (runtime.DeadStorage.Busy.wakes), or the page has made as much of other nodes
+/// (ExternalMemory.becomeDue). The next node is written where one was freed a moment ago, and what waits is gone before the page
+/// has made as much again, which is when the next collection comes. The first step after one takes what is left of the last;
+/// the event loop's next turn, and a collection that somebody asked for, take everything.
+///
+/// It is the lazy sweep of a tracing collector, paced by what is made: Oilpan sweeps a page's arenas as they are allocated from
+/// (V8 15.7 src/heap/cppgc-internal/object-allocator.cc), and Go sweeps in proportion to what is allocated, so that it is done
+/// when the next cycle begins ("Proportional sweep", Go 1.5's pacer). H.-J. Boehm, "Reducing Garbage Collector Cache Misses"
+/// (ISMM 2000), counts what a sweep saves whose memory is written again at once.
+pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*DeferredTeardown, step: runtime.lifetime.Step) runtime.lifetime.LetGo {
+    if (dead.len == 0) return .{ .count = 0 };
     const refcount = @import("refcount.zig");
     const plain_teardown = @import("plain_teardown.zig");
     const frees = if (queue) |q| q.freesHere() else false;
     var slice: plain_teardown.Slice = if (frees) .beginLone(dead[dead.len - 1].instance) else undefined;
+    const in_steps = frees and step != .all;
+    const most = if (in_steps) stepOf(&slice.scope.dom_memory) else std.math.maxInt(usize);
+    var waits = false;
     // They, and what is in the trees they held, leave their storage with their document, for its next ones.
     const prepared_elements = @import("prepared_elements.zig");
-    if (frees) prepared_elements.openStorage(slice.scope, dead.len, dead.len +| @min(plain_teardown.Slice.most_below, dead.len *| plain_teardown.Slice.most_of_a_tree));
+    if (frees) if (step == .next)
+        prepared_elements.openStorageAgain(slice.scope)
+    else
+        prepared_elements.openStorage(slice.scope, dead.len, dead.len +| @min(if (in_steps) std.math.maxInt(usize) else plain_teardown.Slice.most_below, dead.len *| plain_teardown.Slice.most_of_a_tree));
     var left = dead.len;
     while (left != 0) : (left -= 1) {
         if (frees and slice.alike) {
-            left -= slice.freeAlike(dead[0..left]);
+            // No more of them than the step has room for.
+            const turn = if (in_steps) @min(left, (most -| slice.bytes) / of_a_wrapper + 1) else left;
+            left -= slice.freeAlike(dead[left - turn .. left]);
             if (left == 0) break;
         }
+        waits = in_steps and slice.bytes + (dead.len - left) * of_a_wrapper >= most;
+        if (waits) break;
         const wrapper = dead[left - 1];
         // Freed, or its teardown begun, since the collection: that teardown
         // let the reference go.
@@ -333,7 +358,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
             if (!slice.freeTree(root)) refcount.treeHeldNoMore(root);
         }
     }
-    if (frees) prepared_elements.closeStorage(slice.scope);
+    if (frees) prepared_elements.closeStorage(slice.scope, waits);
     if (frees and slice.plain != 0) {
         const books = &queue.?.books;
         books.freed_trees += slice.trees;
@@ -343,7 +368,39 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
         books.freed_alike += slice.in_a_loop;
         slice.settle();
     }
-    return dead.len - left;
+    if (frees) {
+        const memory = &slice.scope.dom_memory;
+        // The dead are none of what the engine is told is alive, the ones that wait neither.
+        if (waits and memory.predicted == 0) memory.foretell(weighEvenly(dead[0..left]));
+        memory.step_held = if (waits) memory.held() else null;
+    }
+    return .{ .count = dead.len - left, .waits = waits };
+}
+
+/// What each wrapper of a step counts for beside what it frees, in bytes: one of a node that lives on, or of one that is gone,
+/// takes as long as a sixth of a node that is freed.
+const of_a_wrapper = 64;
+
+/// How many bytes of nodes a step frees: a quarter more than the page made since the last one, so that what waits comes to an end.
+fn stepOf(memory: *const runtime.gc.ExternalMemory) usize {
+    const made = memory.madeSinceStep();
+    return @max(runtime.gc.ExternalMemory.step_bytes, made + made / 4);
+}
+
+/// About what the trees hold that go with the wrappers of `rest`: a look at a few hundred of these, taken evenly. Of one that is
+/// its tree's only hold, that tree; of any other nothing. Too little is made up for by the next look, when that much was freed.
+fn weighEvenly(rest: []const runtime.lifetime.DeadWrapper) usize {
+    const looked = @min(rest.len, 256);
+    var bytes: usize = 0;
+    for (0..looked) |i| {
+        const wrapper = rest[i * rest.len / looked];
+        if (runtime.SlabAllocator.generationOf(wrapper.instance) != wrapper.generation or runtime.instance_lifecycle.isCleanupStarted(wrapper.instance)) continue;
+        const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
+        if (node.parent_node != null or node.rc_flags.hosted or node.node_type == NodeBase.DOCUMENT_NODE or !node.wrapper.isEmpty()) continue;
+        if (node.subtree_holds != 1 or @import("refcount.zig").count(node) != 1) continue;
+        bytes += tree_teardown.measureUpTo(node, @import("plain_teardown.zig").Slice.most_of_a_tree).bytes;
+    }
+    return bytes * rest.len / looked;
 }
 
 const garbage_tree_steps: DeferredTeardown.Steps = .{ .run = runGarbageTree };

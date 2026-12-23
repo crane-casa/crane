@@ -570,6 +570,10 @@ pub const DeferredTeardown = struct {
         /// Null: an adapter with no whole drain, whose owed finalizers run a
         /// slice at a time as any collection's.
         run_all: ?*const fn (data: ?*anyopaque) bool = null,
+        /// The releases of node wrappers that `run` left for another step of
+        /// it (runtime.lifetime.Step) are wanted now: owe them to the next
+        /// binding exit (`Owed.finalizers`). Null: an adapter that leaves none.
+        owe_releases: ?*const fn (data: ?*anyopaque) void = null,
         data: ?*anyopaque,
 
         pub const Fresh = struct {
@@ -1214,6 +1218,14 @@ pub const DeferredTeardown = struct {
         if (run(steps.data)) self.owed.report = false;
     }
 
+    /// The next binding exit lets go of another step of what the agent's
+    /// collections found dead (`FinalizerSteps.owe_releases`): the page used
+    /// up the storage the last one left, or made as much again.
+    pub fn oweReleases(self: *DeferredTeardown) void {
+        const steps = self.finalizer_steps orelse return;
+        if (steps.owe_releases) |owe| owe(steps.data);
+    }
+
     /// More bytes of small dead trees wait than `small_floor`.
     fn smallTreesWait(self: *const DeferredTeardown) bool {
         return self.small_waiting > small_floor;
@@ -1231,10 +1243,11 @@ pub const DeferredTeardown = struct {
     }
 
     /// Past the byte bound (`dying_floor`): more of the agent's DOM memory
-    /// decided dead and not yet freed than `max(dying_floor, live)`.
+    /// decided dead and not yet freed than `max(dying_floor, live)`. Not what
+    /// a collection predicted dead, which no item here is for yet.
     fn overDyingBound(self: *const DeferredTeardown) bool {
         const memory = self.memory orelse return false;
-        return memory.dying > @max(dying_floor, memory.live);
+        return memory.dying - memory.predicted > @max(dying_floor, memory.live);
     }
 
     /// Whether `item`'s whole tree was made inside the innermost callback on
@@ -1670,6 +1683,11 @@ pub const ExternalMemory = struct {
     /// left of THAT tree's share of `dying`, which a free pays down first.
     /// 0 outside one.
     paying: usize = 0,
+    /// What was counted and not yet freed (`held`) when the last step of the
+    /// releases of a collection's dead was over and the rest waited
+    /// (runtime.lifetime.Step; dom.refcount_teardown.releaseDead): what is
+    /// more now the page made since. Null while none waits.
+    step_held: ?usize = null,
     /// `told` has left the window around what the engine was last told
     /// (`low`..`high`, `report_step` either side): the adapter's next safe
     /// point tells it. Set here, where the figure moves - once per node made
@@ -1897,6 +1915,30 @@ pub const ExternalMemory = struct {
         return moved;
     }
 
+    /// What dies with wrappers that a collection found dead and whose
+    /// references wait for another step (`step_held`) holds about `bytes`:
+    /// `predictDead` for what no collection's end of marking predicted. A
+    /// young collection does not, for no limit of the engine's is computed as
+    /// it ends; but the figure is told to it as the steps go on.
+    pub fn foretell(self: *ExternalMemory, bytes: usize) void {
+        self.checkThread();
+        const moved = @min(bytes, self.live);
+        self.live -= moved;
+        self.dying += moved;
+        self.predicted += moved;
+        self.checkFall();
+    }
+
+    /// How much was made since the last step, and is not freed yet.
+    pub fn madeSinceStep(self: *const ExternalMemory) usize {
+        return self.held() -| (self.step_held orelse return 0);
+    }
+
+    /// The least a step frees (dom.refcount_teardown.releaseDead): half of
+    /// what the smallest cache of a processor of Crane's keeps by itself for
+    /// one core (1 MB), so that what a page writes next is in it still.
+    pub const step_bytes: usize = 512 * 1024;
+
     /// The references of every wrapper a collection found dead are released
     /// (the adapter's drain emptied its list; or the agent ended): each
     /// tree that died with them has been queued and took its bytes out of
@@ -1948,7 +1990,10 @@ pub const ExternalMemory = struct {
 
     fn becomeDue(self: *ExternalMemory) void {
         self.due = true;
-        if (self.queue) |queue| queue.oweReport();
+        const queue = self.queue orelse return;
+        queue.oweReport();
+        // The page makes other nodes than those whose storage waits for them (runtime.DeadStorage.Busy.wakes).
+        if (self.madeSinceStep() >= step_bytes) queue.oweReleases();
     }
 
     /// The adapter told its engine `bytes`: the window moves around it.

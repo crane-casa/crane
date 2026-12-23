@@ -5609,12 +5609,17 @@ struct IsolateData {
     /// The agent's safe point (`runQueuedFinalizers`), once
     /// `node_wrappers_collected` is set: the agent's released references go
     /// (its drain).
-    void (*node_wrappers_drain)(void* registry) = nullptr;
+    /// (`in_script`: a step of them, and whether more wait for another.)
+    bool (*node_wrappers_drain)(void* registry, bool in_script) = nullptr;
     /// The node wrappers' drain is owed to the agent's next safe point
     /// (`noteNodeWrappersCollected`, set by the collection itself): the
     /// registry holds releases a collection recorded, or anchors a scavenge
     /// dropped wait for their free.
     bool node_wrappers_collected = false;
+    /// The last drain was a step of it in script, and more wait: for the next,
+    /// which the host owes (v8_Isolate_OweNodeWrappersDrain), or for the first
+    /// drain between tasks or of everything (`oweLeftReleases`).
+    bool node_wrappers_left = false;
 #if CRANE_CHECK_HANDLE_FLAGS
     /// Whether a full collection found a node's wrapper dead since an agent's
     /// end last asked (checkNothingToFinalize): the flag above is every
@@ -6743,7 +6748,7 @@ extern "C" Global<Value>* v8_Promise_ResolvedWithDictionary(Isolate* isolate, Gl
 // the same collection ("Node wrappers on the agent's C++ heap", below;
 // `noteNodeWrappersCollected`).
 
-static void drainNodeWrappers(IsolateData* record);
+static void drainNodeWrappers(IsolateData* record, bool in_script);
 static void noteNodeWrappersCollected(IsolateData* record);
 static inline void platformWrapperDied(IsolateData* record, CraneWrapperCell* cell);
 /// For a wrapper a collection dropped: its prologue has owed the drain already,
@@ -6767,6 +6772,11 @@ static inline void oweFinalizers(IsolateData* record, uint8_t bits) {
 static inline bool finalizersWait(const IsolateData* record) {
     return !record->queued_finalizers.empty() || !record->unjudged_finalizers.empty() || !record->awaited_finalizers.empty() ||
            record->node_wrappers_collected;
+}
+
+/// The releases that steps in script left go with this drain, which is none.
+static inline void oweLeftReleases(IsolateData* record) {
+    if (record->node_wrappers_left) record->node_wrappers_collected = true;
 }
 
 /// Nothing waits any more - a drain ran every finalizer, at whichever safe
@@ -7124,7 +7134,7 @@ static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceB
         record->node_wrappers_collected = false;
         // The anchors scavenges dropped are freed and the recorded releases
         // go (`drainNodeWrappers`, "Node wrappers on the agent's C++ heap").
-        drainNodeWrappers(record);
+        drainNodeWrappers(record, in_script);
         result.progress = true;
         result.ran = true;
     }
@@ -7174,6 +7184,7 @@ static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceB
 static bool runQueuedFinalizers(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     if (!record) return false;
+    oweLeftReleases(record);
     if (!finalizersWait(record)) {
         settleFinalizersOwed(record);
         return false;
@@ -7188,6 +7199,7 @@ static bool runQueuedFinalizers(Isolate* isolate) {
 static bool runFinalizerSliceBetweenTasks(Isolate* isolate) {
     IsolateData* record = isolateData(isolate);
     if (!record) return false;
+    oweLeftReleases(record);
     if (!finalizersWait(record)) {
         settleFinalizersOwed(record);
         return false;
@@ -8687,11 +8699,24 @@ extern "C" uint64_t v8_Debug_WrappedInstanceDeadBytes(Isolate* isolate) {
 /// wrappers left, and the releases its collections recorded go (the Zig side
 /// defers them while a walk holds the agent's teardowns). Only from the agent's safe point
 /// (`runQueuedFinalizers`) - never inside a collection or one of V8's GC
-/// callbacks.
-static void drainNodeWrappers(IsolateData* record) {
+/// callbacks. `in_script`: script goes on after it, and a step of them goes
+/// (dom.refcount_teardown.releaseDead).
+static void drainNodeWrappers(IsolateData* record, bool in_script) {
     reportDroppedTableEntries(record);
     reportWrappedInstances(record);
-    if (record->node_wrappers && record->node_wrappers_drain) record->node_wrappers_drain(record->node_wrappers);
+    if (record->node_wrappers && record->node_wrappers_drain) record->node_wrappers_left = record->node_wrappers_drain(record->node_wrappers, in_script);
+}
+
+/// The host wants another step of the releases that the last one left
+/// (`node_wrappers_left`): the next binding exit runs it, whatever the
+/// finalizers' pacing. Nothing where none are left. Only stores: the host may
+/// be inside a DOM algorithm. On the isolate's thread.
+extern "C" void v8_Isolate_OweNodeWrappersDrain(Isolate* isolate) {
+    IsolateData* record = isolate ? isolateData(isolate) : nullptr;
+    if (!record || !record->node_wrappers_left) return;
+    record->node_wrappers_collected = true;
+    noteNewBatch(record);
+    oweFinalizers(record, record->finalizers_owed_mask | record->batch_owed_mask);
 }
 
 /// The node wrappers' drain is OWED to the agent's next safe point
@@ -8747,7 +8772,7 @@ extern "C" void* v8_Isolate_NodeWrappers(Isolate* isolate) {
 /// False for an isolate with no record or no C++ heap (the snapshot
 /// creator's): no node is wrapped there.
 extern "C" bool v8_Isolate_SetNodeWrappers(Isolate* isolate, void* registry, void (*collected)(void*, void*),
-                                           void (*dropped)(void*, void*), void (*drain)(void*), void (*end)(void*),
+                                           void (*dropped)(void*, void*), bool (*drain)(void*, bool), void (*end)(void*),
                                            void* (*instance_of)(void*)) {
     IsolateData* record = isolateData(isolate);
     if (!record) return false;

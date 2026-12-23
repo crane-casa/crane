@@ -4136,7 +4136,8 @@ pub extern fn v8_Isolate_NodeWrappers(isolate: *Isolate) ?*anyopaque;
 /// it writes the slot empty and records the release), `dropped` of each a young
 /// collection drops, its slot emptied (whether the release was recorded there
 /// too, and did not go in place), `drain` releases what was recorded (after the
-/// collection), `end` is the registry's end at the
+/// collection; `in_script`, a step of it, and says whether more is left for
+/// another: `v8_Isolate_OweNodeWrappersDrain`), `end` is the registry's end at the
 /// start of v8_Isolate_Dispose, `instance_of` the instance of the node whose
 /// slot it is given (a node wrapper's unwrap). False for an isolate with no
 /// record or no C++ heap.
@@ -4145,10 +4146,13 @@ pub extern fn v8_Isolate_SetNodeWrappers(
     registry: *anyopaque,
     collected: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
     dropped: *const fn (registry: ?*anyopaque, slot: ?*anyopaque) callconv(.c) void,
-    drain: *const fn (registry: ?*anyopaque) callconv(.c) void,
+    drain: *const fn (registry: ?*anyopaque, in_script: bool) callconv(.c) bool,
     end: *const fn (registry: ?*anyopaque) callconv(.c) void,
     instance_of: *const fn (slot: ?*anyopaque) callconv(.c) ?*anyopaque,
 ) bool;
+/// The next binding exit runs another step of the releases that the last one
+/// left (`v8_Isolate_SetNodeWrappers`'s `drain`). Only stores.
+pub extern fn v8_Isolate_OweNodeWrappersDrain(isolate: *Isolate) void;
 /// After `v8_Isolate_SetNodeWrappers` took the isolate's registry: where a
 /// young collection leaves the slots of the node wrappers it drops (`dropped`,
 /// the registry's: node_wrappers.DroppedSlots), who makes room there for one

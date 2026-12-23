@@ -174,7 +174,7 @@ const DeferredTeardown = runtime.gc.DeferredTeardown;
 /// queue): its finalizers run at the pump and at forced collections only.
 pub fn install(isolate: *ffi.Isolate, queue: ?*DeferredTeardown) void {
     const q = queue orelse return;
-    q.finalizer_steps = .{ .run = step, .run_fresh = freshStep, .run_all = allStep, .data = isolate };
+    q.finalizer_steps = .{ .run = step, .run_fresh = freshStep, .run_all = allStep, .owe_releases = oweReleasesStep, .data = isolate };
     ffi.v8_Isolate_SetFinalizersOwed(isolate, q.owedWord(), DeferredTeardown.Owed.finalizers_mask, DeferredTeardown.Owed.fresh_mask, DeferredTeardown.Owed.batch_mask);
 }
 
@@ -211,6 +211,12 @@ fn step(data: ?*anyopaque) DeferredTeardown.FinalizerSteps.Ran {
 fn allStep(data: ?*anyopaque) bool {
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(data orelse return true));
     return ffi.v8_Isolate_RunEveryQueuedFinalizer(isolate);
+}
+
+/// The queue wants another step of the node wrappers' releases that the last
+/// one left (DeferredTeardown.oweReleases; node_wrappers.Registry.step).
+fn oweReleasesStep(data: ?*anyopaque) void {
+    ffi.v8_Isolate_OweNodeWrappersDrain(@ptrCast(@alignCast(data orelse return)));
 }
 
 /// The queue's fresh steps: a binding returned into the script of the

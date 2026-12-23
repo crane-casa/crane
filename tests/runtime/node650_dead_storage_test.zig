@@ -463,13 +463,13 @@ test "node650: a safe point has to do with the storage whose maker made an objec
         SlabAllocator.markTornDown(inst);
         try testing.expect(case.dead.keep(inst));
     }
-    busy.close();
+    busy.close(false);
     try testing.expectEqual(made.len, case.dead.waiting());
     try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
     // Nobody took one: they go at the next, and the memory of their list, and it has nothing more to do with it.
     try testing.expect(case.dead.dead.capacity >= made.len);
     busy.open(10);
-    busy.close();
+    busy.close(false);
     try testing.expectEqual(@as(usize, 0), case.dead.waiting());
     try testing.expectEqual(@as(usize, 0), case.dead.dead.capacity);
     try testing.expectEqual(null, busy.first);

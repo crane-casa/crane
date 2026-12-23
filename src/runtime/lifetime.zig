@@ -92,7 +92,26 @@ pub const Hooks = struct {
     /// The wrappers of `dead`, which collections took, let their references
     /// go, last first, at the agent's safe point; the answer is how many did
     /// (`releaseDead`; dom.refcount_teardown).
-    release_dead: ?*const fn (dead: []const DeadWrapper, queue: ?*gc.DeferredTeardown) usize = null,
+    release_dead: ?*const fn (dead: []const DeadWrapper, queue: ?*gc.DeferredTeardown, step: Step) LetGo = null,
+};
+
+/// How much of what its collections found dead an agent's safe point lets go of.
+pub const Step = enum {
+    /// All of it.
+    all,
+    /// A step of it, where script goes on: what dies with those wrappers is freed as the page makes the next nodes, which are
+    /// written where it was while that is still in the processor's cache. Nothing of these was let go of before.
+    first,
+    /// Another of the same.
+    next,
+};
+
+/// What `releaseDead` did.
+pub const LetGo = struct {
+    /// How many went, the last of the list.
+    count: usize,
+    /// The step is over, and the others wait for the next. Without that, the last one left is the caller's to let go of by itself.
+    waits: bool = false,
 };
 
 /// A wrapper the engine's collector found dead, whose counted reference the
@@ -203,11 +222,11 @@ pub fn wrapperReleased(target: *anyopaque) void {
 /// document's), which the caller lets go by itself. It does each without a
 /// call back here, and an object that nothing else holds it may free at once
 /// where `queue`, the agent's, would free it at this same safe point; a caller
-/// that is at none gives no queue. 0 with no owner installed. Never inside a
-/// collection; on the agent's thread.
-pub fn releaseDead(dead: []const DeadWrapper, queue: ?*gc.DeferredTeardown) usize {
-    const release_dead = hooks.read().release_dead orelse return 0;
-    return release_dead(dead, queue);
+/// that is at none gives no queue. `step`: how far it goes. None with no owner
+/// installed. Never inside a collection; on the agent's thread.
+pub fn releaseDead(dead: []const DeadWrapper, queue: ?*gc.DeferredTeardown, step: Step) LetGo {
+    const release_dead = hooks.read().release_dead orelse return .{ .count = 0 };
+    return release_dead(dead, queue, step);
 }
 
 /// The engine's inline wrapper slot of `target` - a counted object, as

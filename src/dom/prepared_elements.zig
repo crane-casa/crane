@@ -394,6 +394,12 @@ pub fn forgetAll(scope: *runtime.BrowserScope) void {
     while (bridge.prepared) |elements| elements.destroy();
 }
 
+/// Another step of what `openStorage` began (runtime.lifetime.Step).
+pub fn openStorageAgain(scope: *runtime.BrowserScope) void {
+    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
+    bridge.busy_storages.openMore();
+}
+
 /// A safe point is about to free `dead` nodes of `scope`'s Browser that script held, and what hangs from them, up to `most` in
 /// all: every document that made nodes since the last one or keeps some storage (DeadStorage.Busy) gives the heap what it did
 /// not use, unless they are few beside it, and may be left some of theirs until `closeStorage`.
@@ -406,9 +412,11 @@ pub fn openStorage(scope: *runtime.BrowserScope, dead: usize, most: usize) void 
     bridge.busy_storages.openFor(dead, most);
 }
 
-pub fn closeStorage(scope: *runtime.BrowserScope) void {
+/// `more`: there is more to free, at the next step, which the first document to use up what it was left asks for.
+pub fn closeStorage(scope: *runtime.BrowserScope, more: bool) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
-    bridge.busy_storages.close();
+    bridge.busy_storages.close(more);
+    bridge.busy_storages.wakes = if (more) &scope.dom_memory else null;
 }
 
 /// The document in whose storage the copies made in `document`, a live Document's node, are written: itself, but for the inert
