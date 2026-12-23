@@ -40,8 +40,8 @@ pub fn serialize(longhand: properties.Longhand, value: values.Value, out: *std.A
         .text => |v| v.bytes,
         .content => |v| v.serialization,
         .cursor => |v| v.text.bytes,
-        .layers => |v| v.text.bytes,
-        .image => |v| v.text.bytes,
+        .layers => |v| if (v.text) |own| own.bytes else return v.serialize(longhand, out, allocator),
+        .image => |v| if (v.text) |own| own.bytes else return v.serialize(out, allocator),
         else => return properties.serializeValue(longhand, value, out, allocator),
     };
     try append(text, value.resourceUrls(), out, allocator);

@@ -7,6 +7,8 @@ const properties = @import("properties.zig");
 const tokens = @import("tokenizer.zig");
 const math = @import("math_values.zig");
 const Number = @import("numeric_values.zig").Number;
+const functions = @import("transform_functions.zig");
+const owned_room = @import("owned_room.zig");
 const Allocator = std.mem.Allocator;
 const Stream = properties.Stream;
 
@@ -20,19 +22,40 @@ pub const Transform = struct {
     components: [4]Number,
 
     fn create(allocator: Allocator, kind: Kind) Allocator.Error!*Transform {
-        const result = try allocator.create(Transform);
+        return of(allocator, kind, unwritten(kind));
+    }
+
+    /// The value whose components are `components`, whose references it takes; on
+    /// an error they stay the caller's.
+    fn of(allocator: Allocator, kind: Kind, components: [4]Number) Allocator.Error!*Transform {
+        const result = try owned_room.create(Transform, allocator);
+        result.* = .{ .allocator = allocator, .kind = kind, .components = components };
+        return result;
+    }
+
+    /// What a component is that the text leaves out.
+    fn unwritten(kind: Kind) [4]Number {
         const zero = Number.scalar(0);
         const px: Number = .{ .literal = .{ .value = 0, .unit = .px } };
-        result.* = .{
-            .allocator = allocator,
-            .kind = kind,
-            .components = switch (kind) {
-                .translate => .{ px, px, px, zero },
-                .rotate => .{ zero, zero, Number.scalar(1), .{ .literal = .{ .value = 0, .unit = .deg } } },
-                .scale => .{ Number.scalar(1), Number.scalar(1), Number.scalar(1), zero },
-            },
+        return switch (kind) {
+            .translate => .{ px, px, px, zero },
+            .rotate => .{ zero, zero, Number.scalar(1), .{ .literal = .{ .value = 0, .unit = .deg } } },
+            .scale => .{ Number.scalar(1), Number.scalar(1), Number.scalar(1), zero },
         };
-        return result;
+    }
+
+    /// Write `components`, literals all, over this value's: whether it says
+    /// something else now. Null, and nothing is done, when somebody else has it
+    /// too, or it is another property's or has a calculation to let go.
+    fn writeOver(self: *Transform, kind: Kind, components: *const [4]Number) ?bool {
+        if (self.refs.load(.acquire) != 1 or self.kind != kind) return null;
+        for (self.components) |number| if (number != .literal) return null;
+        var changed = false;
+        for (&self.components, components) |*number, new| {
+            changed = changed or !number.eql(new);
+            number.* = new;
+        }
+        return changed;
     }
 
     pub fn ref(self: *Transform) void {
@@ -143,6 +166,43 @@ pub const Transform = struct {
         }
     }
 };
+
+/// The value of `text` when it is written as scripts write it: numbers of up to
+/// 15 digits in px, % or deg or alone, with spaces between them, as many as the
+/// property takes. Null for any other text, which `parse` reads. What a number is
+/// there is the transform function's own table's to say, as for `transform`
+/// (box_transform_values.readPlain), and Debug builds read each text both ways
+/// (properties.checkPlain).
+///
+/// `was` is the value that the declaration has now, if it has one.
+pub fn readPlain(allocator: Allocator, kind: Kind, text: []const u8, was: ?*Transform) Allocator.Error!?owned_room.Over(Transform) {
+    const function: functions.Kind = switch (kind) {
+        .translate => .translate3d,
+        .rotate => .rotate,
+        .scale => .scale3d,
+    };
+    var components = Transform.unwritten(kind);
+    const most: usize = if (kind == .rotate) 1 else 3;
+    var count: usize = 0;
+    var at: usize = 0;
+    while (true) {
+        while (at < text.len and text[at] == ' ') at += 1;
+        if (at == text.len) break;
+        if (count == most) return null;
+        const decimal = tokens.Decimal.at(text[at..]) orelse return null;
+        at += decimal.len;
+        const unit = at;
+        while (at < text.len and text[at] != ' ') at += 1;
+        // Only in a function is 0 an angle without its unit.
+        if (kind == .rotate and unit == at) return null;
+        components[if (kind == .rotate) 3 else count] = function.plainArgument(count, decimal.value, text[unit..at]) orelse return null;
+        count += 1;
+    }
+    if (count == 0) return null;
+    if (kind == .scale and count == 1) components[1] = components[0];
+    if (was) |value| if (value.writeOver(kind, &components)) |changed| return if (changed) .written else .same;
+    return .{ .new = try Transform.of(allocator, kind, components) };
+}
 
 /// Parse the non-none arm. The owning longhand handles CSS-wide keywords and
 /// none, and rejects any trailing tokens after this value.

@@ -32,12 +32,17 @@ pub const Plain = struct {
     unsupported: bool = false,
     /// It holds src() or image-set(), whose arguments may name a resource.
     images: bool = false,
+    /// It holds -webkit-image-set().
+    prefixed_images: bool = false,
 
-    /// Null for a text that is not plain, and for one that is a single token
-    /// after a newline (tokenizer.onlyToken answers for any other single one,
-    /// and is asked first).
+    /// A deeper text is the tokenizer's, as a block that deep is no value
+    /// (rules.isDeclarationValue).
+    const max_depth = 64;
+
+    /// Null for a text that is not plain. (tokenizer.onlyToken answers for a
+    /// single token, and is asked first.)
     pub fn of(text: []const u8) ?Plain {
-        if (text.len == 0 or kinds[text[0]] == .newline) return null;
+        if (text.len == 0) return null;
         var plain: Plain = .{};
         var depth: usize = 0;
         var i: usize = 0;
@@ -53,12 +58,13 @@ pub const Plain = struct {
                     if (start != 0 and text[start - 1] == '#') continue;
                     if (!plain.note(text[start..i])) return null;
                 },
-                .mark, .newline => i += 1,
+                .mark => i += 1,
                 .slash => {
                     i += 1;
                     if (i < text.len and text[i] == '*') return null;
                 },
                 .open => {
+                    if (depth == max_depth) return null;
                     i += 1;
                     depth += 1;
                 },
@@ -88,6 +94,7 @@ pub const Plain = struct {
         switch (class) {
             .url => return false,
             .image => self.images = true,
+            .prefixed_image => self.prefixed_images = true,
             .random => if (!self.substitution) {
                 self.numeric_random = true;
             },
@@ -100,11 +107,31 @@ pub const Plain = struct {
     }
 };
 
+/// What one look at a text said, for the parse of that text (ParseOptions.look): a
+/// write of an inline style asks first whether the value may name a resource.
+pub const Look = struct {
+    text: []const u8,
+    /// `Plain.of` it.
+    plain: ?Plain,
+    /// It is none that plain_values reads for the property it was written to: the
+    /// grammar's.
+    left_to_grammar: bool = false,
+
+    pub fn at(text: []const u8) Look {
+        return .{ .text = text, .plain = .of(text) };
+    }
+
+    /// Whether it is of `text`: the very bytes, not others that say the same.
+    pub fn isOf(self: *const Look, text: []const u8) bool {
+        return self.text.ptr == text.ptr and self.text.len == text.len;
+    }
+};
+
 /// The functions that a property's grammar never takes, but `content`'s
 /// (properties.containsUnsupportedToken).
 pub const unsupported_functions = [_][]const u8{ "attr", "round", "mod", "rem", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp", "progress", "calc-size", "if" };
 
-const Class = enum { url, image, random, substitution, unsupported };
+const Class = enum { url, image, prefixed_image, random, substitution, unsupported };
 
 const longest = blk: {
     var most: usize = 0;
@@ -119,7 +146,7 @@ const classes = blk: {
 
 const class_list = blk: {
     @setEvalBranchQuota(100_000);
-    var list: []const struct { []const u8, Class } = &.{ .{ "url", .url }, .{ "src", .image }, .{ "image-set", .image }, .{ "random", .random } };
+    var list: []const struct { []const u8, Class } = &.{ .{ "url", .url }, .{ "src", .image }, .{ "image-set", .image }, .{ "-webkit-image-set", .prefixed_image }, .{ "random", .random } };
     for (substitution.functions) |function| if (function.id != .dashed) {
         list = list ++ .{.{ function.id.name(), Class.substitution }};
     };
@@ -131,15 +158,14 @@ const class_list = blk: {
     break :blk list;
 };
 
-const Kind = enum(u8) { other, name, mark, newline, slash, open, close };
+const Kind = enum(u8) { other, name, mark, slash, open, close };
 
 const kinds: [256]Kind = blk: {
     var out: [256]Kind = @splat(.other);
     for (&out, 0..) |*kind, c| if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_') {
         kind.* = .name;
     };
-    for (" \t.,#%+*") |c| out[c] = .mark;
-    for ("\n\r\x0c") |c| out[c] = .newline;
+    for (" \t\n\r\x0c.,#%+*") |c| out[c] = .mark;
     out['/'] = .slash;
     out['('] = .open;
     out[')'] = .close;
@@ -153,6 +179,7 @@ test "a value's text looked at once: what is plain, and what it holds" {
         .{ "translate(10px, 2px)", .{} },
         .{ "1px solid red", .{} },
         .{ "\topacity 0.3s ease,\n  color 1s", .{} },
+        .{ "\n\r 1px solid\x0cred", .{} },
         .{ "calc(100% - (2 * 1em) / 3)", .{} },
         .{ "rgb(1 2 3 / 50%)", .{} },
         .{ "VAR(--x)", .{ .substitution = true } },
@@ -169,6 +196,9 @@ test "a value's text looked at once: what is plain, and what it holds" {
         .{ "calc-size(auto, size) var(--x)", .{ .unsupported = true, .substitution = true } },
         .{ "var(--x) calc-size(auto, size)", .{ .substitution = true } },
         .{ "image-set(1px)", .{ .images = true } },
+        .{ "-webkit-image-set(1px)", .{ .prefixed_images = true } },
+        .{ &(@as([64]u8, @splat('(')) ++ @as([64]u8, @splat(')'))), .{} },
+        .{ &(@as([65]u8, @splat('(')) ++ @as([65]u8, @splat(')'))), null },
         // No function: the name is a hash's, or a unit.
         .{ "#var(1px)", .{} },
         .{ "10var(1px)", .{} },
@@ -178,7 +208,6 @@ test "a value's text looked at once: what is plain, and what it holds" {
         .{ "+var(--x)", .{ .substitution = true } },
         // The tokenizer's.
         .{ "", null },
-        .{ "\ninherit", null },
         .{ "url(a.png)", null },
         .{ "a(b", null },
         .{ "a b)", null },
