@@ -39,7 +39,8 @@ pub fn installHooks() void {
     });
     // SVG 2 5.5.1: a referenced subtree's children and data are reflected
     // in the shadow trees cloned from it.
-    dom.node_steps.registerChildrenChanged(.{ .run = &dom.svg_use_shadow.childrenChanged, .filter = .{ .connected = true, .use_trees_seen = true }, .phase = .after_kind });
+    // They queue a task that builds the shadow tree again: nobody is told.
+    dom.node_steps.registerChildrenChanged(.{ .run = &dom.svg_use_shadow.childrenChanged, .filter = .{ .connected = true, .use_trees_seen = true }, .phase = .after_kind, .tells_nobody = true });
     dom.adopting_steps.install(adoptingSteps);
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });

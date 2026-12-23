@@ -14,7 +14,8 @@
 //!
 //! The iterator's internal values - its ongoing promise and is finished -
 //! live in a JS array the closures hold as their [[data]], with the host's
-//! steps and data as Externals and the object itself (for next's and
+//! steps and data as Externals, the wrapper of the platform object the steps
+//! work on, and the object itself (for next's and
 //! return's "is this a default asynchronous iterator object" check): the
 //! engine's garbage collector frees them with the iterator, and a pending
 //! reaction keeps them alive as long as it needs them. `finalize`, when the
@@ -46,6 +47,8 @@ const Slot = enum(u32) {
     ongoing,
     /// Its is finished, a boolean.
     finished,
+    /// The wrapper of the platform object the steps work on, or undefined.
+    keeps,
     /// The default asynchronous iterator object itself.
     object,
 };
@@ -137,14 +140,15 @@ const Record = struct {
         const self: *Record = @fieldParentPtr("node", node);
         ffi.v8_Array_ClearElement(self.state, @backingInt(Slot.steps));
         ffi.v8_Array_ClearElement(self.state, @backingInt(Slot.data));
+        ffi.v8_Array_ClearElement(self.state, @backingInt(Slot.keeps));
         const host = self.end();
         if (host.steps.finalize) |finalize| finalize(host.data);
     }
 };
 
 /// A WebIDL default asynchronous iterator object over `steps` and `data`, in
-/// `realm`. OWNED.
-pub fn createAsyncIterator(realm: Context, steps: *const engine.AsyncIteratorSteps, data: ?*anyopaque) Error!Owned {
+/// `realm`, that keeps `keeps`. OWNED.
+pub fn createAsyncIterator(realm: Context, steps: *const engine.AsyncIteratorSteps, data: ?*anyopaque, keeps: ?*engine.Instance) Error!Owned {
     const entered = try support.enter(realm);
     defer entered.leave();
     const context = entered.context();
@@ -195,6 +199,12 @@ pub fn createAsyncIterator(realm: Context, steps: *const engine.AsyncIteratorSte
     try slotSet(entered, state, .data, data_external);
     try slotSetUndefined(entered, state, .ongoing);
     try slotSetBoolean(entered, state, .finished, false);
+    if (keeps) |instance| {
+        const wrapper = try support.relevantWrapper(isolate, instance);
+        defer ffi.v8_Global_Dispose(wrapper);
+        if (!ffi.v8_Value_IsObject(wrapper)) return error.OperationFailed;
+        try slotSet(entered, state, .keeps, wrapper);
+    } else try slotSetUndefined(entered, state, .keeps);
     try slotSet(entered, state, .object, object);
 
     // A `next` data property { [[Writable]]: true, [[Enumerable]]: true,

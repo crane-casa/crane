@@ -386,10 +386,12 @@ test "a step that needs one of its document's bits runs only once the document h
     try testing.expectEqual(@as(usize, 0), Count.root_removing);
     try testing.expectEqual(@as(usize, 0), Count.document_children_changed);
 
-    // Each bit lets its own step through, and no other's.
+    // Each bit lets its own step through, and no other's. (The designations' is for a node one ever named.)
     bits.designations_seen = true;
     Count.reset();
-    _ = try interfaces.Node.call_removeChild(page.html, try page.add(page.html, "div"));
+    const named = try page.add(page.html, "div");
+    dom.instance_bridge.getNodeBase(named).?.child_facts.designated = true;
+    _ = try interfaces.Node.call_removeChild(page.html, named);
     try testing.expectEqual(@as(usize, 1), Count.connected_removing);
     try testing.expectEqual(@as(usize, 0), Count.root_removing);
     try testing.expectEqual(@as(usize, 0), Count.document_children_changed);
@@ -397,9 +399,11 @@ test "a step that needs one of its document's bits runs only once the document h
     bits.use_trees_seen = true;
     Count.reset();
     _ = try interfaces.Node.call_removeChild(page.html, try page.add(page.html, "div"));
+    try testing.expectEqual(@as(usize, 0), Count.connected_removing + Count.root_removing);
+    dom.instance_bridge.getNodeBase(comment).?.child_facts.designated = true;
     _ = try interfaces.Node.call_removeChild(page.document, comment);
-    try testing.expectEqual(@as(usize, 2), Count.connected_removing);
-    try testing.expectEqual(@as(usize, 2), Count.root_removing);
+    try testing.expectEqual(@as(usize, 1), Count.connected_removing);
+    try testing.expectEqual(@as(usize, 1), Count.root_removing);
     // The div in and out of html, the comment out of the document.
     try testing.expectEqual(@as(usize, 3), Count.document_children_changed);
 }
@@ -411,11 +415,14 @@ test "a removal from a document that never used what the generic steps clean up 
     const div = try page.add(page.html, "div");
     const node = dom.instance_bridge.getNodeBase(div).?;
     // The CSS transitions' waits for an element's style state (lane ins653 D17), popover's and
-    // fullscreen's for the top layer, the pointer states' and the focus fixup for a designation.
+    // fullscreen's for the top layer, the pointer states' and the focus fixup for a designation. Each
+    // waits for this node's own word too (tests/dom/ins653_removed_alone_test.zig).
     try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.removing, node, true, true));
     // The style resources' waits for one (D17), the use trees' for a use element.
     try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.children_changed, node, true, false));
     const bits = dom.instance_bridge.getNodeBase(page.document).?.documentBits();
+    node.child_facts.styled = true;
+    node.child_facts.designated = true;
     bits.element_styles_seen = true;
     bits.style_resources_seen = true;
     try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.removing, node, true, true));

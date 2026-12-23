@@ -46,6 +46,7 @@ const window_properties = @import("window_properties.zig");
 const value_operations = @import("value_operations.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const direct_members = @import("direct_members.zig");
+const named_members = @import("named_members.zig");
 const string_caches = @import("string_caches.zig");
 const protocol_agents = @import("protocol_agents.zig");
 /// What the binding does with a fresh result whose wrap failed - for
@@ -619,14 +620,41 @@ fn callbackArmsOnlyKeepHandle(comptime T: type) bool {
     };
 }
 
-/// The Global a callback value holds: its handle.
-fn callbackValueGlobal(comptime T: type, value: T) ?*v8.Value {
+/// The handle of a borrowed callback value, BORROWED: good for every `v8_*` function that reads one, during the call.
+pub fn callbackHandle(callback: anytype) ?*v8.Value {
+    const T = @TypeOf(callback);
     comptime std.debug.assert(isCallbackValueType(T));
-    const held: runtime.JSValue = if (T == runtime.BorrowedCallbackFunction) value.function else value.object;
+    const held: runtime.JSValue = if (T == runtime.BorrowedCallbackFunction) callback.function else callback.object;
     return switch (held) {
         .handle => |h| @ptrCast(@alignCast(h.ptr)),
         else => null,
     };
+}
+
+/// The Global the binding made for a borrowed callback value, which a keeper may move from and the binding frees; null for
+/// one read in the call's frame, which has none, and for one that is somebody's own. The only maker of a `*CallbackGlobal`.
+pub fn callbackGlobal(callback: anytype) ?*v8.CallbackGlobal {
+    return switch (callback.owner) {
+        .binding => @ptrCast(callbackHandle(callback) orelse return null),
+        .frame, .holder => null,
+    };
+}
+
+/// The call is over: what the binding lent is let go of.
+fn endBorrowedCallback(callback: anytype) void {
+    switch (callback.owner) {
+        // An impl that keeps the callback kept a hold of its own, which moved the object out and left this Global empty
+        // (engine.keepCallbackFunction, keepCallbackInterface); either way it goes now - an emptied one without the general
+        // dispose's registry lookups.
+        .binding => v8.v8_Global_DisposeCallbackValue(callbackGlobal(callback)),
+        // Nothing to let go of. A Debug build empties the word, so a value kept past its call reads as no object at all, not
+        // as whatever the stack holds by then (keptHandle, protocol_callbacks.zig, stops there).
+        .frame => if (comptime @import("builtin").mode == .debug) {
+            const word: *usize = @ptrCast(@alignCast(callbackHandle(callback).?));
+            word.* = 0;
+        },
+        .holder => {},
+    }
 }
 
 /// Does `conv.toV8Value(T, ...)` make a fresh Global for every value of `T` -
@@ -1215,8 +1243,13 @@ pub fn convertArgAtBorrowing(
     frame: *CallFrame,
     info: *const v8.FunctionCallbackInfo,
     index: c_int,
-    buffer: []u8,
+    buffer: []align(@alignOf(usize)) u8,
 ) !T {
+    if (comptime isCallbackValueShape(T)) {
+        comptime std.debug.assert(!null_to_empty and !mode.object and !mode.restricted and !mode.byte_string);
+        invariant.assert(buffer.len == @sizeOf(usize), @src());
+        return frameCallback(T, .strict, isolate, info, index, @ptrCast(buffer.ptr));
+    }
     if (comptime !argBorrows(T, mode)) {
         return convertArgAt(T, mode, null_to_empty, allocator, isolate, frame, info, index);
     }
@@ -1255,13 +1288,64 @@ fn argBorrows(comptime T: type, comptime mode: ArgMode) bool {
 }
 
 /// The bytes the caller of `convertArgAtBorrowing` keeps for the operation
-/// argument `params[i]`: a string buffer for one that may borrow, none for
-/// any other (its conversion reads into a buffer of its own).
+/// argument `params[i]`: a string buffer for one that may borrow, one word for
+/// a callback (`frameCallback`), none for any other (its conversion reads into
+/// a buffer of its own).
 fn argBufferLen(comptime params: anytype, comptime modes: ArgModes, comptime i: usize) usize {
     if (i >= params.len) return 0;
     const P = params[i].type orelse return 0;
     // A variadic argument is a slice, which never borrows.
-    return if (argBorrows(P, argMode(modes, i - 1))) conv.argument_buffer_len else 0;
+    if (argBorrows(P, argMode(modes, i - 1))) return conv.argument_buffer_len;
+    return if (isCallbackValueShape(P)) @sizeOf(usize) else 0;
+}
+
+/// A callback function or callback interface argument, or a nullable one
+/// (WebIDL 3.2.19, 3.2.16 and 3.2.21), read where the call's frame keeps it:
+/// the value's handle is `word`, which names the frame's own slot
+/// (v8_layout.argumentHandle), so the conversion makes no handle and the
+/// binding has none to let go of (`freeConvertedArg`). Its keeper makes its
+/// own (`engine.keepCallbackFunction` and the others). The argument's handle
+/// was made, entered in the ledger and let go for each call, and the realm's
+/// context beside it, about 770 instructions of an addEventListener that adds
+/// nothing (lane bind621, GitHub #621).
+///
+/// Blink's and WebKit's bindings read a callback argument the same way: V8's
+/// Local, and JSC's JSValue, ARE the frame's slot (V8Function::Create takes
+/// the Local of `info[0]`; JSDOMConvertCallbacks.h, `vm, value`).
+///
+/// `.legacy_null` is a nullable [LegacyTreatNonObjectAsNull] attribute's
+/// (`conv.fromV8LegacyCallbackAttribute`): "if V is not an Object, then return
+/// null", and every object is kept, callable or not.
+fn frameCallback(
+    comptime T: type,
+    comptime non_object: enum { strict, legacy_null },
+    isolate: *v8.Isolate,
+    info: *const v8.FunctionCallbackInfo,
+    index: c_int,
+    word: *usize,
+) conv.ConversionError!T {
+    const Value = if (@typeInfo(T) == .optional) @typeInfo(T).optional.child else T;
+    const handle = v8.v8_layout.argumentHandle(info, index, word);
+    protocol_agents.countReadPath(isolate, "callback_frame_reads");
+    if (comptime non_object == .legacy_null) {
+        comptime std.debug.assert(T == ?runtime.BorrowedCallbackFunction);
+        if (!v8.v8_FunctionCallbackInfo_ArgumentIsObject(info, index)) return null;
+        return .{ .function = .{ .handle = .{ .ptr = @ptrCast(handle) } }, .owner = .frame };
+    }
+    if (comptime T != Value) switch (v8.v8_layout.nullishArgument(isolate, info, index)) {
+        // WebIDL 3.2.21 step 3: "if V is null or undefined, then return the IDL nullable type T? value null".
+        .undefined, .null => return null,
+        .missing, .other => {},
+    };
+    const value: runtime.JSValue = .{ .handle = .{ .ptr = @ptrCast(handle) } };
+    if (comptime Value == runtime.BorrowedCallbackFunction) {
+        // 3.2.19 step 1: "If the result of calling IsCallable(V) is false [...] then throw a TypeError."
+        if (!v8.v8_FunctionCallbackInfo_ArgumentIsCallable(info, index)) return conv.ConversionError.TypeError;
+        return .{ .function = value, .owner = .frame };
+    }
+    // 3.2.16 step 1: "If V is not an Object, then throw a TypeError."
+    if (!v8.v8_FunctionCallbackInfo_ArgumentIsObject(info, index)) return conv.ConversionError.TypeError;
+    return .{ .object = value, .owner = .frame };
 }
 
 /// The checks codegen's tables add to an argument's conversion
@@ -2108,12 +2192,8 @@ pub fn freeConvertedArg(comptime T: type, allocator: std.mem.Allocator, arg: T) 
         }
     } else if (comptime isCallbackValueType(T)) {
         // A callback function or interface value is the call's, like every
-        // argument: the value IS the Global its conversion made. An impl
-        // that keeps the callback kept a hold of its own, which moved the
-        // object out and left this Global empty (engine.keepCallbackFunction,
-        // keepCallbackInterface); either way it goes now - an emptied one
-        // without the general dispose's registry lookups.
-        v8.v8_Global_DisposeCallbackValue(callbackValueGlobal(T, arg));
+        // argument.
+        endBorrowedCallback(arg);
     } else if (@typeInfo(T) == .optional) {
         // Handle all optional types by recursively freeing the inner value
         if (arg) |val| {
@@ -4609,7 +4689,10 @@ pub fn V8Interface(comptime Interface: type) type {
                     // path"); any other receiver runs the generic callback.
                     // Lane bind621: an operation that only reads its node, and
                     // the node it was passed, first (direct_members.zig).
-                    if (comptime direct) if (direct_members.answer(Interface, @field(Interface, direct_members.declarationName(operation_name)), info)) return;
+                    if (comptime direct) {
+                        const member = @field(Interface, direct_members.declarationName(operation_name));
+                        if (if (comptime direct_members.changesListeners(member)) direct_members.answerListener(member, info) else direct_members.answer(Interface, member, info)) return;
+                    }
                     if (comptime lean) return binding_plumbing.leanOperation(info, &plumbing);
                     binding_plumbing.operation(info, &plumbing);
                 }
@@ -5005,10 +5088,10 @@ pub fn V8Interface(comptime Interface: type) type {
             const js_arg_count = info.length();
             // The string arguments the impl borrows (convertArgAtBorrowing),
             // here so they outlive the call and its result's conversion.
-            var buffer1: [argBufferLen(params, modes, 1)]u8 = undefined;
-            var buffer2: [argBufferLen(params, modes, 2)]u8 = undefined;
-            var buffer3: [argBufferLen(params, modes, 3)]u8 = undefined;
-            var buffer4: [argBufferLen(params, modes, 4)]u8 = undefined;
+            var buffer1: [argBufferLen(params, modes, 1)]u8 align(@alignOf(usize)) = undefined;
+            var buffer2: [argBufferLen(params, modes, 2)]u8 align(@alignOf(usize)) = undefined;
+            var buffer3: [argBufferLen(params, modes, 3)]u8 align(@alignOf(usize)) = undefined;
+            var buffer4: [argBufferLen(params, modes, 4)]u8 align(@alignOf(usize)) = undefined;
             // An operation with fewer arguments names fewer of them.
             _ = .{ &buffer1, &buffer2, &buffer3, &buffer4 };
 
@@ -5736,14 +5819,10 @@ pub fn V8Interface(comptime Interface: type) type {
             return .kYes;
         }
 
-        /// The direct member (codegen's direct_members.zig) of the operation
-        /// that is this interface's indexed getter, if it has one.
-        const direct_item_name: ?[]const u8 = direct: {
-            const getter = indexed_getter_name orelse break :direct null;
-            if (!std.mem.startsWith(u8, getter, "call_")) break :direct null;
-            const declared = direct_members.declarationName(getter["call_".len..]);
-            break :direct if (@hasDecl(Interface, declared)) declared else null;
-        };
+        /// The interface with the direct member (codegen's direct_members.zig)
+        /// of the operation that is this interface's indexed getter, if there
+        /// is one.
+        const direct_item_of: ?type = if (indexed_getter_name) |getter| direct_members.definerOf(Interface, getter) else null;
 
         /// Indexed property getter for array-like access (obj[0], obj[1], etc.)
         /// Called when JavaScript accesses an indexed property on objects with WebIDL "getter" operations.
@@ -5760,7 +5839,7 @@ pub fn V8Interface(comptime Interface: type) type {
             const indexed_getter = @field(Interface, indexed_getter_name.?);
             // The getter's own direct member answers for a list and an item
             // whose main-world wrappers stand (direct_members.answerIndexed).
-            if (comptime direct_item_name) |declared| switch (direct_members.answerIndexed(Interface, @field(Interface, declared), index, info)) {
+            if (comptime direct_item_of) |Definer| switch (direct_members.answerIndexed(Interface, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), index, info)) {
                 .answered => return .kYes,
                 .no_such_index => return .kNo,
                 .ask_generic => {},
@@ -7134,7 +7213,28 @@ pub fn V8Interface(comptime Interface: type) type {
         // of their own, `@setRuntimeSafety` is lexical, and every check in
         // them and in what they call stays.
 
+        /// The interface with the direct member of this interface's named
+        /// getter, when its answer is the whole of [[Get]]'s
+        /// (named_members.zig `answers`).
+        const direct_named_of: ?type = definer: {
+            // `style.backgroundColor` is no name its getter knows.
+            if (special.crane_css_properties) break :definer null;
+            if (direct_named_whole == .never) break :definer null;
+            break :definer direct_members.definerOf(Interface, special.named_getter orelse break :definer null);
+        };
+        const direct_named_whole = named_members.answers(named_properties_mask, masking_named_interceptor, has_named_setter);
+
         fn namedPropertyGetter(property: *v8.Name, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+            // The object itself answers, first.
+            if (comptime direct_named_of) |Definer| switch (named_members.answer(Interface, Definer, @field(Definer, direct_members.declarationOf(special.named_getter.?)), direct_named_whole, property, info)) {
+                .answered => return .kYes,
+                .no_such_name => return .kNo,
+                .ask_generic => {},
+            };
+            return namedPropertyGetterByName(property, info);
+        }
+
+        noinline fn namedPropertyGetterByName(property: *v8.Name, info: *const v8.PropertyCallbackInfo) v8.Intercepted {
             // The key's buffer, with ReleaseSafe's 0xAA fill off for its
             // declaration only (`keyBufferNote`).
             @setRuntimeSafety(false);
@@ -7192,6 +7292,7 @@ pub fn V8Interface(comptime Interface: type) type {
 
         fn namedPropertySetterReadOnly(property: *v8.Name, value: *v8.Value, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
             _ = value;
+            if (comptime direct_named_of != null and direct_named_whole == .unless_own) named_members.noteWrite(info);
             // The key's buffer, with ReleaseSafe's 0xAA fill off for its
             // declaration only (`keyBufferNote`).
             @setRuntimeSafety(false);
@@ -7205,6 +7306,7 @@ pub fn V8Interface(comptime Interface: type) type {
         }
 
         fn namedPropertyDefiner(property: *v8.Name, desc: *const v8.PropertyDescriptor, info: *const v8.PropertyCallbackInfoBoolean) callconv(.c) v8.Intercepted {
+            if (comptime direct_named_of != null and direct_named_whole == .unless_own) named_members.noteWrite(info);
             // The key's buffer, with ReleaseSafe's 0xAA fill off for its
             // declaration only (`keyBufferNote`).
             @setRuntimeSafety(false);
@@ -9501,8 +9603,23 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// A [CEReactions] attribute's setter is dispatched in a
                 /// binding catch scope (engine.withPendingExceptionSetAside).
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+                    // Lane ins653: a write that nothing is told of, by the
+                    // direct member (direct_members.zig); any other from its
+                    // first step.
+                    if (comptime direct) if (direct_members.answer(Interface, @field(Interface, direct_members.declarationName(setter_name_param)), info)) return;
                     binding_plumbing.attributeSetter(info, &plumbing);
                 }
+
+                /// The setter is a direct member (codegen's direct_members.zig):
+                /// everything that is a step of the generic callback's alone
+                /// keeps a setter off this path.
+                const direct = blk: {
+                    if (!@hasDecl(Interface, direct_members.declarationName(setter_name_param))) break :blk false;
+                    // [LegacyNullToEmptyString]'s null is no String, which alone the direct path takes.
+                    if (is_global_interface or plumbing.checks_receiver or plumbing.lenient_this or plumbing.window_access != null)
+                        @compileError(interface_name ++ "." ++ setter_name_param ++ ": a direct member must have no step of the generic callback's");
+                    break :blk true;
+                };
 
                 const zig_setter = @field(Interface, setter_name_param);
                 const setter_params = zig017ParamsOf(@typeInfo(@TypeOf(zig_setter)).@"fn");
@@ -9610,7 +9727,16 @@ pub fn V8Interface(comptime Interface: type) type {
                     const reads_in_place = comptime value_is_copied and conv.argReadConverts(ValueType, value_interface);
                     const borrows = comptime reads_in_place and byteStringMask(Interface, setter_name_param) & 1 == 0 and conv.argReadBorrows(ValueType);
                     var buffer: [if (reads_in_place) conv.argument_buffer_len else 0]u8 = undefined;
+                    // A callback is read where the call keeps it, as an
+                    // operation's is (`frameCallback`): the setter that keeps
+                    // it makes the first handle for it.
+                    var callback_word: usize = 0;
+                    defer if (comptime @import("builtin").mode == .debug) {
+                        callback_word = 0;
+                    };
                     const converted_value = converted: {
+                        if (comptime isCallbackValueShape(ValueType)) if (info.length() > 0)
+                            break :converted frameCallback(ValueType, if (legacy_callback) .legacy_null else .strict, isolate_inner, info, 0, &callback_word);
                         if (comptime legacy_callback) break :converted conv.fromV8LegacyCallbackAttribute(ValueType, value.get());
                         // A value whose type copies out of it and converts
                         // without script for this value - a String, a Number,

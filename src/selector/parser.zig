@@ -179,6 +179,12 @@ pub const BacktrackingInfo = struct {
     /// `matchCombinatorsEasy`; Blink's EasySelectorChecker); the subject
     /// compound is matched first by the general path, so it may be anything.
     easy_combinators: bool = false,
+
+    /// The one combinator is a sibling's, `+` or `~`, and the compound left of
+    /// it an easy one, in a selector that is not relative: `.title ~ .link`
+    /// (dom.selector_matching `QueryChain.holdsBeside`; lane sel667 round 7,
+    /// GitHub #689).
+    beside: bool = false,
 };
 
 /// Complex selector (combinator chain)
@@ -332,6 +338,11 @@ pub const ComplexSelector = struct {
             }
         }
         self.backtracking.easy_combinators = self.hasEasyCombinators();
+        self.backtracking.beside = !self.is_relative and self.combinators.len == 1 and easyCompound(&self.combinators[0].compound) and
+            switch (self.combinators[0].combinator) {
+                .NextSibling, .SubsequentSibling => true,
+                .Descendant, .Child => false,
+            };
     }
 
     /// BacktrackingInfo.easy_combinators: a combinator to walk, each one a
@@ -541,13 +552,12 @@ pub const ClassOperand = struct {
     /// The table's `operand_frees` when the id was read.
     frees: u64 = 0,
     /// The id, raw: the name's record, or its ASCII lowercase's when
-    /// `folded`; 0 when the name is no token (it matches nothing).
+    /// `folded`; 0 when the name is no token (it matches nothing), and
+    /// dom.attribute_values.ValueId.none when no id could be kept (a name too
+    /// long to keep a record for): the matcher compares bytes.
     id: u32 = 0,
     /// The id is of the name ASCII-lowercased (a quirks-mode document).
     folded: bool = false,
-    /// No id could be kept (a name too long to keep a record for): the
-    /// matcher compares bytes.
-    bytes: bool = false,
 };
 
 /// The attribute selector's case modifier (Selectors 4 6.3).
@@ -576,6 +586,32 @@ pub const AttributeSelector = struct {
     /// in an HTML document matches ASCII case-insensitively (without `s`).
     /// Decided once, here, so matching plain selectors never looks it up.
     html_case_insensitive_value: bool = false,
+    operand: AttributeOperand = .{},
+};
+
+/// An attribute selector's name, in no namespace, as the ids elements'
+/// attributes have (dom.attribute_names; lane sel667, GitHub #689): kept in
+/// the selector as a class's token is (`ClassOperand`), written and read by
+/// the DOM's query matcher alone, and a weak one too - right while no name's
+/// record was made or freed since it was read (`changes`). Blink's selector
+/// holds the name as a QualifiedName, whose record it keeps alive
+/// (core/css/css_selector.h, Attribute()).
+pub const AttributeOperand = struct {
+    /// dom.attribute_names' `changesOf` when `names` were read; no count is
+    /// `unread`.
+    changes: u64 = unread,
+    names: Names = .{},
+
+    pub const unread = std.math.maxInt(u64);
+
+    /// The ids of the name as written and of its ASCII lowercase, in one word;
+    /// `none` where no attribute has it.
+    pub const Names = packed struct(u64) {
+        written: u32 = none,
+        lower: u32 = none,
+
+        pub const none = std.math.maxInt(u32);
+    };
 };
 
 /// Attribute matching operators

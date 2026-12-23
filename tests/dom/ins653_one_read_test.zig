@@ -124,7 +124,7 @@ const Late = struct {
     fn act(node: *NodeBase) bool {
         if (!due) return false;
         due = false;
-        node.getNodeDocument().?.documentBits().top_layer_seen = true;
+        node.getNodeDocument().?.documentBits().use_trees_seen = true;
         return true;
     }
 
@@ -149,7 +149,7 @@ test "a fact a step gave the document is there for the steps after it" {
     defer no_audit.restore();
     dom.node_steps.registerInsertion(.{ .run = &Late.act });
     dom.node_steps.registerRemoving(.{ .run = &Late.actOnRemoval });
-    dom.node_steps.registerChildrenChanged(.{ .run = &Late.hear, .filter = .{ .top_layer_seen = true } });
+    dom.node_steps.registerChildrenChanged(.{ .run = &Late.hear, .filter = .{ .use_trees_seen = true } });
     const seen = base(page.document).documentBits();
     const child = try page.element("div");
     defer Late.due = false;
@@ -163,13 +163,13 @@ test "a fact a step gave the document is there for the steps after it" {
     // DOM "insert" step 7.7.3 gives it, and step 9 is for a document that has it.
     Late.due = true;
     _ = try interfaces.Node.call_appendChild(page.html, child);
-    try testing.expect(seen.top_layer_seen);
+    try testing.expect(seen.use_trees_seen);
     try testing.expectEqual(@as(usize, 1), Late.heard);
 
     // "Remove" steps 13 and 17, the same.
-    seen.top_layer_seen = false;
+    seen.use_trees_seen = false;
     Late.due = true;
     _ = try interfaces.Node.call_removeChild(page.html, child);
-    try testing.expect(seen.top_layer_seen);
+    try testing.expect(seen.use_trees_seen);
     try testing.expectEqual(@as(usize, 2), Late.heard);
 }

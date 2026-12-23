@@ -78,7 +78,7 @@ pub const InternalState = struct {
         .removing = &removingSteps,
         .children_changed = &childrenChangedSteps,
         .children_changed_in_clone = .once,
-        .attribute_changed = &attributeChangeSteps,
+        .attribute_changed = .of(Stepped, attributeChangeSteps),
     };
 
     pub fn deinit(self: *InternalState) void {
@@ -108,7 +108,7 @@ pub fn installHooks() void {
     dom_module.style_sheet_owners.installLoadDelay(.{ .delays = &style_sheet_loading.delaysLoadEvent, .blocks_scripts = &style_sheet_loading.blocksScripts });
     dom_module.style_sheet_owners.installParserSteps(.{ .created = &createdByParser, .popped = &poppedByParser });
     dom_module.style_sheet_owners.installSheetRecord(&sheetOf);
-    dom_module.attribute_change_steps.install("style", &attributeChangeSteps);
+    dom_module.attribute_change_steps.install("style", InternalState.node_steps.attribute_changed.?);
     // The CSS style sheet the element owns, which the style engine applies.
     dom_module.style.hooks.install(.{ .style_sheet_of = &sheetOf });
     dom_module.teardown_sweeps.install(.element_types, &sweepRemaining);
@@ -216,13 +216,14 @@ fn poppedByParser(element: *runtime.Instance) void {
     style_block.update(element, internal);
 }
 
-fn attributeChangeSteps(element: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    _ = old_value;
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { blocking, type, media };
+
+fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u8, value: ?[]const u8) void {
     const internal = getInternal(element) orelse return;
-    if (namespace != null) return;
     // HTML 3.1.6: a render-blocking element whose blocking attribute no
     // longer makes it potentially render-blocking is unblocked.
-    if (std.mem.eql(u8, local_name, "blocking")) {
+    if (name == .blocking) {
         const parser_made = if (internal.parser_document) |d| (interfaces.Node.get_ownerDocument(element) catch null) == d else false;
         if (!style_sheet_loading.potentiallyRenderBlocking(element, parser_made)) dom_module.document_rendering.unblock(element);
         return;
@@ -234,11 +235,10 @@ fn attributeChangeSteps(element: *runtime.Instance, local_name: []const u8, old_
     // gets its sheet and one whose type stops being it loses it
     // (html/semantics/document-metadata/the-style-element/style_type_change
     // .html; Chrome 157, Firefox 160 and Safari 27.2 pass). Golden rule 2.
-    if (std.mem.eql(u8, local_name, "type")) {
+    if (name == .type) {
         if (!internal.parser_inserting) style_block.update(element, internal);
         return;
     }
-    if (!std.mem.eql(u8, local_name, "media")) return;
     // The associated CSS style sheet's media follows the attribute.
     if (internal.sheet) |record| {
         record.setMedia(value orelse "") catch {};

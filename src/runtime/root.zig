@@ -227,6 +227,8 @@ pub const RealmSteps = @import("engine_types.zig").RealmSteps;
 pub const CallbackThis = @import("engine_types.zig").CallbackThis;
 pub const BorrowedCallbackFunction = @import("engine_types.zig").BorrowedCallbackFunction;
 pub const BorrowedCallbackInterface = @import("engine_types.zig").BorrowedCallbackInterface;
+pub const HandleOwner = @import("engine_types.zig").HandleOwner;
+pub const holdsBorrowedCallback = @import("engine_types.zig").holdsBorrowedCallback;
 pub const WindowTimerHandler = @import("engine_types.zig").WindowTimerHandler;
 pub const WindowOperations = @import("engine_types.zig").WindowOperations;
 // ---- end lane: page-realm ----

@@ -146,6 +146,14 @@ In 2026-12 the Macs were the pool's binding constraint first: a macOS gate takes
 
 That evidence counts for every member, because the combined tree is exactly the tree that merges: main fast-forwards to it. merge_gate checks this against git (tools/merge_gate.zig, `checkTrain`). A run counts at the train's commit, or at any other commit whose git tree is exactly the train's: a train rebuilt only because a member had to merge main holds the same files, so nothing runs a second time (GitHub #745).
 
+**A train whose tree changes by a test file keeps what ran at the earlier tree** (GitHub #825; `merge_gate`'s head says which run stands for what). When a member corrects one test:
+1. put the correction on the member's branch, rebuild the train, and keep the earlier tree's folder;
+2. run the corrected files' verify at the new tree: plain on both OSes, and under ThreadSanitizer on Linux (`-Dverify-files=<those files>`), about 5 minutes;
+3. run again whatever had failed at the earlier tree by those tests alone (a whole test run whose only failure is a FLAKY of a corrected test needs no second run);
+4. copy the earlier tree's logs and its comparison into the new tree's evidence, without its `train.txt`.
+
+The comparison, the smoke, the cross links, the runners and the whole test runs of the earlier tree stand. A change to any other file, or a test file taken out, means every shared job again.
+
 **How the train's A/B is read.** Its base is main, the train tree's merge base. Its list is the union of the members' lists, which is the whole worklist when any member is WIDE. Each loss and each bug-finding finding (a CRASH, a NEW difference) is attributed to a member ([ruling train2-5]; merge_gate's `attributeTrainFinding`). A member's area is its A/B plan from the A/B map at its merge base (`merge_gate --ab-plan`).
 - **Exactly one member's area reaches it.** That member's gate rules on it, and the other gates note it and pass over it.
 - **Several members' areas reach it** (a WIDE plan reaches every file), **or none does** (a sample file, main's own area). The finding's file is re-run in a targeted A/B at each such member's own tree, against the same base. "Own tree" means main plus that member alone, which is its tip once it has merged main. merge_gate names each missing run in a MISSING line with its exact `wpt_ab` options (`--tip-commit=<tip> --base-shared=<base> --files=<list> --steps=ab,bug,rerun`). Copy each run's out into the train's evidence. Each gate then rules on what its own tree shows. A finding that no member's tree reproduces is main's, ruled in every member's gate as any loss is.

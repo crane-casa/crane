@@ -1210,7 +1210,7 @@ fn detach(realm: Context, state: *WindowRealmState) void {
     // the retained store too: a listener a parent registered on a frame's
     // object, closing over the frame, would otherwise keep it forever. Blink
     // traces each listener from its target.
-    _ = ffi.v8_Object_WeakenTaggedHandles(global, key, retained_key.ptr, retained_key.len);
+    protocol_agents.weakenHandlesOf(state.isolate, global, key, retained_key);
     // The context is disposed, in Blink's sense, now: V8 is told while it is
     // alive, before its handle goes weak.
     notifyContextDisposed(state.isolate, context, state);
@@ -1448,7 +1448,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
     if (detached == null and isLive(context)) {
         if (realm_global.retainedStore(realm)) |global| {
             defer ffi.v8_Global_Dispose(global);
-            _ = ffi.v8_Object_WeakenTaggedHandles(global, key, retained_key.ptr, retained_key.len);
+            protocol_agents.weakenHandlesOf(isolate, global, key, retained_key);
         }
     }
     // Its module scripts' records go weak for the same reason (a detached
@@ -1542,7 +1542,7 @@ pub fn entryRealm() ?Context {
 /// ("prepare to run a callback" pushes one).
 pub fn incumbentRealm() ?Context {
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return null;
-    return realmOfOwnedContext(ffi.v8_Isolate_GetIncumbentContext(isolate));
+    return context_manager.incumbentRealm(isolate);
 }
 
 /// ECMAScript GetFunctionRealm(`value`): its [[Realm]], through bound

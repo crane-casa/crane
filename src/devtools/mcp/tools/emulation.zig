@@ -14,6 +14,7 @@
 const std = @import("std");
 const registry = @import("../tools.zig");
 const json_error = @import("../json_error.zig");
+const pages = @import("pages.zig");
 const Context = registry.Context;
 const Tool = registry.Tool;
 const session_mod = @import("../session.zig");
@@ -320,15 +321,9 @@ fn applyViewport(ctx: *Context, page: *Page, viewport: ?Viewport) !void {
 
 /// Puppeteer's page.reload(): Page.reload, then the load.
 fn reloadPage(ctx: *Context, page: *Page) !void {
-    page.load_fired = false;
+    page.new_document = .none;
     try send(ctx, page, "Page.reload", "{}");
-    const Loaded = struct {
-        page: *Page,
-        fn done(self: @This()) bool {
-            return self.page.load_fired or self.page.closed;
-        }
-    };
-    if (!try ctx.session.waitUntil(session_mod.command_timeout_ms, Loaded{ .page = page }, Loaded.done)) return ctx.fail("Navigation timeout of {d} ms exceeded", .{session_mod.command_timeout_ms});
+    try pages.waitForLoad(ctx, page, .after(session_mod.command_timeout_ms), session_mod.command_timeout_ms);
 }
 
 /// The Browser's own user agent (Browser.getVersion, which Puppeteer's

@@ -39,7 +39,7 @@ pub fn call_constructor(ctx: runtime.Context, stream: *runtime.Instance) !*runti
     const reader = try srd.newReader(ctx, .default);
     const generation = runtime.SlabAllocator.generationOf(reader);
     errdefer reader.releaseIfUnwrapped(generation);
-    try engine.bindConstructed(reader);
+    _ = try engine.bindConstructed(reader);
     try srd.setUpDefaultReader(reader, stream);
     return reader;
 }
@@ -51,15 +51,12 @@ pub fn call_read(instance: *runtime.Instance) anyerror!runtime.JSValue {
     // Step 1: a released reader rejects with a TypeError.
     if (reader.stream == null)
         return sw.give(try realm.promiseRejectedWithTypeError("The reader has been released"));
-    // Steps 2-3: a promise, and a read request that settles it.
-    const request = try srd.PromiseReadRequest.create(realm, reader.allocator);
-    // The request only settles it: handed out, held by nothing else while
-    // it waits (lane leak2).
-    const promise = request.takePromise();
-    // Step 4: Perform ! ReadableStreamDefaultReaderRead(this, readRequest).
-    srd.defaultReaderRead(realm, reader, request.asReadRequest());
+    // Steps 2-4: a promise, and Perform ! ReadableStreamDefaultReaderRead(this,
+    // readRequest) with the request that settles it.
+    var read: srd.Asked = .{};
+    srd.defaultReaderRead(realm, reader, .{ .asked = &read });
     // Step 5: Return promise.
-    return sw.give(promise);
+    return sw.give(try read.promise);
 }
 
 /// `releaseLock()` - § 4.4.3.

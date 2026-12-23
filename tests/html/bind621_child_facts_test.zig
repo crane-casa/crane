@@ -6,6 +6,8 @@
 //! before was the document's tree version, which every change of the document moves: a loop over a list that set an
 //! attribute per item counted the list again each time.
 //!
+//! A node's `children` collection has the same rule and its own mark.
+//!
 //! - what a list knows outlives an attribute, a text change, another node's children, an adoption of its node;
 //! - it does not outlive one child linked or unlinked, however that came about;
 //! - after any of them, in any order, the list is the tree.
@@ -72,11 +74,14 @@ const of_its_own = [_][]const u8{
 /// Every index of #a's list, and one past it, against a walk of the links; and its length.
 const check =
     \\globalThis.check = () => {
-    \\  const kids = el.childNodes, walked = [];
+    \\  const walked = [];
     \\  for (let n = el.firstChild; n; n = n.nextSibling) walked.push(n);
-    \\  if (kids.length !== walked.length) return 'length ' + kids.length + ', not ' + walked.length;
-    \\  for (let i = walked.length; i >= 0; i--) if (kids[i] !== walked[i]) return 'at ' + i;
-    \\  for (let i = 0; i <= walked.length; i++) if (kids.item(i) !== (walked[i] ?? null)) return 'item ' + i;
+    \\  for (const [name, kids, nodes] of [['childNodes', el.childNodes, walked], ['children', el.children, walked.filter((n) => n.nodeType === 1)]]) {
+    \\    if (kids.length !== nodes.length) return name + ' length ' + kids.length + ', not ' + nodes.length;
+    \\    for (let i = nodes.length; i >= 0; i--) if (kids[i] !== nodes[i]) return name + ' at ' + i;
+    \\    for (let i = 0; i <= nodes.length; i++) if (kids.item(i) !== (nodes[i] ?? null)) return name + ' item ' + i;
+    \\    if (kids.namedItem) for (const n of nodes) if (n.id && kids.namedItem(n.id) !== nodes.find((m) => m.id === n.id)) return name + ' named ' + n.id;
+    \\  }
     \\  return 'ok';
     \\};
     \\check()
@@ -92,11 +97,13 @@ test "a childNodes list's count outlives every change but its own node's childre
     const node = try nodeOf(&fixture);
     inline for (elsewhere) |change| {
         errdefer std.debug.print("change: {s}\n", .{change});
-        try fixture.expectOk("el.childNodes.length > 12 ? 'ok' : 'few'");
+        try fixture.expectOk("el.childNodes.length > 12 && el.children.length > 0 ? 'ok' : 'few'");
         const count: u32 = @intCast(node.childCount());
         try testing.expectEqual(@as(?u32, count), dom.child_index.keptLength(node));
+        try testing.expect(node.child_facts.elements_known);
         try fixture.expectOk("{ " ++ change ++ "; } 'ok'");
         try testing.expectEqual(@as(?u32, count), dom.child_index.keptLength(node));
+        try testing.expect(node.child_facts.elements_known);
         try fixture.expectOk("check()");
     }
 }
@@ -107,8 +114,8 @@ test "a childNodes list forgets at every child linked or unlinked" {
         defer fixture.stop();
         errdefer std.debug.print("change: {s}\n", .{change});
         try fixture.expectOk(check);
-        // Its cursor at the last child, and its length.
-        try fixture.expectOk("el.childNodes[2] === el.lastChild && el.childNodes.length === 3 ? 'ok' : 'another page'");
+        // Its cursor at the last child, and its length; its collection filled.
+        try fixture.expectOk("el.childNodes[2] === el.lastChild && el.childNodes.length === 3 && el.children[1] === el.lastChild ? 'ok' : 'another page'");
         try fixture.expectOk("{ " ++ change ++ "; } check()");
     }
 }
@@ -156,6 +163,7 @@ test "a list made after an earlier one of its node was collected starts with not
         errdefer std.debug.print("round {d}\n", .{round});
         try fixture.collect();
         try fixture.expectOk("inner.append('3'); inner.childNodes[inner.childNodes.length - 1] === inner.lastChild && inner.childNodes[0] === inner.firstChild ? 'ok' : 'wrong'");
+        try fixture.expectOk("inner.append(document.createElement('i')); inner.children[inner.children.length - 1] === inner.lastChild ? 'ok' : 'wrong'");
     }
 }
 

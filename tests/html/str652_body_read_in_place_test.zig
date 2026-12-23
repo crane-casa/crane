@@ -347,6 +347,24 @@ test "a read keeps the Response nobody else holds, and a collection does not end
     , "true");
 }
 
+test "a read waiting on a body still arriving is answered, with its reader kept by nothing but the fetch" {
+    const fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expect(.window,
+        \\const heard = [];
+        \\await (async () => {
+        \\  const reader = (await fetch(base + 'held')).body.getReader();
+        \\  for (let n = 0; n < half;) n += (await reader.read()).value.length;
+        \\  reader.read().then((r) => heard.push(r.done ? 'the end' : 'a chunk'));
+        \\})();
+        \\for (let i = 0; i < 6; i++) { TestUtils.gc(); await new Promise((r) => setTimeout(r, 0)); }
+        \\const before = heard.length;
+        \\await fetch(base + 'release');
+        \\for (let i = 0; i < 400 && heard.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
+        \\return before + ' ' + heard.join();
+    , "0 a chunk");
+}
+
 test "a removed frame's reads end with it, and a closed page's are freed" {
     const fixture = try Fixture.start();
     defer fixture.stop();

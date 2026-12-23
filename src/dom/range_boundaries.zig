@@ -60,6 +60,8 @@ pub const LivePoints = struct {
     start_offset: u32,
     end_container: ?*runtime.Instance,
     end_offset: u32,
+    /// The range is a Selection's, which is told of each change of these.
+    selected: bool,
 };
 
 /// What a live Range supplies beyond its boundary points: the step

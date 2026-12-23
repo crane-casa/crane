@@ -18,7 +18,7 @@ const WindowHost = struct {
     fn createGlobalObject(r: runtime.Context, global_this: runtime.JSValue, host: ?*anyopaque) ?*runtime.Instance {
         _ = global_this;
         _ = host;
-        return interfaces.Window.init(std.heap.c_allocator, r) catch null;
+        return interfaces.Window.init(r.allocator, r) catch null;
     }
 };
 
@@ -62,12 +62,21 @@ pub const Page = struct {
     agent: *protocol.Agent,
     realm: runtime.Context,
 
+    allocator: std.mem.Allocator,
+
     pub fn start(self: *Page, origin: []const u8) !void {
+        return self.startWith(origin, std.heap.c_allocator);
+    }
+
+    /// `start`, with what the agent, its realms and their objects allocate
+    /// coming from `allocator`.
+    pub fn startWith(self: *Page, origin: []const u8, allocator: std.mem.Allocator) !void {
         test_process.start();
         interfaces.process_hooks.startHooksForTest();
-        self.scope = runtime.BrowserScope.init(std.heap.c_allocator);
+        self.allocator = allocator;
+        self.scope = runtime.BrowserScope.init(allocator);
         errdefer self.scope.deinit();
-        self.agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &no_hooks, .host = null, .allocator = std.heap.c_allocator });
+        self.agent = try protocol.createAgent(.{ .can_block = false, .from_snapshot = false, .hooks = &no_hooks, .host = null, .allocator = allocator });
         errdefer protocol.destroyAgent(self.agent);
         self.realm = try self.newRealm(origin);
     }
@@ -77,7 +86,7 @@ pub const Page = struct {
         return protocol.createWindowRealm(&.{
             .agent_cluster_cross_origin_isolated = true,
             .agent = self.agent,
-            .allocator = std.heap.c_allocator,
+            .allocator = self.allocator,
             .from_snapshot = false,
             .timer = null,
             .origin = origin,

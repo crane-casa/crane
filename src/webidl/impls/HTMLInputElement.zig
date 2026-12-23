@@ -190,7 +190,7 @@ const Registry = runtime.InstanceRegistry(.html_input_element, InternalState);
 pub const InternalState = struct {
     /// The input's insertion and cloning steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionStepsCallback, .cloning = &cloningSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
@@ -507,7 +507,7 @@ fn styleStateCreated(instance: *runtime.Instance) void {
 pub fn installHooks() void {
     dom.style.hooks.install(.{ .input_style_state_created = &styleStateCreated });
     // The steps other code runs on inputs.
-    dom.attribute_change_steps.install("input", &attributeChangeSteps);
+    dom.attribute_change_steps.install("input", InternalState.node_steps.attribute_changed.?);
     dom.activation.install(.{
         .has = &hasActivationBehavior,
         .run = &runActivationBehavior,
@@ -605,23 +605,19 @@ fn isInput(instance: *runtime.Instance) bool {
 // Attribute change steps, insertion steps and the type change steps
 // ============================================================================
 
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { type, src, multiple, alpha, colorspace, checked, name, form };
+
 /// dom.attribute_change_steps for input elements.
-fn attributeChangeSteps(
-    instance: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    if (namespace != null) return;
+fn attributeChangeSteps(instance: *runtime.Instance, name: Stepped, old_value: ?[]const u8, value: ?[]const u8) void {
     const internal = getInternal(instance) orelse return;
-    if (std.mem.eql(u8, local_name, "type")) {
+    if (name == .type) {
         const previous = InputType.fromAttribute(old_value);
         const now = InputType.fromAttribute(value);
         if (previous != now) typeChangeSteps(instance, previous, now);
-    } else if (std.mem.eql(u8, local_name, "src")) {
+    } else if (name == .src) {
         if (typeOf(instance) == .image) updateImageResource(instance, value, true);
-    } else if (std.mem.eql(u8, local_name, "multiple")) {
+    } else if (name == .multiple) {
         // HTML 4.10.5.1.5: setting or removing multiple runs the Email
         // state's value sanitization algorithm. A clean value is derived
         // from its attribute; an assigned value must be updated here.
@@ -631,7 +627,7 @@ fn attributeChangeSteps(
             defer sanitized.deinit(internal.allocator);
             internal.setValue(sanitized.asSlice()) catch {};
         }
-    } else if (std.mem.eql(u8, local_name, "alpha") or std.mem.eql(u8, local_name, "colorspace")) {
+    } else if (name == .alpha or name == .colorspace) {
         // Color state: update a color well control color on either attribute
         // change. Clean values still reparse their value attribute on read.
         if (typeOf(instance) != .color) return;
@@ -640,7 +636,7 @@ fn attributeChangeSteps(
             defer sanitized.deinit(internal.allocator);
             internal.setValue(sanitized.asSlice()) catch {};
         }
-    } else if (std.mem.eql(u8, local_name, "checked")) {
+    } else if (name == .checked) {
         // "When the checked content attribute is added, if the control does
         // not have dirty checkedness, the user agent must set the checkedness
         // of the element to true; when the checked content attribute is
@@ -649,10 +645,10 @@ fn attributeChangeSteps(
         if (internal.dirty_checkedness) return;
         if ((old_value == null) == (value == null)) return;
         setCheckedness(instance, value != null);
-    } else if (std.mem.eql(u8, local_name, "name")) {
+    } else if (name == .name) {
         // The radio button group rule: the name changed.
         if (internal.checkedness and typeOf(instance) == .radio) uncheckOthersInGroup(instance);
-    } else if (std.mem.eql(u8, local_name, "form")) {
+    } else if (name == .form) {
         // The radio button group rule: "the element's form owner changes" -
         // setting, changing or removing the form attribute resets the form
         // owner (4.10.18.3). The owner is computed when read

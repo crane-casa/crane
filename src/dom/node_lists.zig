@@ -13,6 +13,7 @@ const Hook = @import("hook.zig").Hook;
 
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
+const tree_ordered_map = @import("tree_ordered_map.zig");
 
 /// What the NodeList impl supplies.
 pub const Implementation = struct {
@@ -83,6 +84,15 @@ pub fn elementsByName(list: *runtime.Instance, document: *runtime.Instance, name
     try (implementation.get() orelse return error.NotSupported).elements_by_name(list, document, name);
 }
 
+fn byNameKey(document: *runtime.Instance, name: []const u8) tree_ordered_map.ListKey {
+    return .{ .kind = .elements_by_name, .root = document, .root_generation = runtime.SlabAllocator.generationOf(document), .name = name };
+}
+
+/// The list getElementsByName made for `document` and `name` before, while it lives: read, and nothing written.
+pub inline fn knownByName(document: *runtime.Instance, name: *const @import("call_text.zig").CallText) ?*runtime.Instance {
+    return tree_ordered_map.knownList(document, .elements_by_name, document, name);
+}
+
 /// What getElementsByName returns (lane perf2): the live NodeList made for
 /// `document` and `name` before, while it lives, else a new one, kept.
 /// HTML 3.1.3: "When the method is invoked on a Document object again with
@@ -96,8 +106,7 @@ pub fn elementsByName(list: *runtime.Instance, document: *runtime.Instance, name
 /// made (live_collections.Link.get; GitHub #687). The caller hands it to
 /// script and never frees it.
 pub fn elementsByNameFor(document: *runtime.Instance, name: []const u8) !*runtime.Instance {
-    const tree_ordered_map = @import("tree_ordered_map.zig");
-    const key: tree_ordered_map.ListKey = .{ .kind = .elements_by_name, .root = document, .root_generation = runtime.SlabAllocator.generationOf(document), .name = name };
+    const key = byNameKey(document, name);
     if (tree_ordered_map.cachedList(document, key)) |kept| return kept;
     const interfaces = @import("interfaces");
     const list = try interfaces.NodeList.init(document.ctx.getAllocator(), document.ctx);

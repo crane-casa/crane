@@ -364,7 +364,6 @@ fn goto(ctx: *Context, page: *Page, url: []const u8, timeout: u32) !void {
     // TargetManager.isUrlAllowed; --blockedUrlPattern / --allowedUrlPattern).
     if (!try ctx.session.url_policy.isUrlAllowed(ctx.arena, url)) return ctx.fail("Navigation to {s} is blocked by blocklist/allowlist rules", .{url});
     const deadline = Deadline.after(timeout);
-    page.load_fired = false;
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"url\":{f}}}", .{std.json.fmt(url, .{})});
     var r = ctx.session.client.call("Page.navigate", params, page.session_id, deadline.leftMs()) catch |err| switch (err) {
         error.Timeout => return navigationTimeout(ctx, timeout),
@@ -376,15 +375,26 @@ fn goto(ctx: *Context, page: *Page, url: []const u8, timeout: u32) !void {
     const error_text = session_mod.str(result.get("errorText"));
     if (error_text.len != 0) return ctx.fail("{s} at {s}", .{ error_text, url });
     // A same-document navigation (no loaderId) has no load to wait for.
-    if (result.get("loaderId") == null) return;
+    const loader_id = result.get("loaderId") orelse return;
+    expectDocument(page, session_mod.str(loader_id));
     try waitForLoad(ctx, page, deadline, timeout);
+}
+
+/// Page.navigate was answered: from now on the page's newest document is the one
+/// of `loader_id`, or one that comes after it. The answer comes when that document
+/// is ready to be shown (domains/page.zig `navigate`), so what was shown and what
+/// loaded until then was the page before, which goes on loading while the new one
+/// is on its way (GitHub #831).
+pub fn expectDocument(page: *Page, loader_id: []const u8) void {
+    if (page.loader_id) |shown| if (std.mem.eql(u8, shown, loader_id)) return;
+    page.new_document = .none;
 }
 
 /// Puppeteer's page.reload: waitForNavigation({timeout}) beside
 /// Page.reload (Promise.all) - one deadline over both.
 fn reload(ctx: *Context, page: *Page, ignore_cache: bool, timeout: u32) !void {
     const deadline = Deadline.after(timeout);
-    page.load_fired = false;
+    page.new_document = .none;
     const params = if (ignore_cache) "{\"ignoreCache\":true}" else "{}";
     var r = ctx.session.client.call("Page.reload", params, page.session_id, deadline.leftMs()) catch |err| switch (err) {
         error.Timeout => return navigationTimeout(ctx, timeout),
@@ -410,7 +420,6 @@ fn history(ctx: *Context, page: *Page, back: bool, timeout: u32) !void {
     if (next < 0 or next >= entries.len) return ctx.fail("History entry to navigate to not found.", .{});
     const entry_id = entries[@intCast(next)].object.get("id").?.integer;
     const deadline = Deadline.after(timeout);
-    page.load_fired = false;
     page.same_document_navigated = false;
     page.new_document = .none;
     const params = try std.fmt.allocPrint(ctx.arena, "{{\"entryId\":{d}}}", .{entry_id});
@@ -436,22 +445,25 @@ fn waitForNavigation(ctx: *Context, page: *Page, deadline: Deadline, timeout: u3
     const Navigated = struct {
         page: *Page,
         fn done(self: @This()) bool {
-            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed;
+            return self.page.same_document_navigated or self.page.new_document == .loaded or self.page.closed or self.page.crashed;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Navigated{ .page = page }, Navigated.done)) return navigationTimeout(ctx, timeout);
+    if (page.crashed) return error.PageCrashed;
 }
 
-/// The load event, by `deadline` (the navigation's: `timeout` names it).
-fn waitForLoad(ctx: *Context, page: *Page, deadline: Deadline, timeout: u32) !void {
+/// The load of a new document (Page.new_document, which the caller set back), by
+/// `deadline` (the navigation's: `timeout` names it).
+pub fn waitForLoad(ctx: *Context, page: *Page, deadline: Deadline, timeout: u32) !void {
     const Loaded = struct {
         page: *Page,
         fn done(self: @This()) bool {
             // A dialog that blocks the load is waited out, as Puppeteer's
             // LifecycleWatcher does: the navigation times out and the dialog
             // stays for handle_dialog.
-            return self.page.load_fired or self.page.closed;
+            return self.page.new_document == .loaded or self.page.closed or self.page.crashed;
         }
     };
     if (!try ctx.session.waitUntil(deadline.leftMs(), Loaded{ .page = page }, Loaded.done)) return navigationTimeout(ctx, timeout);
+    if (page.crashed) return error.PageCrashed;
 }

@@ -9,12 +9,13 @@ const Instance = @import("instance.zig").Instance;
 const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
 
 /// A counted keep on a platform object (engine.keepPlatformObjectAlive) for
-/// work still pending that will touch it - a reaction, a pipe, a tee, an
-/// async iterator, a network source: its wrapper is held whatever script
-/// holds, so the collector leaves it and everything it traces alone. Exactly
-/// one `give` per `take` (a counted keep: one owner's extra release would end
-/// another's). Blink keeps pending work's objects through traced members of
-/// the reactions themselves (pipe_to_engine.cc); a hold is the root form of
+/// work on its way that will touch it - a queued microtask's steps, a chunk a
+/// pipe or a tee has taken, a network source: its wrapper is held whatever
+/// script holds, so the collector leaves it and everything it traces alone.
+/// Exactly one `give` per `take` (a counted keep: one owner's extra release
+/// would end another's). Work that waits for a promise needs none: the promise
+/// keeps its object (engine.reactToPromiseFor), as the members Blink's
+/// reactions trace (pipe_to_engine.cc) keep theirs. A hold is the root form of
 /// that, given back when the work ends.
 ///
 /// A hold keeps its object from the collector, not from its realm's end
@@ -35,19 +36,6 @@ pub const ObjectHold = struct {
     pub fn take(object: *Instance) error{OutOfMemory}!ObjectHold {
         engine.keepPlatformObjectAliveChecked(object) catch return error.OutOfMemory;
         return .{ .instance = object, .generation = SlabAllocator.generationOf(object) };
-    }
-
-    /// A hold on each of `objects`, or none: those taken before a failure are
-    /// given back.
-    pub fn takeAll(comptime n: usize, objects: [n]*Instance) error{OutOfMemory}![n]ObjectHold {
-        var holds: [n]ObjectHold = undefined;
-        for (objects, 0..) |object, i| {
-            holds[i] = take(object) catch |err| {
-                for (holds[0..i]) |hold| hold.give();
-                return err;
-            };
-        }
-        return holds;
     }
 
     /// Still the object `take` held: its realm has not ended and freed it.
