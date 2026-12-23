@@ -151,6 +151,15 @@ const host = @import("host");
 /// engine itself.
 const engine = @import("engine");
 
+/// The mode Crane's modules are compiled in, asked of one of them. The build's
+/// own word for it stands in `wpt_options`, and in the text beside the results;
+/// a runner in which the two differ is not made (GitHub #940).
+const crane_modules_mode = @import("runtime").compiled_mode;
+comptime {
+    if (!std.mem.eql(u8, @tagName(crane_modules_mode), @tagName(wpt_options.crane_modules_mode)))
+        @compileError("Crane's modules are compiled in mode " ++ @tagName(crane_modules_mode) ++ ", and the build says " ++ @tagName(wpt_options.crane_modules_mode));
+}
+
 /// Thread-local verbose flag for log filtering
 var verbose_mode: bool = false;
 
@@ -1853,7 +1862,7 @@ fn run(init: std.process.Init) !u8 {
         print("{s}: {s} build (Crane modules {s}, C libraries {s})\n", .{
             runner_build.binaryName(),
             build_mode.displayName(builtin.mode),
-            build_mode.displayName(wpt_options.crane_modules_mode),
+            build_mode.displayName(crane_modules_mode),
             build_mode.displayName(wpt_options.c_libraries_mode),
         });
         switch (runner_build) {

@@ -51,7 +51,9 @@ These are the user's (2026-11-02 and 2026-11-04) and the runner enforces what it
   `engine_headers_checked`), libc's malloc, V8
   linked statically (the production graph, `tests/wpt_runner/build_mode.zig`; `crane.modes` beside
   the binary names them), and Crane's own code optimized once more at link time as one program
-  (GitHub #746, build_mode.zig `linkTimeOptimization`) - on x86_64 Linux only (kit_build.zig
+  (GitHub #746, build_mode.zig `linkTimeOptimization`), in a build step of its own that begins when
+  the compile has ended and given its memory back (GitHub #970, build.zig `addProgram`) - on x86_64
+  Linux only (kit_build.zig
   `linkTimeOptimization` lists the targets): the pinned toolchain has no link-time optimization for
   macOS's Mach-O files and refuses the setting ("LTO requires using LLD"), and for arm64 Linux its
   LLVM stops on an assertion of its own in the loop vectorizer ("VPlan cost model and legacy cost
