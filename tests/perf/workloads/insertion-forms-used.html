@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The members frameworks change a page with, in a page somebody has used</title>
+<!-- insertion-forms.js in a page that has what a page gets as it is used, all of it away from the nodes the rows change
+     (used-page.html). The bar is the clean rows'. -->
+<script src="../harness.js"></script>
+<script src="used-page.js"></script>
+<script src="insertion-forms.js"></script>
+<body>
+<script>
+const forms = insertionForms(usePage);
+perf.add('dom.append-node-used', forms['append-node']);
+perf.add('dom.before-replace-used', forms['before-replace']);
+perf.add('dom.replace-children-used', forms['replace-children']);
+perf.add('dom.reorder-used', forms['reorder']);
+perf.add('dom.small-tree-used', forms['small-tree']);
+perf.add('dom.fragment-used', forms['fragment']);
+perf.add('dom.template-mount-used', forms['template-mount']);
+perf.add('dom.class-on-off-used', forms['class-on-off']);
+perf.add('dom.attribute-on-off-used', forms['attribute-on-off']);
+</script>

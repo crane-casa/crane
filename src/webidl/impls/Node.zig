@@ -613,8 +613,8 @@ pub fn direct_contains(node: *const NodeBase, other: ?*const NodeBase) bool {
     return node.contains(other);
 }
 
-// The tree's direct writers (lane ins653, GitHub #653): one node with no child, where nobody is told
-// (dom.mutation insertDirectly, removeDirectly, which ask).
+// The tree's direct writers (lane ins653, GitHub #653): a node, with a few under it at most, where nobody is told
+// (dom.mutation insertDirectly, removeDirectly and replaceDirectly, which ask).
 
 /// DOM 4.4 appendChild(node): "append node to this".
 pub fn direct_appendChild(parent: *NodeBase, node: *NodeBase) error{AskGeneric}!*NodeBase {
@@ -634,6 +634,12 @@ pub fn direct_removeChild(parent: *NodeBase, child: *NodeBase) error{AskGeneric}
     return child;
 }
 
+/// DOM 4.4 replaceChild(node, child): "replace child with node within this".
+pub fn direct_replaceChild(parent: *NodeBase, node: *NodeBase, child: *NodeBase) error{AskGeneric}!*NodeBase {
+    try dom_module.mutation.replaceDirectly(child, node, parent);
+    return child;
+}
+
 /// `set_nodeValue` of a Text or a Comment, whose data it is, where nobody is told; any other node's is the setter's.
 pub fn direct_set_nodeValue(node: *NodeBase, value: *dom_module.CallText) error{AskGeneric}!void {
     return dom_module.mutation.setDataDirectly(node, value.bytes());
@@ -647,9 +653,10 @@ pub fn direct_set_textContent(parent: *NodeBase, value: *dom_module.CallText) er
     if (string.len == 0) return error.AskGeneric;
     const place = try dom_module.mutation.textPlace(parent);
     if (place.takes != null) return dom_module.mutation.putString(parent, &place, string);
-    // Step 2, with nothing of the tree changed yet: a failed allocation is a no.
-    const text = newText(parent.instance(), string) catch return error.AskGeneric;
-    dom_module.mutation.putText(parent, &place, text);
+    // Step 2, with nothing of the tree changed yet: a failed allocation is a no. Its document is named as it is linked.
+    const instance = parent.instance();
+    const text = interfaces.Text.initWith(instance.ctx.allocator, instance.ctx, .{ .data = string }) catch return error.AskGeneric;
+    dom_module.mutation.putText(parent, &place, dom_module.node_base.ofState(text.state));
 }
 
 /// A new Text node whose data is `string` and whose node document is `parent`'s.

@@ -405,6 +405,7 @@ pub const NewRecord = struct {
 
 const runtime = @import("runtime");
 const NodeBase = @import("node_base.zig").NodeBase;
+const rare_data = @import("node_rare_data.zig");
 const RegisteredObserverOptions = @import("registered_observer.zig").RegisteredObserver.Options;
 const attribute_names = @import("attribute_names.zig");
 const attribute_values = @import("attribute_values.zig");
@@ -480,9 +481,11 @@ pub fn isObserved(target: *NodeBase, mutation_type: MutationType, name: ?[]const
     var current: ?*NodeBase = target;
     var visited: usize = 0;
     while (current) |node| : (current = node.parent_node) {
-        var entries = node.registeredObservers();
-        while (entries.next()) |registered| {
-            if (wantsRecord(registered.options, node == target, mutation_type, name, namespace)) return true;
+        if (rare_data.has(node.rare, .registered_observers)) {
+            var entries = node.registeredObservers();
+            while (entries.next()) |registered| {
+                if (wantsRecord(registered.options, node == target, mutation_type, name, namespace)) return true;
+            }
         }
         // A deep target: before climbing further, ask whether any
         // MutationObserver was ever made in its agent. If none was, no node
@@ -509,6 +512,7 @@ pub fn isObserved(target: *NodeBase, mutation_type: MutationType, name: ?[]const
 pub fn observesChildren(parent: *NodeBase, goes: bool) bool {
     var current: ?*NodeBase = parent;
     while (current) |node| : (current = node.parent_node) {
+        if (!rare_data.has(node.rare, .registered_observers)) continue;
         var entries = node.registeredObservers();
         while (entries.next()) |registered| {
             if (goes and registered.options.subtree) return true;

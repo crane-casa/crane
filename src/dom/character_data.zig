@@ -66,6 +66,14 @@ pub fn setData(node: *runtime.Instance, data: []const u8) error{OutOfMemory}!voi
     return s.set_data(node, data);
 }
 
+/// `setData` for the leaf `node`. Most texts that a page writes again and again are short, and the data that was there was: both
+/// are in the node's own word, so nothing is allocated, freed or counted.
+pub inline fn setLeafData(node: *node_base.NodeBase, data: []const u8) error{OutOfMemory}!void {
+    const kept: Data = .ofLeaf(node);
+    if (data.len <= Data.inline_capacity and kept.storage() == .in_word) return kept.putInWord(data);
+    return setData(node.instance(), data);
+}
+
 /// Called by ProcessingInstruction's installHooks, once at process start.
 pub fn installProcessingInstruction(s: ProcessingInstructionSteps) void {
     steps.installField("processing_instruction", s);
@@ -305,17 +313,16 @@ pub const Data = struct {
     /// whitespace, a block for the rest.
     pub fn setData(self: Data, allocator: std.mem.Allocator, data: []const u8) !void {
         if (data.len > max_bytes) return error.OutOfMemory;
-        const units: u32 = @intCast(infra.wtf8.codeUnitLength(data));
         // The storage given up, let go once the new data is in place: `data`
         // may be this node's own bytes - the word's included, so the new
         // word is built whole before it is written.
         const old = self.stored();
         if (data.len <= inline_capacity) {
-            var bytes: [inline_capacity]u8 = @splat(0);
-            @memcpy(bytes[0..data.len], data);
-            self.word.* = .{ .bytes = bytes };
-            self.head.size = .{ .bytes = @intCast(data.len), .shared = false };
-        } else if (sharedWhitespace(data)) |shared| {
+            self.putInWord(data);
+            return old.free(allocator);
+        }
+        const units: u32 = @intCast(infra.wtf8.codeUnitLength(data));
+        if (sharedWhitespace(data)) |shared| {
             self.word.* = .{ .ptr = shared };
             self.head.size = .{ .bytes = @intCast(data.len), .shared = true };
         } else {
@@ -325,6 +332,32 @@ pub const Data = struct {
         }
         self.head.units = units;
         old.free(allocator);
+    }
+
+    /// Make `data`, at most `inline_capacity` bytes, the word's own; what
+    /// was there is the caller's to let go. It may be the word's bytes.
+    inline fn putInWord(self: Data, data: []const u8) void {
+        const word = wordOf(data);
+        const high_bits = 0x8080_8080_8080_8080;
+        const units = if (word & high_bits == 0) data.len else infra.wtf8.codeUnitLength(data);
+        self.word.* = .{ .bytes = @bitCast(std.mem.nativeToLittle(u64, word)) };
+        self.head.* = .{ .size = .{ .bytes = @intCast(data.len), .shared = false }, .units = @intCast(units) };
+    }
+
+    /// `data`, at most `inline_capacity` bytes, the first the lowest, and
+    /// zero after its end: read as two halves that meet or overlap, with no
+    /// loop and no call.
+    inline fn wordOf(data: []const u8) u64 {
+        const len = data.len;
+        if (len >= 4) {
+            const first: u64 = std.mem.readInt(u32, data[0..4], .little);
+            const last: u64 = std.mem.readInt(u32, data[len - 4 ..][0..4], .little);
+            return first | last << @intCast(8 * (len - 4));
+        }
+        if (len == 0) return 0;
+        // The first, the middle and the last of up to three: one byte is all of them.
+        const middle = len / 2;
+        return @as(u64, data[0]) | @as(u64, data[middle]) << @intCast(8 * middle) | @as(u64, data[len - 1]) << @intCast(8 * (len - 1));
     }
 
     /// Replace `count_param` code units at `offset` with `data` (DOM replace

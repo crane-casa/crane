@@ -316,7 +316,11 @@ pub const NodeBase = extern struct {
         /// script gave a wrapper of it a property of its own, which may hide
         /// a name (the engine adapter's, at each write; never cleared).
         own_names: bool = false,
-        _: u1 = 0,
+        /// A live range started or ended in this node once
+        /// (range_boundaries.noteContainer). Never cleared. A change of the
+        /// children or the data of a node that no range ever did moves no
+        /// boundary point, and asks none of its document's ranges.
+        range_point: bool = false,
 
         inline fn childrenChanged(self: *ChildFacts) void {
             self.elements_known = false;
@@ -759,6 +763,14 @@ pub const NodeBase = extern struct {
         invariant.assert(@intFromPtr(named) & document_no_base_tag == 0, @src());
         self.document_word = @intFromPtr(named) | if (has_base) @as(usize, 0) else document_no_base_tag;
         self.document_generation = runtime.SlabAllocator.generationOf(named);
+    }
+
+    /// Name the node document that `other`, no Document, names: a node just made for its place under it, which the caller
+    /// counts (refcount.copiesMade).
+    pub inline fn nameDocumentOf(self: *NodeBase, other: *const NodeBase) void {
+        invariant.assert(self.node_type != DOCUMENT_NODE and other.node_type != DOCUMENT_NODE and self.document_word == 0, @src());
+        self.document_word = other.document_word;
+        self.document_generation = other.document_generation;
     }
 
     // ========================================================================

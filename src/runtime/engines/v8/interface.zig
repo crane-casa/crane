@@ -4689,9 +4689,15 @@ pub fn V8Interface(comptime Interface: type) type {
                     // path"); any other receiver runs the generic callback.
                     // Lane bind621: an operation that only reads its node, and
                     // the node it was passed, first (direct_members.zig).
+                    // Lane ins653: one that writes it, where nobody is told of
+                    // the change.
                     if (comptime direct) {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
-                        if (if (comptime direct_members.changesListeners(member)) direct_members.answerListener(member, info) else direct_members.answer(Interface, member, info)) return;
+                        if (comptime direct_members.changesListeners(member)) {
+                            if (direct_members.answerListener(member, info)) return;
+                        } else if (comptime direct_members.isWriter(Interface, member)) {
+                            if (direct_members.write(Interface, member, if (has_variadic_param) .any_number else .declared, info)) return;
+                        } else if (direct_members.answer(Interface, member, info)) return;
                     }
                     if (comptime lean) return binding_plumbing.leanOperation(info, &plumbing);
                     binding_plumbing.operation(info, &plumbing);
@@ -4702,7 +4708,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// The operation is a direct member (codegen's direct_members.zig).
                 const direct = blk: {
                     if (!@hasDecl(Interface, direct_members.declarationName(operation_name))) break :blk false;
-                    if (!plain) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
+                    if (!plain_but_for_a_list) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
                     break :blk true;
                 };
 
@@ -4719,10 +4725,13 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// An instance operation with none of the generic callback's
                 /// own steps, of any interface - but [CEReactions], which the
                 /// lean path has not and a direct member needs not.
-                const plain = !is_global_interface and !std.mem.startsWith(u8, zig_name, "call_static_") and
+                const plain = plain_but_for_a_list and !has_variadic_param;
+
+                /// `plain`, or it would be with one argument in the place of
+                /// its variadic one: a direct member's count of them.
+                const plain_but_for_a_list = !is_global_interface and !std.mem.startsWith(u8, zig_name, "call_static_") and
                     !plumbing.returns_promise and !plumbing.checks_receiver and
-                    plumbing.forward_overload == null and plumbing.window_access == null and !runs_default_to_json and
-                    !has_variadic_param;
+                    plumbing.forward_overload == null and plumbing.window_access == null and !runs_default_to_json;
 
                 /// Whether the operation takes a variadic argument (`isVariadicParam`).
                 const has_variadic_param = blk: {
@@ -9606,7 +9615,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Lane ins653: a write that nothing is told of, by the
                     // direct member (direct_members.zig); any other from its
                     // first step.
-                    if (comptime direct) if (direct_members.answer(Interface, @field(Interface, direct_members.declarationName(setter_name_param)), info)) return;
+                    if (comptime direct) if (direct_members.write(Interface, @field(Interface, direct_members.declarationName(setter_name_param)), .declared, info)) return;
                     binding_plumbing.attributeSetter(info, &plumbing);
                 }
 

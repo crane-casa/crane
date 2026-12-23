@@ -600,8 +600,13 @@ pub const StyleEngine = struct {
     /// update walks the marked paths. Unrecorded when the record cannot be
     /// made: the move stands.
     pub fn domChangeHandled(self: *StyleEngine) void {
+        self.domChangesHandled(1);
+    }
+
+    /// `domChangeHandled` for `moves` moves of the tree version, which the style invalidation answered together.
+    pub inline fn domChangesHandled(self: *StyleEngine, moves: u32) void {
         const rare = self.ensureRare() catch return;
-        rare.invalidation.handled +%= 1;
+        rare.invalidation.handled +%= moves;
         rare.invalidation.pending = true;
     }
 
@@ -7297,6 +7302,18 @@ pub fn nodeDocumentChanged(node: *NodeBase, old: ?*runtime.Instance, new: ?*runt
 /// the style invalidation's (invalidation.characterDataChanged).
 pub fn characterDataChanged(node: *NodeBase) void {
     invalidation.characterDataChanged(node);
+}
+
+/// `characterDataChanged` for a caller that has `document`, the node document's own node, whose styles were read.
+pub fn characterDataChangedIn(node: *NodeBase, document: *NodeBase) void {
+    invalidation.textChanged(node, document, 1);
+}
+
+/// The Text `node` took the place of the Text that was the one child of its parent ("replace all"), for a caller that has
+/// `document`, the node document's own node, whose styles were read: what `childListChanged` says of the one that went and
+/// of the one that came, whose tree version moves both were made, said once (invalidation.textChanged).
+pub fn textReplaced(node: *NodeBase, document: *NodeBase) void {
+    invalidation.textChanged(node, document, 2);
 }
 
 /// A style attribute whose value mentions a transition or an animation
