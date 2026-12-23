@@ -226,6 +226,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "createComment", .makes = true },
     .{ .definer = "Document", .member = "createDocumentFragment", .makes = true },
     .{ .definer = "Document", .member = "createRange", .makes = true },
+    .{ .definer = "Document", .member = "createEvent", .makes = true },
     .{ .definer = "Window", .member = "matchMedia", .makes = true },
     .{ .definer = "Document", .member = "getElementsByName" },
     .{ .definer = "Document", .member = "getElementsByTagName" },
@@ -277,7 +278,7 @@ pub const entries = [_]Entry{
     [_]Entry{.{ .definer = "TreeWalker", .member = "currentNode", .setter = true }} ++
     of("MutationRecord", &.{ "type", "target" }) ++
     of("MutationObserver", &.{"takeRecords"}) ++
-    of("Event", &.{"composedPath"}) ++
+    of("Event", &.{ "composedPath", "initEvent" }) ++
     of("TreeWalker", &.{ "root", "currentNode", "parentNode", "firstChild", "lastChild", "previousSibling", "nextSibling", "previousNode", "nextNode" }) ++
     of("NodeIterator", &.{ "root", "referenceNode", "pointerBeforeReferenceNode", "nextNode", "previousNode" }) ++
     // What a page asks of its window, its document, its history and its clock.
@@ -502,7 +503,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         const taken = if (second.optional) takesText(first) and takesPlain(second, "boolean") else nodes or (takesText(first) and takesText(second));
         if (first.optional or first.variadic or second.variadic or !taken)
             return "its two arguments are not required `DOMString`s, two `Node`s, nor a `DOMString` and an optional `boolean`";
-    } else if (op.arguments.len > 2 and !changesListeners(op)) return "it takes more than two arguments";
+    } else if (op.arguments.len > 2 and !changesListeners(op) and !takesTextAndFlags(op)) return "it takes more than two arguments, and is not told a `DOMString` and two optional `boolean`s";
     if (listOf(op.idlType)) |item| for (listed_types) |name| if (std.mem.eql(u8, name, item))
         return if (op.arguments.len == 0) null else "its result is a list and it takes an argument";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
@@ -574,6 +575,13 @@ fn takesPlain(argument: types.Argument, name: []const u8) bool {
     return !argument.idlType.nullable and argument.extAttrs.len == 0 and argument.idlType.unionTypes == null and std.mem.eql(u8, argument.idlType.type, name);
 }
 
+/// Event's `initEvent(DOMString type, optional boolean bubbles = false, optional boolean cancelable = false)`.
+fn takesTextAndFlags(op: types.Operation) bool {
+    if (op.arguments.len != 3 or op.arguments[0].optional or op.arguments[0].variadic or !takesText(op.arguments[0])) return false;
+    for (op.arguments[1..]) |flag| if (!flag.optional or !takesPlain(flag, "boolean")) return false;
+    return true;
+}
+
 /// `(Node or DOMString)`, of which a direct member takes a node.
 fn takesNodeOrText(argument: types.Argument) bool {
     const members = argument.idlType.unionTypes orelse return false;
@@ -590,7 +598,7 @@ fn takesText(argument: types.Argument) bool {
 /// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
 const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 /// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
-const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList" };
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList", "Event" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
 /// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - for a namespace and a name,
@@ -608,7 +616,7 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     const made = for (made_types) |name| {
         if (std.mem.eql(u8, op.idlType.type, name)) break true;
     } else false;
-    if (!made) return "its result is not a node, a Range or a MediaQueryList";
+    if (!made) return "its result is not a node, a Range, a MediaQueryList or an Event";
     const node = std.mem.eql(u8, op.idlType.type, "Node") or std.mem.eql(u8, op.idlType.type, "Element");
     if (op.arguments.len == 0) return if (node) "it takes no name, and no `boolean`" else null;
     const first = op.arguments[0];
@@ -795,6 +803,11 @@ test "an operation can be a direct member with no argument, a `Node`, a string o
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &toggles }, 1));
     var three = [_]types.Argument{ string[0], string[0], string[0] };
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &three }, 1) != null);
+    // A text and two such booleans: initEvent.
+    var flags = [_]types.Argument{ string[0], toggles[1], toggles[1] };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &flags }, 1));
+    flags[2].optional = false;
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &flags }, 1) != null);
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "Element", .nullable = true } }, 1));
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "NodeList" } }, 1));
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "TreeWalker" } }, 1) != null);

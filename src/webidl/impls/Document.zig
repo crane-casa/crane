@@ -4026,12 +4026,16 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
     return range;
 }
 
-// `createRange()`, `createTextNode(data)`, `createComment(data)` and `createDocumentFragment()`, direct members that make their
-// answer (codegen direct_members.zig): the steps run no script. The three nodes are born with their document
-// (dom.node_copy.newIn) where nobody is told of each new one, and else made by the member's own steps.
+// `createRange()`, `createEvent(interface)`, `createTextNode(data)`, `createComment(data)` and `createDocumentFragment()`, direct
+// members that make their answer (codegen direct_members.zig): the steps run no script. The three nodes are born with their
+// document (dom.node_copy.newIn) where nobody is told of each new one, and else made by the member's own steps.
 
 pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.Instance {
     return call_createRange(@constCast(document.instance())) catch error.AskGeneric;
+}
+
+pub fn direct_createEvent(document: *const NodeBase, interface: *@import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    return call_createEvent(@constCast(document.instance()), .initInterned(interface.bytes())) catch error.AskGeneric;
 }
 
 pub fn direct_createTextNode(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {

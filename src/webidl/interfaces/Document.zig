@@ -2755,6 +2755,7 @@ pub const Document = struct {
     pub const direct_createTextNode = DocumentImpl.direct_createTextNode;
     pub const direct_createComment = DocumentImpl.direct_createComment;
     pub const direct_importNode = DocumentImpl.direct_importNode;
+    pub const direct_createEvent = DocumentImpl.direct_createEvent;
     pub const direct_createRange = DocumentImpl.direct_createRange;
     pub const direct_getElementsByName = DocumentImpl.direct_getElementsByName;
     pub const direct_hasFocus = DocumentImpl.direct_hasFocus;
