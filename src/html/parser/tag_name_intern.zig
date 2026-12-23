@@ -474,7 +474,7 @@ test "each of the common names has a static record, in a place no other of them 
             else => return error.NotOfThese,
         }, null, name[1]) orelse return error.NoStaticName;
         // A name listed twice would have its first place.
-        try std.testing.expectEqual(place, record.place);
+        try std.testing.expectEqual(place, record.number);
     }
     // Any other is in the half of the rarer ones.
     for (html_tag_names) |name| {
@@ -482,6 +482,6 @@ test "each of the common names has a static record, in a place no other of them 
         const common = for (dom.element_name.common_names) |one| {
             if (one[0] == .html and std.mem.eql(u8, one[1], name)) break true;
         } else false;
-        try std.testing.expect(common or record.place >= dom.element_name.places / 2);
+        try std.testing.expect(common or record.place() >= dom.element_name.places / 2);
     }
 }

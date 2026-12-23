@@ -106,7 +106,7 @@ pub fn Judged(comptime Filter: type) type {
 
         pub inline fn passes(self: *Self, name: *const ElementName) bool {
             const address = @intFromPtr(name);
-            var place: usize = name.place;
+            var place: usize = name.place();
             // Ends: a place in four is free.
             while (true) : (place = (place + 1) % places) {
                 if (debug_checks) self.looks += 1;

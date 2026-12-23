@@ -761,7 +761,7 @@ const ListFilter = struct {
     }
 
     inline fn ofName(self: *ListFilter, data: ElementData) Set {
-        const place: usize = data.name.place;
+        const place: usize = data.name.place();
         return if (self.names[place] == @intFromPtr(data.name)) self.of_names[place] else self.askName(place, data);
     }
 
