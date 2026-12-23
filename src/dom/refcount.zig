@@ -77,7 +77,8 @@ const NodeBase = @import("node_base.zig").NodeBase;
 const interfaces = @import("interfaces");
 const instance_bridge = @import("instance_bridge.zig");
 const Hook = @import("hook.zig").Hook;
-const shadow_hosts = @import("shadow_hosts.zig");
+const tree_helpers = @import("tree_helpers.zig");
+const slot_helpers = @import("slot_helpers.zig");
 const template_contents = @import("template_contents.zig");
 const refcount_audit = @import("refcount_audit.zig");
 const refcount_teardown = @import("refcount_teardown.zig");
@@ -322,7 +323,8 @@ fn hostOf(node: *NodeBase) ?*NodeBase {
     // Null for a node already released (a teardown walks up from a node
     // whose hosted root went first).
     const instance = node.registeredInstance() orelse return null;
-    const host = template_contents.host(instance) orelse return null;
+    // A shadow root says it with what the slots ask of it.
+    const host = (if (slot_helpers.slotTree(node)) |tree| tree.host else template_contents.host(instance)) orelse return null;
     return instance_bridge.getNodeBaseUnaudited(host);
 }
 
@@ -2170,16 +2172,19 @@ pub fn verifyTree(tree_root: *NodeBase) CheckError!void {
 }
 
 /// The shadow root and the template contents `node` hosts (read without the
-/// audit's report: refcount's own walk).
+/// audit's report: refcount's own walk): both, or none of them for a node that
+/// is no host and no template, as nearly every one of the thousands is that a
+/// collection's walk or a tree's teardown asks.
 pub const hostedRoots = hostedRootsOf;
 
 fn hostedRootsOf(node: *NodeBase, out: *[2]?*NodeBase) []?*NodeBase {
-    out.* = .{ null, null };
     const instance = node.registeredInstance() orelse return out[0..0];
-    if (node.is_shadow_host) {
-        if (shadow_hosts.rootForHost(instance)) |shadow| out[0] = instance_bridge.getNodeBaseUnaudited(shadow);
-    }
-    if (instance.stateAs(interfaces.HTMLTemplateElement.State) != null) {
+    // No interface derives from HTMLTemplateElement.
+    const is_template = instance.vtable == &interfaces.HTMLTemplateElement.vtable;
+    if (!node.is_shadow_host and !is_template) return out[0..0];
+    out.* = .{ null, null };
+    if (node.is_shadow_host) out[0] = tree_helpers.shadowRootForHost(node);
+    if (is_template) {
         if (template_contents.contentOf(instance)) |content| out[1] = instance_bridge.getNodeBaseUnaudited(content);
     }
     return out[0..2];
