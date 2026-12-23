@@ -8,7 +8,7 @@ const helpers = @import("edges_node_holders_helpers.zig");
 /// container(inner, at): a scroll container of 400 by 300 with `inner` in a box at that place in it.
 /// past(inner): by how much `inner` at 395,295 makes the container's scroll size larger than the container.
 /// hits(style, child): how far right, down, left and up of the corner of a 10 by 10 box of `style`, on the lines 9 px into it, the box
-/// or its child of 100 by 100 is hit.
+/// or its child of 100 by 100 is hit. (The margins of the child stay in the box.)
 const script =
     \\document.body.style.margin = 0;
     \\globalThis.container = (inner, at) => {
@@ -23,7 +23,7 @@ const script =
     \\  c.remove();
     \\  return size;
     \\};
-    \\globalThis.box = (style, child = '') => '<div id=b style="width:10px;height:10px;' + style + '"><p id=k style="width:100px;height:100px;' + child + '"></p></div>';
+    \\globalThis.box = (style, child = '') => '<div id=b style="display:flow-root;width:10px;height:10px;' + style + '"><p id=k style="width:100px;height:100px;' + child + '"></p></div>';
     \\globalThis.hits = (style, child) => {
     \\  const c = container(box(style, child), 'left:200px;top:150px'), r = c.querySelector('#b').getBoundingClientRect();
     \\  const at = (x, y) => ['b', 'k'].includes(document.elementFromPoint(r.x + x, r.y + y)?.id);
