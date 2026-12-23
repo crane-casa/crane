@@ -334,6 +334,11 @@ pub fn convertToSequenceOfDOMStrings(
 fn toStringOf(isolate: *ffi.Isolate, context: *ffi.Context, value: *ffi.Value, allocator: std.mem.Allocator) EngineError![]u8 {
     // Nearly every one is a String of one byte a character, whose ASCII is its UTF-8.
     if (layout.textOfHandle(value)) |text| if (isAscii(text)) return allocator.dupe(u8, text) catch EngineError.OutOfMemory;
+    // The text of a Number asks nobody (ECMA-262 7.1.17: Number::toString).
+    if (ffi.v8_Value_IsNumber(value)) {
+        var room: [32]u8 = undefined;
+        return allocator.dupe(u8, numberText(&room, ffi.v8_Value_NumberValue(value, context))) catch EngineError.OutOfMemory;
+    }
     if (ffi.v8_Value_IsSymbol(value)) return EngineError.TypeError;
     const result = ffi.v8_Value_ToString_Safe(value, context);
     defer ffi.v8_FreeToStringResult(result);
@@ -347,6 +352,12 @@ fn toStringOf(isolate: *ffi.Isolate, context: *ffi.Context, value: *ffi.Value, a
     const buffer = allocator.alloc(u8, @intCast(length)) catch return EngineError.OutOfMemory;
     _ = ffi.v8_String_WriteUtf8(string, buffer.ptr, length);
     return buffer;
+}
+
+fn numberText(room: *[32]u8, number: f64) []const u8 {
+    // Most are small integers.
+    if (@abs(number) < 1 << 31 and number == @trunc(number)) return std.fmt.bufPrint(room, "{d}", .{@as(i32, @intFromFloat(number))}) catch unreachable;
+    return @import("infra").number.numberToString(room, number);
 }
 
 fn isAscii(text: []const u8) bool {

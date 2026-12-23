@@ -558,16 +558,23 @@ fn isNullish(realm: runtime.Context, value: JSValue) bool {
 /// `value` parsed with `property`'s grammar (6.6.3 step 8.1) and serialized;
 /// null when the grammar rejects it. OWNED.
 pub fn parsedValue(allocator: Allocator, property: []const u8, value: []const u8) Allocator.Error!?[]u8 {
+    var memory: css.owned_room.Scratch(256) = .init();
+    const scratch = memory.over(allocator);
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(scratch);
+    // Most are read at one look, as a script's write of a style is, and need no block of declarations.
+    if (css.properties.lookup(property)) |known| if (known == .longhand) if (try css.plain_values.readIn(allocator, known.longhand, value)) |plain| {
+        defer plain.release();
+        try css.properties.serializeAssigned(known.longhand, .{ .value = plain }, &out, scratch);
+        return try allocator.dupe(u8, out.items);
+    };
     var block = css.declarations.DeclarationBlock.init(allocator);
     defer block.deinit();
-    // Most are read at one look, as a script's write of a style is.
-    const known = css.properties.lookup(property);
-    const plain = known != null and known.? == .longhand and try block.setPlainText(known.?.longhand, value) != null;
-    if (!plain and !try block.setProperty(.{ .allocator = allocator }, property, value, "")) return null;
-    var out: std.ArrayList(u8) = .empty;
-    errdefer out.deinit(allocator);
-    try block.getPropertyValue(property, &out);
-    return try out.toOwnedSlice(allocator);
+    if (!try block.setProperty(.{ .allocator = allocator }, property, value, "")) return null;
+    var text: std.ArrayList(u8) = .empty;
+    errdefer text.deinit(allocator);
+    try block.getPropertyValue(property, &text);
+    return try text.toOwnedSlice(allocator);
 }
 
 // ============================================================================

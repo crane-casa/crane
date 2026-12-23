@@ -183,7 +183,7 @@ test "bst598 own names: a String is the text that V8 writes, of one byte a chara
     var world: World = .{};
     defer world.agent.close();
     try world.open();
-    for ([_][]const u8{ "''", "'plain'", "'caf\\u00e9'", "'\\u4e2d'", "'a'.repeat(5000)", "'a'.repeat(5000) + 'b'", "'x'.repeat(300) + '\\u00e9'", "'0123456789abcdefgh'.slice(2, 17)", "12.5", "null", "undefined", "true", "({ toString: () => 'made' })", "['a', 'b']" }) |source| {
+    for ([_][]const u8{ "''", "'plain'", "'caf\\u00e9'", "'\\u4e2d'", "'a'.repeat(5000)", "'a'.repeat(5000) + 'b'", "'x'.repeat(300) + '\\u00e9'", "'0123456789abcdefgh'.slice(2, 17)", "12.5", "0", "-0", "-7", "2147483647", "-2147483648", "4294967296", "1e21", "1e-7", "0.1 + 0.2", "NaN", "-Infinity", "123456789012345680000", "null", "undefined", "true", "({ toString: () => 'made' })", "['a', 'b']" }) |source| {
         errdefer std.debug.print("{s}\n", .{source});
         var code: [200]u8 = undefined;
         const value = try world.eval(try std.fmt.bufPrint(&code, "globalThis.v = {s}; v", .{source}));
