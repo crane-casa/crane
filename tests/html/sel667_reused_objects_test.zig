@@ -1,7 +1,7 @@
-//! The storage of a realm's dead walkers, ranges, XPath results, lists and collections is its next ones' (runtime.DeadObjects, GitHub #973,
-//! #934, #945), as its dead events' is (node650_reused_objects_test.zig, which pins the rest of what that file says):
-//! - it engages for each of the six kinds: a page that goes on making and dropping them asks the heap for few;
-//! - one that is written into a dead one is new, whatever had been done to that one, and it is a list of its own node.
+//! A page that makes and drops walkers, ranges, XPath results, lists and collections (GitHub #973, #934, #945):
+//! - each that is made is new, whatever had been done to the dead one whose storage it may stand in, and it is of its own node;
+//! - one whose interface leaves its storage with its realm (runtime.DeadObjects, which says why none of these does now), as an event does
+//!   (node650_reused_objects_test.zig pins the rest of what that file says), asks the heap for few past the second collection.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -29,6 +29,10 @@ fn round(comptime made: []const u8) []const u8 {
 fn engages() !void {
     var few = true;
     inline for (kinds) |kind| {
+        const stays = comptime for (runtime.dead_object_interfaces) |name| {
+            if (std.mem.eql(u8, name, kind[0])) break true;
+        } else false;
+        if (!stays) continue;
         const page = try h.Page.open();
         defer page.close();
         try page.run(page_script);
@@ -49,7 +53,7 @@ fn engages() !void {
     try testing.expect(few);
 }
 
-test "past the second collection a page that makes and drops walkers, ranges, XPath results and lists asks the heap for few" {
+test "past the second collection a page that makes and drops objects whose storage stays with its realm asks the heap for few" {
     try h.onFreshThread(engages);
 }
 
@@ -96,6 +100,6 @@ fn isWhole() !void {
     }
 }
 
-test "a walker, a range, an XPath result or a list in a dead one's storage is new, and stays its page's" {
+test "a walker, a range, an XPath result or a list is new, whatever died where it stands, and stays its page's" {
     try h.onFreshThread(isWhole);
 }

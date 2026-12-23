@@ -216,16 +216,19 @@ const hour_ns: i64 = 3600 * std.time.ns_per_s;
 const unbounded: ffi.FinalizerSlicing = .{ .in_script_ns = hour_ns, .task_ns = hour_ns, .gap_ns = 0, .skip_exits = 0 };
 
 test "what a callback drops goes a run at a time, and its next ones are made in what those leave, or none" {
-    for ([_]struct { what: []const u8, make: []const u8, runs_of: i64 = 32 }{
+    inline for ([_]struct { interface: []const u8, make: []const u8, runs_of: i64 = 32 }{
         // By a constructor that script calls: its stamp says when. And by a factory: its generation does.
-        .{ .what = "events", .make = "new Event('x')" },
-        .{ .what = "observers", .make = "new ResizeObserver(() => i)" },
-        .{ .what = "walkers", .make = "document.createTreeWalker(root)" },
-        .{ .what = "ranges", .make = "document.createRange()" },
-        .{ .what = "lists", .make = "root.querySelectorAll('p')" },
+        .{ .interface = "Event", .make = "new Event('x')" },
+        .{ .interface = "ResizeObserver", .make = "new ResizeObserver(() => i)" },
+        .{ .interface = "TreeWalker", .make = "document.createTreeWalker(root)" },
+        .{ .interface = "Range", .make = "document.createRange()" },
+        .{ .interface = "NodeList", .make = "root.querySelectorAll('p')" },
         // One in twenty was dispatched and holds its target: it is ended by itself, and the ones after it go together again.
-        .{ .what = "events, and others between them", .make = "{ const e = new Event('x'); if (i % 20 === 0) target.dispatchEvent(e); }", .runs_of = 8 },
+        .{ .interface = "Event", .make = "{ const e = new Event('x'); if (i % 20 === 0) target.dispatchEvent(e); }", .runs_of = 8 },
     }) |case| {
+        const storage_stays = comptime for (runtime.dead_object_interfaces) |name| {
+            if (std.mem.eql(u8, name, case.interface)) break true;
+        } else false;
         var self: Test = undefined;
         try self.begin(unbounded);
         defer self.end();
@@ -246,7 +249,7 @@ test "what a callback drops goes a run at a time, and its next ones are made in 
         try testing.expectEqual(@as(usize, 8), self.marked);
         const newest = self.neverIssued();
         for (self.marks[1..7], self.marks[0..6], 0..) |now, before, round| {
-            errdefer std.debug.print("{s}, round {d}: {d} ended in {d} runs, {d} wait, {d} blocks asked of the heap\n", .{ case.what, round, now.ends - before.ends, now.runs - before.runs, now.waiting, now.blocks - before.blocks });
+            errdefer std.debug.print("{s}, round {d}: {d} ended in {d} runs, {d} wait, {d} blocks asked of the heap\n", .{ case.make, round, now.ends - before.ends, now.runs - before.runs, now.waiting, now.blocks - before.blocks });
             // None waits for the callback's end.
             try testing.expect(now.waiting <= 8);
             const ended = now.ends - before.ends;
@@ -254,11 +257,11 @@ test "what a callback drops goes a run at a time, and its next ones are made in 
             // In runs of sixty-four at most, and no shorter than what lies between them asks for.
             const runs = now.runs - before.runs;
             try testing.expect(runs * 64 >= ended and runs * case.runs_of <= ended);
-            // All but the newest dead (runtime.DeadObjectStorage) are written into again.
-            if (round >= 2) try testing.expect(newest >= 512 and now.blocks - before.blocks <= newest + 250);
+            // All but the newest dead of an interface that leaves its storage (runtime.DeadObjects) are written into again.
+            if (storage_stays and round >= 2) try testing.expect(newest >= 512 and now.blocks - before.blocks <= newest + 250);
         }
         // What nobody took goes back to the heap within the callback too: at the safe point after the next collection.
-        try testing.expect(self.marks[6].resting >= 2300);
+        if (storage_stays) try testing.expect(self.marks[6].resting >= 2300);
         try testing.expectEqual(@as(usize, 0), self.marks[7].resting);
     }
 }
