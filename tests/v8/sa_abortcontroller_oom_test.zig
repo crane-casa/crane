@@ -1,4 +1,4 @@
-//! An AbortController publishes its state only after its signal exists.
+//! An AbortController and the signal it makes when script first asks for it give back everything a failed allocation leaves.
 const std = @import("std");
 const test_process = @import("test_process.zig");
 const runtime = @import("runtime");
@@ -28,19 +28,27 @@ const Trial = struct {
         defer context.deinit();
         const initial = failing.alloc_index;
         if (self.fail_after) |after| failing.fail_index = initial + after;
-        const controller = interfaces.AbortController.call_constructor(&context) catch |err| {
-            failing.fail_index = std.math.maxInt(usize);
-            try testing.expect(self.fail_after != null);
-            try testing.expectEqual(error.OutOfMemory, err);
-            try testing.expect(failing.has_induced_failure);
+        const controller = interfaces.AbortController.call_constructor(&context) catch |err| return self.failed(&failing, err);
+        defer runtime.Instance.deinit(controller);
+        // The signal is made when it is first asked for: one that failed leaves a controller that makes it the next time.
+        const signal = interfaces.AbortController.get_signal(controller) catch |err| {
+            try self.failed(&failing, err);
+            const made = try interfaces.AbortController.get_signal(controller);
+            try testing.expect(!try interfaces.AbortSignal.get_aborted(made));
             return;
         };
         self.allocations = failing.alloc_index - initial;
         failing.fail_index = std.math.maxInt(usize);
-        defer runtime.Instance.deinit(controller);
         try testing.expect(self.fail_after == null);
-        const signal = try interfaces.AbortController.get_signal(controller);
         try testing.expect(!try interfaces.AbortSignal.get_aborted(signal));
+        try testing.expectEqual(signal, try interfaces.AbortController.get_signal(controller));
+    }
+
+    fn failed(self: *Trial, failing: *testing.FailingAllocator, err: anyerror) !void {
+        failing.fail_index = std.math.maxInt(usize);
+        try testing.expect(self.fail_after != null);
+        try testing.expectEqual(error.OutOfMemory, err);
+        try testing.expect(failing.has_induced_failure);
     }
 };
 

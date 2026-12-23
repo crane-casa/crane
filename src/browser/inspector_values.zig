@@ -33,6 +33,13 @@ pub fn valueSubtype(host: ?*anyopaque, instance: *runtime.Instance) ?[]const u8 
     return null;
 }
 
+/// `valueSubtype` of a platform object with no instance, by its interface:
+/// an element's class list is a DOMTokenList like any other.
+pub fn interfaceSubtype(host: ?*anyopaque, interface: []const u8) ?[]const u8 {
+    _ = host;
+    return if (std.mem.eql(u8, interface, interfaces.DOMTokenList.Meta.name)) "array" else null;
+}
+
 /// descriptionForValueSubtype: a trusted type's string; a node's - an
 /// element's qualified name, then "#" and its id when it has one, then "."
 /// and each of its classes; a doctype's "<!DOCTYPE name>"; any other node's

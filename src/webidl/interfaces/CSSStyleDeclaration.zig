@@ -338,7 +338,8 @@ pub const CSSStyleDeclaration = struct {
     /// keeps (codegen held_results.zig, "Kept objects"; engines/v8
     /// held_objects.zig): functions of the node.
     pub const kept = struct {
-        pub const kept_view = true;
+        /// The number of the kind of object this is a view of.
+        pub const kept_view = 1;
         pub const Meta = CSSStyleDeclaration.Meta;
         pub const State = CSSStyleDeclaration.State;
         pub const implemented = CSSStyleDeclaration.implemented;
@@ -365,4 +366,7 @@ pub const CSSStyleDeclaration = struct {
             "call_removeProperty",
         };
     };
+
+    /// The views of kept objects above, each a kind of its own.
+    pub const kept_views = .{kept};
 };

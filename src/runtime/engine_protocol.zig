@@ -2341,6 +2341,9 @@ pub const InspectorClient = struct {
     /// on the agent's thread whenever the inspector describes an object.
     /// CDP clients make an element handle only for subtype "node".
     valueSubtype: ?*const fn (host: ?*anyopaque, instance: *Instance) ?[]const u8 = null,
+    /// The same of a platform object that has no instance (`keptInterface`),
+    /// by its interface's name.
+    interfaceSubtype: ?*const fn (host: ?*anyopaque, interface: []const u8) ?[]const u8 = null,
     /// The RemoteObject `description` of a platform object valueSubtype
     /// named (descriptionForValueSubtype: a node's "div#id.class",
     /// "#document"), written into `buffer`; the bytes written, or null for
@@ -3648,13 +3651,25 @@ pub inline fn isArrayExoticObject(realm: Context, value: JSValue) bool {
 /// - `typed_array`: [[TypedArrayName]],
 /// - `array_buffer`: [[ArrayBufferData]], a SharedArrayBuffer's too,
 /// - `platform_object`: a platform object the engine alone keeps, with no
-///   instance for `convertToPlatformObject` to answer (an element's computed
-///   style, codegen's held_results.zig).
+///   instance for `convertToPlatformObject` to answer (an element's class
+///   list, codegen's held_results.zig): `keptInterface` says of which
+///   interface.
 /// `other` for an object with none of them (any other platform object, a
 /// function, an ordinary object) and for a value that is no object. Never
 /// runs script.
 pub inline fn objectKind(realm: Context, value: JSValue) ObjectKind {
     return impl.objectKind(realm, value);
+}
+
+/// The name of the interface that `value`, a platform object with no instance
+/// (codegen's held_results.zig), implements: "DOMTokenList" of an element's
+/// class list. STATIC. For a host that tells objects apart by their interface
+/// and finds no instance (`convertToPlatformObject`). The object's own brand
+/// answers, whichever realm made it: null for every other value, a Proxy of
+/// such an object and an object with its prototype among them. Never runs
+/// script.
+pub inline fn keptInterface(realm: Context, value: JSValue) ?[]const u8 {
+    return impl.keptInterface(realm, value);
 }
 
 /// `objectKind`'s answer, in BiDi's condition order.
@@ -5052,6 +5067,10 @@ pub const TracedSlot = struct {
     /// declares: kept by `name`. A child's place only (`traceChildChecked`,
     /// `traceEachOther`, `forgetTracedChild`), never a value's: a field
     /// that holds undefined holds nothing.
+    ///
+    /// With `same_object`: a child that has no need of its owner, which no
+    /// edge back keeps then - a controller's signal, which script may hold
+    /// long after the controller - and that no other object ever hands out.
     field: ?u8 = null,
 
     /// `traceChildFromWrappers` alone: the walk of the owner's tree names the

@@ -124,11 +124,11 @@ test "each read or call of an object's direct member, and of a kept child, is an
     defer fixture.stop();
     try fixture.expectOk(objects);
     inline for (direct_members) |body| {
-        const direct = try fixture.counter("direct_member_calls");
+        const direct = try fixture.answeredAtOnce();
         const entries = try fixture.bindingEntries();
         errdefer std.debug.print("member: {s}\n", .{body});
         try fixture.expectOk(comptime loopOf(body));
-        try testing.expectEqual(@as(i64, 100), try fixture.counter("direct_member_calls") - direct);
+        try testing.expectEqual(@as(i64, 100), try fixture.answeredAtOnce() - direct);
         try testing.expectEqual(@as(u64, 0), try fixture.bindingEntries() - entries);
     }
 }
@@ -192,11 +192,11 @@ test "a [SameObject] child is made and tied by the generic getter, once, and is 
     if (counts) try testing.expect(try fixture.counter("direct_member_calls") <= before + 1);
     for (0..3) |_| {
         try fixture.collect();
-        const direct = if (counts) try fixture.counter("direct_member_calls") else 0;
+        const direct = if (counts) try fixture.answeredAtOnce() else 0;
         try fixture.expectOk(
             \\fresh.signal.mark === 'signal' && el.classList.mark === 'classes' && el.childNodes.mark === 'kids' ? 'ok' : 'another object';
         );
-        if (counts) try testing.expectEqual(direct + 3, try fixture.counter("direct_member_calls"));
+        if (counts) try testing.expectEqual(direct + 3, try fixture.answeredAtOnce());
     }
 }
 
