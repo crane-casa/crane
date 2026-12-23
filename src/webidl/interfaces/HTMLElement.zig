@@ -1777,6 +1777,7 @@ pub const HTMLElement = struct {
     pub const direct_hidden = HTMLElementImpl.direct_hidden;
     pub const direct_set_hidden = HTMLElementImpl.direct_set_hidden;
     pub const direct_tabIndex = mixins.HTMLOrSVGOrMathMLElement.direct_tabIndex;
+    pub const direct_click = HTMLElementImpl.direct_click;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
