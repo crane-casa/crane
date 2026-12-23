@@ -134,7 +134,11 @@ test "a parent's selectors in one block are those that the parts would be, and s
         defer parts.deinit();
         try testing.expect(plain.same(node.actualList(), &parts));
         // It has names of its own, for as long as it is.
-        for (node.actualList().selectors) |*complex| for (complex.compound.simple_selectors) |simple| if (simple == .Class) try testing.expect(simple.Class.class_name.ptr != read.list.selectors[0].compound.simple_selectors.ptr);
+        const text_of_rule = @intFromPtr(read.room.text.ptr);
+        for (node.actualList().selectors) |*complex| for (complex.compound.simple_selectors) |simple| if (simple == .Class) {
+            const at = @intFromPtr(simple.Class.class_name.ptr);
+            try testing.expect(at < text_of_rule or at >= text_of_rule + read.room.text.len);
+        };
         compared += 1;
     }
     try testing.expect(compared > 500);
