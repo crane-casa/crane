@@ -142,12 +142,12 @@ fn treeIndexOf(instance: *runtime.Instance) ?*@import("dom").tree_ordered_map.Ma
     return &internal.tree_index;
 }
 
-/// dom.slot_helpers: `instance`'s first slots, or null for any other
-/// DocumentFragment.
-fn rootSlotsOf(instance: *runtime.Instance) ?*@import("dom").slot_helpers.RootSlots {
+/// dom.slot_helpers: what `instance` says of its tree's slots, or null for any
+/// other DocumentFragment.
+fn slotTreeOf(instance: *runtime.Instance) ?@import("dom").slot_helpers.SlotTree {
     if (instance.vtable != &ShadowRoot.vtable) return null;
     const internal = getInternal(instance) orelse return null;
-    return &internal.slots;
+    return .{ .slots = &internal.slots, .manual = internal.slot_assignment_mode == ._manual_, .host = internal.host };
 }
 
 /// dom.shadow_hosts: `instance`'s host is being torn down (Element.deinit).
@@ -204,7 +204,7 @@ pub fn installHooks() void {
     @import("dom").adopting_steps.install(&adoptingSteps);
     // domindex1: its tree scope's ID map.
     @import("dom").tree_ordered_map.installShadowRoot(&treeIndexOf);
-    @import("dom").slot_helpers.install(.{ .root_slots = &rootSlotsOf });
+    @import("dom").slot_helpers.install(.{ .slot_tree = &slotTreeOf });
     // A host removed from its tree while script held no wrapper of it is an
     // orphan nothing deinits, and so is its shadow root: the states no
     // deinit reached, at their Browser's end (dom.orphan_states).

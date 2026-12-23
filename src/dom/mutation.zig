@@ -294,6 +294,14 @@ const Around = struct {
         return node.document_word == @intFromPtr(document) and node.document_generation == runtime.SlabAllocator.generationOf(document);
     }
 
+    /// Whether something was made of the document that a change of a slot's assigned nodes can make stale
+    /// (shadow_dom_algorithms.stylesHearIn).
+    inline fn stylesHear(self: *const Around) bool {
+        const hears = self.seen.styles_read or self.seen.style_resources_seen or (if (self.counts) |counts| counts.version.layout_watch else false);
+        if (builtin.mode == .debug) if (self.document) |document| invariant.assert(hears == shadow_dom_algorithms.stylesHearIn(document), @src());
+        return hears;
+    }
+
     /// Debug: no step changed what this says and returned that it did not act.
     fn stands(self: *const Around) void {
         if (!node_steps.auditingNow()) return;
@@ -3481,7 +3489,7 @@ fn insertionSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around)
     // A child with nothing under it, that is no slot, of a parent that is no host and no slot: most of them, in a page with one
     // component somewhere.
     if (node.firstChild() == null and !shadow_dom_algorithms.slotStepsApply(node, parent)) return;
-    shadow_dom_algorithms.runInsertionSlotSteps(parent.allocator(), node, parent) catch |err| {
+    shadow_dom_algorithms.runInsertionSlotSteps(parent.allocator(), node, parent, around.stylesHear()) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after insertion failed: {}", .{err});
     };
 }
@@ -3495,7 +3503,7 @@ fn removingSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around) 
     // A child with nothing under it, that is no slot, of a parent that is no host and no slot: most of them, in a page with one
     // component somewhere.
     if (node.firstChild() == null and !shadow_dom_algorithms.slotStepsApply(node, parent)) return;
-    shadow_dom_algorithms.runRemovingSlotSteps(parent.allocator(), node, parent) catch |err| {
+    shadow_dom_algorithms.runRemovingSlotSteps(parent.allocator(), node, parent, around.stylesHear()) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after removal failed: {}", .{err});
     };
 }

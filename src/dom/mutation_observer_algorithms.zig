@@ -292,9 +292,8 @@ fn forgetObserverIn(observer: *runtime.Instance, agent: *MutationObserverAgent) 
 /// DOM "signal a slot change", for `slot` (an HTMLSlotElement).
 ///
 /// Spec: https://dom.spec.whatwg.org/#signal-a-slot-change
-pub fn signalSlotChange(slot: *runtime.Instance) void {
-    const node = @import("instance_bridge.zig").getNodeBase(@ptrCast(slot)) orelse return;
-    const state = slot_helpers.ownSlotState(node) orelse return;
+pub fn signalSlotChange(node: *NodeBase, state: *slot_helpers.SlotState) void {
+    const slot = node.registeredInstance() orelse return;
     const agent = agentOf(slot.ctx) orelse return;
     // Step 1: "Append slot to slot's relevant agent's signal slots." A set:
     // a slot already in it keeps its place.

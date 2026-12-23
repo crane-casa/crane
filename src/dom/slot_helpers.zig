@@ -206,6 +206,12 @@ pub const Slots = struct {
     }
 };
 
+/// A slot and its state, which whoever found the one has read.
+pub const Named = struct {
+    slot: *NodeBase,
+    state: *SlotState,
+};
+
 /// The slots of a shadow tree whose slot assignment is "named" that "find a
 /// slot" (DOM 4.2.2.3, step 6) can answer: the first of each name in tree
 /// order, found by the name's number. Beside a slot stands how many more have
@@ -272,8 +278,8 @@ pub const RootSlots = struct {
         return if (self.made()) |index| index.len else 0;
     }
 
-    /// The first slot named `name` in tree order, or null for none.
-    pub fn find(self: *const RootSlots, name: ValueId) error{Unknown}!?*NodeBase {
+    /// The first slot named `name` in tree order, with its state, or null for none.
+    pub fn find(self: *const RootSlots, name: ValueId) error{Unknown}!?Named {
         const index = self.index orelse return null;
         if (index == unmade) return error.Unknown;
         var next = if (index.many.len == 0) index.few else index.many[placeOf(index.many.len, name)];
@@ -281,7 +287,7 @@ pub const RootSlots = struct {
             looks.one();
             const slot = ref.get() orelse return error.Unknown;
             const state = ownSlotState(slot) orelse return error.Unknown;
-            if (state.name == name) return slot;
+            if (state.name == name) return .{ .slot = slot, .state = state };
             next = state.next_first;
         }
         return null;
@@ -394,8 +400,18 @@ pub const looks = if (builtin.is_test) struct {
 pub const Implementation = struct {
     /// A slot's state, null for any other instance.
     slot_state: ?*const fn (slot: *runtime.Instance) ?*SlotState = null,
-    /// A shadow root's first slots, null for any other instance.
-    root_slots: ?*const fn (shadow: *runtime.Instance) ?*RootSlots = null,
+    /// What a shadow root says of its tree's slots, null for any other instance.
+    slot_tree: ?*const fn (shadow: *runtime.Instance) ?SlotTree = null,
+};
+
+/// What the slot algorithms ask a shadow root, all read at once: every child its host gains or loses asks it.
+pub const SlotTree = struct {
+    /// The first slots of its tree.
+    slots: *RootSlots,
+    /// Whether its slot assignment is "manual" (DOM 4.8), and else "named".
+    manual: bool,
+    /// Its host; null for one whose host is gone (dom.shadow_hosts).
+    host: ?*runtime.Instance,
 };
 
 /// Process-wide, written once at start-up (process_start.zig).
@@ -407,7 +423,7 @@ var implementation: Hook(Implementation) = .init(.{});
 pub fn install(impl: Implementation) void {
     var both = implementation.get();
     if (impl.slot_state) |step| both.slot_state = step;
-    if (impl.root_slots) |step| both.root_slots = step;
+    if (impl.slot_tree) |step| both.slot_tree = step;
     implementation.install(both);
 }
 
@@ -508,10 +524,10 @@ pub fn ownSlotState(node: *NodeBase) ?*SlotState {
     return step(instance);
 }
 
-/// `shadow`'s first slots, or null for a node that is no shadow root.
-pub fn rootSlots(shadow: *NodeBase) ?*RootSlots {
+/// What `shadow` says of its tree's slots, or null for a node that is no shadow root.
+pub fn slotTree(shadow: *NodeBase) ?SlotTree {
     const instance = instanceOf(shadow) orelse return null;
-    const step = implementation.get().root_slots orelse return null;
+    const step = implementation.get().slot_tree orelse return null;
     return step(instance);
 }
 
@@ -530,11 +546,11 @@ test "each of the two owners installs its own function and leaves the other's" {
         fn slotStateOf(_: *runtime.Instance) ?*SlotState {
             return null;
         }
-        fn rootSlotsOf(_: *runtime.Instance) ?*RootSlots {
+        fn slotTreeOf(_: *runtime.Instance) ?SlotTree {
             return null;
         }
     };
     install(.{ .slot_state = &Test.slotStateOf });
-    install(.{ .root_slots = &Test.rootSlotsOf });
-    try std.testing.expect(implementation.get().slot_state == &Test.slotStateOf and implementation.get().root_slots == &Test.rootSlotsOf);
+    install(.{ .slot_tree = &Test.slotTreeOf });
+    try std.testing.expect(implementation.get().slot_state == &Test.slotStateOf and implementation.get().slot_tree == &Test.slotTreeOf);
 }
