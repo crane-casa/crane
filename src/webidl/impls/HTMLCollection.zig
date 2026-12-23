@@ -351,7 +351,10 @@ fn fill(internal: *InternalState, node: *NodeBase) bool {
         .nothing => {},
         .children => {
             var child = node.firstChild();
-            while (child) |one| : (child = one.next_sibling) if (one.node_type == NodeBase.ELEMENT_NODE and !taken.take(one)) break;
+            while (child) |one| : (child = one.next_sibling) {
+                dom.work_counts.add(.children_walked);
+                if (one.node_type == NodeBase.ELEMENT_NODE and !taken.take(one)) break;
+            }
         },
         .every => dom.descendant_elements.forEach(node, &struct {
             taken: *Taken,
