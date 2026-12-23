@@ -223,17 +223,13 @@ fn isGeneric(fixture: *Fixture, what: []const u8, source: []const u8) !bool {
     return made == 0;
 }
 
-/// Each in a page of its own: the document keeps the fact.
+/// Each in a page of its own: the document keeps the fact. (A custom element's own attribute is written directly, observed or
+/// not: evt657_r14_observed_attribute_test.zig.)
 const generic_documents = [_]Generic{
     .{
         .what = "an observer in the document",
         .setup = "globalThis.watch = new MutationObserver(() => {}); watch.observe(doc, { attributes: true, subtree: true, attributeOldValue: true });",
         .write = "el.id = 'o' + i; const [r] = watch.takeRecords(); if (r.target === el && r.attributeName === 'id' && r.oldValue === (i ? 'o' + (i - 1) : 'a')) k++;",
-    },
-    .{
-        .what = "a custom element",
-        .setup = "globalThis.heard = []; customElements.define('x-e', class extends HTMLElement { static observedAttributes = ['id', 'title', 'data-x']; attributeChangedCallback(...a) { heard.push(a.join()); } }); globalThis.custom = doc.createElement('x-e'); doc.body.append(custom);",
-        .write = "heard.length = 0; custom.id = 'i'; custom.setAttribute('data-x', 'x'); custom.title = 't'; custom.removeAttribute('data-x'); custom.removeAttribute('id'); custom.removeAttribute('title'); if (heard.join(' ') === 'id,,i, data-x,,x, title,,t, data-x,x,, id,i,, title,t,,') k++;",
     },
     .{
         .what = "an observer of the element's children's names",

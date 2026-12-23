@@ -119,6 +119,8 @@ const generic_documents = [_]Generic{
         .what = "a custom element that hears of its class",
         .setup = "globalThis.heard = []; customElements.define('x-c', class extends HTMLElement { static observedAttributes = ['class']; attributeChangedCallback(n, a, b) { heard.push(n, a, b); } }); globalThis.custom = doc.createElement('x-c');",
         .change = "heard.length = 0; custom.classList.add('on'); custom.classList.remove('on'); custom.removeAttribute('class'); if (heard.join() === 'class,,on,class,on,,class,,') k++;",
+        // Each is told to the element alone, at the write's exit.
+        .direct = 3,
     },
     .{
         .what = "the class attribute's node, which script has",
