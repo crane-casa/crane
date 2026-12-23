@@ -72,3 +72,84 @@ test "the States of nodes made one after another lie beside each other, with not
         try testing.expect(beside >= nodes.len - 1 - (nodes.len / slots + 1));
     }
 }
+
+test "the two parts of a span's blocks lie inside it and never on one another, in every class, and each says where the other is" {
+    const Classes = heap.classes.Classes;
+    const span: usize = 7 * heap.span_bytes;
+    for (0..Classes.count) |class| {
+        const block = Classes.bytes(class);
+        // The smallest block a node can have: its Instance's place, and one byte.
+        if (block <= heap.node_head_bytes) continue;
+        const parts: heap.NodeParts = .of(block);
+        const slots = heap.span_bytes / block;
+        try testing.expectEqual(block - heap.node_head_bytes, parts.apart());
+        try testing.expect(parts.statesAt() >= slots * heap.node_head_bytes and parts.statesAt() + slots * parts.apart() <= heap.span_bytes);
+        try testing.expectEqual(@as(usize, 0), parts.statesAt() % heap.classes.natural_alignment);
+        for (0..slots) |slot| {
+            const state = stateAt(parts, span + slot * heap.node_head_bytes);
+            try testing.expectEqual(span + parts.statesAt() + slot * parts.apart(), state);
+            try testing.expectEqual(slot, parts.slotOfState(slots, state - span).?);
+            try testing.expectEqual(null, parts.slotOfState(slots, state - span + 8));
+        }
+        // Not among the Instances, nor past the last.
+        try testing.expectEqual(null, parts.slotOfState(slots, 0));
+        try testing.expectEqual(null, parts.slotOfState(slots, parts.statesAt() + slots * parts.apart()));
+    }
+    // A node past the classes has its spans to itself.
+    const alone: heap.NodeParts = .ofState(3 * heap.span_bytes, 8);
+    try testing.expectEqual(span + heap.node_head_bytes, stateAt(alone, span));
+}
+
+/// `NodeParts.stateOf` of a place that is a number: nothing is read there.
+fn stateAt(parts: heap.NodeParts, place: usize) usize {
+    return @intFromPtr(parts.stateOf(@as(*align(16) const anyopaque, @ptrFromInt(place))));
+}
+
+test "the heap finds a node by its place and by its State, and by no other address" {
+    const State = NodeState(14);
+    var scope = runtime.BrowserScope.init(testing.allocator);
+    defer scope.deinit();
+    const engine = try scope.heapEngine();
+    engine.checks = .report;
+    var nodes: [200]*runtime.Instance = undefined;
+    for (&nodes) |*node| node.* = try State.make(&scope);
+    for (nodes) |node| {
+        try testing.expectEqual(@intFromPtr(node), @intFromPtr(engine.placeOfState(node.state).?));
+        try testing.expectEqual(null, engine.placeOfState(node));
+        try testing.expectEqual(null, engine.placeOfState(State.bytes(node)[16..]));
+        const place: *align(16) runtime.Instance = @alignCast(node);
+        try testing.expectEqual(@intFromPtr(node.state), @intFromPtr(heap.nodeStateAt(State, place)));
+    }
+    engine.beginTask();
+    // A State's address is no node's place, whichever slot it would be the place of.
+    for (nodes[0..64]) |node| {
+        engine.nodeFrees().free(@ptrCast(node.state), @sizeOf(State), @alignOf(State));
+        try testing.expectEqual(@as(?heap.Violation, .invalid_free), engine.takeViolation());
+    }
+    for (nodes) |node| {
+        const state = State.bytes(node);
+        State.free(node);
+        try testing.expect(engine.isQuarantined(node) and engine.isQuarantined(state) and !engine.isQuarantined(state[8..]));
+    }
+    engine.endTask();
+    try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
+}
+
+test "each node's State is its own: what is written into one is in no other's, nor in an Instance" {
+    inline for (sizes) |words| {
+        const State = NodeState(words);
+        var scope = runtime.BrowserScope.init(testing.allocator);
+        defer scope.deinit();
+        var nodes: [300]*runtime.Instance = undefined;
+        for (&nodes, 0..) |*node, i| {
+            node.* = try State.make(&scope);
+            @memset(State.bytes(node.*), @truncate(i));
+        }
+        for (nodes, 0..) |node, i| {
+            try testing.expect(std.mem.allEqual(u8, State.bytes(node), @truncate(i)));
+            try testing.expectEqual(&State.vtable, node.vtable);
+            try testing.expect(SlabAllocator.generationOf(node) != SlabAllocator.dead_generation);
+        }
+        for (nodes) |node| State.free(node);
+    }
+}

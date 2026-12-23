@@ -527,10 +527,13 @@ pub const Slice = struct {
             const wrapper = dead.ptr[at];
             // The one whose turn is `ahead` from now: a collection found them, and they were made long before it.
             if (at >= ahead) {
-                const next: [*]const u8 = @ptrCast(dead.ptr[at -% ahead].instance);
-                @prefetch(next, .{ .rw = .write });
-                @prefetch(next + 64, .{ .rw = .write });
-                @prefetch(next + runtime.heap.node_head_bytes + places.state_bytes - 1, .{ .rw = .write });
+                const next = &dead.ptr[at -% ahead];
+                @prefetch(next.instance, .{ .rw = .write });
+                // Its State, which lies elsewhere (heap.NodeParts).
+                const state = @as([*]const u8, @ptrCast(next.target)) - node_base.offset_in_state;
+                @prefetch(state, .{ .rw = .write });
+                @prefetch(state + 64, .{ .rw = .write });
+                @prefetch(state + places.state_bytes - 1, .{ .rw = .write });
             }
             if (!SlabAllocator.standsWith(wrapper.instance, wrapper.generation, wrapper_gone)) break;
             const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
@@ -545,10 +548,16 @@ pub const Slice = struct {
                 invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0 and self.holdsNothing(node, plain), @src());
                 invariant.assert(releaseContent(node, plain, self.scope) == 0, @src());
             }
-            if (comptime known) keeper.keepOf(@sizeOf(Most.State), @alignCast(wrapper.instance)) else keeper.keep(@alignCast(wrapper.instance));
+            if (comptime known) keeper.keepOf(@sizeOf(Most.State), @alignCast(wrapper.instance), stateOfMost(node)) else keeper.keep(@alignCast(wrapper.instance));
             left = at;
         }
         return dead.len - left;
+    }
+
+    /// The State of `node`, one of `Most`'s (node_base.ofState, the other way).
+    inline fn stateOfMost(node: *NodeBase) *align(8) [@sizeOf(Most.State)]u8 {
+        comptime std.debug.assert(node_base.offset_in_state % 8 == 0);
+        return @ptrCast(@as([*]align(8) [8]u8, @ptrCast(node)) - node_base.offset_in_state / 8);
     }
 
     /// The word `at` bytes from `node`, in its State.

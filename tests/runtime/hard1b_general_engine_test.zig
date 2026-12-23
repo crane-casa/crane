@@ -763,7 +763,7 @@ test "M8-2b: decommitBitmapPages preserves active State spans whose bucket index
     // stay committed while live (on Linux MADV_DONTNEED immediately zeroes a
     // decommitted bitmap page, turning live slots into `.free` -> double_free).
     const colliding_bytes = (heap.GeneralClasses.count + 1) * 16;
-    // A node's block has its Instance before the State.
+    // A node's block has its Instance beside the State.
     const node_state = colliding_bytes - heap.node_head_bytes;
     engine.setNow(1_000);
     const obj_blk = try engine.alloc(.objects, colliding_bytes, 8, null, @returnAddress());

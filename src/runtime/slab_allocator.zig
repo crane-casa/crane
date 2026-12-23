@@ -21,8 +21,8 @@
 //! inaccessible: reading a freed slot's generation is a LEGAL read
 //! (`generationOf`), and a decommitted slot reads generation 0, dead.
 //!
-//! A NODE's slot is the head of its one block, its State right after it
-//! (heap.node_head_bytes): what is said of a slot here holds for it, but for
+//! A NODE's slot is one part of its one block, and its State the other
+//! (heap.NodeParts): what is said of a slot here holds for it, but for
 //! the bug-finding heap, which makes an emptied span of nodes inaccessible,
 //! and is asked first in a build that has one (`Slot.loadStamp`).
 //!
@@ -257,16 +257,17 @@ pub const SlabAllocator = struct {
         if (builtin.mode == .debug) invariant.assert(isNode(node.vtable) and node.vtable.state_size == state_size, @src());
         const slot: *Slot = @ptrCast(node);
         slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
-        const block: [*]align(16) u8 = @ptrCast(node);
-        engine_of_it.restNode(block[0 .. heap.node_head_bytes + state_size]);
+        const state: [*]align(16) u8 = @ptrCast(@alignCast(node.state));
+        engine_of_it.restNode(@ptrCast(node), state[0..state_size]);
     }
 
-    /// `rest` for a State whose size is known when Crane is compiled, in a heap that `freesToZero`.
-    pub inline fn restZero(node: *align(16) Instance, engine_of_it: *heap.Engine, comptime state_size: usize) void {
-        if (builtin.mode == .debug) invariant.assert(isNode(node.vtable) and node.vtable.state_size == state_size, @src());
+    /// `rest` for a State whose size is known when Crane is compiled, in a heap that `freesToZero`. `state`: `node`'s, which
+    /// the caller has at hand; its alignment is not asked for ten stores that do without.
+    pub inline fn restZero(node: *align(16) Instance, engine_of_it: *heap.Engine, comptime state_size: usize, state: *align(8) [state_size]u8) void {
+        if (builtin.mode == .debug) invariant.assert(isNode(node.vtable) and node.vtable.state_size == state_size and @intFromPtr(state) == @intFromPtr(node.state), @src());
         const slot: *Slot = @ptrCast(node);
         slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
-        engine_of_it.restZero(heap.node_head_bytes + state_size, @ptrCast(node));
+        engine_of_it.restZero(state_size, @ptrCast(node), state);
     }
 
     /// `rest` for an object that is no node: its slot, and its State's block
@@ -321,28 +322,27 @@ pub const SlabAllocator = struct {
 
     /// `node`, which rested, is a node of `vtable` from here, whose State is a
     /// `StateType`: zeroed, and under a generation no earlier occupant of its
-    /// address carried, as `allocWithState` makes one.
-    pub inline fn issueAgain(self: *SlabAllocator, node: *align(16) Instance, vtable: *const VTable, comptime StateType: type) void {
+    /// address carried, as `allocWithState` makes one. Its `ctx` is the caller's
+    /// to set, and null until then. `reads_zero`: its heap `freesToZero`, which
+    /// is asked once for all that rest there.
+    pub inline fn issueAgain(self: *SlabAllocator, node: *align(16) Instance, vtable: *const VTable, comptime StateType: type, reads_zero: bool) void {
         comptime std.debug.assert(@import("lifetime.zig").countedOf(StateType) != null);
         if (builtin.mode == .debug) invariant.assert(isResting(node) and isNode(vtable) and vtable.state_size == @sizeOf(StateType), @src());
-        const block: [*]align(16) u8 = @ptrCast(node);
-        heap.Engine.of(browser_heap.heapOf(node)).wakeNode(comptime heap.node_head_bytes + @sizeOf(StateType), block);
+        const state = heap.nodeStateAt(StateType, node);
+        heap.Engine.wakeNode(@sizeOf(StateType), @ptrCast(node), state, reads_zero);
         const slot: *Slot = @ptrCast(node);
         const generation = @atomicRmw(u64, &self.next_generation, .Add, 1, .monotonic);
         slot.storeStamp(generation & generation_mask);
-        node.* = .{
-            .vtable = vtable,
-            .state = @ptrCast(@alignCast(block + heap.node_head_bytes)),
-            .ctx = undefined, // Caller will set this
-        };
+        node.vtable = vtable;
+        node.state = @ptrCast(state);
     }
 
     /// `node`, a node of `vtable` which rested, waits for no other: it is as
     /// `markTornDown` leaves one, for `freeTornDown`.
     pub fn endRest(node: *align(16) Instance, vtable: *const VTable) void {
         invariant.assert(isResting(node), @src());
-        const block: [*]align(16) u8 = @ptrCast(node);
-        node.* = .{ .vtable = vtable, .state = @ptrCast(@alignCast(block + heap.node_head_bytes)), .ctx = undefined };
+        const state = heap.NodeParts.ofState(vtable.state_size, vtable.state_align).stateOf(node);
+        node.* = .{ .vtable = vtable, .state = @ptrCast(state), .ctx = undefined };
         markTornDown(node);
     }
 
