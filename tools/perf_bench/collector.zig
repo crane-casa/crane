@@ -511,6 +511,11 @@ pub const Collector = struct {
         if (heldOf(done, self.held_run, marked orelse self.peak_run)) |held| {
             r.memory.?.held = .{ .end = held.end, .peak = held.peak, .settled = held.end, .collected = if (self.last_collected != null) held.end else null };
         }
+        // What the whole launch retired, marks or none: where a collection
+        // lands inside one row's marks in some launches and between two rows
+        // in the others, this stands still (cost.zig, GitHub #783).
+        if (done.launchInstructions() > 0)
+            r.counters = try self.arena.dupe(journal.Counter, &.{.{ .name = journal.launch_instructions, .value = @floatFromInt(done.launchInstructions()) }});
         try self.records.append(self.arena, r);
     }
 
@@ -914,6 +919,28 @@ test "the most the processes can hold is read at every mark the footprint is rea
     try testing.expectEqualStrings("page.attributes", records[2].workload);
     try testing.expectEqual(@as(u64, 190), records[2].memory.?.held.?.end);
     try testing.expectEqual(@as(u64, 460), records[2].memory.?.held.?.peak);
+}
+
+test "a timed page's own row carries what its whole launch retired, where the host counts it (GitHub #783)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var c: Collector = .{ .arena = a, .base = test_base, .page = .{ .page = "p.html", .kind = .timed, .workloads = &.{"dom.a"} } };
+    try c.onMark(.{ .type = "loaded", .load_ms = 20 }, 300, &fakeReading(9, 100, 100));
+    try c.onMark(.{ .type = "begin", .workload = "dom.a" }, 310, &fakeReading(9, 200, 100));
+    try c.onMark(.{ .type = "end", .workload = "dom.a", .ops = 1, .wall_ms = &.{1.0} }, 330, &fakeReading(9, 300, 100));
+    // This one process counts its own; Linux's launch counters are added.
+    var done = fakeReading(9, 400, 100);
+    done.counted.instructions = 5;
+    try c.onMark(.{ .type = "done" }, 340, &done);
+    const records = try c.finish(.done);
+    try testing.expectEqual(@as(?u64, 300), records[0].instructions);
+    try testing.expectEqual(@as(usize, 0), records[0].counters.len);
+    try testing.expectEqual(@as(usize, 1), records[1].counters.len);
+    try testing.expectEqualStrings("launch_instructions", records[1].counters[0].name);
+    try testing.expectEqual(@as(f64, 1205), records[1].counters[0].value);
+    // It is no row of its own: the page's row is a memory row, as before.
+    try testing.expectEqual(@as(?u64, null), records[1].instructions);
 }
 
 test "the kernel's high-water mark: a workload's when its interval started at its begin mark, the launch's on the page's row ([ruling tools3-2])" {

@@ -224,6 +224,11 @@ pub const Memory = struct {
     held: ?Held = null,
 };
 
+/// The counter of a timed page's own row: the instructions its launch retired
+/// from its start to the page's done mark, every row's warm-up and all that
+/// lies between the rows included (GitHub #783).
+pub const launch_instructions = "launch_instructions";
+
 /// The footprint and, beside it, the resident pages it leaves out: those a
 /// process gave back with MADV_FREE_REUSABLE. The kernel takes such a page out
 /// of the footprint at once and does not count it again when it is written

@@ -279,6 +279,15 @@ pub const Reading = struct {
         return t;
     }
 
+    /// The instructions the set has retired since it was launched: each
+    /// process's own (macOS) or the launch's counters (Linux); 0 where the
+    /// host counts neither.
+    pub fn launchInstructions(r: *const Reading) u64 {
+        var t: u64 = r.counted.instructions;
+        for (r.all()) |u| t += u.instructions;
+        return t;
+    }
+
     /// The most the set can hold: its footprint and the reusable pages beside
     /// it. What it does hold lies between the two: a reusable page is either
     /// free, and the system's to take, or in use again and not counted. Null

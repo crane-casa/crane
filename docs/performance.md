@@ -2160,8 +2160,9 @@ drained Mac: it runs as a `job` beside the builds.
   with 79% of the gap on the worker threads (lesson
   testing-a-bimodal-instruction-row-is-a-gc-landing-in-the-timed-loop.md). Since lane train2 ([ruling
   train2-3], 2026-12-21) the label also reads a collection ON the main thread, which the off-main share
-  cannot see: on exactly one level's launches, the footprint fell inside the marks (`footprint_end` below
-  `footprint_start` in every launch of that level and none of the other's), or the page faults jumped
+  cannot see: on exactly one level's launches, the footprint fell inside the marks (`footprint_end` under
+  `footprint_start` by a tenth of it and 4 MB, in every launch of that level and none of the other's: a
+  launch's footprint moves by a megabyte with no collection, [#783](https://github.com/crane-casa/crane/issues/783)), or the page faults jumped
   (every launch of that level at least twice, and 100 more than, every launch of the other's). That reads
   `OVER - SEPARATE LEVELS WITH THE GC PLACEMENT SIGNATURE, ON THE MAIN THREAD`, naming which shows it. In
   lane sel667's round 1, `style.geometry-read-atomic-insert`'s high launches took 1,405-1,495 page faults
@@ -2169,7 +2170,10 @@ drained Mac: it runs as a `job` beside the builds.
   no low one (lesson
   testing-a-level-against-level-clearance-compares-only-the-launches-that-share-a-level.md). It applies too
   to a row that is over because its tip median is on a level no base launch reached. Like the off-main
-  label, it is evidence and never a clearing;
+  label, it is evidence and never a clearing. Under each label stands `the page's whole launch`: what the
+  launches retired from their start to the page's end, on both sides (the counter `launch_instructions` of
+  the page's own row). A collection that some launches have inside the row's marks and others between two
+  rows leaves that count where it was, and a change that costs more moves it;
 - every cost report now ends with a `SPREAD` line: the mean and median |tip / base - 1| of each figure over
   the headline's rows, an A/A's reading.
 

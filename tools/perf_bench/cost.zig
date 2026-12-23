@@ -396,10 +396,24 @@ pub fn fisherTwoSided(a: u32, b: u32, c: u32, d: u32) f64 {
     return @min(sum, 1);
 }
 
+/// The least a footprint loses between a row's marks for a collection to have
+/// freed it: a tenth of what stood at the first mark, and 4 MiB. A launch's
+/// footprint also moves by a few hundred kilobytes, or one megabyte, with no
+/// collection at all: in one low launch of nine `style.geometry-read-has-append-
+/// 3000` read 38.7 MiB and then 37.9, and that dip hid the 43 to 51 MiB that a
+/// collection freed inside the marks of every high one (GitHub #783).
+pub const fall_min_share = 0.1;
+pub const fall_min_bytes = 4 << 20;
+
+fn footprintFell(m: journal.Memory) bool {
+    const lost = m.footprint_start -| m.footprint_end;
+    return lost >= fall_min_bytes and f64Of(lost) >= fall_min_share * f64Of(m.footprint_start);
+}
+
 /// What one launch's record shows of a collection inside its marks: its
 /// instructions, whether its footprint fell between the workload's first
-/// and last marks (`footprint_end` below `footprint_start`; null with no
-/// memory figure), and its `page_faults` counter (null without it).
+/// and last marks (`footprintFell`; null with no memory figure), and its
+/// `page_faults` counter (null without it).
 pub const LaunchMarks = struct {
     instructions: f64,
     fell: ?bool = null,
@@ -424,6 +438,9 @@ pub const SideRuns = struct {
     /// collection on the main thread inside the marks (`mainThreadPlacement`,
     /// lane train2).
     marks: std.ArrayList(LaunchMarks) = .empty,
+    /// A page's own row: what each whole launch retired (journal.zig
+    /// `launch_instructions`).
+    launch_instructions: std.ArrayList(f64) = .empty,
 
     pub fn of(s: *const SideRuns, m: Measure) []const f64 {
         return s.values[@backingInt(m)].items;
@@ -612,6 +629,9 @@ pub fn passOfEngines(arena: Allocator, records: []const journal.Record, tip_engi
         if (try figureOf(arena, r, .collected) != null) {
             if (readAfterNotice(r)) side.collected_notice += 1 else side.collected_plain += 1;
         }
+        for (r.counters) |c| if (std.mem.eql(u8, c.name, journal.launch_instructions)) {
+            try side.launch_instructions.append(arena, c.value);
+        };
         if (r.instructions) |all| for (r.counters) |c| {
             if (!std.mem.eql(u8, c.name, "main_thread_instructions")) continue;
             if (c.value >= 0 and c.value <= f64Of(all)) try side.instr_off_main.append(arena, .{ f64Of(all), f64Of(all) - c.value });
@@ -619,7 +639,7 @@ pub fn passOfEngines(arena: Allocator, records: []const journal.Record, tip_engi
         };
         if (r.instructions) |all| {
             var lm: LaunchMarks = .{ .instructions = f64Of(all) };
-            if (r.memory) |mem| lm.fell = mem.footprint_end < mem.footprint_start;
+            if (r.memory) |mem| lm.fell = footprintFell(mem);
             for (r.counters) |c| if (std.mem.eql(u8, c.name, "page_faults")) {
                 lm.faults = c.value;
                 break;
@@ -1612,10 +1632,14 @@ pub fn mainThreadPlacement(row: *const Row, l: Joint.Levels) ?MainThreadPlacemen
 /// ruling to read): where the levels' gap was spent - off the main thread (a
 /// concurrent major collection), or on it, where the records show a
 /// collection's footprint or page faults on exactly one level (lane train2).
-fn writeSeparateLevels(w: W, gpa: Allocator, row: *const Row, m: Measure, r: Reading) !void {
+fn writeSeparateLevels(w: W, gpa: Allocator, pass: *const Pass, row: *const Row, m: Measure, r: Reading) !void {
     if (m != .instructions) return;
     const l = r.levels orelse return;
     if (l.shared() and tipMedianShared(l)) return;
+    // Under whichever label it gets: a collection that some launches have
+    // inside this row's marks and the others between two rows leaves the whole
+    // launch's count where it was, and a change that costs more does not.
+    defer writeWholeLaunch(w, gpa, pass, row) catch {};
     const counts = "tip {d} low / {d} high, base {d} low / {d} high, the chance of these shares from one coin {d:.3}";
     const args = .{ l.tip_low, l.tip_high, l.base_low, l.base_high, l.share_chance };
     const placement = try gcPlacement(gpa, row, l);
@@ -1641,6 +1665,21 @@ fn writeSeparateLevels(w: W, gpa: Allocator, row: *const Row, m: Measure, r: Rea
         try w.print("      OVER - SEPARATE LEVELS: {d:.1} M ({d:.0}%) of the levels' gap is off the main thread (the gap {d:.1} M), no GC placement signature; ", .{ g.off_main_gap / 1e6, g.off_main_share * 100, g.gap / 1e6 });
         try w.print(counts, args);
         try w.writeAll("\n");
+    }
+}
+
+/// What the whole launches of `row`'s page retired, on each side (GitHub
+/// #783); nothing for a journal without the count.
+fn writeWholeLaunch(w: W, gpa: Allocator, pass: *const Pass, row: *const Row) !void {
+    for (pass.rows) |*page| {
+        if (!std.mem.eql(u8, page.page, row.page)) continue;
+        const tip = page.tip.launch_instructions.items;
+        const base = page.base.launch_instructions.items;
+        if (tip.len == 0 or base.len == 0) continue;
+        const t = (try stats.median(gpa, tip)) orelse return;
+        const b = (try stats.median(gpa, base)) orelse return;
+        try w.print("      the page's whole launch: {d:.4} (tip {d:.2} G, {d:.2} to {d:.2} | base {d:.2} G, {d:.2} to {d:.2})\n", .{ t / b, t / 1e9, std.mem.min(f64, tip) / 1e9, std.mem.max(f64, tip) / 1e9, b / 1e9, std.mem.min(f64, base) / 1e9, std.mem.max(f64, base) / 1e9 });
+        return;
     }
 }
 
@@ -1813,7 +1852,7 @@ pub fn write(w: W, gpa: Allocator, default: *const Pass, memory: ?*const Pass, o
                     if (m == .time) summary.time_over += 1 else summary.instructions_over += 1;
                     try writeSpeedFinding(w, gpa, row, m, r);
                     try writeTipMedianOff(w, r);
-                    try writeSeparateLevels(w, gpa, row, m, r);
+                    try writeSeparateLevels(w, gpa, default, row, m, r);
                 }
             };
         }
@@ -3832,6 +3871,69 @@ test "train2: the GC placement signature reads a main-thread collection - lane s
     bare.tip.marks = .empty;
     bare.base.marks = .empty;
     try testing.expect(mainThreadPlacement(&bare, la) == null);
+}
+
+test "a collection inside the marks shows as a real fall of the footprint: a dip of a megabyte in another launch does not hide it, and one of a few hundred kilobytes shows nothing (GitHub #783)" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    // The row's fourteen records of a pair on Linux (tip 4f08e8691 against
+    // 6386e2708). Five of the tip's launches are high, 811 to 878 M, and a
+    // collection frees 43 to 51 MiB between their marks; of its two low ones
+    // one goes from 38.7 to 37.9 MiB. The base's seven are low and rise.
+    var records: std.ArrayList(journal.Record) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, @embedFile("testdata/has-append-3000-4f08e8691-main-thread.jsonl"), '\n');
+    while (lines.next()) |line| try records.append(a, try journal.parseLine(a, line));
+    const row_records = records.items.len;
+    try testing.expectEqual(@as(usize, 14), row_records);
+    const pass = try passOf(a, records.items);
+    const row = pass.row("style.geometry-read-has-append-3000").?;
+    const levels = (try reading(a, row, .instructions)).?.levels.?;
+    const mt = mainThreadPlacement(row, levels).?;
+    try testing.expect(mt.high and mt.footprint_fell);
+    try testing.expectEqual(@as(u32, 5), mt.on);
+    try testing.expectEqual(@as(u32, 9), mt.off);
+    var out: Io.Writer.Allocating = .init(a);
+    _ = try write(&out.writer, a, &pass, null, .{ .judge_time = false });
+    try testing.expect(std.mem.indexOf(u8, out.written(), "ON THE MAIN THREAD: the footprint fell inside the marks in every launch on the high level (5) and in none of the 9 on the other") != null);
+    // Journals from before the whole launch's count say nothing of it.
+    try testing.expect(std.mem.indexOf(u8, out.written(), "whole launch") == null);
+
+    // With it, the line that settles the question: the page retired the same
+    // on both sides, wherever the collection landed (122.3 to 124.4 G).
+    const whole = [2][7]f64{ .{ 122.3, 123.1, 124.0, 123.4, 124.4, 123.2, 123.0 }, .{ 122.5, 123.0, 123.3, 123.9, 124.1, 122.9, 123.6 } };
+    try records.ensureUnusedCapacity(a, row_records);
+    for (records.items[0..row_records]) |r| {
+        var page = r;
+        page.workload = "page.style";
+        page.kind = .idle;
+        page.instructions = null;
+        page.counters = try a.dupe(journal.Counter, &.{.{ .name = "launch_instructions", .value = whole[if (r.engine.name == .crane) 0 else 1][r.run] * 1e9 }});
+        records.appendAssumeCapacity(page);
+    }
+    const counted = try passOf(a, records.items);
+    var out2: Io.Writer.Allocating = .init(a);
+    _ = try write(&out2.writer, a, &counted, null, .{ .judge_time = false });
+    try testing.expect(std.mem.indexOf(u8, out2.written(), "      the page's whole launch: 0.9992 (tip 123.20 G, 122.30 to 124.40 | base 123.30 G, 122.50 to 124.10)\n") != null);
+
+    // The high launches lose 300 KiB between the marks and the others nothing:
+    // no collection did that, and nothing is said of one.
+    for (records.items[0..row_records]) |*r| {
+        const m = &r.memory.?;
+        m.footprint_end = m.footprint_start;
+        if (r.instructions.? > 800_000_000) m.footprint_end -= 300 << 10;
+        for (r.counters) |c| if (std.mem.eql(u8, c.name, "page_faults")) {
+            r.counters = &.{};
+            break;
+        };
+    }
+    const dips = try passOf(a, records.items);
+    const dip_row = dips.row("style.geometry-read-has-append-3000").?;
+    try testing.expect(mainThreadPlacement(dip_row, (try reading(a, dip_row, .instructions)).?.levels.?) == null);
+    // Four megabytes, and a tenth of what stood there: both, or it is none.
+    try testing.expect(!footprintFell(.{ .footprint_start = 100 * mib, .footprint_end = 95 * mib, .footprint_peak = 100 * mib, .resident_end = 1, .processes = 1 }));
+    try testing.expect(!footprintFell(.{ .footprint_start = 20 * mib, .footprint_end = 17 * mib, .footprint_peak = 20 * mib, .resident_end = 1, .processes = 1 }));
+    try testing.expect(footprintFell(.{ .footprint_start = 40 * mib, .footprint_end = 36 * mib, .footprint_peak = 40 * mib, .resident_end = 1, .processes = 1 }));
 }
 
 test "separate levels: no main-thread counter (a Mac record, an older journal) says nothing of placement, and a shared-level row is never labelled" {
