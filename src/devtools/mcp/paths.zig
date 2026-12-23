@@ -391,10 +391,7 @@ fn fileUrlPath(arena: Allocator, file_url: []const u8) Allocator.Error!FileUrl {
         else => return .{ .invalid = "Invalid URL" },
     };
     if (parsed.host) |host| {
-        const name = url.host_serializer.serializeHost(arena, host) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return .{ .invalid = "Invalid URL" },
-        };
+        const name = try url.host_serializer.serializeHost(arena, host);
         // Node names process.platform; the built-in platforms' names are
         // Node's ("darwin", "linux").
         if (name.len != 0) return .{ .invalid = try std.fmt.allocPrint(arena, "File URL host must be \"localhost\" or empty on {s}", .{platform.name}) };

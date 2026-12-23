@@ -1,219 +1,561 @@
 //! URL Record - In-Memory URL Representation
 //!
 //! WHATWG URL Standard: https://url.spec.whatwg.org/#url-representation
-//! Spec Reference: Lines 791-817
 //!
-//! A URL is a struct that represents a universal identifier. This is the
-//! in-memory representation of a parsed URL, also called a URL record.
+//! A URL is a struct that represents a universal identifier; a parsed one is also called a URL record.
 //!
-//! Memory Design:
-//! - Uses offset-based storage to avoid multiple allocations
-//! - All string components are stored in a single buffer
-//! - Offsets point into the buffer for each component
-//! - Reduces allocations and improves cache locality
+//! The record is the URL serialized (4.5 "URL serializing"), and where its components are in that text: each is a stretch of it, so a
+//! component is read, the URL is serialized and another URL is resolved against it by copying bytes, and all of it is one allocation.
+//! The browsers keep a URL so: Blink's KURL has string_ and parsed_ (platform/weborigin/kurl.h), WebKit's URL m_string and
+//! m_schemeEnd to m_queryEnd (wtf/URL.h), Gecko's nsStandardURL mSpec and its URLSegments (netwerk/base/nsStandardURL.h). It was a
+//! buffer of some of the components, a host of its own and a list of path segments each of its own: ten allocations to resolve
+//! '../x?y=z' (lane bind621, GitHub #829).
+//!
+//! A record does not change in place: what the setters' steps change is made anew of its pieces (`Pieces`).
 
 const std = @import("std");
-const infra = @import("infra");
 const Host = @import("host").Host;
+const longest_address = @import("host").longest_address;
 const Path = @import("path").Path;
 const BlobURLEntry = @import("blob_url").BlobURLEntry;
 
+/// The parts of a url that script reads: of a URL object (6.1), and by the same steps of HTML's Location, WorkerLocation and
+/// hyperlink elements.
+pub const Part = enum { href, origin, protocol, username, password, host, hostname, port, pathname, search, hash };
+
+/// Where the components are in the text.
+pub const Places = struct {
+    /// Past the scheme's ":".
+    after_scheme: u32,
+    /// Past the "//" of a url with a host: its username, if it has one, then its password. `after_scheme` with no host, as are the
+    /// next four.
+    authority: u32,
+    username_end: u32,
+    host: u32,
+    hostname_end: u32,
+    host_end: u32,
+    path: u32,
+    /// The "?" of its query, or the path's end.
+    query: u32,
+    /// The "#" of its fragment, or the text's end.
+    fragment: u32,
+
+    /// `part` of the url whose text is `href`, BORROWED from it. Its origin is `Origin`'s to say.
+    pub inline fn get(self: *const Places, href: []const u8, comptime part: Part) []const u8 {
+        return switch (part) {
+            // "Return the serialization of this's URL."
+            .href => href,
+            .origin => @compileError("an origin is not in every url's text"),
+            // "Return this's URL's scheme, followed by U+003A (:)."
+            .protocol => href[0..self.after_scheme],
+            .username => href[self.authority..self.username_end],
+            .password => if (self.username_end + 1 < self.host) href[self.username_end + 1 .. self.host - 1] else "",
+            // "If url's host is null, then return the empty string. If url's port is null, return url's host, serialized. Return url's
+            // host, serialized, followed by U+003A (:) and url's port, serialized."
+            .host => href[self.host..self.host_end],
+            .hostname => href[self.host..self.hostname_end],
+            // "If this's URL's port is null, then return the empty string. Return this's URL's port, serialized."
+            .port => if (self.hostname_end < self.host_end) href[self.hostname_end + 1 .. self.host_end] else "",
+            // "Return the result of URL path serializing this's URL."
+            .pathname => href[self.path..self.query],
+            // "If this's URL's query is either null or the empty string, then return the empty string. Return U+003F (?), followed by
+            // this's URL's query." A fragment's is the same with U+0023 (#).
+            .search => marked(href[self.query..self.fragment]),
+            .hash => marked(href[self.fragment..]),
+        };
+    }
+
+    fn marked(stretch: []const u8) []const u8 {
+        return if (stretch.len > 1) stretch else "";
+    }
+};
+
+/// The longest text `Places` can say the components of. The longest string of V8's, 2^29 code units, is longer when each of them is
+/// nine bytes, percent-encoded: such a url is not made.
+const longest_text = std.math.maxInt(u32);
+
+/// Whether a url's origin is what its text begins with, scheme, "://" and host; or an opaque one, "null"; or origin.zig's to say.
+pub const Origin = enum(u8) { beginning, none, elsewhere };
+
+/// What a record is made of. Every text is the caller's, and may be another record's.
+pub const Pieces = struct {
+    scheme: []const u8,
+    username: []const u8 = "",
+    password: []const u8 = "",
+    host: ?Host = null,
+    port: ?u16 = null,
+    path: Path,
+    /// Null, or a query, which can be empty; a fragment the same.
+    query: ?[]const u8 = null,
+    fragment: ?[]const u8 = null,
+};
+
+/// The beginning of a special url with a domain and no credentials.
+pub const Authority = struct { scheme: []const u8, domain: []const u8, port: ?u16 };
+
+/// Where a text stands: each place has a percent-encode set of its own.
+pub const Place = enum { segment, query, fragment };
+
+/// What follows the beginning of a special url: a list of segments, and a query and a fragment if it has them.
+pub const Rest = struct {
+    /// The path's first segments, as another url has them, then the others: the `i`th of those has a byte to percent-encode where bit i of
+    /// `encoded` is set.
+    before: []const []const u8,
+    after: []const []const u8 = &.{},
+    encoded: u32 = 0,
+    query: ?[]const u8 = null,
+    encodes_query: bool = false,
+    fragment: ?[]const u8 = null,
+    encodes_fragment: bool = false,
+};
+
 /// URL Record - In-memory representation of a parsed URL
 ///
-/// Spec: https://url.spec.whatwg.org/#url-representation (lines 791-817)
+/// Spec: https://url.spec.whatwg.org/#url-representation
 ///
-/// Components (spec lines 793-819):
-/// - scheme: ASCII string identifying URL type (initially empty)
-/// - username: ASCII string for authentication (initially empty)
-/// - password: ASCII string for authentication (initially empty)
-/// - host: null or a host (initially null)
-/// - port: null or 16-bit unsigned integer (initially null)
-/// - path: URL path (initially « » empty list)
-/// - query: null or ASCII string (initially null)
-/// - fragment: null or ASCII string (initially null)
-///
-/// Memory layout:
-/// - Single buffer holds all string components
-/// - Offsets/lengths point into buffer for each component
-/// - Host is stored separately (can be domain, IPv4, IPv6, opaque)
-/// - Path is stored separately (can be opaque or segments)
+/// Its components are read by the functions of their names, and `host`, `port` and `path`.
 pub const URLRecord = struct {
     pub const BlobEntry = BlobURLEntry;
 
-    /// Memory buffer holding all string components
-    buffer: []const u8,
-
-    /// Scheme offset/length (spec line 793)
-    scheme_start: u32,
-    scheme_len: u32,
-
-    /// Username offset/length (spec line 795)
-    username_start: u32,
-    username_len: u32,
-
-    /// Password offset/length (spec line 797)
-    password_start: u32,
-    password_len: u32,
-
-    /// Host (spec line 799) - null or domain/IPv4/IPv6/opaque/empty
+    /// The one allocation: the path's segments, each a stretch of `text`, and then the text. OWNED.
+    memory: []align(alignment) const u8,
+    /// The url, serialized, with its fragment.
+    text: []const u8,
+    at: Places,
+    /// A url's host is null or a host. A domain's name, and an opaque host's, is a stretch of `text`.
     host: ?Host,
-
-    /// Port (spec line 809) - null or 16-bit unsigned integer
+    /// A url's port is either null or a 16-bit unsigned integer.
     port: ?u16,
-
-    /// Path (spec line 811) - URL path (opaque or segments)
+    /// A url's path is a URL path: what is in it is a stretch of `text`.
     path: Path,
-
-    /// Query offset/length (spec line 815) - null if query_len == 0
-    query_start: u32,
-    query_len: u32,
-
-    /// Whether URL has a query component (even if empty)
-    has_query: bool = false,
-
-    /// Fragment offset/length (spec line 817) - null if fragment_len == 0
-    fragment_start: u32,
-    fragment_len: u32,
-
-    /// Whether URL has a fragment component (even if empty)
-    has_fragment: bool = false,
-
-    /// Blob URL entry (spec line 819) - null or a blob URL entry
+    /// Whether the url has a query, which can be empty; and a fragment.
+    has_query: bool,
+    has_fragment: bool,
+    /// Blob URL entry - null or a blob URL entry.
     /// Owned reference captured at parse; revocation only removes the
     /// store's mapping, not this reference's immutable payload or origin.
-    blob_url_entry: ?*BlobURLEntry,
+    blob_url_entry: ?*BlobURLEntry = null,
 
     allocator: std.mem.Allocator,
 
-    /// Get scheme string (spec line 793)
-    pub fn scheme(self: *const URLRecord) []const u8 {
-        return self.buffer[self.scheme_start .. self.scheme_start + self.scheme_len];
+    const Segment = []const u8;
+    const alignment = @alignOf(Segment);
+
+    /// The record of `of`: the steps of the URL serializer, which leave each component where it is.
+    pub fn make(allocator: std.mem.Allocator, of: Pieces) error{OutOfMemory}!URLRecord {
+        var address: [longest_address]u8 = undefined;
+        var digits: [5]u8 = undefined;
+        const host_text = if (of.host) |host| host.text(&address) else "";
+        const port_text = if (of.port) |port| decimal(&digits, port) else "";
+        const credentials = of.host != null and (of.username.len != 0 or of.password.len != 0);
+        // "If url's host is null, url does not have an opaque path, url's path's size is greater than 1, and url's path[0] is the
+        // empty string, then append U+002F (/) followed by U+002E (.) to output."
+        const segments: []const Segment = if (of.path == .segments) of.path.segments.items else &.{};
+        const marks_path = of.host == null and segments.len > 1 and segments[0].len == 0;
+
+        var length = of.scheme.len + ":".len;
+        if (of.host != null) length += "//".len + host_text.len;
+        if (credentials) length += of.username.len + (if (of.password.len != 0) ":".len + of.password.len else 0) + "@".len;
+        if (port_text.len != 0) length += ":".len + port_text.len;
+        if (marks_path) length += "/.".len;
+        switch (of.path) {
+            .opaque_path => |text| length += text.len,
+            .segments => for (segments) |segment| {
+                length += "/".len + segment.len;
+            },
+        }
+        if (of.query) |query_text| length += "?".len + query_text.len;
+        if (of.fragment) |fragment_text| length += "#".len + fragment_text.len;
+        if (length > longest_text) return error.OutOfMemory;
+
+        const list = segments.len * @sizeOf(Segment);
+        const memory = try allocator.alignedAlloc(u8, .fromByteUnits(alignment), list + length);
+        const text = memory[list..];
+        const placed: []Segment = @as([*]Segment, @ptrCast(memory.ptr))[0..segments.len];
+        var out: Writer = .{ .text = text };
+
+        out.put(of.scheme);
+        out.put(":");
+        const after_scheme = out.at;
+        if (of.host != null) out.put("//");
+        const authority = out.at;
+        if (credentials) out.put(of.username);
+        const username_end = out.at;
+        if (credentials) {
+            if (of.password.len != 0) {
+                out.put(":");
+                out.put(of.password);
+            }
+            out.put("@");
+        }
+        const host_at = out.at;
+        out.put(host_text);
+        const hostname_end = out.at;
+        if (port_text.len != 0) {
+            out.put(":");
+            out.put(port_text);
+        }
+        const host_end = out.at;
+        if (marks_path) out.put("/.");
+        const path_at = out.at;
+        const path: Path = switch (of.path) {
+            .opaque_path => |opaque_text| .{ .opaque_path = out.placed(opaque_text) },
+            .segments => blk: {
+                out.putSegments(segments, placed);
+                break :blk .{ .segments = .{ .items = placed } };
+            },
+        };
+        const query_at = out.at;
+        const fragment_at = out.putRest(of.query, of.fragment);
+        std.debug.assert(out.at == length);
+
+        const name = text[host_at..hostname_end];
+        return .{
+            .memory = memory,
+            .text = text,
+            .at = .{
+                .after_scheme = after_scheme,
+                .authority = authority,
+                .username_end = username_end,
+                .host = host_at,
+                .hostname_end = hostname_end,
+                .host_end = host_end,
+                .path = path_at,
+                .query = query_at,
+                .fragment = fragment_at,
+            },
+            .host = hostIn(of.host, name),
+            .port = of.port,
+            .path = path,
+            .has_query = of.query != null,
+            .has_fragment = of.fragment != null,
+            .allocator = allocator,
+        };
     }
 
-    /// Get username string (spec line 795)
-    pub fn username(self: *const URLRecord) []const u8 {
-        return self.buffer[self.username_start .. self.username_start + self.username_len];
+    /// The record of a special url that has a host: `beginning`, up to its path, and `rest`, each byte of which that `encodes` names is
+    /// written as "%" and its two hexadecimal digits. The steps are `make`'s.
+    pub fn join(allocator: std.mem.Allocator, beginning: union(enum) { authority: Authority, url: *const URLRecord }, rest: Rest, comptime encodes: fn (comptime Place, u8) bool) error{OutOfMemory}!URLRecord {
+        var digits: [5]u8 = undefined;
+        const port_text = switch (beginning) {
+            .authority => |authority| if (authority.port) |port| decimal(&digits, port) else "",
+            .url => "",
+        };
+        var length = switch (beginning) {
+            .authority => |authority| authority.scheme.len + "://".len + authority.domain.len + if (port_text.len != 0) ":".len + port_text.len else 0,
+            .url => |url| url.at.host_end,
+        };
+        for (rest.before) |segment| length += "/".len + segment.len;
+        for (rest.after) |segment| length += "/".len + segment.len;
+        if (rest.query) |given| length += "?".len + given.len;
+        if (rest.fragment) |given| length += "#".len + given.len;
+        if (rest.encoded != 0) for (rest.after, 0..) |segment, i| {
+            if (isEncoded(rest.encoded, i)) length += added(.segment, segment, encodes);
+        };
+        if (rest.encodes_query) length += added(.query, rest.query.?, encodes);
+        if (rest.encodes_fragment) length += added(.fragment, rest.fragment.?, encodes);
+        if (length > longest_text) return error.OutOfMemory;
+
+        const count = rest.before.len + rest.after.len;
+        const list = count * @sizeOf(Segment);
+        const memory = try allocator.alignedAlloc(u8, .fromByteUnits(alignment), list + length);
+        const text = memory[list..];
+        const placed: []Segment = @as([*]Segment, @ptrCast(memory.ptr))[0..count];
+        var out: Writer = .{ .text = text };
+        var at: Places = undefined;
+        switch (beginning) {
+            .authority => |authority| {
+                out.put(authority.scheme);
+                out.put(":");
+                at.after_scheme = out.at;
+                out.put("//");
+                at.authority = out.at;
+                at.username_end = out.at;
+                at.host = out.at;
+                out.put(authority.domain);
+                at.hostname_end = out.at;
+                if (port_text.len != 0) {
+                    out.put(":");
+                    out.put(port_text);
+                }
+                at.host_end = out.at;
+            },
+            .url => |url| {
+                out.put(url.text[0..url.at.host_end]);
+                at = url.at;
+            },
+        }
+        at.path = out.at;
+        out.putSegments(rest.before, placed[0..rest.before.len]);
+        for (rest.after, placed[rest.before.len..], 0..) |segment, *place, i| {
+            out.put("/");
+            const from = out.at;
+            if (isEncoded(rest.encoded, i)) out.putEncoded(.segment, segment, encodes) else out.put(segment);
+            place.* = text[from..out.at];
+        }
+        at.query = out.at;
+        if (rest.query) |given| {
+            out.put("?");
+            if (rest.encodes_query) out.putEncoded(.query, given, encodes) else out.put(given);
+        }
+        at.fragment = out.at;
+        if (rest.fragment) |given| {
+            out.put("#");
+            if (rest.encodes_fragment) out.putEncoded(.fragment, given, encodes) else out.put(given);
+        }
+        std.debug.assert(out.at == length);
+        const name = text[at.host..at.hostname_end];
+        return .{
+            .memory = memory,
+            .text = text,
+            .at = at,
+            .host = switch (beginning) {
+                .authority => .{ .domain = name },
+                .url => |url| hostIn(url.host, name),
+            },
+            .port = switch (beginning) {
+                .authority => |authority| authority.port,
+                .url => |url| url.port,
+            },
+            .path = .{ .segments = .{ .items = placed } },
+            .has_query = rest.query != null,
+            .has_fragment = rest.fragment != null,
+            .allocator = allocator,
+        };
     }
 
-    /// Get password string (spec line 797)
-    pub fn password(self: *const URLRecord) []const u8 {
-        return self.buffer[self.password_start .. self.password_start + self.password_len];
+    inline fn isEncoded(encoded: u32, i: usize) bool {
+        return encoded >> @intCast(i) & 1 != 0;
     }
 
-    /// Get query string (spec line 815) - null if no query
-    /// Returns empty string "" if has_query is true but query_len is 0
-    pub fn query(self: *const URLRecord) ?[]const u8 {
-        if (!self.has_query) return null;
-        return self.buffer[self.query_start .. self.query_start + self.query_len];
+    /// How many bytes longer `text` is with what `encodes` names in `place` percent-encoded.
+    fn added(comptime place: Place, text: []const u8, comptime encodes: fn (comptime Place, u8) bool) usize {
+        var count: usize = 0;
+        for (text) |byte| count += @intFromBool(encodes(place, byte));
+        return count * "%XX".len - count;
     }
 
-    /// Get fragment string (spec line 817) - null if no fragment
-    /// Returns empty string "" if has_fragment is true but fragment_len is 0
-    pub fn fragment(self: *const URLRecord) ?[]const u8 {
-        if (!self.has_fragment) return null;
-        return self.buffer[self.fragment_start .. self.fragment_start + self.fragment_len];
+    /// `host`, of a record whose host's text is `name`.
+    inline fn hostIn(host: ?Host, name: []const u8) ?Host {
+        return if (host) |is| switch (is) {
+            .domain => .{ .domain = name },
+            .opaque_host => .{ .opaque_host = name },
+            .ipv4, .ipv6, .empty => is,
+        } else null;
     }
 
-    /// Check if URL is special (spec line 856)
-    /// A URL is special if its scheme is a special scheme (ftp, file, http, https, ws, wss)
+    const Writer = struct {
+        text: []u8,
+        at: u32 = 0,
+
+        inline fn putSegments(self: *Writer, segments: []const Segment, places: []Segment) void {
+            for (segments, places) |segment, *place| {
+                self.put("/");
+                place.* = self.placed(segment);
+            }
+        }
+
+        /// The query and the fragment, each if there is one: where the fragment's "#" is, or the end.
+        inline fn putRest(self: *Writer, query_text: ?[]const u8, fragment_text: ?[]const u8) u32 {
+            if (query_text) |given| {
+                self.put("?");
+                self.put(given);
+            }
+            const fragment_at = self.at;
+            if (fragment_text) |given| {
+                self.put("#");
+                self.put(given);
+            }
+            return fragment_at;
+        }
+
+        inline fn put(self: *Writer, bytes: []const u8) void {
+            @memcpy(self.text[self.at..][0..bytes.len], bytes);
+            self.at += @intCast(bytes.len);
+        }
+
+        fn putEncoded(self: *Writer, comptime place: Place, bytes: []const u8, comptime encodes: fn (comptime Place, u8) bool) void {
+            const digits = "0123456789ABCDEF";
+            for (bytes) |byte| {
+                if (encodes(place, byte)) self.put(&.{ '%', digits[byte >> 4], digits[byte & 0xF] }) else self.put(&.{byte});
+            }
+        }
+
+        /// `bytes`, where they are now.
+        inline fn placed(self: *Writer, bytes: []const u8) []const u8 {
+            const from = self.at;
+            self.put(bytes);
+            return self.text[from..self.at];
+        }
+    };
+
+    /// `port`, "converted to a string" of its shortest decimal digits.
+    fn decimal(digits: *[5]u8, port: u16) []const u8 {
+        var at: usize = digits.len;
+        var rest = port;
+        while (true) {
+            at -= 1;
+            digits[at] = '0' + @as(u8, @intCast(rest % 10));
+            rest /= 10;
+            if (rest == 0) return digits[at..];
+        }
+    }
+
+    /// What it is made of: each BORROWED from it.
+    pub fn pieces(self: *const URLRecord) Pieces {
+        return .{
+            .scheme = self.scheme(),
+            .username = self.username(),
+            .password = self.password(),
+            .host = self.host,
+            .port = self.port,
+            .path = self.path,
+            .query = self.query(),
+            .fragment = self.fragment(),
+        };
+    }
+
+    /// The url becomes what `changed` is, its blob URL entry the same.
+    fn become(self: *URLRecord, changed: Pieces) error{OutOfMemory}!void {
+        var made = try make(self.allocator, changed);
+        made.blob_url_entry = self.blob_url_entry;
+        self.allocator.free(self.memory);
+        self.* = made;
+    }
+
+    /// "Set url's query to" `new_query`.
+    pub fn setQuery(self: *URLRecord, new_query: ?[]const u8) error{OutOfMemory}!void {
+        var changed = self.pieces();
+        changed.query = new_query;
+        try self.become(changed);
+    }
+
+    /// "Set url's fragment to" `new_fragment`.
+    pub fn setFragment(self: *URLRecord, new_fragment: ?[]const u8) error{OutOfMemory}!void {
+        var changed = self.pieces();
+        changed.fragment = new_fragment;
+        try self.become(changed);
+    }
+
+    /// "Set url's username to" `new_username`, percent-encoded.
+    pub fn setUsername(self: *URLRecord, new_username: []const u8) error{OutOfMemory}!void {
+        var changed = self.pieces();
+        changed.username = new_username;
+        try self.become(changed);
+    }
+
+    /// "Set url's password to" `new_password`, percent-encoded.
+    pub fn setPassword(self: *URLRecord, new_password: []const u8) error{OutOfMemory}!void {
+        var changed = self.pieces();
+        changed.password = new_password;
+        try self.become(changed);
+    }
+
+    /// "Set url's port to" `new_port`.
+    pub fn setPort(self: *URLRecord, new_port: ?u16) error{OutOfMemory}!void {
+        var changed = self.pieces();
+        changed.port = new_port;
+        try self.become(changed);
+    }
+
+    /// "Set url's path to" `new_path`.
+    pub fn setPath(self: *URLRecord, new_path: Path) error{OutOfMemory}!void {
+        var changed = self.pieces();
+        changed.path = new_path;
+        try self.become(changed);
+    }
+
+    pub inline fn scheme(self: *const URLRecord) []const u8 {
+        return self.text[0 .. self.at.after_scheme - 1];
+    }
+
+    pub inline fn username(self: *const URLRecord) []const u8 {
+        return self.at.get(self.text, .username);
+    }
+
+    pub inline fn password(self: *const URLRecord) []const u8 {
+        return self.at.get(self.text, .password);
+    }
+
+    /// Null if the url has no query, and the empty string if it has an empty one.
+    pub inline fn query(self: *const URLRecord) ?[]const u8 {
+        return if (self.has_query) self.text[self.at.query + 1 .. self.at.fragment] else null;
+    }
+
+    /// Null if the url has no fragment, and the empty string if it has an empty one.
+    pub inline fn fragment(self: *const URLRecord) ?[]const u8 {
+        return if (self.has_fragment) self.text[self.at.fragment + 1 ..] else null;
+    }
+
+    /// "The serialization of url with exclude fragment": the text before the fragment's "#".
+    pub inline fn withoutFragment(self: *const URLRecord) []const u8 {
+        return self.text[0..self.at.fragment];
+    }
+
+    /// `part` of the url, BORROWED from it; null for an origin origin.zig has to say.
+    pub inline fn get(self: *const URLRecord, comptime part: Part) ?[]const u8 {
+        if (part != .origin) return self.at.get(self.text, part);
+        // "Return the serialization of this's URL's origin."
+        return switch (self.origin()) {
+            .beginning => self.text[0..self.at.host_end],
+            .none => "null",
+            .elsewhere => null,
+        };
+    }
+
+    /// 4.7, "the origin of a URL": of a special url but a "file" one the tuple of its scheme, host and port, whose serialization the
+    /// text begins with where no credentials are in it.
+    pub fn origin(self: *const URLRecord) Origin {
+        if (std.mem.eql(u8, self.scheme(), "blob")) return .elsewhere;
+        if (!self.isSpecial() or std.mem.eql(u8, self.scheme(), "file")) return .none;
+        return if (self.host == null or self.includesCredentials()) .elsewhere else .beginning;
+    }
+
+    /// "A special scheme is" one of these six. "A URL is special if its scheme is a special scheme."
     pub fn isSpecial(self: *const URLRecord) bool {
         const s = self.scheme();
-        return std.mem.eql(u8, s, "ftp") or
-            std.mem.eql(u8, s, "file") or
-            std.mem.eql(u8, s, "http") or
-            std.mem.eql(u8, s, "https") or
-            std.mem.eql(u8, s, "ws") or
-            std.mem.eql(u8, s, "wss");
+        return switch (s.len) {
+            2 => std.mem.eql(u8, s, "ws"),
+            3 => std.mem.eql(u8, s, "wss") or std.mem.eql(u8, s, "ftp"),
+            4 => std.mem.eql(u8, s, "http") or std.mem.eql(u8, s, "file"),
+            5 => std.mem.eql(u8, s, "https"),
+            else => false,
+        };
     }
 
-    /// Check if URL includes credentials (spec line 858)
-    /// A URL includes credentials if its username or password is not empty
-    pub fn includesCredentials(self: *const URLRecord) bool {
-        return self.username_len > 0 or self.password_len > 0;
+    /// A URL includes credentials if its username or password is not the empty string.
+    pub inline fn includesCredentials(self: *const URLRecord) bool {
+        return self.at.host != self.at.authority;
     }
 
-    /// Check if URL has opaque path (spec line 860)
-    /// A URL has an opaque path if its path is a URL path segment (not a list)
+    /// A URL has an opaque path if its path is a URL path segment (not a list).
     pub fn hasOpaquePath(self: *const URLRecord) bool {
         return self.path == .opaque_path;
     }
 
-    /// Check if URL cannot have username/password/port (spec line 862)
-    /// Returns true if:
-    /// - host is null
-    /// - host is empty string
-    /// - scheme is "file"
+    /// "A URL cannot have a username/password/port if its host is null or the empty string, or its scheme is "file"."
     pub fn cannotHaveUsernamePasswordPort(self: *const URLRecord) bool {
         if (self.host == null) return true;
         if (self.host.? == .empty) return true;
-        const s = self.scheme();
-        if (std.mem.eql(u8, s, "file")) return true;
-        return false;
+        return std.mem.eql(u8, self.scheme(), "file");
     }
 
-    /// Set query component
-    /// Updates the query portion of the URL by reallocating the buffer
-    /// This is needed for URLSearchParams → URL synchronization
-    pub fn setQuery(self: *URLRecord, new_query: ?[]const u8) !void {
-        // Calculate new buffer size
-        const old_buffer_len = self.buffer.len;
-        const old_query_len = self.query_len;
-        const new_query_len: u32 = if (new_query) |q| @intCast(q.len) else 0;
-
-        const size_delta: i64 = @as(i64, new_query_len) - @as(i64, old_query_len);
-        const new_buffer_len: usize = if (size_delta >= 0)
-            old_buffer_len + @as(usize, @intCast(size_delta))
-        else
-            old_buffer_len - @as(usize, @intCast(-size_delta));
-
-        // Allocate new buffer
-        const new_buffer = try self.allocator.alloc(u8, new_buffer_len);
-        errdefer self.allocator.free(new_buffer);
-
-        // Copy parts before query
-        const before_query_len = self.query_start;
-        @memcpy(new_buffer[0..before_query_len], self.buffer[0..before_query_len]);
-
-        // Copy new query (if any)
-        if (new_query) |q| {
-            @memcpy(new_buffer[self.query_start .. self.query_start + new_query_len], q);
-        }
-
-        // Copy parts after query (fragment)
-        const old_after_query_start = self.query_start + old_query_len;
-        const new_after_query_start = self.query_start + new_query_len;
-        const after_query_len = old_buffer_len - old_after_query_start;
-
-        if (after_query_len > 0) {
-            @memcpy(
-                new_buffer[new_after_query_start .. new_after_query_start + after_query_len],
-                self.buffer[old_after_query_start .. old_after_query_start + after_query_len],
-            );
-        }
-
-        // The fragment follows the query in the buffer, wherever it now ends -
-        // including an empty fragment, which has a length of zero.
-        self.fragment_start = @intCast(new_after_query_start);
-
-        // Free old buffer and update
-        self.allocator.free(self.buffer);
-        self.buffer = new_buffer;
-        self.query_len = new_query_len;
-        // A URL has a query exactly when it is non-null; "" is a query.
-        self.has_query = new_query != null;
+    /// Whether `other` has the same components: the same text, in the same places, of a host of the same kind.
+    pub fn same(self: *const URLRecord, other: *const URLRecord) bool {
+        if (!std.mem.eql(u8, self.text, other.text) or !std.meta.eql(self.at, other.at)) return false;
+        if (self.port != other.port or self.has_query != other.has_query or self.has_fragment != other.has_fragment) return false;
+        if ((self.host == null) != (other.host == null) or self.host != null and std.meta.activeTag(self.host.?) != std.meta.activeTag(other.host.?)) return false;
+        if (self.path == .opaque_path or other.path == .opaque_path) return self.path == .opaque_path and other.path == .opaque_path;
+        if (self.path.segments.items.len != other.path.segments.items.len) return false;
+        return for (self.path.segments.items, other.path.segments.items) |a, b| {
+            if (!std.mem.eql(u8, a, b)) break false;
+        } else true;
     }
 
     /// Free URL record resources
     pub fn deinit(self: *URLRecord) void {
         if (self.blob_url_entry) |entry| entry.release();
         self.blob_url_entry = null;
-        std.log.debug("[URLRecord.deinit] Freeing buffer at {*}, len={d}", .{ self.buffer.ptr, self.buffer.len });
-        self.allocator.free(self.buffer);
-        if (self.host) |*h| {
-            std.log.debug("[URLRecord.deinit] Freeing host", .{});
-            h.deinit(self.allocator);
-        }
-        @import("path").deinitPath(&self.path, self.allocator);
-        std.log.debug("[URLRecord.deinit] Done", .{});
+        self.allocator.free(self.memory);
     }
 };

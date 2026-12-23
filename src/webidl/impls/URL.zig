@@ -22,31 +22,29 @@ const fetch_body = @import("fetch_body");
 
 // Import URL infrastructure from src/url/
 const URLRecord = @import("url_record").URLRecord;
+const Part = @import("url_record").Part;
 const api_parser = @import("api_parser");
 const basic_parser = @import("basic_parser");
-const url_serializer = @import("url_serializer");
 const origin_module = @import("origin");
 const percent_encoding = @import("percent_encoding");
 const EncodeSet = @import("encode_sets").EncodeSet;
 const ParserState = @import("parser_state").ParserState;
 
 pub const State = URL.State;
+const Own = runtime.OwnState(State, InternalState);
 
 /// Internal state for URL implementation
 pub const InternalState = struct {
+    /// In the url's own State (runtime.OwnState): a page's code makes and drops many, and a block of its own for this was 550 instructions
+    /// of each.
+    pub const embedded_in_state = true;
+
     url_record: URLRecord,
-    /// `url_record`, serialized, which the members that give a part of it read (`textOf`): gone when the url changes (`changing`).
-    text: ?url_serializer.Text = null,
+    /// "A query object (a URLSearchParams object)", once script asked for it (`get_searchParams`).
     query_params_instance: ?*runtime.Instance = null,
     allocator: std.mem.Allocator,
 
-    fn forgetText(self: *InternalState) void {
-        if (self.text) |*text| text.deinit(self.allocator);
-        self.text = null;
-    }
-
-    pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
-        self.forgetText();
+    fn deinit(self: *InternalState) void {
         self.url_record.deinit();
         // Clean up the URLSearchParams instance we own.
         //
@@ -63,15 +61,13 @@ pub const InternalState = struct {
         // that cuts the back-reference - and its storage, back now when no
         // wrapper can reach it (after the realm teardown under way, if one
         // is), else at its wrapper's end, which then returns only the
-        // storage. The interface's deinit alone left every URL's query object
-        // script never read - a URL's searchParams is made with the URL - in
-        // the slab until its Browser ended: testharness.js makes URLs on
-        // every page (lane pageretention1: 351 a pass of 42 navigation files).
+        // storage. The interface's deinit alone left every query object in
+        // the slab until its Browser ended (lane pageretention1: 351 a pass
+        // of 42 navigation files).
         if (self.query_params_instance) |params_instance| {
             self.query_params_instance = null;
             runtime.gc.releaseOwned(params_instance);
         }
-        allocator.destroy(self);
     }
 };
 
@@ -92,12 +88,11 @@ pub fn installHooks() void {
 
 /// `dom.url_query`: the url's query, set by its query object's "update" steps.
 fn setQuery(instance: *runtime.Instance, serialized: ?[]const u8) anyerror!void {
-    try (try changing(instance)).url_record.setQuery(serialized);
+    try (try internalOf(instance)).url_record.setQuery(serialized);
 }
 
 fn queryObjectEnds(instance: *runtime.Instance) void {
-    const internal = (instance.stateAs(State) orelse return).own._internal orelse return;
-    internal.query_params_instance = null;
+    (Own.get(instance) orelse return).query_params_instance = null;
 }
 
 fn ownsOriginExtraction(instance: *runtime.Instance) bool {
@@ -125,12 +120,9 @@ pub fn init(
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        const allocator = internal.allocator;
-        internal.deinit(allocator);
-        state.own._internal = null; // Mark as cleaned up to prevent double-free
-    }
+    const internal = Own.get(instance) orelse return;
+    internal.deinit();
+    Own.remove(instance);
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 
@@ -159,48 +151,30 @@ pub fn call_constructor(instance: *runtime.Instance, url: runtime.USVString, bas
         return error.TypeError;
     };
     // 3. Initialize this with parsedURL.
-    try initialize(instance, parsed_url);
+    initialize(instance, parsed_url);
 }
 
-/// "Initialize a URL object url with a URL urlRecord" (URL 6.1). `record` is given over, also where this fails.
-fn initialize(instance: *runtime.Instance, record: URLRecord) !void {
-    const allocator = instance.ctx.allocator;
-    var url_record = record;
-    const internal = allocator.create(InternalState) catch |err| {
-        url_record.deinit();
-        return err;
-    };
-    // 2. Set url's URL to urlRecord. From here the instance's teardown frees it.
-    internal.* = .{ .url_record = url_record, .allocator = allocator };
-    instance.getState(State).own._internal = internal;
-    // 3. Set url's query object to a new URLSearchParams object.
-    const query = try interfaces.URLSearchParams.call_constructor(instance.ctx, .notPassed());
-    // Freed whole if a later step fails (its deinit alone is a destructor).
-    errdefer runtime.gc.releaseOwned(query);
-    // 1. Let query be urlRecord's query, if that is non-null; otherwise the empty string.
-    // 4. Initialize url's query object with query. 5. Set url's query object's URL object to url.
-    try dom.url_query.initialize(query, instance, internal.url_record.query() orelse "");
-    internal.query_params_instance = query;
+/// "Initialize a URL object url with a URL urlRecord" (URL 6.1). `record` is given over.
+///
+/// 1. "Let query be urlRecord's query, if that is non-null; otherwise the empty string." 3. "Set url's query object to a new
+/// URLSearchParams object." 4. "Initialize url's query object with query." 5. "Set url's query object's URL object to url." No script
+/// can tell when that object is made, and few pages ask a url for it: it is made when one does, of the query the url has then
+/// (`get_searchParams`), which each step that changes that query would have put there. Blink makes it so too (core/url/dom_url.cc,
+/// DOMURL::searchParams).
+fn initialize(instance: *runtime.Instance, record: URLRecord) void {
+    // 2. "Set url's URL to urlRecord." From here the instance's teardown frees it.
+    Own.createFor(State, instance).* = .{ .url_record = record, .allocator = instance.ctx.allocator };
 }
 
 // ========================================================================
 // Getters
 // ========================================================================
 
-const Part = url_serializer.Part;
-
-/// The url, serialized the first time a part of it is asked for and kept until the url changes: a url is read far more often than it is
-/// changed. BORROWED: `InternalState.forgetText`.
-fn textOf(internal: *InternalState) !*const url_serializer.Text {
-    if (internal.text == null) internal.text = try .of(internal.allocator, &internal.url_record);
-    return &internal.text.?;
-}
-
 /// `part`'s getter: the part of the url's text, OWNED by the realm's allocator, which the binding frees it with.
 fn read(instance: *runtime.Instance, comptime part: Part) !runtime.USVString {
-    const internal = (instance.stateAs(State) orelse return error.InvalidState).own._internal orelse return error.InvalidState;
+    const internal = try internalOf(instance);
     const allocator = instance.ctx.allocator;
-    if ((try textOf(internal)).get(part)) |text| return allocator.dupe(u8, text);
+    if (internal.url_record.get(part)) |text| return allocator.dupe(u8, text);
     // An origin that is not in the text: a blob URL's, or beside credentials.
     const url_origin = try origin_module.getOrigin(allocator, &internal.url_record);
     defer url_origin.deinit(allocator);
@@ -209,8 +183,8 @@ fn read(instance: *runtime.Instance, comptime part: Part) !runtime.USVString {
 
 /// `part`'s direct member (codegen direct_members.zig): BORROWED, for the binding to hand over.
 fn readDirect(state: *const State, comptime part: Part) error{AskGeneric}![]const u8 {
-    const text = textOf(state.own._internal orelse return error.AskGeneric) catch return error.AskGeneric;
-    return text.get(part) orelse error.AskGeneric;
+    const internal = Own.ofState(state) orelse return error.AskGeneric;
+    return internal.url_record.get(part) orelse error.AskGeneric;
 }
 
 pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
@@ -302,35 +276,31 @@ pub fn direct_hash(url: *const State) error{AskGeneric}![]const u8 {
 }
 
 /// searchParams getter
-/// Spec: https://url.spec.whatwg.org/#dom-url-searchparams (line 1967)
+/// Spec: https://url.spec.whatwg.org/#dom-url-searchparams
+/// "Return this's query object", which is made here the first time (`initialize`).
 pub fn get_searchParams(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
-
-    // Return the URLSearchParams instance (cached)
-    // The generated interface will handle caching via [SameObject] attribute
-    if (internal.query_params_instance) |params_instance| {
-        return params_instance;
-    }
-
-    return error.InvalidState;
+    const internal = try internalOf(instance);
+    if (internal.query_params_instance) |params_instance| return params_instance;
+    const query = try interfaces.URLSearchParams.call_constructor(instance.ctx, .notPassed());
+    // Freed whole if a later step fails (its deinit alone is a destructor).
+    errdefer runtime.gc.releaseOwned(query);
+    try dom.url_query.initialize(query, instance, internal.url_record.query() orelse "");
+    internal.query_params_instance = query;
+    return query;
 }
 
 // ========================================================================
 // Setters
 // ========================================================================
 
-/// The state, for steps that change the url: what was kept of it goes.
-fn changing(instance: *runtime.Instance) !*InternalState {
-    const internal = (instance.stateAs(State) orelse return error.InvalidState).own._internal orelse return error.InvalidState;
-    internal.forgetText();
-    return internal;
+fn internalOf(instance: *runtime.Instance) !*InternalState {
+    return Own.get(instance) orelse error.InvalidState;
 }
 
 /// href setter
 /// Spec: https://url.spec.whatwg.org/#dom-url-href (lines 1855-1870)
 pub fn set_href(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    const internal = try changing(instance);
+    const internal = try internalOf(instance);
 
     // Parse the new URL
     const parsed = api_parser.parseURL(internal.allocator, value, null) catch {
@@ -349,7 +319,7 @@ pub fn set_href(instance: *runtime.Instance, value: runtime.USVString) anyerror!
 /// protocol setter
 /// Spec: https://url.spec.whatwg.org/#dom-url-protocol (line 1875)
 pub fn set_protocol(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    const internal = try changing(instance);
+    const internal = try internalOf(instance);
 
     // Append ":" to value per spec
     const input = try std.fmt.allocPrint(internal.allocator, "{s}:", .{value});
@@ -369,139 +339,34 @@ pub fn set_protocol(instance: *runtime.Instance, value: runtime.USVString) anyer
 }
 
 /// username setter
-/// Spec: https://url.spec.whatwg.org/#dom-url-username (lines 1879-1883)
+/// Spec: https://url.spec.whatwg.org/#dom-url-username
 pub fn set_username(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    const internal = try changing(instance);
-
-    // Step 1: If cannot have username/password/port, return
-    if (internal.url_record.cannotHaveUsernamePasswordPort()) return;
-
-    // Percent-encode the new username
-    const encoded_username = try percent_encoding.utf8PercentEncode(
-        internal.allocator,
-        value,
-        EncodeSet.userinfo,
-    );
-    defer internal.allocator.free(encoded_username);
-
-    // Rebuild URL with new username using string manipulation
-    const old_href = try url_serializer.serialize(internal.allocator, &internal.url_record, false);
-    defer internal.allocator.free(old_href);
-
-    // Parse URL structure: scheme://[username[:password]@]host...
-    const scheme_end = std.mem.indexOf(u8, old_href, "://") orelse return;
-    const after_scheme = scheme_end + 3;
-
-    // Find where authority ends
-    var authority_end = old_href.len;
-    for (old_href[after_scheme..], 0..) |c, i| {
-        if (c == '/' or c == '?' or c == '#') {
-            authority_end = after_scheme + i;
-            break;
-        }
-    }
-
-    const at_pos = std.mem.indexOf(u8, old_href[after_scheme..authority_end], "@");
-
-    const new_href = if (at_pos) |at_offset| blk: {
-        const at_abs = after_scheme + at_offset;
-        const colon_in_creds = std.mem.indexOf(u8, old_href[after_scheme..at_abs], ":");
-
-        if (colon_in_creds) |colon_offset| {
-            const colon_abs = after_scheme + colon_offset;
-            break :blk try std.fmt.allocPrint(internal.allocator, "{s}{s}{s}", .{
-                old_href[0..after_scheme],
-                encoded_username,
-                old_href[colon_abs..],
-            });
-        } else {
-            break :blk try std.fmt.allocPrint(internal.allocator, "{s}{s}{s}", .{
-                old_href[0..after_scheme],
-                encoded_username,
-                old_href[at_abs..],
-            });
-        }
-    } else blk: {
-        break :blk try std.fmt.allocPrint(internal.allocator, "{s}{s}@{s}", .{
-            old_href[0..after_scheme],
-            encoded_username,
-            old_href[after_scheme..],
-        });
-    };
-    defer internal.allocator.free(new_href);
-
-    // Re-parse the modified URL
-    const parsed_url = api_parser.parseURL(internal.allocator, new_href, null) catch return;
-
-    // Replace internal URLRecord
-    internal.url_record.deinit();
-    internal.url_record = parsed_url;
+    return setCredential(instance, value, .username);
 }
 
 /// password setter
-/// Spec: https://url.spec.whatwg.org/#dom-url-password (lines 1887-1891)
+/// Spec: https://url.spec.whatwg.org/#dom-url-password
 pub fn set_password(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    const internal = try changing(instance);
+    return setCredential(instance, value, .password);
+}
 
-    // Step 1: If cannot have username/password/port, return
+/// 1. "If this's URL cannot have a username/password/port, then return." 2. "Set the username given this's URL and the given value": "Set
+/// url's username to the result of running UTF-8 percent-encode on username using the userinfo percent-encode set." The password the same.
+fn setCredential(instance: *runtime.Instance, value: runtime.USVString, comptime which: enum { username, password }) !void {
+    const internal = try internalOf(instance);
     if (internal.url_record.cannotHaveUsernamePasswordPort()) return;
-
-    // Percent-encode the new password
-    const encoded_password = try percent_encoding.utf8PercentEncode(
-        internal.allocator,
-        value,
-        EncodeSet.userinfo,
-    );
-    defer internal.allocator.free(encoded_password);
-
-    // Rebuild URL with new password
-    const old_href = try url_serializer.serialize(internal.allocator, &internal.url_record, false);
-    defer internal.allocator.free(old_href);
-
-    const scheme_end = std.mem.indexOf(u8, old_href, "://") orelse return;
-    const after_scheme = scheme_end + 3;
-
-    var authority_end = old_href.len;
-    for (old_href[after_scheme..], 0..) |c, i| {
-        if (c == '/' or c == '?' or c == '#') {
-            authority_end = after_scheme + i;
-            break;
-        }
-    }
-
-    const at_pos = std.mem.indexOf(u8, old_href[after_scheme..authority_end], "@");
-
-    const new_href = if (at_pos) |at_offset| blk: {
-        const at_abs = after_scheme + at_offset;
-        const username_part = internal.url_record.username();
-
-        break :blk try std.fmt.allocPrint(internal.allocator, "{s}{s}:{s}{s}", .{
-            old_href[0..after_scheme],
-            username_part,
-            encoded_password,
-            old_href[at_abs..],
-        });
-    } else blk: {
-        break :blk try std.fmt.allocPrint(internal.allocator, "{s}:{s}@{s}", .{
-            old_href[0..after_scheme],
-            encoded_password,
-            old_href[after_scheme..],
-        });
+    const encoded = try percent_encoding.utf8PercentEncode(internal.allocator, value, EncodeSet.userinfo);
+    defer internal.allocator.free(encoded);
+    return switch (which) {
+        .username => internal.url_record.setUsername(encoded),
+        .password => internal.url_record.setPassword(encoded),
     };
-    defer internal.allocator.free(new_href);
-
-    // Re-parse the modified URL
-    const parsed_url = api_parser.parseURL(internal.allocator, new_href, null) catch return;
-
-    // Replace internal URLRecord
-    internal.url_record.deinit();
-    internal.url_record = parsed_url;
 }
 
 /// host setter
 /// Spec: https://url.spec.whatwg.org/#dom-url-host (lines 1903-1907)
 pub fn set_host(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    const internal = try changing(instance);
+    const internal = try internalOf(instance);
 
     // Step 1: If has opaque path, return
     if (internal.url_record.hasOpaquePath()) return;
@@ -521,7 +386,7 @@ pub fn set_host(instance: *runtime.Instance, value: runtime.USVString) anyerror!
 /// hostname setter
 /// Spec: https://url.spec.whatwg.org/#dom-url-hostname (lines 1917-1921)
 pub fn set_hostname(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    const internal = try changing(instance);
+    const internal = try internalOf(instance);
 
     // Step 1: If has opaque path, return
     if (internal.url_record.hasOpaquePath()) return;
@@ -542,15 +407,14 @@ pub fn set_hostname(instance: *runtime.Instance, value: runtime.USVString) anyer
 /// port setter
 /// Spec: https://url.spec.whatwg.org/#dom-url-port (lines 1929-1935)
 pub fn set_port(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    const internal = try changing(instance);
+    const internal = try internalOf(instance);
 
     // Step 1: If cannot have username/password/port, return
     if (internal.url_record.cannotHaveUsernamePasswordPort()) return;
 
     // Step 2: If empty string, set port to null
     if (value.len == 0) {
-        internal.url_record.port = null;
-        return;
+        return internal.url_record.setPort(null);
     }
 
     // Step 3: Parse with port state override
@@ -568,22 +432,13 @@ pub fn set_port(instance: *runtime.Instance, value: runtime.USVString) anyerror!
 /// pathname setter
 /// Spec: https://url.spec.whatwg.org/#dom-url-pathname (lines 1939-1945)
 pub fn set_pathname(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    const internal = try changing(instance);
+    const internal = try internalOf(instance);
 
     // Step 1: If has opaque path, return
     if (internal.url_record.hasOpaquePath()) return;
 
     // Step 2: Empty this's URL's path
-    switch (internal.url_record.path) {
-        .segments => |*segments| {
-            // Free each existing segment
-            for (segments.toSlice()) |segment| {
-                internal.allocator.free(segment);
-            }
-            segments.clear();
-        },
-        .opaque_path => {}, // Opaque paths handled by step 1 check above
-    }
+    try internal.url_record.setPath(.{ .segments = .{} });
 
     // Step 3: Parse with path start state override
     _ = basic_parser.parseWithStateOverride(
@@ -600,12 +455,11 @@ pub fn set_pathname(instance: *runtime.Instance, value: runtime.USVString) anyer
 /// search setter
 /// Spec: https://url.spec.whatwg.org/#dom-url-search (lines 1953-1965)
 pub fn set_search(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    const internal = try changing(instance);
+    const internal = try internalOf(instance);
 
     // Step 2: If empty, set query to null
     if (value.len == 0) {
-        internal.url_record.query_len = 0;
-        internal.url_record.has_query = false; // null query
+        try internal.url_record.setQuery(null);
         // Step 2.2: Empty this's query object's list
         try updateQueryObjectList(internal, "");
         return;
@@ -617,11 +471,7 @@ pub fn set_search(instance: *runtime.Instance, value: runtime.USVString) anyerro
     else
         value;
 
-    // Step 4: Set url's query to the empty string (per spec, before parsing)
-    // This ensures has_query is true even if input is empty (e.g., value was just "?")
-    internal.url_record.has_query = true;
-
-    // Step 5: Basic URL parse input with query state override
+    // Steps 4-5: "Set url's query to the empty string", and basic URL parse input with query state override, which begins at one.
     _ = basic_parser.parseWithStateOverride(
         internal.allocator,
         input,
@@ -650,13 +500,11 @@ fn updateQueryObjectList(internal: *InternalState, query: []const u8) !void {
 /// hash setter
 /// Spec: https://url.spec.whatwg.org/#dom-url-hash (lines 1975-1983)
 pub fn set_hash(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    const internal = try changing(instance);
+    const internal = try internalOf(instance);
 
     // Step 1: If empty, set fragment to null
     if (value.len == 0) {
-        internal.url_record.fragment_len = 0;
-        internal.url_record.has_fragment = false; // null fragment
-        return;
+        return internal.url_record.setFragment(null);
     }
 
     // Step 2: Remove leading "#" if any
@@ -665,11 +513,7 @@ pub fn set_hash(instance: *runtime.Instance, value: runtime.USVString) anyerror!
     else
         value;
 
-    // Step 3: Set url's fragment to the empty string (per spec, before parsing)
-    // This ensures has_fragment is true even if input is empty (e.g., value was just "#")
-    internal.url_record.has_fragment = true;
-
-    // Step 4: Parse with fragment state override
+    // Steps 3-4: "Set url's fragment to the empty string", and basic URL parse input with fragment state override, which begins at one.
     _ = basic_parser.parseWithStateOverride(
         internal.allocator,
         input,
@@ -717,12 +561,8 @@ pub fn call_static_parse(instance: *runtime.Instance, url: runtime.USVString, ba
         parsed_url.deinit();
         return err;
     };
-    // Until it is returned, this step is its only owner: a failed step frees
-    // it whole (see call_constructor).
-    errdefer runtime.gc.releaseOwned(new_instance);
-
     // Step 4: Initialize url with parsedURL.
-    try initialize(new_instance, parsed_url);
+    initialize(new_instance, parsed_url);
     return new_instance;
 }
 

@@ -751,7 +751,7 @@ pub fn set_port(instance: *runtime.Instance, value: runtime.USVString) anyerror!
     defer copy.deinit();
     if (copy.cannotHaveUsernamePasswordPort()) return;
     if (value.len == 0) {
-        copy.port = null;
+        try copy.setPort(null);
     } else {
         parseInto(allocator, &copy, value, ParserState.port) catch |err| if (err == error.OutOfMemory) return err;
     }
@@ -771,13 +771,7 @@ pub fn set_pathname(instance: *runtime.Instance, value: runtime.USVString) anyer
     var copy = (try copyOfURL(instance, allocator)) orelse return;
     defer copy.deinit();
     if (copy.hasOpaquePath()) return;
-    switch (copy.path) {
-        .segments => |*segments| {
-            for (segments.toSlice()) |segment| copy.allocator.free(segment);
-            segments.clear();
-        },
-        .opaque_path => {},
-    }
+    try copy.setPath(.{ .segments = .{} });
     parseInto(allocator, &copy, value, ParserState.path_start) catch |err| if (err == error.OutOfMemory) return err;
     return navigateToCopy(internal, &copy);
 }

@@ -321,23 +321,12 @@ pub fn corpInternalCheck(allocator: Allocator, origin: []const u8, embedder_poli
     }
 }
 
-/// HTML "same origin" for a serialized origin and a URL (origins.zig). A
-/// value that does not parse is no origin, and same origin with nothing.
-fn sameOrigin(allocator: Allocator, a: []const u8, b: []const u8) error{OutOfMemory}!bool {
-    return origins.sameOrigin(allocator, a, b) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => false,
-    };
-}
+/// HTML "same origin" for a serialized origin and a URL. A value that does
+/// not parse is no origin, and same origin with nothing.
+const sameOrigin = origins.sameOrigin;
 
-/// origins.serializedOriginOf, out of memory its only failure: a value that
-/// does not parse is an opaque origin, "null".
-fn serializedOriginOf(allocator: Allocator, url: []const u8) error{OutOfMemory}![]u8 {
-    return origins.serializedOriginOf(allocator, url) catch |err| switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => allocator.dupe(u8, "null"),
-    };
-}
+/// A value that does not parse is an opaque origin, "null".
+const serializedOriginOf = origins.serializedOriginOf;
 
 /// HTML "schemelessly same site" for a serialized origin and a URL: both
 /// tuple origins whose hosts are the same site - equal registrable domains,

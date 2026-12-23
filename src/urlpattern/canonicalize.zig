@@ -24,18 +24,7 @@ fn createDummyURL(allocator: Allocator) Allocator.Error!URLRecord {
 }
 
 pub fn serializePath(allocator: Allocator, record: *const URLRecord) Allocator.Error![]u8 {
-    switch (record.path) {
-        .opaque_path => |path| return allocator.dupe(u8, path),
-        .segments => |segments| {
-            var result: std.ArrayList(u8) = .empty;
-            errdefer result.deinit(allocator);
-            for (segments.toSlice()) |segment| {
-                try result.append(allocator, '/');
-                try result.appendSlice(allocator, segment);
-            }
-            return result.toOwnedSlice(allocator);
-        },
-    }
+    return allocator.dupe(u8, record.get(.pathname).?);
 }
 
 pub fn canonicalizeProtocol(allocator: Allocator, value: []const u8) CanonicalizationError![]u8 {
@@ -86,17 +75,11 @@ pub fn canonicalizePort(allocator: Allocator, value: []const u8, protocol: ?[]co
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
     const temporary = arena.allocator();
-    var record = try createDummyURL(temporary);
     // Steps 3-4 set the record's scheme directly, including the empty scheme.
-    // The dummy's other buffer-backed strings are empty; reset their offsets.
-    const scheme = try temporary.dupe(u8, protocol orelse "");
-    record.buffer = scheme;
-    record.scheme_start = 0;
-    record.scheme_len = @intCast(scheme.len);
-    record.username_start = 0;
-    record.password_start = 0;
-    record.query_start = 0;
-    record.fragment_start = 0;
+    const dummy = try createDummyURL(temporary);
+    var pieces = dummy.pieces();
+    pieces.scheme = protocol orelse "";
+    var record = try URLRecord.make(temporary, pieces);
     // Steps 5-7: URL port state accepts a leading digit run, reports overflow,
     // and elides default ports only when a protocol was supplied.
     _ = basic_parser.parseWithStateOverride(temporary, value, null, .port, &record) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidPort;
@@ -114,7 +97,7 @@ pub fn canonicalizePathname(allocator: Allocator, value: []const u8) Canonicaliz
     const modified = if (leading_slash) value else try std.mem.concat(temporary, u8, &.{ "/-", value });
     var record = try createDummyURL(temporary);
     // Steps 5-7: clear the dummy path and use path-start state.
-    record.path.segments.clear();
+    try record.setPath(.{ .segments = .{} });
     _ = basic_parser.parseWithStateOverride(temporary, modified, null, .path_start, &record) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidPathname;
     const result = try serializePath(allocator, &record);
     if (leading_slash) return result;
@@ -130,7 +113,7 @@ pub fn canonicalizeOpaquePathname(allocator: Allocator, value: []const u8) Canon
     const temporary = arena.allocator();
     var record = try createDummyURL(temporary);
     // Steps 2-4: set path to an empty string and parse in opaque-path state.
-    record.path = .{ .opaque_path = "" };
+    try record.setPath(.{ .opaque_path = "" });
     _ = basic_parser.parseWithStateOverride(temporary, value, null, .opaque_path, &record) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidPathname;
     return serializePath(allocator, &record);
 }

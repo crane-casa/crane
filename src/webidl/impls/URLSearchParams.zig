@@ -20,6 +20,7 @@ const form_serializer = @import("form_serializer");
 const Tuple = form_parser.Tuple;
 
 pub const State = URLSearchParams.State;
+const Own = runtime.OwnState(State, InternalState);
 
 /// The constructor's `init`: (sequence<sequence<USVString>> or
 /// record<USVString, USVString> or USVString), converted by the binding
@@ -29,19 +30,16 @@ const Init = typedefs.SequenceOfSequenceUSVStringOrRecordOfUSVStringToUSVStringO
 /// Internal state for URLSearchParams implementation
 /// Stores the list of name-value tuples
 pub const InternalState = struct {
+    /// In the object's own State (runtime.OwnState), its first four tuples with it.
+    pub const embedded_in_state = true;
+
     list: infra.List(Tuple),
     url_object: ?*runtime.Instance, // Back-reference to URL
     allocator: std.mem.Allocator,
 
-    pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
-        // Free all tuples
-        for (0..self.list.len) |i| {
-            if (self.list.get(i)) |tuple| {
-                tuple.deinit(self.allocator);
-            }
-        }
+    fn deinit(self: *InternalState) void {
+        for (self.list.toSlice()) |tuple| tuple.deinit(self.allocator);
         self.list.deinit();
-        allocator.destroy(self);
     }
 };
 
@@ -53,13 +51,13 @@ pub fn installHooks() void {
 /// `dom.url_query`: "initialize a URL object" steps 4-5, for its new query object.
 fn initializeForUrl(instance: *runtime.Instance, url: *runtime.Instance, text: []const u8) anyerror!void {
     try setList(instance, text);
-    const internal = (instance.stateAs(State) orelse return error.InvalidState).own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
     internal.url_object = url;
 }
 
 /// `dom.url_query`: "Set query's list to the result of parsing" `text`.
 fn setList(instance: *runtime.Instance, text: []const u8) anyerror!void {
-    const internal = (instance.stateAs(State) orelse return error.InvalidState).own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
     for (internal.list.toSlice()) |tuple| tuple.deinit(internal.allocator);
     internal.list.clear();
     try appendParsed(internal, text);
@@ -67,14 +65,7 @@ fn setList(instance: *runtime.Instance, text: []const u8) anyerror!void {
 
 /// The result of parsing `text` ("application/x-www-form-urlencoded parsing"), at the list's end.
 fn appendParsed(internal: *InternalState, text: []const u8) !void {
-    if (text.len == 0) return;
-    const tuples = try form_parser.parse(internal.allocator, text);
-    defer internal.allocator.free(tuples);
-    for (tuples, 0..) |tuple, at| internal.list.append(tuple) catch |err| {
-        // The list has the ones before it.
-        for (tuples[at..]) |left| left.deinit(internal.allocator);
-        return err;
-    };
+    if (text.len != 0) try form_parser.parseInto(internal.allocator, &internal.list, text);
 }
 
 /// Initialize instance
@@ -90,15 +81,11 @@ pub fn init(
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        // The URL object must not free this again, nor read it.
-        if (internal.url_object) |url| dom.url_query.queryObjectEnds(url);
-
-        const allocator = internal.allocator;
-        internal.deinit(allocator);
-        state.own._internal = null; // Mark as cleaned up to prevent double-free
-    }
+    const internal = Own.get(instance) orelse return;
+    // The URL object must not free this again, nor read it.
+    if (internal.url_object) |url| dom.url_query.queryObjectEnds(url);
+    internal.deinit();
+    Own.remove(instance);
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 
@@ -140,18 +127,7 @@ fn initializeFromPairs(
     pairs: anytype,
 ) !void {
     const from_sequences = comptime @TypeOf(pairs) == []const []const runtime.USVString;
-    const state = instance.getState(State);
-
-    // Create InternalState. The instance holds it from here, so a failure
-    // below frees it with the pairs already appended (`deinit`, run by the
-    // generated constructor's `releaseFailedConstruction`).
-    const internal = try allocator.create(InternalState);
-    internal.* = InternalState{
-        .list = infra.List(Tuple).init(allocator),
-        .url_object = null,
-        .allocator = allocator,
-    };
-    state.own._internal = internal;
+    const internal = begin(allocator, instance);
 
     for (pairs) |pair| {
         if (from_sequences and pair.len != 2) return error.TypeError;
@@ -168,34 +144,20 @@ fn initializeFromPairs(
     }
 }
 
+/// The object's list, empty. The instance holds it from here, so a step that fails later frees it with the pairs already appended
+/// (`deinit`, run by the generated constructor's `releaseFailedConstruction`).
+fn begin(allocator: std.mem.Allocator, instance: *runtime.Instance) *InternalState {
+    const internal = Own.createFor(State, instance);
+    internal.* = .{ .list = .init(allocator), .url_object = null, .allocator = allocator };
+    return internal;
+}
+
 /// Initialize from string (query string)
-/// Spec: https://url.spec.whatwg.org/#concept-urlsearchparams-new step 3
-fn initializeFromString(
-    allocator: std.mem.Allocator,
-    instance: *runtime.Instance,
-    query: []const u8,
-) !void {
-    const state = instance.getState(State);
-
-    // Create InternalState
-    const internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(internal);
-
-    internal.* = InternalState{
-        .list = infra.List(Tuple).init(allocator),
-        .url_object = null,
-        .allocator = allocator,
-    };
-
-    // "Initialize" step 3 parses the string as it is: the constructor's step
-    // 1 has already removed ONE leading "?" ("??a=b" is "%3Fa=b": Chrome,
-    // Firefox and Safari, url/urlsearchparams-constructor.any.js).
-    const query_string = query;
-
-    errdefer internal.list.deinit();
-    try appendParsed(internal, query_string);
-
-    state.own._internal = internal;
+/// Spec: https://url.spec.whatwg.org/#concept-urlsearchparams-new step 3: "Otherwise: Assert: init is a string. Set query's list to the
+/// result of parsing init with the application/x-www-form-urlencoded string parser." The string is parsed as it is: the constructor's step
+/// 1 has already removed ONE leading "?" ("??a=b" is "%3Fa=b": Chrome, Firefox and Safari, url/urlsearchparams-constructor.any.js).
+fn initializeFromString(allocator: std.mem.Allocator, instance: *runtime.Instance, query: []const u8) !void {
+    try appendParsed(begin(allocator, instance), query);
 }
 
 // ========================================================================
@@ -205,8 +167,7 @@ fn initializeFromString(
 /// Update associated URL's query
 /// Spec: https://url.spec.whatwg.org/#concept-urlsearchparams-update (lines 2057-2065)
 fn updateSteps(instance: *runtime.Instance) !void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
 
     // 1. If query's URL object is null, then return.
     const url = internal.url_object orelse return;
@@ -225,8 +186,7 @@ fn updateSteps(instance: *runtime.Instance) !void {
 /// size getter
 /// Spec: https://url.spec.whatwg.org/#dom-urlsearchparams-size (line 2062)
 pub fn get_size(instance: *runtime.Instance) anyerror!u32 {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
     return @intCast(internal.list.len);
 }
 
@@ -237,8 +197,7 @@ pub fn get_size(instance: *runtime.Instance) anyerror!u32 {
 /// append method
 /// Spec: https://url.spec.whatwg.org/#dom-urlsearchparams-append (lines 2064-2066)
 pub fn call_append(instance: *runtime.Instance, name: runtime.USVString, value: runtime.USVString) anyerror!void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
 
     // Create owned copies
     const name_copy = try internal.allocator.dupe(u8, name);
@@ -257,8 +216,7 @@ pub fn call_append(instance: *runtime.Instance, name: runtime.USVString, value: 
 /// delete method
 /// Spec: https://url.spec.whatwg.org/#dom-urlsearchparams-delete (lines 2068-2073)
 pub fn call_delete(instance: *runtime.Instance, name: runtime.USVString, value: webidl.Opt(runtime.USVString)) anyerror!void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
 
     // "If value is given, remove all tuples whose name is name and value is
     // value" - the empty string included; "otherwise, remove all tuples
@@ -291,8 +249,7 @@ pub fn call_delete(instance: *runtime.Instance, name: runtime.USVString, value: 
 /// get method
 /// Spec: https://url.spec.whatwg.org/#dom-urlsearchparams-get (lines 2075-2080)
 pub fn call_get(instance: *runtime.Instance, name: runtime.USVString) anyerror!?runtime.USVString {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
 
     // Find first tuple with matching name
     for (0..internal.list.len) |i| {
@@ -310,11 +267,11 @@ pub fn call_get(instance: *runtime.Instance, name: runtime.USVString) anyerror!?
 // Direct members (codegen direct_members.zig): of the list itself, the value BORROWED from it.
 
 pub fn direct_size(query: *const State) error{AskGeneric}!u32 {
-    return @intCast((query.own._internal orelse return error.AskGeneric).list.len);
+    return @intCast((Own.ofState(query) orelse return error.AskGeneric).list.len);
 }
 
 pub fn direct_get(query: *const State, name: *dom.CallText) error{AskGeneric}!?[]const u8 {
-    for ((query.own._internal orelse return error.AskGeneric).list.toSlice()) |tuple| if (name.is(tuple.name)) return tuple.value;
+    for ((Own.ofState(query) orelse return error.AskGeneric).list.toSlice()) |tuple| if (name.is(tuple.name)) return tuple.value;
     return null;
 }
 
@@ -327,8 +284,7 @@ pub fn direct_has(query: *const State, name: *dom.CallText, _: dom.Omitted) erro
 /// Returns sequence<USVString> - all values for the given name
 /// Uses instance.ctx.allocator so V8 interface layer can free the result.
 pub fn call_getAll(instance: *runtime.Instance, name: runtime.USVString) anyerror!runtime.JSValue {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
 
     // The return type is `sequence<USVString>`, and an impl's return value IS
     // the JavaScript return value - nothing marshals it on the way out
@@ -354,8 +310,7 @@ pub fn call_getAll(instance: *runtime.Instance, name: runtime.USVString) anyerro
 /// has method
 /// Spec: https://url.spec.whatwg.org/#dom-urlsearchparams-has (lines 2093-2098)
 pub fn call_has(instance: *runtime.Instance, name: runtime.USVString, value: webidl.Opt(runtime.USVString)) anyerror!bool {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
 
     // "If value is given, return true if there is a tuple whose name is name
     // and value is value" - an empty string is a value too ("e=" has the
@@ -380,8 +335,7 @@ pub fn call_has(instance: *runtime.Instance, name: runtime.USVString, value: web
 /// set method
 /// Spec: https://url.spec.whatwg.org/#dom-urlsearchparams-set (lines 2100-2109)
 pub fn call_set(instance: *runtime.Instance, name: runtime.USVString, value: runtime.USVString) anyerror!void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
 
     // Find first tuple with matching name
     var found_index: ?usize = null;
@@ -434,8 +388,7 @@ pub fn call_set(instance: *runtime.Instance, name: runtime.USVString, value: run
 /// sort method
 /// Spec: https://url.spec.whatwg.org/#dom-urlsearchparams-sort (lines 2111-2113)
 pub fn call_sort(instance: *runtime.Instance) anyerror!void {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
 
     // Step 1: "Sort all tuples in this's list, if any, by their names.
     // Sorting must be done by comparison of code units. The relative order
@@ -461,8 +414,7 @@ pub fn call_sort(instance: *runtime.Instance) anyerror!void {
 /// NOT a WebIDL operation - stringifiers are handled differently.
 /// Spec: https://url.spec.whatwg.org/#urlsearchparams-stringification-behavior
 pub fn serialize(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return error.InvalidState;
+    const internal = Own.get(instance) orelse return error.InvalidState;
 
     // Use the form serializer to serialize the list
     const serialized = try form_serializer.serialize(internal.allocator, internal.list.toSlice());
@@ -480,8 +432,7 @@ pub const IterableEntry = struct {
 /// Returns a slice that points directly to internal state - NO ALLOCATION.
 /// The returned slice is valid as long as the URLSearchParams instance exists.
 pub fn getEntriesInternal(instance: *runtime.Instance) ?[]const IterableEntry {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return null;
+    const internal = Own.get(instance) orelse return null;
 
     const tuples = internal.list.toSlice();
     if (tuples.len == 0) return &[_]IterableEntry{};
