@@ -5332,9 +5332,10 @@ pub const KnownCall = extern struct {
     thrown: ?*Value = null,
     site: ?*V8ErrorInfo = null,
     context_was_entered: i32 = 0,
-    /// Written for status 0 by `v8_Callback_CallKnownHandler` alone: what the
-    /// function returned.
-    returned: ExactBoolean = .other,
+    /// Written for status 0 by a call that reads what the function returned:
+    /// an ExactBoolean (`v8_Callback_CallKnownHandler`), or ToInt32 of it
+    /// (`...Filter`).
+    returned: i32 = 0,
 };
 /// `v8_Callback_CallKnownObserver`'s call: a sequence argument before
 /// `call`'s. `wrap(data, i)` answers the wrapper of its value at `i`, BORROWED
@@ -5382,12 +5383,19 @@ pub const KnownObjectCall = extern struct {
 pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
 /// The same for an event handler: `returned` says what its caller looks at.
 pub extern fn v8_Callback_CallKnownHandler(call: *KnownCall) i32;
+/// The same for a callback that returns an integer type of 32 bits or fewer,
+/// called on undefined (`receiver` is not read): `returned` is the number it
+/// converts from, 1 what the conversion threw too.
+pub extern fn v8_Callback_CallKnownFilter(call: *KnownCall) i32;
 pub extern fn v8_Callback_CallKnownObserver(call: *KnownObserverCall) i32;
 pub extern fn v8_Callback_CallKnownValues(call: *KnownValuesCall) i32;
 /// The same for an object with an operation, which it reads and calls: 1 too
 /// for one that throws as it is read, or is not callable (a TypeError of the
 /// realm's, with no site).
 pub extern fn v8_Callback_CallKnownObject(call: *KnownObjectCall) i32;
+/// The same for one whose operation returns an integer type
+/// (`v8_Callback_CallKnownFilter`).
+pub extern fn v8_Callback_CallKnownObjectFilter(call: *KnownObjectCall) i32;
 
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,
