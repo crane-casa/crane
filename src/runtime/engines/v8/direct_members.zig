@@ -58,9 +58,13 @@
 //! takes the receiver, the String and the attribute's name (platform/bindings,
 //! PerformAttributeSetCEReactionsReflectTypeString), and its bindings have no bracket to leave out.
 //!
-//! So may one change the TREE: `parent.appendChild(node)`, `node.remove()` of a node with no child, where nothing is told of it
-//! (dom.mutation insertDirectly). Its arguments are nodes to write too, `*NodeBase`, and the `*NodeBase` it answers with is
-//! its first argument: the call's result is the value that was passed, so nothing after the write can say no.
+//! So may one change the TREE: `parent.appendChild(node)`, `node.remove()` of a node with a few under it at most, where nothing
+//! is told of it (dom.mutation insertDirectly). Its arguments are nodes to write too, `*NodeBase`, and the `*NodeBase` it
+//! answers with is one of them: the call's result is the value that was passed, so nothing after the write can say no.
+//!
+//! An operation that takes any number of arguments - `parent.append(...)`, `classList.add(...)` - is direct for the call a
+//! page makes most, with one, and says so by nothing: that its last parameter is a list is read of the generic function
+//! (`Arguments`), so an impl cannot forget the count. `replaceChildren()`, with none, is one more shape, `?*NodeBase`.
 //!
 //! A [SameObject] attribute whose object is made is one more read of that kind (`answerKept`): codegen writes its
 //! getter's first step - "the owner keeps this child" - as a function of its own, `kept_<attribute>`, and the child's
@@ -112,44 +116,93 @@ pub inline fn answer(comptime Interface: type, comptime read: anytype, info: *co
 inline fn tryAnswer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
     const isolate = layout.isolateOf(info);
     const function = @typeInfo(@TypeOf(read)).@"fn";
-    const writes = comptime function.param_types[0].? == *NodeBase;
-    // A test gives every write to the generic callback, to compare with what that does.
-    if (comptime writes) if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
-    const teardown = if (comptime writes) teardownQueue(isolate) orelse return error.AskGeneric else {};
-    const receiver = if (comptime writes)
-        @constCast(try nodeReceiver(Interface, isolate, info))
-    else if (comptime function.param_types[0].? == *const NodeBase)
+    const receiver = if (comptime function.param_types[0].? == *const NodeBase)
         try nodeReceiver(Interface, isolate, info)
     else
         try objectReceiver(Interface, isolate, info, returnsWrapper(function.return_type.?));
-    const queued = if (comptime checks and writes) teardown.queued_total else {};
     const result = if (comptime function.param_types.len == 1)
         read(receiver)
-    else if (comptime function.param_types.len == 3 and function.param_types[1].? == *NodeBase)
-        read(receiver, try nodeToWrite(isolate, info), @constCast(try nodeArgument(isolate, info, 1)))
-    else if (comptime function.param_types.len == 3) two: {
+    else if (comptime function.param_types[1].? == *dom.CallText)
+        read(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric)
+    else if (comptime function.param_types[1].? == u32)
+        // WebIDL 3.2.4.6, an `unsigned long`: an integer modulo 2^32.
+        read(receiver, @bitCast(layout.smiArgument(info, 0) orelse return error.AskGeneric))
+    else
+        read(receiver, try nodeArgument(isolate, info, 0));
+    try setResult(isolate, info, if (comptime @typeInfo(@TypeOf(result)) == .error_union) try result else result);
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+}
+
+/// Whether `member`, a direct member of `Interface`, is a writer: it is given its object to write.
+pub fn isWriter(comptime Interface: type, comptime member: anytype) bool {
+    const Receiver = @typeInfo(@TypeOf(member)).@"fn".param_types[0].?;
+    return Receiver == *NodeBase or (Receiver != *const NodeBase and Receiver == *Interface.State);
+}
+
+/// What a writer's IDL says of how many arguments a call has.
+pub const Arguments = enum {
+    /// The ones the member takes. A call that has more has them ignored (WebIDL 3.7.6), and one that has fewer has none
+    /// there, which every reader below says no to.
+    declared,
+    /// Any number: the member answers a call that has one, or none where it takes `?*NodeBase`.
+    any_number,
+};
+
+/// Make the change the call `info` asks for with `change`, `Interface`'s direct member and a writer. False with nothing done
+/// when it cannot.
+pub inline fn write(comptime Interface: type, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) bool {
+    tryWrite(Interface, change, arguments, info) catch return false;
+    return true;
+}
+
+inline fn tryWrite(comptime Interface: type, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    // A test gives every write to the generic callback, to compare with what that does.
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    const takes = @typeInfo(@TypeOf(change)).@"fn".param_types;
+    // The commonest no of a member that takes a list, before anything is read of the object.
+    const or_none = comptime arguments == .any_number and takes[1].? == ?*NodeBase;
+    if (comptime arguments == .any_number) if (layout.argumentCount(info) != 1 and !(or_none and layout.argumentCount(info) == 0)) return error.AskGeneric;
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
+    const object = if (comptime takes[0].? == *NodeBase) @constCast(try nodeReceiver(Interface, isolate, info)) else @constCast(try objectReceiver(Interface, isolate, info, false));
+    const queued = if (comptime checks) teardown.queued_total else {};
+    // Two nodes: the second is the one the member hands back (replaceChild), or a place, which may be null (insertBefore).
+    const hands_back_second = comptime takes.len == 3 and takes[2].? == *NodeBase;
+    const result = if (comptime takes.len == 1)
+        change(object)
+    else if (comptime or_none)
+        change(object, if (layout.argumentCount(info) == 0) null else try nodeToWrite(isolate, info, 0))
+    else if (comptime takes.len == 2 and takes[1].? == *NodeBase)
+        change(object, try nodeToWrite(isolate, info, 0))
+    else if (comptime takes.len == 2)
+        change(object, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric)
+    else if (comptime hands_back_second)
+        change(object, try nodeToWrite(isolate, info, 0), try nodeToWrite(isolate, info, 1))
+    else if (comptime takes[1].? == *NodeBase)
+        change(object, try nodeToWrite(isolate, info, 0), @constCast(try nodeArgument(isolate, info, 1)))
+    else if (comptime takes[2].? == ?bool)
+        change(object, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric, try optionalBoolean(isolate, info, 1))
+    else two: {
         // Two texts, each where the table has it: when the second took the first one's place (string_caches.zig: a
         // slot a String, by its address) the first is gone. One String passed twice is in one place too.
         const first = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
         const second = string_caches.textArgument(isolate, info, 1) orelse return error.AskGeneric;
         if (first == second and layout.heapObjectArgument(info, 0).? != layout.heapObjectArgument(info, 1).?) return error.AskGeneric;
-        break :two read(receiver, first, second);
-    } else if (comptime function.param_types[1].? == *dom.CallText)
-        read(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric)
-    else if (comptime function.param_types[1].? == u32)
-        // WebIDL 3.2.4.6, an `unsigned long`: an integer modulo 2^32.
-        read(receiver, @bitCast(layout.smiArgument(info, 0) orelse return error.AskGeneric))
-    else if (comptime function.param_types[1].? == *NodeBase)
-        read(receiver, try nodeToWrite(isolate, info))
-    else
-        read(receiver, try nodeArgument(isolate, info, 0));
-    try setResult(isolate, info, if (comptime @typeInfo(@TypeOf(result)) == .error_union) try result else result);
+        break :two change(object, first, second);
+    };
+    const value = try result;
+    if (comptime @TypeOf(value) == *NodeBase) {
+        // The node an argument is, by the value that was passed.
+        const passed = comptime @intFromBool(hands_back_second);
+        if (comptime checks) invariant.assert(value == nodeToWrite(isolate, info, passed) catch null, @src());
+        layout.returnArgument(info, passed);
+    } else try setResult(isolate, info, value);
     // It queued no tree to tear down: nothing it was given is freed below.
-    if (comptime checks and writes) invariant.assert(teardown.queued_total == queued, @src());
+    if (comptime checks) invariant.assert(teardown.queued_total == queued, @src());
     protocol_agents.countReadPath(isolate, "direct_member_calls");
-    if (comptime writes) protocol_agents.countReadPath(isolate, "direct_writes");
+    protocol_agents.countReadPath(isolate, "direct_writes");
     // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
-    if (comptime writes) teardown.returnToScript();
+    teardown.returnToScript();
 }
 
 /// The agent's teardown queue; null for an isolate that is no agent's.
@@ -359,12 +412,20 @@ inline fn nodeArgument(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackI
     };
 }
 
-/// The first argument, of type `Node`, for a member that writes it.
-inline fn nodeToWrite(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!*NodeBase {
-    return switch (layout.nodeArgument(isolate, info, 0)) {
+/// Argument `index`, of type `Node`, for a member that writes it.
+inline fn nodeToWrite(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!*NodeBase {
+    return switch (layout.nodeArgument(isolate, info, index)) {
         .slot => |slot| @constCast(try nodeOfSlot(slot)),
         .none, .other => error.AskGeneric,
     };
+}
+
+/// Argument `index`, of type `optional boolean`: null where the call has none, or undefined (WebIDL 3.7.6: an optional
+/// argument that is undefined is a missing one).
+inline fn optionalBoolean(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!?bool {
+    if (layout.argumentCount(info) <= index) return null;
+    if (layout.booleanArgument(isolate, info, index)) |given| return given;
+    return if (layout.nullishArgument(isolate, info, index) == .undefined) null else error.AskGeneric;
 }
 
 /// Whether a direct member's result is a platform object, whose wrapper is one world's.
@@ -384,8 +445,6 @@ inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo
         void => {},
         bool => layout.returnBool(isolate, info, value),
         u8, u16, i16, i32, u32 => layout.returnInteger(info, value),
-        // A writer's: the node its first argument is, by the value that was passed.
-        *NodeBase => layout.returnArgument(info, 0),
         ?*const NodeBase, ?*NodeBase => {
             const node = value orelse return layout.returnNull(isolate, info);
             if (layout.returnNodeWrapper(info, &node.wrapper)) return;

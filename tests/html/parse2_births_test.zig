@@ -498,7 +498,9 @@ test "an element whose attributes cannot be kept stands without them, and the ne
     }
     try testing.expect(without > 0);
     try testing.expectEqual(start.nodes, Figures.of(&page).nodes);
-    try testing.expect(dom.attribute_names.find(&page.scope, null, null, "data-one") == null);
+    // Nothing names it any more: the table may keep the record of one of the last such names for a moment.
+    const names = dom.attribute_names;
+    if (names.find(&page.scope, null, null, "data-one")) |id| try testing.expectEqual(@as(u32, 0), names.record(names.tableOf(&page.scope), id).references);
 }
 
 /// Names and values of a list's attributes whose words meet in the memory of the last ones
@@ -551,10 +553,13 @@ test "an id a list kept is not handed out once its record was let go of, whoever
     const names = dom.attribute_names;
     const values = dom.attribute_values;
     var ids: dom.element_attributes.ScannedIds = .{};
-    for ([_]bool{ false, true }) |reused| {
+    // Nobody names the record: it rests in the table, or has gone, or has gone and its slot is another's.
+    const State = enum { rests, gone, reused };
+    for ([_]State{ .rests, .gone, .reused }) |state| {
         const name = try ids.name(scope, "data-x");
         names.release(scope, name);
-        const other = if (reused) try names.intern(scope, null, null, "data-z") else null;
+        if (state != .rests) try passNames(scope);
+        const other = if (state == .reused) try names.intern(scope, null, null, "data-z") else null;
         const again = try ids.name(scope, "data-x");
         try testing.expect(names.find(scope, null, null, "data-x").? == again);
         try testing.expect(other == null or other.? != again);
@@ -563,6 +568,7 @@ test "an id a list kept is not handed out once its record was let go of, whoever
         names.release(scope, second);
         try testing.expect(names.find(scope, null, null, "data-x").? == again);
         names.release(scope, again);
+        try passNames(scope);
         try testing.expect(names.find(scope, null, null, "data-x") == null);
         if (other) |id| names.release(scope, id);
     }
@@ -580,6 +586,12 @@ test "an id a list kept is not handed out once its record was let go of, whoever
         try passValues(scope);
         try testing.expect(values.tableOf(scope).?.find("a value") == null);
     }
+}
+
+/// As many names made and let go of as the table keeps of the ones that nobody has.
+fn passNames(scope: *runtime.BrowserScope) !void {
+    var buffer: [16]u8 = undefined;
+    for (0..dom.attribute_names.Table.most_resting) |i| dom.attribute_names.release(scope, try dom.attribute_names.intern(scope, null, null, try std.fmt.bufPrint(&buffer, "data-pass-{d}", .{i})));
 }
 
 /// 300 values made and let go of.

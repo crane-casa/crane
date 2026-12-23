@@ -613,8 +613,8 @@ pub fn direct_contains(node: *const NodeBase, other: ?*const NodeBase) bool {
     return node.contains(other);
 }
 
-// The tree's direct writers (lane ins653, GitHub #653): one node with no child, where nobody is told
-// (dom.mutation insertDirectly, removeDirectly, which ask).
+// The tree's direct writers (lane ins653, GitHub #653): a node, with a few under it at most, where nobody is told
+// (dom.mutation insertDirectly, removeDirectly and replaceDirectly, which ask).
 
 /// DOM 4.4 appendChild(node): "append node to this".
 pub fn direct_appendChild(parent: *NodeBase, node: *NodeBase) error{AskGeneric}!*NodeBase {
@@ -631,6 +631,12 @@ pub fn direct_insertBefore(parent: *NodeBase, node: *NodeBase, child: ?*NodeBase
 /// DOM 4.4 removeChild(child): "pre-remove child from this".
 pub fn direct_removeChild(parent: *NodeBase, child: *NodeBase) error{AskGeneric}!*NodeBase {
     try dom_module.mutation.removeDirectly(child, parent);
+    return child;
+}
+
+/// DOM 4.4 replaceChild(node, child): "replace child with node within this".
+pub fn direct_replaceChild(parent: *NodeBase, node: *NodeBase, child: *NodeBase) error{AskGeneric}!*NodeBase {
+    try dom_module.mutation.replaceDirectly(child, node, parent);
     return child;
 }
 

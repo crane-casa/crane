@@ -34,6 +34,7 @@ const attribute_values = @import("attribute_values.zig");
 const Copies = @import("attribute_change_steps.zig").Copies;
 const CallText = @import("call_text.zig").CallText;
 const NameId = attribute_names.NameId;
+const ValueId = attribute_values.ValueId;
 const NodeBase = @import("node_base.zig").NodeBase;
 
 /// The shared attribute blocks a parser's elements take theirs from
@@ -129,6 +130,7 @@ pub const Implementation = struct {
     change: *const fn (element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8, value: []const u8) Error!void,
     set: *const fn (element: *runtime.Instance, local_name: []const u8, value: []const u8, prefix: ?[]const u8, namespace: ?[]const u8) Error!void,
     set_directly: *const fn (element: *NodeBase, name: NameId, value: *CallText) error{AskGeneric}!void,
+    set_value_directly: *const fn (element: *NodeBase, name: NameId, value: ValueId) error{AskGeneric}!void,
     remove: *const fn (element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) void,
     node_at: *const fn (element: *runtime.Instance, index: usize) Error!?*runtime.Instance,
     existing_node_at: *const fn (element: *runtime.Instance, index: usize) ?*runtime.Instance,
@@ -231,6 +233,13 @@ pub fn set(element: *runtime.Instance, local_name: []const u8, value: []const u8
 pub fn setDirectly(element: *NodeBase, name: NameId, value: *CallText) error{AskGeneric}!void {
     // Read in place: a call of every direct writer but Element's own.
     if (implementation.read().*) |*impl| return impl.set_directly(element, name, value);
+    return error.AskGeneric;
+}
+
+/// `setDirectly` for a value that has a number already: the element's list takes the caller's
+/// reference on it, which stays the caller's when the answer is error.AskGeneric.
+pub fn setValueDirectly(element: *NodeBase, name: NameId, value: ValueId) error{AskGeneric}!void {
+    if (implementation.read().*) |*impl| return impl.set_value_directly(element, name, value);
     return error.AskGeneric;
 }
 

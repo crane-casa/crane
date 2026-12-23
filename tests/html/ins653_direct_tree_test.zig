@@ -70,7 +70,7 @@ const direct_forms = [_]Direct{
     // A node that has a parent goes from there first: a list put in another order, a node given to another parent.
     .{ "const last = el.lastChild; if (el.insertBefore(last, el.firstChild) === last && el.firstChild === last && last.nextSibling === span && el.childNodes.length === 3) k++; el.appendChild(last); if (el.lastChild !== last || el.firstChild !== span) k--;", 2 },
     .{ "const n = doc.createElement('i'); el.prepend(n); span.before(n); n.after(n); el.insertBefore(n, n); n.replaceWith(n); if (el.firstChild === n && n.nextSibling === span && el.childNodes.length === 4) k++; n.remove();", 6 },
-    .{ "el.appendChild(el.lastChild); if (el.childNodes.length === 3 && el.textContent === 'onetwothree') k++;", 1 },
+    .{ "const text = el.textContent; el.appendChild(el.lastChild); if (el.childNodes.length === 3 && el.textContent === text) k++;", 1 },
     .{ "inner.append(again); el.append(again); const there = again.isConnected && !inner.firstChild; inner.append(again); if (there && !again.isConnected && inner.firstChild === again && el.childNodes.length === 3) k++; again.remove();", 4 },
     .{ "const a = copies[i]; a.id = 'moved'; el.append(a); const one = doc.getElementById('moved') === a; el.prepend(a); if (one && doc.getElementById('moved') === a && listed.length === 1) k++; inner.append(a); if (doc.getElementById('moved') || listed.length) k--; a.remove();", 5 },
     // The children of a DocumentFragment, which keeps none.
@@ -87,7 +87,7 @@ const direct_forms = [_]Direct{
 /// A few nodes at once. `model` is a list item, a link in it with a text, and a text: four nodes.
 const direct_trees = [_]Direct{
     .{ "const n = model.cloneNode(true), a = n.firstChild; if (el.appendChild(n) === n && el.lastChild === n && a.isConnected && a.firstChild.isConnected && a.parentNode === n) k++; n.remove(); if (a.isConnected || a.firstChild.isConnected || n.lastChild.isConnected || a.parentNode !== n) k--;", 2 },
-    .{ "const n = model.cloneNode(true); if (el.insertBefore(n, span) === n && el.firstChild === n && el.textContent === 'Item textonetwothree') k++; el.removeChild(n);", 2 },
+    .{ "const n = model.cloneNode(true), text = el.textContent; if (el.insertBefore(n, span) === n && el.firstChild === n && el.textContent === 'Item text' + text) k++; el.removeChild(n);", 2 },
     .{ "const n = model.cloneNode(true); inner.append(n); if (!n.firstChild.isConnected && inner.textContent === 'Item text') k++; n.remove();", 2 },
     .{ "const f = doc.createDocumentFragment(), n = model.cloneNode(true); f.append(n); if (f.firstChild === n && f.querySelector('a') === n.firstChild) k++; f.removeChild(n);", 2 },
     .{ "const p = doc.createElement('p'), n = model.cloneNode(true); p.append(n); el.append(p); if (n.firstChild.firstChild.isConnected) k++; p.remove();", 3 },
@@ -697,4 +697,38 @@ test "a node that moves within its parent, or takes a sibling's place, leaves a 
         try fixture.expectOk("globalThis.stepped = offsets(two[1]); 'ok'");
     }
     try fixture.expectOk("direct.length === 1500 && direct.every((d, at) => d === stepped[at]) ? 'ok' : direct.filter((d, at) => d !== stepped[at]).slice(0, 6).join('; ')");
+}
+
+test "a node that goes, and one that comes, moves the offsets of one range or of two as the generic member does" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // The question reads each range's boundary points, and the change of one range alone is made of what it read; with a second
+    // range that has a boundary there, or one that has none, the ranges are walked again.
+    try fixture.expectOk(
+        \\globalThis.apart = (d) => {
+        \\  const box = d.body.appendChild(d.createElement('div')), kids = ['a', 'b', 'i', 'p'].map((name) => d.createElement(name)), ranges = [d.createRange(), d.createRange()], out = [];
+        \\  const offsets = () => ranges.map((range) => range.startOffset + ' to ' + range.endOffset).join(' and ');
+        \\  for (let i = 0; i < 4; i++) for (let start = 0; start <= 4; start++) for (let end = start; end <= 4; end++) for (let other = 0; other <= 5; other++) for (const last of [false, true]) {
+        \\    box.replaceChildren(...kids);
+        \\    ranges[0].setStart(box, start); ranges[0].setEnd(box, end);
+        \\    if (other < 5) ranges[1].setStart(box, other), ranges[1].setEnd(box, 4); else ranges[1].selectNode(box);
+        \\    kids[i].remove();
+        \\    const gone = offsets();
+        \\    box.insertBefore(kids[i], last ? null : kids[(i + 1) % 4]);
+        \\    out.push(i + ', ' + start + ' to ' + end + ' and ' + other + ': ' + gone + ', then ' + offsets());
+        \\  }
+        \\  return out;
+        \\};
+        \\globalThis.two = [1, 2].map(() => document.body.appendChild(document.createElement('iframe')).contentDocument);
+        \\'ok'
+    );
+    const before = if (counts) try fixture.counter("direct_writes") else 0;
+    try fixture.expectOk("globalThis.direct = apart(two[0]); 'ok'");
+    if (counts) try testing.expect(try fixture.counter("direct_writes") - before >= 1440);
+    {
+        const generic = dom.node_steps.overrideDirectForTest(false);
+        defer generic.restore();
+        try fixture.expectOk("globalThis.stepped = apart(two[1]); 'ok'");
+    }
+    try fixture.expectOk("direct.length === 720 && direct.every((d, at) => d === stepped[at]) ? 'ok' : direct.filter((d, at) => d !== stepped[at]).slice(0, 6).join('; ')");
 }
