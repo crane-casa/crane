@@ -1726,7 +1726,8 @@ pub const ExternalMemory = struct {
     /// What was counted and not yet freed (`held`) when the last step of the
     /// releases of a collection's dead was over and the rest waited
     /// (runtime.lifetime.LetGo.waits; dom.refcount_teardown.releaseDead): what is
-    /// more now the page made since. Null while none waits.
+    /// more now the page made since. Null before the first. It says nothing
+    /// once none waits any more, which who is asked for a step knows.
     step_held: ?usize = null,
     /// `told` has left the window around what the engine was last told
     /// (`low`..`high`, `report_step` either side): the adapter's next safe

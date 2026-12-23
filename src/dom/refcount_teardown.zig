@@ -331,7 +331,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
         slice.below = plain_teardown.Slice.most_of_a_tree + DeferredTeardown.small_slice;
     }
     const paced = frees and step.in_script;
-    const most = if (paced) stepOf(&slice.scope.dom_memory) else std.math.maxInt(usize);
+    const most = if (paced) stepOf(&slice.scope.dom_memory, step) else std.math.maxInt(usize);
     var waits = false;
     // They, and what is in the trees they held, leave their storage with their document, for its next ones.
     const prepared_elements = @import("prepared_elements.zig");
@@ -365,7 +365,7 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
             if (!slice.freeTree(root)) refcount.treeHeldNoMore(root);
         }
     }
-    if (frees) prepared_elements.closeStorage(slice.scope, step.leaves_some or left != 0, paced and waits);
+    if (frees) prepared_elements.closeStorage(slice.scope, step.leaves_some or left != 0);
     if (frees and slice.plain != 0) {
         const books = &step.queue.?.books;
         books.freed_trees += slice.trees;
@@ -376,11 +376,12 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
         if (step.in_callback) books.freed_lone_in_callbacks += slice.trees;
         slice.settle();
     }
-    if (frees and !step.in_callback) {
+    if (paced and waits) {
         const memory = &slice.scope.dom_memory;
         // The dead are none of what the engine is told is alive, the ones that wait neither.
-        if (waits and memory.predicted == 0) memory.foretell(weighEvenly(dead[0..left]));
-        memory.step_held = if (waits) memory.held() else null;
+        if (memory.predicted == 0) memory.foretell(weighEvenly(dead[0..left]));
+        memory.step_held = memory.held();
+        prepared_elements.askForTheNextStep(slice.scope);
     }
     return .{ .count = dead.len - left, .waits = waits };
 }
@@ -389,9 +390,9 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runt
 /// takes as long as a sixth of a node that is freed.
 const of_a_wrapper = 64;
 
-/// How many bytes of nodes a step frees: a quarter more than the page made since the last one, so that what waits comes to an end.
-fn stepOf(memory: *const runtime.gc.ExternalMemory) usize {
-    const made = memory.madeSinceStep();
+/// How many bytes of nodes `step` frees: a quarter more than the page made since the last one, so that what waits comes to an end.
+fn stepOf(memory: *const runtime.gc.ExternalMemory, step: *const runtime.lifetime.ReleaseStep) usize {
+    const made = if (step.goes_on) memory.madeSinceStep() else 0;
     return @max(runtime.gc.ExternalMemory.step_bytes, made + made / 4);
 }
 

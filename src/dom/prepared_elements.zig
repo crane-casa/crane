@@ -477,12 +477,16 @@ pub fn openStorage(scope: *runtime.BrowserScope, step: *const runtime.lifetime.R
     bridge.busy_storages.openFor(step.of, most);
 }
 
-/// `goes_on`: some of the dead that `openStorage` was told of go in a later step. `waits`: the first document to use up what this
-/// one left it asks for that step (runtime.lifetime.LetGo).
-pub fn closeStorage(scope: *runtime.BrowserScope, goes_on: bool, waits: bool) void {
+/// `goes_on`: some of the dead that `openStorage` was told of go in a later step.
+pub fn closeStorage(scope: *runtime.BrowserScope, goes_on: bool) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
     if (goes_on) bridge.busy_storages.closeForNow() else bridge.busy_storages.close();
-    bridge.busy_storages.wakes = if (waits) &scope.dom_memory else null;
+}
+
+/// The first document that begins on the last of what this step left it asks for the next one (runtime.lifetime.LetGo.waits).
+pub fn askForTheNextStep(scope: *runtime.BrowserScope) void {
+    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
+    bridge.busy_storages.wakes = &scope.dom_memory;
 }
 
 /// The document in whose storage the copies made in `document`, a live Document's node, are written: itself, but for the inert
