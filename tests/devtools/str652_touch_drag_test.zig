@@ -33,8 +33,8 @@ const pages = [_]events.Page{
         \\  if (!e.isTrusted) s += ' untrusted';
         \\  said.push(s);
         \\};
-        \\const hear = (...types) => { for (const type of types) addEventListener(type, say, { capture: true, passive: false }) };
-        \\const heard = () => said.splice(0).join('\n');
+        \\hear = (...types) => { for (const type of types) addEventListener(type, say, { capture: true, passive: false }) };
+        \\heard = () => said.splice(0).join('\n');
         \\source.addEventListener('dragstart', e => e.dataTransfer.setData('text/plain', 'dragged'));
         \\target.addEventListener('dragover', e => e.preventDefault());
         \\target.addEventListener('drop', e => { e.preventDefault(); said.push('dropped ' + JSON.stringify(e.dataTransfer.getData('text/plain'))) });
