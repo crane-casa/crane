@@ -380,6 +380,7 @@ const Contender = struct {
 
     fn run(self: *Contender) void {
         var round: u32 = 0;
+        // counted wait: a round is a lock taken and given back.
         while (round < self.rounds) : (round += 1) {
             const id = self.registry.request(self.client, "contended", .{}) catch @panic("request failed");
             // Wait for this request's grant, as an event loop would.

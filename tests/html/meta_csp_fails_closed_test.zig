@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const html = @import("html");
 
@@ -108,12 +109,12 @@ fn javascriptUrlResult(browser: anytype, page: anytype) ![]u8 {
 /// ended by then and read 'pending' (FLAKY under zig build test on
 /// chat.local at load ~19, lane crashes7).
 fn settled(browser: anytype, page: anytype, expression: []const u8, unsettled: []const u8) ![]u8 {
-    var waited: u64 = 0;
-    while (true) : (waited += 50) {
+    const waiting: give_up.Deadline = .default();
+    while (true) {
         _ = try browser.runEventLoopBlocking(50);
         const got = try page.evaluateScriptToString(expression, testing.allocator);
         const idle = !browser.event_loop.?.hasPendingWork();
-        if (!std.mem.eql(u8, got, unsettled) or idle or waited >= 10_000) return got;
+        if (!std.mem.eql(u8, got, unsettled) or idle or !waiting.on(expression)) return got;
         testing.allocator.free(got);
     }
 }

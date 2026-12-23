@@ -26,6 +26,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const helpers = @import("edges_node_holders_helpers.zig");
 
@@ -68,13 +69,13 @@ fn openPage(browser: *browser_mod.Browser) !void {
     const page = browser.current_context orelse return error.NoPage;
     try page.loadHTML(page_html, .{ .base_url = "about:blank" });
     try page.runScript(page_script);
-    var waited: usize = 0;
-    while (true) : (waited += 50) {
+    const waiting: give_up.Deadline = .default();
+    while (true) {
         _ = try browser.runEventLoopBlocking(50);
         const pending = try page.evaluateScriptToString("String(!!globalThis.pending)", testing.allocator);
         defer testing.allocator.free(pending);
         if (std.mem.eql(u8, pending, "false")) break;
-        if (waited >= 60_000) return error.PageNeverSettled;
+        if (!waiting.on("the page's work to settle")) return error.PageNeverSettled;
     }
     const failed = try page.evaluateScriptToString("String(globalThis.failed || '')", testing.allocator);
     defer testing.allocator.free(failed);

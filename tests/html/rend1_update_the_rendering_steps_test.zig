@@ -6,6 +6,7 @@ const dom = @import("dom");
 const interfaces = @import("interfaces");
 const runtime = @import("runtime");
 const testing = std.testing;
+const give_up = @import("give_up");
 const helper = @import("edges_node_holders_helpers.zig");
 
 test "step 9: viewport scroll fires bubbling scroll then scrollend before rAF and deduplicates" {
@@ -130,8 +131,8 @@ fn overlayTransitionKeepsTopLayer() !void {
 
     // Run one rendering frame while the 60s overlay transition is active:
     // computed overlay is still 'auto' and element is rendered, so step 23 must keep it.
-    var spins: usize = 0;
-    while (spins < 50) : (spins += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(frameRan)")) {
         _ = try page.browser.runEventLoopBlocking(25);
         const done = try page.evaluate("String(frameRan)");
         defer testing.allocator.free(done);

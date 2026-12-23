@@ -19,6 +19,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
@@ -127,10 +128,10 @@ const Rendezvous = struct {
 
     fn reached(self: *Rendezvous) !void {
         _ = self.arrived.fetchAdd(1, .acq_rel);
-        var waited: usize = 0;
-        while (self.arrived.load(.acquire) < 2) : (waited += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (self.arrived.load(.acquire) < 2) {
             if (self.failed.load(.acquire)) return error.OtherThreadFailed;
-            if (waited > 5000) return error.TimedOut;
+            if (!waiting.on("the other Browser")) return error.TimedOut;
             try testing.io.sleep(.fromMilliseconds(1), .awake);
         }
     }
@@ -160,8 +161,8 @@ fn loadAndWait(port: u16, together: *Rendezvous) !void {
     // Both parsers are waiting now.
     try together.reached();
 
-    var turns: usize = 0;
-    while (turns < 1000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("document.readyState === 'complete'")) {
         if (try truthy(browser, "document.readyState === 'complete'")) break;
         _ = try browser.runEventLoopBlocking(10);
     } else return error.TimedOut;

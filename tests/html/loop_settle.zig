@@ -47,6 +47,7 @@ pub fn settle(browser: *browser_mod.Browser) !void {
 /// apart). A crashed Browser's loop runs nothing more, whatever waits in it:
 /// it is as settled as it will be.
 pub fn settleWithin(browser: *browser_mod.Browser, limit_ms: u64) !void {
+    // counted wait: two runs, as said above.
     for (0..2) |_| {
         _ = try browser.runEventLoopUntilIdle(limit_ms);
         const loop = browser.event_loop orelse return;

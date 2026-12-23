@@ -15,6 +15,7 @@
 //! - two Browsers on two threads load one module graph in their workers at
 //!   once, each from its own fetches into its own worker's map.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("module1_http_server.zig");
 
@@ -86,8 +87,9 @@ fn expectEval(browser: *Browser, source: []const u8, want: []const u8) !void {
     try std.testing.expectEqualStrings(want, got);
 }
 
-fn waitForAnswer(browser: *Browser, turns: usize) ![]u8 {
-    for (0..turns) |_| {
+fn waitForAnswer(browser: *Browser) ![]u8 {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("answer")) {
         const answer = try evaluate(browser, "answer");
         if (!std.mem.eql(u8, answer, "pending")) return answer;
         browser.allocator.free(answer);
@@ -147,7 +149,7 @@ fn runCase(browser: *Browser, global: Global, name: []const u8) ![]u8 {
     };
     defer browser.allocator.free(launch);
     try expectEval(browser, launch, "ok");
-    return waitForAnswer(browser, 500);
+    return waitForAnswer(browser);
 }
 
 fn expectCase(global: Global, name: []const u8, want: []const u8, path: []const u8, requests: u32) !void {
@@ -214,7 +216,7 @@ fn terminateWithImportInFlight(global: Global) !void {
     , .{ base, base, if (global == .module_worker) "module" else "classic" });
     defer browser.allocator.free(launch);
     try expectEval(browser, launch, "ok");
-    const answer = try waitForAnswer(browser, 500);
+    const answer = try waitForAnswer(browser);
     defer browser.allocator.free(answer);
     try std.testing.expectEqualStrings("terminated", answer);
     // Turn the loop past the worker's end.

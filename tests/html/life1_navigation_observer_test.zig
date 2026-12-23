@@ -9,6 +9,7 @@
 //! and a host navigation names its referrer and learns its navigation id.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const dom = @import("dom");
 const html = @import("html");
@@ -52,10 +53,10 @@ fn expectEval(page: *browser_mod.Context, source: []const u8, expected: []const 
     try testing.expectEqualStrings(expected, got);
 }
 
-/// Run the page's tasks until `condition` (a script) is true, bounded at 5 s.
+/// Run the page's tasks until `condition` (a script) is true.
 fn until(browser: *browser_mod.Browser, condition: []const u8) !void {
-    var waited: usize = 0;
-    while (waited < 5_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const page = browser.current_context orelse return error.NoPage;
         const result = try page.evaluateScriptToString(condition, testing.allocator);
         defer testing.allocator.free(result);
@@ -406,7 +407,8 @@ fn framesGoWithTheirDocument() !void {
     try browser.current_context.?.loadHTML("<!doctype html><title>three</title>", .{ .base_url = "http://example.test/three" });
     try until(browser, "document.title === 'three' && document.readyState === 'complete'");
     // The cache lets go of a page from a task of its own.
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the navigable's end")) {
         if (recorder.first(ids[0], .navigable_destroyed) != null) break;
         _ = try browser.runEventLoopBlocking(10);
     }

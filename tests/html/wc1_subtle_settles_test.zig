@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 
 /// A secure context: crypto.subtle is exposed.
@@ -30,8 +31,8 @@ const page_url = "https://web-platform.test:8443/wc1.html";
 /// Run the event loop until the page's `answer` is no longer "pending".
 fn awaitAnswer(browser: *Browser) ![]u8 {
     const page = browser.current_context orelse return error.NoPage;
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(globalThis.answer)")) {
         const result = try page.evaluateScriptToString("String(globalThis.answer)", testing.allocator);
         if (!std.mem.eql(u8, result, "pending")) return result;
         testing.allocator.free(result);

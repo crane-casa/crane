@@ -23,6 +23,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -178,9 +179,9 @@ fn sweep(mode: Mode) !void {
     if (load.failure) |err| return err;
     // The Browser's current realm is the page's only from its loop's next
     // turn (about:blank's has an opaque origin: no localStorage).
-    var tries: usize = 0;
-    while (true) : (tries += 1) {
-        if (tries == 250) return error.PageNotShown;
+    const waiting: give_up.Deadline = .default();
+    while (true) {
+        if (!waiting.on("the page")) return error.PageNotShown;
         var shown: Probe = .{ .source = "location.href === 'http://127.0.0.1/page.html'" };
         try live.call(&shown, Probe.run);
         if (shown.failure) |err| return err;

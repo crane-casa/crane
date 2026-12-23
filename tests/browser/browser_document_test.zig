@@ -306,8 +306,8 @@ test "a port's close task the browser's end never runs is freed with its page" {
     // to the browser's end. A shared worker, not a dedicated one: a Worker
     // makes the process's default timer backend from the first allocator it
     // meets and nothing frees it (a leak of its own, reported).
-    var turns: usize = 0;
-    while (turns < 200) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("reply")) {
         _ = try browser.runEventLoopBlocking(20);
         const now = try ctx.evaluateScriptToString("reply", allocator);
         defer allocator.free(now);

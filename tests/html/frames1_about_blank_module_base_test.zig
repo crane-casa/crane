@@ -20,6 +20,7 @@
 //! import.meta.resolve() against it; Chrome and Firefox resolve import()
 //! against it too (Safari alone against the parent's live base).
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -36,7 +37,8 @@ fn truthy(browser: *browser_mod.Browser, source: []const u8) !bool {
 
 /// Turn the loop until `source` is true: the condition, never wall time.
 fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
-    for (0..3000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(10);
     }

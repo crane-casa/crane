@@ -14,6 +14,7 @@
 //! own (docs/lessons/testing-a-shared-test-allocator-makes-two-browsers-take-turns.md).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const http = @import("module1_http_server.zig");
@@ -60,8 +61,8 @@ fn expectScript(browser: *Browser, source: []const u8) !void {
 
 /// Turn the Browser's event loop until `source` answers true.
 fn waitFor(browser: *Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 1000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(10);
     }

@@ -18,6 +18,7 @@
 //! object, alive while script reaches it.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -59,7 +60,8 @@ fn platformObject(browser: *browser_mod.Browser, source: []const u8) !*runtime.I
 
 /// Turn the loop until `condition` (a script expression) is true.
 fn waitFor(browser: *browser_mod.Browser, condition: []const u8) !void {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const seen = try evaluate(browser, condition);
         defer testing.allocator.free(seen);
         if (std.mem.eql(u8, seen, "true")) return;

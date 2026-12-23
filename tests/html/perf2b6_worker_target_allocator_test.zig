@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 
 fn round() !void {
@@ -46,7 +47,8 @@ fn round() !void {
         \\worker.onmessage = e => { state = e.data; };
         \\worker.onerror = e => { state = 'worker error ' + (e.message || ''); };
     );
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the page's state")) {
         _ = try browser.runEventLoopBlocking(10);
         const state = try page.evaluateScriptToString("state", testing.allocator);
         defer testing.allocator.free(state);

@@ -1,6 +1,7 @@
 //! Referrer Policy 8.3: a srcdoc client's source is its first non-srcdoc
 //! ancestor's document URL. The request snapshot must preserve that rule.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const dom = @import("dom");
 const runtime = @import("runtime");
@@ -49,7 +50,8 @@ fn expectSource(url: []const u8, depth: usize) !void {
     try page.loadHTML(html, .{ .base_url = url });
     const root = page.window_instance orelse return error.NoWindow;
     var descendant = readyDescendant(root, depth);
-    for (0..100) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the innermost frame")) {
         if (descendant != null) break;
         _ = try browser.runEventLoopBlocking(50);
         descendant = readyDescendant(root, depth);

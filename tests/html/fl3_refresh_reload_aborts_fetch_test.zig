@@ -24,6 +24,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const http = @import("module1_http_server.zig");
 
@@ -76,8 +77,8 @@ fn openBrowser(server: *http.Server) !*Browser {
 /// Turn the loop until the page's `name` says how its fetch ended (at most
 /// 400 turns of 10 ms), and expect "rejected": the reload aborted it.
 fn expectRejected(browser: *Browser) !void {
-    var turns: usize = 0;
-    while (turns < 400) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("a name")) {
         _ = try browser.runEventLoopBlocking(10);
         const now = try answer(browser, "name");
         defer testing.allocator.free(now);
@@ -99,8 +100,8 @@ test "a refresh's reload aborts the fetch its document started, before the reloa
     const browser = try openBrowser(server);
     defer browser.deinit();
     try browser.navigate(held_page_url, .window);
-    var turns: usize = 0;
-    while (turns < 400 and server.count("/held-slow.txt") == 0) : (turns += 1) _ = try browser.runEventLoopBlocking(10);
+    const waiting: give_up.Deadline = .default();
+    while (server.count("/held-slow.txt") == 0 and waiting.on("a request for /held-slow.txt")) _ = try browser.runEventLoopBlocking(10);
     try testing.expectEqual(@as(u32, 1), server.count("/held-slow.txt"));
     // A refresh to the document's own URL, inserted now: HTML processes a
     // <meta http-equiv=refresh> when it is inserted.
@@ -110,8 +111,8 @@ test "a refresh's reload aborts the fetch its document started, before the reloa
     }
     try expectRejected(browser);
     server.release("/held-slow.txt");
-    turns = 0;
-    while (turns < 100 and server.count("/held-page.html") < 2) : (turns += 1) _ = try browser.runEventLoopBlocking(10);
+    const reloading: give_up.Deadline = .default();
+    while (server.count("/held-page.html") < 2 and reloading.on("a second request for /held-page.html")) _ = try browser.runEventLoopBlocking(10);
     try testing.expectEqual(@as(u32, 2), server.count("/held-page.html"));
     try testing.expectEqual(@as(u32, 1), server.count("/held-slow.txt"));
 }
@@ -128,7 +129,7 @@ test "a refresh due at once aborts the fetch its document's onload started, sent
     try browser.navigate(page_url, .window);
     try expectRejected(browser);
     try testing.expect(server.count("/slow.txt") <= 1);
-    var turns: usize = 0;
-    while (turns < 100 and server.count("/page.html") < 2) : (turns += 1) _ = try browser.runEventLoopBlocking(10);
+    const waiting: give_up.Deadline = .default();
+    while (server.count("/page.html") < 2 and waiting.on("a request for /page.html")) _ = try browser.runEventLoopBlocking(10);
     try testing.expectEqual(@as(u32, 2), server.count("/page.html"));
 }

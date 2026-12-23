@@ -14,6 +14,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const browser_mod = @import("browser");
@@ -69,7 +70,8 @@ const Fixture = struct {
 
     /// Turn the event loop until `condition` holds in the page.
     fn runUntil(self: *Fixture, condition: []const u8) !void {
-        for (0..500) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(condition)) {
             const answer = try engine.evaluateClassicScriptToString(try self.realm(), .{ .utf8 = condition }, "", null, testing.allocator, .{ .report = sayWhatWasThrown });
             defer testing.allocator.free(answer);
             if (std.mem.eql(u8, answer, "true")) return;

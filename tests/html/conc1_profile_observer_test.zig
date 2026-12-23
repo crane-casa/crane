@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const fetch = @import("fetch");
@@ -74,8 +75,8 @@ fn openPageAt(host: *BrowserHost, url: []const u8) !void {
     if (job.failure) |err| return err;
     // The Browser's current realm is the new page's only from its loop's
     // next turn.
-    var tries: usize = 0;
-    while (tries < 250) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(url)) {
         const href = try textOn(host, "location.href");
         defer testing.allocator.free(href);
         if (std.mem.eql(u8, href, url)) return;
@@ -104,8 +105,8 @@ fn expectOn(host: *BrowserHost, source: []const u8) !void {
 
 /// Until `source` answers true on `host`'s page (its loop runs meanwhile).
 fn waitOn(host: *BrowserHost, source: []const u8) !void {
-    var tries: usize = 0;
-    while (tries < 500) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(host, source)) return;
         std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     }

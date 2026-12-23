@@ -16,6 +16,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("module1_http_server.zig");
 
@@ -91,7 +92,8 @@ const Fixture = struct {
 
     /// Turns of the event loop until the img heard `event` once more.
     fn waitFor(self: *Fixture, event: []const u8) !void {
-        for (0..500) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(event)) {
             const heard = try self.browser.current_context.?.evaluateScriptToString("events.join()", testing.allocator);
             defer testing.allocator.free(heard);
             if (std.mem.eql(u8, heard, event)) return self.browser.allocator.free(try self.browser.current_context.?.evaluateScriptToString("events.length = 0; ''", self.browser.allocator));

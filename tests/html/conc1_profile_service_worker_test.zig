@@ -25,6 +25,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const html = @import("html");
@@ -113,8 +114,8 @@ fn openPageWith(host: *BrowserHost, source: []const u8) !void {
     if (job.failure) |err| return err;
     // The Browser's current realm is the new page's only from its loop's
     // next turn.
-    var tries: usize = 0;
-    while (tries < 250) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(page_url)) {
         const href = try textOn(host, "location.href");
         defer testing.allocator.free(href);
         if (std.mem.eql(u8, href, page_url)) return;
@@ -138,8 +139,8 @@ fn expectOn(host: *BrowserHost, source: []const u8) !void {
 }
 
 fn waitOn(host: *BrowserHost, source: []const u8) !void {
-    var tries: usize = 0;
-    while (tries < 500) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(host, source)) return;
         std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     }
@@ -242,8 +243,8 @@ test "a shared Profile: a registration job outlives the Browser whose page start
     // Its install waits for the held /hold: the job is under way, its
     // client A's page.
     try pair.register("/sw-held.js");
-    var tries: usize = 0;
-    while (pair.server.count("/hold") == 0 and tries < 500) : (tries += 1) std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
+    const waiting: give_up.Deadline = .default();
+    while (pair.server.count("/hold") == 0 and waiting.on("a request for /hold")) std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     try testing.expectEqual(@as(u32, 1), pair.server.count("/hold"));
     // A ends with the job running; then the install finishes.
     pair.endA();
@@ -322,8 +323,8 @@ test "a shared Profile: a fetch event in flight when its page's Browser ends fin
     try waitOn(pair.a.?, "navigator.serviceWorker.controller !== null");
     // A's fetch is the worker's, waiting on the held /hold.
     try expectOn(pair.a.?, "probe('/sw-slow')");
-    var tries: usize = 0;
-    while (pair.server.count("/hold") == 0 and tries < 500) : (tries += 1) std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
+    const waiting: give_up.Deadline = .default();
+    while (pair.server.count("/hold") == 0 and waiting.on("a request for /hold")) std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     try testing.expectEqual(@as(u32, 1), pair.server.count("/hold"));
     // A ends with its fetch event under way; then the worker answers it.
     pair.endA();

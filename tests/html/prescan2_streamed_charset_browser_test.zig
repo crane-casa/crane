@@ -13,6 +13,7 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const engine = @import("engine");
 const browser_mod = @import("browser");
 
@@ -87,8 +88,8 @@ const ChunkServer = struct {
         try self.write(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
         try self.chunk(stream, self.first);
         self.sent_first.store(true, .release);
-        var waited: usize = 0;
-        while (!self.released.load(.acquire) and waited < 2000) : (waited += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (!self.released.load(.acquire) and waiting.on("self.released")) {
             self.io.sleep(.fromMilliseconds(5), .awake) catch {};
         }
         try self.chunk(stream, self.rest);
@@ -105,8 +106,8 @@ fn truthy(browser: *browser_mod.Browser, source: []const u8) !bool {
 
 /// Turn the Browser's event loop until `source` answers true.
 fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         _ = try browser.runEventLoopBlocking(10);
     }
@@ -124,14 +125,13 @@ fn openFramedPage(server: *ChunkServer) !*browser_mod.Browser {
     try browser.navigateWithOptions(page_url, .window, .{ .skip_load = true });
     const context = browser.current_context orelse return error.NoPage;
     try context.loadHTML("<!doctype html><iframe src=\"/frame\"></iframe>", .{ .base_url = page_url });
-    var turns: usize = 0;
-    while (!server.sent_first.load(.acquire)) : (turns += 1) {
-        if (turns > 500) return error.TimedOut;
+    const waiting: give_up.Deadline = .default();
+    while (!server.sent_first.load(.acquire)) {
+        if (!waiting.on("the first chunk to be sent")) return error.TimedOut;
         _ = try browser.runEventLoopBlocking(10);
     }
     try waitFor(browser, "!!(frames[0] && frames[0].document)");
-    turns = 0;
-    while (turns < 30) : (turns += 1) _ = try browser.runEventLoopBlocking(10);
+    for (0..30) |_| _ = try browser.runEventLoopBlocking(10);
     return browser;
 }
 

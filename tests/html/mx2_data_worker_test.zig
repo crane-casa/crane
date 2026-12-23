@@ -2,6 +2,7 @@
 //! browsers do. A real local proxy makes an allowed HTTP fetch succeed,
 //! so a TypeError cannot pass merely because DNS or the network failed.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
@@ -121,7 +122,8 @@ fn check(shared: bool, worker_type: []const u8, nested: bool) !void {
         defer allocator.free(started);
         try std.testing.expectEqualStrings("started", started);
         var answered = false;
-        for (0..500) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("answer")) {
             _ = try browser.runEventLoopBlocking(10);
             const answer = try page.evaluateScriptToString("answer", allocator);
             defer allocator.free(answer);

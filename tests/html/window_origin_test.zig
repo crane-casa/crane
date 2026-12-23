@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 
 fn answer(browser: *Browser, script: []const u8) ![]u8 {
@@ -27,8 +28,8 @@ fn expectAnswer(browser: *Browser, script: []const u8, expected: []const u8) !vo
 /// Run the event loop until `script` evaluates to something other than
 /// "pending", and expect `expected`.
 fn awaitAnswer(browser: *Browser, script: []const u8, expected: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 100) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(script)) {
         const result = try answer(browser, script);
         defer testing.allocator.free(result);
         if (!std.mem.eql(u8, result, "pending")) {
@@ -98,8 +99,8 @@ test "a same-origin frame stays reachable" {
 /// budget: 200 ms of turns was not enough under ThreadSanitizer, and
 /// window.o read undefined (lane tsanfix1; a hang guard of turns only).
 fn awaitObjectLoad(browser: *Browser) !void {
-    var turns: usize = 0;
-    while (turns < 5000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(globalThis.objectLoaded === true)")) {
         const loaded = try answer(browser, "String(globalThis.objectLoaded === true)");
         defer testing.allocator.free(loaded);
         if (std.mem.eql(u8, loaded, "true")) return;

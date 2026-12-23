@@ -1,5 +1,6 @@
 //! An empty MIME boundary must never turn a bare "--" into a delimiter.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 
 fn checkEmptyBoundary() !void {
@@ -26,7 +27,8 @@ fn checkEmptyBoundary() !void {
         \\})().then(() => { boundaryResult = "pass"; }, error => { boundaryResult = String(error); });
     );
     started.release();
-    for (0..100) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("boundaryResult")) {
         const result = try context.evaluateScriptToString("boundaryResult", allocator);
         defer allocator.free(result);
         if (!std.mem.eql(u8, result, "pending")) {

@@ -58,8 +58,8 @@ pub const HoldServer = struct {
         self.listener.close();
         // A connection the client still holds ends when it closes; bounded,
         // as a client's own wait would be.
-        var waited: usize = 0;
-        while (self.live.load(.acquire) != 0 and waited < 10_000) : (waited += 1) clock.sleep(std.time.ns_per_ms);
+        const waiting: give_up.Deadline = .default();
+        while (self.live.load(.acquire) != 0 and waiting.on("self.live to be 0")) clock.sleep(std.time.ns_per_ms);
     }
 
     pub fn url(self: *HoldServer, buf: []u8, path: []const u8) ![]const u8 {
