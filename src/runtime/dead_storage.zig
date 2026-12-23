@@ -202,6 +202,12 @@ fn StorageOf(comptime Kind: type) type {
                 while (at) |one| : (at = one.next_busy) one.openFor(dead, most);
             }
 
+            /// Others of what `openFor` was told of are about to be freed.
+            pub fn openMore(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| : (at = one.next_busy) one.openMore();
+            }
+
             /// One that keeps nothing is asked no more until its maker makes another: not at the idle turn either, so the memory
             /// of its list, eight bytes for each it once kept, goes here.
             pub fn close(self: *Busy) void {
@@ -210,6 +216,16 @@ fn StorageOf(comptime Kind: type) type {
                     at = one.next_busy;
                     one.close();
                     if (one.waiting() == 0) one.letGo();
+                }
+            }
+
+            /// `close` before `openMore`: one that keeps nothing yet, and has room, may be left some then.
+            pub fn closeForNow(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| {
+                    at = one.next_busy;
+                    one.close();
+                    if (one.waiting() == 0 and one.room_after == 0) one.letGo();
                 }
             }
 

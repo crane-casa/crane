@@ -214,6 +214,30 @@ test "parse2: a node made before the listener began waits until no algorithm is 
     try h.onFreshThread(olderOnesWait);
 }
 
+fn aShareAReturn() !void {
+    var f: Fixture = undefined;
+    try f.open();
+    defer f.close();
+    // What one collection found goes in shares, one a return, and the page's next nodes have the storage of all of it.
+    try f.page.run(
+        \\inListener(() => {
+        \\  const said = [];
+        \\  make('div', 10000);
+        \\  collectYoung();
+        \\  for (let i = 0; i < 4; i++) { const then = books(); return_(); said.push(since(then)); }
+        \\  const then = books(); make('div', 8000); said.push(since(then));
+        \\  globalThis.said = said;
+        \\});
+    );
+    try f.expectOk("said.slice(0, 2).every(({ alone }) => alone > 3000 && alone <= 4096) ? 'ok' : JSON.stringify(said)");
+    try f.expectOk("said.slice(0, 4).reduce((sum, { alone }) => sum + alone, 0) > 9900 && said[3].alone < 100 ? 'ok' : JSON.stringify(said)");
+    try f.expectOk("said[4].asked < 300 ? 'ok' : JSON.stringify(said)");
+}
+
+test "parse2: a return into a listener lets go of a share of what the collection found, and the next ones of the rest" {
+    try h.onFreshThread(aShareAReturn);
+}
+
 fn eachItsOwnCallback() !void {
     var f: Fixture = undefined;
     try f.open();
