@@ -110,7 +110,8 @@ test "node650 kept: the names and the indices of an element's attributes, to eve
 test "node650 kept: a token list's members, its indices and what it refuses" {
     const page = try Page.open(markup);
     defer page.close();
-    // Of each of the three attributes: none has a member of its own.
+    // Of each of the three attributes: none has a member of its own, and a rel alone has tokens that it supports
+    // (node650_rel_tokens_test.zig).
     for ([_][]const u8{ "classList", "relList", "part" }) |which| {
         errdefer std.debug.print("of {s}\n", .{which});
         var buffer: [64]u8 = undefined;
@@ -135,7 +136,7 @@ const list_rows = [_]struct { []const u8, []const u8 }{
     .{ "list((c, e) => { c.mine = 1; c[S] = 2; c[-1] = 3; return [e.classList.mine, e.classList[S], e.classList[-1], e.classList === c, Object.keys(c)]; })", "[1,2,3,true,[0,1,mine,-1]]" },
     .{ "list((c, e) => { c.add('x', 'a', 'x'); const one = e.className; c.remove('a', 'zz'); return [one, e.className, c.length, c.add(), c.remove()]; })", "[a b x,b x,2,undefined,undefined]" },
     .{ "list((c, e) => { try { c.add('q', ''); } catch {} return e.outerHTML; })", "<i class=\"a b\"></i>" },
-    .{ "[list((c) => c.add('')), list((c) => c.add('a b')), list((c) => c.remove(' ')), list((c) => c.toggle('')), list((c) => c.toggle('x y')), list((c) => c.toggle()), list((c) => c.replace('', 'x y')), list((c) => c.replace('x y', '')), list((c) => c.replace('x y', 'b')), list((c) => c.replace('a')), list((c) => c.contains()), list((c) => c.supports('a')), list((c) => c.item())].join()", "SyntaxError DOMException,InvalidCharacterError DOMException,InvalidCharacterError DOMException,SyntaxError DOMException,InvalidCharacterError DOMException,TypeError,SyntaxError DOMException,SyntaxError DOMException,InvalidCharacterError DOMException,TypeError,TypeError,TypeError,TypeError" },
+    .{ "[list((c) => c.add('')), list((c) => c.add('a b')), list((c) => c.remove(' ')), list((c) => c.toggle('')), list((c) => c.toggle('x y')), list((c) => c.toggle()), list((c) => c.replace('', 'x y')), list((c) => c.replace('x y', '')), list((c) => c.replace('x y', 'b')), list((c) => c.replace('a')), list((c) => c.contains()), which === 'relList' ? 'TypeError' : list((c) => c.supports('a')), list((c) => c.item())].join()", "SyntaxError DOMException,InvalidCharacterError DOMException,InvalidCharacterError DOMException,SyntaxError DOMException,InvalidCharacterError DOMException,TypeError,SyntaxError DOMException,SyntaxError DOMException,InvalidCharacterError DOMException,TypeError,TypeError,TypeError,TypeError" },
     .{ "list((c, e) => [c.toggle('a'), e.className, c.toggle('a'), e.className, c.toggle('b', true), c.toggle('n', false), c.toggle('b', false), e.className])", "[false,b,true,b a,true,false,false,a]" },
     .{ "list((c, e) => [c.replace('a', 'n'), e.className, c.replace('zz', 'y'), e.className, c.replace('n', 'b'), e.className])", "[true,n b,false,n b,true,b]" },
     .{ "list((c, e) => [c.contains('a'), c.contains('A'), c.contains(''), c.contains('a b'), c.contains({ toString: () => 'b' })])", "[true,false,false,false,true]" },

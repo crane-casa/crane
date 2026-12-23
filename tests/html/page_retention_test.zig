@@ -310,24 +310,25 @@ test "documents script makes give back their kept children's slots" {
     try helpers.onFreshThread(createdDocuments);
 }
 
-fn attributeMaps() !void {
-    // NamedNodeMaps of elements in the document, of detached elements and
-    // of collected ones.
+fn styleMaps() !void {
+    // The style maps of elements in the document, of detached elements and
+    // of collected ones. (Their attribute maps were asked for here while they
+    // had an instance: GitHub #945.)
     try churn(empty_page,
         \\globalThis.maps = [];
         \\for (let i = 0; i < 20; ++i) {
         \\  const e = document.body.appendChild(document.createElement('div'));
         \\  e.setAttribute('a', i);
-        \\  maps.push(e.attributes);
+        \\  maps.push(e.attributeStyleMap, e.attributes);
         \\  const d = document.createElement('span');
         \\  d.setAttribute('b', i);
-        \\  if (i % 2) maps.push(d.attributes); else d.attributes.length;
+        \\  if (i % 2) maps.push(d.attributeStyleMap, d.attributes); else d.attributeStyleMap.size + d.attributes.length;
         \\}
-    , 4, &.{"NamedNodeMap"});
+    , 4, &.{"StylePropertyMap"});
 }
 
-test "attribute maps give back their slots" {
-    try helpers.onFreshThread(attributeMaps);
+test "an element's style maps give back their slots" {
+    try helpers.onFreshThread(styleMaps);
 }
 
 fn syncXhrEvents() !void {

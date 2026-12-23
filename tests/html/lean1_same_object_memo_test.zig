@@ -159,7 +159,7 @@ test "a new owner, likely at a freed owner's address, links its child: the memo 
     defer fixture.stop();
     // Owner A, linked, then dropped with its child's wrapper and collected.
     try fixture.expectOk(
-        \\(() => { const a = document.createElement('div'); for (let i = 0; i < 100; i++) void a.classList; })();
+        \\(() => { const a = document.createElement('div'); for (let i = 0; i < 100; i++) void a.attributeStyleMap; })();
         \\'ok'
     );
     try fixture.collect();
@@ -171,8 +171,8 @@ test "a new owner, likely at a freed owner's address, links its child: the memo 
         \\let same = true;
         \\for (let n = 0; n < 50; n++) {
         \\  const b = document.createElement('div');
-        \\  const first = b.classList;
-        \\  for (let i = 0; i < 100; i++) if (b.classList !== first) same = false;
+        \\  const first = b.attributeStyleMap;
+        \\  for (let i = 0; i < 100; i++) if (b.attributeStyleMap !== first) same = false;
         \\  first.mark = n;
         \\  owners.push(b);
         \\}
@@ -180,14 +180,14 @@ test "a new owner, likely at a freed owner's address, links its child: the memo 
     );
     if (counts) try testing.expectEqual(@as(i64, 50), try fixture.links() - before);
     try fixture.collect();
-    try fixture.expectOk("owners.every((b, n) => b.classList.mark === n) ? 'ok' : 'an edge was not drawn'");
+    try fixture.expectOk("owners.every((b, n) => b.attributeStyleMap.mark === n) ? 'ok' : 'an edge was not drawn'");
 }
 
 test "an owner kept in the tree whose wrappers were collected links its child's new wrapper again" {
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(
-        \\globalThis.watch = (() => { const a = document.getElementById('a'); let list; for (let i = 0; i < 100; i++) list = a.classList; return new WeakRef(list); })();
+        \\globalThis.watch = (() => { const a = document.getElementById('a'); let list; for (let i = 0; i < 100; i++) list = a.attributeStyleMap; return new WeakRef(list); })();
         \\'ok'
     );
     try fixture.collect();
@@ -195,7 +195,7 @@ test "an owner kept in the tree whose wrappers were collected links its child's 
     const before = if (counts) try fixture.links() else 0;
     try fixture.expectOk(
         \\globalThis.collected = watch.deref() === undefined;
-        \\(() => { const a = document.getElementById('a'); const first = a.classList; for (let i = 0; i < 100; i++) if (a.classList !== first) throw new Error('different'); first.mark = 3; globalThis.owner = a; })();
+        \\(() => { const a = document.getElementById('a'); const first = a.attributeStyleMap; for (let i = 0; i < 100; i++) if (a.attributeStyleMap !== first) throw new Error('different'); first.mark = 3; globalThis.owner = a; })();
         \\'ok'
     );
     if (counts) {
@@ -211,7 +211,7 @@ test "an owner kept in the tree whose wrappers were collected links its child's 
     }
     try fixture.collect();
     // Script holds the owner now: its edge keeps the child's wrapper.
-    try fixture.expectOk("owner.classList.mark === 3 ? 'ok' : 'lost'");
+    try fixture.expectOk("owner.attributeStyleMap.mark === 3 ? 'ok' : 'lost'");
 }
 
 test "one first read of an attribute whose child its owner keeps links the pair once" {
@@ -223,8 +223,9 @@ test "one first read of an attribute whose child its owner keeps links the pair 
     // element's attribute.
     // A node's two lists of its children draw no link: the collector's walk of the tree finds them from the node, and the
     // node from them (engine TracedSlot.by_walk; GitHub #653).
+    // Nor does an object with no native half: the element holds it, and it holds the element (GitHub #945).
     try fixture.expectOk("globalThis.mark = Symbol('mark'); 'ok'");
-    inline for (.{ .{ "classList", 1 }, .{ "dataset", 1 }, .{ "children", 0 }, .{ "childNodes", 0 }, .{ "attributes", 1 }, .{ "part", 1 } }) |case| {
+    inline for (.{ .{ "attributeStyleMap", 1 }, .{ "children", 0 }, .{ "childNodes", 0 }, .{ "classList", 0 }, .{ "dataset", 0 }, .{ "attributes", 0 }, .{ "part", 0 } }) |case| {
         const attribute = case[0];
         try fixture.expectOk("globalThis.el = document.createElement('div'); 'ok'");
         const before = if (counts) try fixture.links() else 0;
@@ -253,7 +254,7 @@ test "a second world's wrapper of the same child links on its own" {
     const hold = "globalThis.held = document.getElementById('a'); 'ok'";
     try fixture.expectOk(hold);
     try Fixture.expectOkIn(world, hold);
-    const reads = "(() => { const first = held.classList; for (let i = 0; i < 100; i++) if (held.classList !== first) return 'different'; first.mark = 'w'; return 'ok'; })()";
+    const reads = "(() => { const first = held.attributeStyleMap; for (let i = 0; i < 100; i++) if (held.attributeStyleMap !== first) return 'different'; first.mark = 'w'; return 'ok'; })()";
     const before = if (counts) try fixture.links() else 0;
     try fixture.expectOk(reads);
     try Fixture.expectOkIn(world, reads);
@@ -262,6 +263,6 @@ test "a second world's wrapper of the same child links on its own" {
     try fixture.expectOk(reads);
     if (counts) try testing.expectEqual(@as(i64, 2), try fixture.links() - before);
     try fixture.collect();
-    try Fixture.expectOkIn(world, "held.classList.mark === 'w' ? 'ok' : 'lost'");
-    try fixture.expectOk("held.classList.mark === 'w' ? 'ok' : 'lost'");
+    try Fixture.expectOkIn(world, "held.attributeStyleMap.mark === 'w' ? 'ok' : 'lost'");
+    try fixture.expectOk("held.attributeStyleMap.mark === 'w' ? 'ok' : 'lost'");
 }
