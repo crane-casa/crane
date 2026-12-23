@@ -125,22 +125,42 @@ pub const LoopbackListener = struct {
     }
 };
 
-/// A loopback port nothing listens on: a stopped listener's, which the kernel
-/// may hand out again (GitHub #859).
+/// A loopback port that refuses every connection for as long as it is held.
+/// For a test of a refused connection. The port of a server that has stopped
+/// is not one: the kernel hands it out again, and of the thousands of test
+/// processes a whole run starts one listens on it before the test is through
+/// (GitHub #859).
+///
+/// It is the port of one end of a live connection, whose other end this holds
+/// too. No socket listens on it, so a connect() to it is answered with a reset
+/// at once; it is in use, so no socket that asks for any port is given it. A
+/// socket that is bound and never listens is not enough: Linux resets a
+/// connect() to its port, and macOS drops it, so that the client waits for its
+/// own timeout.
 pub const RefusingPort = struct {
-    number: u16,
+    end: std.Io.net.Stream,
+    peer: std.Io.net.Stream,
 
     pub fn hold() !RefusingPort {
-        var listener = try LoopbackListener.open(.{ .reuse_address = false });
-        defer listener.close();
-        return .{ .number = listener.port() };
+        const io = std.testing.io;
+        const address: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(0) };
+        var server = try address.listen(io, .{});
+        defer server.deinit(io);
+        const end = try server.socket.address.connect(io, .{ .mode = .stream });
+        errdefer resetClose(end);
+        return .{ .end = end, .peer = try server.accept(io) };
     }
 
     pub fn port(self: *const RefusingPort) u16 {
-        return self.number;
+        // A connected socket's address is its own end's.
+        return self.end.socket.address.getPort();
     }
 
-    pub fn release(_: *const RefusingPort) void {}
+    pub fn release(self: *const RefusingPort) void {
+        // Reset: neither end's port waits out a TIME_WAIT.
+        resetClose(self.end);
+        self.peer.close(std.testing.io);
+    }
 };
 
 /// Close `stream` with a reset (SO_LINGER 0) instead of a FIN: neither end
