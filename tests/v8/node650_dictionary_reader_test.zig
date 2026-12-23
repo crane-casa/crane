@@ -34,9 +34,11 @@ test "#843: a conversion leaves no handle of what a reader read: one that ends w
         // A conversion here, after them, that fails.
         "(() => { " ++ threw ++ "threw(() => new ReadableStream({ cancel() {}, pull() {}, start() {}, type: 'other' })); return n === 10 ? 'ok' : n; })()",
         \\(() => {
+        \\  // Of the frames that unwind, one in fifty makes one, until three were made: the nearest to the stack's end fail in
+        \\  // a different place each, and how much stack a conversion takes is the build's.
         \\  let deepest = 0, made = 0;
         \\  const look = () => { try { new WritableStream({ abort: nothing, close: nothing, start: nothing, write: nothing }); made++; } catch {} };
-        \\  const down = (depth) => { deepest = depth; try { down(depth + 1); } catch {} if (deepest - depth < 200) look(); };
+        \\  const down = (depth) => { deepest = depth; try { down(depth + 1); } catch {} if (made < 3 && (deepest - depth) % 50 === 0) look(); };
         \\  down(0);
         \\  return made > 0 ? 'ok' : 'none';
         \\})()

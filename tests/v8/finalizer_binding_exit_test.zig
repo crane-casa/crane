@@ -262,11 +262,12 @@ test "wrappers a script drops while it keeps calling bindings are finalized insi
     // back is its slab slot.
     const scope = test_agent.own_scope.?;
     const freed_before = scope.slab.stats().total_freed;
-    const made_before = scope.slab.stats().total_allocated;
+    // A generation for each instance, whether the heap gave its storage or a dead event left it (runtime.DeadObjects).
+    const made_before = scope.slab.generationNow();
 
     try page.run("for (let i = 0; i < 300000; i++) new Event('x');");
 
-    const made = scope.slab.stats().total_allocated - made_before;
+    const made = scope.slab.generationNow() - made_before;
     const freed = scope.slab.stats().total_freed - freed_before;
     const waiting = page.queued();
     const slices = page.slices();

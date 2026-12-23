@@ -35,9 +35,8 @@ test "bind621: a callback kept past its call is the keeper's own, whatever keeps
     var page = try fixture.Page.make();
     defer page.end();
     const read = try count(&page, "callback_frame_reads");
-    // A node's and an EventTarget's list trace the callback, a Window's and an observer's hold it (the observer's moves out
-    // of a handle the binding made: a constructor's argument is converted that way): every function is
-    // reachable through what keeps it only.
+    // A node's and an EventTarget's list trace the callback, a Window's and an observer's hold it (a constructor's argument
+    // is read from the frame as an operation's is): every function is reachable through what keeps it only.
     try fixture.ok(page.realm,
         \\globalThis.log = [];
         \\globalThis.el = document.body.appendChild(document.createElement('div'));
@@ -50,7 +49,7 @@ test "bind621: a callback kept past its call is the keeper's own, whatever keeps
         \\observer.observe(el, { attributes: true });
         \\'ok'
     );
-    if (builtin.mode == .debug) try testing.expectEqual(read + 7, try count(&page, "callback_frame_reads"));
+    if (builtin.mode == .debug) try testing.expectEqual(read + 8, try count(&page, "callback_frame_reads"));
     collect(&page);
     try fixture.expect(page.realm,
         \\for (const target of [el, own, window]) target.dispatchEvent(new Event('ping'));
