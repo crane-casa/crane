@@ -120,6 +120,8 @@ pub const LifecycleLink = struct {
 /// Document's state, which stays in its 2,048-byte allocation class. Only
 /// the Browser's window agent's thread queues and runs them.
 pub const PendingLifecycleTasks = struct {
+    pub const scope_slot: runtime.BrowserScope.Slot = .pending_lifecycle_tasks;
+
     head: ?*LifecycleLink = null,
 
     pub fn init(_: std.mem.Allocator) PendingLifecycleTasks {
