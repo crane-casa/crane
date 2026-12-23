@@ -2693,7 +2693,8 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             if (@import("isolate_templates.zig").getTemplateStorage(entered.isolate)) |storage| {
                 if (storage.strings) |strings| strings.forgetResults();
             }
-            // And the storage its realms keep for their next objects.
+            // And the storage its realms keep for their next objects: now, and
+            // once more when this collection's own dead have left theirs.
             if (deferredTeardownOf(entered.isolate)) |queue| queue.dead_objects.letGo();
             // This collection takes the page a navigation left, too: what
             // that navigation owed is paid (navigation_collection.zig).
@@ -2709,8 +2710,9 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             }
             ffi.v8_Isolate_MemoryPressureNotification(entered.isolate, .critical);
             checkpointEveryQueue(entered.isolate);
-            if (!teardownsHeld(entered.isolate)) {
-                if (deferredTeardownOf(entered.isolate)) |queue| queue.drainAll();
+            if (deferredTeardownOf(entered.isolate)) |queue| {
+                if (!teardownsHeld(entered.isolate)) queue.drainAll();
+                queue.dead_objects.letGo();
             }
         },
         .moderate => ffi.v8_Isolate_MemoryPressureNotification(entered.isolate, .moderate),
