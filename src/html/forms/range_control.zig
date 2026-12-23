@@ -104,12 +104,12 @@ const Range = struct {
         return .{ .minimum = minimum, .maximum = maximum, .step = if (any) null else if (given > 0) given else 1, .value = interfaces.HTMLInputElement.get_valueAsNumber(slider) catch minimum };
     }
 
-    fn number(slider: *Instance, name: []const u8) ?f64 {
+    fn number(slider: *Instance, comptime name: []const u8) ?f64 {
         return dom.reflection.parseFloatingPoint(attribute(slider, name) orelse return null);
     }
 
     /// Borrowed: read before anything of the page runs.
-    fn attribute(slider: *Instance, name: []const u8) ?[]const u8 {
+    fn attribute(slider: *Instance, comptime name: []const u8) ?[]const u8 {
         const data = dom.element_data.of(slider) orelse return null;
         return (data.attributeAt(data.indexOfLocal(name) orelse return null) orelse return null).value;
     }
