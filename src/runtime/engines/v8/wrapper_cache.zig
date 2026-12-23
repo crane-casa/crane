@@ -60,6 +60,7 @@ const platform_anchor = @import("platform_anchor.zig");
 const protocol_worlds_mod = @import("protocol_worlds.zig");
 const tombstones = @import("webidl").utils.tombstones;
 pub const WorldRecords = @import("world_records.zig").WorldRecords;
+pub const UnwrappedOwners = @import("unwrapped_owners.zig").UnwrappedOwners;
 /// Every map keyed by an instance hashes it under a seed of its own
 /// (infra.address_map): this cache's end frees objects by walking `cache`,
 /// and the slab issues their slots again in that order.
@@ -538,6 +539,22 @@ pub fn instanceHeldBytes(instance: *const runtime.Instance) usize {
     return heldBytes(instance, wrapperFactsOf(instance));
 }
 
+/// What a plain wrap of `instance`'s interface needs to know of it (plain_object_wrap.zig): an object whose State names no
+/// block of its own holds what every other one of its interface holds.
+pub fn plainFactsOf(instance: *const runtime.Instance) @import("plain_object_wrap.zig").Facts {
+    const facts = wrapperFactsOf(instance);
+    return .{
+        .held = if (facts.state_blocks.len == 0) heldCode(heldBytes(instance, facts)) else 0,
+        .weak = heldByWeakHandle(facts),
+        .holds_nodes = instance.vtable.trace_held_nodes != null,
+    };
+}
+
+/// `Cell.Stamp.held` of a wrapper made for `instance` now.
+pub fn heldNow(instance: *const runtime.Instance) u8 {
+    return heldCode(heldBytes(instance, wrapperFactsOf(instance)));
+}
+
 fn heldBytes(instance: *const runtime.Instance, facts: WrapperFacts) usize {
     const bindings = @import("interface_bindings.zig");
     return runtime.SlabAllocator.slot_bytes + runtime.SlabAllocator.stateBlockBytes(instance.vtable) + @sizeOf(Cell) +
@@ -578,7 +595,7 @@ fn heldCode(bytes: usize) u8 {
 }
 
 /// The bytes `code` stands for (`heldCode`).
-fn heldOf(code: u8) usize {
+pub fn heldOf(code: u8) usize {
     if (code <= exact_units) return @as(usize, code) * held_unit;
     const digits: usize = (1 << held_digits) | (code & ((1 << held_digits) - 1));
     const power: std.math.Log2Int(usize) = @intCast((code & 127) >> held_digits);
@@ -655,15 +672,21 @@ const Gone = enum {
 /// agent's next safe point. Nothing of the instance is read - it may be
 /// freed, or another object.
 fn takeHeld(isolate: ?*v8.Isolate, entry: *Cell, how: Gone) void {
-    const code = entry.stamp.held;
-    if (code == 0) return;
-    entry.stamp.held = 0;
+    if (entry.stamp.held == 0) return;
+    const bytes = takeShare(entry);
     const i = isolate orelse return;
-    const bytes = heldOf(code);
     switch (how) {
         .dead => v8.v8_Isolate_NoteWrapperDead(i, bytes),
         .freed => v8.v8_Isolate_NoteInstanceGone(i, bytes),
     }
+}
+
+/// `takeHeld` for a caller that tells the adapter itself, for this record or
+/// for many at once: the bytes, 0 for a record with no share.
+inline fn takeShare(entry: *Cell) usize {
+    const code = entry.stamp.held;
+    entry.stamp.held = 0;
+    return heldOf(code);
 }
 
 /// True while something other than V8 holds `instance`: a node with a parent
@@ -1186,7 +1209,7 @@ pub fn liveDeferredEdgeCount() usize {
 /// is the agent's record's). A cache still on it outlived its agent's
 /// realms; it is taken off, so that its own end touches no freed list.
 pub fn endAgent(isolate: *v8.Isolate, caches: *Caches, allocator: std.mem.Allocator) void {
-    _ = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, null, &noWeakProcessing, &nothingDropped, &nothingDropped);
+    _ = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, null, &noWeakProcessing, &nothingDropped, &nothingChanged, &finalizeCollected, &endPlainRun, &drained, null);
     v8.v8_Isolate_SetUnwrappedTracedHook(isolate, null);
     if (caches.items.len != 0) log.err("{d} wrapper cache(s) outlived their agent's realms", .{caches.items.len});
     for (caches.items) |cache| {
@@ -1268,13 +1291,9 @@ fn traceUnwrapped(data: ?*anyopaque, raw_registry: ?*anyopaque, visitor: ?*anyop
     if (registry.ended) return;
     var tracer: node_wrappers.Tracer = .{ .visitor = vis, .registry = registry };
     for (caches.items) |cache| {
-        if (cache.is_tearing_down or cache.unwrapped_traced_owners.count() == 0) continue;
-        var it = cache.unwrapped_traced_owners.iterator();
-        while (it.next()) |entry| {
-            const owner = entry.key_ptr.*;
-            const gen = entry.value_ptr.*;
-            if (runtime.SlabAllocator.generationOf(owner) != gen) continue;
-            if (runtime.instance_lifecycle.isCleanupStarted(owner)) continue;
+        if (cache.is_tearing_down) continue;
+        var owners = cache.unwrapped_traced_owners.iterator();
+        while (owners.next()) |owner| {
             const trace = owner.vtable.trace_held_nodes orelse continue;
             registry.in_walk = true;
             defer registry.in_walk = false;
@@ -1300,19 +1319,13 @@ pub fn noteUnwrappedTracedOwner(owner: *runtime.Instance) error{OutOfMemory}!voi
         if (!cache.registered) return error.OutOfMemory;
     }
     node_wrappers.noteWrapWaits(owner);
-    cache.pruneDeadUnwrappedTracedOwners();
-    if (cache.walks == 0) cache.unwrapped_guard.beforeInsert(&cache.unwrapped_traced_owners);
-    const generation = runtime.SlabAllocator.generationOf(owner);
-    try cache.unwrapped_traced_owners.put(cache.allocator, owner, generation);
+    try cache.unwrapped_traced_owners.note(cache.allocator, owner, cache.walks != 0);
 }
 
 /// Remove any pending unwrapped-owner trace registration for `owner`.
 pub fn forgetUnwrappedTracedOwner(owner: *runtime.Instance) void {
     const cache = cacheOf(owner) orelse return;
-    if (cache.unwrapped_traced_owners.count() == 0) return;
-    if (cache.unwrapped_traced_owners.remove(owner)) {
-        cache.unwrapped_guard.noteRemoval(&cache.unwrapped_traced_owners);
-    }
+    cache.unwrapped_traced_owners.remove(owner);
 }
 
 /// A collection took `raw`'s wrapper, and the record's handle is Reset and
@@ -1320,13 +1333,52 @@ pub fn forgetUnwrappedTracedOwner(owner: *runtime.Instance) void {
 /// unmodified API object nothing reached (v8_wrapper.cpp
 /// NodeWrapperRootsHandler::resetPlatformRoot), or - a weak-handle record -
 /// its Global's first pass ran, in a collection of either kind
-/// (`platformAnchorFirstPass`). The record leaves its cache's map and its
-/// finalizer joins the agent's queue, under the weak processing's rules: no
-/// V8 call but the queue's push.
-fn dropped(_: ?*anyopaque, raw: *v8.WrapperCell) callconv(.c) void {
+/// (`platformAnchorFirstPass`). The record leaves its cache's map, under the
+/// weak processing's rules: no V8 call. The answer has the caller do the rest,
+/// which is the adapter's own: the bytes of the record's share leave the
+/// figure, and its finalizer joins the agent's queue - one more, for a cache
+/// that is some agent's.
+fn dropped(data: ?*anyopaque, raw: *v8.WrapperCell) callconv(.c) usize {
+    comptime std.debug.assert(held_unit % 2 == 0);
+    if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) if (data) |caches| {
+        const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", @as(*Caches, @ptrCast(@alignCast(caches)))));
+        record.read_path_counts.lone_wrapper_deaths += 1;
+    };
     const entry: *Cell = @ptrCast(@alignCast(raw));
-    entry.cache().died(entry);
-    entry.cache().queueFinalizer(entry);
+    const cache = entry.cache();
+    const share = takeShare(entry);
+    cache.died(entry);
+    return share | @intFromBool(cache.isolate != null);
+}
+
+/// `dropped` for the wrappers a young collection dropped, at its end
+/// (v8_wrapper.cpp droppedCellsDied): `words` are the records' addresses, on the
+/// agent's queue already, and among them weak arms', whose low bit is set. Answers
+/// the bytes of the records' shares.
+///
+/// A page drops such objects by the thousand, and each was last touched when it
+/// was made, tens of thousands of objects ago: its record, its slot and the word
+/// before its State are read ahead of its turn, each from the one before.
+fn diedTogether(_: ?*anyopaque, words: [*]const usize, n: usize) callconv(.c) usize {
+    var share: usize = 0;
+    for (words[0..n], 0..) |word, i| {
+        const left = n - i;
+        if (left > 24) @prefetch(@as(*const anyopaque, @ptrFromInt(words[i + 24])), .{ .rw = .write });
+        if (left > 16) if (recordAt(words[i + 16])) |ahead| @prefetch(ahead.instance, .{ .rw = .write });
+        // The slot of one whose storage went back says so: its State is not asked for (`diedNamed`).
+        if (left > 8) if (recordAt(words[i + 8])) |ahead| @prefetch(@as(*allowzero const u8, @ptrFromInt(@intFromPtr(ahead.instance.state) -% @sizeOf(usize))), .{ .rw = .write });
+        const entry = recordAt(word) orelse continue;
+        share += takeShare(entry);
+        const cache = entry.cache();
+        if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) invariant.assert(cache.isolate != null, @src());
+        cache.died(entry);
+    }
+    return share;
+}
+
+/// The record a word of the queue is, or null for a weak arm's.
+inline fn recordAt(word: usize) ?*Cell {
+    return if (word & 1 != 0) null else @ptrFromInt(word);
 }
 
 /// The binding changed the wrapper `raw` holds by a traced reference
@@ -1341,7 +1393,10 @@ fn changed(_: ?*anyopaque, raw: *v8.WrapperCell) callconv(.c) void {
 
 /// The hooks of an agent that ended: its caches are gone.
 fn noWeakProcessing(_: ?*anyopaque) callconv(.c) void {}
-fn nothingDropped(_: ?*anyopaque, _: *v8.WrapperCell) callconv(.c) void {}
+fn nothingDropped(_: ?*anyopaque, _: *v8.WrapperCell) callconv(.c) usize {
+    return 0;
+}
+fn nothingChanged(_: ?*anyopaque, _: *v8.WrapperCell) callconv(.c) void {}
 
 /// The finalizer of a collected wrapper (`WrapperCache.died` ran), at its
 /// agent's safe point - never while the engine is collecting: the collection
@@ -1361,8 +1416,9 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
     // collected and counted (`WrapperCache.pending`), off the agent's queue
     // and on no hold, and the realm's end tears it down
     // (`WrapperCache.realm_collected`, `finalizePending`).
-    if (entry.cache().realm_collected) return;
-    if (entry.cache().teardownHolds()) |holds| {
+    const cache = entry.cache();
+    if (cache.realm_collected) return;
+    if (cache.teardownHolds()) |holds| {
         // A record the holds' list has no memory for still waits: it stays
         // collected and counted on its cache's pending list, off the queue
         // and on no hold, and its cache's end tears it down
@@ -1374,8 +1430,159 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
             _ = holds.wait(entry);
             return;
         }
+        var left: Left = .{ .torn_down = &holds.torn_down };
+        if (endPlainly(cache, entry, &left)) return;
     }
     finalizeEntry(entry);
+}
+
+/// `finalizeCollected` for the first of `n` waiting records whose objects have
+/// nothing to end (v8_wrapper.cpp `endPlainRun`): how many, from the first on.
+/// A page drops such objects by the thousand, and each was taken off its list,
+/// had the clock, the lists and the holds asked for it, and was called for by
+/// itself: 350 instructions of an Event's 9,300. It runs no script, starts no
+/// collection and calls no other finalizer, so what is asked once holds for
+/// the run. A word with its low bit set is no record of a cache's. All were
+/// found dead by `collection`, and `waiting` such records are left with them.
+fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize) callconv(.c) usize {
+    const caches: *Caches = @ptrCast(@alignCast(data orelse return 0));
+    const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", caches));
+    const holds = &record.teardown_holds;
+    // A walk holds the agent's teardowns, or a realm's is under way: each
+    // record waits, or ends, by itself.
+    if (holds.count != 0 or runtime.cleanup_coordinator.isContextTearingDown()) return 0;
+    var left: Left = .{ .torn_down = &holds.torn_down, .queue = record.deferred_teardown, .collection = collection, .waiting = waiting };
+    for (words[0..n], 0..) |word, ended| {
+        if (word & 1 != 0) return ended;
+        const entry: *Cell = @ptrFromInt(word);
+        if (!endPlainly(entry.cache(), entry, &left)) return ended;
+    }
+    return n;
+}
+
+/// Where the objects of a run leave their storage: with their realm, for its
+/// next ones of their interface (runtime.DeadObjects), or for the heap.
+const Left = struct {
+    torn_down: *TornDown,
+    /// The agent's: null for an object that ends by itself.
+    queue: ?*DeferredTeardown = null,
+    collection: u32 = 0,
+    waiting: usize = 0,
+    /// The realm's cache and the interface of the last one, and where it left
+    /// its storage: the next is nearly always like it.
+    cache: ?*const WrapperCache = null,
+    vtable: ?*const runtime.VTable = null,
+    storage: ?*runtime.DeadObjectStorage = null,
+
+    inline fn take(self: *Left, cache: *WrapperCache, instance: *runtime.Instance) void {
+        if (cache != self.cache or instance.vtable != self.vtable) self.find(cache, instance);
+        if (self.storage) |storage| if (storage.keep(instance)) {
+            self.torn_down.ended += 1;
+            return;
+        };
+        runtime.SlabAllocator.markTornDown(instance);
+        self.torn_down.add(instance);
+    }
+
+    noinline fn find(self: *Left, cache: *WrapperCache, instance: *runtime.Instance) void {
+        self.cache = cache;
+        self.vtable = instance.vtable;
+        self.storage = null;
+        const queue = self.queue orelse return;
+        // A realm that left its agent's map, or is detached, makes no more.
+        if (!cache.in_realm_map or cache.is_tearing_down or cache.detached_holder != null) return;
+        self.storage = queue.dead_objects.storageFor(queue.allocator, instance.ctx, instance.vtable, self.collection, self.waiting);
+        cache.dead_objects = instance.ctx.dead_objects;
+    }
+};
+
+/// The agent's objects whose end had nothing to do (`endPlainly`), their
+/// storage not given back yet: the heap takes a run of them under one lock
+/// (SlabAllocator.freeTornDownObjects), as it takes the nodes of a dead tree
+/// (dom.plain_teardown). None waits past the run of the queued finalizers it
+/// ended in (`drained`), and their bytes stay in what V8 is told of the
+/// agent's memory as every dead wrapper's do (v8_wrapper.cpp, "What the
+/// instances behind non-node wrappers hold").
+pub const TornDown = struct {
+    objects: [64]*runtime.Instance = undefined,
+    count: u8 = 0,
+    /// How many ended so since `drained` last said.
+    ended: u64 = 0,
+
+    inline fn add(self: *TornDown, instance: *runtime.Instance) void {
+        self.objects[self.count] = instance;
+        self.count += 1;
+        if (self.count == self.objects.len) self.giveBack();
+    }
+
+    noinline fn giveBack(self: *TornDown) void {
+        runtime.SlabAllocator.freeTornDownObjects(self.objects[0..self.count]);
+        self.ended += self.count;
+        self.count = 0;
+    }
+};
+
+/// A run of the agent's queued finalizers is over (v8_wrapper.cpp
+/// `drainFinalizers`, v8_Isolate_RunFreshFinalizers): what ended plainly in
+/// it gives its storage back. Answers how many did (`plain_object_ends`).
+fn drained(data: ?*anyopaque) callconv(.c) u64 {
+    const caches: *Caches = @ptrCast(@alignCast(data orelse return 0));
+    const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", caches));
+    const torn_down = &record.teardown_holds.torn_down;
+    if (torn_down.count != 0) torn_down.giveBack();
+    if (record.deferred_teardown) |queue| queue.dead_objects.close();
+    const ended = torn_down.ended;
+    torn_down.ended = 0;
+    return ended;
+}
+
+/// The end of `entry`'s object when it has nothing to end
+/// (runtime.VTable.ends_plainly: an Event nothing was dispatched at): its
+/// slot reads freed from here, its storage goes where the others of this
+/// safe point leave theirs (`Left`), and the record goes to its pool. False, and
+/// nothing done, for whatever there is more to - `finalizeEntry` asks each
+/// question by itself, and this asks the same ones:
+/// - the record is its object's, dead by a collection and nothing else: no
+///   hold's, no box, not replaced, not another world's;
+/// - the object is still the one it was made for, no teardown of it has
+///   begun, and script has no newer wrapper of it, here or in another world;
+/// - its realm was not collected before it ended (`WrapperCache.realm_collected`);
+/// - no realm's coordinated teardown is under way, whose later phases read
+///   what it frees.
+/// A Window, a document and a node are no types that end so.
+fn endPlainly(cache: *WrapperCache, entry: *Cell, left: *Left) bool {
+    const wanted: u32 = @bitCast(Cell.Bits{ .in_use = true, .collected = true });
+    const either: u32 = @bitCast(Cell.Bits{ .weak_handle = true, .marked = true });
+    if (@as(u32, @bitCast(entry.bits)) & ~either != wanted or cache.world or cache.realm_collected) return false;
+    const instance = entry.instance;
+    if (!runtime.SlabAllocator.standsAs(instance, entry.stamp.generation, .{ .wrapped = true, .wrapper_collected = true })) return false;
+    const ends = instance.vtable.ends_plainly orelse return false;
+    if (instance.engineWord().* != null or runtime.cleanup_coordinator.isContextTearingDown()) return false;
+    if (protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and wrappedElsewhere(instance, cache)) return false;
+    if (!ends(instance)) return false;
+    if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) auditPlainEnd(entry);
+
+    // A collection emptied the record's handle and took its share of the
+    // figure (`died`): there is nothing of it but its place.
+    invariant.assert(entry.wrapper == null and entry.stamp.held == 0, @src());
+    cache.pending -= 1;
+    cache.giveBack(entry);
+    left.take(cache, instance);
+    return true;
+}
+
+/// Debug builds: the destruction chain of an object about to be freed without
+/// it gives no block back. (A level that is given a field to end is told so by
+/// the compiler: runtime.endKnowsFields.)
+fn auditPlainEnd(entry: *Cell) void {
+    const instance = entry.instance;
+    invariant.assert(!isRealmWindow(instance) and !engineOwns(instance), @src());
+    const deinit = instance.vtable.deinit orelse return;
+    const heap = runtime.BrowserScope.ofInstance(instance).existingHeapEngine() orelse return deinit(instance);
+    heap.watchFrees();
+    deinit(instance);
+    const freed = heap.endFreeWatch();
+    if (freed != 0) std.debug.panic("wrapper_cache: a {s} was to be freed with no teardown, and its own gave back {d} block(s): a level of its State chain owns something its endsPlainly does not ask about", .{ instance.vtable.name, freed });
 }
 
 /// The stamp of the object a queued finalizer is for, for the agent's safe
@@ -1428,6 +1635,9 @@ pub const TeardownHolds = struct {
     /// The entries waiting, each still on its cache's pending list and
     /// flagged `teardown_deferred`. OWNED storage; the entries are their caches'.
     deferred: std.ArrayListUnmanaged(*Cell) = .empty,
+    /// The other end of the same objects: torn down already, their storage
+    /// not given back yet.
+    torn_down: TornDown = .{},
 
     fn alloc(self: *const TeardownHolds) std.mem.Allocator {
         return self.allocator;
@@ -1455,6 +1665,7 @@ pub const TeardownHolds = struct {
     }
 
     pub fn deinit(self: *TeardownHolds) void {
+        invariant.assert(self.torn_down.count == 0, @src());
         self.deferred.deinit(self.alloc());
         self.deferred = .empty;
         self.count = 0;
@@ -1709,6 +1920,13 @@ pub const WrapperCache = struct {
     /// The realm's prepared objects of the kinds with no instance
     /// (held_objects.zig): open and closed as `plain` is.
     held: @import("held_objects.zig").Prepared = .{},
+    /// The same of its interfaces whose objects are no nodes
+    /// (plain_object_wrap.zig).
+    plain_objects: @import("plain_object_wrap.zig").Table = .{},
+    /// The storage of the realm's dead objects that are no nodes, for its
+    /// next ones (runtime.DeadObjects; `Left`). OWNED: `plain_object_wrap.
+    /// close` ends it, when the realm leaves its agent's map or is detached.
+    dead_objects: ?*runtime.DeadObjects = null,
     /// Its agent's live caches (`Caches`, on the agent's record), which it
     /// joined at its first `set`; null until then, and once its agent ended.
     peers: ?*Caches = null,
@@ -1754,12 +1972,9 @@ pub const WrapperCache = struct {
 
     /// Unwrapped owners whose TracedHold values must survive full collections
     /// until they receive a wrapper (`noteUnwrappedTracedOwner`, lane rc9):
-    /// keyed by instance pointer -> slab generation, traced during every full
-    /// collection's atomic pause (`traceUnwrapped`), and removed on first wrap
-    /// or unwrapped teardown.
-    unwrapped_traced_owners: address_map.AddressHashMapUnmanaged(*runtime.Instance, u64) = .empty,
-    unwrapped_guard: tombstones.TombstoneGuard = .{},
-    unwrapped_prune_watermark: usize = small_deferred_map,
+    /// traced during every full collection's atomic pause (`traceUnwrapped`),
+    /// and removed on first wrap or unwrapped teardown.
+    unwrapped_traced_owners: UnwrappedOwners = .{},
 
     /// Past `small_deferred_map` owners, `deferEdge` prunes dead owners'
     /// edges only once the map has grown to this many - then to twice what
@@ -1992,6 +2207,36 @@ pub const WrapperCache = struct {
         self.listed += 1;
     }
 
+    /// `entry`, a record `allocCell` just issued for an object with no wrapper, holds one now, made with its anchor and told
+    /// to the collector's schedule in one entry (plain_object_wrap.zig): by a weak handle when `weak`, by a traced reference
+    /// otherwise, and with the share `held` of the figure.
+    pub fn takePlain(self: *Self, entry: *Cell, weak: bool, held: u8) void {
+        entry.stamp.held = held;
+        entry.bits.boxed = false;
+        entry.bits.weak_handle = weak;
+        self.list(entry);
+    }
+
+    /// Whether the first wrapper of `instance`, an object of this realm, has more to do than hold it: something waited for it -
+    /// a keep, an edge - or it is to be tied to the wrapper the object has in another world. `setConstructed` does each. Not
+    /// asked: whether it holds nodes or values for script, which its wrapper traces by being there (`tracedByWrapper`).
+    pub fn wrapWaits(self: *const Self, instance: *runtime.Instance) bool {
+        return self.pending_before_wrap.count() != 0 and self.pending_before_wrap.contains(instance) or
+            self.edges_before_wrap.count() != 0 and self.edges_before_wrap.contains(instance) or
+            protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and protocol_worlds_mod.hasWrapperInOtherWorld(instance);
+    }
+
+    /// `wrapWaits` of an object a constructor just made, or whether that constructor's steps wrapped it already.
+    pub fn constructedWaits(self: *const Self, instance: *runtime.Instance) bool {
+        return mainRecordOf(instance) != null or self.wrapWaits(instance);
+    }
+
+    /// `instance` has a wrapper from here, whose anchor traces the nodes and the values it holds for script: the realm's list
+    /// of unwrapped owners does no more (`noteUnwrappedTracedOwner`).
+    pub inline fn tracedByWrapper(self: *Self, instance: *runtime.Instance) void {
+        self.unwrapped_traced_owners.remove(instance);
+    }
+
     /// `entry` is its instance's record no more. It calls nothing and
     /// allocates nothing: a collection does this (`died`). An instance whose
     /// storage went back took its word with it.
@@ -2138,7 +2383,7 @@ pub const WrapperCache = struct {
     /// A record of the pool, issued: every field but `wrapper` and the kind
     /// is the caller's to fill (`bits.in_use` and `bits.boxed` are set: a
     /// record is no anchored one until it is attached).
-    fn allocCell(self: *Self, instance: *runtime.Instance, stamp: u32) error{OutOfMemory}!*Cell {
+    pub fn allocCell(self: *Self, instance: *runtime.Instance, stamp: u32) error{OutOfMemory}!*Cell {
         const chunk = if (self.pool_grows_for_test) try self.addChunk() else self.partial orelse try self.addChunk();
         const cell = chunk.free.?;
         const free: *FreeCell = @ptrCast(cell);
@@ -2176,6 +2421,16 @@ pub const WrapperCache = struct {
         // replacement, its realm's end): its share of the figure goes with
         // it.
         takeHeld(self.isolate, entry, .freed);
+        self.giveBack(entry);
+        if (!self.world) return;
+        if (epoch_ended) self.world_records.endEpoch();
+        if (!self.is_tearing_down) self.world_records.shrinkIfSparse(self.allocator);
+    }
+
+    /// `freeCell` of a record with nothing left to let go of: its place in the
+    /// pool is free, and its chunk goes back to the allocator when it was the
+    /// last one in use there.
+    inline fn giveBack(self: *Self, entry: *Cell) void {
         const chunk = Chunk.of(entry);
         const was_full = chunk.free == null;
         const free: *FreeCell = @ptrCast(entry);
@@ -2184,9 +2439,6 @@ pub const WrapperCache = struct {
         chunk.live -= 1;
         if (was_full) self.listPartial(chunk);
         if (chunk.live == 0) self.releaseIfSpare(chunk);
-        if (!self.world) return;
-        if (epoch_ended) self.world_records.endEpoch();
-        if (!self.is_tearing_down) self.world_records.shrinkIfSparse(self.allocator);
     }
 
     /// The pool's memory, at the cache's end: every record was freed.
@@ -2262,6 +2514,7 @@ pub const WrapperCache = struct {
     /// allocates: the record is only made unreachable. A wrap from here on makes a new wrapper; the
     /// instance's teardown is the finalizer's, after the collection.
     fn died(self: *Self, entry: *Cell) void {
+        if (entry.bits.listed and !self.world) return self.diedNamed(entry);
         entry.bits.collected = true;
         // What its instance holds is no live wrapper's any more: it leaves
         // the figure here, where the collector decided - not at the
@@ -2277,10 +2530,26 @@ pub const WrapperCache = struct {
         entry.bits.stale = true;
     }
 
-    /// `entry`, an anchored record a collection just took (`died`), joins
-    /// its agent's finalizer queue (a boxed record's handle queues its own).
-    /// With no queue - an isolate with no record - it waits for the cache's
-    /// end (`finalizePending`).
+    /// `died` of a record its object names, as nearly every one is: the
+    /// object's slot is asked once for the mark and for the name.
+    inline fn diedNamed(self: *Self, entry: *Cell) void {
+        entry.bits.collected = true;
+        entry.bits.listed = false;
+        takeHeld(self.isolate, entry, .dead);
+        self.pending += 1;
+        self.deaths +%= 1;
+        self.listed -= 1;
+        // An instance whose storage went back took its word with it. One that
+        // stands is marked, as `noteWrapperCollected` marks it: one read and
+        // one write of its stamp.
+        const flags: runtime.instance_lifecycle.LifecycleFlags = if (entry.bits.boxed) .{} else .{ .wrapper_collected = true };
+        const torn_down: u8 = @bitCast(runtime.instance_lifecycle.LifecycleFlags{ .cleanup_started = true });
+        if (!runtime.SlabAllocator.markIfStands(entry.instance, entry.stamp.generation, @bitCast(flags), torn_down)) return;
+        const word = entry.instance.engineWord();
+        invariant.assert(word.* == @as(?*anyopaque, entry), @src());
+        word.* = null;
+    }
+
     /// `entry`'s instance lives on past its wrapper - its teardown waits for
     /// the finalizer - so mark it (instance_lifecycle.markWrapperCollected),
     /// in every build (lane nl687, GitHub #687): from here a weak holder that
@@ -2305,9 +2574,12 @@ pub const WrapperCache = struct {
         runtime.instance_lifecycle.markWrapperCollected(entry.instance);
     }
 
-    fn queueFinalizer(self: *Self, entry: *Cell) void {
-        const isolate = self.isolate orelse return;
-        _ = v8.v8_Isolate_QueueFinalizer(isolate, &finalizeCollected, entry);
+    /// `entries`, anchored records a full collection just took (`died`), join
+    /// their agent's finalizer queue (a boxed record's handle queues its own).
+    /// With no queue - an isolate with no record - they wait for the cache's
+    /// end (`finalizePending`).
+    fn queueFinalizers(self: *Self, entries: []const *v8.WrapperCell) void {
+        if (entries.len != 0) v8.v8_Isolate_QueueDeadWrappers(self.isolate orelse return, entries.ptr, entries.len);
     }
 
     /// The weak processing of a full collection's atomic pause (`processWeak`)
@@ -2324,13 +2596,19 @@ pub const WrapperCache = struct {
     /// instance holds leaves the figure here when the marking did not reach
     /// its anchor.
     fn sweepUnmarked(self: *Self) void {
+        // What the dead held, which leaves the figure once for all of them.
+        var share: usize = 0;
+        defer if (share != 0) if (self.isolate) |isolate| v8.v8_Isolate_NoteWrapperDead(isolate, share);
+        // Their records, which join the agent's queue some at a time.
+        var dead: [64]*v8.WrapperCell = undefined;
+        var count: usize = 0;
+        defer self.queueFinalizers(dead[0..count]);
         var at = self.chunks;
         while (at) |chunk| : (at = chunk.next) {
             for (&chunk.cells) |*entry| {
                 const bits = entry.bits;
                 if (!bits.in_use or bits.boxed or bits.collected) continue;
                 if (bits.weak_handle) {
-                    entry.bits.marked = false;
                     // A live wrapper's anchor is always traced (the wrapper
                     // points at it), so an anchor this marking did not reach
                     // is a dead wrapper's: what its instance holds leaves the
@@ -2339,8 +2617,11 @@ pub const WrapperCache = struct {
                     // (v8_wrapper.cpp `forgetDeadWrappedInstances`). The record
                     // itself waits for its Global's first pass, as before.
                     if (!bits.marked) {
-                        takeHeld(self.isolate, entry, .dead);
-                    } else if (entry.stamp.held == 0) self.heldAgain(entry);
+                        share += takeShare(entry);
+                        continue;
+                    }
+                    entry.bits.marked = false;
+                    if (entry.stamp.held == 0) self.heldAgain(entry);
                     continue;
                 }
                 if (bits.marked) {
@@ -2348,8 +2629,14 @@ pub const WrapperCache = struct {
                     continue;
                 }
                 entry.wrapper = null;
+                share += takeShare(entry);
                 self.died(entry);
-                self.queueFinalizer(entry);
+                dead[count] = entry.raw();
+                count += 1;
+                if (count == dead.len) {
+                    self.queueFinalizers(&dead);
+                    count = 0;
+                }
             }
         }
     }
@@ -2538,6 +2825,7 @@ pub const WrapperCache = struct {
         // with it.
         self.plain.close(self.allocator);
         self.held.close();
+        @import("plain_object_wrap.zig").close(self);
         const holder = v8.v8_Global_Clone(global) orelse return;
         v8.v8_Global_SetWeak(@ptrCast(holder), null, detachedHolderCollected);
         self.detached_holder = holder;
@@ -2977,6 +3265,7 @@ pub const WrapperCache = struct {
         self.unregister();
         self.plain.close(self.allocator);
         self.held.close();
+        @import("plain_object_wrap.zig").close(self);
         invariant.assert(self.listed == 0, @src());
         self.world_records.deinit(self.allocator);
         self.pending_before_wrap.deinit(self.allocator);
@@ -3049,7 +3338,7 @@ pub const WrapperCache = struct {
         // The anchors' registry, whose weak processing calls the caches',
         // is made with the agent's node wrapper registry.
         node_wrappers.prepareHolderTracing(isolate);
-        self.anchors = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, caches, &processWeak, &dropped, &changed);
+        self.anchors = v8.v8_Isolate_SetPlatformWrapperHooks(isolate, caches, &processWeak, &dropped, &changed, &finalizeCollected, &endPlainRun, &drained, &diedTogether);
         if (self.anchors) v8.v8_Isolate_SetUnwrappedTracedHook(isolate, &traceUnwrapped);
     }
 
@@ -3262,13 +3551,7 @@ pub const WrapperCache = struct {
         self.drawDeferredEdges(instance, entry.stamp.generation, wrapper);
         // Owner is now wrapped (in its own realm or an isolated world): its
         // wrapper's HolderAnchor traces its TracedHold values from here on.
-        if (own_cache) |oc| {
-            if (oc.unwrapped_traced_owners.count() != 0) {
-                if (oc.unwrapped_traced_owners.remove(instance)) {
-                    oc.unwrapped_guard.noteRemoval(&oc.unwrapped_traced_owners);
-                }
-            }
-        }
+        if (own_cache) |oc| oc.unwrapped_traced_owners.remove(instance);
         // In a Browser that made an isolated world: this wrapper and the
         // object's wrappers in the other realms of its group keep each other,
         // and a world's wrap of an object whose edges still wait in its own
@@ -3325,31 +3608,8 @@ pub const WrapperCache = struct {
         defer node_wrappers.arm(isolate, instance, adopted);
         // Edges traced from the node before script saw it.
         self.drawDeferredEdges(instance, generation, adopted.handle);
-        if (self.unwrapped_traced_owners.count() != 0) {
-            if (self.unwrapped_traced_owners.remove(instance)) {
-                self.unwrapped_guard.noteRemoval(&self.unwrapped_traced_owners);
-            }
-        }
+        self.unwrapped_traced_owners.remove(instance);
         return adopted.handle;
-    }
-
-    /// Prune dead entries from `unwrapped_traced_owners` (same watermark
-    /// policy as `edges_before_wrap`: safety net if an unwrapped owner was
-    /// freed without calling `forgetUnwrappedTracedOwner`).
-    fn pruneDeadUnwrappedTracedOwners(self: *Self) void {
-        const count = self.unwrapped_traced_owners.count();
-        if (count < self.unwrapped_prune_watermark) return;
-        var it = self.unwrapped_traced_owners.iterator();
-        while (it.next()) |entry| {
-            const owner = entry.key_ptr.*;
-            const gen = entry.value_ptr.*;
-            if (runtime.SlabAllocator.generationOf(owner) != gen or runtime.instance_lifecycle.isCleanupStarted(owner)) {
-                self.unwrapped_traced_owners.removeByPtr(entry.key_ptr);
-                self.unwrapped_guard.noteRemoval(&self.unwrapped_traced_owners);
-            }
-        }
-        const remaining = self.unwrapped_traced_owners.count();
-        self.unwrapped_prune_watermark = @max(small_deferred_map, remaining *| 2);
     }
 
     /// Clear the entire cache

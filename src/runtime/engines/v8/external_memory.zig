@@ -99,10 +99,10 @@ fn reportInCallbackStep(data: ?*anyopaque) bool {
     // As `report`: the figure is recorded told before V8 is, because a
     // collection the report runs ends its marking with this figure
     // (`endOfMarking`).
-    const live = memory.live;
-    const change = @as(i64, @intCast(live)) - @as(i64, @intCast(storage.external_reported));
-    storage.external_reported = live;
-    memory.markReported(live);
+    const told = memory.told();
+    const change = @as(i64, @intCast(told)) - @as(i64, @intCast(storage.external_reported));
+    storage.external_reported = told;
+    memory.markReported(told);
     ffi.v8_ExternalMemoryAccounter_UpdateNoDrain(accounter, isolate, change);
     return true;
 }
@@ -195,6 +195,18 @@ pub fn releasesDone(isolate: *ffi.Isolate) void {
     _ = memory.settlePredictions();
 }
 
+/// The agent's safe point after a collection, a young or a full one (v8_wrapper.cpp gcMinorPrologue, gcPausePrologue owe it):
+/// the references of the node wrappers it found dead are released, as far as they go here. What script made before that
+/// collection and still stands is told like any other from now on (ExternalMemory.collected). Once a collection.
+pub fn collectionOver(isolate: *ffi.Isolate) void {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
+    const memory = storage.external_memory orelse return;
+    const collection = ffi.v8_Isolate_CollectionSerial(isolate);
+    if (collection == storage.external_collection) return;
+    storage.external_collection = collection;
+    memory.collected();
+}
+
 /// What V8 was last told of `isolate`'s figure (tests).
 pub fn reportedOn(isolate: *ffi.Isolate) usize {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return 0;
@@ -206,9 +218,9 @@ noinline fn report(storage: *Storage, memory: *ExternalMemory) void {
     // binding's callback, the checkpoint's EnteredIsolate.
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(storage.external_isolate orelse return));
     const accounter: *ffi.ExternalMemoryAccounter = @ptrCast(storage.external_accounter orelse return);
-    const live = memory.live;
-    const change = @as(i64, @intCast(live)) - @as(i64, @intCast(storage.external_reported));
-    storage.external_reported = live;
-    memory.markReported(live);
+    const told = memory.told();
+    const change = @as(i64, @intCast(told)) - @as(i64, @intCast(storage.external_reported));
+    storage.external_reported = told;
+    memory.markReported(told);
     ffi.v8_ExternalMemoryAccounter_Update(accounter, isolate, change);
 }

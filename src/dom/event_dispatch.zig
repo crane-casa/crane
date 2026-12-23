@@ -571,6 +571,15 @@ pub const RelatedKeep = struct {
 /// takes no block of its own (dom.event_construction.ownedTypeIn).
 pub const inline_type_capacity = 23;
 
+/// What an event's timeStamp field holds: the attribute's value, or the bits
+/// of an i64, the nanoseconds since its global's time origin that the value is
+/// told from when script reads it (dom.event_construction.takeTimeStamp) -
+/// coarsened to the grid of a cross-origin isolated global or of any other.
+/// One event in thousands is asked: Blink keeps a base::TimeTicks and converts
+/// it in Event::timeStamp, WebKit a MonotonicTime (Event::timeStampForBindings),
+/// Gecko a TimeStamp (Event::TimeStamp).
+pub const TimeKept = enum(u8) { milliseconds, nanoseconds, nanoseconds_isolated };
+
 /// An Event's internal state (DOM 2.2): every flag, the targets, the phase
 /// and isTrusted, and - while the event is dispatched - where its path is.
 /// Owned by the event (Event's impl creates and frees it); the dispatcher
@@ -629,6 +638,8 @@ pub const EventState = struct {
     phase: u8 = Phase.none,
     /// The isTrusted attribute's value, initially false.
     is_trusted: bool = false,
+    /// What the timeStamp attribute's field holds (`TimeKept`).
+    time_kept: TimeKept = .milliseconds,
 
     /// DOM 2.2 "touch target list", initially the empty list.
     touch_target_list: TouchTargetList = .{},
@@ -678,6 +689,21 @@ pub const EventState = struct {
         const state = of(event) orelse return;
         state.target_hold.trace(tracer);
         if (state.related_keep) |keep| keep.hold.trace(tracer);
+    }
+
+    /// Whether an event at `state` - its Event level's State - has nothing
+    /// to end once it is dead (runtime.VTable.ends_plainly): what Event's
+    /// `deinit` lets go of, asked. A type in a block of its own, a target or
+    /// a relatedTarget it keeps, a path, a touch target list; every other
+    /// field is a value, or names what another keeps.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "type", "cancelBubble", "bubbles", "cancelable", "returnValue", "defaultPrevented", "composed", "timeStamp" });
+            runtime.endKnowsFields(EventState, &.{ "path", "touch_target_list", "traced_target", "related_keep", "target_hold", "target", "target_generation", "related_target", "type_storage", "phase", "is_trusted", "time_kept", "stop_propagation_flag", "stop_immediate_propagation_flag", "canceled_flag", "in_passive_listener_flag", "initialized_flag", "dispatch_flag" });
+        }
+        const self: *const EventState = &state._embedded;
+        return state.own.type != .owned and self.path == null and self.touch_target_list.heap == null and
+            self.traced_target == null and self.related_keep == null and self.target_hold.hold.node == null;
     }
 
     /// Set `event`'s target (and so its srcElement) to `target`, and keep it

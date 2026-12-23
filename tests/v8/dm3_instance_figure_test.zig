@@ -112,10 +112,13 @@ const Page = struct {
     }
 
     /// Two requested full collections (the second takes what the first's finalizers let go), each followed by
-    /// the agent's safe point.
+    /// the agent's safe point. No compile of V8's is under way in them: one on another thread holds the function it
+    /// compiles and what that names, through as many collections as it takes - `globalThis.some` of the round before,
+    /// 1,600 bytes for each of its 500 turns, where the figure was asked to be back at its base (GitHub #838).
     fn fullGC(self: Page) void {
         const entered = self.enter();
         defer self.leave(entered);
+        ffi.v8_test_Isolate_FinishConcurrentCompiles(self.isolate());
         ffi.v8_Isolate_RequestGarbageCollection(self.isolate());
         ffi.v8_Isolate_RequestGarbageCollection(self.isolate());
     }

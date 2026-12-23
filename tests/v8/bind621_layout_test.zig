@@ -114,6 +114,19 @@ fn whatArgument(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
     layout.returnInteger(info, answer);
 }
 
+/// What the last call of `construct` was: a construct call, and whether the object V8 made for it has the map of argument 0.
+// process-wide: a test's, set and read by one test at a time
+var constructed: struct { call: bool = false, same_map: bool = false } = .{};
+
+fn construct(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    const object = layout.constructed(info);
+    agree((object != null) == info.isConstructCall());
+    constructed = .{ .call = object != null };
+    const argument = info.get(0);
+    defer ffi.v8_Value_Dispose(argument);
+    if (object) |made| constructed.same_map = layout.sameMap(argument, made);
+}
+
 fn kindOf(wrapped: layout.Wrapped) i32 {
     return switch (wrapped) {
         .none => 0,
@@ -204,7 +217,7 @@ const Install = struct {
 
     fn run(data: ?*anyopaque) void {
         const self: *Install = @ptrCast(@alignCast(data.?));
-        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt }, .{ "receiverIsObject", receiverIsObject }, .{ "whatThis", whatThis }, .{ "whatArgument", whatArgument }, .{ "inContext", inContext } } ++
+        inline for (.{ .{ "receiverIsNode", receiverIsNode }, .{ "echoNode", echoNode }, .{ "integerAt", integerAt }, .{ "receiverIsObject", receiverIsObject }, .{ "whatThis", whatThis }, .{ "whatArgument", whatArgument }, .{ "inContext", inContext }, .{ "construct", construct } } ++
             if (layout.compared) .{.{ "movedReads", movedReads }} else .{}) |native|
         {
             install(native[0], native[1]) catch |err| {
@@ -408,4 +421,25 @@ test "every reader answers the same from optimized code, where V8 builds the cal
         \\}
         \\hot(200) + hot(50000) === 0 ? "ok" : "bad"
     );
+}
+
+test "a construct call's object, and whether one constructor of one realm made two objects and nothing was done to either" {
+    const page = try Page.open();
+    defer page.close();
+    const cases = [_]struct { source: []const u8, call: bool, same_map: bool }{
+        .{ .source = "globalThis.one = new construct({}); 'ok'", .call = true, .same_map = false },
+        .{ .source = "new construct(one); 'ok'", .call = true, .same_map = true },
+        .{ .source = "new (class extends construct {})(one); 'ok'", .call = true, .same_map = false },
+        .{ .source = "Reflect.construct(construct, [one], function F() {}); 'ok'", .call = true, .same_map = false },
+        .{ .source = "Reflect.construct(construct, [one], construct); 'ok'", .call = true, .same_map = true },
+        .{ .source = "construct(one); 'ok'", .call = false, .same_map = false },
+        .{ .source = "construct.call(one, one); 'ok'", .call = false, .same_map = false },
+        .{ .source = "one.own = 1; new construct(one); 'ok'", .call = true, .same_map = false },
+    };
+    for (cases) |case| {
+        try page.expectOk(case.source);
+        errdefer std.debug.print("{s}\n", .{case.source});
+        try testing.expectEqual(case.call, constructed.call);
+        try testing.expectEqual(case.same_map, constructed.same_map);
+    }
 }

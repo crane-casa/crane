@@ -3477,6 +3477,22 @@ pub fn writeHTMLConstructor(writer: anytype, constructors: []const types.Constru
     }
 }
 
+/// An interface in codegen's list of direct constructors (direct_members.zig
+/// `constructors`): the impl's `direct_constructor`, which the binding makes an
+/// object of `new Interface(string)` with. A listed interface whose
+/// constructor's IDL does not allow it fails the generation; a generation over
+/// part of the IDL may list one it does not have.
+pub fn writeDirectConstructor(writer: anytype, impl_name: []const u8, interface: []const u8, own: []const types.Constructor, list: []const []const u8) !void {
+    if (own.len == 0 or !direct_members.hasConstructor(list, interface)) return;
+    if (direct_members.constructorRefusal(own)) |why| {
+        std.debug.print("codegen: direct_members.zig: {s}'s constructor cannot be direct: {s}\n", .{ interface, why });
+        return error.DirectMember;
+    }
+    try writer.writeAll("    /// The object the constructor steps make for one string argument (codegen\n");
+    try writer.writeAll("    /// direct_members.zig `constructors`).\n");
+    try writer.print("    pub const direct_constructor = {s}.direct_constructor;\n\n", .{impl_name});
+}
+
 /// Whether an operation's delegate runs a [CEReactions] bracket. The one test
 /// both the bracket and the `ce_reactions` table use.
 fn operationRunsCEReactions(op: types.Operation) bool {
@@ -7417,6 +7433,19 @@ test "a [SameObject] node its object holds is cached nowhere, and the binding ti
     defer kept.deinit();
     try writeSameObjectAttributes(&kept.writer, "Box", &attributes, &reg);
     try testing.expect(std.mem.indexOf(u8, kept.written(), "\"target\",") != null);
+}
+
+test "writeDirectConstructor writes a listed interface's, refuses one its IDL does not allow, and writes nothing for the rest" {
+    var arguments = [_]types.Argument{.{ .name = "type", .idlType = .{ .type = "DOMString" } }};
+    const own = [_]types.Constructor{.{ .arguments = &arguments }};
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    try writeDirectConstructor(&buffer.writer, "BoxImpl", "Box", &own, &.{"Node"});
+    try writeDirectConstructor(&buffer.writer, "BoxImpl", "Box", &.{}, &.{"Box"});
+    try testing.expectEqualStrings("", buffer.written());
+    try testing.expectError(error.DirectMember, writeDirectConstructor(&buffer.writer, "BoxImpl", "Box", &.{.{}}, &.{"Box"}));
+    try writeDirectConstructor(&buffer.writer, "BoxImpl", "Box", &own, &.{"Box"});
+    try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const direct_constructor = BoxImpl.direct_constructor;") != null);
 }
 
 test "writeFreshResultAttributes writes the interface's entries and refuses one that is not a fresh platform object of its own" {

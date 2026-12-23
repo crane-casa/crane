@@ -44,7 +44,7 @@
 //!
 //! A member that MAKES a node (`document.createElement('div')`) is direct too, by its type:
 //!
-//!     fn (node: *const NodeBase, text: *dom.CallText) AskGeneric!*NodeBase
+//!     fn (node: *const NodeBase, tag: dom.CallText.HtmlTag) AskGeneric!*NodeBase
 //!
 //! whose answer is no node's to be null: the node it made, whole, held by its creator's reference, or `error.AskGeneric`
 //! with nothing made. What can say no is asked before it is called (`tryAnswerMade`), and the wrapper is the last thing
@@ -52,8 +52,16 @@
 //! wrapper's reference is the creator's, taken over.
 //!
 //! What makes an object for script runs outside the bracket too, but the bracket's end is where an agent frees what
-//! collections found dead and tells its engine what its nodes hold: so while anything is owed there (dom_algorithm.
-//! owesAtReturn) neither a node nor a wrapper is made here, and the bracketed code that makes it pays.
+//! collections found dead and tells its engine what its nodes hold. A member that makes a node pays that at its own return,
+//! as a writer does (below); one that only gives a node its wrapper leaves both to the bracketed code while anything is owed
+//! (dom_algorithm.owesAtReturn).
+//!
+//! A CONSTRUCTOR with one string argument - `new Event('x')` - is direct when codegen's list names its interface:
+//!
+//!     fn (realm: runtime.Context, text: dom.CallText) AskGeneric!*runtime.Instance
+//!
+//! `direct_constructor`, whose answer is the object it made or `error.AskGeneric` with nothing made. V8 has made the
+//! object script gets, and that object's map says whose realm it is (`tryConstruct`).
 //!
 //! A string argument is what the argument table keeps of it (string_caches.zig), or is read into the table first; a
 //! longer one is the generic callback's. A string result is found among the kept Strings by its text, or made: the one
@@ -113,6 +121,7 @@ const node_wrappers = @import("node_wrappers.zig");
 const string_caches = @import("string_caches.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const plain_node_wrap = @import("plain_node_wrap.zig");
+const plain_object_wrap = @import("plain_object_wrap.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const isolate_templates = @import("isolate_templates.zig");
 
@@ -129,42 +138,140 @@ pub fn declarationName(comptime member: []const u8) []const u8 {
 
 /// Answer the call `info` is with `read`, `Interface`'s direct member. False with nothing done when it cannot.
 pub inline fn answer(comptime Interface: type, comptime read: anytype, info: *const ffi.FunctionCallbackInfo) bool {
-    if (comptime makesNode(@TypeOf(read))) {
+    if (comptime makesElement(@TypeOf(read))) {
         tryAnswerMade(Interface, read, info) catch return false;
     } else tryAnswer(Interface, read, info) catch return false;
     return true;
 }
 
-/// Whether a direct member makes the node it answers: its result is a node it may write, and never null, of a receiver it only
-/// reads. (One that writes its receiver answers with a node it was given.)
-fn makesNode(comptime Read: type) bool {
+/// Whether a direct member makes the node it answers: it is given a tag.
+fn makesElement(comptime Read: type) bool {
     const function = @typeInfo(Read).@"fn";
-    const Result = function.return_type.?;
-    return function.param_types[0].? == *const NodeBase and @typeInfo(Result) == .error_union and @typeInfo(Result).error_union.payload == *NodeBase;
+    return function.param_types.len == 2 and function.param_types[1].? == dom.CallText.HtmlTag;
 }
 
-/// Answer the call `info` is, of an operation of `Interface` that makes a node from a name, with `make`.
+/// Answer the call `info` is, of an operation of `Interface` that makes an element from a name, with `make`.
 ///
 /// The optional arguments are the generic callback's, whatever they are: their conversion can run script. So is a node of
-/// another realm than the function's, one of a realm that has ended or is detached (its table is closed), and a call
-/// with something owed at the agent's safe point. None of that is made any different by `make`, which runs no script and
-/// starts no collection; the wrapper's own allocation may, with the node whole and held.
+/// another realm than the function's, one of a realm that has ended or is detached (its table is closed), and a name that is
+/// no tag's. None of that is made any different by `make`, which runs no script and starts no collection; the wrapper's own
+/// allocation may, with the node whole and held.
+///
+/// A page makes its elements in one document, and the frame of each call says the same three words as the last one's: what
+/// they came to is kept (`Made`), and found by comparing them. Each was asked again: the receiver's map, its place in V8's
+/// pointer table, its anchor, its node, that node's realm, the realm's context and its table, 80 of an element's 1,480
+/// instructions.
 inline fn tryAnswerMade(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    comptime std.debug.assert(std.mem.eql(u8, Interface.Meta.name, "Document"));
     const isolate = layout.isolateOf(info);
     if (layout.argumentCount(info) != 1) return error.AskGeneric;
-    const receiver = try nodeReceiver(Interface, isolate, info);
-    const realm = receiver.instance().ctx;
-    if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
-    const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
-    if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
-    const node = try make(receiver, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric);
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return error.AskGeneric;
+    const teardown = storage.deferred_teardown orelse return error.AskGeneric;
+    const last = storage.last_call orelse firstCall(isolate, storage) orelse return error.AskGeneric;
+    const made = &last.made;
+    if (made.receiver != layout.receiverAddress(info) or made.context != layout.contextAddress(info)) {
+        if (!learnMaker(Interface, isolate, info, made)) return error.AskGeneric;
+    } else if (comptime checks) auditMaker(Interface, isolate, info, made);
+    if (made.name != layout.argumentAddress(info, 0)) {
+        if (!learnTag(isolate, info, made)) return error.AskGeneric;
+    } else if (comptime checks) invariant.assert(made.tag == @backingInt(dom.prepared_elements.tagOf(string_caches.textArgument(isolate, info, 0).?).?), @src());
+    const receiver = makerOf(made);
+    // [ruling lean1-5], as `nodeOfSlot` asks it.
+    if (!receiver.ownerIsAddress()) return error.AskGeneric;
+    const node = try make(receiver, @fromBackingInt(@as(u8, @truncate(made.tag))));
     // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
-    if (plain_node_wrap.wrapIn(table, isolate, node, node.instance(), .in_a_callback) != null) {
+    if (plain_node_wrap.wrapIn(tableOf(made), isolate, node, node.instanceOfNew(), .in_a_callback) != null) {
         invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
     } else if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
         dom.node_creation.destroyUninserted(node.instance());
         return error.AskGeneric;
     }
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    teardown.returnToScript();
+}
+
+const Made = ffi.LastCall.Made;
+
+/// The node `made.receiver` is the wrapper of, and its realm's open table: each word read as what it is (`learnMaker` wrote it).
+inline fn makerOf(made: *const Made) *const NodeBase {
+    return @as(*const *const NodeBase, @ptrCast(&made.node)).*;
+}
+inline fn tableOf(made: *const Made) *plain_node_wrap.Table {
+    return @as(*const *plain_node_wrap.Table, @ptrCast(&made.table)).*;
+}
+
+noinline fn firstCall(isolate: *ffi.Isolate, storage: *isolate_templates.IsolateTemplates) ?*ffi.LastCall {
+    storage.last_call = ffi.v8_Isolate_LastCall(isolate);
+    return storage.last_call;
+}
+
+/// `made` says from here what the receiver and the context of the call `info` come to; false, and it says nothing, when they
+/// are the generic callback's.
+noinline fn learnMaker(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, made: *Made) bool {
+    protocol_agents.countReadPath(isolate, "maker_lookups");
+    made.receiver = 0;
+    const node = nodeReceiver(Interface, isolate, info) catch return false;
+    const realm = node.instance().ctx;
+    if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return false)))) return false;
+    made.table = plain_node_wrap.openTable(isolate, realm) orelse return false;
+    made.node = node;
+    // Read after V8 may have been asked, which moves nothing.
+    made.context = layout.contextAddress(info);
+    made.receiver = layout.receiverAddress(info);
+    return true;
+}
+
+/// `made` says from here which tag the name the call `info` passes is; false for one that is none.
+///
+/// Reading a String may flatten it, and that collect: everything `made` said is gone then, and is said again.
+noinline fn learnTag(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, made: *Made) bool {
+    protocol_agents.countReadPath(isolate, "maker_lookups");
+    const receiver = made.*;
+    made.name = 0;
+    const text = string_caches.textArgument(isolate, info, 0) orelse return false;
+    const tag = dom.prepared_elements.tagOf(text) orelse return false;
+    if (made.receiver == 0) {
+        made.node = receiver.node;
+        made.table = receiver.table;
+        made.context = layout.contextAddress(info);
+        made.receiver = layout.receiverAddress(info);
+    }
+    made.tag = @backingInt(tag);
+    made.name = layout.argumentAddress(info, 0);
+    return true;
+}
+
+/// Debug builds: what `made` says of the call `info` is what asking says.
+fn auditMaker(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, made: *const Made) void {
+    const node = nodeReceiver(Interface, isolate, info) catch invariant.fail(@src(), "a maker's receiver is no node any more");
+    invariant.assert(node == makerOf(made) and plain_node_wrap.openTable(isolate, node.instance().ctx) == tableOf(made), @src());
+    invariant.assert(layout.runsInContext(info, @ptrCast(@alignCast(node.instance().ctx.engine_ctx.?))), @src());
+}
+
+/// Answer the construct call `info` is, of `Interface`'s constructor, with `make`, its impl's `direct_constructor`. False
+/// with nothing done when it cannot.
+pub inline fn construct(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) bool {
+    tryConstruct(Interface, make, info) catch return false;
+    return true;
+}
+
+/// One string argument, a construct call, and an object of the map a realm's prepared object has: then the realm is that
+/// one, the call is the main world's, and NewTarget is the interface object itself - nothing the constructor's steps ask
+/// can be different (plain_object_wrap.zig `Constructor`). What makes nothing different is asked last: with something owed
+/// at a binding's return the generic callback answers, and pays it.
+inline fn tryConstruct(comptime Interface: type, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    const isolate = layout.isolateOf(info);
+    if (layout.argumentCount(info) != 1) return error.AskGeneric;
+    const object = layout.constructed(info) orelse return error.AskGeneric;
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return error.AskGeneric;
+    const known = storage.constructors.find(&Interface.vtable, object) orelse return error.AskGeneric;
+    if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
+    const instance = try make(known.realm, string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric);
+    plain_object_wrap.takeReceiver(isolate, info, known, instance) catch {
+        runtime.gc.releaseFailedConstruction(instance);
+        return error.AskGeneric;
+    };
     protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 

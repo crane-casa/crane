@@ -25,12 +25,15 @@ const infra = @import("infra");
 const runtime = @import("runtime");
 const handles = @import("handles.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
+const RegisteredObserver = @import("registered_observer.zig").RegisteredObserver;
 
 /// What the MutationObserver impl supplies.
 pub const Implementation = struct {
     /// `node` is going away while `observer` - taken at slab generation
-    /// `generation` - is registered on it.
-    node_released: *const fn (observer: *runtime.Instance, generation: u64, node: *runtime.Instance) void,
+    /// `generation` - is registered on it by `registered`, which is out of
+    /// the node's list already. Answers whether that record's memory is the
+    /// observer's (NodeBase.linkRegisteredObserver); it may be gone then.
+    node_released: *const fn (observer: *runtime.Instance, generation: u64, node: *runtime.Instance, registered: *const RegisteredObserver) bool,
     /// A transient registered observer of `observer` (generation
     /// `generation`) has been appended to `node`'s list: "remove" step 15.
     /// The observer remembers the node, to take it off again.
@@ -100,21 +103,23 @@ pub fn install(impl: Implementation) void {
 
 /// `node` (its tree node `node_base`) is going away: tell every observer
 /// registered on it, head to tail, and free each entry of its registered
-/// observer list - the first step of its NodeBase's teardown, before the
-/// rare data that held the list goes (NodeBase.deinitRareData). The hook
-/// only edits the observer's own node list and transient set; it never
-/// reaches this list.
+/// observer list that is the node's - the first step of its NodeBase's
+/// teardown, before the rare data that held the list goes
+/// (NodeBase.deinitRareData). The hook only edits the observer's own node list
+/// and transient set; it never reaches this list.
 pub fn releaseList(node: *runtime.Instance, node_base: *NodeBase) void {
     const impl = implementation.get();
     var entries = node_base.registeredObservers();
     while (entries.next()) |registered| {
-        if (impl) |steps| {
-            if (handles.mutationObserverToAnyopaque(registered.observer)) |observer_opaque| {
-                const observer: *runtime.Instance = @ptrCast(@alignCast(observer_opaque));
-                steps.node_released(observer, registered.observer_generation, node);
-            }
-        }
-        node_base.removeRegisteredObserver(registered);
+        // Out of the list first: an observer that observes nothing more frees
+        // the block its own registration is in.
+        node_base.unlinkRegisteredObserver(registered);
+        const observers_own = own: {
+            const steps = impl orelse break :own false;
+            const observer: *runtime.Instance = @ptrCast(@alignCast(handles.mutationObserverToAnyopaque(registered.observer) orelse break :own false));
+            break :own steps.node_released(observer, registered.observer_generation, node, registered);
+        };
+        if (!observers_own) node_base.freeRegisteredObserver(registered);
     }
 }
 
