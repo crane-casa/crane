@@ -220,3 +220,134 @@ fn ownSteps() !void {
 test "a dictionary event's constructor converts and refuses what its own specification says" {
     try helpers.onFreshThread(ownSteps);
 }
+
+/// The events that no page has - those of a service worker's global and a worker's, and DeviceChangeEvent, which the bindings
+/// leave out (interface_bindings.zig's interface_skip_list) - so their constructors are called as the binding calls them.
+fn workersEvents() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    const realm = page.browser.getRealm() orelse return error.NoRealm;
+    const allocator = realm.allocator;
+    // An object of a type that is no node, in the place of the ones a worker is given.
+    const object = try interfaces.TimeRanges.init(allocator, realm);
+    const owner = try engine.retainValue(realm, .{ .instance = object });
+    defer owner.release();
+
+    const sync = try made(interfaces.SyncEvent.call_constructor(realm, .initInterned("x"), .{ .base = extendable, .tag = .initInterned("a tag"), .lastChance = true }));
+    defer free(sync);
+    try expectText(allocator, "a tag", try interfaces.SyncEvent.get_tag(sync));
+    try testing.expect(try interfaces.SyncEvent.get_lastChance(sync));
+    const periodic = try made(interfaces.PeriodicSyncEvent.call_constructor(realm, .initInterned("x"), .{ .base = extendable, .tag = .initInterned("") }));
+    defer free(periodic);
+    try expectText(allocator, "", try interfaces.PeriodicSyncEvent.get_tag(periodic));
+    const index = try made(interfaces.ContentIndexEvent.call_constructor(realm, .initInterned("x"), .{ .base = extendable, .id = .initInterned("an id") }));
+    defer free(index);
+    try expectText(allocator, "an id", try interfaces.ContentIndexEvent.get_id(index));
+    const clicked = try made(interfaces.NotificationEvent.call_constructor(realm, .initInterned("x"), .{ .base = extendable, .notification = object }));
+    defer free(clicked);
+    try expectText(allocator, "", try interfaces.NotificationEvent.get_action(clicked));
+    try testing.expectEqual(object, try interfaces.NotificationEvent.get_notification(clicked));
+    const changed = try made(interfaces.PushSubscriptionChangeEvent.call_constructor(realm, .initInterned("x"), .passed(.{ .base = extendable, .newSubscription = object })));
+    defer free(changed);
+    try testing.expectEqual(@as(?*runtime.Instance, object), try interfaces.PushSubscriptionChangeEvent.get_newSubscription(changed));
+    try testing.expectEqual(@as(?*runtime.Instance, null), try interfaces.PushSubscriptionChangeEvent.get_oldSubscription(changed));
+    // The registration is BackgroundFetchEvent's attribute, of the event that inherits from it too.
+    inline for (.{ interfaces.BackgroundFetchEvent, interfaces.BackgroundFetchUpdateUIEvent }) |Interface| {
+        const fetched = try made(Interface.call_constructor(realm, .initInterned("x"), .{ .base = extendable, .registration = object }));
+        defer free(fetched);
+        try testing.expectEqual(object, try interfaces.BackgroundFetchEvent.get_registration(fetched));
+    }
+
+    // Push API 10.4: data is an object over the string's UTF-8.
+    const bare = try made(interfaces.PushEvent.call_constructor(realm, .initInterned("x"), .passed(.{ .base = extendable })));
+    defer free(bare);
+    try testing.expectEqual(@as(?*runtime.Instance, null), try interfaces.PushEvent.get_data(bare));
+    const push = try made(interfaces.PushEvent.call_constructor(realm, .initInterned("x"), .passed(.{ .base = extendable, .data = .{ .usvstring = "[\"\u{e9}\"]" } })));
+    defer free(push);
+    const data = (try interfaces.PushEvent.get_data(push)) orelse return error.NoData;
+    const text = try interfaces.PushMessageData.call_text(data);
+    defer allocator.free(text);
+    try testing.expectEqualStrings("[\"\u{e9}\"]", text);
+    const json: engine.Owned = .{ .value = try interfaces.PushMessageData.call_json(data) };
+    defer json.release();
+    try testing.expect(engine.isArrayExoticObject(realm, json.value));
+    inline for (.{ interfaces.PushMessageData.call_bytes, interfaces.PushMessageData.call_arrayBuffer }) |read| {
+        const buffer: engine.Owned = .{ .value = try read(data) };
+        defer buffer.release();
+        const bytes = (try engine.getCopyOfBufferSourceBytes(realm, buffer.value, testing.allocator)) orelse return error.NoBytes;
+        defer testing.allocator.free(bytes);
+        try testing.expectEqualStrings("[\"\u{e9}\"]", bytes);
+    }
+    const blob = try interfaces.PushMessageData.call_blob(data);
+    defer free(blob);
+    try testing.expectEqual(@as(u64, 6), try interfaces.Blob.get_size(blob));
+
+    // Media Capture and Streams: the user inserted none of the devices that script names.
+    const devices = try interfaces.DeviceChangeEvent.call_constructor(realm, .initInterned("x"), .notPassed());
+    defer free(devices);
+    try expectJson(realm, "[]", try interfaces.DeviceChangeEvent.get_devices(devices));
+    try expectJson(realm, "[]", try interfaces.DeviceChangeEvent.get_userInsertedDevices(devices));
+
+    // Neither of these takes a dictionary.
+    const asked = try interfaces.CanMakePaymentEvent.call_constructor(realm, .initInterned("x"));
+    defer free(asked);
+    try expectText(allocator, "x", try interfaces.Event.get_type(asked));
+    const frame = try interfaces.KeyFrameRequestEvent.call_constructor(realm, .initInterned("x"), .passed(.initInterned("hi")));
+    defer free(frame);
+    try expectText(allocator, "hi", (try interfaces.KeyFrameRequestEvent.get_rid(frame)) orelse return error.NoRid);
+    const whole = try interfaces.KeyFrameRequestEvent.call_constructor(realm, .initInterned("x"), .notPassed());
+    defer free(whole);
+    try testing.expect((try interfaces.KeyFrameRequestEvent.get_rid(whole)) == null);
+
+    // Web-based Payment Handler: the dictionaries as objects, and what stands for a member that is not given.
+    const paid = try made(interfaces.PaymentRequestEvent.call_constructor(realm, .initInterned("x"), .passed(.{
+        .base = extendable,
+        .topOrigin = "https://top.example",
+        .methodData = &.{.{ .supportedMethods = .initInterned("https://pay.example") }},
+        .total = .{ .currency = .initInterned("USD"), .value = .initInterned("1.00") },
+    })));
+    defer free(paid);
+    const origin = try interfaces.PaymentRequestEvent.get_topOrigin(paid);
+    defer allocator.free(origin);
+    try testing.expectEqualStrings("https://top.example", origin);
+    try expectJson(realm, "[{\"supportedMethods\":\"https://pay.example\"}]", try interfaces.PaymentRequestEvent.get_methodData(paid));
+    try expectJson(realm, "{\"currency\":\"USD\",\"value\":\"1.00\"}", try interfaces.PaymentRequestEvent.get_total(paid));
+    try expectJson(realm, "[]", try interfaces.PaymentRequestEvent.get_modifiers(paid));
+    try testing.expect((try interfaces.PaymentRequestEvent.get_paymentOptions(paid)) == null);
+}
+
+/// The ExtendableEventInit that each of their dictionaries inherits from.
+const extendable: @FieldType(@typeInfo(@TypeOf(interfaces.SyncEvent.call_constructor)).@"fn".param_types[2].?, "base") = .{ .base = .{ .bubbles = true } };
+
+/// `event`, which has the type and the flag it was made with.
+fn made(event: anyerror!*runtime.Instance) !*runtime.Instance {
+    const instance = try event;
+    errdefer free(instance);
+    try expectText(instance.ctx.allocator, "x", try interfaces.Event.get_type(instance));
+    try testing.expect(try interfaces.Event.get_bubbles(instance));
+    try testing.expect(!try interfaces.Event.get_cancelable(instance));
+    return instance;
+}
+
+fn free(instance: *runtime.Instance) void {
+    instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
+}
+
+/// `text` is the caller's, as a getter's result is the binding's.
+fn expectText(allocator: std.mem.Allocator, expected: []const u8, text: runtime.DOMString) !void {
+    var owned = text;
+    defer owned.deinit(allocator);
+    try testing.expectEqualStrings(expected, owned.asSlice());
+}
+
+fn expectJson(realm: runtime.Context, expected: []const u8, value: runtime.JSValue) !void {
+    const owned: engine.Owned = .{ .value = value };
+    defer owned.release();
+    const json = try engine.serializeJsonToBytes(realm, owned.value, testing.allocator);
+    defer testing.allocator.free(json);
+    try testing.expectEqualStrings(expected, json);
+}
+
+test "the events that no page has return the members they were given" {
+    try helpers.onFreshThread(workersEvents);
+}
