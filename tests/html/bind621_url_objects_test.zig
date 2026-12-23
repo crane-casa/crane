@@ -7,11 +7,15 @@
 //! - a url of a frame that is gone makes one too.
 //!
 //! And a url is its object and one block, from its first byte to its end: nothing is made of a base URL that is given as text, a yes of
-//! `canParse()` asks for no memory, and a url that a page drops is given back with the others of its collection.
+//! `canParse()` asks for no memory, and a url that a page drops is given back with the others of its collection. Its block goes to the
+//! heap there; its object is the realm's next url, as a dead event's is the next event (runtime.DeadObjects), and what waits so is one
+//! collection's dead of every kind taken together.
 const std = @import("std");
 const testing = std.testing;
 const bind621_page = @import("bind621_page.zig");
 const loop_settle = @import("loop_settle.zig");
+const h = @import("refcount_holders_helpers.zig");
+const runtime = h.runtime;
 const Fixture = bind621_page.Fixture;
 
 /// The page's objects of the interface `name`, by the Browser's slab.
@@ -160,4 +164,67 @@ test "the URLs that a page dropped end together, but for those with a query obje
         // Each is gone, however it went.
         try testing.expect(live(&fixture, "URL") <= none + 8);
     }
+}
+
+const round_size = 5000;
+
+fn round(comptime made: []const u8) []const u8 {
+    return "(function () { for (let i = 0; i < 5000; i++) { " ++ made ++ "; } })();";
+}
+
+const a_url = "new URL('../x?y=' + i, 'https://example.test/a/b')";
+const an_event = "new Event('x')";
+
+fn waitingOf(page: h.Page) !*runtime.DeadObjects.Agent {
+    const agent = page.browser.event_loop orelse return error.NoEventLoop;
+    return &(agent.deferred_teardown orelse return error.NoQueue).dead_objects;
+}
+
+fn deadUrlsAreTheNextOnes() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const scope = runtime.BrowserScope.ofInstance((try page.node("document")).instance());
+    // The first round's nobody counted; what the second's leave stays.
+    for (0..2) |_| {
+        try page.run(round(a_url));
+        try page.run("TestUtils.gc();");
+    }
+    for (0..3) |_| {
+        const before = scope.slab.stats().total_allocated;
+        try page.run(round(a_url));
+        const asked = scope.slab.stats().total_allocated - before;
+        errdefer std.debug.print("{d} objects asked of the heap\n", .{asked});
+        // The newest dead may not be issued yet.
+        try testing.expect(asked < round_size / 2);
+        try page.run("TestUtils.gc();");
+    }
+    // Each is a url as any other, whatever the one before it in its place was.
+    try page.run("(function () { const u = new URL('https://u:p@example.test:81/a?b=c#d'); u.searchParams.append('e', 'f'); globalThis.kept = u; })(); " ++ round("const u = " ++ a_url ++ "; u.hash = i; if (u.searchParams.size !== 1 || u.href !== 'https://example.test/x?y=' + i + '#' + i) throw new Error(u.href)"));
+    try page.run("TestUtils.gc();");
+    try page.run(round("const u = " ++ a_url ++ "; if (u.href !== 'https://example.test/x?y=' + i || u.hash !== '' || u.searchParams.get('y') !== String(i)) throw new Error(u.href)") ++ " if (kept.href !== 'https://u:p@example.test:81/a?b=c&e=f#d') throw new Error(kept.href);");
+}
+
+test "the object of a dead URL is the realm's next one, and a URL as any other" {
+    try h.onFreshThread(deadUrlsAreTheNextOnes);
+}
+
+fn oneCollectionsDeadWait() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const waiting = try waitingOf(page);
+    const both = round(an_event ++ "; " ++ a_url);
+    for (0..2) |_| {
+        try page.run(both);
+        try page.run("TestUtils.gc();");
+    }
+    try testing.expect(waiting.resting() >= 2 * round_size - 200 and waiting.resting() <= 2 * round_size + 200);
+    // The events' go with the first dead url of the next collection, although no event died: the kinds have no cap each.
+    try page.run(round(a_url));
+    try page.run("TestUtils.gc();");
+    errdefer std.debug.print("{d} wait\n", .{waiting.resting()});
+    try testing.expect(waiting.resting() >= round_size - 100 and waiting.resting() <= round_size + 100);
+}
+
+test "what waits of dead events and URLs is one collection's, both kinds taken together" {
+    try h.onFreshThread(oneCollectionsDeadWait);
 }
