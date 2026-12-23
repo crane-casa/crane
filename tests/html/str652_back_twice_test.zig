@@ -12,6 +12,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const http = @import("module1_http_server.zig");
 const places = @import("str652_navigation_place.zig");
 const Place = places.Place;
@@ -57,16 +58,6 @@ fn untilShown(place: Place, title: []const u8) !void {
     try place.until(condition);
 }
 
-/// Until `path` was asked for the `n`th time.
-fn untilAsked(place: Place, path: []const u8, n: u32) !void {
-    for (0..500) |_| {
-        if (place.server.count(path) >= n) return;
-        try place.turns(1);
-    }
-    std.debug.print("{s} is asked for {d} times, not {d}\n", .{ path, place.server.count(path), n });
-    return error.NeverAsked;
-}
-
 fn press(place: Place, delta: i32) !void {
     const tab = place.browser.current_context.?.browsing_context.?.id;
     try testing.expect(try place.browser.traverseHistoryByDelta(tab, delta));
@@ -78,9 +69,9 @@ test "Back, and Back again while the first one's page is waited for: the page th
         defer place.stop();
         errdefer std.debug.print("{s}\n", .{place.window});
         try press(place, -1);
-        try untilAsked(place, "/two.html", 2);
+        try place.untilAsked("/two.html", 2);
         try press(place, -1);
-        try untilAsked(place, "/one.html", 2);
+        try place.untilAsked("/one.html", 2);
         place.server.release("/one.html");
         try untilShown(place, "one");
         place.server.release("/two.html");
@@ -119,7 +110,7 @@ test "Forward while Back waits for its page stays at the page that is shown, and
         errdefer std.debug.print("{s}, Back by the {s}\n", .{ place.window, if (by_page) "page" else "user" });
         try place.run("(w.shown = 'the same document')");
         if (by_page) try place.run("(w.eval('history.back()'), '')") else try press(place, -1);
-        try untilAsked(place, "/two.html", 2);
+        try place.untilAsked("/two.html", 2);
         try press(place, 1);
         try place.turns(8);
         place.server.release("/two.html");
@@ -150,7 +141,7 @@ test "Back while the user's own reload waits for its page goes back at once" {
     try untilShown(place, "two");
     try place.turns(1);
     try place.browser.reloadTraversable(place.browser.current_context.?.browsing_context.?.id);
-    try untilAsked(place, "/two.html", 2);
+    try place.untilAsked("/two.html", 2);
     try press(place, -1);
     try untilShown(place, "here");
     place.server.release("/two.html");
@@ -168,7 +159,7 @@ fn frameGoesBack() !Place {
     const place = try open(true);
     errdefer place.stop();
     try place.run("(w.eval('history.back()'), '')");
-    try untilAsked(place, "/two.html", 2);
+    try place.untilAsked("/two.html", 2);
     return place;
 }
 
@@ -209,7 +200,7 @@ test "the tab's own reload does not wait for a frame's Back" {
         errdefer std.debug.print("{s}\n", .{if (user) "the user's reload" else "the page's"});
         const tab = place.browser.current_context.?.browsing_context.?.id;
         if (user) try place.browser.reloadTraversable(tab) else try place.run("(location.reload(), '')");
-        try untilAsked(place, "/framed.html", 2);
+        try place.untilAsked("/framed.html", 2);
         try place.until("document.readyState === 'complete' && document.title === 'framed'");
         place.server.release("/two.html");
         try place.turns(8);
@@ -222,7 +213,8 @@ test "a frame's Back goes on when the tab's next page does not come" {
     const place = try frameGoesBack();
     defer place.stop();
     try place.run("(location.href = '/nothing.html')");
-    for (0..500) |_| {
+    const waiting = give_up.Deadline.default();
+    while (waiting.on("the answer to /nothing.html")) {
         if (place.server.answered("/nothing.html") > 0) break;
         try place.turns(1);
     } else return error.NeverAnswered;

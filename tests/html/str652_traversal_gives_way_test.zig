@@ -166,27 +166,11 @@ fn begin(place: Place, variant: Variant, path: []const u8) !void {
     }
 }
 
-fn untilAskedTwice(place: Place, path: []const u8) !void {
-    for (0..500) |_| {
-        if (place.server.count(path) > 1) return;
-        try place.turns(1);
-    }
-    return error.NeverAsked;
-}
-
-fn title(place: Place, is: []const u8) !bool {
+/// Until the window shows the page `is`.
+fn untilShown(place: Place, is: []const u8) !void {
     const condition = try std.fmt.allocPrint(testing.allocator, "w.document.title === '{s}' && w.document.readyState === 'complete'", .{is});
     defer testing.allocator.free(condition);
-    return place.holds(condition);
-}
-
-/// Until the window shows the page `is`, or not: a case that fails says so at
-/// its end.
-fn untilShown(place: Place, is: []const u8) !void {
-    for (0..60) |_| {
-        if (try title(place, is)) return;
-        try place.turns(1);
-    }
+    try place.until(condition);
 }
 
 /// One case with the page `n` behind /here.html, whose answer waits: what it
@@ -205,7 +189,7 @@ fn runCase(place: Place, n: usize, variant: Variant, how: How, case: Case, out: 
 
     if (case.late != null or how == .press_goes_back) try press(place, case.what);
     if (how != .press_goes_back) try begin(place, variant, behind);
-    try untilAskedTwice(place, behind);
+    try place.untilAsked(behind, 2);
 
     if (case.late) |does| {
         try script(place, does);
@@ -218,9 +202,9 @@ fn runCase(place: Place, n: usize, variant: Variant, how: How, case: Case, out: 
     switch (case.comes) {
         .next => try untilShown(place, "next"),
         .text => try untilShown(place, "text"),
-        .again => for (0..60) |_| {
-            if (server.count("/here.html") > loads and try title(place, "here")) break;
-            try place.turns(1);
+        .again => {
+            try place.untilAsked("/here.html", loads + 1);
+            try untilShown(place, "here");
         },
         // Not before its answer.
         .behind => try place.turns(8),
@@ -246,12 +230,7 @@ fn runCase(place: Place, n: usize, variant: Variant, how: How, case: Case, out: 
     if (case.comes == .behind) return;
     // The entry that is shown comes after the one that was, or in its place.
     try script(place, "history.back()");
-    const before = if (case.adds) "here" else "behind";
-    for (0..500) |_| {
-        if (try title(place, before)) return;
-        try place.turns(1);
-    }
-    try out.print(allocator, "{f}: {s}\n   its Back does not come to {s}\n", .{ variant, case.what, before });
+    try untilShown(place, if (case.adds) "here" else "behind");
 }
 
 fn runCases(variants: []const Variant, how: How, cases: []const Case) !void {
@@ -353,9 +332,9 @@ test "a press on the page's own Back while Back waits for its page goes one furt
             try place.turns(1);
         }
         try begin(place, variant, "/behind1.html");
-        try untilAskedTwice(place, "/behind1.html");
+        try place.untilAsked("/behind1.html", 2);
         try press(place, "back");
-        try untilAskedTwice(place, "/behind0.html");
+        try place.untilAsked("/behind0.html", 2);
         place.server.release("/behind0.html");
         try place.until("w.location.pathname === '/behind0.html' && w.document.readyState === 'complete'");
         place.server.release("/behind1.html");
@@ -379,7 +358,7 @@ test "a press on the page's own Forward while Back waits for its page stays at t
         try place.turns(1);
         try place.run("(w.shown = 'the same document')");
         try begin(place, variant, "/behind0.html");
-        try untilAskedTwice(place, "/behind0.html");
+        try place.untilAsked("/behind0.html", 2);
         try press(place, "forward");
         try place.turns(8);
         place.server.release("/behind0.html");
@@ -405,7 +384,7 @@ test "the user's own reload stays on its way whatever the page does on its own, 
         try place.turns(1);
         const nexts = place.server.count("/next.html");
         try place.browser.reloadTraversable(tab(place));
-        try untilAskedTwice(place, "/again.html");
+        try place.untilAsked("/again.html", 2);
         if (user) try press(place, what) else try script(place, what);
         if (user) {
             try place.until("w.location.pathname === '/next.html' && w.document.readyState === 'complete'");
@@ -429,7 +408,7 @@ test "a script's address runs while Back waits for its page" {
         try place.until("w.location.pathname === '/here.html' && w.document.readyState === 'complete'");
         try place.turns(1);
         try begin(place, variant, "/behind0.html");
-        try untilAskedTwice(place, "/behind0.html");
+        try place.untilAsked("/behind0.html", 2);
         try script(place, "location.href = 'javascript:void(ran = true)'");
         try place.until("w.ran === true");
         place.server.release("/behind0.html");
@@ -447,12 +426,9 @@ test "the user's own reload while Back waits for its page loads the page that is
         try place.until("w.location.pathname === '/here.html' && w.document.readyState === 'complete'");
         try place.turns(1);
         try begin(place, variant, "/behind0.html");
-        try untilAskedTwice(place, "/behind0.html");
+        try place.untilAsked("/behind0.html", 2);
         try place.browser.reloadTraversable(tab(place));
-        for (0..500) |_| {
-            if (place.server.count("/here.html") > 1) break;
-            try place.turns(1);
-        }
+        try place.untilAsked("/here.html", 2);
         place.server.release("/behind0.html");
         try place.turns(10);
         try place.until("w.document.title === 'here' && w.document.readyState === 'complete'");

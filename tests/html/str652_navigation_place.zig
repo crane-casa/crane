@@ -82,6 +82,17 @@ pub const Place = struct {
         return error.NeverHappened;
     }
 
+    /// Until `path` was asked for the `n`th time, or fail.
+    pub fn untilAsked(self: Place, path: []const u8, n: u32) !void {
+        const waiting = give_up.Deadline.default();
+        while (waiting.on(path)) {
+            if (self.server.count(path) >= n) return;
+            _ = try self.browser.runEventLoopBlocking(10);
+        }
+        std.debug.print("{s} is asked for {d} times, not {d}\n", .{ path, self.server.count(path), n });
+        return error.NeverAsked;
+    }
+
     pub fn turns(self: Place, n: usize) !void {
         for (0..n) |_| _ = try self.browser.runEventLoopBlocking(10);
     }
