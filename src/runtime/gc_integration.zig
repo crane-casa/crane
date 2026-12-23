@@ -929,7 +929,7 @@ pub const DeferredTeardown = struct {
     /// direct writers): the exit of any other, but for the depth, which is
     /// script's own already.
     pub inline fn returnToScript(self: *DeferredTeardown) void {
-        if (self.owed.any()) self.leaveOwing();
+        if (self.owed.any() and !self.letsPass()) self.leaveOwing();
     }
 
     /// What a direct writer owes the custom elements that it changed.
@@ -982,20 +982,26 @@ pub const DeferredTeardown = struct {
     /// between two slices no return runs any (`finalizer_skip`): each lets
     /// that many pass, and this counts as one of them.
     pub inline fn owesHere(self: *DeferredTeardown) bool {
+        return self.owed.any() and !self.letsPass() and self.runsHere();
+    }
+
+    /// Whether a return to script where it is now passes with nothing run, though something is owed: finalizers alone, which let a number of
+    /// returns pass between two slices - this counts as one of them - or wait for another return than one here. What nearly always is, where a
+    /// page makes objects and drops them: it asks here at each one, and by the way through all that could be owed it was 35 of the 2,000
+    /// instructions of a walker in a timer's callback.
+    pub inline fn letsPass(self: *DeferredTeardown) bool {
         const owed = self.owed;
-        if (!owed.any()) return false;
-        // What nearly always is: finalizers alone, in the script of a task, which let a number of returns pass between two slices. A page that
-        // makes objects and drops them asks here at each `new`.
-        if (self.algorithm_depth == 0 and self.finalizer_skip != 0 and owed.finalizersAlone()) {
-            if (comptime builtin.mode == .debug) {
-                const skip = self.finalizer_skip;
-                defer self.finalizer_skip = skip;
-                invariant.assert(!self.runsHere(), @src());
-            }
-            if (!self.slicing) self.finalizer_skip -= 1;
-            return false;
+        if (!owed.finalizersAlone() or owed.reaction) return false;
+        // What a callback's own return runs of them is `fresh`, and a return inside an algorithm none.
+        const here = self.algorithm_depth == 0 or (owed.fresh and self.algorithm_depth == self.callback.depth);
+        if (here and self.finalizer_skip == 0) return false;
+        if (comptime builtin.mode == .debug) {
+            const skip = self.finalizer_skip;
+            defer self.finalizer_skip = skip;
+            invariant.assert(!self.runsHere(), @src());
         }
-        return self.runsHere();
+        if (here and !(self.algorithm_depth == 0 and self.slicing)) self.finalizer_skip -= 1;
+        return true;
     }
 
     /// What `leaveOwing` would do, asked.

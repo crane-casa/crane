@@ -926,7 +926,7 @@ inline fn writeWith(comptime Interface: type, comptime change: anytype, comptime
 /// A direct write returns to script, with its result set and nothing of the call in use: the exit of any binding
 /// (dom_algorithm.leaveToScript).
 pub inline fn leaveWriter(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown) void {
-    if (teardown.owed.any()) leaveOwing(isolate, teardown);
+    if (teardown.owed.any() and !teardown.letsPass()) leaveOwing(isolate, teardown);
 }
 
 /// The exit of a direct write with something owed. A change of an attribute that a custom element observes, or of its place in
