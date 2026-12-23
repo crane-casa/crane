@@ -1046,14 +1046,14 @@ fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
 }
 
 /// Fail `check` for each compile that compiles one C file twice: two of its
-/// modules name it, or one does so twice (GitHub #899). The compiler keeps a
-/// lock on the cache entry of every C file it compiled until it ends. With the
-/// same flags both have the same entry, and once that is out of date - the
-/// source tree was copied again beside a cache that was kept - the second waits
-/// to have it alone while its own process holds it for the first: the build
-/// stands still, using no CPU. What two modules both need is a module that both
-/// import. Walks what the top-level steps reach. A library that the program
-/// links is a compile of its own.
+/// modules name it, or one does so twice (GitHub #899). With the same flags
+/// both have the same cache entry, and the compiler keeps a shared lock on the
+/// entry of every C file until it ends. When the file changed while another
+/// compile still had the entry, both look-ups wait to have it alone. The first
+/// gets it, compiles the file and keeps the entry; the second waits for its own
+/// process to end, and the build stands still, using no CPU. What two modules
+/// both need is a module that both import. Walks what the top-level steps
+/// reach. A library that the program links is a compile of its own.
 fn checkCFilesOncePerCompile(b: *std.Build, check: *std.Build.Step) void {
     var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
     var stack: std.ArrayList(*std.Build.Step) = .empty;
