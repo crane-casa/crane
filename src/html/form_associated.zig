@@ -343,15 +343,25 @@ fn isInclusiveDescendant(node: *Instance, ancestor: *Instance) bool {
 /// descendant of a fieldset element whose disabled attribute is specified,
 /// and is not a descendant of that fieldset element's first legend element
 /// child, if any."
+///
+/// Every click() of a control asks it, twice for a button, and :disabled of
+/// each control it meets: an ancestor is asked for its kind alone, and only a
+/// fieldset for its attribute.
 pub fn isDisabled(field: *Instance) bool {
-    if (hasAttribute(field, "disabled")) return true;
-    var ancestor = parentOf(field);
-    while (ancestor) |a| : (ancestor = parentOf(a)) {
-        if (!isElementNamed(a, "fieldset") or !hasAttribute(a, "disabled")) continue;
-        const legend = firstLegendChild(a) orelse return true;
+    if (hasDisabledAttribute(field)) return true;
+    var ancestor = nodeOf(field).parent_node;
+    while (ancestor) |a| : (ancestor = a.parent_node) {
+        const fieldset = a.instance();
+        if (fieldset.vtable != &interfaces.HTMLFieldSetElement.vtable or !hasDisabledAttribute(fieldset)) continue;
+        const legend = firstLegendChild(fieldset) orelse return true;
         if (!isInclusiveDescendant(field, legend)) return true;
     }
     return false;
+}
+
+inline fn hasDisabledAttribute(element: *Instance) bool {
+    const data = @import("dom").element_data.of(element) orelse return false;
+    return data.indexOfLocal("disabled") != null;
 }
 
 // ============================================================================
