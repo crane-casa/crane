@@ -524,8 +524,6 @@ const AttributeTest = packed struct(u64) {
         if (matcher.html_document and attribute.lower_name.ptr != attribute.name.ptr) return by_matcher;
         const operands = matcher.attribute_operands orelse return by_matcher;
         const found = operands.of(attribute, scope) orelse return by_matcher;
-        // A value that may be unwritten is the matcher's to read.
-        if (attribute.matcher != .Presence and namesStyle(attribute)) return by_matcher;
         const exact = IndexPlan.exactValue(attribute, matcher) != null;
         // Whether the value's case counts is the element's to say (`valueIsInsensitive`): the matcher asks it.
         if (attribute.matcher != .Presence and !exact and attribute.case == .default and attribute.html_case_insensitive_value and matcher.html_document) return by_matcher;
@@ -544,7 +542,7 @@ const AttributeTest = packed struct(u64) {
         const index = data.indexOfNameId(@fromBackingInt(self.name)) orelse return false;
         if (as == .presence) return true;
         if (as == .compared) return verdicts.of(matcher, attribute, data, index);
-        return data.writtenIdAt(index) == @as(attribute_values.ValueId, @fromBackingInt(self.value));
+        return data.valueIdAt(index) == @as(attribute_values.ValueId, @fromBackingInt(self.value));
     }
 };
 
@@ -560,7 +558,7 @@ const ValueVerdicts = struct {
     passed: @Int(.unsigned, places) = 0,
 
     inline fn of(self: *ValueVerdicts, matcher: *const Matcher, attribute: *const AttributeSelector, data: ElementData, index: usize) bool {
-        const id = data.writtenIdAt(index);
+        const id = data.valueIdAt(index) orelse return false;
         const place: std.math.Log2Int(@FieldType(ValueVerdicts, "passed")) = @truncate(@backingInt(id));
         if (self.ids[place] != id) self.compare(matcher, attribute, data, index, id, place);
         return self.passed >> place & 1 != 0;
@@ -3518,8 +3516,6 @@ const AttributeOperands = struct {
         /// that value. Read only when `exact`.
         value: attribute_values.ValueId,
         exact: bool,
-        /// It names the style attribute, whose value may have to be written first (`namesStyle`).
-        style: bool,
     };
 
     /// None looked up yet, for a query in `scope`.
@@ -3542,18 +3538,17 @@ const AttributeOperands = struct {
             else if (attribute_values.tableOf(self.scope)) |table| table.findCounted(m.value) orelse .none else .none,
             else => .none,
         };
-        const style = namesStyle(attribute);
-        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = attribute.matcher == .Exact and !style, .style = style };
+        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = attribute.matcher == .Exact and !namesStyle(attribute) };
         self.len += 1;
         work_counts.add(.operands);
         return &self.entries[self.len - 1];
     }
 
-    /// `value` is the exact value `attribute` asks for, by its own look-up (`IndexPlan.exactValue`: no style attribute's).
+    /// `value` is the exact value `attribute` asks for, by its own look-up.
     fn keep(self: *AttributeOperands, attribute: *const AttributeSelector, value: attribute_values.ValueId) void {
         for (self.entries[0..self.len]) |*entry| if (entry.selector == attribute) return;
         if (self.len == capacity) return;
-        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = true, .style = false };
+        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = true };
         self.len += 1;
         work_counts.add(.operands);
     }
@@ -3802,7 +3797,7 @@ inline fn attributeIs(call: *const DomCall, attribute: *const AttributeSelector,
         const name = nameIn(names, html and attribute.lower_name.ptr != attribute.name.ptr) orelse break :answer false;
         const index = data.indexOfNameId(name) orelse break :answer false;
         if (attribute.matcher == .Presence) break :answer true;
-        const value = if (namesStyle(attribute)) data.valueAt(index) orelse break :answer false else data.writtenBytesAt(index);
+        const value = data.valueAt(index) orelse break :answer false;
         break :answer matchesValue(attribute, &.{ .namespace_uri = null, .prefix = null, .local_name = attribute.name, .value = value }, html);
     };
     if (debug_checks) invariant.assert(answer == attributeHas(call.context.html_document, data, attribute), @src());
@@ -4822,12 +4817,12 @@ const Matcher = struct {
         const value_html = name_html or (attribute.html_case_insensitive_value and attribute.case == .default and
             self.html_document and isHtml(data));
         // No attribute's value is `.none`.
-        if (operands.exact and !valueIsInsensitive(attribute, value_html, null)) return data.writtenIdAt(index) == operands.value;
+        if (operands.exact and !valueIsInsensitive(attribute, value_html, null)) return data.valueIdAt(index) == operands.value;
         const entry: AttributeEntry = .{
             .namespace_uri = null,
             .prefix = null,
             .local_name = if (name_html) attribute.lower_name else attribute.name,
-            .value = if (operands.style) data.valueAt(index) orelse return false else data.writtenBytesAt(index),
+            .value = data.valueAt(index) orelse return false,
         };
         return matchesValue(attribute, &entry, value_html);
     }
