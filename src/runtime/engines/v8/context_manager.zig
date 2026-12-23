@@ -1825,34 +1825,6 @@ pub fn registerExternalReferences() void {
 // This eliminates duplication between Context.zig and worker_v8_context.zig.
 // ============================================================================
 
-/// Check if a context has Window-specific globals
-///
-/// Returns true if the context has 'document' as a property (Window context),
-/// false if it has 'postMessage' but no 'document' (Worker context).
-pub fn isWindowContext(isolate: *v8.Isolate, context: *v8.Context) bool {
-    const global = v8.v8_Context_Global(context) orelse return false;
-
-    // Check for 'document' property - Window contexts have this
-    const doc_key = v8.v8_String_NewFromUtf8(isolate, "document", 8) orelse return false;
-    const has_doc = v8.v8_Object_Has(global, context, @ptrCast(doc_key));
-
-    return has_doc;
-}
-
-/// Check if a context is a Worker context
-pub fn isWorkerContext(isolate: *v8.Isolate, context: *v8.Context) bool {
-    const global = v8.v8_Context_Global(context) orelse return false;
-
-    // Workers have 'self' but NOT 'document'
-    const self_key = v8.v8_String_NewFromUtf8(isolate, "self", 4) orelse return false;
-    const has_self = v8.v8_Object_Has(global, context, @ptrCast(self_key));
-
-    const doc_key = v8.v8_String_NewFromUtf8(isolate, "document", 8) orelse return false;
-    const has_doc = v8.v8_Object_Has(global, context, @ptrCast(doc_key));
-
-    return has_self and !has_doc;
-}
-
 /// The host state of the agent whose isolate `agent` is
 /// (AgentOptions.host_state), for a realm made in it to cache
 /// (runtime.ContextData.host_state); null for none.
