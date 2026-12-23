@@ -43,10 +43,12 @@ fn settle(page: h.Page) !void {
 }
 
 /// `tree` has 251 nodes, and a copy of it, 35 KB, is the smallest part of a step. A few megabytes of them bring no full
-/// collection of V8's own: none begins to mark in the middle of a loop here, which would keep the copies made meanwhile.
+/// collection of V8's own: none begins to mark in the middle of a loop here, which would keep the copies made meanwhile. No node
+/// has an attribute: how many lists of those the tree has in the end depends on how many copies of it stood at once
+/// (dom.element_data AttributeList.max_holders), and they are in the figure.
 const page_start =
     \\globalThis.place = document.body.appendChild(document.createElement('section'));
-    \\globalThis.tree = document.createElement('ul'); tree.innerHTML = '<li class="row"><a href="#x">text</a><b>bold</b></li>'.repeat(50);
+    \\globalThis.tree = document.createElement('ul'); tree.innerHTML = '<li><a>text</a><b>bold</b></li>'.repeat(50);
     \\globalThis.copies = (n, of = tree) => { for (let i = 0; i < n; i++) of.cloneNode(true).nodeType; };
     \\// A young collection or two, in the middle of the script, and the return to it that follows.
     \\globalThis.young = () => { for (let i = 0; i < 300000; i++) globalThis.garbage = [i]; place.title = 'x'; };
