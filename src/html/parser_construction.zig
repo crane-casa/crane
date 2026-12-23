@@ -732,12 +732,65 @@ pub const Births = struct {
                 const tag = &copying.scanned_tags[node.tag].?;
                 const birth: dom.node_copy.ScannedBirth = .{ .destination = &self.destination, .name = tag.name, .registry_place = self.registry_place };
                 const base = tag.make(&birth) orelse return self.destination.failure;
-                // An element whose attributes cannot be kept stands without them, as any the parser makes.
-                if (node.attribute_count != 0) dom.element_attributes.setScanned(base.instance(), attributes[node.first_attribute..][0..node.attribute_count], if (attribute_run) |attributes_of| attributes_of.blocks() else null, &self.destination.copies, &self.ids) catch |err|
-                    log.debug("parser attributes not appended: {}", .{err});
+                if (node.attribute_count != 0) self.giveAttributes(base, node, attributes, attribute_run);
                 return base;
             },
         }
+    }
+
+    /// The attributes of `node` go to its element `base`, just made. An element whose attributes cannot be kept stands
+    /// without them, as any the parser makes.
+    inline fn giveAttributes(self: *Births, base: *dom.NodeBase, node: *const fast_fragment.Node, attributes: []const fast_fragment.Attribute, attribute_run: ?*dom.element_attributes.ParserRun) void {
+        const scanned = attributes[node.first_attribute..][0..node.attribute_count];
+        const cache = (if (attribute_run) |run| run.blocks() else null) orelse return self.giveScanned(base, scanned, null);
+        if (cache.byText(node.tag, node.text)) |kept| {
+            // The markup an element of this tag had before, whose whole list is there.
+            self.destination.dataOf(base).attrs = kept.list;
+            if (builtin.mode == .debug) self.checkTaken(base, scanned, kept.asks);
+            if (kept.asks) dom.element_attributes.runNewSteps(base.instance(), &self.destination.copies);
+            return;
+        }
+        self.giveScanned(base, scanned, cache);
+        if (cache.keepsText(node.text)) self.keepText(base, node, cache);
+    }
+
+    /// Debug: the list taken by its text is the one that the scan's attributes make, and where its steps are not asked, none
+    /// has anything to do.
+    fn checkTaken(self: *Births, base: *const dom.NodeBase, scanned: []const fast_fragment.Attribute, asks: bool) void {
+        const tables: dom.element_data.Tables = .of(self.destination.scope);
+        const stored = self.destination.dataOf(base).stored();
+        invariant.assert(stored.len == scanned.len, @src());
+        for (stored, scanned) |entry, attribute| {
+            const name = tables.name(entry.name);
+            invariant.assert(name.namespace_uri == null and name.prefix == null, @src());
+            invariant.assert(std.mem.eql(u8, name.local_name, attribute.name) and std.mem.eql(u8, tables.value(entry.value), attribute.value), @src());
+            const element = self.destination.dataOf(base).name;
+            invariant.assert(asks or !dom.attribute_change_steps.actsOnCopy(&self.destination.copies, element, tables, entry), @src());
+        }
+    }
+
+    inline fn giveScanned(self: *Births, base: *dom.NodeBase, scanned: []const fast_fragment.Attribute, cache: ?*dom.element_attributes.SharingCache) void {
+        dom.element_attributes.setScanned(base.instance(), scanned, cache, &self.destination.copies, &self.ids) catch |err|
+            log.debug("parser attributes not appended: {}", .{err});
+    }
+
+    /// The list just given to `base` is kept by the text it was written in, unless a step always acts for one of its names or
+    /// something else is noted of each element that has it (dom.heading_offsets).
+    noinline fn keepText(self: *Births, base: *dom.NodeBase, node: *const fast_fragment.Node, cache: *dom.element_attributes.SharingCache) void {
+        const data = self.destination.dataOf(base);
+        const list = data.attrs orelse return;
+        const type_steps = if (dom.node_steps.of(base)) |steps| steps.attribute_changed else null;
+        var asks = false;
+        for (data.stored()) |entry| {
+            if (dom.heading_offsets.names(entry.name)) return;
+            if (type_steps) |*steps| asks = asks or steps.takes(.inNoNamespace(entry.name));
+            switch (dom.attribute_change_steps.nameOnCopy(entry.name)) {
+                .no => {},
+                .asks => asks = true,
+                .yes => return,
+            }
+        }
+        cache.keepText(node.tag, node.text, list, asks);
     }
 
     /// `base`, just made, is the root of a detached tree of the document from here on.

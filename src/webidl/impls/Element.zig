@@ -317,6 +317,7 @@ pub fn installHooks() void {
         .existing_node_at = &existingAttrNodeAtHook,
         .set_parsed = &setParsedAttributesHook,
         .set_scanned = &setScannedAttributesHook,
+        .run_new_steps = &runNewAttributeStepsHook,
         .clone_from = &cloneAttributesHook,
         .style_write = &styleWriteHook,
         .style_set = &styleSetHook,
@@ -2036,6 +2037,11 @@ fn setParsedAttributesHook(element: *runtime.Instance, attributes: []const dom.e
     try internal.data.adoptEntries(scope, entries, cache);
     made = 0;
     handleSetAttributes(element, internal, scope, entries, false);
+}
+
+/// `dom.element_attributes.runNewSteps`: those of setScannedIn.
+fn runNewAttributeStepsHook(element: *runtime.Instance, copies: *dom.attribute_change_steps.Copies) void {
+    runNewAttributeSteps(element, getInternal(element) orelse return, copies, false);
 }
 
 /// `dom.element_attributes.setScanned`: HTML "create an element for the token" step 10, "append each

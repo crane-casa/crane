@@ -114,7 +114,8 @@ pub const Node = struct {
     /// An element's attributes: `attributes[first_attribute..][0..attribute_count]`.
     first_attribute: u32 = 0,
     attribute_count: u16 = 0,
-    /// A text node's data, its character references decoded.
+    /// A text node's data, its character references decoded; an element's attributes as the input has them, from its name's
+    /// end to the last one's.
     text: []const u8 = "",
     parent: u32,
 
@@ -515,6 +516,7 @@ pub const Parser = struct {
             }
             const first_attribute: u32 = @intCast(self.attributes.items.len);
             at = name.end;
+            var attributes_end = at;
             // Attributes, then ">" or "/>".
             while (true) {
                 const before = at;
@@ -532,6 +534,7 @@ pub const Parser = struct {
                 // Whitespace before every attribute.
                 if (at == before) break :tokens false;
                 at = try self.attribute(extent, input, at, first_attribute) orelse break :tokens false;
+                attributes_end = at;
             }
             const index: u32 = @intCast(self.nodes.items.len);
             if (!spec.is_void) {
@@ -547,6 +550,7 @@ pub const Parser = struct {
                 .tag = tag,
                 .first_attribute = first_attribute,
                 .attribute_count = @intCast(self.attributes.items.len - first_attribute),
+                .text = input[name.end..attributes_end],
                 .parent = element_parent,
             });
         } else true;
