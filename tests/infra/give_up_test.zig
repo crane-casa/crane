@@ -36,6 +36,16 @@ test "a wait within its limit goes on; one past it gave up, and says what never 
     try testing.expectError(error.GaveUp, past.check("the page's load"));
 }
 
+test "a loop that waits goes on within the limit, whatever its turns, and ends at the first look past it (GitHub #930)" {
+    const waiting = give_up.Deadline.default();
+    var turns: usize = 0;
+    while (waiting.on("a thousand turns")) : (turns += 1) if (turns == 1_000) break;
+    try testing.expectEqual(@as(usize, 1_000), turns);
+    const past: give_up.Deadline = .{ .started = secondsAgo(61), .limit_ms = give_up.default_ms };
+    const ended = while (past.on("what never comes")) break false else true;
+    try testing.expect(ended);
+}
+
 test "a lower bound holds once the time has passed, and fails before" {
     const long_ago: give_up.Elapsed = .{ .started = secondsAgo(2) };
     try testing.expect(long_ago.atLeast(1_000));
