@@ -24752,8 +24752,8 @@ int v8_Object_NamesByMap(Global<Context>* context, Global<Value>* object, char* 
         return -1;
     }
     if (shape->text.size() > room || shape->ends.size() > most) return -1;
-    memcpy(text, shape->text.data(), shape->text.size());
-    memcpy(ends, shape->ends.data(), shape->ends.size() * sizeof(uint16_t));
+    std::copy(shape->text.begin(), shape->text.end(), text);
+    std::copy(shape->ends.begin(), shape->ends.end(), ends);
     return static_cast<int>(shape->ends.size());
 }
 
