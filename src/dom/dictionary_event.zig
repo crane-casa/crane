@@ -19,7 +19,10 @@
 //! - a node: a counted hold (dom.node_holds; GitHub #785), named to the
 //!   collector;
 //! - another platform object, and a value of `any`: a hold the collector
-//!   traces from the event (engine.TracedValueHold), as CustomEvent's detail.
+//!   traces from the event (engine.TracedValueHold), as CustomEvent's detail;
+//! - a sequence, as the frozen array its attribute is, and a dictionary, as an
+//!   object: made once, when the event is, and held as the last;
+//! - a union: what keeps the type its value has.
 //! No strong handle: a member that reaches its event is collected with it.
 //!
 //! An impl with such an event:
@@ -28,11 +31,16 @@
 //!   pub const initOwn = InternalState.initOwn;
 //!   pub const deinitOwn = InternalState.deinitOwn;
 //!
-//! and one line in its constructor and in each getter.
+//! and one line in its constructor and in each getter. An event whose
+//! attributes are made from its dictionary's members and are not those members
+//! - DeviceMotionEvent's acceleration object from three numbers - gives, in the
+//! dictionary's place, a struct of its own with the members its attributes
+//! return, `base` first.
 
 const std = @import("std");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const invariant = @import("invariant");
 const event_construction = @import("event_construction.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const node_holds = @import("node_holds.zig");
@@ -79,12 +87,12 @@ pub fn DictionaryEvent(comptime Interface: type, comptime Dict: type) type {
 
         /// The constructor steps, `given` the constructor's dictionary argument: `Dict`, or a webidl.Opt of it.
         ///
-        /// DOM 2.4 "constructing events": the inner event creation steps, then each member of the dictionary initializes the
-        /// attribute of its name. A step that fails leaves the event to its caller, which frees it whole: `deinitOwn` lets
-        /// go of the members taken before it.
+        /// DOM 2.4 "constructing events": the inner event creation steps, then each member of the dictionary - of each it
+        /// inherits from first - initializes the attribute of its name. A step that fails leaves the event to its caller,
+        /// which frees it whole: `deinitOwn` lets go of the members taken before it.
         pub fn construct(event: *Instance, event_type: runtime.DOMString, given: anytype) !void {
             const dict: Dict = if (@TypeOf(given) == Dict) given else if (given.was_passed) given.value else emptyOf(Dict);
-            try event_construction.innerEventCreationSteps(event, event_type, event_construction.eventInitFrom(eventInit(Interface, dict)));
+            try constructParent(Interface.Meta.ParentInterface, event, event_type, dict.base);
             const self = of(event) orelse return error.InvalidStateError;
             inline for (comptime std.meta.fieldNames(Kept(Interface, Dict))) |name| {
                 if (valueOf(Dict, dict, name)) |value| try @field(self.kept, name).take(event, name, value);
@@ -101,10 +109,49 @@ pub fn DictionaryEvent(comptime Interface: type, comptime Dict: type) type {
             return value orelse error.InvalidStateError;
         }
 
-        /// What `get` returns: the member's type, optional unless it always has a value.
+        /// What `get` returns: the member's type - a sequence's and a dictionary's is the script value made of it - and
+        /// optional unless it always has a value.
         pub fn Attribute(comptime member: Member) type {
-            const Value = Payload(@FieldType(Dict, @tagName(member)));
+            const Value = @FieldType(Kept(Interface, Dict), @tagName(member)).Attribute;
             return if (isAlwaysSet(Dict, @tagName(member))) Value else ?Value;
+        }
+    };
+}
+
+/// The steps of an event's parent interfaces, `dict` being the dictionary its own inherits from: DOM's inner event creation
+/// steps, UIEvent's, and those of a parent that is a dictionary event itself.
+fn constructParent(comptime Parent: type, event: *Instance, event_type: runtime.DOMString, dict: anytype) !void {
+    const Dict = @TypeOf(dict);
+    if (comptime !@hasField(Dict, "base")) return event_construction.innerEventCreationSteps(event, event_type, event_construction.eventInitFrom(dict));
+    if (comptime std.mem.eql(u8, Parent.Meta.name, "UIEvent")) {
+        try event_construction.innerEventCreationSteps(event, event_type, event_construction.eventInitFrom(dict.base));
+        return event_construction.initializeUIEvent(event, event_construction.uiEventInitFrom(dict));
+    }
+    // A dictionary that adds nothing (ExtendableEventInit) leaves its interface nothing to keep.
+    if (comptime @typeInfo(Dict).@"struct".field_names.len == 1) return constructParent(Parent.Meta.ParentInterface, event, event_type, dict.base);
+    // The parent's own state: its impl's InternalState is this type (runtime.OwnState holds it to that).
+    return DictionaryEvent(Parent, Dict).construct(event, event_type, dict);
+}
+
+/// In a struct given in a dictionary's place: objects an operation answers with, each time in a new sequence
+/// (TextFormatUpdateEvent's getTextFormats()). They are no nodes.
+pub const Objects = struct { items: []const *Instance };
+
+/// Objects a constructor makes for its event to keep: the constructor's, until the event keeps them by their wrappers.
+/// `errdefer made.release();` frees what a failure leaves with no other owner.
+pub fn MadeObjects(comptime most: usize) type {
+    return struct {
+        links: [most]?same_object.Link = @splat(null),
+
+        pub fn add(self: *@This(), object: *Instance) *Instance {
+            for (&self.links) |*link| if (link.* == null) {
+                link.* = .to(object);
+                return object;
+            };
+            invariant.fail(@src(), "a constructor makes at most as many objects as it says");
+        }
+        pub fn release(self: *const @This()) void {
+            for (self.links) |made| if (made) |link| link.instance.releaseIfUnwrapped(link.generation);
         }
     };
 }
@@ -122,7 +169,7 @@ fn Kept(comptime Interface: type, comptime Dict: type) type {
     var attrs: [info.field_names.len]std.builtin.Type.Struct.FieldAttributes = undefined;
     var at: usize = 0;
     for (info.field_names, info.field_types) |name, Field| {
-        // The inherited dictionary, EventInit at its root (`eventInit`).
+        // The inherited dictionary, whose members are its own interface's (`constructParent`).
         if (std.mem.eql(u8, name, "base")) continue;
         const Keeper = KeeperOf(Interface, Dict, name, Payload(Field));
         names[at] = name;
@@ -137,8 +184,13 @@ fn KeeperOf(comptime Interface: type, comptime Dict: type, comptime name: []cons
     if (Value == runtime.DOMString or Value == runtime.USVString) return KeptString(Value);
     if (Value == *Instance) return KeptObject;
     if (Value == runtime.JSValue) return KeptValue;
+    if (Value == Objects) return KeptObjects;
     return switch (@typeInfo(Value)) {
         .bool, .int, .float, .@"enum" => KeptNumber(Value),
+        .pointer => |info| if (info.size == .slice) KeptConverted else @compileError(Interface.Meta.name ++ "." ++ name ++ ": no rule for a " ++ @typeName(Value)),
+        // hasdecl: every dictionary struct codegen writes has the marker; another struct is a type with no rule.
+        .@"struct" => if (@hasDecl(Value, "webidl_dictionary")) KeptConverted else @compileError(Interface.Meta.name ++ "." ++ name ++ ": no rule for a " ++ @typeName(Value)),
+        .@"union" => KeptUnion(Interface, Dict, name, Value),
         else => @compileError(Interface.Meta.name ++ ": dom.dictionary_event has no rule for keeping the member \"" ++ name ++ "\" of " ++ @typeName(Dict) ++ ", a " ++ @typeName(Value) ++
             ": give the type one here, or keep the member in the interface's own state by its specification"),
     };
@@ -182,6 +234,7 @@ fn defaultOf(comptime Dict: type, comptime name: []const u8) ?Payload(@FieldType
     const default = Dict.member_defaults[entry][1];
     if (@TypeOf(default) == @TypeOf(.null)) {
         if (default == .null) return if (Value == runtime.JSValue) runtime.JSValue.jsNull else null;
+        if (default == .empty_sequence) return &.{};
         @compileError(@typeName(Dict) ++ "." ++ name ++ ": no rule for the default ." ++ @tagName(default));
     }
     if (@hasField(@TypeOf(default), "number")) return switch (@typeInfo(Value)) {
@@ -203,20 +256,7 @@ fn defaultOf(comptime Dict: type, comptime name: []const u8) ?Payload(@FieldType
 fn isAlwaysSet(comptime Dict: type, comptime name: []const u8) bool {
     const Field = @FieldType(Dict, name);
     if (@hasDecl(Dict, "nullable_members")) for (Dict.nullable_members) |nullable| if (std.mem.eql(u8, nullable, name)) return false;
-    return (!isOpt(Field) and @typeInfo(Field) != .optional) or defaultEntry(Dict, name) != null;
-}
-
-/// The EventInit at the root of `dict`'s inherited dictionaries. One between that has members of its own belongs to a parent
-/// interface, whose steps these are not.
-fn eventInit(comptime Interface: type, dict: anytype) EventInitOf(Interface, @TypeOf(dict), true) {
-    return if (comptime !@hasField(@TypeOf(dict), "base")) dict else eventInit(Interface, dict.base);
-}
-
-fn EventInitOf(comptime Interface: type, comptime Dict: type, comptime own: bool) type {
-    if (!@hasField(Dict, "base")) return Dict;
-    if (!own and @typeInfo(Dict).@"struct".field_names.len > 1)
-        @compileError(Interface.Meta.name ++ ": dom.dictionary_event has no rule for the members it inherits from " ++ @typeName(Dict));
-    return EventInitOf(Interface, @FieldType(Dict, "base"), false);
+    return (!isOpt(Field) and @typeInfo(Field) != .optional) or defaultOf(Dict, name) != null;
 }
 
 /// `Dict` with no member given.
@@ -232,6 +272,7 @@ fn emptyOf(comptime Dict: type) Dict {
 fn KeptNumber(comptime Value: type) type {
     return struct {
         value: ?Value = null,
+        const Attribute = Value;
         const empty: @This() = .{};
 
         fn take(self: *@This(), _: *Instance, comptime _: []const u8, value: Value) !void {
@@ -252,6 +293,7 @@ fn KeptNumber(comptime Value: type) type {
 fn KeptString(comptime Value: type) type {
     return struct {
         text: ?Value = null,
+        const Attribute = Value;
         const empty: @This() = .{};
 
         fn copy(allocator: std.mem.Allocator, text: Value) !Value {
@@ -262,7 +304,9 @@ fn KeptString(comptime Value: type) type {
             self.text = try copy(event.ctx.allocator, text);
         }
         fn read(self: *const @This(), event: *Instance) !?Value {
-            return try copy(event.ctx.allocator, self.text orelse return null);
+            const text = self.text orelse return null;
+            // A DOMString is lent: the binding frees no interned one, and reads it before anything else runs (Event.type).
+            return if (Value == runtime.DOMString) .initInterned(text.asSlice()) else try copy(event.ctx.allocator, text);
         }
         fn release(self: *@This(), event: *Instance, comptime _: []const u8) void {
             if (self.text) |*text| if (Value == runtime.DOMString) text.deinit(event.ctx.allocator) else if (text.len > 0) event.ctx.allocator.free(text.*);
@@ -281,6 +325,7 @@ const KeptObject = union(enum) {
     none,
     node: node_holds.NodeMemberHold,
     other: struct { link: same_object.Link, hold: engine.TracedValueHold },
+    const Attribute = *Instance;
     const empty: KeptObject = .none;
 
     fn slot(comptime name: []const u8) engine.TracedSlot {
@@ -291,7 +336,9 @@ const KeptObject = union(enum) {
             self.* = .{ .node = .{} };
             self.node.takeNoted(event, object, slot(name));
         } else {
-            self.* = .{ .other = .{ .link = .to(object), .hold = try engine.keepValueTracedFor(event, object.ctx, .{ .instance = object }) } };
+            // The hold first: taking it can collect, and fail, and the event's trace and teardown read what is set.
+            const hold = try engine.keepValueTracedFor(event, object.ctx, .{ .instance = object });
+            self.* = .{ .other = .{ .link = .to(object), .hold = hold } };
         }
     }
     fn read(self: *const KeptObject, _: *Instance) !?*Instance {
@@ -325,10 +372,12 @@ const KeptObject = union(enum) {
 /// A value of `any`, as CustomEvent keeps its detail: a primitive by value, anything else by a traced hold.
 const KeptValue = struct {
     hold: ?engine.TracedValueHold = null,
+    const Attribute = runtime.JSValue;
     const empty: KeptValue = .{};
 
     fn take(self: *KeptValue, event: *Instance, comptime _: []const u8, value: runtime.JSValue) !void {
-        self.hold = try engine.keepValueTracedFor(event, event.ctx, value);
+        const hold = try engine.keepValueTracedFor(event, event.ctx, value);
+        self.hold = hold;
     }
     fn read(self: *const KeptValue, event: *Instance) !?runtime.JSValue {
         const hold = self.hold orelse return null;
@@ -346,3 +395,181 @@ const KeptValue = struct {
         return hold == .traced;
     }
 };
+
+/// A sequence or a dictionary, as the script value its attribute returns: the same one each time.
+const KeptConverted = struct {
+    kept: KeptValue = .empty,
+    const Attribute = runtime.JSValue;
+    const empty: KeptConverted = .{};
+
+    fn take(self: *KeptConverted, event: *Instance, comptime name: []const u8, value: anytype) !void {
+        var arena: std.heap.ArenaAllocator = .init(event.ctx.allocator);
+        defer arena.deinit();
+        var conversion: Conversion = .{ .realm = event.ctx, .arena = arena.allocator() };
+        defer conversion.end();
+        // WebIDL 3.2.27: an attribute's sequence is a frozen array.
+        if (@typeInfo(@TypeOf(value)) != .pointer) return self.kept.take(event, name, try conversion.scriptValue(value));
+        const array = try engine.createFrozenArray(event.ctx, try conversion.elements(value));
+        defer array.release();
+        try self.kept.take(event, name, array.value);
+    }
+    fn read(self: *const KeptConverted, event: *Instance) !?runtime.JSValue {
+        return self.kept.read(event);
+    }
+    fn release(self: *KeptConverted, event: *Instance, comptime name: []const u8) void {
+        self.kept.release(event, name);
+    }
+    fn trace(self: *const KeptConverted, tracer: *engine.Tracer) void {
+        self.kept.trace(tracer);
+    }
+    fn isTraced(self: *const KeptConverted) bool {
+        return self.kept.isTraced();
+    }
+};
+
+/// `Objects`: each by its wrapper, as `KeptObject` keeps one.
+const KeptObjects = struct {
+    holds: []engine.TracedValueHold = &.{},
+    const Attribute = runtime.JSValue;
+    const empty: KeptObjects = .{};
+
+    fn take(self: *KeptObjects, event: *Instance, comptime _: []const u8, objects: Objects) !void {
+        self.holds = try event.ctx.allocator.alloc(engine.TracedValueHold, objects.items.len);
+        @memset(self.holds, .empty);
+        for (objects.items, self.holds) |object, *hold| {
+            const kept = try engine.keepValueTracedFor(event, object.ctx, .fromInstance(object));
+            hold.* = kept;
+        }
+    }
+    fn read(self: *const KeptObjects, event: *Instance) !?runtime.JSValue {
+        const values = try event.ctx.allocator.alloc(runtime.JSValue, self.holds.len);
+        defer event.ctx.allocator.free(values);
+        for (self.holds, values) |hold, *value| value.* = hold.value();
+        return (try engine.createSequenceOfValues(event.ctx, values)).take();
+    }
+    fn release(self: *KeptObjects, event: *Instance, comptime _: []const u8) void {
+        for (self.holds) |hold| hold.release();
+        event.ctx.allocator.free(self.holds);
+        self.holds = &.{};
+    }
+    fn trace(self: *const KeptObjects, tracer: *engine.Tracer) void {
+        for (self.holds) |hold| hold.trace(tracer);
+    }
+    fn isTraced(self: *const KeptObjects) bool {
+        return self.holds.len != 0;
+    }
+};
+
+/// A union: one keeper for each of its types, of which the value's has one.
+fn KeptUnion(comptime Interface: type, comptime Dict: type, comptime name: []const u8, comptime Value: type) type {
+    const info = @typeInfo(Value).@"union";
+    var types: [info.field_names.len]type = undefined;
+    var attrs: [info.field_names.len]std.builtin.Type.Struct.FieldAttributes = undefined;
+    for (info.field_types, &types, &attrs) |Arm, *Keeper, *attr| {
+        Keeper.* = KeeperOf(Interface, Dict, name, Arm);
+        attr.* = .{ .default_value_ptr = &Keeper.empty };
+    }
+    const Arms = @Struct(.auto, null, info.field_names, &types, &attrs);
+    return struct {
+        const Self = @This();
+        const Attribute = Value;
+        const empty: Self = .{};
+        given: ?std.meta.Tag(Value) = null,
+        arms: Arms = .{},
+
+        fn take(self: *Self, event: *Instance, comptime member: []const u8, value: Value) !void {
+            switch (value) {
+                inline else => |of_type, arm| {
+                    try @field(self.arms, @tagName(arm)).take(event, member, of_type);
+                    self.given = arm;
+                },
+            }
+        }
+        fn read(self: *const Self, event: *Instance) !?Value {
+            switch (self.given orelse return null) {
+                inline else => |arm| return @unionInit(Value, @tagName(arm), try @field(self.arms, @tagName(arm)).read(event) orelse return null),
+            }
+        }
+        fn release(self: *Self, event: *Instance, comptime member: []const u8) void {
+            inline for (info.field_names) |arm| @field(self.arms, arm).release(event, member);
+            self.given = null;
+        }
+        fn trace(self: *const Self, tracer: *engine.Tracer) void {
+            inline for (info.field_names) |arm| @field(self.arms, arm).trace(tracer);
+        }
+        fn isTraced(self: *const Self) bool {
+            var traced = false;
+            inline for (info.field_names) |arm| traced = traced or @field(self.arms, arm).isTraced();
+            return traced;
+        }
+    };
+}
+
+/// WebIDL 3.2, IDL values as script values: BORROWED until `end`, which lets go of the objects made for them.
+const Conversion = struct {
+    realm: runtime.Context,
+    arena: std.mem.Allocator,
+    made: std.ArrayList(engine.Owned) = .empty,
+
+    fn end(self: *Conversion) void {
+        for (self.made.items) |owned| owned.release();
+    }
+    fn keep(self: *Conversion, owned: engine.Owned) !runtime.JSValue {
+        self.made.append(self.arena, owned) catch |err| {
+            owned.release();
+            return err;
+        };
+        return owned.value;
+    }
+    fn elements(self: *Conversion, items: anytype) ![]const runtime.JSValue {
+        const values = try self.arena.alloc(runtime.JSValue, items.len);
+        for (items, values) |item, *value| value.* = try self.scriptValue(item);
+        return values;
+    }
+    fn scriptValue(self: *Conversion, value: anytype) !runtime.JSValue {
+        const Value = @TypeOf(value);
+        if (Value == runtime.JSValue) return value;
+        if (Value == *Instance) return .fromInstance(value);
+        if (Value == runtime.DOMString) return .fromStringRef(value.asSlice());
+        if (Value == runtime.USVString) return .fromStringRef(value);
+        switch (@typeInfo(Value)) {
+            .bool => return .fromBoolean(value),
+            .int => return .fromNumber(@floatFromInt(value)),
+            .float => return .fromNumber(value),
+            .@"enum" => return .fromStringRef(Value.idl_values[@backingInt(value)]),
+            .@"union" => switch (value) {
+                inline else => |of_type| return self.scriptValue(of_type),
+            },
+            .pointer => return self.keep(try engine.createSequenceOfValues(self.realm, try self.elements(value))),
+            .@"struct" => return self.dictionary(value),
+            else => @compileError("dom.dictionary_event has no rule for a " ++ @typeName(Value) ++ " in a sequence or a dictionary"),
+        }
+    }
+    /// WebIDL 3.2.17: each member that is present, or has a default, in the order of their names.
+    fn dictionary(self: *Conversion, dict: anytype) !runtime.JSValue {
+        const Dict = @TypeOf(dict);
+        const names = comptime memberNames(Dict);
+        var members: [names.len]engine.DictionaryMember = undefined;
+        var count: usize = 0;
+        inline for (names) |name| if (valueOf(Dict, dict, name)) |value| {
+            members[count] = .{ .name = name, .value = try self.scriptValue(value) };
+            count += 1;
+        };
+        return self.keep(try engine.createDictionaryObject(self.realm, members[0..count]));
+    }
+};
+
+/// `Dict`'s members in lexicographical order, which WebIDL 3.2.17 steps 3-4 write them in. A dictionary that inherits is no
+/// member of any event yet.
+fn memberNames(comptime Dict: type) []const []const u8 {
+    if (@hasField(Dict, "base") or @hasDecl(Dict, "nullable_members")) @compileError(@typeName(Dict) ++ ": dom.dictionary_event writes no inherited and no nullable member to script");
+    var names: [@typeInfo(Dict).@"struct".field_names.len][]const u8 = undefined;
+    for (@typeInfo(Dict).@"struct".field_names, &names) |name, *to| to.* = name;
+    // An insertion sort, at compile time: a dictionary has a few members.
+    for (1..names.len) |end| {
+        var at = end;
+        while (at > 0 and std.mem.lessThan(u8, names[at], names[at - 1])) : (at -= 1) std.mem.swap([]const u8, &names[at], &names[at - 1]);
+    }
+    const sorted = names;
+    return &sorted;
+}

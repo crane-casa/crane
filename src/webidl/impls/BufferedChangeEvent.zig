@@ -6,7 +6,6 @@ const runtime = @import("runtime");
 const dictionaries = @import("dictionaries");
 const webidl = @import("webidl");
 const dictionary_event = @import("dom").dictionary_event;
-const same_object = @import("dom").same_object;
 const BufferedChangeEvent = @import("interfaces").BufferedChangeEvent;
 const TimeRanges = @import("interfaces").TimeRanges;
 
@@ -24,13 +23,10 @@ pub const deinitOwn = InternalState.deinitOwn;
 /// no such interface. WPT tests neither, naming the issue.
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.BufferedChangeEventInit)) !void {
     var given: dictionaries.BufferedChangeEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{} };
-    // Until the event keeps one, by its wrapper, it is this function's.
-    var made: [2]?same_object.Link = @splat(null);
-    errdefer for (made) |link| if (link) |ranges| ranges.instance.releaseIfUnwrapped(ranges.generation);
-    for ([_]*?*runtime.Instance{ &given.addedRanges, &given.removedRanges }, &made) |member, *link| {
-        if (member.* != null) continue;
-        member.* = try TimeRanges.init(instance.ctx.allocator, instance.ctx);
-        link.* = .to(member.*.?);
+    var made: dictionary_event.MadeObjects(2) = .{};
+    errdefer made.release();
+    for ([_]*?*runtime.Instance{ &given.addedRanges, &given.removedRanges }) |member| {
+        if (member.* == null) member.* = made.add(try TimeRanges.init(instance.ctx.allocator, instance.ctx));
     }
     try InternalState.construct(instance, @"type", given);
 }
