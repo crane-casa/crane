@@ -1,11 +1,13 @@
 //! The user's own reload and address beside what a page asks for (GitHub #942,
-//! #955; [rulings str652-61, str652-63]): a reload and a navigation of a page are
-//! one like the other, the last one asked for wins (tests/html/
+//! #955, #961; [rulings str652-61, str652-63]): a reload and a navigation of a
+//! page are one like the other, the last one asked for wins (tests/html/
 //! str652_reload_order_test.zig), and what the browser's own side asks for stays
-//! ahead of what the page does on its own.
+//! ahead of what the page does on its own. A client's reload does not wait for
+//! the page that is on its way: Chrome's browser process starts it at once.
 
 const std = @import("std");
 const testing = std.testing;
+const Harness = @import("mcp1_harness.zig").Harness;
 const events = @import("page_events.zig");
 const Fixture = events.Fixture;
 const markup = events.markup;
@@ -104,4 +106,22 @@ test "the user's reload ends the navigation that a page has on its way, and the 
         \\frameNavigated Navigation F1 L3 /a
         \\frameStoppedLoading F1
     , .{ .methods = &.{ "frame", "loadingFailed" } });
+}
+
+test "the MCP server loads a page again that is on its way to one that never answers (GitHub #961)" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    const a = h.arena.allocator();
+    const site = try events.Site.start(testing.allocator, &pages);
+    defer site.stop();
+    var r = try h.tool("navigate_page", try std.fmt.allocPrint(a, "{{\"pageId\":1,\"url\":\"http://127.0.0.1:{d}/a\"}}", .{site.listener.port()}));
+    try testing.expect(!r.is_error);
+    site.hold("/b");
+    r = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { document.title = 'before'; setTimeout(() => { location.href = '/b' }, 50) }\"}");
+    try testing.expect(site.awaitHeld());
+    r = try h.tool("navigate_page", "{\"pageId\":1,\"type\":\"reload\"}");
+    try testing.expect(std.mem.indexOf(u8, r.text, "Successfully reloaded the page.") != null);
+    r = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => location.pathname + ' ' + document.title\"}");
+    try testing.expectEqualStrings("Script ran on page and returned:\n```json\n\"/a a\"\n```", r.text);
 }
