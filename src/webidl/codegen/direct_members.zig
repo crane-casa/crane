@@ -231,6 +231,7 @@ pub const entries = [_]Entry{
     .{ .definer = "DOMStringMap", .member = "getter" },
     .{ .definer = "DOMStringMap", .member = "setter" },
     .{ .definer = "DOMTokenList", .member = "length" },
+    .{ .definer = "DOMTokenList", .member = "value" },
     .{ .definer = "DOMTokenList", .member = "contains" },
     .{ .definer = "DOMTokenList", .member = "add" },
     .{ .definer = "DOMTokenList", .member = "remove" },
@@ -277,6 +278,7 @@ pub const entries = [_]Entry{
     // What a page reads of a form's controls.
     of("HTMLButtonElement", &.{ "form", "type" }) ++
     of("HTMLFieldSetElement", &.{"form"}) ++
+    of("HTMLFormElement", &.{"action"}) ++
     of("HTMLInputElement", &.{ "form", "selectionStart", "selectionEnd" }) ++
     of("HTMLObjectElement", &.{"form"}) ++
     of("HTMLOptionElement", &.{ "form", "label", "selected", "value", "text", "index" }) ++

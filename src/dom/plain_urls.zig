@@ -58,14 +58,26 @@ pub fn resolve(base: []const u8, reference: []const u8) ?JoinedText {
             return if (tailIsPlain(reference, .path)) .{ .first = base[0..parts.path], .second = reference } else null;
         },
         else => {
-            // A path from the base's last segment, `./` as often as not before it. One with a colon can have a scheme.
-            const path = if (std.mem.startsWith(u8, reference, "./")) reference[2..] else reference;
-            if (path.len == 0 or isDotted(path, 0)) return null;
+            // A path from the base's directory: from the one above it for each `../` it begins with, and `./` stays there. The root has none
+            // above it.
+            var directory = std.mem.lastIndexOfScalar(u8, base[0..parts.query], '/').?;
+            var path = reference;
+            while (path.len >= 2 and path[0] == '.') {
+                if (path[1] == '/') {
+                    path = path[2..];
+                } else if (path.len >= 3 and path[1] == '.' and path[2] == '/') {
+                    path = path[3..];
+                    if (directory > parts.path) directory = std.mem.lastIndexOfScalar(u8, base[0..directory], '/').?;
+                } else break;
+            }
+            const first = base[0 .. directory + 1];
+            // The directory itself, with a query or a fragment behind it or none.
+            if (path.len == 0) return .{ .first = first };
+            if (path[0] == '?' or path[0] == '#') return if (tailIsPlain(path, if (path[0] == '?') .query else .fragment)) .{ .first = first, .second = path } else null;
+            // One with a colon can have a scheme.
             const first_segment = std.mem.indexOfAny(u8, path, ":/?#") orelse path.len;
-            if (first_segment < path.len and path[first_segment] == ':') return null;
-            if (first_segment == 0 or !tailIsPlain(path, .path)) return null;
-            const directory = std.mem.lastIndexOfScalar(u8, base[0..parts.query], '/').?;
-            return .{ .first = base[0 .. directory + 1], .second = path };
+            if (first_segment == 0 or isDotted(path, 0) or first_segment < path.len and path[first_segment] == ':') return null;
+            return if (tailIsPlain(path, .path)) .{ .first = first, .second = path } else null;
         },
     }
 }

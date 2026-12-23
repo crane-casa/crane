@@ -4886,12 +4886,16 @@ pub fn V8Interface(comptime Interface: type) type {
                     binding_plumbing.operation(info, &plumbing);
                 }
 
-                const operation_name = if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else zig_name;
+                /// The operation is a `stringifier attribute`'s toString(), whose steps are the attribute's getter.
+                const is_attributes = std.mem.startsWith(u8, zig_name, "get_");
 
-                /// The operation is a direct member (codegen's direct_members.zig).
+                /// Its name, or that attribute's.
+                const operation_name = if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else if (is_attributes) zig_name["get_".len..] else zig_name;
+
+                /// The operation is a direct member (codegen's direct_members.zig), or its attribute is.
                 const direct = blk: {
                     if (!direct_members.declares(Interface, operation_name)) break :blk false;
-                    if (!plain_but_for_a_list and !of_global) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
+                    if (!plain_but_for_a_list and !of_global) if (is_attributes) break :blk false else @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
                     // One parameter for each argument: an optional one the member does not take is `dom.Omitted`, and
                     // the call that passes it is not the member's. (A list of texts it writes is its result, and a maker of elements is
                     // given the tag its name is.)
