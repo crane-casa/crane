@@ -273,13 +273,14 @@ fn browserPlatformOf(page: helpers.Page) !*platform.BrowserPlatform {
     return html.platform_state.of(realm) orelse error.NoBrowserPlatform;
 }
 
-/// A layout pass that reads no style - a card's class set to the value it
-/// has (an attribute no box reads: kit html_layout's `.attribute` report),
-/// then a geometry read - opens no reader scope: a pass's scope opens at its
-/// first style read (dom.layout_source `openPassScope`). The first cut
-/// opened one at every pass, and tests/perf's
-/// style.geometry-read-same-class-3000 paid it on every read (Linux
-/// instructions 1.044). The Debug verification's whole-document layout
+/// A layout pass that reads no style - a comment put into a card (kit
+/// html_layout's `.inserted` report of a child that makes no box), then a
+/// geometry read - opens no reader scope: a pass's scope opens at its first
+/// style read (dom.layout_source `openPassScope`). The first cut opened one at
+/// every pass, and tests/perf's style.geometry-read-same-class-3000, which was
+/// such a pass until the value an attribute has was no change to a layout
+/// (GitHub #938), paid it on every read (Linux instructions 1.044). The Debug
+/// verification's whole-document layout
 /// reads every style inside the pass, so it is off for those reads, and on
 /// again for the pass that does read: one scope, its reads through it.
 fn passReadingNoStyleOpensNoScope() !void {
@@ -292,7 +293,7 @@ fn passReadingNoStyleOpensNoScope() !void {
         defer _ = platform.adapter.setLayoutVerification(bp, was);
         const passes = platform.adapter.layoutPasses(bp);
         const before = try Counts.of(page);
-        try page.run("for (let i = 0; i < 5; i++) { cards[5].className = cards[5].className; cards[7 + i].clientHeight; }");
+        try page.run("for (let i = 0; i < 5; i++) { cards[5].append(document.createComment(i)); cards[7 + i].clientHeight; }");
         const d = (try Counts.of(page)).since(before);
         const laid_out = platform.adapter.layoutPasses(bp) - passes;
         if (laid_out != 5 or d.reader_opens != 0 or d.style_reads != 0) {
