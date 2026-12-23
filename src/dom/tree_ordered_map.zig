@@ -1554,6 +1554,8 @@ pub const QueryCaches = struct {
     /// has2-2]): made by the first query that keeps :has() results, so a
     /// document that never runs one pays this pointer.
     has_results: ?*HasCache = null,
+    /// The XPath expressions, compiled, by their text: made by the first that is asked.
+    expressions: ?*KeptExpressions = null,
     /// Debug builds: what the document's DOM queries did (`queryStats`).
     stats: if (builtin.mode == .debug) QueryStats else void = if (builtin.mode == .debug) .{} else {},
 
@@ -1569,10 +1571,16 @@ pub const QueryCaches = struct {
             allocator.destroy(cache);
             self.has_results = null;
         }
+        if (self.expressions) |kept| {
+            kept.deinit(allocator);
+            allocator.destroy(kept);
+            self.expressions = null;
+        }
     }
 };
 
 const HasCache = @import("selector_matching.zig").HasCache;
+const KeptExpressions = @import("xpath/kept_expressions.zig").KeptExpressions;
 const SelectorQueryCache = @import("selector").SelectorQueryCache;
 
 fn freeKeyStrings(allocator: std.mem.Allocator, key: ListKey) void {
@@ -1611,6 +1619,18 @@ pub fn queryHasResults(document: *runtime.Instance) ?*HasCache {
     cache.* = .{ .allocator = maps.allocator };
     caches.has_results = cache;
     return cache;
+}
+
+/// The XPath expressions that `document` keeps compiled, with the allocator they are kept with; null when it has none to give (the caller
+/// compiles for the one call).
+pub fn keptExpressions(document: *runtime.Instance) ?struct { *KeptExpressions, std.mem.Allocator } {
+    const maps = documentMaps(document) orelse return null;
+    const caches = queryCachesIn(document, maps) orelse return null;
+    if (caches.expressions) |kept| return .{ kept, maps.allocator };
+    const kept = maps.allocator.create(KeptExpressions) catch return null;
+    kept.* = .{};
+    caches.expressions = kept;
+    return .{ kept, maps.allocator };
 }
 
 /// `document`'s :has() table if a query made one (tests).

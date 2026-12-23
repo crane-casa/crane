@@ -37,7 +37,5 @@ pub fn call_createNSResolver(instance: *runtime.Instance, nodeResolver: *runtime
 pub fn call_evaluate(instance: *runtime.Instance, expression: runtime.DOMString, contextNode: *runtime.Instance, resolver: webidl.Opt(?runtime.BorrowedCallbackInterface), @"type": webidl.Opt(u16), result: webidl.Opt(?*runtime.Instance)) anyerror!*runtime.Instance {
     _ = result;
     const realm = instance.ctx;
-    var compiled = try xpath.compile(realm.allocator, realm, expression.asSlice(), resolver.getOrDefault(null));
-    defer compiled.deinit();
-    return xpath.evaluate(realm.allocator, engine.currentRealm() orelse realm, &compiled, contextNode, @"type".getOrDefault(0));
+    return xpath.evaluateSource(realm, engine.currentRealm() orelse realm, expression.asSlice(), resolver.getOrDefault(null), contextNode, @"type".getOrDefault(0));
 }
