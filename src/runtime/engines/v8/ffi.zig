@@ -2011,6 +2011,8 @@ pub extern fn v8_FunctionCallbackInfo_ArgumentCharacters(info: *const FunctionCa
 pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8(info: *const FunctionCallbackInfo, index: c_int) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8Into(info: *const FunctionCallbackInfo, shape: *const DictionaryShape) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
+/// The same of an interceptor's enumerator: the keys it answers with.
+pub extern fn v8_PropertyCallbackInfo_SetReturnList(info: *const PropertyCallbackInfo, items: [*]const ListItem, count: usize) bool;
 /// A new Array of `count` objects as the call's result, of the function's realm: `wrap(data, i)` gives the wrapper of each in turn,
 /// BORROWED until the next is asked for. False, with nothing set, where one is null: the wrappers it was given are kept for the rest of
 /// the callback, by handles of the callback's own scope.
@@ -2133,6 +2135,11 @@ pub extern fn v8_Debug_DictionaryReads(isolate: *Isolate) u64;
 /// The members `isolate` asked an object for one at a time (tests, in the
 /// builds that count: none for a plain object, but the first of a small type).
 pub extern fn v8_Debug_DictionaryMemberGets(isolate: *Isolate) u64;
+/// The members `isolate` read where a plain object has them (tests, in the
+/// builds that count: every one that such an object gives, but for one beyond
+/// the first twelve, or a number that is no small integer on the way that
+/// makes handles).
+pub extern fn v8_Debug_DictionaryMembersInPlace(isolate: *Isolate) u64;
 /// The shapes of options objects `isolate` learned (tests: one for the objects
 /// made alike, between two collections).
 pub extern fn v8_Debug_DictionaryShapesLearned(isolate: *Isolate) u64;

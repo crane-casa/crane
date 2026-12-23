@@ -44,6 +44,7 @@ pub const overload_resolver = @import("overload_resolver.zig");
 const template_registry = @import("template_registry.zig");
 const window_properties = @import("window_properties.zig");
 const value_operations = @import("value_operations.zig");
+const webidl_conversions = @import("webidl_conversions.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const direct_members = @import("direct_members.zig");
 const found_iterator = @import("found_iterator.zig");
@@ -7700,25 +7701,23 @@ pub fn V8Interface(comptime Interface: type) type {
         fn namedPropertyEnumerator(info: *const v8.PropertyCallbackInfo) callconv(.c) void {
             if (comptime !has_named_getter) return;
 
-            // Every handle made here is this callback's: SetReturnValue and
-            // Array::Set copy what they are given.
-            const isolate = info.getIsolate();
-            const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return;
-            defer v8.v8_Context_Dispose(v8_context);
-
             const instance = holderInstance(info) orelse {
-                const empty_arr = v8.v8_Array_New(isolate, 0);
-                defer v8.v8_Array_Dispose(empty_arr);
-                info.setReturnValue(@ptrCast(empty_arr));
+                _ = v8.v8_PropertyCallbackInfo_SetReturnList(info, &.{}, 0);
                 return;
             };
 
+            const isolate = info.getIsolate();
             if (comptime lists_names_behind_indices) {
                 // The indexed enumerator listed them already, or they come
                 // here to be filtered as names: its answer is V8's alone now.
                 if (@import("isolate_templates.zig").getTemplateStorage(isolate)) |storage| storage.listed_names.end();
             }
 
+            if (returnNames(instance, info)) return;
+            // Every handle made here is this callback's: SetReturnValue and
+            // Array::Set copy what they are given.
+            const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return;
+            defer v8.v8_Context_Dispose(v8_context);
             var names = VisibleNames.of(instance, info, isolate);
             defer names.deinit();
             const result_arr = v8.v8_Array_New(isolate, @intCast(names.keys.items.len));
@@ -7728,6 +7727,35 @@ pub fn V8Interface(comptime Interface: type) type {
             }
             info.setReturnValue(@ptrCast(result_arr));
         }
+
+        /// The keys of `namedPropertyEnumerator`, made Strings in the Array that they are answered in, all at once. False, with nothing
+        /// answered, for a text with half a surrogate pair, which only its UTF-16 keeps, and without memory.
+        fn returnNames(instance: *runtime.Instance, info: *const v8.PropertyCallbackInfo) bool {
+            const alloc = runtime.allocatorOf(instance);
+            const names = Interface.getSupportedPropertyNames(instance, alloc) catch return false;
+            defer {
+                for (names) |*given| given.deinit(alloc);
+                if (names.len > 0) alloc.free(names);
+            }
+            var few: [16]v8.ListItem = undefined;
+            const items = if (names.len <= few.len) few[0..names.len] else alloc.alloc(v8.ListItem, names.len) catch return false;
+            defer if (names.len > few.len) alloc.free(items);
+            var visible: usize = 0;
+            for (names) |given| {
+                const text = given.asSlice();
+                if (comptime !hides_no_name) {
+                    const state = NameState.of(instance, info, text);
+                    if (state.own or !named_properties_mask and state.in_prototype_chain) continue;
+                }
+                items[visible] = webidl_conversions.textItem(text) orelse return false;
+                visible += 1;
+            }
+            return v8.v8_PropertyCallbackInfo_SetReturnList(info, items.ptr, visible);
+        }
+
+        /// Whether each supported property name is a visible one (3.9.7): nothing of a prototype's hides one of an object with
+        /// [LegacyOverrideBuiltIns], and one that has a named setter besides has no String property of its own (named_members.zig).
+        const hides_no_name = named_properties_mask and has_named_setter;
 
         /// O's visible supported property names (WebIDL 3.9.6 step 3), in
         /// order, as V8 strings: none when the list could not be made.

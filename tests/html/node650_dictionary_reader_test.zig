@@ -50,6 +50,72 @@ test "#843: a plain object is asked one by one for nothing it does not give" {
     }
 }
 
+/// A thousand calls, each with an options object made like the others, and how many members were read where such an object has
+/// them, a call: a collection or a report may be owed at a few.
+fn inPlace(fixture: *Fixture, comptime call: []const u8) !i64 {
+    try fixture.expectOk(comptime twice(call));
+    const before = try fixture.counter("dictionary_members_in_place");
+    try fixture.expectOk("for (let i = 0; i < 1000; i++) " ++ call ++ "; 'ok'");
+    return @divTrunc(try fixture.counter("dictionary_members_in_place") - before + 500, 1000);
+}
+
+test "node650: what a plain object gives is read where the object has it, with no question of the engine's" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    // As a literal has them, as assignments left them - the last of twelve beside the object, for it has room for four -, and as a page
+    // froze or hid them. A member that it does not give is none.
+    try fixture.expectOk("globalThis.grown = (last) => { const o = {}; for (let i = 0; i < 11; i++) o['of' + i] = i; o.bubbles = last; return o; }; globalThis.target = new EventTarget(); 'ok'");
+    inline for (.{
+        .{ "new Event('x', { bubbles: true })", 1 },
+        .{ "new Event('x', { bubbles: true, cancelable: i % 2, nobody: 1 })", 2 },
+        .{ "new Event('x', grown(true))", 1 },
+        .{ "new Event('x', Object.freeze({ bubbles: 1, composed: 'yes' }))", 2 },
+        .{ "new Event('x', Object.defineProperty({}, 'bubbles', { value: 1 }))", 1 },
+        .{ "new CustomEvent('x', { detail: i })", 1 },
+        .{ "new CustomEvent('x', { detail: i + 0.5 })", 1 },
+        .{ "new CustomEvent('x', { detail: { of: i }, bubbles: true })", 2 },
+        .{ "new CustomEvent('x', { detail: 'text ' + i })", 1 },
+        .{ "new MouseEvent('x', { button: 1, clientX: i, relatedTarget: el, bubbles: true })", 4 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        try testing.expectEqual(@as(i64, case[1]), try inPlace(&fixture, case[0]));
+    }
+}
+
+test "node650: a member read where it lies is the one the page wrote last, and stays that when the page writes the next" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\(() => {
+        \\  const bad = [], is = (what, got, want) => { if (!Object.is(got, want)) bad.push(what + ': ' + String(got) + ', not ' + String(want)); };
+        \\  const detail = (o) => new CustomEvent('x', o).detail, held = {};
+        \\  // One object of each kind of place, whose member goes from kind to kind: a small integer, a double in a box of the object's own, a
+        \\  // text, an object, nothing.
+        \\  const literal = { bubbles: true, detail: 0 }, grown = {}; for (let i = 0; i < 20; i++) grown['of' + i] = i; grown.detail = 0;
+        \\  const values = [1, -5, 2.5, 3.5, NaN, -0, 2 ** 31, 2 ** 40, 'text', '', held, null, undefined, true, false, Symbol.iterator, 10n ** 30n, () => 1];
+        \\  for (const o of [literal, grown]) for (let round = 0; round < 4; round++) for (const v of values) { o.detail = v; is('a value written', detail(o), v === undefined ? null : v); }
+        \\  // What an event was given is not the object's any more: a double written over in its box, too.
+        \\  for (const make of [(v) => ({ detail: v }), (v) => { const o = {}; for (let i = 0; i < 20; i++) o['of' + i] = i; o.detail = v; return o; }]) for (let i = 0; i < 40; i++) {
+        \\    const o = make(i + 0.25), event = new CustomEvent('x', o); o.detail = i + 0.5; is('the double it had', event.detail, i + 0.25); is('the one it has', detail(o), i + 0.5);
+        \\    const given = { clientX: i, movementX: i + 0.75, relatedTarget: el }, mouse = new MouseEvent('x', given); given.movementX = 0.125; is('a double of three members', mouse.movementX + mouse.clientX, 2 * i + 0.75);
+        \\  }
+        \\  // Maps with many children, whose objects have the member at another place each.
+        \\  for (let n = 0; n < 40; n++) for (let i = 0; i < 4; i++) { const o = {}; for (let k = 0; k < n; k++) o['p' + k] = k; o.detail = 'at ' + n; for (let k = 0; k < i; k++) o['q' + k] = k; is('at each place', detail(o), 'at ' + n); }
+        \\  // An instance of a class of the page's, whose room V8 takes back from the later ones.
+        \\  class Mine { constructor(v) { this.a = 1; this.detail = v; } } Object.setPrototypeOf(Mine.prototype, null);
+        \\  for (let i = 0; i < 100; i++) is('of a class', detail(new Mine('n' + i)), 'n' + i);
+        \\  return bad.length ? bad.slice(0, 8).join('; ') : 'ok';
+        \\})()
+    );
+    // And with collections between: what is known of a map goes with each.
+    try fixture.expectOk("globalThis.many = Array.from({ length: 200 }, (_, n) => { const o = {}; for (let k = 0; k < n % 30; k++) o['r' + k] = k; o.detail = { n }; return o; }); 'ok'");
+    for (0..3) |_| {
+        try fixture.collect();
+        try fixture.expectOk("for (let round = 0; round < 3; round++) many.forEach((o, n) => { if (new CustomEvent('x', o).detail !== o.detail || o.detail.n !== n) throw new Error('another: ' + n); }); 'ok'");
+    }
+}
+
 test "#843: a page's first options objects are not asked for each member either" {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
