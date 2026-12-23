@@ -2981,7 +2981,7 @@ pub fn childListChanged(parent: *NodeBase, node: *NodeBase, previous: ?*NodeBase
     // root forgets them all before it can be freed (WalkMemo).
     styled.features.noteSerial(parent);
     if (!inserted) styled.features.noteRemoved(node);
-    if (childListInvalidation(styled.features, parent, .of(styled.features, document, parent), node, previous, next, inserted)) handled(styled.engine);
+    if (childListInvalidation(styled.features, parent, .of(styled.features, document, parent, .change), node, previous, next, inserted)) handled(styled.engine);
 }
 
 /// `childListChanged` for several children that come to one parent, or go from it, in one change of the tree: what is the
@@ -3002,14 +3002,14 @@ pub const ChildList = struct {
     pub fn of(parent: *NodeBase, document: *NodeBase) ChildList {
         if (!parent.is_connected) return .{ .parent = parent, .detached = readEngine(document) };
         const styled = styledDocument(document) orelse return .{ .parent = parent };
-        return .{ .parent = parent, .styled = styled, .of_parent = .of(styled.features, document, parent) };
+        return .{ .parent = parent, .styled = styled, .of_parent = .of(styled.features, document, parent, .change) };
     }
 
     pub fn changed(self: *const ChildList, node: *NodeBase, previous: ?*NodeBase, next: ?*NodeBase, inserted: bool) void {
         const parent = self.parent;
         if (self.detached) |engine| return handled(engine);
         const styled = self.styled orelse return;
-        if (audits) if (parent.getNodeDocument()) |document| if (!std.meta.eql(OfParent.of(styled.features, document, parent), self.of_parent)) invariant.fail(@src(), "what several children's parent says of its styles changed between two of them");
+        if (audits) if (parent.getNodeDocument()) |document| if (!std.meta.eql(OfParent.of(styled.features, document, parent, .audit), self.of_parent)) invariant.fail(@src(), "what several children's parent says of its styles changed between two of them");
         styled.features.noteSerial(parent);
         if (!inserted) styled.features.noteRemoved(node);
         if (childListInvalidation(styled.features, parent, self.of_parent, node, previous, next, inserted)) handled(styled.engine);
@@ -3025,7 +3025,8 @@ const OfParent = union(enum) {
     /// The styles that `childListInvalidation` finds, and who reads the text and the elements under the parent.
     readers: TextReaders,
 
-    fn of(features: *const Features, document: *const NodeBase, parent: *NodeBase) OfParent {
+    /// `asked_by`: a Debug check of the answer is no question of a change's (work_counts).
+    fn of(features: *const Features, document: *const NodeBase, parent: *NodeBase, comptime asked_by: enum { change, audit }) OfParent {
         // Document-wide, by what the change reaches (each a reason above):
         // a :has() whose argument can match above its anchor;
         if (features.has_opaque) return .document_wide;
@@ -3046,7 +3047,7 @@ const OfParent = union(enum) {
         // what reads the text and the elements under the parent: a dir=auto
         // element's direction, a textarea's value; a host's light tree, a
         // select's contents.
-        const readers = textReaders(parent);
+        const readers = if (asked_by == .change) textReaders(parent) else textReadersByName(parent);
         return if (readers == .document_wide) .document_wide else .{ .readers = readers };
     }
 };
