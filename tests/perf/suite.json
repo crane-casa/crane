@@ -45,7 +45,7 @@
     {"page": "workloads/frames.html", "kind": "timed", "timeout_s": 600, "workloads": ["frames.about-blank", "frames.srcdoc-load"]},
     {"page": "workloads/timers-windows.html", "kind": "timed", "timeout_s": 600, "workloads": ["timers.post-message-self", "timers.post-message-frame", "timers.timeout-and-message", "timers.set-timeout-batch-frame"]},
     {"page": "workloads/url.html", "kind": "timed", "timeout_s": 600, "workloads": ["url.anchor-href-set", "url.anchor-search-get"]},
-    {"page": "workloads/url-objects.html", "kind": "timed", "timeout_s": 600, "workloads": ["url.construct", "url.search-params"]},
+    {"page": "workloads/url-objects.html", "kind": "timed", "timeout_s": 600, "workloads": ["url.construct", "url.search-params", "fetch.request-construct"]},
     {"page": "workloads/encoding.html", "kind": "timed", "timeout_s": 600, "workloads": ["encoding.decode-view", "encoding.base64-decode", "encoding.base64-encode", "encoding.encode-text"]},
     {"page": "workloads/dialog.html", "kind": "timed", "timeout_s": 600, "workloads": ["dom.dialog-modal"]},
     {"page": "workloads/xhr.html", "kind": "timed", "timeout_s": 600, "workloads": ["xhr.loopback-small"]},
