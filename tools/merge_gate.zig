@@ -139,7 +139,8 @@
 //! TESTFILE and GATE DATA (`Context.trainNear`) stands as follows. The smoke,
 //! the cross links, the runners' build and the A/B stand as they are, but that
 //! a changed gate list voids what reads it. A verify stands for the files it
-//! names that did not change since. A whole test run and test-browser stand
+//! names that did not change since, and so does one that FAILED by nothing but
+//! tests of files that did (GitHub #852). A whole test run and test-browser stand
 //! when each changed test file has its own run at the train's tree on that OS,
 //! a plain test-verify that passes. A Zig source whose tokens outside its
 //! top-level `test` blocks are the same is a changed test file too
@@ -1656,6 +1657,32 @@ pub fn verifyTally(text: []const u8, first_line: usize) VerifyTally {
     return t;
 }
 
+/// The tests a verify's section shows failing, when they are all that failed
+/// in it (GitHub #852): each has a line `VERIFY FAIL <name>: batched ...`,
+/// every other test its VERIFY PASS line, the suites' sums agree with the
+/// lines, and the Build Summary's failed steps are the suites with a failing
+/// test. Empty otherwise: the run then says nothing of any file.
+pub fn verifyFailures(arena: Allocator, sec: Section) ![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    var passed: u32 = 0;
+    var failed_suites: u32 = 0;
+    var lines = mem.splitScalar(u8, sec.text, '\n');
+    while (lines.next()) |raw| {
+        const l = mem.trimEnd(u8, raw, "\r");
+        if (mem.startsWith(u8, l, "VERIFY PASS ")) passed += 1;
+        if (mem.startsWith(u8, l, "VERIFY FAIL ")) {
+            const end = mem.lastIndexOf(u8, l, ": batched ") orelse return &.{};
+            try names.append(arena, l["VERIFY FAIL ".len..end]);
+        }
+        if (mem.startsWith(u8, l, "test_launcher: ") and mem.indexOf(u8, l, ": verify: ") != null and verifyTally(l, 1).fail > 0) failed_suites += 1;
+    }
+    const t = verifyTally(sec.text, sec.first_line);
+    if (names.items.len == 0 or t.fail != names.items.len or t.pass != passed or t.pass + t.fail != t.total) return &.{};
+    const counted = summaryFailures(sec.summary.line) orelse return &.{};
+    if (counted.steps != failed_suites or counted.tests != 0) return &.{};
+    return names.items;
+}
+
 // ---------------------------------------------------------------------------
 // Native evidence from one job log.
 
@@ -1672,6 +1699,11 @@ pub const Item = struct {
     shown: []const []const u8,
     /// verify: the files -Dverify-files names.
     verify_files: []const []const u8 = &.{},
+    /// verify: the tests with a VERIFY FAIL line, when they are all that failed
+    /// in it (`verifyFailures`). The item keeps its `problem`; whether those
+    /// tests' files were corrected since is `Context.correctedSince`'s to say
+    /// (GitHub #852).
+    verify_failed: []const []const u8 = &.{},
     /// check-cross-links: its -Dtarget, and every argument it was given.
     target: ?[]const u8 = null,
     args: []const []const u8 = &.{},
@@ -2287,8 +2319,14 @@ pub fn nativeItems(arena: Allocator, file: []const u8, log: RemoteLog) ![]const 
                     .test_browser, .wpt_runner => {},
                 };
             }
+            // Read whatever the exit says: which of its files a failed verify
+            // still answers for is the check's question (GitHub #852).
+            const verify_failed: []const []const u8 = if (verify_files.len > 0 and problem != null and log.clean and log.exit != null and !inv.piped and reconciled and invs.items.len == 1)
+                try verifyFailures(arena, cut.parts[part_index])
+            else
+                &.{};
             const suites: []const SuiteCount = if (kind == .test_all and problem == null) try suiteCounts(arena, cut.parts[part_index].text) else &.{};
-            try items.append(arena, .{ .kind = kind, .file = file, .tree = log.tree, .os = log.os, .problem = problem, .shown = shown.items, .verify_files = verify_files, .target = inv.argPrefixed("-Dtarget="), .args = inv.args, .suites = suites, .flaky = if (problem == null) flaky else &.{}, .shape = try gateShape(arena, log, inv, kind, crane_runs), .stamp = log.stamp, .order = k });
+            try items.append(arena, .{ .kind = kind, .file = file, .tree = log.tree, .os = log.os, .problem = problem, .shown = shown.items, .verify_files = verify_files, .verify_failed = verify_failed, .target = inv.argPrefixed("-Dtarget="), .args = inv.args, .suites = suites, .flaky = if (problem == null) flaky else &.{}, .shape = try gateShape(arena, log, inv, kind, crane_runs), .stamp = log.stamp, .order = k });
         }
     }
     return items.items;
@@ -4831,6 +4869,22 @@ pub const Context = struct {
         return sameButTests(c.arena, x, y);
     }
 
+    /// What the verify `it`, at an earlier tree of a train, still says though
+    /// it failed (GitHub #852): when every test that failed in it is of a file
+    /// corrected since (`Near.changed`), the files that did not change passed
+    /// there, and this is the line that says so. Null when it says nothing.
+    fn correctedSince(c: *Context, n: *const Near, it: Item) !?[]const u8 {
+        if (it.verify_failed.len == 0) return null;
+        var how: std.ArrayList(u8) = .empty;
+        for (it.verify_failed) |name| {
+            const files = try testFiles(c.arena, name, try c.filesAt(n.train.tree));
+            if (files.len == 0) return null;
+            for (files) |p| if (!n.changed(p)) return null;
+            try how.print(c.arena, "; {s} failed there, of {s}, which changed since", .{ name, try mem.join(c.arena, ", ", files) });
+        }
+        return how.items;
+    }
+
     /// Whether run `it`, at an earlier tree of the train `n` names, stands
     /// for the tip. No test file is in what the smoke, the cross links and
     /// the runners build (`Reach.build`). A verify stands for the files it
@@ -7267,7 +7321,11 @@ pub fn check(arena: Allocator, asked: Git, opts: Options, ev: Evidence, held_md:
                 }
                 const st = try ctx.standingOf(cand);
                 if (st.problem) |p| break :blk lacks orelse p;
-                const this: Gate = .{ .it = cand, .how = st.how };
+                var this: Gate = .{ .it = cand, .how = st.how };
+                if (near) |n| if (try ctx.correctedSince(n, cand)) |corrected| {
+                    this.it.problem = null;
+                    this.how = try std.fmt.allocPrint(arena, "{s}{s}", .{ st.how, corrected });
+                };
                 for (covers, by_file) |c, *slot| {
                     if (c and (slot.* == null or runNewer(cand, slot.*.?.it))) slot.* = this;
                 }

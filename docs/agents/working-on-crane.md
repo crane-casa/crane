@@ -149,7 +149,7 @@ That evidence counts for every member, because the combined tree is exactly the 
 **A train whose tree changes by a test file keeps what ran at the earlier tree** (GitHub #825; `merge_gate`'s head says which run stands for what). When a member corrects one test:
 1. put the correction on the member's branch, rebuild the train, and keep the earlier tree's folder;
 2. run the corrected files' verify at the new tree: plain on both OSes, and under ThreadSanitizer on Linux (`-Dverify-files=<those files>`), about 5 minutes;
-3. run again whatever had failed at the earlier tree by those tests alone (a whole test run whose only failure is a FLAKY of a corrected test needs no second run);
+3. run again whatever had failed at the earlier tree by those tests alone; a whole test run whose only failure is a FLAKY of a corrected test, and a verify that failed by nothing but corrected tests (GitHub #852), need no second run;
 4. copy the earlier tree's logs and its comparison into the new tree's evidence, without its `train.txt`.
 
 The comparison, the smoke, the cross links, the runners and the whole test runs of the earlier tree stand. A source file changed only inside its top-level `test` blocks counts as a test file (GitHub #846): give it its own run with `-Dverify-files=<that file>`. A product file that a member repairs after the shared jobs ran voids them, unless main rules that it cannot affect them (GitHub #849): an `evidence-stands` line that names the file, the EARLIER tree and the kinds of run, in each member's rulings.txt, with the suites that do reach the file run again at the new tree. A change to any other file, or a test file taken out, means every shared job again.
