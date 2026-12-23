@@ -234,7 +234,7 @@ const ReadValue = struct {
         return .{
             .source = std.mem.trim(u8, text, " \t\n\r\x0c"),
             .substitutes = plain.substitution,
-            .names_url = plain.images or plain.prefixed_images,
+            .names_url = plain.images,
         };
     }
 

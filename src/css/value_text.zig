@@ -30,10 +30,9 @@ pub const Plain = struct {
     /// It holds a function that no property but `content` takes, before any
     /// substitution function.
     unsupported: bool = false,
-    /// It holds src() or image-set(), whose arguments may name a resource.
+    /// It holds src(), image-set() or -webkit-image-set(), whose arguments may name a
+    /// resource.
     images: bool = false,
-    /// It holds -webkit-image-set().
-    prefixed_images: bool = false,
 
     /// A deeper text is the tokenizer's, as a block that deep is no value
     /// (rules.isDeclarationValue).
@@ -94,7 +93,6 @@ pub const Plain = struct {
         switch (class) {
             .url => return false,
             .image => self.images = true,
-            .prefixed_image => self.prefixed_images = true,
             .random => if (!self.substitution) {
                 self.numeric_random = true;
             },
@@ -131,7 +129,7 @@ pub const Look = struct {
 /// (properties.containsUnsupportedToken).
 pub const unsupported_functions = [_][]const u8{ "attr", "round", "mod", "rem", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp", "progress", "calc-size", "if" };
 
-const Class = enum { url, image, prefixed_image, random, substitution, unsupported };
+const Class = enum { url, image, random, substitution, unsupported };
 
 const longest = blk: {
     var most: usize = 0;
@@ -146,7 +144,7 @@ const classes = blk: {
 
 const class_list = blk: {
     @setEvalBranchQuota(100_000);
-    var list: []const struct { []const u8, Class } = &.{ .{ "url", .url }, .{ "src", .image }, .{ "image-set", .image }, .{ "-webkit-image-set", .prefixed_image }, .{ "random", .random } };
+    var list: []const struct { []const u8, Class } = &.{ .{ "url", .url }, .{ "src", .image }, .{ "image-set", .image }, .{ "-webkit-image-set", .image }, .{ "random", .random } };
     for (substitution.functions) |function| if (function.id != .dashed) {
         list = list ++ .{.{ function.id.name(), Class.substitution }};
     };
@@ -196,7 +194,7 @@ test "a value's text looked at once: what is plain, and what it holds" {
         .{ "calc-size(auto, size) var(--x)", .{ .unsupported = true, .substitution = true } },
         .{ "var(--x) calc-size(auto, size)", .{ .substitution = true } },
         .{ "image-set(1px)", .{ .images = true } },
-        .{ "-webkit-image-set(1px)", .{ .prefixed_images = true } },
+        .{ "-webkit-image-set(1px)", .{ .images = true } },
         .{ &(@as([64]u8, @splat('(')) ++ @as([64]u8, @splat(')'))), .{} },
         .{ &(@as([65]u8, @splat('(')) ++ @as([65]u8, @splat(')'))), null },
         // No function: the name is a hash's, or a unit.
