@@ -168,6 +168,18 @@ fn of(comptime definer: []const u8, comptime members: []const []const u8) [membe
     return list;
 }
 
+/// The operations of a namespace that the binding answers of the call's arguments alone, for there is no object to ask (engines/v8
+/// direct_members.zig `answerWithNoObject`; GitHub #971). The namespace's impl declares `direct_<operation>`:
+///
+///     fn (text: *dom.CallText, other: *dom.CallText) error{AskGeneric}!bool
+///     fn (data: dom.CallCharacters) error{AskGeneric}!T       T writes itself where the binding has room, as an object's member's does
+///
+/// `error.AskGeneric` is the generic callback's to answer, and so is a call with another number of arguments, which is of another overload.
+pub const of_namespaces = [_]Entry{
+    .{ .definer = "CSS", .member = "escape" },
+    .{ .definer = "CSS", .member = "supports" },
+};
+
 pub const entries = [_]Entry{
     .{ .definer = "Node", .member = "nodeType" },
     .{ .definer = "Node", .member = "isConnected" },

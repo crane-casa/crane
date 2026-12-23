@@ -1006,26 +1006,50 @@ pub fn takesCharacters(comptime read: anytype) bool {
     return parameters.len == 2 and parameters[1].? == dom.CallCharacters;
 }
 
+/// Answer the call `info` is with `read`, the direct member of an operation that has no object, a namespace's (codegen direct_members.zig
+/// `of_namespaces`), and end it. What it says is every world's and every realm's: it is made of texts.
+pub inline fn answerWithNoObject(comptime read: anytype, info: *const ffi.FunctionCallbackInfo, comptime rest: Rest) void {
+    tryAnswerWithNoObject(read, info) catch return rest(info);
+}
+
+inline fn tryAnswerWithNoObject(comptime read: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    const isolate = layout.isolateOf(info);
+    const takes = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    if (layout.argumentCount(info) != takes.len) return error.AskGeneric;
+    if (comptime takes[0].? == dom.CallCharacters) {
+        try answerCharacters(read, null, isolate, info);
+    } else {
+        comptime std.debug.assert(takes.len == 2 and takes[0].? == *dom.CallText and takes[1].? == *dom.CallText);
+        const text = string_caches.textArgument(isolate, info, 0) orelse return error.AskGeneric;
+        const second = string_caches.textArgument(isolate, info, 1) orelse return error.AskGeneric;
+        // (One took the other's place in the table: `ask`.)
+        if (text == second and layout.heapObjectArgument(info, 0).? != layout.heapObjectArgument(info, 1).?) return error.AskGeneric;
+        const left = try setResult(isolate, info, try read(text, second));
+        if (comptime checks) invariant.assert(left == .nothing, @src());
+    }
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+}
+
 /// What `read` makes of the characters of the call's argument, as its result: written in the call's frame or, where it is longer than
-/// that, in a block of `object`'s realm.
-pub noinline fn answerCharacters(comptime read: anytype, object: *const runtime.Instance, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+/// that, in a block of `object`'s realm; null for a member that has no object, whose longer results are the generic callback's.
+pub noinline fn answerCharacters(comptime read: anytype, object: ?*const runtime.Instance, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
     // The buffer, with ReleaseSafe's 0xAA fill off for its declaration only (interface.zig `keyBufferNote`).
     @setRuntimeSafety(false);
     var room: [longest_joined]u8 = undefined;
     return answerCharactersIn(&room, read, object, isolate, info);
 }
 
-fn answerCharactersIn(room: *[longest_joined]u8, comptime read: anytype, object: *const runtime.Instance, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+fn answerCharactersIn(room: *[longest_joined]u8, comptime read: anytype, object: ?*const runtime.Instance, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
     const characters = layout.oneByteArgument(info, 0) orelse of_any: {
         var length: usize = 0;
         const start = ffi.v8_FunctionCallbackInfo_ArgumentCharacters(info, 0, &length) orelse return error.AskGeneric;
         break :of_any start[0..length];
     };
-    const result = try read(object, .{ .characters = characters });
+    const result = if (comptime @typeInfo(@TypeOf(read)).@"fn".param_types.len == 1) try read(.{ .characters = characters }) else try read(object.?, .{ .characters = characters });
     const most = result.most();
     // What V8 has no String for is the generic callback's to say.
-    if (most > 1 << 28) return error.AskGeneric;
-    const allocator = object.ctx.allocator;
+    if (most > 1 << 28 or (most > room.len and object == null)) return error.AskGeneric;
+    const allocator = if (object) |given| given.ctx.allocator else undefined;
     const buffer: []u8 = if (most <= room.len) room else allocator.alloc(u8, most) catch return error.AskGeneric;
     defer if (most > room.len) allocator.free(buffer);
     binding_plumbing.returnCharacters(isolate, info, result.write(buffer) orelse return error.AskGeneric);
