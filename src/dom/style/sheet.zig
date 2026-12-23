@@ -98,20 +98,24 @@ pub const SheetRecord = struct {
     /// back link (the rule holds this record); its parent sheet is this
     /// sheet's "parent CSS style sheet".
     owner_rule: ?*Rule = null,
+    /// The words the sheet was made with - `title`, `media_text`, `location`, `base_url` -, one after another in one
+    /// block of bytes: a page's own, so not in the record's block, which has pointers in it.
+    words: []u8 = &.{},
     /// CSSOM "title", "alternate flag", "disabled flag".
-    title: []u8 = &.{},
+    title: []const u8 = &.{},
     alternate: bool = false,
     disabled: bool = false,
-    /// CSSOM "media", as text; parsed when first evaluated.
-    media_text: []u8 = &.{},
+    /// CSSOM "media", as text; parsed when first evaluated. Among `words`, or a block of its own once it was changed.
+    media_text: []const u8 = &.{},
+    media_is_own: bool = false,
     media: ?MediaQueryList = null,
     media_parsed: bool = false,
     /// CSSOM "location": the URL it was fetched from; null for an embedded
     /// sheet (a style element's).
-    location: ?[]u8 = null,
+    location: ?[]const u8 = null,
     /// The sheet's base URL ("style sheet base URL"): its location, or the
     /// node document's base URL when it has none.
-    base_url: []u8 = &.{},
+    base_url: []const u8 = &.{},
     /// The fetched response's Referrer-Policy. Empty means the request
     /// client's policy; embedded sheets have no response policy of their
     /// own. Kept with the sheet after its owner is detached.
@@ -180,22 +184,48 @@ pub const SheetRecord = struct {
         errdefer allocator.destroy(self);
         self.* = .{ .allocator = allocator, .owner_node = options.owner_node, .alternate = options.alternate, .origin_clean = options.origin_clean, .mode = options.mode, .referrer_policy = options.referrer_policy, .encoding = options.encoding };
         errdefer self.freeStrings();
-        self.title = try allocator.dupe(u8, options.title);
-        self.media_text = try allocator.dupe(u8, options.media);
-        self.base_url = try allocator.dupe(u8, options.base_url);
-        if (options.location) |l| self.location = try allocator.dupe(u8, l);
+        const location = options.location orelse "";
+        // Where a sheet has a location it is most often its base too, and then the caller's one text for both.
+        const one_url = options.location != null and options.base_url.ptr == location.ptr and options.base_url.len == location.len;
+        self.words = try allocator.alloc(u8, options.title.len + options.media.len + location.len + if (one_url) 0 else options.base_url.len);
+        var room = self.words;
+        self.title = keep(&room, options.title);
+        self.media_text = keep(&room, options.media);
+        const kept = keep(&room, location);
+        if (options.location != null) self.location = kept;
+        self.base_url = if (one_url) kept else keep(&room, options.base_url);
         self.text = try allocator.dupe(u8, text);
         return self;
     }
 
+    /// `word`, copied to the start of `room`, which goes on behind it.
+    fn keep(room: *[]u8, word: []const u8) []const u8 {
+        const kept = room.*[0..word.len];
+        room.* = room.*[word.len..];
+        @memcpy(kept, word);
+        return kept;
+    }
+
     fn freeStrings(self: *SheetRecord) void {
-        self.allocator.free(self.title);
-        self.allocator.free(self.media_text);
-        self.allocator.free(self.base_url);
-        if (self.location) |l| self.allocator.free(l);
-        self.location = null;
+        if (self.media_is_own) self.allocator.free(self.media_text);
+        self.media_is_own = false;
+        self.allocator.free(self.words);
+        self.words = &.{};
         if (self.text) |t| self.allocator.free(t);
         self.text = null;
+    }
+
+    /// Whether the sheet's one holder is all there is to it: nobody asked it for a rule, for its media or for what it means, so its end
+    /// is that of its words (`endUnread`).
+    pub fn isUnread(self: *const SheetRecord) bool {
+        return self.refs == 1 and self.rules == null and self.import_slots.capacity == 0 and self.compiled == null and self.media == null and self.namespaces == null;
+    }
+
+    /// `unref` of a sheet that `isUnread`.
+    pub fn endUnread(self: *SheetRecord) void {
+        if (comptime builtin.mode == .debug) invariant.assert(self.isUnread(), @src());
+        self.freeStrings();
+        self.allocator.destroy(self);
     }
 
     pub fn ref(self: *SheetRecord) void {
@@ -257,8 +287,9 @@ pub const SheetRecord = struct {
     /// The media changed (the owner's media attribute, MediaList).
     pub fn setMedia(self: *SheetRecord, text: []const u8) Allocator.Error!void {
         const copy = try self.allocator.dupe(u8, text);
-        self.allocator.free(self.media_text);
+        if (self.media_is_own) self.allocator.free(self.media_text);
         self.media_text = copy;
+        self.media_is_own = true;
         if (self.media) |*m| m.deinit();
         self.media = null;
         self.media_parsed = false;
