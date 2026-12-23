@@ -414,6 +414,7 @@ pub const Slice = struct {
         parent.unlinkChild(node);
         if (audits) refcount.unlinkForTeardown(node);
         releaseContent(node, plain, self.scope);
+        if (self.whole_trees and self.leaveStorage(instance)) return true;
         self.freeNode(instance);
         return true;
     }
@@ -439,15 +440,21 @@ pub const Slice = struct {
         const nothing = self.holdsNothing(node, plain);
         // The Debug audit wants every level's teardown run.
         if (audits or !nothing) releaseContent(node, plain, self.scope);
-        if (instance.vtable != self.kept_type) {
-            self.kept_type = instance.vtable;
-            self.kept_in = if (self.document_node) |document| @import("prepared_elements.zig").storageIn(document, instance.vtable) else null;
-        }
-        // Its document's next element of the type is written there.
-        if (self.kept_in) |storage| if (storage.keep(instance)) return true;
+        if (self.leaveStorage(instance)) return true;
         self.alike = false;
         self.freeNode(instance);
         return true;
+    }
+
+    /// The storage of a node whose content is released is where its document's next one of the type is written; false when
+    /// it has to go back to the heap. Of a lone node, or one of a tree beside them (`whole_trees`).
+    inline fn leaveStorage(self: *Slice, instance: *runtime.Instance) bool {
+        if (instance.vtable != self.kept_type) {
+            self.kept_type = instance.vtable;
+            self.kept_in = if (self.document_node) |document| @import("prepared_elements.zig").storageForDead(document, instance.vtable) else null;
+        }
+        const storage = self.kept_in orelse return false;
+        return storage.keep(instance);
     }
 
     /// Free the whole tree of `root`, a detached one that a dead wrapper's reference was the last hold of
@@ -478,14 +485,14 @@ pub const Slice = struct {
         self.lone += @intFromBool(root.rc_flags.foreign);
         self.alike = false;
         releaseContent(root, plain, self.scope);
-        self.freeNode(instance);
+        if (!self.leaveStorage(instance)) self.freeNode(instance);
         return true;
     }
 
     /// How many nodes beside its root `freeTree` frees of one tree, and of all the trees of one safe point. The time a safe
     /// point takes to let the dead wrappers' references go is bounded by their number, and what is in the trees below them is
     /// not: a few times what the queue itself frees in one go when it has too much (DeferredTeardown.high_water).
-    const most_of_a_tree = 64;
+    pub const most_of_a_tree = 64;
     const most_below = 4 * runtime.gc.DeferredTeardown.high_water;
 
     /// `freeLone` for the last ones of `dead`, while each is an element like the one it freed last (`alike`): how many. A page

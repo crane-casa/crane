@@ -51,6 +51,7 @@ const interfaces = @import("interfaces");
 const mutation = @import("mutation.zig");
 const node_base = @import("node_base.zig");
 const node_steps = @import("node_steps.zig");
+const prepared_elements = @import("prepared_elements.zig");
 const refcount = @import("refcount.zig");
 const work_counts = @import("work_counts.zig");
 const NodeBase = node_base.NodeBase;
@@ -80,6 +81,12 @@ pub const Birth = struct {
     /// The source element's own data: its name record and its attribute list.
     pub inline fn sourceData(self: Birth) *element_data.ElementData {
         return self.destination.dataOf(self.source);
+    }
+
+    /// Where the copy is written: into the storage of a dead node of the document's, of the interface whose vtable is `vtable`
+    /// and whose State is a `State`; null for the heap's (runtime.Instance.initFor).
+    pub inline fn deadStorage(self: Birth, vtable: *const runtime.VTable, comptime State: type) ?*runtime.Instance {
+        return self.destination.takeDead(vtable, State);
     }
 };
 
@@ -205,6 +212,11 @@ pub const Destination = struct {
     plain_cloning_steps: bool,
     /// What the attribute change steps of the copies ask of the document.
     copies: attribute_change_steps.Copies,
+    /// Where the document keeps the storage of its dead nodes (dom.prepared_elements), null for none; and of the interface
+    /// asked for last.
+    storages: ?*prepared_elements.PreparedElements = null,
+    dead_of: ?*const runtime.VTable = null,
+    dead: ?*runtime.DeadStorage = null,
     /// Why the last maker failed.
     failure: anyerror = error.OutOfMemory,
     /// The copies made and their bytes, not settled yet.
@@ -238,7 +250,26 @@ pub const Destination = struct {
             .sources_have_registry = has_registry,
             .plain_cloning_steps = node_steps.cloningMayActOnPlain(base),
             .copies = .{ .document = document },
+            .storages = prepared_elements.storagesOf(base),
         };
+    }
+
+    /// Of a kept destination, for its next clone: the storage of dead nodes that `document`, its document's node, has now.
+    inline fn readStorages(self: *Destination, document: *const NodeBase) void {
+        self.storages = prepared_elements.storagesOf(document);
+        self.dead_of = null;
+        self.dead = null;
+    }
+
+    /// `Birth.deadStorage`.
+    inline fn takeDead(self: *Destination, vtable: *const runtime.VTable, comptime State: type) ?*runtime.Instance {
+        if (self.dead_of != vtable) {
+            const storages = self.storages orelse return null;
+            self.dead = storages.storageOf(vtable);
+            self.dead_of = vtable;
+        }
+        const dead = self.dead orelse return null;
+        return dead.take(State);
     }
 
     /// `of` for the copies that "clone a node" makes in `document` of `source` and of the nodes under
@@ -409,6 +440,7 @@ pub const Last = struct {
         const last = &bridge.last_clone;
         if (!last.stands(document, source, fallback_registry)) return last.read(document, source, fallback_registry);
         last.destination.copies.base_is_blob = null;
+        last.destination.readStorages(last.document.?);
         return last;
     }
 
