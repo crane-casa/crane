@@ -112,7 +112,9 @@ test "node650: an event or an observer that holds nothing but its target is free
         .{ .what = "a mutation observer that closes over itself", .make = "(() => { const o = new MutationObserver(() => o); })()", .plain = true },
         .{ .what = "a mutation observer that observed", .make = "(() => { const o = new MutationObserver(() => {}); o.observe(node, { attributes: true }); o.disconnect(); })()", .plain = true },
         .{ .what = "a mutation observer that was told", .make = "(() => { const o = new MutationObserver(() => {}); o.observe(node, { attributes: true }); node.id = 'n' + i; o.takeRecords(); o.disconnect(); })()", .plain = false },
-        .{ .what = "a mutation observer of a node that goes with it", .make = "new MutationObserver(() => {}).observe(document.createElement('p'), { childList: true })", .plain = false },
+        .{ .what = "a mutation observer of a node that goes with it", .make = "new MutationObserver(() => {}).observe(document.createElement('p'), { childList: true })", .plain = true },
+        .{ .what = "a mutation observer of two nodes that go with it", .make = "(() => { const o = new MutationObserver(() => {}); for (let j = 0; j < 2; j++) o.observe(document.createElement('p'), { childList: true }); })()", .plain = false },
+        .{ .what = "a mutation observer that filters", .make = "new MutationObserver(() => {}).observe(document.createElement('p'), { attributeFilter: ['id'] })", .plain = false },
         .{ .what = "a resize observer", .make = "new ResizeObserver(() => i)", .plain = true },
         .{ .what = "a resize observer that observed", .make = "(() => { const o = new ResizeObserver(() => {}); o.observe(node); o.disconnect(); })()", .plain = true },
     }) |case| {
