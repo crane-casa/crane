@@ -5671,6 +5671,8 @@ struct IsolateData {
     /// context_manager's last answers of a call's realm and of its receiver's, and direct_members' of a call that made an
     /// element (ffi.LastCall): emptied (`forgetLastCall`) as each collection begins and when a context gets or loses a global.
     struct LastCall {
+        /// No object's compressed address, whose lowest bit alone is set for none, and no small integer's word, whose is not: 0 is one's.
+        static constexpr uint32_t no_object = 1;
         uint32_t context = 0;
         uint32_t global = 0;
         void* entry = nullptr;
@@ -5679,11 +5681,17 @@ struct IsolateData {
         struct Made {
             uint32_t receiver = 0;
             uint32_t context = 0;
-            uint32_t name = 0;
+            uint32_t name = no_object;
             uint32_t tag = 0;
             const void* node = nullptr;
             void* table = nullptr;
         } made;
+        struct Named {
+            uint32_t space = no_object;
+            uint32_t name = no_object;
+            uint32_t place = 0;
+            uint32_t unused = 0;
+        } named;
     } last_call;
     /// The members' fast calls (fastCallOf). V8 keeps the ADDRESS of the
     /// CFunction a template is made with, not its words (15.7.112.43
@@ -5692,7 +5700,7 @@ struct IsolateData {
     /// whose Dispose comes before this record's end. A deque: an element stays
     /// where it was made. Two words for each of some twenty-five members.
     std::deque<CFunction> fast_calls;
-    static_assert(sizeof(LastCall) == 64 && offsetof(LastCall, made) == 32, "ffi.zig LastCall says the same");
+    static_assert(sizeof(LastCall) == 80 && offsetof(LastCall, made) == 32 && offsetof(LastCall, named) == 64, "ffi.zig LastCall says the same");
     uint32_t last_full_epoch = 0;
     /// The collection that queued the newest record: what a slice calls
     /// "the newest batch". Every record of an earlier collection runs at the
@@ -5889,6 +5897,9 @@ struct IsolateData {
     /// The slots given out, to those interfaces and to their iterator objects
     /// (iteratorTemplate): `newPreparedSlot`.
     uint16_t prepared_slots_given = 0;
+    /// The arrays of bytes made on V8's own heap (newBytesOnHeap), for tests
+    /// (v8_Debug_ArraysOnHeap; CRANE_FOR_TESTS).
+    uint64_t arrays_on_heap = 0;
     /// The prepared objects made (v8_Debug_PreparedObjects, for tests: one a
     /// realm for each interface it wraps an object of).
     uint64_t prepared_objects_made = 0;
@@ -11604,6 +11615,8 @@ enum CraneContextSlot : int {
     kWasmIntrinsicsIndex,
     /// V8's own console object of the context (v8_Context_KeepEngineConsole).
     kEngineConsoleIndex,
+    /// %Uint8Array% of the context's realm, or undefined (keepUint8Array).
+    kUint8ArrayIndex,
     /// The first of the realm's prepared objects, one slot an interface to the
     /// array's end (v8_FunctionTemplate_NewWrapper): THE LAST USER, whose
     /// slots grow. Any other goes above it.
@@ -11611,8 +11624,9 @@ enum CraneContextSlot : int {
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
                   kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kWasmPreparationIndex == 6 &&
-                  kWasmIntrinsicsIndex == 7 && kEngineConsoleIndex == 8 && kPreparedObjectsIndex == 9,
-              "a context's embedder-data slots are 1..8, one user each, and the prepared objects from 9");
+                  kWasmIntrinsicsIndex == 7 && kEngineConsoleIndex == 8 && kUint8ArrayIndex == 9 &&
+                  kPreparedObjectsIndex == 10,
+              "a context's embedder-data slots are 1..9, one user each, and the prepared objects from 10");
 
 /// The value `context` keeps in `slot`, undefined before one is set.
 ///
@@ -11662,6 +11676,22 @@ void* v8_Context_GetRawAddress(Global<Context>* context_handle) {
     return CraneContextIdOf(context_handle->Get(isolate));
 }
 
+/// Keep %Uint8Array% of `context`'s realm in its slot, for the arrays of a few
+/// bytes that the binding makes (newBytesOnHeap): V8 has no call that gives it,
+/// and the realm's global object has it until script writes another there. A
+/// realm is registered before its first script; one that was not has script's
+/// own function refused here, which has a script, a target or a handler.
+static void keepUint8Array(Isolate* isolate, Local<Context> context) {
+    TryCatch failure(isolate);
+    Local<Value> found;
+    // realm-global: the realm is being registered, before its first script: its WindowProxy is its own
+    if (!context->Global()->GetRealNamedProperty(context, String::NewFromUtf8Literal(isolate, "Uint8Array", NewStringType::kInternalized)).ToLocal(&found)) return;
+    if (!found->IsFunction() || found->IsProxy()) return;
+    Local<Function> constructor = found.As<Function>();
+    if (constructor->ScriptId() != UnboundScript::kNoScriptId || !constructor->GetBoundFunction()->IsUndefined()) return;
+    context->SetEmbedderDataV2(kUint8ArrayIndex, constructor);
+}
+
 /// Record `entry` as `context_handle`'s realm in Crane's registry
 /// (context_manager.ContextEntry), for v8_FunctionCallbackInfo_CurrentGlobalEntry
 /// to read with no lookup. BORROWED: the registry owns it, keeps it until its
@@ -11672,7 +11702,9 @@ void v8_Context_SetRealmEntry(Global<Context>* context_handle, void* entry) {
     if (g_snapshot_mode) return;
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
-    context_handle->Get(isolate)->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
+    Local<Context> context = context_handle->Get(isolate);
+    context->SetAlignedPointerInEmbedderData(kRealmEntryIndex, entry, kCraneEmbedderDataTag);
+    keepUint8Array(isolate, context);
     forgetLastCall(isolate);
 }
 
@@ -13519,10 +13551,65 @@ const uint8_t* v8_FunctionCallbackInfo_ArgumentCharacters(const FunctionCallback
     return view.data8();
 }
 
+// AN ARRAY OF A FEW BYTES ON V8'S OWN HEAP (lane bind621, GitHub #906). `new Uint8Array(11)` in script makes one: its bytes are an object of
+// V8's heap, freed with it, and an ArrayBuffer is made when script asks for `buffer`. V8's C++ API makes an array of an ArrayBuffer alone:
+// a backing store, a block of its own for that and the shared pointer to it, an extension that the collector sweeps on another thread, 2,750
+// instructions of encoder.encode('hello world') and 1,250 at its end, and every string that a page hands to a WebAssembly program is
+// encoded so, most of them a few bytes long. So the realm's own constructor is called, which runs nothing of the page's: its
+// `prototype` can be neither written nor redefined, and a number is all it is given.
+
+/// The most bytes this V8 keeps so (BUILD.gn v8_typed_array_max_size_in_heap, V8_TYPED_ARRAY_MAX_SIZE_IN_HEAP).
+static constexpr size_t kMostOnHeap = 64;
+
+/// Where the `length` bytes of `array` are, which V8 made on its heap: its `elements`, a ByteArray, whose bytes follow its map and its length
+/// (15.7.112.43 src/objects/js-array-buffer-inl.h JSTypedArray::DataPtr; src/objects/fixed-array.h ByteArray). Null where that object does not
+/// say that it has as many.
+static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7, "re-read src/objects/js-array-buffer-inl.h JSTypedArray::DataPtr before upgrading");
+static uint8_t* bytesOnHeap(Local<Object> array, size_t length) {
+    const internal::Address elements = internal::Internals::ReadTaggedPointerField(internal::ValueHelper::ValueAsAddress(*array), 2 * internal::kApiTaggedSize);
+    if (internal::Internals::ReadRawField<uint32_t>(elements, internal::kApiTaggedSize) != length) return nullptr;
+    return reinterpret_cast<uint8_t*>(elements - internal::kHeapObjectTag + internal::kApiTaggedSize + sizeof(uint32_t));
+}
+
+/// A new Uint8Array of a copy of `bytes`, `kMostOnHeap` at most, of the current realm. Empty where there is none to be had so.
+static Local<Object> newBytesOnHeap(Isolate* isolate, const uint8_t* bytes, size_t length) {
+    Local<Context> context = isolate->GetCurrentContext();
+    Local<Value> constructor = valueInSlot(isolate, context, kUint8ArrayIndex);
+    if (!constructor->IsFunction()) return Local<Object>();
+    NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
+    // A full stack is all it can throw for: the array is made the other way then.
+    TryCatch failure(isolate);
+    Local<Value> size = Integer::NewFromUnsigned(isolate, static_cast<uint32_t>(length));
+    Local<Object> array;
+    if (!constructor.As<Function>()->NewInstance(context, 1, &size).ToLocal(&array)) return Local<Object>();
+    if (length != 0) {
+        uint8_t* to = array.As<Uint8Array>()->HasBuffer() ? nullptr : bytesOnHeap(array, length);
+        if (!to) return Local<Object>();
+        memcpy(to, bytes, length);
+    }
+#if CRANE_FOR_TESTS
+    uint8_t copy[kMostOnHeap];
+    const MemorySpan<uint8_t> says = array.As<Uint8Array>()->GetContents(MemorySpan<uint8_t>(copy, sizeof copy));
+    if (says.size() != length || memcmp(says.data(), bytes, length) != 0) {
+        fprintf(stderr, "v8_wrapper: an array on V8's heap has not the bytes that were written to it\n");
+        abort();
+    }
+    if (IsolateData* record = isolateData(isolate)) record->arrays_on_heap++;
+#endif
+    return array;
+}
+
 /// A new Uint8Array of a copy of `bytes` as the call's result, of the function's realm. False, and nothing set, without the memory for it.
 bool v8_FunctionCallbackInfo_SetReturnUint8Array(const FunctionCallbackInfo<Value>* info, const uint8_t* bytes, size_t length) {
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
+    if (length <= kMostOnHeap) {
+        Local<Object> array = newBytesOnHeap(isolate, bytes, length);
+        if (!array.IsEmpty()) {
+            info->GetReturnValue().Set(array);
+            return true;
+        }
+    }
     Local<ArrayBuffer> buffer;
     if (!ArrayBuffer::MaybeNew(isolate, length, BackingStoreInitializationMode::kUninitialized).ToLocal(&buffer)) return false;
     if (length != 0) memcpy(buffer->Data(), bytes, length);
@@ -16240,6 +16327,12 @@ Global<Object>* v8_Context_PreparedObject(Global<Context>* context, uint16_t int
     return handle;
 }
 
+/// The arrays of bytes that `isolate` made on V8's own heap (newBytesOnHeap); 0 in Crane as it ships.
+uint64_t v8_Debug_ArraysOnHeap(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->arrays_on_heap : 0;
+}
+
 /// The prepared objects `isolate`'s realms have made (preparedObject,
 /// preparedIterator).
 uint64_t v8_Debug_PreparedObjects(Isolate* isolate) {
@@ -16920,6 +17013,25 @@ static bool readOneByteArgument(Isolate* isolate, Local<String> str, int chars, 
     return true;
 }
 
+/// A String read into `out` and `buffer`, as v8_FunctionCallbackInfo_ReadArgument
+/// reads an argument.
+static void readString(Isolate* isolate, Local<String> str, ArgumentRead* out, char* buffer, int capacity) {
+    out->kind = 5;
+    const int chars = str->Length();
+    // ToBoolean of a String: whether it is not empty (ECMA-262 7.1.2).
+    out->boolean = chars != 0;
+    if (readOneByteArgument(isolate, str, chars, out, buffer, capacity)) return;
+    if (IsolateData* record = isolateData(isolate)) record->argument_utf8_writes++;
+    size_t written_chars = 0;
+    const size_t written = capacity > 0 ? str->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &written_chars) : 0;
+    if (written_chars == static_cast<size_t>(chars)) {
+        out->fits = true;
+        out->length = static_cast<int>(written);
+    } else {
+        out->length = static_cast<int>(str->Utf8Length(isolate));
+    }
+}
+
 /// Argument `index` of the call, read with no handle: its kind; ToBoolean of it
 /// (which runs no script); a Number's value; a String's WTF-8 into `buffer` (the
 /// bytes v8_String_WriteUtf8 gives: no REPLACE_INVALID_UTF8, so a lone surrogate
@@ -16938,24 +17050,7 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     if (index < 0 || index >= info->Length()) return;
     Isolate* isolate = info->GetIsolate();
     Local<Value> value = (*info)[index];
-    if (value->IsString()) {
-        out->kind = 5;
-        Local<String> str = value.As<String>();
-        const int chars = str->Length();
-        // ToBoolean of a String: whether it is not empty (ECMA-262 7.1.2).
-        out->boolean = chars != 0;
-        if (readOneByteArgument(isolate, str, chars, out, buffer, capacity)) return;
-        if (IsolateData* record = isolateData(isolate)) record->argument_utf8_writes++;
-        size_t written_chars = 0;
-        const size_t written = capacity > 0 ? str->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &written_chars) : 0;
-        if (written_chars == static_cast<size_t>(chars)) {
-            out->fits = true;
-            out->length = static_cast<int>(written);
-        } else {
-            out->length = static_cast<int>(str->Utf8Length(isolate));
-        }
-        return;
-    }
+    if (value->IsString()) return readString(isolate, value.As<String>(), out, buffer, capacity);
     out->boolean = value->BooleanValue(isolate);
     if (value->IsUndefined()) {
         out->kind = 1;
@@ -16974,6 +17069,21 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     } else {
         out->kind = 7;
     }
+}
+
+/// Argument `index`, which is no String, as "the result of ToString(V)" (WebIDL
+/// 3.2.10 step 2), read as v8_FunctionCallbackInfo_ReadArgument reads a String
+/// (GitHub #829). ToString may run script, so it is done once: null where the
+/// String fit `buffer`, else the String, for the caller to read and dispose.
+/// Null with `out->kind` 0 where it threw, and the exception is pending.
+Global<String>* v8_FunctionCallbackInfo_ReadArgumentToString(const FunctionCallbackInfo<Value>* info, int index, ArgumentRead* out, char* buffer, int capacity) {
+    *out = ArgumentRead{};
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<String> str;
+    if (!(*info)[index]->ToString(isolate->GetCurrentContext()).ToLocal(&str)) return nullptr;
+    readString(isolate, str, out, buffer, capacity);
+    return out->fits ? nullptr : trackHandle(new Global<String>(isolate, str));
 }
 
 /// Argument `index`'s length in code units when it is a String, else -1.

@@ -1805,6 +1805,9 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   freed without their destruction chain so far (wrapper_cache.zig), and
 ///   `plain_object_runs`, the runs of them that were ended together, counted
 ///   in the builds that test alone;
+/// - `arrays_on_engine_heap`: the Uint8Arrays of a few bytes that the binding
+///   made on V8's own heap so far (v8_FunctionCallbackInfo_SetReturnUint8Array),
+///   counted in the builds that test alone;
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the
 ///   registry's slots, and the slots (v8_wrapper.cpp GCPhaseStats);
@@ -1893,6 +1896,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "plain_object_wraps", .value = @intCast(anchors.plain_object_wraps) },
         .{ .name = "plain_object_ends", .value = @intCast(anchors.plain_object_ends) },
         .{ .name = "plain_object_runs", .value = @intCast(anchors.plain_object_runs) },
+        .{ .name = "arrays_on_engine_heap", .value = @intCast(ffi.v8_Debug_ArraysOnHeap(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "node_anchor_weak_ns_max", .value = @intCast(anchors.weak_ns_max) },
         .{ .name = "node_anchor_weak_slots_max", .value = @intCast(anchors.weak_slots_max) },
         .{ .name = "gc_atomic_us_max", .value = anchors.atomic_us_max },

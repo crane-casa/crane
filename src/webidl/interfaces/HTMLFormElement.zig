@@ -489,8 +489,7 @@ pub const HTMLFormElement = struct {
 
     /// Extended attributes: [CEReactions], [ReflectSetter]
     pub fn get_action(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_action) @compileError("HTMLFormElementImpl declares no get_action: HTMLFormElement.action is not implemented");
-        return try HTMLFormElementImpl.get_action(instance);
+        return if (comptime @hasDecl(HTMLFormElementImpl, "get_action")) try HTMLFormElementImpl.get_action(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_action);
     }
 
     /// Extended attributes: [CEReactions], [ReflectSetter]
@@ -728,6 +727,7 @@ pub const HTMLFormElement = struct {
 
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
+    pub const direct_action = HTMLFormElementImpl.direct_action;
     pub const direct_length = HTMLFormElementImpl.direct_length;
     pub const direct_getter = HTMLFormElementImpl.direct_getter;
     pub const direct_getter__1 = HTMLFormElementImpl.direct_getter__1;
@@ -774,7 +774,7 @@ pub const HTMLFormElement = struct {
     pub const implemented = .{
         .get_acceptCharset = true,
         .set_acceptCharset = true,
-        .get_action = @hasDecl(HTMLFormElementImpl, "get_action"),
+        .get_action = true,
         .set_action = true,
         .get_autocomplete = @hasDecl(HTMLFormElementImpl, "get_autocomplete"),
         .set_autocomplete = @hasDecl(HTMLFormElementImpl, "set_autocomplete"),

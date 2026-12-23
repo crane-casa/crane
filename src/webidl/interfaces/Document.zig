@@ -2750,6 +2750,7 @@ pub const Document = struct {
     pub const direct_getElementsByTagName = DocumentImpl.direct_getElementsByTagName;
     pub const direct_getElementsByClassName = DocumentImpl.direct_getElementsByClassName;
     pub const direct_createElement = DocumentImpl.direct_createElement;
+    pub const direct_createElementNS = DocumentImpl.direct_createElementNS;
     pub const direct_createDocumentFragment = DocumentImpl.direct_createDocumentFragment;
     pub const direct_createTextNode = DocumentImpl.direct_createTextNode;
     pub const direct_createComment = DocumentImpl.direct_createComment;

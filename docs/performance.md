@@ -166,6 +166,7 @@ has to end right before the samples.)
 |---|---|---|
 | `overhead.empty` | nothing: the harness's own cost per sample, the floor under every row | |
 | `dom.create-element` | `document.createElement('div')`, discarded | create-element |
+| `dom.create-element-ns` | `document.createElementNS(svg, name)` of six kinds of SVG elements in turn, discarded: a chart's marks (GitHub #926) | |
 | `dom.getter-loop` | `el.id` (an attribute getter), over 16 elements in turn so no JIT hoists a getter it knows is pure | getter-loop |
 | `dom.node-type` | `el.nodeType`: a number result, the binding's fixed cost per member with almost no steps of its own (GitHub #621) | |
 | `dom.first-child` | `el.firstChild`: a node result, wrapped (GitHub #621) | |
@@ -429,6 +430,8 @@ has to end right before the samples.)
 | `url.anchor-search-get` | `a.search` over 16 anchors in turn (from crane/subtest-cost.html) | |
 | `url.construct` | `new URL(reference, base)` over eight references in turn, one with a space and an accent, and its `href` read (GitHub #829) | |
 | `url.search-params` | `new URL(url).searchParams.get(name)`: the query object made and its list read (GitHub #829) | |
+| `url.set-parts` | `pathname`, `search` and `hash` of one URL set in turn, and its `href` read (GitHub #829) | |
+| `url.reflect` | `script.src`, `link.href` and `form.action` of references to the page's own host read (GitHub #829) | |
 | `fetch.request-construct` | `new Request('/api/orders?page=' + n)` and its `url` read, as every `fetch()` makes one (GitHub #920) | |
 | `encoding.decode-view` | `decoder.decode(memory.subarray(from, to))` of eight short strings in turn, out of a WebAssembly memory (GitHub #906) | |
 | `encoding.encode-text` | `encoder.encode(text)` of eight short strings in turn (GitHub #906) | |
@@ -447,6 +450,8 @@ has to end right before the samples.)
 | `timers.set-timeout-batch` | 5,000 `setTimeout(0)` scheduled together (no nesting clamp); 1,000 until GitHub #692, whose samples (1.0-1.1 ms on the Linux servers) sat under the speed tripwire's 2.5 ms wall floor | |
 | `timers.promise-chain` | a chain of 300,000 `then` (100,000 until GitHub #692: 1.9-2.0 ms a sample); the rows' figures before and after the change are different workloads - the series bridges them | |
 | `timers.queue-microtask` | 100,000 `queueMicrotask` one after another | |
+| `timers.animation-frame-moved` | `cancelAnimationFrame(id); id = requestAnimationFrame(f)`, 20,000 times with no frame between (GitHub #925) | |
+| `timers.animation-frame-moved-among` | the same beside 1,000 other callbacks that wait for the frame (GitHub #925) | |
 | `timers.message-channel` | 20,000 `MessageChannel` round trips, on a page of its own (`timers-message-channel.html`; 2,000 on the shared `timers.html` until lane mc688: "One timed row per page where rows steer one another") | |
 | `timers.message-channel-new` | a new MessageChannel, both its ports read, and dropped (GitHub #892; workloads/message-channel-new.html) | |
 | `timers.post-message-self` | 5,000 `window.postMessage` to this window, heard here (from crane/bfa-cost-tasks.html) | |

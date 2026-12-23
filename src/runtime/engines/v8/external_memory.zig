@@ -199,7 +199,7 @@ pub fn releasesDone(isolate: *ffi.Isolate) void {
 /// the references of the node wrappers it found dead are released, as far as they go here, and the finalizers that go here have
 /// run. What script made before that collection and still stands is told like any other from now on (ExternalMemory.
 /// collected). What the realms keep of dead objects for their next ones waits no longer when the collection brought none
-/// (runtime.DeadObjects), and what the documents keep of dead nodes when nobody used it since the collection before
+/// (runtime.DeadObjects), and what the documents keep of dead nodes when nobody used it for several collections
 /// (runtime.DeadStorage). Once a collection.
 pub fn collectionOver(isolate: *ffi.Isolate) void {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return;

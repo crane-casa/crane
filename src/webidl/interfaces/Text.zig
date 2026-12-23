@@ -295,6 +295,10 @@ pub const Text = struct {
 
     pub const call_convertPointFromNode = mixins.GeometryUtils.call_convertPointFromNode;
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_assignedSlot = mixins.Slottable.direct_assignedSlot;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,
