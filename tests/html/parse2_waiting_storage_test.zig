@@ -42,7 +42,7 @@ fn goes() !void {
         try testing.expect(prepared_elements.resting(scope) >= round_size - 100);
         // The page does something else, and no node is made or dropped. The last of the round, which a register still named, may
         // die here.
-        for (0..runtime.DeadStorage.unused_most + 2) |_| try page.run("globalThis.last = [1, 2, 3].map(String); TestUtils.gc();");
+        for (0..10) |_| try page.run("globalThis.last = [1, 2, 3].map(String); TestUtils.gc();");
         try testing.expectEqual(@as(usize, 0), prepared_elements.resting(scope));
         try testing.expect(scope.slab.stats().currently_allocated <= alive + 10);
     }

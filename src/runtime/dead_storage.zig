@@ -181,8 +181,9 @@ fn StorageOf(comptime Kind: type) type {
         may_order: bool = false,
         /// xorshift64's state; never 0.
         draw: u64,
-        /// How it stood when the last collection was over, and for how many in a row it has stood so (`unused`).
-        stood: Standing = .{},
+        /// Whether a run was begun or a run's worth was left since the last collection was over, and for how many collections in
+        /// a row neither was (`unused`).
+        used: bool = false,
         unused_for: u8 = 0,
         /// The list it is on while a safe point has something to do with it, and its place there. BORROWED: it outlives this one.
         busy: ?*Busy = null,
@@ -304,19 +305,16 @@ fn StorageOf(comptime Kind: type) type {
             return @intCast(@max(least_age_count, least_age_bytes / (SlabAllocator.slot_bytes + SlabAllocator.stateBlockBytes(self.vtable))));
         }
 
-        /// What changes with each one taken and each one left.
-        const Standing = struct { made: u32 = 0, left: u32 = 0, waits: usize = 0 };
-
         /// How many collections in a row what waits stays through with nobody using it. The engine may follow one that found
         /// them with another at once, a young one with a full one, and a page does other things between two renders; the memory
         /// of the garbage that eight take to come is more than what waits.
         pub const unused_most = 8;
 
-        /// Whether nobody took one or left one for the last `unused_most` times that this was asked.
+        /// Whether nobody used it for the last `unused_most` times that this was asked. What it has now does not say: a page
+        /// that draws the same rows again and again leaves it as it was each time.
         fn unused(self: *Self) bool {
-            const stands: Standing = .{ .made = self.made, .left = self.left, .waits = self.dead.items.len };
-            if (!std.meta.eql(stands, self.stood)) {
-                self.stood = stands;
+            if (self.used) {
+                self.used = false;
                 self.unused_for = 0;
                 return false;
             }
@@ -345,6 +343,7 @@ fn StorageOf(comptime Kind: type) type {
         /// object since it left the list of the busy ones asks here: nothing waits in one that did.
         noinline fn startNext(self: *Self) bool {
             if (!self.is_busy) if (self.busy) |busy| busy.join(self);
+            self.used = true;
             if (!self.next_is_drawn) {
                 self.made +|= 1;
                 return false;
@@ -497,6 +496,7 @@ fn StorageOf(comptime Kind: type) type {
                 const places = self.runs.addManyAsSlice(self.allocator, whole - before) catch return;
                 for (places, before..) |*place, run| place.* = @intCast(run);
                 self.newest = whole * run_length;
+                self.used = true;
                 self.putInOrder(self.dead.items[before * run_length .. self.newest]);
             }
             if (!self.next_is_drawn) self.drawNext();

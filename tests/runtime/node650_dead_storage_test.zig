@@ -623,28 +623,33 @@ test "parse2: what waits goes after some collections in a row in which nobody to
         const standing = made[plenty - 100 ..].*;
         const died = plenty - 100;
         try testing.expectEqual(@as(usize, died), case.freeNodes(made[0..died]));
-        // The collection that found them, and one in the middle of the maker's next ones, whenever that comes: one node is enough.
+        // The collection that found them, and many in the middle of the maker's next ones: a run between two is enough.
         busy.collectionOver();
         try testing.expectEqual(@as(usize, died), case.dead.waiting());
-        var kept: [40]*runtime.Instance = undefined;
-        for (&kept, 1..) |*inst, taken| {
-            try testing.expectEqual(@as(usize, 1), try case.make(inst[0..1]));
+        const rounds = 2 * DeadStorage.unused_most;
+        const run = DeadStorage.run_length;
+        var kept: [rounds * run]*runtime.Instance = undefined;
+        for (1..rounds + 1) |taken| {
+            try testing.expectEqual(@as(usize, run), try case.make(kept[(taken - 1) * run ..][0..run]));
             busy.collectionOver();
-            try testing.expectEqual(died - taken, case.dead.waiting());
+            try testing.expectEqual(died - taken * run, case.dead.waiting());
         }
-        // One that leaves some.
-        try testing.expectEqual(@as(usize, died - 40 + 10), case.freeNodes(kept[0..10]));
-        busy.collectionOver();
-        try testing.expectEqual(@as(usize, died - 40 + 10), case.dead.waiting());
+        // As many go and come each time: it stands as it stood before, and is used.
+        const waits = died - rounds * run + run;
+        for (0..rounds) |round| {
+            try testing.expectEqual(@as(usize, waits), case.freeNodes(kept[0..run]));
+            busy.collectionOver();
+            if (round + 1 < rounds) try testing.expectEqual(@as(usize, run), try case.make(kept[0..run]));
+        }
         // And as many as it takes that nobody did either before: all of it goes, but the maker made some, and those count when
         // they die.
         for (1..DeadStorage.unused_most) |_| {
             busy.collectionOver();
-            try testing.expectEqual(@as(usize, died - 40 + 10), case.dead.waiting());
+            try testing.expectEqual(@as(usize, waits), case.dead.waiting());
         }
         busy.collectionOver();
         try testing.expectEqual(@as(usize, 0), case.dead.waiting());
-        try testing.expectEqual(before + 30 + standing.len, case.live());
+        try testing.expectEqual(before + kept.len - run + standing.len, case.live());
         try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
         _ = try case.make(&made);
         try testing.expectEqual(made.len, case.freeNodes(&made));
@@ -655,7 +660,7 @@ test "parse2: what waits goes after some collections in a row in which nobody to
         // Nothing was made since: no safe point has to do with it, and the list's memory went too.
         try testing.expectEqual(null, busy.first);
         try testing.expectEqual(@as(usize, 0), case.dead.dead.capacity);
-        for (kept[10..]) |inst| SlabAllocator.freeWithState(inst, @sizeOf(State), @alignOf(State));
+        for (kept[run..]) |inst| SlabAllocator.freeWithState(inst, @sizeOf(State), @alignOf(State));
         for (standing) |inst| SlabAllocator.freeWithState(inst, @sizeOf(State), @alignOf(State));
         try testing.expectEqual(before, case.live());
         try testing.expectEqual(null, case.engine.takeViolation());
