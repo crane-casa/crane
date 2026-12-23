@@ -195,7 +195,7 @@ fn drags() !void {
     // One that goes while it is held is held no more.
     try p.show("'value=0'");
     try p.press(64, 8);
-    try p.page.run("t.remove(); globalThis.hits = []; addEventListener('mousemove', e => hits.push(e.target.id))");
+    try p.page.run("const gone = t; gone.remove(); globalThis.t = gone; globalThis.hits = []; addEventListener('mousemove', e => hits.push(e.target.id))");
     try p.move(75, 100);
     user_input.pointerUp(&p.mouse, 0, .{});
     try p.expect("hits.join() + ' ' + said()", "p mousedown 0, input 50, focus 50, change 50, 50");
