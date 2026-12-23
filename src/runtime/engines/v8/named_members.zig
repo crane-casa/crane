@@ -112,7 +112,7 @@ pub inline fn answerWrite(comptime Interface: type, comptime Definer: type, comp
     if (comptime checks) invariant.assert(teardown.queued_total == queued, @src());
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     protocol_agents.countReadPath(isolate, "direct_writes");
-    teardown.returnToScript();
+    direct_members.leaveWriter(isolate, teardown);
     return true;
 }
 

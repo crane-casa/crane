@@ -654,8 +654,23 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
     if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
     // A walker or an iterator that moved changed no tree.
     if (comptime takes.len != 1 or takes[0].? == *NodeBase) protocol_agents.countReadPath(isolate, "direct_writes");
-    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
-    teardown.returnToScript();
+    leaveWriter(isolate, teardown);
+}
+
+/// A direct write returns to script, with its result set and nothing of the call in use: the exit of any binding
+/// (dom_algorithm.leaveToScript).
+pub inline fn leaveWriter(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown) void {
+    if (teardown.owed.any()) leaveOwing(isolate, teardown);
+}
+
+/// The exit of a direct write with something owed. A change of an attribute that a custom element observes owes the
+/// element's reaction ([CEReactions] step 3, "pop the queue, and invoke"), whatever else is owed and however deep in script
+/// the call is: it runs in the bracket the generic callback would have run it in, whose exit pays the rest.
+noinline fn leaveOwing(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown) void {
+    const scope = teardown.takeReactions() orelse return teardown.returnToScript();
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    runtime.CEReactions.end(scope);
 }
 
 /// The agent's teardown queue; null for an isolate that is no agent's.
