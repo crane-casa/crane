@@ -14,6 +14,9 @@ pub const Route = struct {
     path: []const u8,
     content_type: []const u8 = "text/javascript",
     body: []const u8 = "",
+    /// The body from the second request on, for a page that has changed when
+    /// it is loaded again.
+    body_after_first: ?[]const u8 = null,
     /// The first `fail_first` requests answer 404.
     fail_first: u32 = 0,
     /// The body is the request's Accept header value.
@@ -164,7 +167,7 @@ pub const Server = struct {
                 const module = std.fmt.bufPrint(&module_buf, "export default \"{s}\";", .{header(head, "referer") orelse ""}) catch return;
                 return reply(&writer.interface, 200, route.content_type, module);
             }
-            const body = if (route.echo_accept) header(head, "accept") orelse "" else route.body;
+            const body = if (route.echo_accept) header(head, "accept") orelse "" else if (n > 0) route.body_after_first orelse route.body else route.body;
             return reply(&writer.interface, route.status, route.content_type, body);
         }
         try reply(&writer.interface, 404, "text/plain", "no such route");

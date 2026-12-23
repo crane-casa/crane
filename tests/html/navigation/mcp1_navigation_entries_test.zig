@@ -44,7 +44,7 @@ test "navigation entries: one per step, each with its step's record, as Chrome's
     h.recordNavigationEntry(h.currentEntry(top).?.id, .typed, "http://x.test/");
     h.recordTitle("replay");
     // A child's first entry adds no step; its push does - cloned.
-    try h.addChildInitialEntry(frame, top, "about:blank", null, "http://x.test");
+    try h.addChildInitialEntry(frame, top, "about:blank", null, "http://x.test", .{});
     try h.commitDocument(frame, "http://x.test/data.json", null, "http://x.test", .push);
     // A same-document push of the top: cloned, as a link.
     try h.commitSameDocument(top, "http://x.test/pushed", .null, .push, null);
@@ -106,7 +106,7 @@ test "pruning all but the current step (CDP Page.resetNavigationHistory, Chrome'
     var list: std.ArrayList(joint.NavigationEntry) = .empty;
     defer list.deinit(testing.allocator);
     try h.addInitialEntry(top, "http://x.test/a", null, "http://x.test");
-    try h.addChildInitialEntry(frame, top, "http://x.test/f0", null, "http://x.test");
+    try h.addChildInitialEntry(frame, top, "http://x.test/f0", null, "http://x.test", .{});
     try h.commitDocument(frame, "http://x.test/f1", null, "http://x.test", .push);
     try h.commitSameDocument(top, "http://x.test/a#1", .null, .push, null);
     h.recordTitle("one");

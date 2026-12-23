@@ -198,8 +198,7 @@ pub const AbortSignal = struct {
     }
 
     pub fn get_aborted(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_aborted) @compileError("AbortSignalImpl declares no get_aborted: AbortSignal.aborted is not implemented");
-        return try AbortSignalImpl.get_aborted(instance);
+        return if (comptime @hasDecl(AbortSignalImpl, "get_aborted")) try AbortSignalImpl.get_aborted(instance) else try @import("dom").direct_getter.value(bool, instance, direct_aborted);
     }
 
     pub fn get_reason(instance: *runtime.Instance) anyerror!runtime.JSValue {
@@ -289,7 +288,7 @@ pub const AbortSignal = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_aborted = @hasDecl(AbortSignalImpl, "get_aborted"),
+        .get_aborted = true,
         .get_reason = @hasDecl(AbortSignalImpl, "get_reason"),
         .get_onabort = true,
         .set_onabort = true,

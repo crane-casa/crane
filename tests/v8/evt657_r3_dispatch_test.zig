@@ -97,7 +97,7 @@ test "evt657 r3: a listener added during dispatch to a list-less target further 
     , "inner:2 outer:3:true:true");
 }
 
-test "evt657 r3: a dispatch through targets with no listener returns from each visit before inner invoke" {
+test "evt657 r3: a dispatch through targets with no listener visits none of them" {
     var page = try fixture.Page.make();
     defer page.end();
     try fixture.ok(page.realm,
@@ -110,7 +110,8 @@ test "evt657 r3: a dispatch through targets with no listener returns from each v
     // Ten divs, body, html, the document and the window: 14 items, visited
     // in both passes, none with a listener.
     try fixture.expect(page.realm, "let all = true; for (let i = 0; i < 10; i++) all = deep.dispatchEvent(new Event('ping', { bubbles: true })) && all; String(all)", "true");
-    if (builtin.mode == .debug) try testing.expect(domCount(&page, .listless_visits) >= before + 10 * 26);
+    // Since round 12 none of them is visited (evt657_r12_silent_path_test.zig).
+    if (builtin.mode == .debug) try testing.expectEqual(before, domCount(&page, .listless_visits));
 }
 
 // ----------------------------------------------------------------------------

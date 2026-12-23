@@ -128,17 +128,14 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     }
 }
 
-/// Getter for oldState. A copy: the binding frees what a string getter
-/// returns.
-pub fn get_oldState(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = getInternal(instance) orelse return runtime.DOMString.initDupe(instance.ctx.allocator, "");
-    return runtime.DOMString.initDupe(instance.ctx.allocator, internal.old_state);
+// oldState and newState: what the event was initialized to, each a direct member (codegen direct_members.zig) and nothing more.
+
+pub fn direct_oldState(state: *const State) []const u8 {
+    return if (state.own._internal) |internal| internal.old_state else "";
 }
 
-/// Getter for newState. A copy, as oldState's.
-pub fn get_newState(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = getInternal(instance) orelse return runtime.DOMString.initDupe(instance.ctx.allocator, "");
-    return runtime.DOMString.initDupe(instance.ctx.allocator, internal.new_state);
+pub fn direct_newState(state: *const State) []const u8 {
+    return if (state.own._internal) |internal| internal.new_state else "";
 }
 
 /// Getter for source: "return the result of retargeting source against

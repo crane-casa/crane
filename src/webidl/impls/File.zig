@@ -235,6 +235,20 @@ pub fn get_lastModified(instance: *runtime.Instance) anyerror!i64 {
     return internal.last_modified;
 }
 
+// Direct members (codegen direct_members.zig): of the file's own data, each text BORROWED from it.
+
+pub fn direct_name(state: *const State) error{AskGeneric}![]const u8 {
+    return (state.own._internal orelse return error.AskGeneric).name;
+}
+
+pub fn direct_lastModified(state: *const State) error{AskGeneric}!f64 {
+    return @floatFromInt((state.own._internal orelse return error.AskGeneric).last_modified);
+}
+
+pub fn direct_webkitRelativePath(state: *const State) error{AskGeneric}![]const u8 {
+    return (state.own._internal orelse return error.AskGeneric).webkit_relative_path;
+}
+
 /// Getter for webkitRelativePath
 ///
 /// Non-standard webkit extension.

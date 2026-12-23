@@ -227,16 +227,3 @@ fn writeAll(fd: c.fd_t, bytes: []const u8) bool {
     }
     return true;
 }
-
-/// A loopback port nothing listens on: bound, then closed.
-pub fn closedPort() !u16 {
-    const fd = c.socket(c.AF.INET, c.SOCK.STREAM, 0);
-    if (fd < 0) return error.SocketFailed;
-    defer _ = c.close(fd);
-    var address: c.sockaddr.in = .{ .port = 0, .addr = std.mem.nativeToBig(u32, 0x7f000001) };
-    if (c.bind(fd, @ptrCast(&address), @sizeOf(c.sockaddr.in)) != 0) return error.BindFailed;
-    var bound: c.sockaddr.in = undefined;
-    var length: c.socklen_t = @sizeOf(c.sockaddr.in);
-    if (c.getsockname(fd, @ptrCast(&bound), &length) != 0) return error.SockNameFailed;
-    return std.mem.bigToNative(u16, bound.port);
-}

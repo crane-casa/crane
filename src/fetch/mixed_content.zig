@@ -60,18 +60,27 @@ fn recordOriginIsTrustworthy(allocator: Allocator, record: *const URLRecord) err
     return trust(parts.scheme, parts.host orelse "");
 }
 
-/// Mixed Content 4.3 over the settings' origin and embedding documents'
-/// origins, nearest first. Worker settings without a document pass no
-/// ancestors. Callers supply origins, not document URLs or isSecureContext.
-pub fn doesSettingsProhibitMixedSecurityContexts(allocator: Allocator, settings_origin: []const u8, ancestor_origins: []const []const u8) error{OutOfMemory}!bool {
-    // 1. The settings origin itself is potentially trustworthy.
-    if (try isOriginAuthenticated(allocator, settings_origin)) return true;
-    // 2.2.1. Walk each ancestor navigable's active document origin.
-    for (ancestor_origins) |ancestor| {
-        if (try isOriginAuthenticated(allocator, ancestor)) return true;
-    }
-    // 3. Does not restrict mixed security contexts.
-    return false;
+/// Whether an environment settings object whose origin is `serialized`
+/// restricts mixed content: whether its scheme is https. "Does settings
+/// prohibit mixed security contexts?" (Mixed Content 4.3) asks it of the
+/// settings object's own origin (step 1) and of each ancestor document's
+/// (step 2.2.1): Window's and WorkerGlobalScope's settings answers.
+///
+/// Deviation, stated (golden rule 2; docs/deviations.md): the text asks
+/// whether the origin is potentially trustworthy, which http://localhost and a
+/// file are too, so a page of a developer's own machine was refused every
+/// plain http image, frame, script and fetch from another host. What the rule
+/// protects is a page that came over an authenticated channel and says so -
+/// the padlock - and that is an https page; one of http://localhost promises
+/// nothing that http content would break. The three browsers ask for the
+/// scheme: Blink MixedContentChecker::IsMixedContent
+/// (core/loader/mixed_content_checker.cc at 83775d1086d6, through
+/// SchemeRegistry::ShouldTreatURLSchemeAsRestrictingMixedContent, which holds
+/// https), Gecko nsMixedContentBlocker::ShouldLoad's parentIsHttps
+/// (dom/security/nsMixedContentBlocker.cpp at 76999b441132), WebKit's
+/// isMixedContent (loader/MixedContentChecker.cpp at c1666fc1689e).
+pub fn originRestrictsMixedContent(serialized: []const u8) bool {
+    return std.mem.startsWith(u8, serialized, "https://");
 }
 
 /// Mixed Content 4.1, called after UIR and before request blocking.

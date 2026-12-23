@@ -13,7 +13,6 @@ const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
-const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 const AbstractRange = interfaces.AbstractRange;
 const range_boundaries = @import("dom").range_boundaries;
 
@@ -24,28 +23,13 @@ pub const ImplError = error{
     InvalidState,
 };
 
-/// Internal state for AbstractRange implementation
-/// AbstractRange stores two boundary points: start and end
+/// Nothing: each kind of range keeps its two boundary points in a state of its own (dom.range_boundaries). In the State all the same, for
+/// this one is the root of a range's chain, which has the word that says which levels are made (runtime.FlattenedState `_live`).
 pub const InternalState = struct {
-    /// Start boundary point - node
-    start_container: ?*runtime.Instance = null,
-
-    /// Start boundary point - offset
-    start_offset: u32 = 0,
-
-    /// End boundary point - node
-    end_container: ?*runtime.Instance = null,
-
-    /// End boundary point - offset
-    end_offset: u32 = 0,
+    pub const embedded_in_state = true;
+    /// As aligned as what comes above it, so that it is first in every range's State (tests/dom/state_layout_test.zig).
+    _: [0]u64 = .{},
 };
-
-/// Get internal state from instance using shared accessor
-const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
-
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Accessor.get(instance);
-}
 
 /// Initialize instance (creates the instance)
 pub fn init(
@@ -54,27 +38,11 @@ pub fn init(
     vtable: *const runtime.VTable,
     ctx: runtime.Context,
 ) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-
-    // Initialize internal state
-    const state = instance.getState(StateType);
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = InternalState{};
-    state.own._internal = internal;
-
-    return instance;
+    return runtime.Instance.init(allocator, StateType, vtable, ctx);
 }
 
 /// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // Release the internal block. `init` allocates one from the state arena, and
-    // with no deinit body at all it was held for the life of the process.
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        runtime.arenaOf(instance).destroy(InternalState, internal);
-        state.own._internal = null;
-    }
+pub fn deinit(_: *runtime.Instance) void {
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 
@@ -112,6 +80,33 @@ pub fn get_endOffset(instance: *runtime.Instance) anyerror!u32 {
 pub fn get_collapsed(instance: *runtime.Instance) anyerror!bool {
     const b = try boundaries(instance);
     return b.start_container == b.end_container and b.start_offset == b.end_offset;
+}
+
+// Direct members (codegen direct_members.zig): of the range itself, whose boundary points each kind of range keeps in a state of its own.
+
+pub fn direct_startContainer(range: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    return (try boundariesOf(range)).start_container;
+}
+
+pub fn direct_startOffset(range: *const runtime.Instance) error{AskGeneric}!u32 {
+    return (try boundariesOf(range)).start_offset;
+}
+
+pub fn direct_endContainer(range: *const runtime.Instance) error{AskGeneric}!?*const runtime.Instance {
+    return (try boundariesOf(range)).end_container;
+}
+
+pub fn direct_endOffset(range: *const runtime.Instance) error{AskGeneric}!u32 {
+    return (try boundariesOf(range)).end_offset;
+}
+
+pub fn direct_collapsed(range: *const runtime.Instance) error{AskGeneric}!bool {
+    const b = try boundariesOf(range);
+    return b.start_container == b.end_container and b.start_offset == b.end_offset;
+}
+
+fn boundariesOf(range: *const runtime.Instance) error{AskGeneric}!range_boundaries.Boundaries {
+    return range_boundaries.of(@constCast(range)) orelse error.AskGeneric;
 }
 
 /// This range's start and end. They live in the subclass that maintains them -

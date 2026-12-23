@@ -37,11 +37,14 @@ const NodeBase = @import("node_base.zig").NodeBase;
 const bridge = @import("instance_bridge.zig");
 const a11y = @import("accessibility.zig");
 const element_data = @import("element_data.zig");
+const attribute_names = @import("attribute_names.zig");
 const shadows = @import("shadow_hosts.zig");
 const slots = @import("slot_helpers.zig");
 const style_engine = @import("style/engine.zig");
 const style_hooks = @import("style/hooks.zig");
 const element_style = @import("style/element_style.zig");
+const held_style = @import("style/held_style.zig");
+const script_timing = @import("script_timing.zig");
 const refcount = @import("refcount.zig");
 const browser_state = @import("browser_state.zig");
 const document_internals = @import("document_internals.zig");
@@ -87,7 +90,16 @@ pub fn idOf(node: *Instance, pseudo: Pseudo) LayoutNode {
     return .{ .id = (index << 32) | (@as(u64, @backingInt(pseudo)) << generation_bits) | generation };
 }
 
-pub const Resolved = struct { node: *Instance, pseudo: Pseudo };
+pub const Resolved = struct {
+    node: *Instance,
+    pseudo: Pseudo,
+    /// The node, where the read looked it up already (`Source.resolveRead`).
+    base: ?*NodeBase = null,
+
+    fn nodeBase(self: Resolved) ?*NodeBase {
+        return self.base orelse bridge.getNodeBase(self.node);
+    }
+};
 
 /// What `id` names in the Browser whose heap holds `anchor` (any of its
 /// Instances: the document a read is about): the node, while its slot holds
@@ -177,11 +189,12 @@ pub const Source = struct {
     /// (crane/blk9-svg-use-lifetime.html; GitHub #635). A read outside any
     /// pass, or in a pass whose document did not resolve, is not narrowed.
     fn resolveRead(self: *const Source, id: LayoutNode) ?Resolved {
-        const resolved = self.resolveId(id) orelse return null;
+        var resolved = self.resolveId(id) orelse return null;
         if (self.pass_depth == 0 or self.pass_depth > pass_capacity) return resolved;
         const pass = &self.passes[self.pass_depth - 1];
         const document = pass.document_base orelse return resolved;
         const base = bridge.getNodeBase(resolved.node) orelse return null;
+        resolved.base = base;
         if (base == document) return resolved;
         // The node document's identity (NodeBase.documentKey: the word it
         // keeps, read with no lookup) against the pass document's, kept at
@@ -194,8 +207,58 @@ pub const Source = struct {
     pub fn deinit(self: *Source) void {
         // A pass left open (a renderer that never ended it) holds a scope.
         while (self.pass_depth > 0) endPassOf(self);
-        for (&self.passes) |*pass| if (pass.reader) |*reader| reader.deinit();
+        for (&self.passes) |*pass| {
+            if (pass.reader) |*reader| reader.deinit();
+            pass.numbered.deinit(self.allocator);
+        }
         self.scratch.deinit(self.allocator);
+    }
+
+    /// The innermost open pass; null outside any, and in one past those kept
+    /// (`passes`).
+    fn openPass(self: *Source) ?*Pass {
+        if (self.pass_depth == 0 or self.pass_depth > pass_capacity) return null;
+        return &self.passes[self.pass_depth - 1];
+    }
+
+    /// The computed style of `element`, which `id` names, held for the caller
+    /// (dom.style.HeldStyle). A pass keeps the one it read last: what a
+    /// renderer asks of a node it was told of - whether its style changed, its
+    /// number, its values - is one read of the style engine (GitHub #847).
+    fn heldStyleOf(self: *Source, id: LayoutNode, element: *Instance) style_engine.Error!?style_engine.HeldStyle {
+        const pass = self.openPass() orelse {
+            return style_engine.computedStyle(element, null);
+        };
+        if (pass.last) |last| {
+            if (last.id == id.id) return try held_style.hold(element.ctx, last.held.style);
+            last.held.release();
+            pass.last = null;
+        }
+        openPassScope(self);
+        // held-style: the caller releases it, as it does the other two answers
+        const held = (try style_engine.computedStyle(element, null)) orelse return null;
+        errdefer held.release();
+        const kept = try held_style.hold(element.ctx, held.style);
+        pass.last = .{ .id = id.id, .held = kept };
+        return held;
+    }
+
+    /// `elementState` of `element`, which `id` names and whose style the
+    /// caller holds, `computed`: asked for its number and for its values.
+    fn stateOf(self: *Source, id: LayoutNode, element: *Instance, computed: *const ComputedStyle) ElementState {
+        const pass = self.openPass() orelse return elementState(self, element, computed);
+        const last = if (pass.last) |*last| last else return elementState(self, element, computed);
+        if (last.id != id.id) return elementState(self, element, computed);
+        if (last.state == null) last.state = elementState(self, element, computed);
+        return last.state.?;
+    }
+
+    /// Which pseudo-elements of `element`, which `id` names, have a box: one
+    /// more question about a node the renderer asked its style of.
+    fn generatedPseudos(self: *Source, id: LayoutNode, element: *Instance) style_engine.Error!style_engine.GeneratedPseudos {
+        const held = (try self.heldStyleOf(id, element)) orelse return .{};
+        defer held.release();
+        return style_engine.generatedPseudosForLayoutChecked(element, held.style);
     }
 
     /// The LayoutSource the platform is handed (setLayoutSource). `self`
@@ -217,7 +280,9 @@ pub const Source = struct {
             .beginPass = beginPass,
             .endPass = endPass,
             .passRanOutOfMemory = passRanOutOfMemory,
+            .boxesMade = boxesMade,
             .styleChanged = styleChanged,
+            .styleNumber = styleNumber,
             .pulledInputs = pulledInputs,
         };
     }
@@ -266,7 +331,65 @@ const Pass = struct {
     /// A read of the pass ran out of memory and answered as if its node had
     /// nothing (`noteOutOfMemory`): the renderer keeps none of the pass.
     ran_out: bool = false,
+    /// The computed style the pass read last, and whose (`heldStyleOf`). It
+    /// and those of `numbered` are held by the native call the pass is in, as
+    /// dom.style.HeldStyle asks: `endPassOf` gives them back before that call
+    /// returns, and nothing runs script before (`scope`'s hold).
+    /// `state` is what the element's box takes from HTML's state, once asked.
+    last: ?struct { id: u64, held: style_engine.HeldStyle, state: ?ElementState = null } = null,
+    /// The styles with a number (`styleNumber`), each at the place its number
+    /// says, its list kept for the next pass while it is short.
+    numbered: NumberedStyles = .empty,
+    /// The style recalculation the pass's reads are for the script that waits
+    /// for them (Long Animation Frames 3.2.3): begun by the first style one of
+    /// them resolves, ended when the renderer has made its boxes (`boxesMade`),
+    /// or with the pass. One an element read the clock twice for each.
+    recalculation: ?script_timing.StyleWork = null,
+
+    /// The longest list `numbered` is kept with.
+    const numbered_kept = 64;
 };
+
+/// A computed style with a number, held, and what its element's box takes from
+/// HTML's state beside it: everything `style` answers from.
+const NumberedStyle = struct {
+    held: style_engine.HeldStyle,
+    state: State,
+
+    const State = element_style.ElementStyle.LayoutRead.State;
+
+    /// A style that may have a number: the same one as another whose values
+    /// for a layout are at the same addresses. Two elements that match the
+    /// same declarations share their groups of values (ComputedStyle.clone,
+    /// adoptEqualGroups: the matched-properties cache), and a group held by a
+    /// style with a number is not freed, so nothing else takes its address.
+    const Asked = struct { style: *const ComputedStyle, state: State };
+
+    const Adapted = struct {
+        pub fn hash(_: Adapted, asked: Asked) u32 {
+            var out: u64 = @as(u3, @bitCast(asked.state));
+            inline for (layout_groups) |g| out = (std.math.rotl(u64, out, 23) ^ @intFromPtr(asked.style.slots[g.group])) *% 0x9e3779b97f4a7c15;
+            return @truncate(out >> 32);
+        }
+        pub fn eql(_: Adapted, asked: Asked, kept: NumberedStyle, _: usize) bool {
+            if (asked.state != kept.state) return false;
+            if (asked.style == kept.held.style) return true;
+            inline for (layout_groups) |g| if (asked.style.slots[g.group] != kept.held.style.slots[g.group]) return false;
+            return true;
+        }
+    };
+
+    const Context = struct {
+        pub fn hash(_: Context, kept: NumberedStyle) u32 {
+            return (Adapted{}).hash(.{ .style = kept.held.style, .state = kept.state });
+        }
+        pub fn eql(_: Context, a: NumberedStyle, b: NumberedStyle, index: usize) bool {
+            return (Adapted{}).eql(.{ .style = a.held.style, .state = a.state }, b, index);
+        }
+    };
+};
+
+const NumberedStyles = std.ArrayHashMapUnmanaged(NumberedStyle, void, NumberedStyle.Context, true);
 
 fn beginPass(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
     const self = sourceOf(context);
@@ -296,6 +419,17 @@ fn openPassScope(self: *Source) void {
     const document = pass.document orelse return;
     if (pass.reader == null) pass.reader = .init(self.allocator);
     pass.scope = pass.reader.?.open(document);
+    // A walk that lays out inside its own scope has the reader, for the pass.
+    if (pass.scope.?.reader()) |reader| reader.recalculation = &pass.recalculation;
+}
+
+/// Protocol 6.9 LayoutSource.boxesMade: what the pass goes on with is no style
+/// recalculation (`Pass.recalculation`).
+fn boxesMade(context: ?*anyopaque, document: LayoutNode) callconv(.c) void {
+    _ = document;
+    const pass = sourceOf(context).openPass() orelse return;
+    script_timing.endStyleOrLayoutWork(pass.recalculation);
+    pass.recalculation = null;
 }
 
 /// A read of the innermost open pass ran out of memory and answers as if
@@ -331,7 +465,14 @@ fn endPassOf(self: *Source) void {
     const pass = &self.passes[self.pass_depth];
     pass.document = null;
     pass.document_base = null;
+    if (pass.last) |last| last.held.release();
+    pass.last = null;
+    for (pass.numbered.keys()) |kept| kept.held.release();
+    if (pass.numbered.capacity() > Pass.numbered_kept) pass.numbered.clearAndFree(self.allocator) else pass.numbered.clearRetainingCapacity();
+    script_timing.endStyleOrLayoutWork(pass.recalculation);
+    pass.recalculation = null;
     const scope = pass.scope orelse return;
+    if (scope.reader()) |reader| reader.recalculation = null;
     scope.close();
     pass.scope = null;
     if (pass.reader) |*reader| reader.reset();
@@ -355,6 +496,18 @@ pub fn changed(node: *Instance, reason: platform.InvalidationReason) void {
     if (!refcount.layoutWatched(document)) return;
     const send = style_hooks.layoutChanged() orelse return;
     send(document, node, reason, null);
+}
+
+/// A value the children of `element` inherit or read moved, and `element` has
+/// the pseudo-element boxes `generated` can say (`.inherited`): told where a
+/// layout keeps such a child's style - an element's, a pseudo-element's box's.
+/// The text of an element with none is drawn in the element's own style, whose
+/// change its own report says: a row of text hidden or shown is that report
+/// alone (GitHub #847). The children are the flat tree's: a shadow host's and a
+/// slot's are not asked for.
+pub fn inheritedChanged(element: *Instance, node: *NodeBase, generated: element_style.Generated) void {
+    if (generated == element_style.Generated{} and !node.is_shadow_host and node.firstElementChild() == null and !slots.isSlot(node)) return;
+    changed(element, .inherited);
 }
 
 /// `child` was inserted into `parent` (`.inserted`) or removed from it
@@ -405,7 +558,7 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
     const resolved = source.resolveRead(id) orelse return 0;
     if (resolved.pseudo != .none) return 0;
     const node = resolved.node;
-    const base = bridge.getNodeBase(node) orelse return 0;
+    const base = resolved.nodeBase() orelse return 0;
     var list: Collector = .{ .out = out, .capacity = capacity };
     if (base.node_type == NodeBase.ELEMENT_NODE) {
         openPassScope(source);
@@ -413,7 +566,7 @@ fn children(context: ?*anyopaque, id: LayoutNode, out: [*]LayoutNode, capacity: 
         // marks the pass (`noteOutOfMemory`): the renderer keeps none of it,
         // and nothing is told of the pseudo-elements' boxes.
         var pseudos: style_engine.GeneratedPseudos = .{};
-        if (style_engine.generatedPseudosForLayoutChecked(node)) |found| {
+        if (source.generatedPseudos(id, node)) |found| {
             pseudos = found;
             // A pseudo-element with no box has nothing more for the layout to
             // read (`styleChanged`): it was told so now.
@@ -468,7 +621,7 @@ fn kind(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.LayoutNodeKi
         .marker => return .marker,
         .none => {},
     }
-    const base = bridge.getNodeBase(resolved.node) orelse return .none;
+    const base = resolved.nodeBase() orelse return .none;
     return switch (base.node_type) {
         NodeBase.ELEMENT_NODE => .element,
         NodeBase.TEXT_NODE, NodeBase.CDATA_SECTION_NODE => .text,
@@ -521,9 +674,13 @@ fn name(context: ?*anyopaque, id: LayoutNode, namespace: *platform.LayoutNamespa
     namespace.* = .other;
     const resolved = sourceOf(context).resolveRead(id) orelse return .empty;
     if (resolved.pseudo != .none) return .empty;
-    const data = element_data.of(resolved.node) orelse return .empty;
-    const ns = data.namespaceSlice() orelse "";
-    namespace.* = if (std.mem.eql(u8, ns, "http://www.w3.org/1999/xhtml")) .html else if (std.mem.eql(u8, ns, "http://www.w3.org/2000/svg")) .svg else if (std.mem.eql(u8, ns, "http://www.w3.org/1998/Math/MathML")) .mathml else .other;
+    const data = element_data.ofNode(resolved.nodeBase() orelse return .empty) orelse return .empty;
+    namespace.* = switch (data.name.namespace) {
+        .html => .html,
+        .svg => .svg,
+        .mathml => .mathml,
+        else => .other,
+    };
     return platform.Str.from(data.localName());
 }
 
@@ -540,8 +697,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     const source = sourceOf(context);
     const resolved = source.resolveRead(id) orelse return false;
     openPassScope(source);
-    const pseudo: ?[]const u8 = if (resolved.pseudo == .none) null else pseudoName(resolved.pseudo);
-    const held = (style_engine.computedStyle(resolved.node, pseudo) catch {
+    const held = ((if (resolved.pseudo == .none) source.heldStyleOf(id, resolved.node) else style_engine.computedStyle(resolved.node, pseudoName(resolved.pseudo))) catch {
         noteOutOfMemory(source);
         return false;
     }) orelse return false;
@@ -549,7 +705,7 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
     fill(held.style, out);
     const state = element_style.existingOf(resolved.node);
     if (resolved.pseudo == .none) {
-        const now = elementState(source, resolved.node, held.style);
+        const now = source.stateOf(id, resolved.node, held.style);
         out.line_if_empty = now.line_if_empty;
         out.base_select = now.base_select;
         out.picker_open = now.picker_open;
@@ -557,6 +713,36 @@ fn style(context: ?*anyopaque, id: LayoutNode, out: *LayoutStyle) callconv(.c) b
         if (state) |s| s.layout.answered(now.bits());
     } else if (state) |s| s.layout.answeredPseudo(@tagName(resolved.pseudo));
     return true;
+}
+
+/// A number for what `style` would answer for the element `id` names, the
+/// same one as another element's of the pass whose style has the same values
+/// (protocol 6.9 LayoutSource.styleNumber; GitHub #847): a list whose rows are
+/// hidden, shown or resized has its many rows' style copied out, hashed and
+/// compared once. The engines have the second box take the first one's style
+/// object, which its element shares: Blink's and Gecko's ComputedStyle, and
+/// WebKit's RenderStyle, are the boxes' styles. 0 where there is no style, no
+/// pass that would keep the first one, or no memory to: `style` says which.
+fn styleNumber(context: ?*anyopaque, id: LayoutNode) callconv(.c) u32 {
+    const source = sourceOf(context);
+    const pass = source.openPass() orelse return 0;
+    const resolved = source.resolveRead(id) orelse return 0;
+    if (resolved.pseudo != .none) return 0;
+    const element = resolved.node;
+    const held = (source.heldStyleOf(id, element) catch return 0) orelse return 0;
+    defer held.release();
+    const now = source.stateOf(id, element, held.style).bits();
+    const entry = pass.numbered.getOrPutAdapted(source.allocator, NumberedStyle.Asked{ .style = held.style, .state = now }, NumberedStyle.Adapted{}) catch return 0;
+    if (!entry.found_existing) {
+        const kept = held_style.hold(element.ctx, held.style) catch {
+            pass.numbered.swapRemoveAt(entry.index);
+            return 0;
+        };
+        entry.key_ptr.* = .{ .held = kept, .state = now };
+    }
+    // The layout has it by its number (`styleChanged`).
+    if (element_style.existingOf(element)) |state| state.layout.answered(now);
+    return @intCast(entry.index + 1);
 }
 
 /// Whether any value a layout reads of `id` may differ from what `style`
@@ -578,7 +764,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
     const resolved = source.resolveRead(id) orelse return true;
     openPassScope(source);
     const element = resolved.node;
-    const held = (style_engine.computedStyle(element, null) catch return true) orelse return true;
+    const held = (source.heldStyleOf(id, element) catch return true) orelse return true;
     defer held.release();
     const state = element_style.existingOf(element) orelse return true;
     switch (resolved.pseudo) {
@@ -588,7 +774,7 @@ fn styleChanged(context: ?*anyopaque, id: LayoutNode) callconv(.c) bool {
                 defer pseudo.release();
             };
             if (state.layout.anyChanged()) return true;
-            return elementState(source, element, held.style).bits() != state.layout.state;
+            return source.stateOf(id, element, held.style).bits() != state.layout.state;
         },
         else => |pseudo| {
             const pseudo_name = @tagName(pseudo);
@@ -616,8 +802,9 @@ const ElementState = struct {
 /// editing host's line (`lineIfEmpty`); a customizable select (appearance:
 /// base-select) lays out its children, its picker's while it matches :open.
 fn elementState(source: *Source, element: *runtime.Instance, computed: *const ComputedStyle) ElementState {
-    var out: ElementState = .{ .line_if_empty = lineIfEmpty(source, element) };
-    const data = element_data.of(element) orelse return out;
+    const node = bridge.getNodeBase(element) orelse return .{};
+    const data = element_data.ofNode(node) orelse return .{};
+    var out: ElementState = .{ .line_if_empty = lineIfEmpty(source, element, node, data) };
     if (std.mem.eql(u8, data.localName(), "select") and (Read{ .style = computed }).keyword(.appearance) == .base_select) {
         out.base_select = true;
         out.picker_open = html_pseudo_classes.matches(element, .open);
@@ -645,9 +832,11 @@ fn elementState(source: *Source, element: *runtime.Instance, computed: *const Co
 /// side (input and textarea have a :read-write rule of their own), a parent
 /// that is a Document or a shadow root, and a slotted element (its flat-tree
 /// parent is its slot) take the full test. Debug builds take it anyway where
-/// the shortcut answered, and panic if the two differ.
-fn lineIfEmpty(source: *Source, element: *runtime.Instance) bool {
-    if (cannotBeEditingRoot(element)) {
+/// the shortcut answered, and panic if the two differ. Every element whose
+/// style a layout reads is asked, so the shortcut reads its node and its
+/// parent's, no hook and no string but the two local names (GitHub #847).
+fn lineIfEmpty(source: *Source, element: *runtime.Instance, node: *NodeBase, data: element_data.View) bool {
+    if (cannotBeEditingRoot(node, data)) {
         if (builtin.mode == .debug and editingRoot(element)) std.debug.panic("layout_source: an element with no contenteditable attribute is the root of an editable region", .{});
         return false;
     }
@@ -655,20 +844,19 @@ fn lineIfEmpty(source: *Source, element: *runtime.Instance) bool {
     return editingRoot(element);
 }
 
-/// The shortcut's conditions (`lineIfEmpty`).
-fn cannotBeEditingRoot(element: *runtime.Instance) bool {
-    if (a11y.attribute(element, "contenteditable") != null) return false;
-    if (isTextControl(element)) return false;
-    const base = bridge.getNodeBase(element) orelse return false;
-    const parent = base.parent_node orelse return false;
-    if (parent.node_type != NodeBase.ELEMENT_NODE) return false;
-    const parent_element = parent.registeredInstance() orelse return false;
-    if (a11y.parent(element) != parent_element) return false;
-    return !isTextControl(parent_element);
+/// The shortcut's conditions (`lineIfEmpty`) of the element `node`.
+fn cannotBeEditingRoot(node: *const NodeBase, data: element_data.View) bool {
+    if (element_data.mayHaveNamed(node, &editable_attribute)) return false;
+    if (isTextControl(data)) return false;
+    // Null for a parent that is no element.
+    const parent = element_data.ofNode(node.parent_node orelse return false) orelse return false;
+    if (slots.stateOf(node)) |state| if (state.assignedSlot() != null) return false;
+    return !isTextControl(parent);
 }
 
-fn isTextControl(element: *runtime.Instance) bool {
-    const data = element_data.of(element) orelse return false;
+const editable_attribute: attribute_names.NameSet = .of(&.{"contenteditable"});
+
+fn isTextControl(data: element_data.View) bool {
     const local = data.localName();
     return std.mem.eql(u8, local, "input") or std.mem.eql(u8, local, "textarea");
 }

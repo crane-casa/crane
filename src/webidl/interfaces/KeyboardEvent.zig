@@ -270,58 +270,47 @@ pub const KeyboardEvent = struct {
     }
 
     pub fn get_key(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_key) @compileError("KeyboardEventImpl declares no get_key: KeyboardEvent.key is not implemented");
-        return try KeyboardEventImpl.get_key(instance);
+        return if (comptime @hasDecl(KeyboardEventImpl, "get_key")) try KeyboardEventImpl.get_key(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_key);
     }
 
     pub fn get_code(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_code) @compileError("KeyboardEventImpl declares no get_code: KeyboardEvent.code is not implemented");
-        return try KeyboardEventImpl.get_code(instance);
+        return if (comptime @hasDecl(KeyboardEventImpl, "get_code")) try KeyboardEventImpl.get_code(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_code);
     }
 
     pub fn get_location(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_location) @compileError("KeyboardEventImpl declares no get_location: KeyboardEvent.location is not implemented");
-        return try KeyboardEventImpl.get_location(instance);
+        return if (comptime @hasDecl(KeyboardEventImpl, "get_location")) try KeyboardEventImpl.get_location(instance) else try @import("dom").direct_getter.value(u32, instance, direct_location);
     }
 
     pub fn get_ctrlKey(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_ctrlKey) @compileError("KeyboardEventImpl declares no get_ctrlKey: KeyboardEvent.ctrlKey is not implemented");
-        return try KeyboardEventImpl.get_ctrlKey(instance);
+        return if (comptime @hasDecl(KeyboardEventImpl, "get_ctrlKey")) try KeyboardEventImpl.get_ctrlKey(instance) else try @import("dom").direct_getter.value(bool, instance, direct_ctrlKey);
     }
 
     pub fn get_shiftKey(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_shiftKey) @compileError("KeyboardEventImpl declares no get_shiftKey: KeyboardEvent.shiftKey is not implemented");
-        return try KeyboardEventImpl.get_shiftKey(instance);
+        return if (comptime @hasDecl(KeyboardEventImpl, "get_shiftKey")) try KeyboardEventImpl.get_shiftKey(instance) else try @import("dom").direct_getter.value(bool, instance, direct_shiftKey);
     }
 
     pub fn get_altKey(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_altKey) @compileError("KeyboardEventImpl declares no get_altKey: KeyboardEvent.altKey is not implemented");
-        return try KeyboardEventImpl.get_altKey(instance);
+        return if (comptime @hasDecl(KeyboardEventImpl, "get_altKey")) try KeyboardEventImpl.get_altKey(instance) else try @import("dom").direct_getter.value(bool, instance, direct_altKey);
     }
 
     pub fn get_metaKey(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_metaKey) @compileError("KeyboardEventImpl declares no get_metaKey: KeyboardEvent.metaKey is not implemented");
-        return try KeyboardEventImpl.get_metaKey(instance);
+        return if (comptime @hasDecl(KeyboardEventImpl, "get_metaKey")) try KeyboardEventImpl.get_metaKey(instance) else try @import("dom").direct_getter.value(bool, instance, direct_metaKey);
     }
 
     pub fn get_repeat(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_repeat) @compileError("KeyboardEventImpl declares no get_repeat: KeyboardEvent.repeat is not implemented");
-        return try KeyboardEventImpl.get_repeat(instance);
+        return if (comptime @hasDecl(KeyboardEventImpl, "get_repeat")) try KeyboardEventImpl.get_repeat(instance) else try @import("dom").direct_getter.value(bool, instance, direct_repeat);
     }
 
     pub fn get_isComposing(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_isComposing) @compileError("KeyboardEventImpl declares no get_isComposing: KeyboardEvent.isComposing is not implemented");
-        return try KeyboardEventImpl.get_isComposing(instance);
+        return if (comptime @hasDecl(KeyboardEventImpl, "get_isComposing")) try KeyboardEventImpl.get_isComposing(instance) else try @import("dom").direct_getter.value(bool, instance, direct_isComposing);
     }
 
     pub fn get_charCode(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_charCode) @compileError("KeyboardEventImpl declares no get_charCode: KeyboardEvent.charCode is not implemented");
-        return try KeyboardEventImpl.get_charCode(instance);
+        return if (comptime @hasDecl(KeyboardEventImpl, "get_charCode")) try KeyboardEventImpl.get_charCode(instance) else try @import("dom").direct_getter.value(u32, instance, direct_charCode);
     }
 
     pub fn get_keyCode(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_keyCode) @compileError("KeyboardEventImpl declares no get_keyCode: KeyboardEvent.keyCode is not implemented");
-        return try KeyboardEventImpl.get_keyCode(instance);
+        return if (comptime @hasDecl(KeyboardEventImpl, "get_keyCode")) try KeyboardEventImpl.get_keyCode(instance) else try @import("dom").direct_getter.value(u32, instance, direct_keyCode);
     }
 
     pub fn call_getModifierState(instance: *runtime.Instance, keyArg: runtime.DOMString) anyerror!bool {
@@ -336,6 +325,20 @@ pub const KeyboardEvent = struct {
         return try KeyboardEventImpl.call_initKeyboardEvent(instance, typeArg, bubblesArg, cancelableArg, viewArg, keyArg, locationArg, ctrlKey, altKey, shiftKey, metaKey);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_key = KeyboardEventImpl.direct_key;
+    pub const direct_code = KeyboardEventImpl.direct_code;
+    pub const direct_location = KeyboardEventImpl.direct_location;
+    pub const direct_ctrlKey = KeyboardEventImpl.direct_ctrlKey;
+    pub const direct_shiftKey = KeyboardEventImpl.direct_shiftKey;
+    pub const direct_altKey = KeyboardEventImpl.direct_altKey;
+    pub const direct_metaKey = KeyboardEventImpl.direct_metaKey;
+    pub const direct_repeat = KeyboardEventImpl.direct_repeat;
+    pub const direct_isComposing = KeyboardEventImpl.direct_isComposing;
+    pub const direct_charCode = KeyboardEventImpl.direct_charCode;
+    pub const direct_keyCode = KeyboardEventImpl.direct_keyCode;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,
@@ -349,17 +352,17 @@ pub const KeyboardEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_key = @hasDecl(KeyboardEventImpl, "get_key"),
-        .get_code = @hasDecl(KeyboardEventImpl, "get_code"),
-        .get_location = @hasDecl(KeyboardEventImpl, "get_location"),
-        .get_ctrlKey = @hasDecl(KeyboardEventImpl, "get_ctrlKey"),
-        .get_shiftKey = @hasDecl(KeyboardEventImpl, "get_shiftKey"),
-        .get_altKey = @hasDecl(KeyboardEventImpl, "get_altKey"),
-        .get_metaKey = @hasDecl(KeyboardEventImpl, "get_metaKey"),
-        .get_repeat = @hasDecl(KeyboardEventImpl, "get_repeat"),
-        .get_isComposing = @hasDecl(KeyboardEventImpl, "get_isComposing"),
-        .get_charCode = @hasDecl(KeyboardEventImpl, "get_charCode"),
-        .get_keyCode = @hasDecl(KeyboardEventImpl, "get_keyCode"),
+        .get_key = true,
+        .get_code = true,
+        .get_location = true,
+        .get_ctrlKey = true,
+        .get_shiftKey = true,
+        .get_altKey = true,
+        .get_metaKey = true,
+        .get_repeat = true,
+        .get_isComposing = true,
+        .get_charCode = true,
+        .get_keyCode = true,
         .call_getModifierState = @hasDecl(KeyboardEventImpl, "call_getModifierState"),
         .call_initKeyboardEvent = @hasDecl(KeyboardEventImpl, "call_initKeyboardEvent"),
         .call_constructor = @hasDecl(KeyboardEventImpl, "call_constructor"),

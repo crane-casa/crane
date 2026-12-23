@@ -8,6 +8,7 @@ const std = @import("std");
 const clock = @import("clock");
 const loopback_listener = @import("loopback_listener");
 const LoopbackListener = loopback_listener.LoopbackListener;
+const RefusingPort = loopback_listener.RefusingPort;
 
 /// A fixture's accept loop, reduced: every connection is counted and
 /// closed - with a reset, so that thousands of rounds leave no TIME_WAIT to
@@ -105,4 +106,23 @@ test "accept hands over every connection until the listener stops" {
     loop.listener.close();
     // stop()'s own connection is not handed over.
     try std.testing.expectEqual(@as(u32, 3), loop.served.load(.monotonic));
+}
+
+test "a held port refuses connections, is in use, and is given to none of 200 listeners" {
+    const refusing = try RefusingPort.hold();
+    defer refusing.release();
+    const address: std.Io.net.IpAddress = .{ .ip4 = std.Io.net.Ip4Address.loopback(refusing.port()) };
+    try std.testing.expectError(error.ConnectionRefused, address.connect(std.testing.io, .{ .mode = .stream }));
+    // In use: the port of a server that has only stopped is free, and the kernel's to give away.
+    if (address.listen(std.testing.io, .{ .reuse_address = false })) |taken| {
+        var listener = taken;
+        listener.deinit(std.testing.io);
+        return error.HeldPortTaken;
+    } else |err| try std.testing.expectEqual(error.AddressInUse, err);
+    for (0..200) |_| {
+        var listener = try LoopbackListener.open(.{});
+        defer listener.close();
+        try std.testing.expect(listener.port() != refusing.port());
+    }
+    try std.testing.expectError(error.ConnectionRefused, address.connect(std.testing.io, .{ .mode = .stream }));
 }

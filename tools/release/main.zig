@@ -1606,6 +1606,14 @@ fn buildTarget(c: *Context, t: targets.Target, repo: []const u8, tag: []const u8
         try c.exec(repo, argv.items);
     }
 
+    // What was built is the release build, by its own modes file.
+    const modes_path = try std.fs.path.join(a, &.{ zig_out, "bin", try std.fmt.allocPrint(a, "{s}.modes", .{channel.binaryName()}) });
+    const modes = try Io.Dir.cwd().readFileAlloc(io, modes_path, a, .limited(1 << 16));
+    if (targets.modesProblem(modes)) |problem| {
+        c.log.line("{s}: {s}: {s}: {s}", .{ t.name, modes_path, problem, std.mem.trim(u8, modes, "\n") });
+        return error.NotTheReleaseBuild;
+    }
+
     // The shipped program carries no debug information (queue 268,
     // [ruling infra1-6] Q3): it goes to the symbols asset, and to Sentry.
     try stripBinary(c, t, zig_out, channel);

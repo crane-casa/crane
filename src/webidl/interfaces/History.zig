@@ -182,8 +182,7 @@ pub const History = struct {
     }
 
     pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_length) @compileError("HistoryImpl declares no get_length: History.length is not implemented");
-        return try HistoryImpl.get_length(instance);
+        return if (comptime @hasDecl(HistoryImpl, "get_length")) try HistoryImpl.get_length(instance) else try @import("dom").direct_getter.value(u32, instance, direct_length);
     }
 
     pub fn get_scrollRestoration(instance: *runtime.Instance) anyerror!ScrollRestoration {
@@ -229,12 +228,16 @@ pub const History = struct {
         return try HistoryImpl.call_back(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_length = HistoryImpl.direct_length;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_length = @hasDecl(HistoryImpl, "get_length"),
+        .get_length = true,
         .get_scrollRestoration = @hasDecl(HistoryImpl, "get_scrollRestoration"),
         .set_scrollRestoration = @hasDecl(HistoryImpl, "set_scrollRestoration"),
         .get_state = @hasDecl(HistoryImpl, "get_state"),

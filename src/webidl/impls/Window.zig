@@ -600,23 +600,23 @@ fn settingsOriginRecord(instance: *runtime.Instance) ?*@import("dom").origin_rec
     return @import("dom").document_origin.record(document);
 }
 
-/// Mixed Content 4.3: any authenticated embedding document prohibits
+/// Mixed Content 4.3: any embedding document of an https origin prohibits
 /// mixed content, even when this document's own origin is opaque.
 fn settingsProhibitsMixedSecurityContexts(instance: *runtime.Instance) error{OutOfMemory}!bool {
     const internal = getInternal(instance) orelse return false;
     const mixed = @import("fetch").mixed_content;
     // 1. Check this environment settings object's origin.
-    if (try mixed.isOriginAuthenticated(instance.ctx.allocator, effectiveOrigin(instance, internal))) return true;
+    if (mixed.originRestrictsMixedContent(effectiveOrigin(instance, internal))) return true;
     // Deviation, stated (golden rule 2): an origin made opaque by the
     // document's sandboxed origin browsing context flag is judged by its
     // precursor, the tuple origin of the document's URL, as Blink does
     // (MixedContentChecker::IsMixedContent asks
-    // GetOriginOrPrecursorOriginIfOpaque). The text's opaque origin is never
-    // potentially trustworthy, which would let an https page under a CSP
+    // GetOriginOrPrecursorOriginIfOpaque). The text's opaque origin restricts
+    // nothing, which would let an https page under a CSP
     // sandbox load http subresources; Chrome 154, Firefox 157 and Safari 27
     // each pass mixed-content/csp.https.window.html 3/3 (aligned wpt.fyi
     // revision cc74d2669f), whose top-level page is exactly that.
-    if (try sandboxedPrecursorIsAuthenticated(internal)) return true;
+    if (try sandboxedPrecursorRestricts(internal)) return true;
     // 2.2.1. Check each ancestor navigable's active document origin. This is not
     // isSecureContext: one authenticated ancestor is sufficient.
     const navigable = navigableOf(instance, internal) orelse return false;
@@ -631,7 +631,7 @@ fn settingsProhibitsMixedSecurityContexts(instance: *runtime.Instance) error{Out
             else => return true,
         };
         defer global.ctx.allocator.free(ancestor_origin);
-        if (try mixed.isOriginAuthenticated(instance.ctx.allocator, ancestor_origin)) return true;
+        if (mixed.originRestrictsMixedContent(ancestor_origin)) return true;
     }
     // 3. Does not restrict mixed security contexts.
     return false;
@@ -639,9 +639,9 @@ fn settingsProhibitsMixedSecurityContexts(instance: *runtime.Instance) error{Out
 
 /// Whether the window's document is sandboxed into an opaque origin (its
 /// active sandboxing flag set has the sandboxed origin browsing context flag)
-/// and its URL's origin - the opaque origin's precursor - is potentially
-/// trustworthy.
-fn sandboxedPrecursorIsAuthenticated(internal: *InternalState) error{OutOfMemory}!bool {
+/// and its URL's origin - the opaque origin's precursor - restricts mixed
+/// content.
+fn sandboxedPrecursorRestricts(internal: *InternalState) error{OutOfMemory}!bool {
     const document = internal.document orelse return false;
     if (!@import("dom").document_scripts.activeSandboxingFlags(document).origin) return false;
     const url = interfaces.Document.get_URL(document) catch return false;
@@ -650,7 +650,7 @@ fn sandboxedPrecursorIsAuthenticated(internal: *InternalState) error{OutOfMemory
     // An unreadable precursor must not authorize a downgrade.
     const precursor = @import("fetch").internal.origins.serializedOriginOf(allocator, url) catch return true;
     defer allocator.free(precursor);
-    return @import("fetch").mixed_content.isOriginAuthenticated(allocator, precursor);
+    return @import("fetch").mixed_content.originRestrictsMixedContent(precursor);
 }
 
 /// The user agent's cookie jar, which a window reaches through its browsing
@@ -1538,6 +1538,20 @@ pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return try runtime.DOMString.initDupe(instance.ctx.allocator, navigable.target_name);
 }
 
+// The direct members of a Window (codegen direct_members.zig): what the getter beside each says, for a script of the Window's own
+// realm. A Window that was torn down is the getter's.
+
+/// This Window and its state, for a direct member.
+fn ownWindow(window: *const runtime.Instance) error{AskGeneric}!struct { *runtime.Instance, *InternalState } {
+    const instance = @constCast(window);
+    return .{ instance, getInternal(instance) orelse return error.AskGeneric };
+}
+
+pub fn direct_name(window: *const runtime.Instance) error{AskGeneric}![]const u8 {
+    const instance, const internal = try ownWindow(window);
+    return (navigableOf(instance, internal) orelse return "").target_name;
+}
+
 /// Getter for location
 /// Per spec: Returns the Location object for this window.
 pub fn get_location(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -2116,6 +2130,20 @@ pub fn get_innerWidth(instance: *runtime.Instance) anyerror!i32 {
     return childViewport(instance, internal)[0];
 }
 
+/// A frame's own is its container's box, which may have to be laid out: the getter's.
+fn ownTopLevelSize(window: *const runtime.Instance) error{AskGeneric}![2]i32 {
+    const instance, const internal = try ownWindow(window);
+    return if (internal.browsing_context.parent == null) topLevelSize(instance, internal) else error.AskGeneric;
+}
+
+pub fn direct_innerWidth(window: *const runtime.Instance) error{AskGeneric}!i32 {
+    return (try ownTopLevelSize(window))[0];
+}
+
+pub fn direct_innerHeight(window: *const runtime.Instance) error{AskGeneric}!i32 {
+    return (try ownTopLevelSize(window))[1];
+}
+
 /// A top-level Window's viewport size, innerWidth and innerHeight: its
 /// traversable's viewport (`topLevelViewport`), else the default it was made
 /// with - what `childViewport` answers a Window with no container - with no
@@ -2311,6 +2339,23 @@ fn setViewportScroll(internal: *InternalState, x: f64, y: f64) bool {
     return x != old[0] or y != old[1];
 }
 
+/// It lays nothing out (html.layout_reads.viewportScrollPosition).
+fn ownScroll(window: *const runtime.Instance) error{AskGeneric}![2]f64 {
+    _, const internal = try ownWindow(window);
+    return viewportScroll(internal);
+}
+
+pub fn direct_scrollX(window: *const runtime.Instance) error{AskGeneric}!f64 {
+    return (try ownScroll(window))[0];
+}
+
+pub fn direct_scrollY(window: *const runtime.Instance) error{AskGeneric}!f64 {
+    return (try ownScroll(window))[1];
+}
+
+pub const direct_pageXOffset = direct_scrollX;
+pub const direct_pageYOffset = direct_scrollY;
+
 /// Getter for pageXOffset - Same as scrollX
 /// Per spec: Legacy alias for scrollX.
 pub fn get_pageXOffset(instance: *runtime.Instance) anyerror!f64 {
@@ -2405,6 +2450,35 @@ pub fn get_outerHeight(instance: *runtime.Instance) anyerror!i32 {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     if (tabWindowRect(internal)) |rect| return rect.height;
     return internal.outer_height;
+}
+
+fn ownWindowRect(window: *const runtime.Instance) error{AskGeneric}!html_core.window.browsing_context.WindowRect {
+    _, const internal = try ownWindow(window);
+    return currentWindowRect(internal);
+}
+
+pub fn direct_outerWidth(window: *const runtime.Instance) error{AskGeneric}!i32 {
+    return (try ownWindowRect(window)).width;
+}
+
+pub fn direct_outerHeight(window: *const runtime.Instance) error{AskGeneric}!i32 {
+    return (try ownWindowRect(window)).height;
+}
+
+pub fn direct_screenX(window: *const runtime.Instance) error{AskGeneric}!i32 {
+    return (try ownWindowRect(window)).x;
+}
+
+pub fn direct_screenY(window: *const runtime.Instance) error{AskGeneric}!i32 {
+    return (try ownWindowRect(window)).y;
+}
+
+pub const direct_screenLeft = direct_screenX;
+pub const direct_screenTop = direct_screenY;
+
+pub fn direct_devicePixelRatio(window: *const runtime.Instance) error{AskGeneric}!f64 {
+    const instance, _ = try ownWindow(window);
+    return @import("html").screen_info.ofWindow(instance).device_pixel_ratio;
 }
 
 /// Getter for devicePixelRatio
@@ -3144,6 +3218,11 @@ pub fn call_showDirectoryPicker(instance: *runtime.Instance, options: webidl.Opt
 pub fn call_matchMedia(instance: *runtime.Instance, query: typedefs.CSSOMString) anyerror!*runtime.Instance {
     const document = try interfaces.Window.get_document(instance);
     return interfaces.MediaQueryList.initWith(instance.ctx.allocator, instance.ctx, .{ .media_document = document, .media_query = query.asSlice() });
+}
+
+/// `matchMedia(query)`, a direct member that makes its answer (codegen direct_members.zig): the steps run no script.
+pub fn direct_matchMedia(window: *const runtime.Instance, query: *@import("dom").CallText) error{AskGeneric}!*runtime.Instance {
+    return call_matchMedia(@constCast(window), .initInterned(query.bytes())) catch error.AskGeneric;
 }
 
 /// Operation: scroll(options)

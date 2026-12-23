@@ -671,6 +671,8 @@ pub const Contents = struct {
     /// it (`eachNamed`): what a style walk's paths read
     /// (match_sharing.Mentions).
     naming: std.ArrayList(u32) = .empty,
+    /// Whether one of them names the style attribute.
+    names_style: bool = false,
     conditions: std.ArrayList(Condition) = .empty,
     /// The sheet's layer names, as dotted paths (anonymous layers get a
     /// name no author can write), in order of first declaration.
@@ -1407,7 +1409,10 @@ const Compiler = struct {
                 .ancestor_hashes = .ofComplex(complex),
             });
             if (self.starting) self.contents.starting_rules = true;
-            if (namesAny(complex)) try self.contents.naming.append(a, index);
+            if (namesAny(complex)) {
+                try self.contents.naming.append(a, index);
+                if (namesStyleAttribute(complex)) self.contents.names_style = true;
+            }
             try self.bucket(index, complex);
         }
     }
@@ -1691,6 +1696,16 @@ fn eachNamedIn(compound: *const selector.CompoundSelector, context: anytype, com
         if (list) |selectors| for (selectors.selectors) |*complex| if (!try eachNamed(complex, context, take)) return false;
     }
     return true;
+}
+
+/// Whether `complex` names the style attribute anywhere in it.
+fn namesStyleAttribute(complex: *const selector.ComplexSelector) bool {
+    const Other = struct {
+        fn take(_: void, named: Named) Allocator.Error!bool {
+            return named != .attribute or !std.mem.eql(u8, named.attribute, "style");
+        }
+    };
+    return !(eachNamed(complex, {}, Other.take) catch |err| invariant.unexpected(err, @src()));
 }
 
 fn namesAny(complex: *const selector.ComplexSelector) bool {

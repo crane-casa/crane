@@ -75,7 +75,7 @@ const xlink_namespace = "http://www.w3.org/1999/xlink";
 /// element follows its hyperlink as HTML's a does (HTML 4.6.4): with no URL
 /// to follow, neither an href nor an xlink:href attribute, nothing;
 /// otherwise follow the hyperlink (dom.navigables).
-fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance) void {
+fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
     const has_href = interfaces.Element.call_hasAttribute(target, runtime.DOMString.initInterned("href")) catch false;
     const has_xlink_href = interfaces.Element.call_hasAttributeNS(target, runtime.DOMString.initInterned(xlink_namespace), runtime.DOMString.initInterned("href")) catch false;
     if (!has_href and !has_xlink_href) return;

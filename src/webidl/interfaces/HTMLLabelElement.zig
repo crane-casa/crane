@@ -391,6 +391,8 @@ pub const HTMLLabelElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "for" });
     }
 
+    pub const direct_htmlFor = if (@hasDecl(HTMLLabelElementImpl, "direct_htmlFor")) HTMLLabelElementImpl.direct_htmlFor else if (@hasDecl(HTMLLabelElementImpl, "get_htmlFor")) {} else reflection.Direct(runtime.DOMString, .{ .name = "for" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect="for"]
     pub fn set_htmlFor(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -405,6 +407,10 @@ pub const HTMLLabelElement = struct {
         if (comptime !implemented.get_control) @compileError("HTMLLabelElementImpl declares no get_control: HTMLLabelElement.control is not implemented");
         return try HTMLLabelElementImpl.get_control(instance);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_htmlFor = reflection.directSetter(runtime.DOMString, .{ .name = "for" }, @hasDecl(HTMLLabelElementImpl, "set_htmlFor"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

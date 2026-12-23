@@ -437,88 +437,139 @@ pub const DOMMatrixReadOnly = struct {
     }
 
     pub fn get_m11(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m11) @compileError("DOMMatrixReadOnlyImpl declares no get_m11: DOMMatrixReadOnly.m11 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m11(instance);
+        return instance.getState(State).own.m11;
+    }
+
+    pub inline fn direct_m11(state: *const State) f64 {
+        return state.own.m11;
     }
 
     pub fn get_m12(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m12) @compileError("DOMMatrixReadOnlyImpl declares no get_m12: DOMMatrixReadOnly.m12 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m12(instance);
+        return instance.getState(State).own.m12;
+    }
+
+    pub inline fn direct_m12(state: *const State) f64 {
+        return state.own.m12;
     }
 
     pub fn get_m13(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m13) @compileError("DOMMatrixReadOnlyImpl declares no get_m13: DOMMatrixReadOnly.m13 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m13(instance);
+        return instance.getState(State).own.m13;
+    }
+
+    pub inline fn direct_m13(state: *const State) f64 {
+        return state.own.m13;
     }
 
     pub fn get_m14(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m14) @compileError("DOMMatrixReadOnlyImpl declares no get_m14: DOMMatrixReadOnly.m14 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m14(instance);
+        return instance.getState(State).own.m14;
+    }
+
+    pub inline fn direct_m14(state: *const State) f64 {
+        return state.own.m14;
     }
 
     pub fn get_m21(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m21) @compileError("DOMMatrixReadOnlyImpl declares no get_m21: DOMMatrixReadOnly.m21 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m21(instance);
+        return instance.getState(State).own.m21;
+    }
+
+    pub inline fn direct_m21(state: *const State) f64 {
+        return state.own.m21;
     }
 
     pub fn get_m22(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m22) @compileError("DOMMatrixReadOnlyImpl declares no get_m22: DOMMatrixReadOnly.m22 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m22(instance);
+        return instance.getState(State).own.m22;
+    }
+
+    pub inline fn direct_m22(state: *const State) f64 {
+        return state.own.m22;
     }
 
     pub fn get_m23(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m23) @compileError("DOMMatrixReadOnlyImpl declares no get_m23: DOMMatrixReadOnly.m23 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m23(instance);
+        return instance.getState(State).own.m23;
+    }
+
+    pub inline fn direct_m23(state: *const State) f64 {
+        return state.own.m23;
     }
 
     pub fn get_m24(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m24) @compileError("DOMMatrixReadOnlyImpl declares no get_m24: DOMMatrixReadOnly.m24 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m24(instance);
+        return instance.getState(State).own.m24;
+    }
+
+    pub inline fn direct_m24(state: *const State) f64 {
+        return state.own.m24;
     }
 
     pub fn get_m31(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m31) @compileError("DOMMatrixReadOnlyImpl declares no get_m31: DOMMatrixReadOnly.m31 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m31(instance);
+        return instance.getState(State).own.m31;
+    }
+
+    pub inline fn direct_m31(state: *const State) f64 {
+        return state.own.m31;
     }
 
     pub fn get_m32(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m32) @compileError("DOMMatrixReadOnlyImpl declares no get_m32: DOMMatrixReadOnly.m32 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m32(instance);
+        return instance.getState(State).own.m32;
+    }
+
+    pub inline fn direct_m32(state: *const State) f64 {
+        return state.own.m32;
     }
 
     pub fn get_m33(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m33) @compileError("DOMMatrixReadOnlyImpl declares no get_m33: DOMMatrixReadOnly.m33 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m33(instance);
+        return instance.getState(State).own.m33;
+    }
+
+    pub inline fn direct_m33(state: *const State) f64 {
+        return state.own.m33;
     }
 
     pub fn get_m34(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m34) @compileError("DOMMatrixReadOnlyImpl declares no get_m34: DOMMatrixReadOnly.m34 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m34(instance);
+        return instance.getState(State).own.m34;
+    }
+
+    pub inline fn direct_m34(state: *const State) f64 {
+        return state.own.m34;
     }
 
     pub fn get_m41(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m41) @compileError("DOMMatrixReadOnlyImpl declares no get_m41: DOMMatrixReadOnly.m41 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m41(instance);
+        return instance.getState(State).own.m41;
+    }
+
+    pub inline fn direct_m41(state: *const State) f64 {
+        return state.own.m41;
     }
 
     pub fn get_m42(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m42) @compileError("DOMMatrixReadOnlyImpl declares no get_m42: DOMMatrixReadOnly.m42 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m42(instance);
+        return instance.getState(State).own.m42;
+    }
+
+    pub inline fn direct_m42(state: *const State) f64 {
+        return state.own.m42;
     }
 
     pub fn get_m43(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m43) @compileError("DOMMatrixReadOnlyImpl declares no get_m43: DOMMatrixReadOnly.m43 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m43(instance);
+        return instance.getState(State).own.m43;
+    }
+
+    pub inline fn direct_m43(state: *const State) f64 {
+        return state.own.m43;
     }
 
     pub fn get_m44(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_m44) @compileError("DOMMatrixReadOnlyImpl declares no get_m44: DOMMatrixReadOnly.m44 is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_m44(instance);
+        return instance.getState(State).own.m44;
+    }
+
+    pub inline fn direct_m44(state: *const State) f64 {
+        return state.own.m44;
     }
 
     pub fn get_is2D(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_is2D) @compileError("DOMMatrixReadOnlyImpl declares no get_is2D: DOMMatrixReadOnly.is2D is not implemented");
-        return try DOMMatrixReadOnlyImpl.get_is2D(instance);
+        return instance.getState(State).own.is2D;
+    }
+
+    pub inline fn direct_is2D(state: *const State) bool {
+        return state.own.is2D;
     }
 
     pub fn get_isIdentity(instance: *runtime.Instance) anyerror!bool {
@@ -721,23 +772,23 @@ pub const DOMMatrixReadOnly = struct {
         .get_d = @hasDecl(DOMMatrixReadOnlyImpl, "get_d"),
         .get_e = @hasDecl(DOMMatrixReadOnlyImpl, "get_e"),
         .get_f = @hasDecl(DOMMatrixReadOnlyImpl, "get_f"),
-        .get_m11 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m11"),
-        .get_m12 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m12"),
-        .get_m13 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m13"),
-        .get_m14 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m14"),
-        .get_m21 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m21"),
-        .get_m22 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m22"),
-        .get_m23 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m23"),
-        .get_m24 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m24"),
-        .get_m31 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m31"),
-        .get_m32 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m32"),
-        .get_m33 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m33"),
-        .get_m34 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m34"),
-        .get_m41 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m41"),
-        .get_m42 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m42"),
-        .get_m43 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m43"),
-        .get_m44 = @hasDecl(DOMMatrixReadOnlyImpl, "get_m44"),
-        .get_is2D = @hasDecl(DOMMatrixReadOnlyImpl, "get_is2D"),
+        .get_m11 = true,
+        .get_m12 = true,
+        .get_m13 = true,
+        .get_m14 = true,
+        .get_m21 = true,
+        .get_m22 = true,
+        .get_m23 = true,
+        .get_m24 = true,
+        .get_m31 = true,
+        .get_m32 = true,
+        .get_m33 = true,
+        .get_m34 = true,
+        .get_m41 = true,
+        .get_m42 = true,
+        .get_m43 = true,
+        .get_m44 = true,
+        .get_is2D = true,
         .get_isIdentity = @hasDecl(DOMMatrixReadOnlyImpl, "get_isIdentity"),
         .call_rotate = @hasDecl(DOMMatrixReadOnlyImpl, "call_rotate"),
         .call_flipX = @hasDecl(DOMMatrixReadOnlyImpl, "call_flipX"),

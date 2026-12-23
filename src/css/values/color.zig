@@ -249,43 +249,7 @@ pub const ColorParser = struct {
 
     /// Parse hex digits (without # prefix).
     fn parseHexDigits(hex: []const u8) ColorParseError!Color {
-        switch (hex.len) {
-            // #rgb
-            3 => {
-                const r = parseHexPair(&[_]u8{ hex[0], hex[0] }) catch return ColorParseError.InvalidColor;
-                const g = parseHexPair(&[_]u8{ hex[1], hex[1] }) catch return ColorParseError.InvalidColor;
-                const b = parseHexPair(&[_]u8{ hex[2], hex[2] }) catch return ColorParseError.InvalidColor;
-                return Color.rgb(r, g, b);
-            },
-            // #rgba
-            4 => {
-                const r = parseHexPair(&[_]u8{ hex[0], hex[0] }) catch return ColorParseError.InvalidColor;
-                const g = parseHexPair(&[_]u8{ hex[1], hex[1] }) catch return ColorParseError.InvalidColor;
-                const b = parseHexPair(&[_]u8{ hex[2], hex[2] }) catch return ColorParseError.InvalidColor;
-                const a_int = parseHexPair(&[_]u8{ hex[3], hex[3] }) catch return ColorParseError.InvalidColor;
-                return Color.rgba(r, g, b, @as(f32, @floatFromInt(a_int)) / 255.0);
-            },
-            // #rrggbb
-            6 => {
-                const r = parseHexPair(hex[0..2]) catch return ColorParseError.InvalidColor;
-                const g = parseHexPair(hex[2..4]) catch return ColorParseError.InvalidColor;
-                const b = parseHexPair(hex[4..6]) catch return ColorParseError.InvalidColor;
-                return Color.rgb(r, g, b);
-            },
-            // #rrggbbaa
-            8 => {
-                const r = parseHexPair(hex[0..2]) catch return ColorParseError.InvalidColor;
-                const g = parseHexPair(hex[2..4]) catch return ColorParseError.InvalidColor;
-                const b = parseHexPair(hex[4..6]) catch return ColorParseError.InvalidColor;
-                const a_int = parseHexPair(hex[6..8]) catch return ColorParseError.InvalidColor;
-                return Color.rgba(r, g, b, @as(f32, @floatFromInt(a_int)) / 255.0);
-            },
-            else => return ColorParseError.InvalidColor,
-        }
-    }
-
-    fn parseHexPair(hex: *const [2]u8) !u8 {
-        return std.fmt.parseInt(u8, hex, 16);
+        return ofHexDigits(hex) orelse ColorParseError.InvalidColor;
     }
 
     const Function = enum { rgb, hsl, hwb, lab, lch, oklab, oklch, color };
@@ -773,19 +737,56 @@ const named_colors = std.StaticStringMap(u32).initComptime(.{
     .{ "yellowgreen", 0x9acd32 },
 });
 
-fn getNamedColor(name: []const u8) ?Color {
+/// The color of a <hex-color>'s digits (CSS Color 4 5.2), what follows its `#`:
+/// three or four, each for two of the same, or six or eight. Null for any other
+/// text.
+pub fn ofHexDigits(digits: []const u8) ?Color {
+    const short = switch (digits.len) {
+        3, 4 => true,
+        6, 8 => false,
+        else => return null,
+    };
+    var bytes: u32 = 0;
+    for (digits) |c| {
+        const digit: u32 = switch (c) {
+            '0'...'9' => c - '0',
+            'a'...'f' => c - 'a' + 10,
+            'A'...'F' => c - 'A' + 10,
+            else => return null,
+        };
+        bytes = if (short) bytes << 8 | digit * 0x11 else bytes << 4 | digit;
+    }
+    if (digits.len == 3 or digits.len == 6) return colorFromHex(bytes);
+    const alpha: u8 = @truncate(bytes);
+    return Color.rgba(@truncate(bytes >> 24), @truncate(bytes >> 16), @truncate(bytes >> 8), @as(f32, @floatFromInt(alpha)) / 255.0);
+}
+
+/// Every <named-color> keyword but `transparent`, by its index
+/// (`namedColorIndex`).
+pub const named_color_names: []const []const u8 = named_colors.keys();
+
+/// The place of the <named-color> `name` in `named_color_names`, ASCII
+/// case-insensitively; null for `transparent`, and for any other word.
+pub fn namedColorIndex(name: []const u8) ?usize {
     if (name.len > 20) return null;
-    if (std.ascii.eqlIgnoreCase(name, "transparent")) return Color.transparent;
     // Most declarations already use lowercase. Preserve one complete table,
     // but avoid copying and case-folding a keyword that it already matches.
-    if (named_colors.get(name)) |rgb| return colorFromHex(rgb);
+    if (named_colors.getIndex(name)) |index| return index;
     for (name) |char| {
         if (std.ascii.isUpper(char)) break;
     } else return null;
     var lower: [20]u8 = undefined;
-    const key = std.ascii.lowerString(lower[0..name.len], name);
-    const rgb = named_colors.get(key) orelse return null;
-    return colorFromHex(rgb);
+    return named_colors.getIndex(std.ascii.lowerString(lower[0..name.len], name));
+}
+
+/// The color of the keyword at `index` of `named_color_names`.
+pub fn namedColorAt(index: usize) Color {
+    return colorFromHex(named_colors.values()[index]);
+}
+
+fn getNamedColor(name: []const u8) ?Color {
+    if (std.ascii.eqlIgnoreCase(name, "transparent")) return Color.transparent;
+    return namedColorAt(namedColorIndex(name) orelse return null);
 }
 
 fn colorFromHex(rgb: u32) Color {

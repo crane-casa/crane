@@ -80,7 +80,7 @@ test "Item 4: JointHistory.navigationEntries keeps current index on preceding st
     try h.commitDocument(top, "http://a.test/b", null, "http://a.test", .push);
 
     // Frame attaches at step 1, then pushes /c at step 2
-    try h.addChildInitialEntry(frame, top, "http://a.test/frame-init", null, "http://a.test");
+    try h.addChildInitialEntry(frame, top, "http://a.test/frame-init", null, "http://a.test", .{});
     try h.commitDocument(frame, "http://a.test/c", null, "http://a.test", .push);
 
     try testing.expectEqual(@as(usize, 3), h.lengthAndIndex().length);

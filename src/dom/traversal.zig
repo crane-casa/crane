@@ -12,6 +12,14 @@ const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 
 const runtime = @import("runtime");
+const NodeBase = @import("node_base.zig").NodeBase;
+
+/// DOM 6 "filter", steps 2 and 3, of a traverser whose whatToShow is `what_to_show`: "Let n be node's nodeType attribute value
+/// - 1. If the nth bit (where 0 is the least significant bit) of traverser's whatToShow is not set, then return FILTER_SKIP."
+/// Whether it goes on, which with no filter is FILTER_ACCEPT (step 4).
+pub inline fn shows(what_to_show: u32, node: *const NodeBase) bool {
+    return what_to_show >> @intCast(node.node_type - 1) & 1 != 0;
+}
 
 /// What the NodeIterator impl supplies: steps 2-5 of createNodeIterator() -
 /// root and reference set to root, pointer before reference true, whatToShow

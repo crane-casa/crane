@@ -229,9 +229,22 @@ pub const ReadPathCounts = struct {
     /// GitHub #621: the members answered from the node alone, with no
     /// DOM-algorithm bracket (direct_members.zig).
     direct_member_calls: DebugCount = debug_zero,
+    /// GitHub #621: the direct members that asked what kind of object their
+    /// receiver is, because V8 had not checked it before it called
+    /// (direct_members.zig Receiver.any).
+    receiver_type_checks: DebugCount = debug_zero,
+    /// GitHub #621: of the direct members' calls, the ones V8's optimized code
+    /// made with no callback (direct_members.fastOf).
+    fast_member_calls: DebugCount = debug_zero,
+    /// GitHub #650: how often a member that makes an element asked what its
+    /// frame's words come to (direct_members.zig tryAnswerMade): the node and
+    /// the table of the receiver, the tag of the name.
+    maker_lookups: DebugCount = debug_zero,
     /// GitHub #653: those of them that wrote: the change of one attribute that
     /// nothing is told of.
     direct_writes: DebugCount = debug_zero,
+    /// Those of the direct members' calls that made a node (`tryAnswerMade`; GitHub #758).
+    direct_makes: DebugCount = debug_zero,
     /// GitHub #621: the reads of a named property the object said it has not
     /// (named_members.zig), and the property names read out of V8 for the
     /// table the next read finds them in (string_caches.zig propertyText).
@@ -251,6 +264,9 @@ pub const ReadPathCounts = struct {
     /// node has, and the objects made for one (held_objects.returnedKept).
     kept_reads: DebugCount = debug_zero,
     kept_objects_made: DebugCount = debug_zero,
+    /// GitHub #766: the CSS properties set through a kept object with a String
+    /// the argument table had or took (interface.keptCssPropertySetter).
+    kept_property_writes: DebugCount = debug_zero,
     /// GitHub #621: String arguments read from, and results answered with,
     /// what an earlier call kept (string_caches.zig).
     argument_string_hits: DebugCount = debug_zero,
@@ -260,6 +276,9 @@ pub const ReadPathCounts = struct {
     /// (binding_plumbing.receiverOf, conversions.quickArgument).
     receiver_api_reads: DebugCount = debug_zero,
     argument_api_reads: DebugCount = debug_zero,
+    /// GitHub #621: the iterator objects whose fields a step asked the C++ API
+    /// for (iterator_objects.zig).
+    iterator_api_reads: DebugCount = debug_zero,
     /// GitHub #621: callback arguments read where the call's frame keeps them
     /// (interface.zig frameCallback), and the callbacks kept as a script
     /// function of their own realm, with no walk of the stack for the
@@ -315,6 +334,13 @@ pub const ReadPathCounts = struct {
     /// microtasks made in V8 for them, one for each run (MicrotaskQueueState).
     host_microtasks: DebugCount = debug_zero,
     host_microtask_runs: DebugCount = debug_zero,
+    /// GitHub #650: how often V8 was asked for the incumbent realm
+    /// (context_manager.incumbentRealm), a walk of the stack each time.
+    incumbent_realm_asks: DebugCount = debug_zero,
+    /// GitHub #650: the dead wrappers of objects that are no nodes a
+    /// collection told their caches of one at a time (wrapper_cache.zig
+    /// `dropped`).
+    lone_wrapper_deaths: DebugCount = debug_zero,
 
     /// Round 3's and 4's counters are nothing outside Debug ([ruling evt657-11]):
     /// every count of them is under a comptime `builtin.mode == .debug`.
@@ -774,7 +800,7 @@ pub fn recordOf(isolate: *ffi.Isolate) ?*AgentRecord {
 /// registry under its lock anywhere else (lane tpc; the integrator's
 /// design (B), 5:17 PM ET: the realm's own answer for html and the DOM is
 /// runtime.ContextData.host_state, a field read).
-pub fn callbackRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
+pub inline fn callbackRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
     return fastRecordOf(isolate) orelse recordOf(isolate);
 }
 
@@ -988,8 +1014,8 @@ pub fn agentClusterOf(isolate: *ffi.Isolate, realm: Context) u64 {
 /// is (Long Animation Frames 4.1): `function` is the callback about to run,
 /// BORROWED for the call, in its associated realm `relevant` (null - a realm
 /// the context manager does not host - is no settings object: nothing to
-/// record). One load and a branch for an agent without the hook.
-pub fn recordTimingInfoForUserCallback(isolate: *ffi.Isolate, relevant: ?Context, identifier: []const u8, function: *ffi.Value) void {
+/// record). One load and a branch for an agent without the hook, in line.
+pub inline fn recordTimingInfoForUserCallback(isolate: *ffi.Isolate, relevant: ?Context, identifier: []const u8, function: *ffi.Value) void {
     const realm = relevant orelse return;
     const record = callbackRecordOf(isolate) orelse return;
     const hook = record.hooks.recordTimingInfoForUserCallback orelse return;
@@ -1957,6 +1983,19 @@ pub const MicrotaskQueueState = struct {
         return if (queued.starts_run) null else queued;
     }
 
+    /// A host microtask of this queue is over: a safe point of the agent's, as
+    /// a binding's return into the promise job is that the same checkpoint may
+    /// run next (DeferredTeardown.returnToScript). No native frame holds what
+    /// the microtask made: its own are gone, and those below the checkpoint
+    /// were there before it. Host microtasks that follow one another - an
+    /// observer's records, functions that queue each other - have no promise
+    /// job between them, and what each dropped waited for the last of them
+    /// (GitHub #874).
+    inline fn microtaskOver(self: *const MicrotaskQueueState) void {
+        const record = self.record orelse return;
+        if (record.deferred_teardown) |teardown| teardown.returnToScript();
+    }
+
     /// `queued` out of the list it is in.
     fn remove(self: *MicrotaskQueueState, queued: *QueuedMicrotask) void {
         (if (queued.discarded) &self.discarded else &self.waiting).remove(&queued.link);
@@ -2233,6 +2272,7 @@ fn runHostMicrotasks(raw: ?*anyopaque) callconv(.c) void {
     // V8 runs its microtasks in the order the list has them.
     invariant.assert(queue.waiting.first == &first.link, @src());
     runQueued(first);
+    queue.microtaskOver();
     if (queue.nextOfRun() != null) ffi.v8_Isolate_RunHostMicrotasks(&runNextOfRun, queue);
 }
 
@@ -2241,6 +2281,7 @@ fn runHostMicrotasks(raw: ?*anyopaque) callconv(.c) void {
 fn runNextOfRun(raw: ?*anyopaque) callconv(.c) bool {
     const queue: *MicrotaskQueueState = @ptrCast(@alignCast(raw orelse return false));
     runQueued(queue.nextOfRun() orelse return false);
+    queue.microtaskOver();
     return queue.nextOfRun() != null;
 }
 
@@ -2419,7 +2460,10 @@ pub fn enqueueRealmMicrotask(realm: Context, steps: *const engine.PromiseReactio
 /// not a script's or not `realm`'s (V8's to say, in the one call), a realm of
 /// a Browser with isolated worlds (invokeDirect's reason), one with no
 /// finalizer list or whose end began, another thread's agent.
-pub fn enqueueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
+///
+/// In line in queueMicrotask(), its one caller (protocol_callbacks.zig, "The
+/// short ways into V8").
+pub inline fn enqueueFunctionMicrotask(realm: Context, comptime host: engine.FunctionMicrotask, callback: engine.BorrowedCallbackFunction) Error!bool {
     const function = support.handleOf(callback.function) orelse return false;
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(realm.agent orelse return false));
     const record = fastRecordOf(isolate) orelse return false;
@@ -2640,6 +2684,8 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             if (@import("isolate_templates.zig").getTemplateStorage(entered.isolate)) |storage| {
                 if (storage.strings) |strings| strings.forgetResults();
             }
+            // And the storage its realms keep for their next objects.
+            if (deferredTeardownOf(entered.isolate)) |queue| queue.dead_objects.letGo();
             // This collection takes the page a navigation left, too: what
             // that navigation owed is paid (navigation_collection.zig).
             _ = ffi.v8_Isolate_TakeNavigationCollectionOwed(entered.isolate);

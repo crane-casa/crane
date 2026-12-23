@@ -51,6 +51,17 @@ const Client = struct {
     /// is its script URL). Borrowed from the realm.
     url: []const u8,
     opaque_origin: bool,
+    /// Its "has cross-site ancestor": the cookies with SameSite=None are all
+    /// it reads and writes, as for document.cookie (Document.zig
+    /// `siteForCookiesIsSameSite`; a service worker's is its registration's).
+    /// Chrome asks the frame's SiteForCookies (net/cookies/cookie_util.cc,
+    /// ComputeSameSiteContextForScriptGet and ...ForScriptSet), Firefox whether
+    /// the window is a third party's (CookieStoreParent.cpp).
+    cross_site: bool,
+
+    fn sameSiteMode(self: Client) cookiestore.SameSiteMode {
+        return if (self.cross_site) .none else .strict_or_less;
+    }
 };
 
 /// `instance`'s relevant settings object as a `Client`, or null for one
@@ -67,7 +78,12 @@ fn clientOf(instance: *runtime.Instance) ?Client {
     const settings = global_settings.of(global) orelse return null;
     const origin = settings.origin(global) catch return null;
     defer global.ctx.allocator.free(origin);
-    return .{ .jar = jar, .url = url, .opaque_origin = std.mem.eql(u8, origin, "null") };
+    return .{
+        .jar = jar,
+        .url = url,
+        .opaque_origin = std.mem.eql(u8, origin, "null"),
+        .cross_site = (global_settings.hasCrossSiteAncestorOf(global) catch true) orelse false,
+    };
 }
 
 /// What a CookieStore is given at construction (`initWith`): whether its
@@ -238,8 +254,7 @@ fn fireChangeEvent(instance: *runtime.Instance, internal: *InternalState, change
         .host = url.host,
         .path = url.path,
         .is_secure = url.secure,
-        // TODO: the same-site mode, as for document.cookie.
-        .same_site = .strict_or_less,
+        .same_site = client.sameSiteMode(),
     };
 
     // "Prepare lists from changes": borrowed from the recorded changes,
@@ -329,7 +344,7 @@ pub fn call_get(instance: *runtime.Instance, name: runtime.USVString) anyerror!r
 
     // Step 6.1: query with the given name, even when it is empty. Only the
     // dictionary overload can omit the filter (get(options) step 8.1).
-    var items = queryItems(internal.allocator, client.jar, client.url, name) catch
+    var items = queryItems(internal.allocator, client.jar, client.url, name, client.sameSiteMode()) catch
         return cookie_values.rejectedInTaskWithTypeError(realm, "Failed to read cookies");
     defer freeItems(internal.allocator, &items);
 
@@ -357,7 +372,7 @@ pub fn call_getAll(instance: *runtime.Instance, name: runtime.USVString) anyerro
 
     // Step 6.1: an empty string selects nameless cookies. getAll() without
     // arguments uses the dictionary overload's null name (step 7.1).
-    var items = queryItems(internal.allocator, client.jar, client.url, name) catch
+    var items = queryItems(internal.allocator, client.jar, client.url, name, client.sameSiteMode()) catch
         return cookie_values.rejectedInTaskWithTypeError(realm, "Failed to read cookies");
     defer freeItems(internal.allocator, &items);
 
@@ -398,6 +413,7 @@ pub fn call_set(instance: *runtime.Instance, name: runtime.USVString, value: run
     cookiestore.setCookie(internal.allocator, jar, if (url) |u| u.host else "", .{
         .name = name,
         .value = value,
+        .cross_site = client.cross_site,
         // Its source scheme and port: the client's URL, as a script's cookie
         // records them (cookiestore.CookieSource `script`).
         .source = if (url) |u| u.source(.script) else null,
@@ -432,6 +448,7 @@ pub fn call_delete(instance: *runtime.Instance, name: runtime.USVString) anyerro
     // Step 6.1: delete a cookie with url, name, null, "/" and true.
     cookiestore.deleteCookie(internal.allocator, jar, if (url) |u| u.host else "", .{
         .name = name,
+        .cross_site = client.cross_site,
     }) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => cookie_values.rejectedInTaskWithTypeError(realm, "Invalid cookie name"),
@@ -489,7 +506,7 @@ fn queryWithOptions(instance: *runtime.Instance, realm: runtime.Context, options
 
     // Step 8.1 (getAll: 7.1): query cookies with url and options["name"],
     // default null. Query cookies normalizes a provided name.
-    var items = queryItems(allocator, client.jar, chosen orelse client.url, options.name) catch
+    var items = queryItems(allocator, client.jar, chosen orelse client.url, options.name, client.sameSiteMode()) catch
         return cookie_values.rejectedInTaskWithTypeError(realm, "Failed to read cookies");
     defer freeItems(allocator, &items);
 
@@ -582,6 +599,7 @@ pub fn call_set__1(instance: *runtime.Instance, options: dictionaries.CookieInit
             ._none_ => .none,
         } else .strict,
         .partitioned = options.partitioned orelse false,
+        .cross_site = client.cross_site,
         // Its source scheme and port: the client's URL, as a script's cookie
         // records them (cookiestore.CookieSource `script`).
         .source = if (url) |u| u.source(.script) else null,
@@ -615,6 +633,7 @@ pub fn call_delete__1(instance: *runtime.Instance, options: dictionaries.CookieS
         .domain = options.domain,
         .path = options.path orelse "/",
         .partitioned = options.partitioned orelse false,
+        .cross_site = client.cross_site,
     }) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         else => cookie_values.rejectedInTaskWithTypeError(realm, "Invalid cookie"),

@@ -423,8 +423,7 @@ fn settingsProhibitsMixedSecurityContexts(instance: *runtime.Instance) error{Out
         // upgrades 2. All allow the 2 HTTPS cases. Follow the block majority.
         return internal.owner_prohibits_mixed_security_contexts;
     }
-    const parts = fetch.algorithms.csp_check.urlParts(internal.origin);
-    return fetch.referrer_policy.determine_referrer.isPotentiallyTrustworthyOrigin(parts.scheme, parts.host orelse "");
+    return fetch.mixed_content.originRestrictsMixedContent(internal.origin);
 }
 
 /// The settings object's origin as an object: the record this global scope

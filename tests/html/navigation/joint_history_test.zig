@@ -328,7 +328,7 @@ test "a child navigable's first entry takes the step its parent's document began
     try testing.expectEqual(@as(u32, 1), h.current_step);
     // A frame added now belongs to its parent's document, which began at
     // step 0 ("create a new child navigable" 12.3-12.4).
-    try h.addChildInitialEntry(frame, top, "about:blank", null, "http://x.test");
+    try h.addChildInitialEntry(frame, top, "about:blank", null, "http://x.test", .{});
     try testing.expectEqual(@as(u32, 0), h.currentEntry(frame).?.step);
     try h.commitDocument(frame, "http://x.test/f", null, "http://x.test", .replace);
     // Back to step 0: the frame is still on its entry.
@@ -341,7 +341,7 @@ test "a child navigable's first entry takes the step its parent's document began
     try testing.expectEqual(@as(usize, 1), h.entryCount(frame));
     try testing.expectEqual(@as(usize, 2), h.entryCount(top));
     // A navigable whose parent has no entries yet starts at the current step.
-    try h.addChildInitialEntry(3, 99, "about:blank", null, "http://x.test");
+    try h.addChildInitialEntry(3, 99, "about:blank", null, "http://x.test", .{});
     try testing.expectEqual(h.current_step, h.currentEntry(3).?.step);
 }
 

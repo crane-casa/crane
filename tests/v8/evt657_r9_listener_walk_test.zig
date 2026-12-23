@@ -55,7 +55,8 @@ test "evt657 r9: a pass reads its target's listeners once, and again only after 
         \\globalThis.mixed = listen(['ping', true], ['ping', false], ['ping', true], ['pong', false], ['ping', false], ['pong', true]);
         \\'ok'
     );
-    try expectReads(&page, "none", "0", 2);
+    // One with no listener is not visited (round 12).
+    try expectReads(&page, "none", "0", 0);
     try expectReads(&page, "other", "0", 2);
     try expectReads(&page, "one", "1", 2);
     try expectReads(&page, "captured", "1", 2);

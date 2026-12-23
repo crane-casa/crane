@@ -343,6 +343,10 @@ pub fn call_nextNode(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     return try traverse(instance, .next);
 }
 
+pub fn direct_nextNode(state: *State) error{AskGeneric}!?*const NodeBase {
+    return direct(.next, state);
+}
+
 /// DOM §6.2 - NodeIterator.previousNode()
 /// Returns the previous node in the iteration, or null if none
 /// Spec: https://dom.spec.whatwg.org/#dom-nodeiterator-previousnode
@@ -350,6 +354,10 @@ pub fn call_previousNode(instance: *runtime.Instance) anyerror!?*runtime.Instanc
     // Returns the result of traversing: a node, or null when the iterator
     // has run off the end of its root.
     return try traverse(instance, .previous);
+}
+
+pub fn direct_previousNode(state: *State) error{AskGeneric}!?*const NodeBase {
+    return direct(.previous, state);
 }
 
 /// DOM §6.2 - NodeIterator.detach()
@@ -364,15 +372,73 @@ pub fn call_detach(instance: *runtime.Instance) anyerror!void {
 // Internal algorithms
 // ============================================================================
 
+/// A node and on which side of it an iterator stands: its reference and pointer before reference.
+const Point = struct {
+    node: *NodeBase,
+    before: bool,
+
+    /// `internal`'s. Null only once a realm's end freed the node: a teardown net.
+    inline fn of(internal: *const InternalState) ?Point {
+        return .{ .node = internal.reference_hold.treeNode() orelse return null, .before = internal.pointer_before_reference };
+    }
+};
+
+/// DOM 6.1 "traverse", steps 1 to 3, from `from`, of an iterator with no filter: null where the iterator collection ends. Nothing
+/// of a page's runs in it, so no node goes meanwhile, and the candidate is a word of this function's.
+inline fn find(comptime direction: Direction, from: Point, root: *const NodeBase, what_to_show: u32) ?Point {
+    var at = from;
+    while (true) {
+        switch (direction) {
+            // "If beforeNode is false, then set node to the first node following node in iterator's iterator collection. If
+            // there is no such node, then return null. If beforeNode is true, then set it to false."
+            .next => {
+                if (!at.before) at.node = following(at.node, root) orelse return null;
+                at.before = false;
+            },
+            // "If beforeNode is true, then set node to the first node preceding node in iterator's iterator collection. If
+            // there is no such node, then return null. If beforeNode is false, then set it to true."
+            .previous => {
+                if (at.before) at.node = preceding(at.node, root) orelse return null;
+                at.before = true;
+            },
+        }
+        // "Let result be the result of filtering node within iterator. If result is FILTER_ACCEPT, then break."
+        if (traversal.shows(what_to_show, at.node)) return at;
+    }
+}
+
+/// A step as a direct member (codegen direct_members.zig): of an iterator with no filter, so no script runs, and one that lets
+/// go of a node something else holds, so none is freed. The one thing left once the iterator has moved is a wrapper for a node
+/// that has none: with no memory for it the method, run again, takes another step before it throws.
+inline fn direct(comptime direction: Direction, state: *State) error{AskGeneric}!?*const NodeBase {
+    const internal: *InternalState = state.own._internal orelse return error.AskGeneric;
+    if (internal.filter != null or internal.active_flag) return error.AskGeneric;
+    const from = Point.of(internal) orelse return error.AskGeneric;
+    const to = find(direction, from, internal.root_hold.treeNode() orelse return error.AskGeneric, internal.what_to_show) orelse return null;
+    if (!internal.reference_hold.moveTo(to.node)) return error.AskGeneric;
+    internal.reference = to.node.registeredInstance();
+    internal.pointer_before_reference = to.before;
+    return to.node;
+}
+
 /// DOM §6.2 - traverse algorithm
 /// Given a direction, traverse the tree and return the next accepted node
 /// Spec: https://dom.spec.whatwg.org/#nodeiterator-traverse
-fn traverse(instance: *runtime.Instance, direction: Direction) ImplError!?*runtime.Instance {
+fn traverse(instance: *runtime.Instance, comptime direction: Direction) ImplError!?*runtime.Instance {
     const internal = getInternal(instance);
 
     // A nested traversal must throw without overwriting the outer candidate.
     // Gecko NodeIterator::NextOrPrevNode checks the active filter first too.
     if (internal.active_flag) return error.InvalidStateError;
+
+    const root = internal.root_hold.treeNode() orelse return null;
+    if (internal.filter == null) {
+        const to = find(direction, Point.of(internal) orelse return null, root, internal.what_to_show) orelse return null;
+        const node = to.node.registeredInstance() orelse return null;
+        setReference(instance, internal, node);
+        internal.pointer_before_reference = to.before;
+        return node;
+    }
 
     // Rule 2: newer spec, one shipping browser (Firefox 157); Chrome/Safari
     // lag whatwg/dom 71372741d0's candidate-reference removal adjustment.
@@ -387,15 +453,15 @@ fn traverse(instance: *runtime.Instance, direction: Direction) ImplError!?*runti
         switch (direction) {
             .next => {
                 if (!internal.pointer_before_candidate) {
-                    const following = getNextNodeInTree(candidate, internal.root) orelse return null;
-                    setCandidate(instance, internal, following);
+                    const next = following(instance_bridge.getNodeBase(candidate) orelse return null, root) orelse return null;
+                    setCandidate(instance, internal, next.registeredInstance());
                 }
                 internal.pointer_before_candidate = false;
             },
             .previous => {
                 if (internal.pointer_before_candidate) {
-                    const preceding = getPreviousNodeInTree(candidate, internal.root) orelse return null;
-                    setCandidate(instance, internal, preceding);
+                    const previous = preceding(instance_bridge.getNodeBase(candidate) orelse return null, root) orelse return null;
+                    setCandidate(instance, internal, previous.registeredInstance());
                 }
                 internal.pointer_before_candidate = true;
             },
@@ -481,67 +547,29 @@ fn filterNode(instance: *runtime.Instance, node: *runtime.Instance) ImplError!u1
 // Tree traversal helpers
 // ============================================================================
 
-/// Get the next node in tree order (preorder depth-first), constrained within root
-/// Returns null if no next node exists within root
-fn getNextNodeInTree(node: *runtime.Instance, root: ?*runtime.Instance) ?*runtime.Instance {
-    // If node has children, return first child
-    if (interfaces.Node.get_firstChild(node) catch null) |child| {
-        return child;
+/// The first node that follows `node`, one of `root`'s inclusive descendants, among them in tree order: the iterator
+/// collection's (DOM 6.1). Null for the last.
+fn following(node: *NodeBase, root: *const NodeBase) ?*NodeBase {
+    if (node.firstChild()) |child| return child;
+    var at = node;
+    while (at != root) {
+        if (at.next_sibling) |sibling| return sibling;
+        at = at.parent_node orelse return null;
     }
-
-    // Otherwise, find next sibling (or ancestor's next sibling)
-    var current = node;
-
-    while (true) {
-        // Don't go past root
-        if (root) |r| {
-            if (current == r) return null;
-        }
-
-        // Try next sibling
-        if (interfaces.Node.get_nextSibling(current) catch null) |sibling| {
-            return sibling;
-        }
-
-        // Move up to parent
-        const parent = (interfaces.Node.get_parentNode(current) catch null) orelse return null;
-
-        // Check if parent is root
-        if (root) |r| {
-            if (parent == r) return null;
-        }
-
-        current = parent;
-    }
+    return null;
 }
 
-/// Get the previous node in tree order, constrained within root
-/// Returns null if no previous node exists within root
-fn getPreviousNodeInTree(node: *runtime.Instance, root: ?*runtime.Instance) ?*runtime.Instance {
-    // Don't go before root
-    if (root) |r| {
-        if (node == r) return null;
-    }
-
-    // If node has previous sibling, return its last descendant
-    if (interfaces.Node.get_previousSibling(node) catch null) |sibling| {
-        return getLastInclusiveDescendant(sibling);
-    }
-
-    // Otherwise the parent - which may be the root itself: the iterator
-    // collection is the root's INCLUSIVE descendants.
-    return interfaces.Node.get_parentNode(node) catch null;
+/// The first that precedes it; null for `root`, the first of them.
+fn preceding(node: *NodeBase, root: *const NodeBase) ?*NodeBase {
+    if (node == root) return null;
+    return lastInclusiveDescendant(node.previousSibling() orelse return node.parent_node);
 }
 
-/// Get the last inclusive descendant of a node
-/// (the node that appears last in tree order within its subtree)
-fn getLastInclusiveDescendant(node: *runtime.Instance) *runtime.Instance {
-    var current = node;
-
-    while (true) {
-        const last_child = (interfaces.Node.get_lastChild(current) catch null) orelse return current;
-        current = last_child;
-    }
+/// The last of `node`'s inclusive descendants in tree order.
+fn lastInclusiveDescendant(node: *NodeBase) *NodeBase {
+    var at = node;
+    while (at.lastChild()) |child| at = child;
+    return at;
 }
 
 // ============================================================================
@@ -580,10 +608,9 @@ fn adjustNodePointer(pointer: NodePointer, root: ?*runtime.Instance, removed: *r
         if (getNextNodeNotInSubtree(removed, root)) |next| return .{ .node = next, .before = true };
     }
     // Steps 3-4: previous sibling's last descendant, or parent, then after.
-    if (interfaces.Node.get_previousSibling(removed) catch null) |previous|
-        return .{ .node = getLastInclusiveDescendant(previous), .before = false };
-    const parent = (interfaces.Node.get_parentNode(removed) catch null) orelse return pointer;
-    return .{ .node = parent, .before = false };
+    const node = instance_bridge.getNodeBase(removed) orelse return pointer;
+    const before = if (node.previousSibling()) |previous| lastInclusiveDescendant(previous) else node.parent_node orelse return pointer;
+    return .{ .node = before.registeredInstance() orelse return pointer, .before = false };
 }
 
 /// Check if potential_ancestor is an inclusive ancestor of node

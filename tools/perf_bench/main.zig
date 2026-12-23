@@ -29,6 +29,17 @@
 //!       Crane builds takes n pages side by side (GitHub #752), and so does a
 //!       default pass whose instruction counts alone are read (--instructions,
 //!       GitHub #756); the journal is the one a single worker writes
+//!   perf_bench count --suite=<suite.json> --root=<tests/perf> --out=<dir>
+//!                  [--runs=3] [--at-once=4] [--only=<text>] [--most=20]
+//!                  [--same-commit] <base console dir> <tip console dir>
+//!       the instructions a change adds or takes away, row by row, between
+//!       two consoles of a lane's own - two counting consoles
+//!       (`-Dcounting-console`, GitHub #805) or two release consoles, never
+//!       one of each (count.zig). Each dir holds crane, crane.modes and a
+//!       BUILD_INFO that names commit=. Pages run side by side and the host
+//!       need not be quiet: instructions alone are read. Every row is in
+//!       <out>/count.tsv; the rows that moved, at most --most at each end,
+//!       are printed. It judges nothing, and no gate reads it
 //!   perf_bench cost [--default=<dir>] [--memory=<dir>] [--pressure=<dir>] [--bar=<ratio>]
 //!                  [--second=<dir>] [--judge=instructions|confirm|all]
 //!                  [--fences=<tests/perf/fences.tsv>] [--load=<n> | --regime=quiet|loaded]
@@ -170,6 +181,7 @@ pub const report = @import("report.zig");
 pub const card = @import("card.zig");
 pub const chart = @import("chart.zig");
 pub const cost = @import("cost.zig");
+pub const count = @import("count.zig");
 pub const fences = @import("fences.zig");
 pub const tripwire = @import("tripwire.zig");
 pub const daily_check = @import("daily_check.zig");
@@ -198,7 +210,7 @@ const crash_handler = @import("crash_handler");
 const fatal_deadline_s = 15;
 
 const usage =
-    \\usage: perf_bench run|check|check-suite|gc-bench|validate|report|relabel|cost|fences|daily-check|window|shadow|toolchain|serve|load [options]
+    \\usage: perf_bench run|count|check|check-suite|gc-bench|validate|report|relabel|cost|fences|daily-check|window|shadow|toolchain|serve|load [options]
     \\       (docs/performance.md; tools/perf_bench/main.zig lists every option)
     \\
 ;
@@ -336,6 +348,8 @@ pub fn main(init: std.process.Init) !void {
             std.debug.print("{s}", .{w.buffered()});
             std.process.exit(outcome.exitCode());
         }
+    } else if (std.mem.eql(u8, cmd, "count")) {
+        try runCount(init.gpa, arena, io, args, init.environ_map);
     } else if (std.mem.eql(u8, cmd, "window")) {
         // A shared window ([ruling tools3-1]): the members' own commands, in
         // a group file the window queue's keeper writes.
@@ -528,6 +542,7 @@ fn checkInputs(arena: Allocator, io: Io, args: *const Args) !Inputs {
         error.PinsSameCommit => fail("a Crane base and another Crane pin of the same commit compare nothing", .{}),
         error.PinsTwoCommits => fail("--same-commit, but the Crane base and the tip are two commits: a base-vs-base pair is one commit against itself", .{}),
         error.PinBaseWithoutTip => fail("a crane_base pin needs the crane pin it is the base of", .{}),
+        error.PinCountingBesideRelease => fail("a " ++ journal.counting_console ++ " beside a release build: two kinds of build differ by more than the change; build both sides alike", .{}),
         // The user, 2026-11-06: one fixed CPU target for every Crane build
         // compared (docs/performance.md, "The CPU target").
         error.PinWrongTarget => {
@@ -612,6 +627,82 @@ fn checkLaunches(gpa: Allocator, arena: Allocator, io: Io, args: *const Args, in
         fail("{d} problem(s) in the check launches of {d} engines (no result for {s}, or a Crane console without its snapshot): not a window's input", .{ problems.len, inputs.pins.len, runner.check_page.workloads[0] });
     }
     std.debug.print("perf_bench: check: every engine answered {s}, every Crane console from its snapshot\n", .{runner.check_page.workloads[0]});
+}
+
+/// `perf_bench count <base dir> <tip dir>` (count.zig): both consoles pinned
+/// from their own dirs, the suite run for its instruction counts alone, and
+/// the rows compared.
+fn runCount(gpa: Allocator, arena: Allocator, io: Io, given: Args, environ: *const std.process.Environ.Map) !void {
+    var args = given;
+    const dirs = args.positional.items;
+    if (dirs.len != 2) fail("count: name two console dirs, the base and the tip", .{});
+    const out = args.need("out");
+    Io.Dir.cwd().createDirPath(io, out) catch |err| fail("{s}: {t}", .{ out, err });
+    for ([2]engines.Name{ .crane_base, .crane }, dirs) |name, dir| {
+        const modes = try readConsoleFile(arena, io, dir, "crane.modes");
+        const info = try readConsoleFile(arena, io, dir, "BUILD_INFO");
+        const binary = try std.fs.path.join(arena, &.{ dir, "crane" });
+        var hex: [64]u8 = undefined;
+        engines.sha256File(io, binary, &hex) catch |err| fail("{s}: {t}", .{ binary, err });
+        const text = count.pinText(arena, name, dir, modes, info, &hex) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NoCommit => fail("{s}/BUILD_INFO names no commit=<sha>: write one line, `commit=<sha> v8=<version>`", .{dir}),
+            error.BadModes => fail("{s}/crane.modes has no optimize= and target_cpu= lines", .{dir}),
+        };
+        const pin = try std.fmt.allocPrint(arena, "{s}/{t}.pin", .{ out, name });
+        Io.Dir.cwd().writeFile(io, .{ .sub_path = pin, .data = text }) catch |err| fail("{s}: {t}", .{ pin, err });
+        try args.keys.append(arena, "pin");
+        try args.values.append(arena, pin);
+    }
+    const inputs = try checkInputs(arena, io, &args);
+    var r = runner.Runner.init(gpa, io, .{
+        .suite = inputs.suite,
+        .root = args.need("root"),
+        .out_dir = out,
+        .profile_root = try std.fmt.allocPrint(arena, "{s}/profiles", .{out}),
+        .round = 0,
+        .runs = args.int(u32, "runs", 3),
+        .pins = inputs.pins,
+        .host = try hostInfo(arena, io),
+        .environ = environ,
+        .stop_files = try args.all(arena, "stop-file"),
+        .only = args.get("only"),
+        // A page's rest between its workloads is for the clock and the
+        // footprint, which are not read here.
+        .settle_ms = 200,
+        .order = .balanced,
+        .at_once = args.int(u32, "at-once", 4),
+        .instructions_only = true,
+    });
+    if (runner.atOnceProblem(r.config)) |why| fail("{s}", .{why});
+    const outcome = try r.run();
+    const path = try std.fmt.allocPrint(arena, "{s}/journal.jsonl", .{out});
+    const bytes = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 30)) catch |err| fail("{s}: {t}", .{ path, err });
+    var failure: journal.Failure = .{};
+    const records = journal.parseJournal(arena, bytes, &failure) catch |err| fail("{s}:{d}: {t}", .{ path, failure.line, err });
+    const rows = try count.rows(arena, records);
+    var tsv: Io.Writer.Allocating = .init(arena);
+    try count.writeTsv(&tsv.writer, rows);
+    const tsv_path = try std.fmt.allocPrint(arena, "{s}/count.tsv", .{out});
+    Io.Dir.cwd().writeFile(io, .{ .sub_path = tsv_path, .data = tsv.written() }) catch |err| fail("{s}: {t}", .{ tsv_path, err });
+    var table: Io.Writer.Allocating = .init(arena);
+    try table.writer.print("count: base {s}, tip {s}, each a {s}: a lane's own count, never a cost pair\n", .{ inputs.pins[0].version, inputs.pins[1].version, inputs.pins[0].build });
+    try count.writeTable(&table.writer, arena, rows, args.int(u32, "most", 20));
+    try Io.File.stdout().writeStreamingAll(io, table.written());
+    // As `run` ends: a run cut short is not read as a whole one.
+    if (outcome != .complete) {
+        var buf: [1024]u8 = undefined;
+        var w: Io.Writer = .fixed(&buf);
+        outcome.line(&w) catch {};
+        std.debug.print("{s}", .{w.buffered()});
+        std.process.exit(outcome.exitCode());
+    }
+}
+
+/// A small text file of a console dir, or the end of the run.
+fn readConsoleFile(arena: Allocator, io: Io, dir: []const u8, file: []const u8) Allocator.Error![]const u8 {
+    const path = try std.fs.path.join(arena, &.{ dir, file });
+    return Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 16)) catch |err| fail("{s}: {t}", .{ path, err });
 }
 
 /// `--order=rotate|balanced` (runner.Order; default rotate).
@@ -852,6 +943,13 @@ fn runGcBench(gpa: Allocator, arena: Allocator, io: Io, args: *const Args) !void
     }
 }
 
+/// A counting console's journal is a lane's own count: no verdict, report or
+/// published round reads it (journal.zig `counting_console`).
+fn refuseCountingConsole(path: []const u8, records: []const journal.Record) void {
+    const r = journal.countedByCountingConsole(records) orelse return;
+    fail("{s}: rows of a " ++ journal.counting_console ++ " ({s} {s}): a lane's own count, never a cost pair, a report or a published round", .{ path, @tagName(r.engine.name), r.engine.version });
+}
+
 /// Every *.jsonl below `dir`.
 fn readJournals(arena: Allocator, io: Io, dir_path: []const u8) ![]const journal.Record {
     var dir = Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch |err| fail("{s}: {t}", .{ dir_path, err });
@@ -873,6 +971,7 @@ fn readJournals(arena: Allocator, io: Io, dir_path: []const u8) ![]const journal
         const bytes = try dir.readFileAlloc(io, p, arena, .limited(1 << 30));
         var failure: journal.Failure = .{};
         const records = journal.parseJournal(arena, bytes, &failure) catch |err| fail("{s}/{s}:{d}: {t}", .{ dir_path, p, failure.line, err });
+        refuseCountingConsole(try std.fmt.allocPrint(arena, "{s}/{s}", .{ dir_path, p }), records);
         try all.appendSlice(arena, records);
     }
     if (all.items.len == 0) fail("no journal records below {s}", .{dir_path});
@@ -1188,7 +1287,9 @@ fn runRelabel(arena: Allocator, io: Io, args: *const Args) !void {
     for (args.positional.items) |path| {
         const bytes = Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 30)) catch |err| fail("{s}: {t}", .{ path, err });
         var failure: journal.Failure = .{};
-        try records.appendSlice(arena, journal.parseJournal(arena, bytes, &failure) catch |err| fail("{s}:{d}: {t}", .{ path, failure.line, err }));
+        const own = journal.parseJournal(arena, bytes, &failure) catch |err| fail("{s}:{d}: {t}", .{ path, failure.line, err });
+        refuseCountingConsole(path, own);
+        try records.appendSlice(arena, own);
     }
     const out_records = relabel.apply(arena, records.items, opts) catch |err| switch (err) {
         error.RenameMerges => fail("relabel: a rename onto an engine the journal still has would make two engines' rows one", .{}),
@@ -1298,6 +1399,7 @@ test {
     _ = card;
     _ = chart;
     _ = cost;
+    _ = count;
     _ = fences;
     _ = tripwire;
     _ = daily_check;

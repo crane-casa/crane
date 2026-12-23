@@ -634,6 +634,8 @@ pub const HTMLMediaElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "src", .url = true });
     }
 
+    pub const direct_src = if (@hasDecl(HTMLMediaElementImpl, "direct_src")) HTMLMediaElementImpl.direct_src else if (@hasDecl(HTMLMediaElementImpl, "get_src")) {} else reflection.Direct(runtime.USVString, .{ .name = "src", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_src(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -782,6 +784,8 @@ pub const HTMLMediaElement = struct {
         return try reflection.get(bool, instance, .{ .name = "autoplay" });
     }
 
+    pub const direct_autoplay = if (@hasDecl(HTMLMediaElementImpl, "direct_autoplay")) HTMLMediaElementImpl.direct_autoplay else if (@hasDecl(HTMLMediaElementImpl, "get_autoplay")) {} else reflection.Direct(bool, .{ .name = "autoplay" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_autoplay(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -798,6 +802,8 @@ pub const HTMLMediaElement = struct {
         return try reflection.get(bool, instance, .{ .name = "loop" });
     }
 
+    pub const direct_loop = if (@hasDecl(HTMLMediaElementImpl, "direct_loop")) HTMLMediaElementImpl.direct_loop else if (@hasDecl(HTMLMediaElementImpl, "get_loop")) {} else reflection.Direct(bool, .{ .name = "loop" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_loop(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -813,6 +819,8 @@ pub const HTMLMediaElement = struct {
         if (comptime @hasDecl(HTMLMediaElementImpl, "get_controls")) return try HTMLMediaElementImpl.get_controls(instance);
         return try reflection.get(bool, instance, .{ .name = "controls" });
     }
+
+    pub const direct_controls = if (@hasDecl(HTMLMediaElementImpl, "direct_controls")) HTMLMediaElementImpl.direct_controls else if (@hasDecl(HTMLMediaElementImpl, "get_controls")) {} else reflection.Direct(bool, .{ .name = "controls" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_controls(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -849,6 +857,8 @@ pub const HTMLMediaElement = struct {
         if (comptime @hasDecl(HTMLMediaElementImpl, "get_defaultMuted")) return try HTMLMediaElementImpl.get_defaultMuted(instance);
         return try reflection.get(bool, instance, .{ .name = "muted" });
     }
+
+    pub const direct_defaultMuted = if (@hasDecl(HTMLMediaElementImpl, "direct_defaultMuted")) HTMLMediaElementImpl.direct_defaultMuted else if (@hasDecl(HTMLMediaElementImpl, "get_defaultMuted")) {} else reflection.Direct(bool, .{ .name = "muted" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect="muted"]
     pub fn set_defaultMuted(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -1058,6 +1068,14 @@ pub const HTMLMediaElement = struct {
         if (comptime !implemented.call_load) @compileError("HTMLMediaElementImpl declares no call_load: HTMLMediaElement.load is not implemented");
         return try HTMLMediaElementImpl.call_load(instance);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLMediaElementImpl, "set_src"));
+    pub const direct_set_autoplay = reflection.directSetter(bool, .{ .name = "autoplay" }, @hasDecl(HTMLMediaElementImpl, "set_autoplay"));
+    pub const direct_set_loop = reflection.directSetter(bool, .{ .name = "loop" }, @hasDecl(HTMLMediaElementImpl, "set_loop"));
+    pub const direct_set_controls = reflection.directSetter(bool, .{ .name = "controls" }, @hasDecl(HTMLMediaElementImpl, "set_controls"));
+    pub const direct_set_defaultMuted = reflection.directSetter(bool, .{ .name = "muted" }, @hasDecl(HTMLMediaElementImpl, "set_defaultMuted"));
 
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onencrypted", "set_onwaitingforkey" };

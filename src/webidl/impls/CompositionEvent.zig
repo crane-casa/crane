@@ -87,12 +87,9 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     try internal.setData(if (dict.data) |d| d.asSlice() else "");
 }
 
-/// Getter for data. A copy: the binding frees what a USVString getter
-/// returns.
-pub fn get_data(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const internal = getInternal(instance) orelse return "";
-    if (internal.data.len == 0) return "";
-    return instance.ctx.allocator.dupe(u8, internal.data);
+/// data: what the event was initialized to. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_data(state: *const State) []const u8 {
+    return if (state.own._internal) |internal| internal.data else "";
 }
 
 /// Operation: initCompositionEvent (legacy)

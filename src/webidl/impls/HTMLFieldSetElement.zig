@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const dom = @import("dom");
 const forms = @import("html").forms;
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
@@ -26,9 +27,7 @@ pub const InternalState = struct {
     /// The allocator the custom validity message came from: the context's.
     allocator: std.mem.Allocator,
     validation: forms.Validation = .{},
-    elements: ?*runtime.Instance = null,
-    elements_generation: u64 = 0,
-    elements_traced: bool = false,
+    elements: dom.same_object_cache.KeptCollection = .{},
 
     /// What the state owns, without its element (dom.orphan_states): the
     /// custom validity message, and the ValidityState and elements
@@ -37,8 +36,7 @@ pub const InternalState = struct {
     /// back: the collection whole, runtime.gc.releaseOwned, as here).
     pub fn deinit(self: *InternalState) void {
         self.validation.deinit(self.allocator);
-        if (!self.elements_traced) if (liveChild(self.elements, self.elements_generation)) |collection| runtime.gc.releaseOwned(collection);
-        self.elements = null;
+        self.elements.orphaned();
     }
 };
 
@@ -84,10 +82,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     if (state.own._internal) |internal| {
         if (internal.validation.validity_traced) @import("engine").forgetTracedChild(instance, .{ .name = "validity" });
         internal.validation.deinit(instance.ctx.allocator);
-        if (internal.elements_traced) @import("engine").forgetTracedChild(instance, .{ .name = "elements" });
-        // Its destructor now; its storage now when no wrapper reaches it, else
-        // at its wrapper's end - a native read's collection has a weak one.
-        if (!internal.elements_traced) if (liveChild(internal.elements, internal.elements_generation)) |collection| runtime.gc.releaseOwned(collection);
+        internal.elements.end(instance, "elements");
         state.own._internal = null;
         States.destroy(instance);
     }
@@ -101,9 +96,9 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for form: the element's form owner.
-pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return @import("html").form_associated.formOwner(instance);
+/// form: the element's form owner. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_form(element: *const @import("dom").NodeBase) ?*const @import("dom").NodeBase {
+    return @import("html").form_associated.formOwnerOf(element);
 }
 
 /// Getter for type: "must return the string "fieldset"".
@@ -115,33 +110,18 @@ pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// Getter for elements
 pub fn get_elements(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = instance.getState(State).own._internal orelse return error.InvalidStateError;
-    // Kept as WebKit keeps a collection (dom.same_object_cache.keepCollection;
-    // lane keptchild1, GitHub #83): an edge once script has the owner, its
-    // own weak wrapper before - an edge from an owner no script wrapped held
-    // the collection strongly, and the collection's hold on its owner kept
-    // the owner's teardown, which ends that hold, from ever coming.
-    if (liveChild(internal.elements, internal.elements_generation)) |collection| {
-        if (!internal.elements_traced) internal.elements_traced = try @import("dom").same_object_cache.keepCollection(instance, collection, .{ .name = "elements" });
-        return collection;
-    }
+    if (try internal.elements.get(instance, "elements")) |collection| return collection;
     const collection = try interfaces.HTMLCollection.init(instance.ctx.allocator, instance.ctx);
     errdefer runtime.Instance.deinit(collection);
-    try @import("dom").live_collections.formControls(collection, instance, true);
-    internal.elements_traced = try @import("dom").same_object_cache.keepCollection(instance, collection, .{ .name = "elements" });
-    internal.elements = collection;
-    internal.elements_generation = runtime.SlabAllocator.generationOf(collection);
+    try dom.live_collections.formControls(collection, instance, true);
+    try internal.elements.keep(instance, collection, "elements");
     return collection;
 }
 
-/// A [SameObject] child kept beside the owner's traced edge to it: the
-/// child while it is still the one made - its slot not freed or reissued,
-/// not torn down. The edge is what keeps it; a child whose edge was lost
-/// reads as gone and is made again, never a freed or reissued object
-/// (PR-N1, the 2026-10-03 lesson).
-fn liveChild(child: ?*runtime.Instance, generation: u64) ?*runtime.Instance {
-    const value = child orelse return null;
-    if (runtime.SlabAllocator.generationOf(value) != generation or runtime.instance_lifecycle.isCleanedUp(value)) return null;
-    return value;
+/// `elements`, while the collection made lives (engines/v8 direct_members.zig answerKept).
+pub inline fn kept_elements(state: *const State) ?*runtime.Instance {
+    const internal = state.own._internal orelse return null;
+    return internal.elements.live();
 }
 
 /// Getter for willValidate

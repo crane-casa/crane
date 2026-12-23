@@ -383,6 +383,8 @@ pub const HTMLUListElement = struct {
         return try reflection.get(bool, instance, .{ .name = "compact" });
     }
 
+    pub const direct_compact = if (@hasDecl(HTMLUListElementImpl, "direct_compact")) HTMLUListElementImpl.direct_compact else if (@hasDecl(HTMLUListElementImpl, "get_compact")) {} else reflection.Direct(bool, .{ .name = "compact" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_compact(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -399,6 +401,8 @@ pub const HTMLUListElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
 
+    pub const direct_type = if (@hasDecl(HTMLUListElementImpl, "direct_type")) HTMLUListElementImpl.direct_type else if (@hasDecl(HTMLUListElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -408,6 +412,11 @@ pub const HTMLUListElement = struct {
         if (comptime @hasDecl(HTMLUListElementImpl, "set_type")) return try HTMLUListElementImpl.set_type(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "type" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_compact = reflection.directSetter(bool, .{ .name = "compact" }, @hasDecl(HTMLUListElementImpl, "set_compact"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLUListElementImpl, "set_type"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

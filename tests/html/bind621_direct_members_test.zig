@@ -171,7 +171,7 @@ test "a result with no wrapper yet is given one by the same call, and is read fr
         \\'ok'
     );
     const before = try fixture.counter("direct_member_calls");
-    try fixture.expectOk("globalThis.kept = fresh.firstChild; kept.nodeName === 'I' ? 'ok' : 'wrong'");
+    try fixture.expectOk("globalThis.kept = fresh.firstChild; String(kept) === '[object HTMLElement]' ? 'ok' : 'wrong'");
     try testing.expectEqual(before + 1, try fixture.counter("direct_member_calls"));
     try fixture.expectOk("fresh.firstChild === kept ? 'ok' : 'another wrapper'");
     try testing.expectEqual(before + 2, try fixture.counter("direct_member_calls"));
@@ -435,26 +435,156 @@ test "a direct member's TypeError is made in its own realm, and another realm's 
     );
 }
 
-test "an isolated world's wrappers take the generic callback, and each world gets its own node wrappers" {
+test "an isolated world's call is answered from the node too, with wrappers of the world's own" {
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk("el.mark = 'page'; span.mark = 'page'; 'ok'");
     const world = try isolated_worlds.createIsolatedWorld(try fixture.realm(), fixture.page, "__bind621_world__", false);
-    const before = if (counts) try fixture.counter("direct_member_calls") else 0;
+    // The first round makes the wrappers: the generic callback's work, in every world.
     try Fixture.expectOkIn(world,
-        \\const e = document.getElementById('a');
-        \\let k = 0;
-        \\for (let i = 0; i < 100; i++) {
-        \\  const child = e.firstChild;
-        \\  k += e.nodeType + (child.mark === undefined && e.mark === undefined ? 1 : 0) + (e.contains(child) ? 1 : 0) + (child.parentNode === e ? 1 : 0) + (document.body.contains(e) ? 1 : 0);
-        \\}
-        \\k === 500 ? 'ok' : 'k=' + k
+        \\globalThis.walk = (n) => {
+        \\  const e = document.getElementById('a');
+        \\  let k = 0;
+        \\  for (let i = 0; i < n; i++) {
+        \\    const child = e.firstChild;
+        \\    k += e.nodeType + (child.mark === undefined && e.mark === undefined ? 1 : 0) + (e.contains(child) ? 1 : 0) + (child.parentNode === e ? 1 : 0) + (document.body.contains(e) ? 1 : 0);
+        \\  }
+        \\  return k === 5 * n ? 'ok' : 'k=' + k;
+        \\};
+        \\walk(1)
     );
-    if (counts) try testing.expectEqual(before, try fixture.counter("direct_member_calls"));
+    const before = if (counts) try fixture.counter("direct_member_calls") else 0;
+    const entries = try fixture.bindingEntries();
+    try Fixture.expectOkIn(world, "walk(100)");
+    // getElementById once; firstChild, nodeType, contains, parentNode, body and contains a hundred times.
+    if (counts) {
+        try testing.expectEqual(before + 601, try fixture.counter("direct_member_calls"));
+        try testing.expectEqual(entries, try fixture.bindingEntries());
+    }
     // The page's own members are answered from the node with a world in its
     // Browser: a main-world wrapper's member gives main-world wrappers.
     try fixture.expectOk("el.firstChild === span && el.firstChild.mark === 'page' && el.contains(span) ? 'ok' : 'wrong'");
-    if (counts) try testing.expectEqual(before + 3, try fixture.counter("direct_member_calls"));
+    if (counts) try testing.expectEqual(before + 601 + 3, try fixture.counter("direct_member_calls"));
+}
+
+/// What an isolated world reads of a node's objects, each read before by the world's own wrapper (`theirs`).
+const world_objects = [_][]const u8{
+    "if (theirs.e.childNodes === theirs.kids) k++;",
+    "if (theirs.e.children === theirs.coll) k++;",
+    "if (theirs.e.classList === theirs.classes) k++;",
+    "if (theirs.kids[0] === theirs.first) k++;",
+    "if (theirs.kids.item(0) === theirs.first) k++;",
+    "if (theirs.kids[9] === undefined) k++;",
+    "if (theirs.coll[1] === theirs.bold) k++;",
+    "if (theirs.coll.item(1) === theirs.bold) k++;",
+    "if (theirs.coll.bold === theirs.bold) k++;",
+    "if (theirs.coll.namedItem('bold') === theirs.bold) k++;",
+    "if (theirs.kids.length === 3) k++;",
+    "if (theirs.bold.closest('.x') === theirs.e) k++;",
+    "if (theirs.e.querySelector('b') === theirs.bold) k++;",
+    "if (document.getElementById('bold') === theirs.bold) k++;",
+    "if (theirs.bold.previousSibling.previousSibling === theirs.first) k++;",
+    "if (theirs.controller.signal === theirs.signal) k++;",
+};
+
+test "a list, a name and a kept object are answered in an isolated world with wrappers of the world's own" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("el.lastChild.id = 'bold'; for (const o of [el, span, el.lastChild, el.childNodes, el.children, el.classList]) o.mark = 'page'; 'ok'");
+    const world = try isolated_worlds.createIsolatedWorld(try fixture.realm(), fixture.page, "__bind621_lists__", false);
+    try Fixture.expectOkIn(world,
+        \\{
+        \\const e = document.getElementById('a'), controller = new AbortController();
+        \\globalThis.theirs = { e, kids: e.childNodes, coll: e.children, classes: e.classList, first: e.firstChild, middle: e.childNodes[1], bold: e.lastChild, controller, signal: controller.signal };
+        \\Object.values(theirs).every((o) => o.mark === undefined) ? 'ok' : "the page's";
+        \\}
+    );
+    inline for (world_objects) |body| {
+        const direct = if (counts) try fixture.counter("direct_member_calls") else 0;
+        const missed = if (counts) try fixture.counter("direct_named_misses") else 0;
+        const entries = try fixture.bindingEntries();
+        errdefer std.debug.print("read: {s}\n", .{body});
+        try Fixture.expectOkIn(world, comptime loopOf(body));
+        if (!counts) continue;
+        const reads: i64 = if (std.mem.indexOf(u8, body, "previousSibling.previousSibling") != null) 200 else if (std.mem.indexOf(u8, body, "kids[9]") != null) 0 else 100;
+        try testing.expectEqual(reads, try fixture.counter("direct_member_calls") - direct);
+        try testing.expectEqual(missed, try fixture.counter("direct_named_misses"));
+        try testing.expectEqual(entries, try fixture.bindingEntries());
+    }
+    // After a collection of what nobody keeps, and a change the page made, each is the world's still.
+    try fixture.expectOk("el.prepend(doc.createElement('u')); 'ok'");
+    try fixture.collect();
+    try Fixture.expectOkIn(world,
+        \\{
+        \\const bad = [], { e, kids, coll, first, bold } = theirs;
+        \\for (let i = 0; i < 20; i++) {
+        \\  if (kids[0].localName !== 'u' || kids[0].mark !== undefined || kids[0] !== e.firstChild || kids[1] !== first) bad.push('a node');
+        \\  if (coll[0] !== e.firstChild || coll.bold !== bold || coll.none !== undefined || coll.length !== 3) bad.push('an element');
+        \\  if (bold.parentNode !== e || e.childNodes !== kids || !e.contains(bold) || bold.contains(e)) bad.push('the tree');
+        \\}
+        \\bad.length === 0 ? 'ok' : [...new Set(bad)].join();
+        \\}
+    );
+    try fixture.expectOk("el.childNodes[1] === span && el.childNodes[1].mark === 'page' && el.children.bold.mark === 'page' ? 'ok' : 'the world\\'s'");
+}
+
+test "an isolated world reads a frame's nodes with the wrappers it has of them, whichever realm a node is of" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk("{ const f = doc.createElement('iframe'); f.id = 'f'; doc.body.append(f); const d = f.contentDocument; d.body.innerHTML = '<p id=p>x<i></i></p>'; d.body.mark = d.body.firstChild.mark = 'page'; } 'ok'");
+    const world = try isolated_worlds.createIsolatedWorld(try fixture.realm(), fixture.page, "__bind621_frames__", false);
+    try Fixture.expectOkIn(world,
+        \\{
+        \\const bad = [], f = document.getElementById('f'), d = f.contentDocument, own = document.getElementById('a');
+        \\for (let i = 0; i < 50; i++) {
+        \\  const p = d.body.firstChild;
+        \\  if (p !== d.getElementById('p') || p.mark !== undefined || p.parentNode !== d.body || p.childNodes !== p.childNodes) bad.push('a node of the frame');
+        \\  if (p.childNodes[1] !== p.lastChild || p.lastChild.parentNode !== p || p.ownerDocument !== d || !d.contains(p) || document.contains(p)) bad.push('its tree');
+        \\  // Moved between the two documents, a node keeps the wrapper it has.
+        \\  const moved = p.lastChild; own.append(moved);
+        \\  if (own.lastChild !== moved || moved.parentNode !== own || moved.ownerDocument !== document) bad.push('a node moved here');
+        \\  p.append(moved);
+        \\  if (p.lastChild !== moved || moved.ownerDocument !== d) bad.push('and back');
+        \\}
+        \\bad.length === 0 ? 'ok' : [...new Set(bad)].join();
+        \\}
+    );
+}
+
+/// Members whose answer is no object, and neither is their argument, if they have one.
+const every_worlds = [_][]const u8{
+    "if (E.nodeType === 1) k++;",
+    "if (E.isConnected) k++;",
+    "if (E.hasChildNodes()) k++;",
+    "if (E.childElementCount === 2) k++;",
+    "if (E.id === 'a') k++;",
+    "if (E.className === 'x') k++;",
+    "if (E.tagName === 'DIV') k++;",
+    "if (E.localName === 'div') k++;",
+    "if (E.getAttribute('class') === 'x') k++;",
+    "if (E.getAttribute('title') === null) k++;",
+    "if (E.hasAttribute('id')) k++;",
+    "if (E.matches('div.x')) k++;",
+    "if (document.nodeType === 9) k++;",
+};
+
+test "a number, a boolean and a text of a node are read directly in an isolated world too" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    const world = try isolated_worlds.createIsolatedWorld(try fixture.realm(), fixture.page, "__bind621_every__", false);
+    try Fixture.expectOkIn(world, "globalThis.E = document.getElementById('a'); 'ok'");
+    inline for (every_worlds) |body| {
+        const direct = try fixture.counter("direct_member_calls");
+        const entries = try fixture.bindingEntries();
+        errdefer std.debug.print("read: {s}\n", .{body});
+        try Fixture.expectOkIn(world, comptime loopOf(body));
+        try testing.expectEqual(@as(i64, 100), try fixture.counter("direct_member_calls") - direct);
+        try testing.expectEqual(@as(u64, 0), try fixture.bindingEntries() - entries);
+    }
+    // A member of the page's Node is the world's too: it reads the node, whichever world's wrapper it is called on.
+    try fixture.expectOk("el.removeAttribute('class'); el.id = 'b'; 'ok'");
+    try Fixture.expectOkIn(world, "E.id === 'b' && E.getAttribute('class') === null && !E.matches('.x') ? 'ok' : 'what the page changed'");
 }
 
 test "a member read from optimized code answers as it does from the interpreter, whatever its receiver" {

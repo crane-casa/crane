@@ -11,7 +11,7 @@ const cli = crane.browser_cli;
 const site_mod = @import("md1_site.zig");
 const Site = site_mod.Site;
 const Route = site_mod.Route;
-const LoopbackListener = @import("loopback_listener").LoopbackListener;
+const RefusingPort = @import("loopback_listener").RefusingPort;
 
 test "batch 3 flags: several URLs, --json, --fail-on-http-error, --wait-until, --wait-selector and --timeout, each only with a dump" {
     var bad: []const u8 = "";
@@ -83,14 +83,6 @@ const page_gone =
     \\<!doctype html><title>Gone</title><h1>Not here</h1>
 ;
 
-/// A port nothing listens on: one the kernel gave a listener just closed.
-fn closedPort() !u16 {
-    var listener = try LoopbackListener.open(.{ .reuse_address = false });
-    const port = listener.port();
-    listener.close();
-    return port;
-}
-
 const Run = struct {
     code: u8,
     out: std.Io.Writer.Allocating,
@@ -145,7 +137,9 @@ test "runDump --json: several URLs, each in its own tab, one object per URL in o
     defer testing.allocator.free(b);
     const gone = try site.url(testing.allocator, "/gone");
     defer testing.allocator.free(gone);
-    const refused = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}/", .{try closedPort()});
+    const refusing = try RefusingPort.hold();
+    defer refusing.release();
+    const refused = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}/", .{refusing.port()});
     defer testing.allocator.free(refused);
     const home = try site.url(testing.allocator, "/home");
     defer testing.allocator.free(home);

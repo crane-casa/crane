@@ -1216,7 +1216,7 @@ inline fn unledgeredDerefIn(node: *NodeBase, comptime who: []const u8, document:
     // (its wrapper's, a holder's, its creator's; a Window holds its document
     // counted): its parser detaches and, unobserved, its lifecycle tasks drop
     // (refcount_teardown.documentDereffed, WebKit's removedLastRef).
-    if (node.node_type == NodeBase.DOCUMENT_NODE) refcount_teardown.documentDereffed(node);
+    if (node.node_type == NodeBase.DOCUMENT_NODE and refcount_teardown.mayHaveOwnWork(node)) refcount_teardown.documentDereffed(node);
     if (isHeld(node)) return;
     const tree_root = lower(null, node) orelse return;
     treeLetGoIn(tree_root, document);
@@ -2121,13 +2121,18 @@ pub fn checkAround(node: *NodeBase) void {
     var current: ?*NodeBase = node;
     var height: usize = 0;
     while (current) |at| : (current = up(null, at)) {
-        if (height == check_height) return;
+        if (height == check_height or !checkAlone(at)) return;
         height += 1;
-        checkNode(at, check_fanout) catch |err| {
-            log.err("refcount: {s} at node {*} ({s}) after a mutation", .{ @errorName(err), at, at.nodeName() });
-            return;
-        };
     }
+}
+
+/// `checkAround` for `node` alone: a clone's walk, which asks it of each copy that has its children. Whether it holds.
+pub fn checkAlone(node: *NodeBase) bool {
+    checkNode(node, check_fanout) catch |err| {
+        log.err("refcount: {s} at node {*} ({s}) after a mutation", .{ @errorName(err), node, node.nodeName() });
+        return false;
+    };
+    return true;
 }
 
 /// Check every node of `tree_root`'s host-including subtree (tests).

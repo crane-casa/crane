@@ -142,6 +142,16 @@ pub fn typeOf(instance: *runtime.Instance) InputType {
     return InputType.fromAttribute(borrowedAttribute(instance, "type"));
 }
 
+/// `type`, a direct member (codegen/direct_members.zig).
+pub fn direct_type(element: *const dom.NodeBase) []const u8 {
+    return typeIn(element).keyword();
+}
+
+fn typeIn(element: *const dom.NodeBase) InputType {
+    const data = dom.element_data.ofElement(element);
+    return InputType.fromAttribute(data.valueAt(data.indexOfLocal("type") orelse return .text).?);
+}
+
 /// Borrow only across synchronous parsing, never across a mutation/callback.
 fn borrowedAttribute(instance: *runtime.Instance, comptime name: []const u8) ?[]const u8 {
     const data = dom.element_data.of(instance) orelse return null;
@@ -412,12 +422,9 @@ fn matchesPattern(instance: *runtime.Instance, pattern: []const u8, value: []con
 fn radioValueMissing(instance: *runtime.Instance) bool {
     // HTML 4.10.5.1.16: some group member is required, none is checked.
     // An empty name has no group (Blink RadioInputType::ValueMissing).
-    const name = groupName(instance) orelse return false;
-    defer instance.ctx.allocator.free(name);
+    var group = form_associated.radioGroup(instance) orelse return false;
     var required = false;
-    var owned = form_associated.ownedAs(instance);
-    while (owned.next()) |member| {
-        if (member != instance and !isRadioNamed(member, name)) continue;
+    while (group.next()) |member| {
         if (getInternal(member)) |state| if (state.checkedness) return false;
         required = required or hasAttribute(member, "required");
     }
@@ -840,64 +847,46 @@ fn abortImageDocument(document: *runtime.Instance) void {
 /// Set the element's checkedness; a radio button that becomes checked
 /// unchecks the others in its group.
 fn setCheckedness(instance: *runtime.Instance, checked: bool) void {
-    const internal = getInternal(instance) orelse return;
+    setCheckednessOf(instance, getInternal(instance) orelse return, checked);
+}
+
+/// `setCheckedness` for a caller that has the element's state.
+inline fn setCheckednessOf(instance: *runtime.Instance, internal: *InternalState, checked: bool) void {
     const changed = internal.checkedness != checked;
     internal.checkedness = checked;
-    if (checked and typeOf(instance) == .radio) uncheckOthersInGroup(instance);
+    if (checked and isRadio(instance)) uncheckOthersInGroup(instance);
     if (changed) dom.style.dynamicStateChanged(instance);
 }
 
-/// The radio button group's name: a name attribute that is not empty.
-/// Owned by the element's allocator.
-fn groupName(instance: *runtime.Instance) ?[]u8 {
-    const name = attribute(instance, "name") orelse return null;
-    if (name.len == 0) {
-        instance.ctx.allocator.free(name);
-        return null;
-    }
-    return name;
+/// Whether the element's type attribute's state is Radio Button (`typeOf`), read by the attribute's number.
+fn isRadio(instance: *const runtime.Instance) bool {
+    const attributes = dom.element_data.ofElement(dom.node_base.ofState(instance.state));
+    const index = attributes.indexOfStatic(comptime dom.attribute_names.comptimeLocalId("type")) orelse return false;
+    const value = attributes.valueAt(index) orelse return false;
+    return value.len == "radio".len and std.ascii.eqlIgnoreCase(value, "radio");
 }
 
-/// Whether `other` is in `instance`'s radio button group: a radio button in
-/// the same tree, with the same form owner (or none for both) and the same
-/// non-empty name.
-fn inSameGroup(instance: *runtime.Instance, name: []const u8, owner: ?*runtime.Instance, other: *runtime.Instance) bool {
-    return other != instance and isRadioNamed(other, name) and form_associated.formOwner(other) == owner;
-}
-
-/// Whether `other` is a radio button named `name`, which is not empty: in the group of one so named if they have one tree and
-/// one form owner, or none.
-fn isRadioNamed(other: *runtime.Instance, name: []const u8) bool {
-    if (!form_associated.isInput(other)) return false;
-    // Its name is asked first: a group is few of a form's controls.
-    const data = dom.element_data.of(other) orelse return false;
-    if (!std.mem.eql(u8, name, dom.element_data.getAttributeValue(data, "name", null))) return false;
-    return typeOf(other) == .radio;
+/// Whether `other` is another button of `instance`'s radio button group.
+fn inSameGroup(instance: *runtime.Instance, other: *runtime.Instance) bool {
+    if (other == instance) return false;
+    var group = form_associated.radioGroup(instance) orelse return false;
+    while (group.next()) |button| if (button == other) return true;
+    return false;
 }
 
 /// "The checkedness state of all the other elements in the same radio
 /// button group must be set to false."
 fn uncheckOthersInGroup(instance: *runtime.Instance) void {
-    const name = groupName(instance) orelse return;
-    defer instance.ctx.allocator.free(name);
-    var owned = form_associated.ownedAs(instance);
-    while (owned.next()) |n| {
-        if (n == instance or !isRadioNamed(n, name)) continue;
-        if (getInternal(n)) |other| other.checkedness = false;
-    }
+    var group = form_associated.radioGroup(instance) orelse return;
+    while (group.next()) |button| if (button != instance) if (getInternal(button)) |other| {
+        other.checkedness = false;
+    };
 }
 
 /// The checked radio button in `instance`'s group other than itself, if any.
 fn checkedInGroup(instance: *runtime.Instance) ?*runtime.Instance {
-    const name = groupName(instance) orelse return null;
-    defer instance.ctx.allocator.free(name);
-    var owned = form_associated.ownedAs(instance);
-    while (owned.next()) |n| {
-        if (n == instance or !isRadioNamed(n, name)) continue;
-        if (getInternal(n)) |other| {
-            if (other.checkedness) return n;
-        }
-    }
+    var group = form_associated.radioGroup(instance) orelse return null;
+    while (group.next()) |button| if (button != instance) if (getInternal(button)) |other| if (other.checkedness) return button;
     return null;
 }
 
@@ -951,17 +940,10 @@ fn legacyCanceledActivation(instance: *runtime.Instance) void {
             // is checked again; otherwise this element is unchecked.
             const saved = internal.saved_checked_radio;
             internal.saved_checked_radio = null;
-            if (saved) |radio| {
-                if (radio.isLive()) {
-                    if (groupName(instance)) |name| {
-                        defer instance.ctx.allocator.free(name);
-                        if (inSameGroup(instance, name, form_associated.formOwner(instance), radio.element)) {
-                            setCheckedness(radio.element, true);
-                            return;
-                        }
-                    }
-                }
-            }
+            if (saved) |radio| if (radio.isLive() and inSameGroup(instance, radio.element)) {
+                setCheckedness(radio.element, true);
+                return;
+            };
             internal.checkedness = false;
             dom.style.dynamicStateChanged(instance);
         },
@@ -970,7 +952,7 @@ fn legacyCanceledActivation(instance: *runtime.Instance) void {
 }
 
 /// "The activation behavior for input elements element, given event".
-fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance) void {
+fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void {
     const input_type = typeOf(instance);
     // 1. Not mutable (disabled; readonly where it applies), and neither a
     // checkbox nor a radio button: nothing.
@@ -1008,24 +990,24 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance) 
             // form owner from the element, with userInvolvement set to
             // event's user navigation involvement. (Image: the selected
             // coordinate stays (0, 0).)
-            const owner = form_associated.formOwner(instance) orelse return;
-            dom.form_submission.submit(owner, instance, userInvolvement(event)) catch |err| {
+            if (form_associated.formOwner(instance)) |owner| dom.form_submission.submit(owner, instance, userInvolvement(event)) catch |err| {
                 log.warn("form not submitted: {}", .{err});
             };
         },
         .reset => {
             // 1. No form owner: nothing. 2. (Fully active.) 3. Reset the form
             // owner.
-            const owner = form_associated.formOwner(instance) orelse return;
-            dom.form_submission.reset(owner) catch |err| {
+            if (form_associated.formOwner(instance)) |owner| dom.form_submission.reset(owner) catch |err| {
                 log.warn("form not reset: {}", .{err});
             };
         },
         .file, .color => showPickerIfApplicable(instance, input_type),
         else => {},
     }
-    // 3-4. The popover target attribute activation behavior is not
-    // implemented.
+    // 3. If element has a form owner and element's type attribute is not in the Button state, then return.
+    if (input_type != .button and form_associated.formOwner(instance) != null) return;
+    // 4. Run the popover target attribute activation behavior.
+    @import("html").popover.targetAttributeActivation(instance, dispatched_at);
 }
 
 /// DOM "fire an event" named `event_type` at the element: a trusted Event
@@ -1157,6 +1139,26 @@ pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
         return runtime.DOMString.initEmpty();
     }
     return runtime.DOMString.initOwned(text);
+}
+
+/// `value`, a direct member, where the value is a text that is kept: the control's own once it has one, else the attribute's. What
+/// the sanitization changes of the attribute, a value put together and a very long one are the getter's.
+pub fn direct_value(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    const input_type = typeIn(element);
+    const mode = input_type.valueMode();
+    if (mode == .filename) return error.AskGeneric;
+    const own: ?[]const u8 = if (mode == .value) (getInternal(element.instance()) orelse return error.AskGeneric).value else null;
+    const text = own orelse attribute: {
+        const data = dom.element_data.ofElement(element);
+        const index = data.indexOfLocal("value");
+        // Of the sanitizations, these four's alone take newlines out and do nothing else.
+        if (mode == .value) switch (input_type) {
+            .text, .search, .tel, .password => if (index != null and std.mem.indexOfAny(u8, data.valueAt(index.?).?, "\r\n") != null) return error.AskGeneric,
+            else => return error.AskGeneric,
+        };
+        break :attribute data.valueAt(index orelse return if (mode == .default_on) "on" else "").?;
+    };
+    return if (text.len > 1 << 16) error.AskGeneric else text;
 }
 
 /// Setter for value, by mode.
@@ -2004,12 +2006,30 @@ pub fn get_checked(instance: *runtime.Instance) anyerror!bool {
     return internal.checkedness;
 }
 
+/// `checked` and `indeterminate`, direct members.
+pub fn direct_checked(element: *const dom.NodeBase) bool {
+    return (getInternal(element.instance()) orelse return false).checkedness;
+}
+
+pub fn direct_indeterminate(element: *const dom.NodeBase) bool {
+    return (getInternal(element.instance()) orelse return false).indeterminate;
+}
+
 /// Setter for checked: "set the element's checkedness to the new value and
 /// set the element's dirty checkedness flag to true".
 pub fn set_checked(instance: *runtime.Instance, value: bool) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidState;
     internal.dirty_checkedness = true;
     setCheckedness(instance, value);
+}
+
+/// `set_checked`, a direct member (codegen's direct_members.zig): nothing is told of it but the styles that read the state, and
+/// they run no script.
+pub fn direct_set_checked(element: *dom.NodeBase, value: bool) error{AskGeneric}!void {
+    const instance = element.instance();
+    const internal = getInternal(instance) orelse return error.AskGeneric;
+    internal.dirty_checkedness = true;
+    setCheckednessOf(instance, internal, value);
 }
 
 /// Getter for indeterminate
@@ -2035,9 +2055,9 @@ pub fn get_colorSpace(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return runtime.DOMString.initInterned(if (std.ascii.eqlIgnoreCase(value, "display-p3")) "display-p3" else "limited-srgb");
 }
 
-/// Getter for form: the element's form owner.
-pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return form_associated.formOwner(instance);
+/// form: the element's form owner. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_form(element: *const dom.NodeBase) ?*const dom.NodeBase {
+    return form_associated.formOwnerOf(element);
 }
 
 /// Getter for files
@@ -2154,10 +2174,12 @@ pub fn get_list(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     return if (source.stateAs(interfaces.HTMLDataListElement.State) != null) source else null;
 }
 
-/// Getter for size
+/// Getter for size: its default and its limit are prose, which the IDL's [Reflect] does not say.
 pub fn get_size(instance: *runtime.Instance) anyerror!u32 {
     return reflection.get(u32, instance, size_reflection);
 }
+
+pub const direct_size = reflection.Direct(u32, size_reflection).read;
 
 /// Setter for size
 pub fn set_size(instance: *runtime.Instance, value: u32) anyerror!void {
@@ -2455,6 +2477,22 @@ fn setEditorSelection(instance: *runtime.Instance, selection: dom.form_controls.
 fn currentSelection(instance: *runtime.Instance) form_associated.TextSelection {
     const internal = getInternal(instance) orelse return .{};
     return internal.selection.clamped(relevantValueLength(instance));
+}
+
+/// `currentSelection` for a direct member (codegen direct_members.zig): of a control whose text it can read in place (`direct_value`) and
+/// whose type has a selection.
+fn selectionOf(element: *const dom.NodeBase) error{AskGeneric}!form_associated.TextSelection {
+    if (!typeIn(element).selectionApplies()) return error.AskGeneric;
+    const internal = getInternal(element.instance()) orelse return error.AskGeneric;
+    return internal.selection.clamped(form_associated.utf16Length(internal.editor_text orelse try direct_value(element)));
+}
+
+pub fn direct_selectionStart(element: *const dom.NodeBase) error{AskGeneric}!u32 {
+    return (try selectionOf(element)).start;
+}
+
+pub fn direct_selectionEnd(element: *const dom.NodeBase) error{AskGeneric}!u32 {
+    return (try selectionOf(element)).end;
 }
 
 /// Getter for selectionStart: null where it does not apply.

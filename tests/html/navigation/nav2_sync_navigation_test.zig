@@ -178,7 +178,7 @@ test "an inline cross-document commit lists the pending same-document entries fi
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
     try single(&h);
-    try h.addChildInitialEntry(frame, top, "about:srcdoc", null, "http://x.test");
+    try h.addChildInitialEntry(frame, top, "about:srcdoc", null, "http://x.test", .{});
     const nav = try h.navigateSameDocument(frame, "about:srcdoc#1", .null, .push, null);
     try h.commitDocument(top, "http://x.test/q", null, "http://x.test", .push);
     // The frame's push at step 1, then the top's new document at step 2.
@@ -237,7 +237,7 @@ test "every document's view reads a pending push at once, as if listed: a frame'
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
     try single(&h);
-    try h.addChildInitialEntry(frame, top, "about:srcdoc", null, "http://x.test");
+    try h.addChildInitialEntry(frame, top, "about:srcdoc", null, "http://x.test", .{});
     const nav = try h.navigateSameDocument(frame, "about:srcdoc#1", .null, .push, null);
     try testing.expectEqual(@as(u32, 2), h.historyView(frame).length);
     try testing.expectEqual(@as(u32, 2), h.historyView(top).length);
@@ -259,8 +259,8 @@ test "a finalize that jumps a waiting traversal (14.1) lists its entry, but the 
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
     try single(&h);
-    try h.addChildInitialEntry(frame, top, "about:srcdoc", null, "http://x.test");
-    try h.addChildInitialEntry(other, top, "about:srcdoc", null, "http://x.test");
+    try h.addChildInitialEntry(frame, top, "about:srcdoc", null, "http://x.test", .{});
+    try h.addChildInitialEntry(other, top, "about:srcdoc", null, "http://x.test", .{});
     try h.commitSameDocument(frame, "about:srcdoc#1", .null, .push, null);
     try h.commitSameDocument(frame, "about:srcdoc#2", .null, .push, null);
     const at_1 = h.entryAt(frame, 1).?.id;
@@ -336,7 +336,7 @@ test "a same-document navigation while an apply runs does not settle it (E flipp
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
     try single(&h);
-    try h.addChildInitialEntry(frame, top, "about:srcdoc", null, "http://x.test");
+    try h.addChildInitialEntry(frame, top, "about:srcdoc", null, "http://x.test", .{});
     try h.commitSameDocument(frame, "about:srcdoc#1", .null, .push, null);
     h.beginApply(4, 0);
     h.setCurrentEntry(frame, h.entryAt(frame, 0).?.id);

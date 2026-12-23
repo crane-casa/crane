@@ -99,13 +99,11 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     }
 }
 
-/// Getter for submitter: "the submitter attribute must return the value it
-/// was initialized to". The event's hold keeps the element alive.
-pub fn get_submitter(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    const internal = getInternal(instance) orelse return null;
+/// submitter: "must return the value it was initialized to". The event's hold keeps the element alive. A direct member (codegen
+/// direct_members.zig) and nothing more.
+pub fn direct_submitter(state: *const State) ?*const runtime.Instance {
+    const internal = state.own._internal orelse return null;
     const link = internal.submitter orelse return null;
     const realm = internal.submitter_realm orelse return null;
-    if (!realm.hasEngine()) return null;
-    if (!link.isLive()) return null;
-    return link.instance;
+    return if (realm.hasEngine() and link.isLive()) link.instance else null;
 }

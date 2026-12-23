@@ -773,35 +773,21 @@ pub fn call_constructor(instance: *runtime.Instance, input: typedefs.RequestInfo
 
 // === Property Getters ===
 
-/// An owned copy of `bytes` for a string getter to return.
-///
-/// OWNERSHIP: a getter returning USVString/ByteString/DOMString has its result
-/// FREED by the interface layer (the `needs_cleanup` defer in
-/// `engines/v8/interface.zig`), with `instance.ctx.allocator`. The three getters
-/// below returned the request's own storage - its method, its URL-list entry,
-/// and for `referrer` a string literal - so every read freed memory the request
-/// still owned (a double free at `deinit`) or, for the literal, wrote into
-/// read-only memory (`Bus error` in `memset`).
-fn ownedString(instance: *runtime.Instance, bytes: []const u8) ![]const u8 {
-    if (bytes.len == 0) return "";
-    return try instance.ctx.allocator.dupe(u8, bytes);
+// Direct members (codegen direct_members.zig): each reads this's request alone. A text is BORROWED from it - the binding hands it to script,
+// and dom.direct_getter copies it for a native caller.
+
+fn requestIn(state: *const State) *const InternalRequest {
+    return state.own._internal.?.request;
 }
 
-/// Get method
-/// Spec: https://fetch.spec.whatwg.org/#dom-request-method
-pub fn get_method(instance: *runtime.Instance) anyerror!runtime.ByteString {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-    return try ownedString(instance, internal.request.method);
+/// "The method getter steps are to return this's request's method": a token, so ASCII.
+pub fn direct_method(request: *const State) []const u8 {
+    return requestIn(request).method;
 }
 
-/// Get URL
-/// Spec: https://fetch.spec.whatwg.org/#dom-request-url
-pub fn get_url(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-    // Use accessor method - returns first URL in url_list
-    return try ownedString(instance, internal.request.getUrl());
+/// "The url getter steps are to return this's request's URL, serialized": the first of its URL list.
+pub fn direct_url(request: *const State) []const u8 {
+    return requestIn(request).getUrl();
 }
 
 /// Get headers - creates and caches Headers instance on first access
@@ -827,12 +813,9 @@ pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
 }
 
 /// Get destination
-pub fn get_destination(instance: *runtime.Instance) anyerror!enums.RequestDestination {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-
+pub fn direct_destination(request: *const State) enums.RequestDestination {
     // Map internal destination to WebIDL enum
-    return switch (internal.request.destination) {
+    return switch (requestIn(request).destination) {
         .empty => .__,
         .audio => ._audio_,
         .audioworklet => ._audioworklet_,
@@ -861,25 +844,18 @@ pub fn get_destination(instance: *runtime.Instance) anyerror!enums.RequestDestin
 }
 
 /// Get referrer
-pub fn get_referrer(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-
-    // Spec: https://fetch.spec.whatwg.org/#dom-request-referrer - owned, see
-    // `ownedString`.
-    return switch (internal.request.referrer) {
+pub fn direct_referrer(request: *const State) []const u8 {
+    // Spec: https://fetch.spec.whatwg.org/#dom-request-referrer
+    return switch (requestIn(request).referrer) {
         .no_referrer => "",
-        .client => try ownedString(instance, "about:client"),
-        .url => |url| try ownedString(instance, url),
+        .client => "about:client",
+        .url => |url| url,
     };
 }
 
 /// Get referrerPolicy
-pub fn get_referrerPolicy(instance: *runtime.Instance) anyerror!enums.ReferrerPolicy {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-
-    return switch (internal.request.referrer_policy) {
+pub fn direct_referrerPolicy(request: *const State) enums.ReferrerPolicy {
+    return switch (requestIn(request).referrer_policy) {
         .empty => .__,
         .no_referrer => ._no_referrer_,
         .no_referrer_when_downgrade => ._no_referrer_when_downgrade_,
@@ -893,11 +869,8 @@ pub fn get_referrerPolicy(instance: *runtime.Instance) anyerror!enums.ReferrerPo
 }
 
 /// Get mode
-pub fn get_mode(instance: *runtime.Instance) anyerror!enums.RequestMode {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-
-    return switch (internal.request.mode) {
+pub fn direct_mode(request: *const State) enums.RequestMode {
+    return switch (requestIn(request).mode) {
         .same_origin => ._same_origin_,
         .cors => ._cors_,
         .no_cors => ._no_cors_,
@@ -907,11 +880,8 @@ pub fn get_mode(instance: *runtime.Instance) anyerror!enums.RequestMode {
 }
 
 /// Get credentials
-pub fn get_credentials(instance: *runtime.Instance) anyerror!enums.RequestCredentials {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-
-    return switch (internal.request.credentials_mode) {
+pub fn direct_credentials(request: *const State) enums.RequestCredentials {
+    return switch (requestIn(request).credentials_mode) {
         .omit => ._omit_,
         .same_origin => ._same_origin_,
         .include => ._include_,
@@ -919,11 +889,8 @@ pub fn get_credentials(instance: *runtime.Instance) anyerror!enums.RequestCreden
 }
 
 /// Get cache
-pub fn get_cache(instance: *runtime.Instance) anyerror!enums.RequestCache {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-
-    return switch (internal.request.cache_mode) {
+pub fn direct_cache(request: *const State) enums.RequestCache {
+    return switch (requestIn(request).cache_mode) {
         .default => ._default_,
         .no_store => ._no_store_,
         .reload => ._reload_,
@@ -934,11 +901,8 @@ pub fn get_cache(instance: *runtime.Instance) anyerror!enums.RequestCache {
 }
 
 /// Get redirect
-pub fn get_redirect(instance: *runtime.Instance) anyerror!enums.RequestRedirect {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-
-    return switch (internal.request.redirect_mode) {
+pub fn direct_redirect(request: *const State) enums.RequestRedirect {
+    return switch (requestIn(request).redirect_mode) {
         .follow => ._follow_,
         .@"error" => ._error_,
         .manual => ._manual_,
@@ -946,24 +910,13 @@ pub fn get_redirect(instance: *runtime.Instance) anyerror!enums.RequestRedirect 
 }
 
 /// Get integrity
-/// Note: Returns owned DOMString - interface layer will free after V8 conversion.
-pub fn get_integrity(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-
-    // integrity_metadata is []const u8, convert to DOMString
-    if (internal.request.integrity_metadata.len == 0) {
-        return runtime.DOMString.initEmpty();
-    }
-    return try runtime.DOMString.initDupe(instance.ctx.allocator, internal.request.integrity_metadata);
+pub fn direct_integrity(request: *const State) []const u8 {
+    return requestIn(request).integrity_metadata;
 }
 
 /// Get keepalive
-pub fn get_keepalive(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-
-    return internal.request.keepalive;
+pub fn direct_keepalive(request: *const State) bool {
+    return requestIn(request).keepalive;
 }
 
 /// Get isReloadNavigation
@@ -1044,33 +997,7 @@ fn packageSteps(instance: *runtime.Instance, method: fetch_body.Method, bytes: [
     const internal = instance.getState(State).own._internal.?;
     const allocator = internal.allocator;
     switch (method) {
-        .blob => {
-            // A non-null body uses the raw combined Content-Type: Blink
-            // Body::blob and WebKit FetchBodyConsumer::blobFromData preserve
-            // it; Gecko serializes. This 2-1 majority applies to supplied
-            // headers too, including an empty but non-null body. Blob's own
-            // normalization still lowercases printable ASCII.
-            // wpt.fyi cc74d2669f response-consume: Chrome/Safari 40/40,
-            // Firefox 39/40 (the FormData-to-Blob parameter-space assertion).
-            // https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/fetch/body.cc
-            // https://github.com/WebKit/WebKit/blob/main/Source/WebCore/Modules/fetch/FetchBodyConsumer.cpp
-            // https://wpt.fyi/results/fetch/api/response/response-consume.html?sha=cc74d2669f
-            if (internal.request.body != null) {
-                const raw_type = try internal.request.header_list.get(allocator, "Content-Type");
-                defer if (raw_type) |value| allocator.free(value);
-                return @import("dom").blob_bytes.create(instance.ctx, bytes, raw_type orelse "");
-            }
-            // For a null body the browsers split three ways, so use Fetch's
-            // MIME extraction and serialization, then Blob normalization.
-            // wpt.fyi cc74d2669f parsing.any: Chrome 358/942, Firefox 677/942,
-            // Safari 344/942. Duplicate charset: both / first / neither.
-            // https://wpt.fyi/results/mimesniff/mime-types/parsing.any.html?sha=cc74d2669f
-            var mime_type = try fetch.internal.mime.extractMimeType(allocator, &internal.request.header_list);
-            defer if (mime_type) |*mime| mime.deinit();
-            const blob_type = if (mime_type) |mime| try @import("mimesniff").serializeMimeTypeToBytes(allocator, mime) else "";
-            defer if (mime_type != null) allocator.free(blob_type);
-            return @import("dom").blob_bytes.create(instance.ctx, bytes, blob_type);
-        },
+        .blob => return fetch_body.blobOfBytes(instance.ctx, &internal.request.header_list, bytes),
         // formData(): the entries this's Content-Type says how to parse
         // bytes into.
         .form_data => {

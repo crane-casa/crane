@@ -5,7 +5,9 @@
 //! raw CDP, each case in a tab of its own made by Target.createTarget
 //! (wpt-results/lanes/cdp450/evidence/probe/probe.mjs -> chrome160.txt, and
 //! chrome160-b.txt for popup, chrome160-d.txt for crash, chrome160-e.txt for
-//! subframe and subframe-replace). Each step's history
+//! subframe and subframe-replace; own-url and crash-frames: the same steps
+//! driven by another probe, wpt-results/lanes/str652/old3-evidence/
+//! hist470-chrome160.txt and hist470-crash-chrome160.txt). Each step's history
 //! prints as "current <index>" and one line per entry: "<eN> <transition>
 //! <url> typed=<userTypedURL> title=<title>", the ids numbered by first
 //! appearance within the case, the site's origin as {site}. This test runs
@@ -559,6 +561,24 @@ test "a frame's replacements - cross-document by its own script or its parent's,
     }.steps);
 }
 
+test "Page.navigate to a page's own URL once its frame has made steps is a new entry in place of the current one alone (GitHub #470)" {
+    try runCase("own-url", struct {
+        fn steps(p: *Probe, _: *Fixture) !void {
+            const child = "String(frames[0].document.readyState === 'complete' && frames[0].location.pathname === '/child{s}.html')";
+            try p.openAt("{site}/frame.html", "createTarget frame (iframe child.html)");
+            _ = try p.until(try std.fmt.allocPrint(p.arena, child, .{""}), "true");
+            try p.run("the frame goes to child2", "frames[0].location.href = \"/child2.html\"", .{ .value = .{ try std.fmt.allocPrint(p.arena, child, .{"2"}), "true" } });
+            try p.run("the frame goes to child3", "frames[0].location.href = \"/child3.html\"", .{ .value = .{ try std.fmt.allocPrint(p.arena, child, .{"3"}), "true" } });
+            try p.navigate("Page.navigate to its own URL", "{site}/frame.html", null, .load);
+            _ = try p.until(try std.fmt.allocPrint(p.arena, child, .{""}), "true");
+            try p.run("history.back", "history.back()", .{ .value = .{ try std.fmt.allocPrint(p.arena, child, .{"2"}), "true" } });
+            try p.run("history.back again", "history.back()", .{ .value = .{ try std.fmt.allocPrint(p.arena, child, .{""}), "true" } });
+            try p.run("history.go(2)", "history.go(2)", .none);
+            try p.navigate("Page.navigate one", "{site}/one.html", null, .load);
+        }
+    }.steps);
+}
+
 test "a popup window.open makes is a link entry, a Page.navigate in it typed" {
     try runCase("popup", struct {
         fn steps(p: *Probe, _: *Fixture) !void {
@@ -597,6 +617,19 @@ test "a meta refresh before the load replaces the refreshing entry with a link e
     }.steps);
 }
 
+/// The tab's renderer runs out of memory; the crash is read as the
+/// discoverers hear it (crash420's Fixture.crash).
+fn crash(p: *Probe, f: *Fixture) !void {
+    _ = try sendOnly(f.client, "Runtime.evaluate", runaway_params, p.session);
+    (try f.client.waitEvent("Inspector.targetCrashed")).deinit();
+    while (true) {
+        const event = try f.client.waitEvent("Target.targetCrashed");
+        defer event.deinit();
+        if (std.mem.eql(u8, cdp.stringAt(event.value, "params.targetId").?, p.target)) break;
+    }
+    p.dropEvents();
+}
+
 test "a crashed tab's history keeps the ids and transitions a replaceState left, and the tab revived by Page.reload keeps them, its current entry marked reload" {
     try runCase("crash", struct {
         fn steps(p: *Probe, f: *Fixture) !void {
@@ -608,21 +641,31 @@ test "a crashed tab's history keeps the ids and transitions a replaceState left,
             try p.run("replaceState", "history.replaceState({ k: 1 }, \"\", \"/two.html?r=1\")", .none);
             try p.navigate("Page.navigate three", "{site}/three.html", null, .load);
             try p.run("history.back", "history.back()", .load);
-            // The crash, read as the discoverers hear it (crash420's
-            // Fixture.crash).
-            _ = try sendOnly(f.client, "Runtime.evaluate", runaway_params, p.session);
-            (try f.client.waitEvent("Inspector.targetCrashed")).deinit();
-            while (true) {
-                const event = try f.client.waitEvent("Target.targetCrashed");
-                defer event.deinit();
-                if (std.mem.eql(u8, cdp.stringAt(event.value, "params.targetId").?, p.target)) break;
-            }
-            p.dropEvents();
+            try crash(p, f);
             try p.history("crashed");
             // Not `.load`: its marker would be a command the crashed tab holds
             // until the reload this step sends.
             try p.step("Page.reload (revive)", "Page.reload", "{}", .{ .value = .{ "String(location.pathname === '/two.html' && location.search === '?r=1' && document.readyState === 'complete')", "true" } });
             try p.run("history.forward", "history.forward()", .load);
+        }
+    }.steps);
+}
+
+test "a crashed tab's history has the steps that the page's frame made, and the page that Page.reload revives has them again: its frame at its src, and Back where it was before (GitHub #449)" {
+    try runCase("crash-frames", struct {
+        fn steps(p: *Probe, f: *Fixture) !void {
+            const child = "String(location.pathname === '/frame.html' && frames[0].document.readyState === 'complete' && frames[0].location.pathname === '/child{s}.html')";
+            const at_src = try std.fmt.allocPrint(p.arena, child, .{""});
+            try p.openAt("{site}/one.html", "createTarget one");
+            try p.navigate("Page.navigate frame (iframe child.html)", "{site}/frame.html", null, .{ .value = .{ at_src, "true" } });
+            try p.run("the frame goes to child2", "frames[0].location.href = \"/child2.html\"", .{ .value = .{ try std.fmt.allocPrint(p.arena, child, .{"2"}), "true" } });
+            try crash(p, f);
+            try p.history("crashed");
+            try p.step("Page.reload (revive)", "Page.reload", "{}", .{ .value = .{ at_src, "true" } });
+            // The frame alone, at its src again: the entry it had before.
+            try p.run("history.back", "document.title = \"frame\"; frames[0].old = 1; history.back()", .{ .value = .{ "String(frames[0].old === undefined && frames[0].document.readyState === 'complete' && frames[0].location.pathname === '/child.html')", "true" } });
+            try p.run("history.back again", "history.back()", .{ .value = .{ "String(location.pathname === '/one.html' && document.readyState === 'complete')", "true" } });
+            try p.run("history.go(2)", "history.go(2)", .{ .value = .{ at_src, "true" } });
         }
     }.steps);
 }
@@ -1146,6 +1189,47 @@ const chrome_160 = [_]struct { []const u8, []const u8 }{
         \\e3 form_submit {site}/two.html?q=1 typed={site}/two.html?q=1 title=two
     },
     .{
+        "own-url",
+        \\-- createTarget frame (iframe child.html)
+        \\current 0
+        \\e0 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\-- the frame goes to child2
+        \\current 1
+        \\e0 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e1 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\-- the frame goes to child3
+        \\current 2
+        \\e0 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e1 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e2 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\-- Page.navigate to its own URL
+        \\current 2
+        \\e0 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e1 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e3 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\-- history.back
+        \\current 1
+        \\e0 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e1 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e3 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\-- history.back again
+        \\current 0
+        \\e0 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e1 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e3 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\-- history.go(2)
+        \\current 2
+        \\e0 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e1 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e3 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\-- Page.navigate one
+        \\current 3
+        \\e0 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e1 auto_toplevel {site}/frame.html typed={site}/frame.html title=frame
+        \\e3 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\e4 typed {site}/one.html typed={site}/one.html title=one
+    },
+    .{
         "subframe",
         \\-- createTarget frame (iframe child.html)
         \\current 0
@@ -1326,5 +1410,45 @@ const chrome_160 = [_]struct { []const u8, []const u8 }{
         \\e0 auto_toplevel {site}/one.html typed={site}/one.html title=one
         \\e1 reload {site}/two.html?r=1 typed={site}/two.html title=two
         \\e2 typed {site}/three.html typed={site}/three.html title=three
+    },
+    .{
+        "crash-frames",
+        \\-- createTarget one
+        \\current 0
+        \\e0 auto_toplevel {site}/one.html typed={site}/one.html title=one
+        \\-- Page.navigate frame (iframe child.html)
+        \\current 1
+        \\e0 auto_toplevel {site}/one.html typed={site}/one.html title=one
+        \\e1 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\-- the frame goes to child2
+        \\current 2
+        \\e0 auto_toplevel {site}/one.html typed={site}/one.html title=one
+        \\e1 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\e2 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\-- crashed
+        \\current 2
+        \\e0 auto_toplevel {site}/one.html typed={site}/one.html title=one
+        \\e1 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\e2 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\-- Page.reload (revive)
+        \\current 2
+        \\e0 auto_toplevel {site}/one.html typed={site}/one.html title=one
+        \\e1 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\e2 reload {site}/frame.html typed={site}/frame.html title=frame
+        \\-- history.back
+        \\current 1
+        \\e0 auto_toplevel {site}/one.html typed={site}/one.html title=one
+        \\e1 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\e2 reload {site}/frame.html typed={site}/frame.html title=frame
+        \\-- history.back again
+        \\current 0
+        \\e0 auto_toplevel {site}/one.html typed={site}/one.html title=one
+        \\e1 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\e2 reload {site}/frame.html typed={site}/frame.html title=frame
+        \\-- history.go(2)
+        \\current 2
+        \\e0 auto_toplevel {site}/one.html typed={site}/one.html title=one
+        \\e1 typed {site}/frame.html typed={site}/frame.html title=frame
+        \\e2 reload {site}/frame.html typed={site}/frame.html title=frame
     },
 };

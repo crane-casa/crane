@@ -227,6 +227,32 @@ test "a style change inside a display: none subtree resolves no style there befo
     try testing.expectEqual(serial, dom.style.engine.cachedStyleSerialForTest(inner));
 }
 
+test "an element moved under one with display: none has no ::before and no ::after there, in the pass that makes the level it left again (fuzz seed 0xad268a564a961b75)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try Browser.init(testing.allocator, .{});
+    defer browser.deinit();
+    try browser.current_context.?.loadHTML(
+        \\<!doctype html><style>
+        \\body { margin: 0; font: 10px sans-serif } p { margin: 0; height: 20px } .red { color: red }
+        \\.bef::before { content: "<>" } .aft::after { content: "[]" }
+        \\</style>
+        \\<body><div id=hidden style="display:none"></div><p id=one class=bef>1</p><p id=two class=aft>2</p><p id=last>3</p>
+    , .{ .base_url = "https://geo6.test/" });
+    const bp = try browserPlatformOf(browser);
+    try expectAnswer(browser, "const $ = (id) => document.getElementById(id), hidden = $('hidden'), last = $('last'); String(last.offsetTop)", "40");
+    const before = Counts.of(bp);
+    // The removal is told first: the body's level is made again before the
+    // moved element's own report is read, and asks about every child of the
+    // level that has one. Two have: the element moved, and the one restyled.
+    try expectAnswer(browser, "hidden.prepend($('one')); last.classList.add('red'); String(last.offsetTop)", "20");
+    try expectAnswer(browser, "hidden.prepend($('two')); last.classList.remove('red'); String(last.offsetTop)", "0");
+    // Back where they are rendered: they have them again.
+    try expectAnswer(browser, "last.before($('one'), $('two')); last.classList.add('red'); String(last.offsetTop)", "40");
+    const after = Counts.of(bp);
+    try testing.expectEqual(before.full, after.full);
+    try testing.expectEqual(before.verified + 3, after.verified);
+}
+
 test "fuzz: random DOM mutations through script, each batch followed by a read: every incremental layout equals the whole document's" {
     if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
     const browser = try Browser.init(testing.allocator, .{});

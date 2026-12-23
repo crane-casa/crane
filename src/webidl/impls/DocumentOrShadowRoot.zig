@@ -26,10 +26,10 @@ fn ensureInitialized(instance: *runtime.Instance) !void {
     return error.InvalidStateError;
 }
 
-/// Getter for activeElement (HTML §6.6.3).
-pub fn get_activeElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    try ensureInitialized(instance);
-    return html.focus.activeElement(instance);
+/// activeElement (HTML 6.6.3). A direct member (codegen direct_members.zig) and nothing more: the steps read the page and change
+/// nothing.
+pub fn direct_activeElement(root: *const dom.NodeBase) ?*const dom.NodeBase {
+    return dom.instance_bridge.getNodeBase(html.focus.activeElement(root.instance()) orelse return null);
 }
 
 /// Getter for styleSheets (CSSOM §6.4.3).

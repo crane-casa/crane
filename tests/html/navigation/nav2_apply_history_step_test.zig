@@ -34,8 +34,8 @@ const other: u64 = 3;
 /// cross-document push); the other frame's single entry o0.
 fn twoFrames(h: *joint.JointHistory) !void {
     try h.addInitialEntry(top, "http://x.test/t", null, "http://x.test");
-    try h.addChildInitialEntry(frame, top, "http://x.test/f0", null, "http://x.test");
-    try h.addChildInitialEntry(other, top, "http://x.test/o0", null, "http://x.test");
+    try h.addChildInitialEntry(frame, top, "http://x.test/f0", null, "http://x.test", .{});
+    try h.addChildInitialEntry(other, top, "http://x.test/o0", null, "http://x.test", .{});
     try h.commitDocument(frame, "http://x.test/f1", null, "http://x.test", .push);
 }
 
@@ -91,7 +91,7 @@ test "views written while an apply runs are computed given its target step, and 
     // at the step its parent's (target) document began at, and its view -
     // never held - reads the target step.
     const nested: u64 = 4;
-    try h.addChildInitialEntry(nested, frame, "about:blank", null, "http://x.test");
+    try h.addChildInitialEntry(nested, frame, "about:blank", null, "http://x.test", .{});
     try testing.expectEqual(@as(u32, 0), h.entryAt(nested, 0).?.step);
     try testing.expectEqual(@as(u32, 0), h.historyView(nested).index);
 

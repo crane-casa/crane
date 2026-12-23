@@ -114,10 +114,10 @@ test "a String passed twice is not read a third time, and a text answered twice 
     // passed again and gets its place in the table the second time (string_caches.zig `Arguments.once`), and 98 times from
     // there. Its value: made twice, kept the second time.
     try expectHits(&page, 98, 98, "{ const part = 'one', name = 'data-' + part; let k = 0; for (let i = 0; i < 100; i++) k += el.getAttribute(name).length; k === 900 ? 'ok' : 'k ' + k }");
-    // A setter's value, the same String each time: a direct member's too, and kept the second. One of the generic callback's
-    // is kept the first.
+    // A setter's value, the same String each time: a direct member's too, and kept the second. One of the generic callback's,
+    // which a nonce is, is kept the first.
     try expectHits(&page, 98, 0, "{ const id = 'the-id'; for (let i = 0; i < 100; i++) el.id = id; 'ok' }");
-    try expectHits(&page, 99, 0, "{ const lang = 'en-GB'; for (let i = 0; i < 100; i++) el.lang = lang; 'ok' }");
+    try expectHits(&page, 99, 0, "{ const nonce = 'abc-1'; for (let i = 0; i < 100; i++) el.nonce = nonce; 'ok' }");
     // A text of its own each time is never kept: nothing to hit, and nothing held.
     try expectHits(&page, 0, 0, "for (let i = 0; i < 50; i++) { el.className = 'only-once-' + i; el.className; } 'ok'");
 }
@@ -143,9 +143,9 @@ test "what any member keeps is at most 32 bytes of UTF-8, and every text is itse
     if (!counts) return;
     // 32 bytes hit; 33 do not, nor 17 characters that are 34 bytes. (A direct member, which the setter of `id` is,
     // keeps a longer one: sel667_long_arguments_test.zig.)
-    try expectHits(&page, 2, 0, "{ const s = 'n'.repeat(32); el.lang = s; el.lang = s; el.lang = s; 'ok' }");
-    try expectHits(&page, 0, 0, "{ const s = 'n'.repeat(33); el.lang = s; el.lang = s; el.lang = s; 'ok' }");
-    try expectHits(&page, 0, 0, "{ const s = '\\u00e9'.repeat(17); el.lang = s; el.lang = s; 'ok' }");
+    try expectHits(&page, 2, 0, "{ const s = 'n'.repeat(32); el.nonce = s; el.nonce = s; el.nonce = s; 'ok' }");
+    try expectHits(&page, 0, 0, "{ const s = 'n'.repeat(33); el.nonce = s; el.nonce = s; el.nonce = s; 'ok' }");
+    try expectHits(&page, 0, 0, "{ const s = '\\u00e9'.repeat(17); el.nonce = s; el.nonce = s; 'ok' }");
 }
 
 test "an address that names another String after a young collection is not taken for the first" {

@@ -391,6 +391,8 @@ pub const HTMLOListElement = struct {
         return try reflection.get(bool, instance, .{ .name = "reversed" });
     }
 
+    pub const direct_reversed = if (@hasDecl(HTMLOListElementImpl, "direct_reversed")) HTMLOListElementImpl.direct_reversed else if (@hasDecl(HTMLOListElementImpl, "get_reversed")) {} else reflection.Direct(bool, .{ .name = "reversed" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_reversed(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -406,6 +408,8 @@ pub const HTMLOListElement = struct {
         if (comptime @hasDecl(HTMLOListElementImpl, "get_start")) return try HTMLOListElementImpl.get_start(instance);
         return try reflection.get(i32, instance, .{ .name = "start", .default = 1 });
     }
+
+    pub const direct_start = if (@hasDecl(HTMLOListElementImpl, "direct_start")) HTMLOListElementImpl.direct_start else if (@hasDecl(HTMLOListElementImpl, "get_start")) {} else reflection.Direct(i32, .{ .name = "start", .default = 1 }).read;
 
     /// Extended attributes: [CEReactions], [Reflect], [ReflectDefault=1]
     pub fn set_start(instance: *runtime.Instance, value: i32) anyerror!void {
@@ -423,6 +427,8 @@ pub const HTMLOListElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
 
+    pub const direct_type = if (@hasDecl(HTMLOListElementImpl, "direct_type")) HTMLOListElementImpl.direct_type else if (@hasDecl(HTMLOListElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -439,6 +445,8 @@ pub const HTMLOListElement = struct {
         return try reflection.get(bool, instance, .{ .name = "compact" });
     }
 
+    pub const direct_compact = if (@hasDecl(HTMLOListElementImpl, "direct_compact")) HTMLOListElementImpl.direct_compact else if (@hasDecl(HTMLOListElementImpl, "get_compact")) {} else reflection.Direct(bool, .{ .name = "compact" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_compact(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -448,6 +456,13 @@ pub const HTMLOListElement = struct {
         if (comptime @hasDecl(HTMLOListElementImpl, "set_compact")) return try HTMLOListElementImpl.set_compact(instance, value);
         try reflection.set(bool, instance, .{ .name = "compact" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_reversed = reflection.directSetter(bool, .{ .name = "reversed" }, @hasDecl(HTMLOListElementImpl, "set_reversed"));
+    pub const direct_set_start = reflection.directSetter(i32, .{ .name = "start", .default = 1 }, @hasDecl(HTMLOListElementImpl, "set_start"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLOListElementImpl, "set_type"));
+    pub const direct_set_compact = reflection.directSetter(bool, .{ .name = "compact" }, @hasDecl(HTMLOListElementImpl, "set_compact"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

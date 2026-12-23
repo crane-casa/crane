@@ -163,18 +163,6 @@ pub fn get_view(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     return state.own.view;
 }
 
-/// Getter for detail
-pub fn get_detail(instance: *runtime.Instance) anyerror!i32 {
-    const state = instance.stateAs(State) orelse return 0;
-    return state.own.detail;
-}
-
-/// Getter for which (legacy): the value it was initialized to, 0 by default.
-pub fn get_which(instance: *runtime.Instance) anyerror!u32 {
-    const state = instance.stateAs(State) orelse return 0;
-    return state.own.which;
-}
-
 /// Getter for sourceCapabilities (InputDeviceCapabilities): no input device
 /// is ever described, so always null.
 pub fn get_sourceCapabilities(instance: *runtime.Instance) anyerror!?*runtime.Instance {

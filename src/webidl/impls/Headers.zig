@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const runtime = @import("runtime");
+const dom = @import("dom");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 
@@ -18,7 +19,7 @@ const headers_class = fetch.webidl.headers;
 const engine = @import("engine");
 
 const Headers = interfaces.Headers;
-const same_object = @import("dom").same_object;
+const same_object = dom.same_object;
 
 pub const State = Headers.State;
 
@@ -50,8 +51,11 @@ pub const InternalState = struct {
     /// moved: `request.headers.append(...)` never reached `fetch(request)`.
     list: *HeaderList,
     guard: HeaderGuard,
-    /// Cached sorted HeaderList for iteration (per Fetch spec, Headers iterate in sorted order)
+    /// `list` sorted and combined, which is what an iteration goes over
+    /// (Fetch, "value pairs to iterate over"), as it was when its `changes`
+    /// was `sorted_at`: made once for the steps between two changes.
     sorted_list: ?HeaderList = null,
+    sorted_at: u32 = 0,
     /// If true, we own the header_list and should deinit it.
     /// If false, we're wrapping another object's header_list (e.g., Response/Request)
     /// and should NOT deinit it (the owner will).
@@ -202,6 +206,25 @@ pub fn call_get(instance: *runtime.Instance, name: runtime.ByteString) anyerror!
     };
 }
 
+// Direct members (codegen direct_members.zig). A name that is no header name throws, the operation's to do.
+
+/// `get` of a name one header has, or none: BORROWED. The values of two are joined for the call.
+pub fn direct_get(headers: *const State, name: *dom.CallText) error{AskGeneric}!?[]const u8 {
+    if (!validation.isValidHeaderName(name.bytes())) return error.AskGeneric;
+    var found: ?[]const u8 = null;
+    for (headers.own._internal.?.list.entries.items) |header| {
+        if (!std.ascii.eqlIgnoreCase(header.name, name.bytes())) continue;
+        if (found != null) return error.AskGeneric;
+        found = header.value;
+    }
+    return found;
+}
+
+pub fn direct_has(headers: *const State, name: *dom.CallText) error{AskGeneric}!bool {
+    if (!validation.isValidHeaderName(name.bytes())) return error.AskGeneric;
+    return headers.own._internal.?.list.contains(name.bytes());
+}
+
 /// getSetCookie() -> sequence<ByteString>: the values of every `Set-Cookie`
 /// header, in order - not combined, and an empty list when there is none.
 ///
@@ -272,24 +295,20 @@ pub fn call_set(instance: *runtime.Instance, name: runtime.ByteString, value: ru
     try headers_class.set(internal.list, internal.guard, name, value);
 }
 
-/// Internal method to get all entries for pair iterable support
-/// Per Fetch spec, Headers iteration returns entries sorted alphabetically by name
-/// This is used by V8Interface for entries(), keys(), values() iteration
+/// The value pairs to iterate over: "the return value of running sort and
+/// combine with this's header list" (Fetch 5.1), BORROWED until the list
+/// changes. Each step of an iterator asks for one, and sorted them all anew;
+/// the browsers keep them until a change (Blink HeadersIterationSource, WebKit
+/// FetchHeaders::Iterator by an update counter, Gecko InternalHeaders'
+/// mSortedList).
 pub fn getEntriesInternal(instance: *runtime.Instance) ?[]const IterableEntry {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return null;
-
-    // Free previous cached sorted list if any
-    if (internal.sorted_list) |*old_list| {
-        old_list.deinit();
+    const internal = (instance.stateAs(State) orelse return null).own._internal orelse return null;
+    if (internal.sorted_list) |*sorted| {
+        if (internal.sorted_at == internal.list.changes) return sorted.entries.items;
+        sorted.deinit();
         internal.sorted_list = null;
     }
-
-    // Get sorted entries (per Fetch spec, Headers iterate in sorted order)
-    const sorted_list = internal.list.sortAndCombine(internal.allocator) catch return null;
-
-    // Cache the sorted list (it owns the strings)
-    internal.sorted_list = sorted_list;
-
+    internal.sorted_list = internal.list.sortAndCombine(internal.allocator) catch return null;
+    internal.sorted_at = internal.list.changes;
     return internal.sorted_list.?.entries.items;
 }

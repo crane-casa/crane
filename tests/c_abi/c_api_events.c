@@ -288,8 +288,10 @@ CRANE_C_CASE(events_ready_outcomes) {
     CHECK_STR(e.extra, "application/octet-stream");
     CHECK_EVAL(b, tab, "document.title", "{\"type\":\"string\",\"value\":\"page\"}");
 
-    /* A port nothing listens on: a network error, and its error page commits. */
-    snprintf(url, sizeof url, "http://127.0.0.1:%u/", (unsigned)crane_c_closed_port());
+    /* A refused connection: a network error, and its error page commits. */
+    unsigned refusing = crane_c_refusing_port(t);
+    CHECK(refusing != 0);
+    snprintf(url, sizeof url, "http://127.0.0.1:%u/", refusing);
     from = crane_c_event_count(events);
     CHECK_OK(crane_tab_navigate(b, tab, url, CRANE_READY_COMPLETE, NULL));
     WAIT_AT(at, events, CRANE_EVENT_NAVIGATION_READY, tab, from);

@@ -210,18 +210,19 @@ pub const TransitionEvent = struct {
     }
 
     pub fn get_propertyName(instance: *runtime.Instance) anyerror!CSSOMString {
-        if (comptime !implemented.get_propertyName) @compileError("TransitionEventImpl declares no get_propertyName: TransitionEvent.propertyName is not implemented");
-        return try TransitionEventImpl.get_propertyName(instance);
+        return if (comptime @hasDecl(TransitionEventImpl, "get_propertyName")) try TransitionEventImpl.get_propertyName(instance) else try @import("dom").direct_getter.value(CSSOMString, instance, direct_propertyName);
     }
 
     pub fn get_elapsedTime(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_elapsedTime) @compileError("TransitionEventImpl declares no get_elapsedTime: TransitionEvent.elapsedTime is not implemented");
-        return try TransitionEventImpl.get_elapsedTime(instance);
+        return instance.getState(State).own.elapsedTime;
+    }
+
+    pub inline fn direct_elapsedTime(state: *const State) f64 {
+        return state.own.elapsedTime;
     }
 
     pub fn get_pseudoElement(instance: *runtime.Instance) anyerror!CSSOMString {
-        if (comptime !implemented.get_pseudoElement) @compileError("TransitionEventImpl declares no get_pseudoElement: TransitionEvent.pseudoElement is not implemented");
-        return try TransitionEventImpl.get_pseudoElement(instance);
+        return if (comptime @hasDecl(TransitionEventImpl, "get_pseudoElement")) try TransitionEventImpl.get_pseudoElement(instance) else try @import("dom").direct_getter.value(CSSOMString, instance, direct_pseudoElement);
     }
 
     /// Extended attributes: [Exposed=Window]
@@ -230,14 +231,19 @@ pub const TransitionEvent = struct {
         return try TransitionEventImpl.get_animation(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_propertyName = TransitionEventImpl.direct_propertyName;
+    pub const direct_pseudoElement = TransitionEventImpl.direct_pseudoElement;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_propertyName = @hasDecl(TransitionEventImpl, "get_propertyName"),
-        .get_elapsedTime = @hasDecl(TransitionEventImpl, "get_elapsedTime"),
-        .get_pseudoElement = @hasDecl(TransitionEventImpl, "get_pseudoElement"),
+        .get_propertyName = true,
+        .get_elapsedTime = true,
+        .get_pseudoElement = true,
         .get_animation = @hasDecl(TransitionEventImpl, "get_animation"),
         .call_constructor = @hasDecl(TransitionEventImpl, "call_constructor"),
     };

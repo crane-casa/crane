@@ -47,7 +47,7 @@ pub const InternalState = struct {
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = StateType;
     _ = args;
-    const reported = reportedOf(instance.ctx);
+    const reported = html.navigator_reports.userAgentMetadata(instance.ctx);
     if (reported == &user_agent.own_metadata) return;
     const metadata: ?*user_agent.Metadata = if (reported == &user_agent.empty_metadata) null else try reported.clone(allocator);
     errdefer if (metadata) |m| m.destroy(allocator);
@@ -70,19 +70,6 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     internal.allocator.free(internal.brand_dictionaries);
     internal.allocator.destroy(internal);
     state.own._internal = null;
-}
-
-/// The metadata `realm`'s navigator reports now: its Window's tab's
-/// override, or the copy its worker was made with
-/// (host_overrides.UserAgentSnapshot), else Crane's own. BORROWED for the
-/// step.
-fn reportedOf(realm: runtime.Context) *const user_agent.Metadata {
-    if (html.user_activation.windowOfRealm(realm)) |window| {
-        const bc = dom.browser_state.browsingContextOf(window) orelse return &user_agent.own_metadata;
-        return bc.getTop().host_overrides.reportedUserAgentMetadata();
-    }
-    if (html.worker_host.userAgentOverrideOfRealm(realm)) |snapshot| return snapshot.reportedUserAgentMetadata();
-    return &user_agent.own_metadata;
 }
 
 /// `instance`'s InternalState: null for Crane's own values (or an object of
