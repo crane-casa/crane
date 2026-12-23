@@ -46,12 +46,14 @@ const SignalRef = struct {
 /// Internal state for AbortSignal
 ///
 /// Spec: https://dom.spec.whatwg.org/#abortsignal
+///
+/// No allocator: what it owns is its Browser's (runtime.allocatorOf).
 pub const InternalState = struct {
+    /// In the signal's own State (runtime.OwnState).
+    pub const embedded_in_state = true;
     /// Its wrapper's place for that of the object whose `signal` it is, a
     /// controller or a request (codegen same_object_children.zig, `in_fields`).
     pub const traced_fields: u8 = 1;
-
-    allocator: std.mem.Allocator,
 
     /// Whether the signal is aborted: "abort reason is not undefined". Kept
     /// as its own flag because a reason can itself be the value undefined
@@ -94,7 +96,19 @@ pub const InternalState = struct {
         self.dependent_signals.deinit(allocator);
         if (self.timeout) |task| task.cancel();
         if (self.kept) |hold| hold.release();
-        allocator.destroy(self);
+    }
+
+    /// runtime.VTable.ends_plainly: nothing was ever to be done when it is
+    /// aborted, it follows no signal and none follows it, and no timer waits
+    /// for it. Its reason went with its wrapper.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "aborted", "has_reason", "abort_algorithms", "dependent", "source_signals", "dependent_signals", "kept", "timeout" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return self.abort_algorithms.isUntouched() and self.source_signals.capacity == 0 and self.dependent_signals.capacity == 0 and
+            self.kept == null and self.timeout == null;
     }
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the dependent
@@ -141,9 +155,11 @@ const event_listener_changes = @import("dom").event_listener_changes;
 const event_listener_types = @import("dom").event_listener_types;
 const window_documents = @import("dom").window_documents;
 
-fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
+/// Its internal state, in its own generated State (`state._embedded`).
+const Own = runtime.OwnState(State, InternalState);
+
+inline fn getInternal(instance: *runtime.Instance) ?*InternalState {
+    return Own.get(instance);
 }
 
 /// DOM § 3.3 "add an algorithm to an AbortSignal": does nothing when the
@@ -154,7 +170,7 @@ fn addAlgorithm(instance: *runtime.Instance, algorithm: AbortAlgorithm) anyerror
     // Step 1: If signal is aborted, then return.
     if (internal.aborted) return;
     // Step 2: Append algorithm to signal's abort algorithms.
-    try internal.abort_algorithms.add(internal.allocator, algorithm);
+    try internal.abort_algorithms.add(runtime.allocatorOf(instance), algorithm);
     keepBySources(instance, internal);
 }
 
@@ -223,11 +239,9 @@ pub fn installHooks() void {
 /// EventTarget's first (an AbortSignal is an EventTarget: `abort` is fired at
 /// it and heard).
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
+    _ = allocator;
     _ = args;
-    const internal = try allocator.create(InternalState);
-    internal.* = .{ .allocator = allocator };
-    instance.getState(State).own._internal = internal;
+    Own.createFor(StateType, instance).* = .{};
 }
 
 /// A new AbortSignal in `ctx`'s realm.
@@ -237,15 +251,13 @@ fn newSignal(ctx: runtime.Context) !*runtime.Instance {
 
 /// AbortSignal's own teardown: the generated chain runs EventTarget's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        // A signal freed before script saw it lets the reason waiting for its
-        // wrapper go; a collected one's went with the wrapper.
-        if (internal.has_reason) engine.forgetTracedChild(instance, reason_slot);
-        internal.has_reason = false;
-        internal.deinit(internal.allocator);
-        state.own._internal = null;
-    }
+    const internal = getInternal(instance) orelse return;
+    // A signal freed before script saw it lets the reason waiting for its
+    // wrapper go; a collected one's went with the wrapper.
+    if (internal.has_reason) engine.forgetTracedChild(instance, reason_slot);
+    internal.has_reason = false;
+    internal.deinit(runtime.allocatorOf(instance));
+    Own.remove(instance);
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 
@@ -260,7 +272,7 @@ pub fn get_aborted(instance: *runtime.Instance) anyerror!bool {
 /// `get_aborted`, a direct member (codegen direct_members.zig): of every signal - one that is torn down is not aborted - so that
 /// V8's optimized code can ask it with no callback behind (engines/v8 direct_members.fastOf).
 pub fn direct_aborted(state: *const State) bool {
-    return if (state.own._internal) |internal| internal.aborted else false;
+    return if (Own.ofState(state)) |internal| internal.aborted else false;
 }
 
 /// Getter for reason
@@ -335,6 +347,7 @@ pub fn call_static_abort(instance: *runtime.Instance, reason: webidl.Opt(runtime
 pub fn call_static_timeout(instance: *runtime.Instance, milliseconds: u64) anyerror!*runtime.Instance {
     const signal = try newSignal(instance.ctx);
     const internal = getInternal(signal).?;
+    const allocator = runtime.allocatorOf(signal);
     // Before the binding wraps it: the hold is taken by the wrapper. Taken
     // before the timer is armed (lane traceerr1): a keep the engine could
     // not record arms no timer, whose fire would release it.
@@ -342,12 +355,12 @@ pub fn call_static_timeout(instance: *runtime.Instance, milliseconds: u64) anyer
         signal.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(signal));
         return err;
     };
-    const task = internal.allocator.create(TimeoutTask) catch |err| {
+    const task = allocator.create(TimeoutTask) catch |err| {
         releasePendingActivity(signal);
         signal.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(signal));
         return err;
     };
-    task.* = .{ .signal = SignalRef.of(signal), .allocator = internal.allocator, .realm = signal.ctx };
+    task.* = .{ .signal = SignalRef.of(signal), .allocator = allocator, .realm = signal.ctx };
     // Step 3, given a Window: an entry of its map of active timers
     // (dom.window_documents.startTimeoutSteps; browser/Context.zig
     // StepTimer) - held while its document is not fully active, as step 4.1
@@ -364,7 +377,7 @@ pub fn call_static_timeout(instance: *runtime.Instance, milliseconds: u64) anyer
         // nothing holds the signal for steps that never run (a timeout of
         // 1e9 ms made in a removed frame would hold it that long otherwise).
         .never => {
-            internal.allocator.destroy(task);
+            allocator.destroy(task);
             releasePendingActivity(signal);
             return signal;
         },
@@ -377,14 +390,14 @@ pub fn call_static_timeout(instance: *runtime.Instance, milliseconds: u64) anyer
     // frees it on every path); 0 also when the timer cannot promise the drop,
     // and then the signal never times out, as with no timer at all.
     const timer = signal.ctx.timer orelse {
-        internal.allocator.destroy(task);
+        allocator.destroy(task);
         releasePendingActivity(signal);
         return signal;
     };
     task.timer = timer;
     task.id = timer.setTimeoutOwned(milliseconds, &TimeoutTask.fire, task, &TimeoutTask.drop);
     if (task.id == 0) {
-        internal.allocator.destroy(task);
+        allocator.destroy(task);
         releasePendingActivity(signal);
         return signal;
     }
@@ -564,10 +577,11 @@ fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue) void {
 
     // Step 3: Let dependentSignalsToAbort be a new list. Held as the signal is:
     // the steps of one may let go of the next, whose own are still to come.
+    const allocator = runtime.allocatorOf(signal);
     var to_abort: std.ArrayListUnmanaged(runtime.ObjectHold) = .empty;
     defer {
         for (to_abort.items) |hold| hold.give();
-        to_abort.deinit(internal.allocator);
+        to_abort.deinit(allocator);
     }
     // Step 4: For each dependentSignal of signal's dependent signals: if it
     // is not aborted, set its abort reason to signal's abort reason and
@@ -579,7 +593,7 @@ fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue) void {
         const hold = runtime.ObjectHold.take(dependent) catch null;
         setReason(dependent, dependent_internal, reason);
         const kept = hold orelse continue;
-        to_abort.append(internal.allocator, kept) catch kept.give();
+        to_abort.append(allocator, kept) catch kept.give();
     }
 
     // Step 5: Run the abort steps for signal.
@@ -612,7 +626,7 @@ fn runAbortSteps(signal: *runtime.Instance) void {
     // runAbortSteps).
     while (internal.abort_algorithms.next()) |algorithm| algorithm.run(algorithm.ctx);
     // Step 2: Empty signal's abort algorithms.
-    internal.abort_algorithms.clearAndFree(internal.allocator);
+    internal.abort_algorithms.clearAndFree(runtime.allocatorOf(signal));
 
     // Step 3: Fire an event named abort at signal.
     const event = interfaces.Event.call_constructor(
@@ -633,7 +647,7 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
     const result = try newSignal(ctx);
     errdefer runtime.gc.releaseOwned(result);
     const result_internal = getInternal(result).?;
-    const allocator = result_internal.allocator;
+    const allocator = runtime.allocatorOf(result);
 
     // Step 2: For each signal of signals: if signal is aborted, set
     // resultSignal's abort reason to signal's abort reason and return it.
@@ -683,14 +697,14 @@ fn link(allocator: std.mem.Allocator, result_internal: *InternalState, result: *
         if (ref.get() == source) return;
     }
     try result_internal.source_signals.append(allocator, SignalRef.of(source));
-    try appendDependent(source_internal, SignalRef.of(result));
+    try appendDependent(allocator, source_internal, SignalRef.of(result));
 }
 
 /// Append `dependent` to a source's dependent signals, a weak set: a controller
 /// the page keeps is followed by a signal for each request of its life. Before
 /// the list grows it lets go of those that have gone, and grows only when more
 /// than half of it stays.
-fn appendDependent(source: *InternalState, dependent: SignalRef) !void {
+fn appendDependent(allocator: std.mem.Allocator, source: *InternalState, dependent: SignalRef) !void {
     const list = &source.dependent_signals;
     if (list.items.len == list.capacity) {
         var live: usize = 0;
@@ -700,7 +714,7 @@ fn appendDependent(source: *InternalState, dependent: SignalRef) !void {
             live += 1;
         }
         list.shrinkRetainingCapacity(live);
-        try list.ensureTotalCapacity(source.allocator, @max(4, live * 2));
+        try list.ensureTotalCapacity(allocator, @max(4, live * 2));
     }
     list.appendAssumeCapacity(dependent);
 }

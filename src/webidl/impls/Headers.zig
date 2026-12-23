@@ -35,6 +35,8 @@ pub const ImplError = error{
 
 /// Internal state wraps Fetch HeaderList
 pub const InternalState = struct {
+    /// In the object's own State (runtime.OwnState): `list` may name `header_list` there.
+    pub const embedded_in_state = true;
     /// Its wrapper's place for its owner's (codegen same_object_children.zig, `in_fields`).
     pub const traced_fields: u8 = 1;
 
@@ -82,7 +84,26 @@ pub const InternalState = struct {
     const Owner = struct {
         edge: same_object.Traced,
     };
+
+    /// runtime.VTable.ends_plainly: the list is a Request's or a Response's, or its own and nothing was ever in it, and nobody went over
+    /// it. The edge to an owner went with its wrapper.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "allocator", "header_list", "list", "guard", "sorted_list", "sorted_at", "owns_headers", "owner" });
+            runtime.endKnowsFields(HeaderList, &.{ "allocator", "entries", "changes" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return self.sorted_list == null and (!self.owns_headers or self.header_list.entries.capacity == 0);
+    }
 };
+
+const Own = runtime.OwnState(State, InternalState);
+
+/// The internal state of `instance`, a Headers object whose wrapper the binding was called with.
+inline fn internalOf(instance: *runtime.Instance) *InternalState {
+    return Own.get(instance).?;
+}
 
 /// A Request's or Response's headers are given at construction: the owner's
 /// header list (`header_list`, by reference), its guard and the owner - the
@@ -94,9 +115,7 @@ pub const construction_args = .{ "header_list", "guard", "owner" };
 /// Headers' own construction steps: an empty list of its own under the guard
 /// "none" (`new Headers()`), or a Request's or Response's list when given.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
-    _ = StateType;
-    const internal = try allocator.create(InternalState);
-    errdefer allocator.destroy(internal);
+    const internal = Own.createFor(StateType, instance);
     if (@hasField(@TypeOf(args), "header_list")) {
         const owner: *runtime.Instance = args.owner;
         internal.* = .{
@@ -116,14 +135,10 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
         internal.* = .{
             .allocator = allocator,
             .header_list = HeaderList.init(allocator),
-            .list = undefined,
+            .list = &internal.header_list,
             .guard = .none,
         };
-        internal.list = &internal.header_list;
     }
-
-    // Store in instance
-    instance.getState(State).own._internal = internal;
 }
 
 /// Deinitialize - clean up owned resources only
@@ -133,23 +148,20 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 /// 2. Freeing the Instance handle back to the SlabAllocator
 /// Calling Instance.deinit from here would cause infinite recursion.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        const allocator = internal.allocator;
-        // Free cached sorted list if any (we always own this)
-        if (internal.sorted_list) |*sorted| {
-            sorted.deinit();
-        }
-        // Only free header_list if we own it
-        // When created via initWithHeaderList, we don't own the headers -
-        // the Response/Request does and will free them in its deinit
-        if (internal.owns_headers) {
-            internal.header_list.deinit();
-        }
-        // The owner hands out a fresh Headers over the same list next time.
-        if (internal.owner) |*owner| owner.edge.release(instance);
-        allocator.destroy(internal);
+    const internal = Own.get(instance) orelse return;
+    // Free cached sorted list if any (we always own this)
+    if (internal.sorted_list) |*sorted| {
+        sorted.deinit();
     }
+    // Only free header_list if we own it
+    // When created via initWithHeaderList, we don't own the headers -
+    // the Response/Request does and will free them in its deinit
+    if (internal.owns_headers) {
+        internal.header_list.deinit();
+    }
+    // The owner hands out a fresh Headers over the same list next time.
+    if (internal.owner) |*owner| owner.edge.release(instance);
+    Own.remove(instance);
     // NOTE: Do NOT call runtime.Instance.deinit(instance) here!
     // The GC integration layer handles slab freeing after this returns.
 }
@@ -161,7 +173,7 @@ pub fn call_constructor(instance: *runtime.Instance, init_data: webidl.Opt(typed
         const headers_init = init_data.getValue();
         // 2. Fill this with init: every sequence item a pair, then Headers'
         //    "append" - under this object's guard, "none".
-        const internal = instance.getState(State).own._internal.?;
+        const internal = internalOf(instance);
         switch (headers_init) {
             .sequence_byte_string_sequence => |outer_seq| {
                 try headers_class.fillFromSequence(internal.allocator, internal.list, internal.guard, outer_seq);
@@ -179,7 +191,7 @@ pub fn call_constructor(instance: *runtime.Instance, init_data: webidl.Opt(typed
 ///
 /// Spec: https://fetch.spec.whatwg.org/#dom-headers-append
 pub fn call_append(instance: *runtime.Instance, name: runtime.ByteString, value: runtime.ByteString) anyerror!void {
-    const internal = instance.getState(State).own._internal.?;
+    const internal = internalOf(instance);
     try headers_class.append(internal.allocator, internal.list, internal.guard, name, value);
 }
 
@@ -187,7 +199,7 @@ pub fn call_append(instance: *runtime.Instance, name: runtime.ByteString, value:
 ///
 /// Spec: https://fetch.spec.whatwg.org/#dom-headers-delete
 pub fn call_delete(instance: *runtime.Instance, name: runtime.ByteString) anyerror!void {
-    const internal = instance.getState(State).own._internal.?;
+    const internal = internalOf(instance);
     try headers_class.delete(internal.list, internal.guard, name);
 }
 
@@ -195,8 +207,7 @@ pub fn call_delete(instance: *runtime.Instance, name: runtime.ByteString) anyerr
 ///
 /// Spec: https://fetch.spec.whatwg.org/#dom-headers-get
 pub fn call_get(instance: *runtime.Instance, name: runtime.ByteString) anyerror!?runtime.ByteString {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
+    const internal = internalOf(instance);
 
     // 1. If name is not a header name, then throw a TypeError.
     if (!validation.isValidHeaderName(name)) {
@@ -217,7 +228,7 @@ pub fn call_get(instance: *runtime.Instance, name: runtime.ByteString) anyerror!
 pub fn direct_get(headers: *const State, name: *dom.CallText) error{AskGeneric}!?[]const u8 {
     if (!validation.isValidHeaderName(name.bytes())) return error.AskGeneric;
     var found: ?[]const u8 = null;
-    for (headers.own._internal.?.list.entries.items) |header| {
+    for (Own.ofState(headers).?.list.entries.items) |header| {
         if (!std.ascii.eqlIgnoreCase(header.name, name.bytes())) continue;
         if (found != null) return error.AskGeneric;
         found = header.value;
@@ -227,7 +238,7 @@ pub fn direct_get(headers: *const State, name: *dom.CallText) error{AskGeneric}!
 
 pub fn direct_has(headers: *const State, name: *dom.CallText) error{AskGeneric}!bool {
     if (!validation.isValidHeaderName(name.bytes())) return error.AskGeneric;
-    return headers.own._internal.?.list.contains(name.bytes());
+    return Own.ofState(headers).?.list.contains(name.bytes());
 }
 
 /// getSetCookie() -> sequence<ByteString>: the values of every `Set-Cookie`
@@ -235,7 +246,7 @@ pub fn direct_has(headers: *const State, name: *dom.CallText) error{AskGeneric}!
 ///
 /// Spec: https://fetch.spec.whatwg.org/#dom-headers-getsetcookie
 pub fn call_getSetCookie(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    const internal = instance.getState(State).own._internal.?;
+    const internal = internalOf(instance);
     const allocator = internal.allocator;
 
     // The return value IS the JavaScript value (AGENTS.md), so the Array is
@@ -281,8 +292,7 @@ fn isomorphicDecode(allocator: std.mem.Allocator, bytes: []const u8) ![]u8 {
 
 /// has(name) -> boolean
 pub fn call_has(instance: *runtime.Instance, name: runtime.ByteString) anyerror!bool {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
+    const internal = internalOf(instance);
 
     // Validate name
     if (!validation.isValidHeaderName(name)) {
@@ -296,7 +306,7 @@ pub fn call_has(instance: *runtime.Instance, name: runtime.ByteString) anyerror!
 ///
 /// Spec: https://fetch.spec.whatwg.org/#dom-headers-set
 pub fn call_set(instance: *runtime.Instance, name: runtime.ByteString, value: runtime.ByteString) anyerror!void {
-    const internal = instance.getState(State).own._internal.?;
+    const internal = internalOf(instance);
     try headers_class.set(internal.list, internal.guard, name, value);
 }
 
@@ -307,7 +317,7 @@ pub fn call_set(instance: *runtime.Instance, name: runtime.ByteString, value: ru
 /// FetchHeaders::Iterator by an update counter, Gecko InternalHeaders'
 /// mSortedList).
 pub fn getEntriesInternal(instance: *runtime.Instance) ?[]const IterableEntry {
-    const internal = (instance.stateAs(State) orelse return null).own._internal orelse return null;
+    const internal = Own.get(instance) orelse return null;
     if (internal.sorted_list) |*sorted| {
         if (internal.sorted_at == internal.list.changes) return sorted.entries.items;
         sorted.deinit();
