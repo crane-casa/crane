@@ -24,6 +24,7 @@ const outbound = devtools.outbound;
 /// Lane cdpr's loopback site: "/" (a page with a frame and a script),
 /// "/frame.html", and 404 for any other path.
 const Site = @import("cdpr_replay.zig").Site;
+const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
 /// A Browser on its own thread with one page session on a tab, and the
 /// messages the session sends.
@@ -291,11 +292,17 @@ test "a fragment navigation answers at once with no loaderId and reports navigat
     try testing.expect(answer_index.? < event_index);
 }
 
-/// Frames on their way: DevTools holds what they ask for, so they stay at
-/// the about:blank before their page. (One with no address goes to about:blank
-/// and is told so: str652_frame_events_test.zig.)
-fn holdFrames(h: *Harness) !void {
-    _ = try h.call("Fetch.enable", "{\"patterns\":[{\"urlPattern\":\"http://held.test/*\"}]}");
+/// Insert a frame named `name` that is on its way: `silent` takes the
+/// connection for its page and never answers, so the frame stays at the
+/// about:blank before it. (A frame with no address goes to about:blank and is
+/// told so: str652_frame_events_test.zig.)
+fn insertOnItsWay(h: *Harness, silent: *LoopbackListener, name: []const u8) !void {
+    // A block: each call's `f` is its own (a second top-level `const f`
+    // would be a redeclaration, a SyntaxError).
+    const make = try std.fmt.allocPrint(h.allocator, "{{ const f = document.createElement('iframe'); f.name = '{s}'; f.id = '{s}'; f.src = 'http://127.0.0.1:{d}/'; document.body.append(f); }} 1", .{ name, name, silent.port() });
+    defer h.allocator.free(make);
+    const made = try h.host.evaluate(h.allocator, h.tab, make, .{}, give_up.hostCall(give_up.default_ms));
+    made.deinit(h.allocator);
 }
 
 test "the initial about:blank of an iframe on its way: frameAttached and lifecycle init, no frameNavigated, no executionContextCreated" {
@@ -306,10 +313,10 @@ test "the initial about:blank of an iframe on its way: frameAttached and lifecyc
     _ = try h.call("Page.enable", "{}");
     _ = try h.call("Runtime.enable", "{}");
     _ = try h.call("Page.setLifecycleEventsEnabled", "{\"enabled\":true}");
-    try holdFrames(&h);
+    var silent: LoopbackListener = try .open(.{});
+    defer silent.close();
     const from = h.seen.items.len;
-    const made = try h.host.evaluate(h.allocator, h.tab, "{ const f = document.createElement('iframe'); f.src = 'http://held.test/'; document.body.append(f); } 1", .{}, give_up.hostCall(give_up.default_ms));
-    defer made.deinit(h.allocator);
+    try insertOnItsWay(&h, &silent, "one");
     const attached = try h.waitEvent("Page.frameAttached", from);
     const frame_id = h.seen.items[attached].value.object.get("params").?.object.get("frameId").?.string;
     const init_index = try h.waitEvent("Page.lifecycleEvent", attached);
@@ -660,17 +667,12 @@ test "a javascript: URL's document keeps the page's Log entries: only a regular 
 }
 
 /// A fresh iframe named `name` on its way from its initial about:blank
-/// (`holdFrames`), then `touch` run in the page: its main world context is
+/// (`insertOnItsWay`), then `touch` run in the page: its main world context is
 /// announced only then (Blink's lazy LocalWindowProxy::Initialize), carrying
 /// its frameId.
-fn expectContextOnTouch(h: *Harness, name: []const u8, touch: []const u8) !void {
+fn expectContextOnTouch(h: *Harness, silent: *LoopbackListener, name: []const u8, touch: []const u8) !void {
     const from = h.seen.items.len;
-    // A block: each call's `f` is its own (a second top-level `const f`
-    // would be a redeclaration, a SyntaxError).
-    const make = try std.fmt.allocPrint(h.allocator, "{{ const f = document.createElement('iframe'); f.name = '{s}'; f.id = '{s}'; f.src = 'http://held.test/{s}'; document.body.append(f); }} 1", .{ name, name, name });
-    defer h.allocator.free(make);
-    const made = try h.host.evaluate(h.allocator, h.tab, make, .{}, give_up.hostCall(give_up.default_ms));
-    defer made.deinit(h.allocator);
+    try insertOnItsWay(h, silent, name);
     const attached = try h.waitEvent("Page.frameAttached", from);
     const frame_id = h.seen.items[attached].value.object.get("params").?.object.get("frameId").?.string;
     const before_touch = h.seen.items.len;
@@ -699,13 +701,14 @@ test "a fresh iframe's main world context is announced when script first reaches
 
     _ = try h.call("Page.enable", "{}");
     _ = try h.call("Runtime.enable", "{}");
-    try holdFrames(&h);
-    try expectContextOnTouch(&h, "a", "void document.getElementById('a').contentWindow; 1");
-    try expectContextOnTouch(&h, "b", "void document.getElementById('b').contentDocument; 1");
-    try expectContextOnTouch(&h, "c", "void window[window.length - 1]; 1");
-    try expectContextOnTouch(&h, "d", "void window.frames[window.length - 1]; 1");
-    try expectContextOnTouch(&h, "e", "void window.e; 1");
-    try expectContextOnTouch(&h, "g", "void window.open('', 'g'); 1");
+    var silent: LoopbackListener = try .open(.{});
+    defer silent.close();
+    try expectContextOnTouch(&h, &silent, "a", "void document.getElementById('a').contentWindow; 1");
+    try expectContextOnTouch(&h, &silent, "b", "void document.getElementById('b').contentDocument; 1");
+    try expectContextOnTouch(&h, &silent, "c", "void window[window.length - 1]; 1");
+    try expectContextOnTouch(&h, &silent, "d", "void window.frames[window.length - 1]; 1");
+    try expectContextOnTouch(&h, &silent, "e", "void window.e; 1");
+    try expectContextOnTouch(&h, &silent, "g", "void window.open('', 'g'); 1");
 }
 
 test "a session targeting a fresh iframe (Page.createIsolatedWorld) announces its main world first" {
@@ -715,10 +718,10 @@ test "a session targeting a fresh iframe (Page.createIsolatedWorld) announces it
 
     _ = try h.call("Page.enable", "{}");
     _ = try h.call("Runtime.enable", "{}");
-    try holdFrames(&h);
+    var silent: LoopbackListener = try .open(.{});
+    defer silent.close();
     const from = h.seen.items.len;
-    const made = try h.host.evaluate(h.allocator, h.tab, "{ const f = document.createElement('iframe'); f.src = 'http://held.test/'; document.body.append(f); } 1", .{}, give_up.hostCall(give_up.default_ms));
-    defer made.deinit(h.allocator);
+    try insertOnItsWay(&h, &silent, "one");
     const attached = try h.waitEvent("Page.frameAttached", from);
     const frame_id = h.seen.items[attached].value.object.get("params").?.object.get("frameId").?.string;
     const params = try std.fmt.allocPrint(h.allocator, "{{\"frameId\":\"{s}\",\"worldName\":\"util\"}}", .{frame_id});
