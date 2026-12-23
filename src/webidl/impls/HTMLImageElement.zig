@@ -718,20 +718,19 @@ fn dimensionAttribute(instance: *runtime.Instance, name: []const u8) ?u32 {
     return @intCast(@min(parsed, std.math.maxInt(u32)));
 }
 
-/// The img's box, when it is being rendered: the box the platform's
-/// renderer gives (boxSize, docs/platform-protocol.md 6.9) - Crane never
-/// computes one itself (D3, the user 2026-11-09 22:21 UTC). HTML's width and
-/// height return the rendered size only when the image is being rendered;
+/// The img's rendered size, when it is being rendered: its content box's, as
+/// Blink's HTMLImageElement::LayoutBoxWidth (PhysicalContentBoxRect), WebKit's
+/// HTMLImageElement::width (contentBoxRect) and Gecko's
+/// nsGenericHTMLElement::GetWidthHeightForImage (GetContentRect) read it. The
+/// platform's renderer gives it (boxSize, docs/platform-protocol.md 6.9) -
+/// Crane never computes a box itself (D3, the user 2026-11-09 22:21 UTC).
+/// HTML's width and height return it only when the image is being rendered;
 /// null when it is not - or with no layout at all. Read through
 /// html.layout_reads, as every geometry read: from the first one on the
 /// layout is told what the page changes (GitHub #862).
 fn renderedSize(instance: *runtime.Instance) ?struct { u32, u32 } {
-    if (platform.capabilities.layout == .unsupported) {
-        return null;
-    } else {
-        const box = @import("html").layout_reads.boxSize(instance) orelse return null;
-        return .{ roundedCss(box.client.width), roundedCss(box.client.height) };
-    }
+    const size = @import("html").layout_reads.boxSize(instance) orelse return null;
+    return .{ roundedCss(size.content.width), roundedCss(size.content.height) };
 }
 
 fn roundedCss(value: f64) u32 {

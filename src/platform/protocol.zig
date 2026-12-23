@@ -1724,10 +1724,19 @@ pub const Rect = extern struct {
 /// What a size read of a box answers (`boxSize`; GitHub #585): its border
 /// box's size, which offsetWidth and offsetHeight read, and its client box
 /// (`BoxMetrics.client`), which clientTop, clientLeft, clientWidth and
-/// clientHeight read - no position, no offsetParent, no scroll extent.
+/// clientHeight read - no position, no offsetParent, no scroll extent. And its
+/// content box, which an img's width and height and a ResizeObserver read.
 pub const BoxSize = extern struct {
     offset: Size,
     client: Rect,
+    /// The content box: `x` and `y` are its place in the padding box, the used
+    /// left and top padding. The box's own for the root and the body too, whose
+    /// `client` may be the viewport's; all zero for a non-replaced inline box
+    /// (GitHub #875).
+    content: Rect,
+    /// A non-replaced inline box: it has an `offset` size, and no content box
+    /// (`BoxFlags.inline_box`).
+    inline_box: bool,
 };
 
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
