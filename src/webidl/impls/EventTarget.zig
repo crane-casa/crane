@@ -2287,8 +2287,8 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
             .listener => {
                 // A once listener has left the list: nothing to record there.
                 if (expired) |gone| {
-                    callListener(active, item, gone, null, listeners, event, did_throw);
-                } else callListener(active, item, listener, cursor, listeners, event, did_throw);
+                    callListener(.listener, active, item, gone, null, listeners, event, did_throw);
+                } else callListener(.listener, active, item, listener, cursor, listeners, event, did_throw);
             },
             .handler => callHandler(active, item, listener, cursor, listeners, event, did_throw),
         }
@@ -2385,7 +2385,12 @@ fn detachListener(listeners: Listeners, target: *runtime.Instance, id: ListenerI
 /// dom/events/event-global-is-still-set-when-reporting-exception-onerror.html
 /// (window.onerror set to another frame's function sets THAT frame's
 /// window.event), Firefox fails it as Crane did.
-fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, listener: Listener, place: ?listener_list.Cursor, listeners: Listeners, event: *runtime.Instance, did_throw: ?*bool) void {
+///
+/// A function for each `kind`, `listener`'s: the call into script is in line in
+/// the source down to V8 (GitHub #650), and one function for both would carry
+/// the variables of both calls in its frame at each level of events that a page
+/// nests (GitHub #911).
+noinline fn callListener(comptime kind: listener_list.Kind, active: *const ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, listener: Listener, place: ?listener_list.Cursor, listeners: Listeners, event: *runtime.Instance, did_throw: ?*bool) void {
     const current_target = item.invocation_target;
     const realm = current_target.ctx;
     // The callback's object, read once: undefined when the collector took it
@@ -2405,8 +2410,7 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
     // then return." A non-callable object - [LegacyTreatNonObjectAsNull]
     // keeps one - is invoked as nothing (WebIDL "invoke a callback function"
     // step 4).
-    const is_handler = listener.bits.kind == .handler;
-    if (is_handler and !found_realm.script_function and !engine.isCallable(realm, object)) return;
+    if (comptime kind == .handler) if (!found_realm.script_function and !engine.isCallable(realm, object)) return;
 
     // An error report reaches the listeners of its throwing script's world
     // only (`skippedForWorld`); every other dispatch is for `any_world`.
@@ -2468,7 +2472,7 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
     // and the database behind an IndexedDB request.
     const arguments_rooted = active.event_kept == .yes;
     const this_rooted = node != null or (arguments_rooted and item == &active.path.constItems()[0]) or windowOfRealm(realm) == current_target;
-    if (is_handler) return processEventHandler(current_target, event, &.{
+    if (comptime kind == .handler) return processEventHandler(current_target, event, &.{
         .function = .{ .value = object },
         .context = listener.context,
         .realm = found_realm.realm,
@@ -2479,7 +2483,7 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
         // Step 5 of the event handler processing algorithm.
         .return_boolean = true,
     }, did_throw);
-    @call(in_line_in_a_release, callOperation, .{ realm, &engine.CallbackInterface{
+    const callback: engine.CallbackInterface = .{
         .object = .{ .value = object },
         .context = listener.context,
         .realm = found_realm.realm,
@@ -2488,27 +2492,17 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
         .script_object = found_realm.script_object,
         .this_rooted = this_rooted,
         .arguments_rooted = arguments_rooted,
-    }, current_target, event, did_throw });
-}
+    };
 
-/// How `callListener` calls the function that holds a listener's copy of the
-/// call into script, which is in line in the source down to V8 (GitHub #650):
-/// in line in a release. A Debug build gives every variable of what is in line
-/// a place of its own in the frame, 12 KB for this one, and an event handler's
-/// call, under the same `callListener`, would carry them at each level of
-/// events that a page nests (GitHub #911).
-const in_line_in_a_release: std.builtin.CallModifier = if (builtin.mode == .debug) .never_inline else .always_inline;
-
-/// Inner invoke step 2.11 for a listener that is no event handler: call a user
-/// object's operation with the listener's callback, "handleEvent", « event »,
-/// and event's currentTarget attribute value - a function listener is called
-/// with `this` bound to it (EventTarget-this-of-listener.html). "If this throws
-/// an exception exception: report exception for listener's callback's
-/// corresponding JavaScript object's associated realm's global object."
-/// EventListener's generated invoker: `undefined handleEvent(Event event)`.
-fn callOperation(realm: runtime.Context, callback: *const engine.CallbackInterface, current_target: *runtime.Instance, event: *runtime.Instance, did_throw: ?*bool) void {
+    // Step 2.11: call a user object's operation with the listener's callback,
+    // "handleEvent", « event », and event's currentTarget attribute value -
+    // a function listener is called with `this` bound to it
+    // (EventTarget-this-of-listener.html). "If this throws an exception
+    // exception: report exception for listener's callback's corresponding
+    // JavaScript object's associated realm's global object."
+    // EventListener's generated invoker: `undefined handleEvent(Event event)`.
     var reporter = DispatchReporter{ .realm = realm, .did_throw = did_throw };
-    const returned = interfaces.EventListener.invoke_handleEvent(realm, callback, .{ .value = .{ .instance = current_target } }, event, reporter.behavior(), realm.allocator) catch |err| {
+    const returned = interfaces.EventListener.invoke_handleEvent(realm, &callback, .{ .value = .{ .instance = current_target } }, event, reporter.behavior(), realm.allocator) catch |err| {
         log.debug("listener call failed: {}", .{err});
         return;
     };
@@ -2546,7 +2540,7 @@ fn skippedForWorld(only_world: u32, listener_realm: runtime.Context) bool {
 fn callHandler(active: *const ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, listener: Listener, place: listener_list.Cursor, listeners: Listeners, event: *runtime.Instance, did_throw: ?*bool) void {
     switch (listener.bits.value) {
         .none => {},
-        .compiled => callListener(active, item, listener, place, listeners, event, did_throw),
+        .compiled => callListener(.handler, active, item, listener, place, listeners, event, did_throw),
         .raw => {
             const target = item.invocation_target;
             const event_type = interfaces.Event.get_type(event) catch return;
@@ -2560,7 +2554,7 @@ fn callHandler(active: *const ActiveDispatch, item: *const dom_module.event_disp
             // Compiling can report an error, which runs script: the list may
             // have moved, and the listener with it.
             const compiled = currentHandler(target, event_type.asSlice(), world) orelse return;
-            callListener(active, item, compiled, null, listeners, event, did_throw);
+            callListener(.handler, active, item, compiled, null, listeners, event, did_throw);
         },
     }
 }
