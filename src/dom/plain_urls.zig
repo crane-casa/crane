@@ -37,12 +37,17 @@ pub const JoinedText = struct {
 /// is a URL as the serializer writes it. Null for every other.
 pub fn resolve(base: []const u8, reference: []const u8) ?JoinedText {
     if (authorityOf(reference)) |start| return absolute(reference, start, reference);
+    // No text, and a fragment alone, leave the base what it is up to its own fragment, whatever kind of URL it is: "no scheme state", the
+    // relative state and the file state. But no text is a failure against an opaque path.
+    if (reference.len == 0 or reference[0] == '#') {
+        const colon = std.mem.indexOfScalar(u8, base, ':') orelse return null;
+        if (reference.len == 0 and !std.mem.startsWith(u8, base[colon + 1 ..], "/")) return null;
+        const kept = base[0 .. std.mem.indexOfScalar(u8, base, '#') orelse base.len];
+        return if (reference.len == 0 or tailIsPlain(reference, .fragment)) .{ .first = kept, .second = reference } else null;
+    }
     // Only a URL with a host and a list of segments has a reference that is a part of one; `file:` has rules of its own.
     const parts = partsOf(base) orelse return null;
-    const upto_fragment = base[0..parts.fragment];
-    if (reference.len == 0) return .{ .first = upto_fragment };
     switch (reference[0]) {
-        '#' => return if (tailIsPlain(reference, .fragment)) .{ .first = upto_fragment, .second = reference } else null,
         '?' => return if (tailIsPlain(reference, .query)) .{ .first = base[0..parts.query], .second = reference } else null,
         '/' => {
             // `//host/path`: the base's scheme with it.
@@ -240,9 +245,9 @@ test "any other reference is the parser's" {
                         "mailto:a@b.test",          "javascript:void(0)",     "data:,x",
         "a:b",                   "ftp://h.test/",        "blob:https://h.test/x",    "//cdn.example.org",      "//cdn.example.org:443/x",
     }) |reference| try expectResolved(null, base, reference);
-    // A base with no list of segments, and one whose references have rules of their own.
+    // A base with no list of segments, and one whose references have rules of their own: any but no text and a fragment (above).
     for ([_][]const u8{ "about:blank", "data:text/html,x", "file:///home/x/a.html", "blob:https://h.test/x" }) |other| {
-        for ([_][]const u8{ "", "#x", "?x", "/x", "x", "//h.test/x" }) |reference| try expectResolved(null, other, reference);
+        for ([_][]const u8{ "?x", "/x", "x", "//h.test/x" }) |reference| try expectResolved(null, other, reference);
         try expectResolved("https://h.test/x", other, "https://h.test/x");
     }
 }
