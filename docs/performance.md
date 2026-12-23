@@ -189,7 +189,11 @@ Two rows cost more this way over whole launches too, `parser.dom-parser` and
 (which of its work makes the difference was not measured apart). Over the whole suite, one build
 under both harnesses, three launches each, the median row of 308 reads 1.001x the instructions it
 read before, 62 rows differ by more than 3% and 25 by more than 10%: from 0.72x
-(`query.qsa-attr-presence-large`) to 1.89x (`style.adopted-array-construct`). A journal's row says
+(`query.qsa-attr-presence-large`) to 1.89x (`style.adopted-array-construct`). Three launches of a
+row agree better with it: 51 rows spread by more than 3% where 64 did, 21 by more than 10% where
+31 did. Some rows' launches still differ (`dom.template-mount` 671 M, 676 M, 919 M), and not by
+the wait, which is eight turns in almost every row; the process's other threads work inside those
+marks in one launch and not in the next, and what they did was not traced. A journal's row says
 `own_tasks` where it was taken this way, and the report names the round where that begins
 (`ownTasksFrom`); a row from before is not compared with one from after. A cost pair is not
 touched: both its sides run the harness of one tree.
