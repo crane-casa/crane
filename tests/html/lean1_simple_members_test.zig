@@ -307,7 +307,8 @@ const same_object_reads = [_]struct { []const u8, i64 }{
     .{ "owner.classList", 1 },
     .{ "owner.attributes", 1 },
     .{ "owner.dataset", 1 },
-    .{ "ctl.signal", 1 },
+    // Kept in a place of the controller's wrapper, and by no edge of either's (GitHub #927).
+    .{ "ctl.signal", 0 },
 };
 
 test "a [SameObject] attribute read 100 times ties its child to its owner once, and answers the same child" {

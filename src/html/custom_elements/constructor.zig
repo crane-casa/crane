@@ -26,19 +26,17 @@ fn currentDocument(realm: runtime.Context) engine.Error!*runtime.Instance {
 
 /// Steps 2-8.
 fn resolve(_: ?*anyopaque, realm: runtime.Context, new_target: runtime.JSValue, interface: []const u8) engine.Error!engine.HTMLConstructorResolution {
-    const document = try currentDocument(realm);
     // Steps 2-4. The explicit constructor-map override wins over the current
-    // global document's registry, including recursive construction.
-    const registry = driver.activeRegistry(realm, new_target) orelse
-        (interfaces.Document.get_customElementRegistry(document) catch return error.OperationFailed) orelse
-        return error.TypeError;
+    // global document's registry, including recursive construction. It names
+    // the definition of its registry, too, that step 5 looks for.
+    const active = driver.activeConstruction(realm, new_target);
+    const registry = if (active) |entry| entry.registry.? else (interfaces.Document.get_customElementRegistry(try currentDocument(realm)) catch return error.OperationFailed) orelse return error.TypeError;
     // Step 5.
-    const definition = ce.definitionForConstructor(registry, realm, new_target) orelse return error.TypeError;
+    const definition = if (active) |entry| entry.definition.? else ce.definitionForConstructor(registry, realm, new_target) orelse return error.TypeError;
 
     // Steps 6-8: the active function object's interface must implement this
     // definition's element, including all aliases of a built-in interface.
-    const autonomous = std.mem.eql(u8, definition.name, definition.local_name);
-    const expected = if (autonomous) "HTMLElement" else @tagName(core.element_interface.forLocalName(definition.local_name));
+    const expected = if (definition.isAutonomous()) "HTMLElement" else @tagName(core.element_interface.forLocalName(definition.local_name));
     if (!std.mem.eql(u8, interface, expected)) return error.TypeError;
     return .{ .registry = registry, .definition = definition };
 }
@@ -47,13 +45,15 @@ fn resolve(_: ?*anyopaque, realm: runtime.Context, new_target: runtime.JSValue, 
 fn finish(_: ?*anyopaque, realm: runtime.Context, resolution: engine.HTMLConstructorResolution, _: []const u8) engine.Error!engine.HTMLConstructed {
     const registry: *runtime.Instance = @ptrCast(@alignCast(resolution.registry));
     const definition: *ce.Definition = @ptrCast(@alignCast(resolution.definition));
-    const autonomous = std.mem.eql(u8, definition.name, definition.local_name);
+    const autonomous = definition.isAutonomous();
     // Steps 12, 13 and 15, when the construction stack has an entry: no
     // script runs between reading the entry and marking it.
     if (try definition.takeConstructionElement()) |element| return .{ .upgrading = element };
     // Step 9: a new element of the current global's document (9.2), with
-    // the definition's local name, registry and is value (9.3-9.9).
+    // the definition's local name, registry and is value (9.3-9.9): as the
+    // document's last one of the definition was, or by the steps.
     const document = try currentDocument(realm);
+    if (dom.instance_bridge.getNodeBase(document)) |node| if (dom.prepared_elements.construct(node, definition)) |made| return .{ .created = made.instance() };
     const element = creation.createInternal(.{
         .document = document,
         .local_name = definition.local_name,
@@ -66,5 +66,6 @@ fn finish(_: ?*anyopaque, realm: runtime.Context, resolution: engine.HTMLConstru
     };
     // Step 9.8 sets the element's custom element definition.
     ce.setDefinition(element, definition);
+    dom.prepared_elements.learnConstructed(document, definition, element);
     return .{ .created = element };
 }

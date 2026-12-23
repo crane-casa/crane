@@ -129,12 +129,12 @@ const Member = struct {
     owner: []const u8,
     attribute: []const u8,
     /// The edges between the two wrappers: none where the walk of the owner's tree keeps the child
-    /// (engine.TracedSlot.by_walk).
+    /// (engine.TracedSlot.by_walk), nor where the owner's wrapper keeps it in a place of its own (GitHub #927).
     edges: u64 = 2,
 };
 
 const members = [_]Member{
-    .{ .owner = "new AbortController()", .attribute = "signal" },
+    .{ .owner = "new AbortController()", .attribute = "signal", .edges = 0 },
     .{ .owner = "doc.createElement('div')", .attribute = "classList" },
     .{ .owner = "doc.createElement('div')", .attribute = "dataset" },
     .{ .owner = "doc.createElement('div')", .attribute = "attributes" },
@@ -197,12 +197,12 @@ test "after 100 reads a [SameObject] child script keeps alone keeps its owner" {
         \\'ok'
     , "ok");
     try page.collect();
-    // An AbortSignal does not hold its controller: only the child's edge
-    // back keeps the controller's wrapper.
+    // What a list does it does to its element. No member of a signal leads to its controller, so it keeps none (GitHub #927;
+    // tests/v8/node650_controller_signal_test.zig).
     try page.expect(
         \\[kept.owners[0].deref()?.[t], kept.owners[1].deref()?.[t], kept.signal.aborted, kept.list.length].join()
-    , "6,7,false,0");
-    try page.expect("kept.owners[0].deref().abort(); kept.list.add('x'); [kept.signal.aborted, kept.owners[1].deref().className].join()", "true,x");
+    , ",7,false,0");
+    try page.expect("kept.list.add('x'); kept.owners[1].deref().className", "x");
 }
 
 test "the [SameObject] keys are made once per attribute for the isolate: another realm's reads and a realm's end change none" {

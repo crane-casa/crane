@@ -4759,6 +4759,12 @@ uintptr_t v8_FunctionCallbackInfo_DebugReceiver(const FunctionCallbackInfo<Value
     return *reinterpret_cast<const uintptr_t*>(*info->This());
 }
 
+/// Whether NewTarget of a construct call is the object `handle` holds, as
+/// `NewTarget()` reads it. Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugNewTargetIs(const FunctionCallbackInfo<Value>* info, const Global<Value>* handle) {
+    return !handle->IsEmpty() && info->NewTarget() == *handle;
+}
+
 /// Internal field `index` of `this`, as `GetInternalField` reads it. Debug
 /// comparisons only.
 uintptr_t v8_FunctionCallbackInfo_DebugReceiverField(const FunctionCallbackInfo<Value>* info, uint32_t index) {
@@ -9824,6 +9830,27 @@ extern "C" void v8_NodeWrapper_MakePlainInCallback(Isolate* isolate, const Globa
     makePlainNodeWrapper(isolate, prepared, slot);
 }
 
+/// The object V8 made for the construct call `info` is the wrapper of the node
+/// whose empty slot `slot` is from here (plain_node_wrap.takeReceiver): the
+/// receiver of a custom element's class, made from the interface's template for
+/// NewTarget. The call's frame holds it.
+extern "C" void v8_NodeWrapper_TakeReceiver(const FunctionCallbackInfo<Value>* info, void* slot) {
+    Isolate* isolate = info->GetIsolate();
+    linkNodeWrapper(isolate, isolateData(isolate), info->This(), slot, true);
+}
+
+/// HTML 3.2.3 "HTML element constructors" steps 14 and 16 for the construct
+/// call `info` of an element that has its wrapper, which `slot` holds: the
+/// wrapper takes the prototype of the receiver, NewTarget's, and is the call's
+/// result. An ordinary object that takes none answers false and throws nothing.
+extern "C" void v8_NodeWrapper_ReturnWithReceiversPrototype(const FunctionCallbackInfo<Value>* info, const void* slot) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope scope(isolate);
+    Local<Object> wrapper = static_cast<const TracedReference<Object>*>(slot)->Get(isolate);
+    (void)wrapper->SetPrototype(isolate->GetCurrentContext(), info->This()->GetPrototype()).FromMaybe(false);
+    info->GetReturnValue().Set(wrapper);
+}
+
 /// A kept node's wrapper becomes a traced root (design 7 P4: "Kept nodes are
 /// traced roots, their own slot only"): a cppgc::Persistent on its anchor,
 /// whose Trace marks the slot. OWNED by the caller until
@@ -13633,12 +13660,36 @@ static Local<Object> newBytesOnHeap(Isolate* isolate, const uint8_t* bytes, size
     return array;
 }
 
-/// A new Uint8Array of a copy of `bytes` as the call's result, of the function's realm. False, and nothing set, without the memory for it.
-bool v8_FunctionCallbackInfo_SetReturnUint8Array(const FunctionCallbackInfo<Value>* info, const uint8_t* bytes, size_t length) {
+// encoder.encode(text) AND encoder.encodeInto(text, array), FROM V8's STRING INTO THE ARRAY (lane bind621, GitHub #906). The glue of a Rust or a
+// Go program gives it every string so, a view of the program's memory at a time. The String went through a copy of the binding's, the USVString,
+// a code point at a time, and each of the two numbers of the answer through a handle and a property defined by name: 12,900 instructions for
+// twenty characters. Blink does the same as these two (modules/encoding/text_encoder.cc, TextEncoder::encodeInto).
+
+/// Below, with the reading of arguments.
+static bool asciiOnly(const uint8_t* bytes, size_t n);
+
+/// Argument `index`, a String, as the UTF-8 of a USVString (WebIDL 3.2.12: a lone surrogate is U+FFFD, three bytes as it is itself) in a new
+/// Uint8Array, the call's result, of the function's realm. False, and nothing set, for any other value, and without the memory for it.
+bool v8_FunctionCallbackInfo_SetReturnUtf8(const FunctionCallbackInfo<Value>* info, int index) {
+    if (index >= info->Length()) return false;
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
+    Local<Value> value = (*info)[index];
+    if (!value->IsString()) return false;
+    Local<String> text = value.As<String>();
+    const size_t characters = static_cast<size_t>(text->Length());
+    uint8_t room[kMostOnHeap];
+    bool ascii = false;
+    {
+        // Where V8 has the characters, until it allocates next. A String of parts is one whole from here on, as after any reading of it.
+        String::ValueView view(isolate, text);
+        ascii = view.is_one_byte() && asciiOnly(view.data8(), characters);
+        if (ascii && characters <= kMostOnHeap) memcpy(room, view.data8(), characters);
+    }
+    const size_t length = ascii ? characters : text->Utf8Length(isolate);
     if (length <= kMostOnHeap) {
-        Local<Object> array = newBytesOnHeap(isolate, bytes, length);
+        if (!ascii) text->WriteUtf8(isolate, reinterpret_cast<char*>(room), sizeof room, String::WriteFlags::kReplaceInvalidUtf8);
+        Local<Object> array = newBytesOnHeap(isolate, room, length);
         if (!array.IsEmpty()) {
             info->GetReturnValue().Set(array);
             return true;
@@ -13646,8 +13697,53 @@ bool v8_FunctionCallbackInfo_SetReturnUint8Array(const FunctionCallbackInfo<Valu
     }
     Local<ArrayBuffer> buffer;
     if (!ArrayBuffer::MaybeNew(isolate, length, BackingStoreInitializationMode::kUninitialized).ToLocal(&buffer)) return false;
-    if (length != 0) memcpy(buffer->Data(), bytes, length);
+    if (ascii) {
+        String::ValueView view(isolate, text);
+        if (length != 0) memcpy(buffer->Data(), view.data8(), length);
+    } else {
+        text->WriteUtf8(isolate, static_cast<char*>(buffer->Data()), length, String::WriteFlags::kReplaceInvalidUtf8);
+    }
     info->GetReturnValue().Set(Uint8Array::New(buffer, 0, length));
+    return true;
+}
+
+/// The same bytes into the second argument, a Uint8Array over memory that is this agent's alone and that script cannot resize: a code point at a
+/// time, as many whole ones as it has room for (Encoding 8.3.2, encodeInto(source, destination)). The call's result is a new object of `shape`,
+/// whose two names take how many UTF-16 code units were read and how many bytes were written, in that order. False, with nothing written or
+/// set, for any other two values.
+bool v8_FunctionCallbackInfo_SetReturnUtf8Into(const FunctionCallbackInfo<Value>* info, const CraneDictionaryShape* shape) {
+    if (info->Length() < 2) return false;
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Value> value = (*info)[0];
+    Local<Value> into = (*info)[1];
+    if (!value->IsString() || !into->IsUint8Array()) return false;
+    Local<Uint8Array> array = into.As<Uint8Array>();
+    // An array whose bytes are on V8's heap has them in a buffer from here on, as after any reading of `buffer`.
+    Local<ArrayBuffer> buffer = array->Buffer();
+    if (buffer->IsSharedArrayBuffer() || buffer->IsResizableByUserJavaScript()) return false;
+    Local<String> text = value.As<String>();
+    const size_t characters = static_cast<size_t>(text->Length());
+    // 0 for one whose buffer was taken away.
+    const size_t room = array->ByteLength();
+    size_t read = 0;
+    size_t written = 0;
+    if (room != 0 && characters != 0) {
+        uint8_t* to = static_cast<uint8_t*>(buffer->Data()) + array->ByteOffset();
+        {
+            String::ValueView view(isolate, text);
+            const size_t fit = characters < room ? characters : room;
+            if (view.is_one_byte() && asciiOnly(view.data8(), fit)) {
+                memcpy(to, view.data8(), fit);
+                read = written = fit;
+            }
+        }
+        if (read == 0) written = text->WriteUtf8(isolate, reinterpret_cast<char*>(to), room, String::WriteFlags::kReplaceInvalidUtf8, &read);
+    }
+    const CraneDictionaryValue values[] = {{3, 0, static_cast<double>(read), nullptr}, {3, 0, static_cast<double>(written), nullptr}};
+    Local<Object> result;
+    if (!newShapedObject(isolate, isolate->GetCurrentContext(), shape, values).ToLocal(&result)) return false;
+    info->GetReturnValue().Set(result);
     return true;
 }
 
@@ -14557,13 +14653,30 @@ void v8_WrapperKeep_Leave(void* storage) {
     static_cast<WrapperKeep*>(storage)->~WrapperKeep();
 }
 
-bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, Global<Object>* b, int b_field) {
+/// The first read of a [SameObject] attribute (engines/v8 direct_members.zig `answerFirst`): `object`, the wrapper just made of the
+/// attribute's object, goes into the field `owner_field` of the receiver of the call `info`, which keeps it from here, and the receiver
+/// into `object_field` of the object's when it needs its owner (-1: it does not). Both interfaces' templates have the fields; the caller
+/// notes the pair as tied in the object's record. Nothing here allocates.
+void v8_FunctionCallbackInfo_KeepInFields(const FunctionCallbackInfo<Value>* info, int owner_field, Global<Object>* object, int object_field) {
+    Local<Object> owner = info->This();
+    Local<Object> kept = object->Get(info->GetIsolate());
+    owner->SetInternalField(owner_field, kept);
+    if (object_field >= 0) kept->SetInternalField(object_field, owner);
+}
+
+/// `same_object_owner`: `a`'s platform object, when `b` is the value of a [SameObject] attribute of its own; else null. The pair is then noted
+/// as tied (CraneWrapperCell::same_object_owner), so that no read of the attribute draws another edge.
+bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, Global<Object>* b, int b_field, void* same_object_owner) {
     HandleScope scope(isolate);
     Local<Object> first = a->Get(isolate);
     Local<Object> second = b->Get(isolate);
     if (first->InternalFieldCount() <= a_field || second->InternalFieldCount() <= b_field) return false;
     first->SetInternalField(a_field, second);
     second->SetInternalField(b_field, first);
+    if (same_object_owner) {
+        const PlatformAnchor* anchor = platformAnchorOf(isolate, second);
+        if (CraneWrapperCell* record = anchor ? anchor->cell() : nullptr) record->same_object_owner = same_object_owner;
+    }
     return true;
 }
 
@@ -26736,6 +26849,104 @@ __attribute__((always_inline)) static inline int32_t callKnownObject(CraneKnownO
 int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) { return callKnownObject(known, KnownAnswer::kNone); }
 
 int32_t v8_Callback_CallKnownObjectFilter(CraneKnownObjectCall* known) { return callKnownObject(known, KnownAnswer::kInteger); }
+
+/// v8_Callback_ConstructKnown's call (protocol_callbacks.constructElement): a
+/// class that a script wrote, and the realm it is of.
+struct CraneKnownConstruct {
+    Isolate* isolate;
+    Global<Value>* function;
+    Global<Context>* context;
+    /// The caller runs in a callback V8 called, with V8's own handle scope for
+    /// it: a node's wrapper is left in that, as a local, until it returns.
+    int32_t in_callback;
+    /// Out: 1 when `context` was the entered and the current one already.
+    int32_t context_was_entered;
+    /// Out, for status 0: the slot of the node whose wrapper the result is, or
+    /// null for any other object.
+    void* slot;
+    /// Out: the result, for status 0 - null for one left in the caller's scope -
+    /// or the exception, for status 1. A new Global of the caller's.
+    Global<Value>* value;
+    /// Out, for status 1: where it was thrown (v8_FreeErrorInfo; may be null).
+    V8ErrorInfo* site;
+};
+
+/// Its steps, WebIDL 3.12 "construct a callback function" as callKnown has
+/// them, with no arguments; the result escapes `scope` where there is another
+/// around it.
+extern "C++" {
+template <typename Scope>
+__attribute__((always_inline)) static inline int32_t constructKnown(CraneKnownConstruct* call) {
+    constexpr bool in_callback = std::is_same_v<Scope, EscapableHandleScope>;
+    Isolate* isolate = call->isolate;
+    if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
+    Scope scope(isolate);
+    Local<Function> function = call->function->Get(isolate).template As<Function>();
+    Local<Context> context = call->context->Get(isolate);
+    const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
+    call->context_was_entered = already ? 1 : 0;
+    MaybeContextScope context_scope(context, already);
+    TryCatch try_catch(isolate);
+    MaybeLocal<Object> made;
+    const IsolateData* record = isolateData(isolate);
+    if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
+        // As scriptFunctionCallIn: a scope is open further out on this stack.
+        made = function->NewInstance(context);
+    } else {
+        SuppressHostMicrotasks hold_call_depth(isolate);
+        made = function->NewInstance(context);
+    }
+    Local<Object> object;
+    if (V8_LIKELY(!try_catch.HasCaught() && made.ToLocal(&object))) {
+        {
+            NODE_ANCHOR_IN_FRAME(isolate);
+            NodeAnchor* anchor = nodeAnchorOf(isolate, object);
+            call->slot = anchor ? anchor->slot_ : nullptr;
+        }
+        if constexpr (in_callback) {
+            if (call->slot) {
+                (void)scope.Escape(object);
+                return 0;
+            }
+        }
+        call->value = trackHandle(new Global<Value>(isolate, object));
+        return 0;
+    }
+    if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
+    call->value = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
+    call->site = errorInfoAtThrowSite(isolate, context, try_catch);
+    return 1;
+}
+}  // extern "C++"
+
+/// Construct a class that a script wrote, below other script: the answer is
+/// callKnown's status.
+int32_t v8_Callback_ConstructKnown(CraneKnownConstruct* call) {
+    return call->in_callback ? constructKnown<EscapableHandleScope>(call) : constructKnown<HandleScope>(call);
+}
+
+/// Whether `function`, one that a script wrote, has a `prototype` for good: a
+/// data property of its own whose value is an object, neither writable nor
+/// configurable, as a class's is (ECMA-262 15.7.14, step 14.a). Its own
+/// properties are ordinary ones, whose descriptors no script makes.
+bool v8_Function_HasFixedPrototype(Global<Context>* context, Global<Value>* function) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Local<Value> value = function->Get(isolate);
+    if (!value->IsFunction()) return false;
+    TryCatch try_catch(isolate);
+    Local<Value> found;
+    if (!value.As<Function>()->GetOwnPropertyDescriptor(ctx, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&found) || !found->IsObject()) return false;
+    Local<Object> descriptor = found.As<Object>();
+    const auto own = [&](const char* name, Local<Value>* out) {
+        Local<String> key = String::NewFromUtf8(isolate, name, NewStringType::kInternalized).ToLocalChecked();
+        return descriptor->HasOwnProperty(ctx, key).FromMaybe(false) && descriptor->Get(ctx, key).ToLocal(out);
+    };
+    Local<Value> object, writable, configurable;
+    if (!own("value", &object) || !own("writable", &writable) || !own("configurable", &configurable)) return false;
+    return object->IsObject() && writable->IsFalse() && configurable->IsFalse();
+}
 
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site
 /// (`errorInfoAtThrowSite`). Returns true iff `body` threw a catchable

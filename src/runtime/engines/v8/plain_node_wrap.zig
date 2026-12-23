@@ -171,6 +171,21 @@ inline fn wrapWith(table: *Table, isolate: *ffi.Isolate, prepared: *ffi.Object, 
     return @ptrCast(slot);
 }
 
+/// The object V8 made for the construct call `info` is the wrapper of `node` from here, `instance`'s, of the realm whose open table
+/// `table` is: an element of a custom element's class (GitHub #951). Its map is the class's, so V8 takes it for an object that script
+/// has changed and keeps it through its young collections, whatever its slot says of being droppable. False, with nothing done, when
+/// something waits for its wrapper.
+pub inline fn takeReceiver(table: *Table, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, node: *dom.NodeBase, instance: *runtime.Instance) bool {
+    if (!node.wrapsPlainly()) return false;
+    if (comptime builtin.mode == .debug) audit(isolate, @fieldParentPtr("plain", table), table.registry, instance, node);
+    // The wrapper's reference first (node_wrappers.adopt, design 4.2 step 1).
+    dom.refcount.wrapperTakes(node);
+    ffi.v8_NodeWrapper_TakeReceiver(info, @ptrCast(&node.wrapper));
+    runtime.instance_lifecycle.markWrapped(instance);
+    if (comptime node_wrappers.counts_live) table.registry.live += 1;
+    return true;
+}
+
 /// `judge` for a wrapper by itself, where V8 finds it (v8_wrapper.cpp
 /// NodeWrapperRootsHandler::ResetRoot): in a collection nobody hears the end of,
 /// or without memory for the list of them.

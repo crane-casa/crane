@@ -236,7 +236,7 @@ test "over generated inputs and every kind of base URL the one pass answers as t
 
 /// Whether `part` of `of` is read off `given` in one pass. A Debug build has the states make each that is, and compares the two.
 fn setAndCompare(of: *const URLRecord, comptime part: parser.SetPart, given: []const u8) !bool {
-    if (part == .path and of.path == .opaque_path) return false;
+    if (part == .path and of.has_opaque_path) return false;
     var one: URLRecord = undefined;
     const is_plain = try plain.replaceInto(&one, of, part, given);
     if (is_plain) one.deinit();

@@ -140,7 +140,8 @@ pub const Cell = extern struct {
 
     /// The owner whose [SameObject] child this wrapper is, once both edges between their wrappers are in place; null for
     /// none. v8_wrapper.cpp writes it (v8_Object_LinkSameObject; CraneWrapperCell::same_object_owner says why it can name no
-    /// other owner than the linked one), and it is compared, never read through. Or the stamp `fresh` had when the record took
+    /// other owner than the linked one), and it is compared, never read through. Of a child that needs no edge back,
+    /// protocol_tracing.zig `drawInField`, which says why there. Or the stamp `fresh` had when the record took
     /// its wrapper's anchor for it, doubled and one more, which is no instance's address (`stampOfMaking`).
     same_object_owner: ?*align(1) const runtime.Instance = null,
 

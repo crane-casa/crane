@@ -452,6 +452,13 @@ pub fn isCallable(_: Context, _: JSValue) bool {
 pub fn isConstructor(_: Context, _: JSValue) bool {
     return false;
 }
+pub fn constructsPlainly(_: Context, _: JSValue) bool {
+    return false;
+}
+
+pub fn constructElement(comptime return_options: engine.ReturnOptions, realm: Context, constructor: *const engine.CallbackFunction, _: *engine.ElementMaker, _: engine.ElementKeeper, allocator: std.mem.Allocator) Error!engine.ConstructedElement {
+    return .{ .returned = try constructCallbackFunctionAs(*Instance, return_options, realm, constructor, .{}, allocator) };
+}
 /// The binding's callback-function value is BORROWED for the call; the take
 /// is a hold of the caller's own, released once. No engine is linked, so
 /// there is no binding value to take: undefined, nothing to release.
@@ -885,6 +892,9 @@ pub fn beginNativeFrame(_: *Agent) usize {
 pub fn endNativeFrame(_: *Agent, _: usize) void {}
 /// None is kept, so no caller may say that one is (engine.keepInNativeFrame).
 pub fn keepInNativeFrame(_: *Instance) bool {
+    return false;
+}
+pub fn keepForCall(_: Context, _: Owned) Error!bool {
     return false;
 }
 /// Nothing is wrapped, so nothing is collected: there is no edge to draw.

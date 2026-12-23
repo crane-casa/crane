@@ -1993,15 +1993,17 @@ const element_rare_caches = [_]struct { definer: []const u8, attribute: []const 
     .{ .definer = "SVGElement", .attribute = "className", .field = "svg_class_name" },
 };
 
-/// The [SameObject] objects an element's impl keeps itself, in its rare
-/// data, with their edges: a generated copy would cache the same pointer a
-/// second time. Element's NamedNodeMap (rare data's `named_node_map`, traced
-/// by its getter) and HTMLElement's inline style object (`style`, traced on
-/// hand-out and freed whole with the element), and the live collections an
-/// element's impl keeps in its own state (dom.same_object_cache.KeptCollection).
+/// The [SameObject] objects an impl keeps itself, with their edges: a
+/// generated copy would cache the same pointer a second time, and draw a
+/// second edge. An element's in its rare data: Element's NamedNodeMap
+/// (`named_node_map`, traced by its getter) and HTMLElement's inline style
+/// object (`style`, traced on hand-out and freed whole with the element), and
+/// the live collections an element's impl keeps in its own state
+/// (dom.same_object_cache.KeptCollection). And a controller's signal.
 /// The impl says where, `kept_<attribute>`, as codegen does for its own caches:
 /// the binding answers a read with the child it finds there (lane bind621).
 const impl_kept_same_object = [_]struct { interface: []const u8, attribute: []const u8 }{
+    .{ .interface = "AbortController", .attribute = "signal" },
     .{ .interface = "Element", .attribute = "attributes" },
     .{ .interface = "HTMLElement", .attribute = "style" },
     // Live collections an element's impl keeps itself, weakly - with their
@@ -2026,10 +2028,10 @@ pub fn sameObjectPlace(owner: SameObjectOwner, attr: types.Attribute) SameObject
     if (attr.mixin == null) for (node_rare_caches) |cache| {
         if (std.mem.eql(u8, cache.interface, owner.interface_name) and std.mem.eql(u8, cache.attribute, attr.name)) return .{ .node_rare = cache.field };
     };
-    if (!owner.element) return .state;
     for (impl_kept_same_object) |kept| {
         if (std.mem.eql(u8, kept.interface, owner.interface_name) and std.mem.eql(u8, kept.attribute, attr.name)) return .impl;
     }
+    if (!owner.element) return .state;
     const definer = attr.mixin orelse owner.interface_name;
     for (element_rare_caches) |cache| {
         if (std.mem.eql(u8, cache.definer, definer) and std.mem.eql(u8, cache.attribute, attr.name)) return .{ .element_rare = cache.field };
@@ -6445,6 +6447,7 @@ pub fn writeDelegateFunctions(
         const keeps = caches and !is_nullable and std.mem.eql(u8, return_type, "*runtime.Instance");
         // One its impl keeps itself: the impl says where, or a read of it is the getter's whole.
         if (place == .impl) try writer.print("    pub const kept_{s} = if (@hasDecl({s}, \"kept_{s}\")) {s}.kept_{s} else {{}};\n\n", .{ sanitized_name, member_impl, sanitized_name, member_impl, sanitized_name });
+        if (place == .impl and !options.owner.element) try writer.print("    pub const first_{s} = if (@hasDecl({s}, \"first_{s}\")) {s}.first_{s} else void;\n\n", .{ sanitized_name, member_impl, sanitized_name, member_impl, sanitized_name });
         if (keeps) {
             if (rare_field) |field| {
                 try writer.print("    pub inline fn kept_{s}(node: *const @import(\"dom\").NodeBase) ?*runtime.Instance {{\n", .{sanitized_name});
@@ -6457,6 +6460,16 @@ pub fn writeDelegateFunctions(
                 try writer.print("        return if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_{s}_generation)) cached else null;\n", .{sanitized_name});
             }
             try writer.writeAll("    }\n\n");
+        }
+        // Its first read, where the two are tied by a field of each one's wrapper (`in_fields`): the binding makes the object, gives it its
+        // wrapper and ties it in one go (engines/v8 direct_members.zig `answerFirst`), where a native reader's getter does it below.
+        if (same_object_children.inFieldsOf(attr.mixin orelse options.owner.interface_name, attr.name)) |fields| {
+            try writer.print("    pub const first_{s} = struct {{\n", .{sanitized_name});
+            try writer.print("        pub const owner_field = {d};\n        pub const object_field: ?u8 = {d};\n        pub const how: @import(\"dom\").same_object_cache.Made = ", .{ fields.owner, fields.object });
+            try writeSameObjectHow(writer, same_object_children.lookup(attr.mixin orelse options.owner.interface_name, attr.name), false, member_impl, sanitized_name);
+            try writer.print(";\n\n        pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {{\n            return {s}.get_{s}(instance);\n        }}\n\n", .{ member_impl, sanitized_name });
+            try writer.writeAll("        pub inline fn name(instance: *runtime.Instance, object: *runtime.Instance) void {\n            const state = instance.getState(State);\n");
+            try writer.print("            state.own.cached_{s} = object;\n            state.own.cached_{s}_generation = runtime.SlabAllocator.generationOf(object);\n        }}\n    }};\n\n", .{ sanitized_name, sanitized_name });
         }
 
         // For nullable types, return ?T instead of T (allows returning null instead of error)
@@ -6539,7 +6552,9 @@ pub fn writeDelegateFunctions(
             // same_object_children.zig).
             if (std.mem.eql(u8, return_type, "*runtime.Instance")) {
                 const keep = if (collection) "madeCollection" else "made";
-                if (is_nullable) {
+                if (same_object_children.inFieldsOf(attr.mixin orelse options.owner.interface_name, attr.name)) |fields| {
+                    try writer.print("        try @import(\"dom\").same_object_cache.madeInFields(instance, value, \"{s}\", {d}, {d}, ", .{ sanitized_name, fields.owner, fields.object });
+                } else if (is_nullable) {
                     try writer.print("        if (value) |child| try @import(\"dom\").same_object_cache.{s}(instance, child, \"{s}\", ", .{ keep, sanitized_name });
                 } else {
                     try writer.print("        try @import(\"dom\").same_object_cache.{s}(instance, value, \"{s}\", ", .{ keep, sanitized_name });
