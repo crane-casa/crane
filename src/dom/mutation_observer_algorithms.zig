@@ -12,6 +12,7 @@
 //! of changes to the tree.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const infra = @import("infra");
 const sorting = @import("sorting");
@@ -78,6 +79,10 @@ pub const MutationObserverAgent = struct {
     /// "Notify mutation observers" runs for this state (`notifyMutationObservers`):
     /// its callbacks hold it. Not idle meanwhile (`isIdle`).
     notifying: u32 = 0,
+
+    /// Debug builds: how many times the observers that hear of a mutation were
+    /// listed (`Records.prepare`).
+    lists_made: if (builtin.mode == .debug) u64 else void = if (builtin.mode == .debug) 0 else {},
 
     allocator: Allocator,
 
@@ -804,6 +809,10 @@ pub const Records = struct {
         const node = target.registeredInstance() orelse return;
         const realm = node.ctx;
         errdefer self.drop();
+
+        if (comptime builtin.mode == .debug) if (agentOf(realm)) |state| {
+            state.lists_made += 1;
+        };
 
         // Steps 1-3.
         self.allocator = realm.allocator;
