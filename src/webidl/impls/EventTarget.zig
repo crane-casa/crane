@@ -93,6 +93,16 @@ pub const InternalState = struct {
         traceOwnListeners(instance, tracer);
     }
 
+    /// runtime.VTable.ends_plainly, for an object that is no node: it has no
+    /// listener, and no block that had one.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{"listeners"});
+        }
+        return state._embedded.listeners.allocatedBytes() == 0;
+    }
+
     /// Deinitialize, releasing the engine values held - the listeners'
     /// callbacks and the event handlers' functions - only when
     /// `release_engine_values`: during final runtime cleanup the engine's
