@@ -151,6 +151,11 @@ pub const construction_args = .{"end"};
 /// sees comes from a MessageChannel, or a transfer: `adopt`, `receive`.)
 pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     const ctx = instance.ctx;
+    // Its document's destruction disentangles it (`disentangleIn`): its realm
+    // keeps it on its list of ports. First, and a port that has no place there
+    // is not made: its channel would outlive its document.
+    try ctx.addObject(.message_ports, instance);
+    errdefer forgetPort(instance);
     const end: *End = if (@hasField(@TypeOf(args), "end")) args.end else alone: {
         // In the memory of this realm's channels (port_channels.allocatorFor):
         // the end may be transferred, and outlive this Browser.
@@ -173,9 +178,6 @@ pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime State
         .hooks = &port_hooks,
         .global = runtime.global_tasks.crossThreadGlobal(instance),
     });
-    // Its document's destruction disentangles it (`disentangleIn`): its
-    // realm keeps it on its list of ports.
-    ctx.addObject(.message_ports, instance) catch {};
 }
 
 // Every MessagePort is on its realm's list of ports, from init to deinit
