@@ -254,8 +254,13 @@ pub const Face = struct {
     }
 
     pub fn setSource(self: *Face, text: []const u8) !bool {
-        const document = documentOfRealm(self.owner.ctx) orelse return false;
-        var context = try @import("resource_loading.zig").inlineParseContext(document, self.allocator, false, text);
+        const realm = self.owner.ctx;
+        var context = if (documentOfRealm(realm)) |document|
+            try resource_loading.inlineParseContext(document, self.allocator, false, text)
+        else if (realm.isWindow())
+            return false
+        else
+            try resource_loading.workerParseContext(self.owner, self.allocator, text);
         defer context.deinit();
         return self.descriptors.setProperty(context.options(), "src", text, "");
     }
@@ -335,6 +340,11 @@ pub const ResourceEntry = struct {
     validation: ?FontValidation = null,
     document: ?*runtime.Instance = null,
     document_generation: u64 = 0,
+    /// The realm it is fetched for: the document's, or a worker's.
+    realm: ?runtime.Context = null,
+    /// The load that has this entry to itself, in a worker: nothing there keeps
+    /// a cache for its faces.
+    sole: ?*FaceLoad = null,
     handle: ?*fetch.algorithms.AsyncFetch = null,
     started: bool = false,
     clients: std.ArrayList(*FaceLoad) = .empty,
@@ -350,14 +360,19 @@ pub const ResourceEntry = struct {
         try self.clients.append(self.allocator, client);
         client.retain();
         client.resource = self;
-        if (!self.started) self.start(client.document orelse unreachable) catch self.complete(.invalid);
+        if (!self.started) self.start(client) catch self.complete(.invalid);
     }
 
-    fn start(self: *ResourceEntry, document: *runtime.Instance) !void {
+    /// Fetch it for `client`, the first that waits for it.
+    fn start(self: *ResourceEntry, client: *const FaceLoad) !void {
         self.started = true;
-        self.document = document;
-        self.document_generation = runtime.SlabAllocator.generationOf(document);
-        const global = try interfaces.Document.get_defaultView(document) orelse return error.InvalidStateError;
+        self.document = client.document;
+        self.document_generation = client.document_generation;
+        self.realm = client.realm;
+        const global: *runtime.Instance = if (client.document) |document|
+            try interfaces.Document.get_defaultView(document) orelse return error.InvalidStateError
+        else
+            @import("../global_settings.zig").liveGlobalOf(client.realm) orelse return error.InvalidStateError;
         const request = try fetch.internal.InternalRequest.init(self.allocator, self.key.url);
         var request_owned = true;
         defer if (request_owned) request.deinit();
@@ -372,12 +387,12 @@ pub const ResourceEntry = struct {
         // Step 5: an integrity() modifier's metadata.
         try request.setIntegrityMetadata(self.key.integrity);
         request.initiator_type = if (self.key.origin_clean) .css else null;
-        var client = try @import("../global_settings.zig").requestClient(global);
-        defer client.deinit();
-        try fetch.internal.populateRequestFromClient(request, client.request);
+        var settings = try @import("../global_settings.zig").requestClient(global);
+        defer settings.deinit();
+        try fetch.internal.populateRequestFromClient(request, settings.request);
         if (self.key.referrer) |referrer| try request.setReferrerUrl(referrer);
         request_owned = false;
-        self.handle = try fetch.algorithms.AsyncFetch.start(self.allocator, request, .{}, @import("../agent_fetches.zig").of(document.ctx), .{
+        self.handle = try fetch.algorithms.AsyncFetch.start(self.allocator, request, .{}, @import("../agent_fetches.zig").of(client.realm), .{
             .context = self,
             .done = done,
             .alive = alive,
@@ -388,7 +403,7 @@ pub const ResourceEntry = struct {
 
     fn alive(context: *anyopaque) bool {
         const self: *ResourceEntry = @ptrCast(@alignCast(context));
-        const document = self.document orelse return false;
+        const document = self.document orelse return self.realm.?.hasEngine();
         return document_activity.activity(document, self.document_generation) != .gone;
     }
     fn gone(context: *anyopaque) void {
@@ -417,6 +432,8 @@ pub const ResourceEntry = struct {
     }
 
     fn complete(self: *ResourceEntry, validation: FontValidation) void {
+        const sole = self.keepSole();
+        defer if (sole) |load| load.release();
         const hold = engine.holdTeardowns(self.liveRealm());
         defer hold.release();
         self.validation = validation;
@@ -440,7 +457,17 @@ pub const ResourceEntry = struct {
         unreachable;
     }
 
+    /// The load that has this entry, held: what the entry tells it may be the
+    /// last that anybody has of it, and the entry goes with it.
+    fn keepSole(self: *ResourceEntry) ?*FaceLoad {
+        const load = self.sole orelse return null;
+        load.retain();
+        return load;
+    }
+
     pub fn cancel(self: *ResourceEntry) void {
+        const sole = self.keepSole();
+        defer if (sole) |load| load.release();
         const hold = engine.holdTeardowns(self.liveRealm());
         defer hold.release();
         self.abort_marked = false;
@@ -466,7 +493,10 @@ pub const ResourceEntry = struct {
     }
 
     fn liveRealm(self: *const ResourceEntry) ?runtime.Context {
-        const document = self.document orelse return null;
+        const document = self.document orelse {
+            const realm = self.realm orelse return null;
+            return if (realm.hasEngine()) realm else null;
+        };
         if (runtime.SlabAllocator.generationOf(document) != self.document_generation) return null;
         return document.ctx;
     }
@@ -536,6 +566,8 @@ const FaceLoad = struct {
     next_source: usize = 0,
     bytes: ?[]u8,
     resource: ?*ResourceEntry = null,
+    /// The fetch of the source under way, in a worker (`ResourceEntry.sole`).
+    own: ?*ResourceEntry = null,
     attached: bool = true,
     canceled: bool = false,
     kept: bool = false,
@@ -576,9 +608,16 @@ const FaceLoad = struct {
         self.refs -= 1;
         if (self.refs != 0) return;
         std.debug.assert(self.resource == null and !self.kept);
+        self.dropOwn();
         if (self.sources) |*sources| sources.deinit();
         if (self.bytes) |bytes| self.allocator.free(bytes);
         self.allocator.destroy(self);
+    }
+    fn dropOwn(self: *FaceLoad) void {
+        const entry = self.own orelse return;
+        self.own = null;
+        entry.sole = null;
+        entry.destroy();
     }
     fn ownerLive(self: *const FaceLoad) bool {
         return self.attached and self.realm.hasEngine() and runtime.SlabAllocator.generationOf(self.owner) == self.owner_generation;
@@ -673,11 +712,12 @@ const FaceLoad = struct {
         self.queue(.failure);
     }
     fn startFetch(self: *FaceLoad, resource: values.ResourceUrl) !void {
-        const document = self.document orelse return error.InvalidStateError;
-        if (document_activity.activity(document, self.document_generation) == .gone) return error.InvalidStateError;
-        const style = hooks.engineOf(document) orelse return error.InvalidStateError;
-        const state = try style.ensureResourceState(document);
-        const cache = try state.ensureFontCache();
+        const cache = if (self.document) |document| cache: {
+            if (document_activity.activity(document, self.document_generation) == .gone) return error.InvalidStateError;
+            const style = hooks.engineOf(document) orelse return error.InvalidStateError;
+            const state = try style.ensureResourceState(document);
+            break :cache try state.ensureFontCache();
+        } else if (self.realm.isWindow()) return error.InvalidStateError else null;
         var key: resource_loading.RequestKey = .{ .url = resource.url, .destination = .font, .mode = .cors, .credentials = .same_origin };
         if (resource.source) |source| {
             key.referrer = source.referrer;
@@ -686,8 +726,18 @@ const FaceLoad = struct {
         }
         // CSS Values 4 §4.5.4 step 5: the url()'s request modifier steps.
         resource_loading.applyModifiers(&key, resource.modifiers);
-        const result = try cache.getOrPut(key);
-        try result.entry.attach(self);
+        const entry = if (cache) |kept| (try kept.getOrPut(key)).entry else try self.makeOwn(key);
+        try entry.attach(self);
+    }
+
+    /// The entry of a worker's face for its next source: this load's own.
+    fn makeOwn(self: *FaceLoad, key: resource_loading.RequestKey) !*ResourceEntry {
+        self.dropOwn();
+        const entry = try self.allocator.create(ResourceEntry);
+        errdefer self.allocator.destroy(entry);
+        entry.* = .{ .allocator = self.allocator, .key = try key.clone(self.allocator), .sole = self };
+        self.own = entry;
+        return entry;
     }
 
     /// A URL face's load delays its document's load event from the moment
@@ -2391,8 +2441,13 @@ pub fn controlValueChanged(element: *runtime.Instance, has_style_state: bool) vo
 /// ready promise is read after invalidation. Never select images or settle
 /// ready here; those actions belong to the rendering opportunity.
 pub fn flushSettledReady(set: *Set) !void {
-    if (!set.ready.fulfilled or set.retired) return;
-    const document = set.liveDocument() orelse return;
+    if (set.retired) return;
+    const document = set.liveDocument() orelse {
+        // A worker's set, asked for the first time: it is as far as its faces are (`facesChanged`).
+        if (set.environment_pending and !set.realm.isWindow()) set.environmentReady();
+        return;
+    };
+    if (!set.ready.fulfilled) return;
     const style = hooks.engineOf(document) orelse return;
     const resources = style.resourceState() orelse return;
     if (!resources.pending or !document_activity.fullyActive(document, resources.document_generation)) return;
@@ -2637,7 +2692,7 @@ pub const Set = struct {
         self.members.appendAssumeCapacity(.{ .face = InstanceLink.to(instance), .id = id, .css_connected = css_connected });
         face.memberships.appendAssumeCapacity(InstanceLink.to(self.owner));
         if (face.status == .loading) self.faceStatusChanged(face);
-        self.environmentChanged();
+        self.facesChanged();
     }
     fn endMember(self: *Set, member: Member) void {
         if (member.face.isLive()) if (hooks.fontFaceOf(member.face.instance)) |face| {
@@ -2656,7 +2711,7 @@ pub const Set = struct {
         if (self.members.items[index].css_connected) return false;
         const member = self.members.orderedRemove(index);
         self.endMember(member);
-        self.environmentChanged();
+        self.facesChanged();
         return true;
     }
     fn removeCss(self: *Set, face: *runtime.Instance) bool {
@@ -2674,7 +2729,7 @@ pub const Set = struct {
             if (self.members.items[index].css_connected) continue;
             self.endMember(self.members.orderedRemove(index));
         }
-        self.environmentChanged();
+        self.facesChanged();
     }
 
     /// Font Loading 3 §§2.3/4.2: reconcile native CSS entries without
@@ -2782,8 +2837,10 @@ pub const Set = struct {
             }
             self.queueEvent(.loading);
         }
-        if (!self.anyLoading()) self.environmentChanged();
+        if (!self.anyLoading()) self.facesChanged();
     }
+    /// The document may have become busy with its fonts again: its style sheets,
+    /// its styles. A worker's set has no document.
     pub fn environmentChanged(self: *Set) void {
         if (self.retired) return;
         self.environment_pending = true;
@@ -2797,6 +2854,20 @@ pub const Set = struct {
         resources.pending = true;
         @import("../window_documents.zig").requestRendering(document);
     }
+
+    /// The set has other faces, or one of its faces is no longer on its way.
+    ///
+    /// Font Loading 3 §3, "pending on the environment", asks of a document - it loads, its style sheets, its layout - so by
+    /// the text no worker's set ever goes from pending to not pending, and its first [[ReadyPromise]] is fulfilled only once a
+    /// font that is in the set has loaded: Chrome 160's and Firefox 162's `self.fonts.ready` never answers in a worker whose
+    /// set is empty or got only faces that had loaded. §3.4 has it that a callback of `ready` "will always get called, even
+    /// when no font loads occur because the fonts in question are already loaded", and a page's set does so. Golden rule 2:
+    /// a worker's set is as far as its faces are (docs/deviations.md; GitHub #977).
+    fn facesChanged(self: *Set) void {
+        self.environmentChanged();
+        if (!self.realm.isWindow()) self.environmentReady();
+    }
+
     pub fn environmentReady(self: *Set) void {
         if (self.retired or self.anyLoading()) return;
         if (self.liveDocument()) |document| {

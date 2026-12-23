@@ -100,6 +100,9 @@ comptime {
 pub const iterator_target_field: u32 = constant("iterator_target_field");
 pub const iterator_place_field: u32 = constant("iterator_place_field");
 
+/// How many pieces a text may be put together of, for `flatPieces`: `translate(${x}px, ${y}px)` has four or five.
+pub const most_pieces = 8;
+
 /// The reads; the adapter's are v8_layout.zig's, with nothing moved.
 pub fn Reads(comptime moved: ?Moved) type {
     return struct {
@@ -109,6 +112,9 @@ pub fn Reads(comptime moved: ?Moved) type {
                 const value = constant(name);
                 const out_of_place = if (moved) |one| std.mem.eql(u8, one.constant, name) else false;
                 if (!out_of_place) return value;
+                // The parts of a pair as each other: past the second is another object.
+                if (std.mem.eql(u8, name, "string_pair_first_offset")) return constant("string_pair_second_offset");
+                if (std.mem.eql(u8, name, "string_pair_second_offset")) return constant("string_pair_first_offset");
                 return value + (if (std.mem.endsWith(u8, name, "_index")) 1 else @sizeOf(Tagged));
             }
         }
@@ -433,6 +439,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             return characters;
         }
 
+        /// `oneByteText` of what the handle `value` holds: a Global's word, or a frame's (`argumentHandle`), is its slot's
+        /// address. Null for an empty handle too. The text is V8's, until anything that can collect.
+        pub inline fn textOfHandle(value: *const ffi.Value) ?[]const u8 {
+            const slot = load(usize, @intFromPtr(value), 0);
+            return if (slot != 0) oneByteText(slot) else null;
+        }
+
         /// The String in the slot at `slot` is `text`, one byte a character: past ASCII the API writes two, which nothing here compares.
         fn debugIsText(slot: usize, text: []const u8) bool {
             var word = slot;
@@ -450,6 +463,41 @@ pub fn Reads(comptime moved: ?Moved) type {
             comptime std.debug.assert(std.math.isPowerOfTwo(constant("first_nonstring_type")));
             const told_by: u16 = comptime ~@as(u16, constant("first_nonstring_type") - 1) | placed("string_representation_mask");
             return instanceType(value) & told_by == placed("string_sequential_one_byte");
+        }
+
+        /// The pieces of the heap object `value` when it is a String that is others, one behind the other (v8_layout.h,
+        /// `string_pair_*`), as `a + b + c` leaves it: a pair whose second half is flat, and whose first half is flat or
+        /// such a pair again. In order, at the end of `room`; each flat and one-byte by its own map, so that `flatLength` and
+        /// `flatCharacters` read it, before anything that can collect. The second of two is empty in one that V8 has put
+        /// together since. Null for any other value: one with more pieces than there is room for, or with a second half that
+        /// is no flat text, is V8's to read.
+        pub inline fn flatPieces(value: Tagged, room: *[most_pieces]Tagged) ?[]const Tagged {
+            if (!isPair(value)) return null;
+            var at = room.len;
+            var before = value;
+            while (true) {
+                const behind = taggedField(before, placed("string_pair_second_offset"));
+                if (at == 1 or !isFlatOneByte(behind)) return null;
+                at -= 1;
+                room[at] = behind;
+                before = taggedField(before, placed("string_pair_first_offset"));
+                if (isFlatOneByte(before)) break;
+                if (!isPair(before)) return null;
+            }
+            room[at - 1] = before;
+            const pieces = room[at - 1 ..];
+            // The whole has its length too. (Its text is compared where it is read: string_caches.zig, compareArgument.)
+            if (comptime compared) {
+                var length: usize = 0;
+                for (pieces) |piece| length += flatLength(piece);
+                agree(length == flatLength(value), @src());
+            }
+            return pieces;
+        }
+
+        inline fn isPair(value: Tagged) bool {
+            const told_by: u16 = comptime ~@as(u16, constant("first_nonstring_type") - 1) | placed("string_representation_mask");
+            return instanceType(value) & told_by == placed("string_pair_one_byte");
         }
 
         pub inline fn flatLength(value: Tagged) u32 {

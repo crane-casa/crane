@@ -100,6 +100,10 @@
 //!                                                                                 optional options object, whose members are
 //!                                                                                 all data, of `options_after_a_node`: with no
 //!                                                                                 member where the call has none (GitHub #947)
+//!     fn (object: dom.ToWrite(State), target: *NodeBase) error{AskGeneric}!void    one `Element`, given as its node: the member asks
+//!                                                                                 whether it is one's
+//!     fn (object: dom.ToWrite(State), target: *NodeBase, options: dom.Omitted) error{AskGeneric}!void    ... with an optional argument
+//!                                                                                 after it, called without
 //!
 //! The setter of an attribute that reflects a content attribute has no entry: codegen writes it from the IDL (writer.zig
 //! writeReflectingSetters, dom.reflection.directSetter), with an integer for its value too.
@@ -332,6 +336,13 @@ pub const entries = [_]Entry{
     .{ .definer = "Event", .member = "stopImmediatePropagation" },
     .{ .definer = "Event", .member = "preventDefault" },
 } ++
+    // Where an element is, and how large. A read that has to bring style up to date first is the generic callback's.
+    [_]Entry{ .{ .definer = "Element", .member = "getClientRects", .makes = true }, .{ .definer = "Element", .member = "getBoundingClientRect", .makes = true } } ++
+    of("Element", &.{ "scrollWidth", "scrollHeight", "clientTop", "clientLeft", "clientWidth", "clientHeight" }) ++
+    of("HTMLElement", &.{ "offsetParent", "offsetTop", "offsetLeft", "offsetWidth", "offsetHeight" }) ++
+    of("DOMRectList", &.{"length"}) ++
+    of("ResizeObserver", &.{ "observe", "unobserve", "disconnect" }) ++
+    of("IntersectionObserver", &.{ "observe", "unobserve", "disconnect" }) ++
     // The nodes and the words of what a page observes and walks.
     [_]Entry{.{ .definer = "TreeWalker", .member = "currentNode", .setter = true }} ++
     of("MutationRecord", &.{ "type", "target" }) ++
@@ -556,11 +567,12 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         const string = takesText(argument) or (plain and isString(argument.idlType.type));
         // Its member is given the bytes: TextDecoder.decode.
         const buffer = plain and std.mem.eql(u8, argument.idlType.type, "AllowSharedBufferSource");
-        if (one_more and !string and !buffer) return "it takes a second argument after one that is neither a string nor a buffer";
+        const element = plain and std.mem.eql(u8, argument.idlType.type, "Element");
+        if (one_more and !string and !buffer and !element) return "it takes a second argument after one that is neither a string, a buffer nor an element";
         const index = plain and std.mem.eql(u8, argument.idlType.type, "unsigned long");
         // An optional argument's member is the call's that leaves it out, or is told so; one of any number is the call's that passes one.
-        const taken = if (argument.variadic) takesText(argument) or takesNodeOrText(argument) else argument.optional or takesNode(argument) or string or index or buffer;
-        if (!taken) return "its argument is not optional, nor a `Node`, a string or an `unsigned long`, nor any number of `DOMString`s or of `(Node or DOMString)`s";
+        const taken = if (argument.variadic) takesText(argument) or takesNodeOrText(argument) else argument.optional or takesNode(argument) or element or string or index or buffer;
+        if (!taken) return "its argument is not optional, nor a `Node`, an `Element`, a string or an `unsigned long`, nor any number of `DOMString`s or of `(Node or DOMString)`s";
     } else if (op.arguments.len == 2) {
         const first = op.arguments[0];
         const second = op.arguments[1];
@@ -687,7 +699,7 @@ fn takesText(argument: types.Argument) bool {
 /// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
 const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 /// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
-const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "NodeList", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event" };
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "NodeList", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event", "DOMRect", "DOMRectList" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
 /// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - for a namespace and a name,
@@ -703,13 +715,14 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         if (std.mem.eql(u8, ext.name, "LegacyLenientThis")) return "its extended attribute asks for a step the direct path does not run";
     }
     const evaluates = std.mem.eql(u8, op.idlType.type, "XPathResult");
-    // (DOM Level 3 XPath lets evaluate() answer with the result that it is given. No browser does, nor does Crane.)
-    if (!new_object and !evaluates) return "it makes no [NewObject]";
+    // (DOM Level 3 XPath lets evaluate() answer with the result that it is given. No browser does, nor does Crane. CSSOM View's IDL says
+    // [NewObject] of getBoundingClientRect() and not of getClientRects(), whose steps return a new list too.)
+    if (!new_object and !evaluates and !std.mem.eql(u8, op.idlType.type, "DOMRectList")) return "it makes no [NewObject]";
     if (op.idlType.nullable) return "its result can be null";
     const made = for (made_types) |name| {
         if (std.mem.eql(u8, op.idlType.type, name)) break true;
     } else false;
-    if (!made) return "its result is not a node, a Range, a NodeList, a MediaQueryList, a walker of nodes, an XPathResult or an Event";
+    if (!made) return "its result is not a node, a Range, a NodeList, a MediaQueryList, a walker of nodes, an XPathResult, an Event, nor a rect or a list of them";
     if (evaluates) {
         if (op.arguments.len < 2) return "it takes no text and no `Node`";
         const text = op.arguments[0];
@@ -1069,7 +1082,17 @@ test "an operation that makes an object is a direct member of its own kind: a [N
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &maybe_name }, 1) != null);
     try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = .{ .type = "Range" }, .extAttrs = &made }, 1));
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Element", .nullable = true }, .extAttrs = &made, .arguments = &name_and_options }, 1) != null);
-    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRect" }, .extAttrs = &made, .arguments = &name_and_options }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMQuad" }, .extAttrs = &made }, 1) != null);
+    // A rect, and a list of them, of which CSSOM View's IDL does not say [NewObject].
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRect" }, .extAttrs = &made }, 1));
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRect" } }, 1) != null);
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRectList" } }, 1));
+    // What is told of an element, which its member is given as a node, with options or without.
+    var target = [_]types.Argument{ .{ .name = "target", .idlType = .{ .type = "Element" } }, options };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &target }, 1));
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = target[0..1] }, 1));
+    target[0].idlType.nullable = true;
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &target }, 1) != null);
     try check("Box", &.{}, &.{op}, &.{.{ .definer = "Box", .member = "make", .makes = true }}, Typed{ .answer = "" });
 }
 

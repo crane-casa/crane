@@ -25,6 +25,17 @@ const platform_state = @import("platform_state.zig");
 pub const Rect = platform.Rect;
 pub const BoxMetrics = platform.BoxMetrics;
 
+/// `element`'s object, for a direct member that reads its box
+/// (codegen/direct_members.zig): a box read runs no script and makes no
+/// object, so a member that asks nothing else is one. But CSSOM View's reads
+/// are of an up-to-date style, and an update starts the transitions and the
+/// animations the document declares, which does both: that read is the generic
+/// callback's (dom.style.engine.updateStyleForRead).
+pub fn measured(element: *const dom.NodeBase) error{AskGeneric}!*runtime.Instance {
+    if (dom.style.engine.waitsForStyle(element)) return error.AskGeneric;
+    return @constCast(element).instance();
+}
+
 /// The element's client rects in content order - CSSOM View's getClientRects()
 /// steps 2-3, a border-area rect per box fragment, or the SVG layout box's
 /// bounding box - owned by the caller (free with `allocator`). Empty when the
@@ -151,8 +162,12 @@ fn laidOut(node: *runtime.Instance) ?struct { *platform.BrowserPlatform, *runtim
 /// browsing context is laid out by no renderer). A read about it lays it
 /// out: from here on its mutations are reported to the layout as they
 /// happen (dom.refcount's layout watch; GitHub #547), so the next read lays
-/// out what they reach.
+/// out what they reach. One that was destroyed (HTML 7.4.2: its frame was
+/// removed, or shows another) has no browsing context any more, though its
+/// Window still has it: Blink's Document::Shutdown detaches its layout tree,
+/// and Gecko's presentation shell goes with the frame.
 fn shownDocument(document: *runtime.Instance) ?*platform.BrowserPlatform {
+    if ((dom.document_state.ofBase(dom.node_base.ofState(document.state)) orelse return null).destroyed) return null;
     const browser = platform_state.of(document.ctx) orelse return null;
     const window = dom.global_settings.liveGlobalOf(document.ctx) orelse return null;
     if (window.stateAs(interfaces.Window.State) == null) return null;
