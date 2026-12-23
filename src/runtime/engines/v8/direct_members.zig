@@ -1068,10 +1068,12 @@ pub inline fn ask(comptime how: std.builtin.CallModifier, comptime read: anytype
 /// What V8's optimized code calls for a member in place of the binding's callback, and what it answers with.
 pub const FastCall = struct { function: *const anyopaque, answer: ffi.FastAnswer };
 
-/// The fast call of `read`, `Interface`'s direct member (v8_wrapper.cpp fastCallOf says what one is, and the rule for it), or
+/// The fast call of `Interface`'s direct member `declaration` (v8_wrapper.cpp fastCallOf says what one is, and the rule for it), or
 /// null for a member that can have none: one with an argument, one that can ask for the generic callback - which a fast call
-/// has not - one that writes, and one that answers with anything but a number or a boolean.
-pub fn fastOf(comptime Interface: type, comptime read: anytype) ?FastCall {
+/// has not - one that writes, and one that answers with anything but a number or a boolean. Of an interface that has objects with no
+/// instance too (held_objects.zig), only a member that each view of theirs answers as it does.
+pub fn fastOf(comptime Interface: type, comptime declaration: []const u8) ?FastCall {
+    const read = @field(Interface, declaration);
     const function = @typeInfo(@TypeOf(read)).@"fn";
     if (function.param_types.len != 1 or isWriter(Interface, read)) return null;
     const answers: ffi.FastAnswer = switch (function.return_type.?) {
@@ -1081,10 +1083,20 @@ pub fn fastOf(comptime Interface: type, comptime read: anytype) ?FastCall {
         f32, f64 => .number,
         else => return null,
     };
-    return .{ .function = @ptrCast(&Fast(Interface, read).call), .answer = answers };
+    // hasdecl: codegen writes both, pub, into the interfaces of its held_results.zig alone, and into each view its interface's direct
+    // members, a function of the node or nothing.
+    if (@hasDecl(Interface, "held")) return null;
+    if (@hasDecl(Interface, "kept_views")) inline for (Interface.kept_views) |View| {
+        const of_view = @field(View, declaration);
+        if (@typeInfo(@TypeOf(of_view)) != .@"fn") return null;
+        const function_of_view = @typeInfo(@TypeOf(of_view)).@"fn";
+        if (function_of_view.param_types.len != 1 or function_of_view.param_types[0].? != *const NodeBase or function_of_view.return_type.? != function.return_type.?) return null;
+    };
+    return .{ .function = @ptrCast(&Fast(Interface, declaration).call), .answer = answers };
 }
 
-fn Fast(comptime Interface: type, comptime read: anytype) type {
+fn Fast(comptime Interface: type, comptime declaration: []const u8) type {
+    const read = @field(Interface, declaration);
     const function = @typeInfo(@TypeOf(read)).@"fn";
     const Answer = switch (function.return_type.?) {
         bool => bool,
@@ -1106,13 +1118,27 @@ fn Fast(comptime Interface: type, comptime read: anytype) type {
                 const node = (if (slot) |main| nodeOfSlot(main) catch null else elsewhere(layout.signedPlatformLink(isolate, object))) orelse return gone;
                 if (comptime checks) invariant.assert(node.instance().implements(Interface.State), @src());
                 break :node node;
-            } else partOf(function.param_types[0].?, stateOfLink(Interface, layout.signedPlatformLink(isolate, object)) catch return gone);
+            } else partOf(function.param_types[0].?, stateOfLink(Interface, layout.signedPlatformLink(isolate, object)) catch return ofKept(isolate, object));
             protocol_agents.countReadPath(isolate, "direct_member_calls");
             protocol_agents.countReadPath(isolate, "fast_member_calls");
             return @call(page_call, read, .{of});
         }
 
         const gone: Answer = if (Answer == bool) false else 0;
+
+        /// Of an object of the interface that its node keeps with no instance: what its view says of the node.
+        fn ofKept(isolate: *ffi.Isolate, object: layout.Tagged) Answer {
+            // hasdecl: `fastOf` has the same.
+            if (comptime !@hasDecl(Interface, "kept_views")) return gone;
+            const held = layout.heldOf(isolate, object) orelse return gone;
+            const node = nodeOfSlot(held.slot) catch return gone;
+            inline for (Interface.kept_views) |View| if (held.kind == View.kept_view) {
+                protocol_agents.countReadPath(isolate, "direct_member_calls");
+                protocol_agents.countReadPath(isolate, "fast_member_calls");
+                return @call(page_call, @field(View, declaration), .{node});
+            };
+            return gone;
+        }
     };
 }
 

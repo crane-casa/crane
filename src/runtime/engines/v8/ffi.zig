@@ -3296,6 +3296,12 @@ pub extern fn v8_FunctionTemplate_PrototypeTemplate(tpl: *FunctionTemplate) *Obj
 /// object of the interface, which `interface_index` - its registration index
 /// in this isolate (isolate_templates.Registered) - finds in the context.
 pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, context: *Context, interface_index: u16) ?*Object;
+/// Make `context`'s prepared object of `template`, whose registration index
+/// is `interface_index`: the second template of the interface whose own is
+/// `own`, for its objects with no native half (held_objects.zig), an heir of
+/// that one. Its [[Prototype]] is the realm's interface prototype object, as
+/// theirs is. False when it could not be made.
+pub extern fn v8_FunctionTemplate_PrepareHeir(template: *FunctionTemplate, own: *FunctionTemplate, context: *Context, interface_index: u16) bool;
 /// The prepared objects `isolate`'s realms have made: one a realm for each
 /// interface it wraps an object of (tests). 0 for an isolate the adapter did
 /// not make.

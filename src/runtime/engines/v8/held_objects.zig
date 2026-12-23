@@ -19,9 +19,12 @@
 //! ## What script sees
 //!
 //! Nothing new. The object's prototype is its interface's prototype object
-//! itself (its template's prototype provider), so every member, `instanceof`
-//! and the constructor are the ones of any other object of the interface;
-//! only the layout differs, and the interceptors are its own.
+//! itself (v8_wrapper.cpp v8_FunctionTemplate_PrepareHeir), so every member,
+//! `instanceof` and the constructor are the ones of any other object of the
+//! interface; only the layout differs, and the interceptors are its own. Its
+//! template is an heir of the interface's, which is what V8 asks of a receiver
+//! before it calls a member with a v8::Signature, or calls its function
+//! straight from optimized code (interface.zig `signs_receivers`).
 //!
 //! ## How a member finds what it reads
 //!
@@ -293,8 +296,7 @@ noinline fn prepare(comptime Interface: type, comptime number: u8, isolate: *ffi
         template_registry.register(name, @import("interface.zig").V8Interface(Interface).createHeldTemplate(isolate, own.template, number), isolate);
         break :made template_registry.getRegisteredForIsolate(name, isolate) orelse return null;
     };
-    // The prepared object is the context's; the copy goes.
-    ffi.v8_Object_Dispose(ffi.v8_FunctionTemplate_NewWrapper(held.template, context, held.index) orelse return null);
+    if (!ffi.v8_FunctionTemplate_PrepareHeir(held.template, own.template, context, held.index)) return null;
     const prepared = ffi.v8_Context_PreparedObject(context, held.index) orelse return null;
     cache.held.isolate = isolate;
     cache.held.objects[placeOf(number)] = prepared;

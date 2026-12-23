@@ -567,7 +567,7 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// CppHeap pointer (Object::Wrap was never called): no other object of ours with an interceptor is without one but
         /// those a template made and nothing linked. The size: the field is there - an API object has nothing after its
         /// header but its fields, a template gives it no property of its own.
-        inline fn heldOf(isolate: *Isolate, object: Tagged) ?Held {
+        pub inline fn heldOf(isolate: *Isolate, object: Tagged) ?Held {
             const held: ?Held = held: {
                 if (instanceType(object) != placed("js_special_api_object_type")) break :held null;
                 if (load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag) != 0) break :held null;

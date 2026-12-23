@@ -2673,12 +2673,10 @@ pub fn V8Interface(comptime Interface: type) type {
     // have one: a global that is an EventTarget is made from an heir of its
     // template, and V8 gives a call with no receiver the global.
     //
-    // Nor one's that has objects with no native half (held_objects.zig): theirs
-    // is another template, with the interface's prototype and not its heir - no
-    // template has both.
-    //
-    // hasdecl: codegen writes both, pub, into the interfaces of its held_results.zig alone
-    const signs_receivers = !isGlobalInterface(Interface.Meta) and !@hasDecl(Interface, "held") and !@hasDecl(Interface, "kept_views");
+    // An interface's objects with no native half (held_objects.zig) are of
+    // another template, an heir of its own: V8 takes them, and what the callback
+    // asks of a wrapper that V8 has checked finds none in them, and asks on.
+    const signs_receivers = !isGlobalInterface(Interface.Meta);
 
     // WebIDL 2.5.6: the special operations, from codegen's table
     // (specialBinding). The indexed getter is `call_item` for `getter T?
@@ -3803,16 +3801,17 @@ pub fn V8Interface(comptime Interface: type) type {
         /// The template of this interface's objects with no instance in
         /// `isolate` (held_objects.zig) of the kind numbered `number`: 0 for
         /// those that no node keeps. Its instances are the interface's to
-        /// script: `own`, the interface's template, provides their prototype -
-        /// the realm's interface prototype object itself. Of their own are the
-        /// internal fields and the interceptors, which read the first. OWNED.
+        /// script, and to V8: `own`, the interface's template, is its parent,
+        /// and their prototype is the realm's interface prototype object itself
+        /// (v8_FunctionTemplate_PrepareHeir). Of their own are the internal
+        /// fields and the interceptors, which read the first. OWNED.
         pub fn createHeldTemplate(isolate: *v8.Isolate, own: *v8.FunctionTemplate, comptime number: u8) *v8.FunctionTemplate {
             const View = heldViewOf(number);
             const template = v8.v8_FunctionTemplate_New(isolate, nonConstructorCallback, null).?;
             const name_str = v8.v8_String_NewFromUtf8(isolate, name.ptr, @intCast(name.len)).?;
             defer v8.v8_String_Dispose(name_str);
             v8.v8_FunctionTemplate_SetClassName(template, name_str);
-            v8.v8_FunctionTemplate_SetPrototypeProviderTemplate(template, own);
+            v8.v8_FunctionTemplate_Inherit(template, own);
             const instance_tmpl = v8.v8_FunctionTemplate_InstanceTemplate(template);
             defer v8.v8_ObjectTemplate_Dispose(instance_tmpl);
             // A kept one's second is its hold's number and its kind's.
@@ -4578,7 +4577,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 const receiver: direct_members.Receiver = if (of_location) .own_location else if (of_global) (if (stepless) .own_global else .own_unwatched_global) else if (signed) .signed else .any;
 
                 /// The getter's fast call (direct_members.fastOf), if it has one.
-                pub const fast: ?direct_members.FastCall = if (signed and direct) direct_members.fastOf(Interface, @field(Interface, direct_members.declarationName(prop_name))) else null;
+                pub const fast: ?direct_members.FastCall = if (signed and direct) direct_members.fastOf(Interface, direct_members.declarationName(prop_name)) else null;
 
                 /// The attribute's type is a promise: codegen lists its getter
                 /// in `promise_returning`.
@@ -4993,7 +4992,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 pub const signed = signs_receivers and direct and !isUnforgeableMember(operation_name) and (!has_named_getter or shadows_as_own_properties);
 
                 /// The operation's fast call (direct_members.fastOf), if it has one.
-                pub const fast: ?direct_members.FastCall = if (signed) direct_members.fastOf(Interface, @field(Interface, direct_members.declarationName(operation_name))) else null;
+                pub const fast: ?direct_members.FastCall = if (signed) direct_members.fastOf(Interface, direct_members.declarationName(operation_name)) else null;
 
                 /// Whether the operation takes the lean member path (lane
                 /// lean1): an instance operation of a node interface, none of
