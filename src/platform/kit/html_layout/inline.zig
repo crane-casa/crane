@@ -599,8 +599,11 @@ const Breaker = struct {
                 }
                 break :line;
             }
+            const last = &pieces[end - 1];
+            end = endOfBoxes(pieces, end);
             const on_line = pieces[start..end];
-            // A space ending the line hangs: it is not measured (4.1.2).
+            // A space ending the line hangs: it is not measured (4.1.2),
+            // whatever inline boxes end or are empty after it.
             var j = on_line.len;
             while (j > 0) : (j -= 1) {
                 const p = &on_line[j - 1];
@@ -608,7 +611,7 @@ const Breaker = struct {
                     p.skipped = true;
                     continue;
                 }
-                if (p.kind == .close or p.kind == .out_of_flow or p.kind == .forced_break) continue;
+                if (p.kind == .open or p.kind == .close or p.kind == .out_of_flow or p.kind == .forced_break) continue;
                 break;
             }
             // Re-measure the line's pieces up to `end` (a break moved some).
@@ -624,10 +627,33 @@ const Breaker = struct {
             // A <br clear> ends the line's extent below the floats it names:
             // the next line starts there, and a last one makes the container
             // contain them.
-            y = @max(y, self.cleared(&pieces[end - 1]));
+            y = @max(y, self.cleared(last));
             start = end;
         }
         self.result.height = y;
+    }
+
+    /// Where the line that breaks before piece `at` ends: after the inline boxes
+    /// that end there, and after the empty ones. A line breaks between two
+    /// characters (CSS Text 3 5.1), and nothing says on which side of the break
+    /// the edges between them are: the three browsers have them on the line
+    /// before it, but for an empty box after a forced break. An inline box that
+    /// begins there and has content begins on the next line.
+    fn endOfBoxes(pieces: []const Piece, at: usize) usize {
+        const forced = pieces[at - 1].kind == .forced_break;
+        var end = at;
+        var begun: usize = 0;
+        for (pieces[at..], at..) |*p, i| switch (p.kind) {
+            .open => if (forced) break else {
+                begun += 1;
+            },
+            .close => {
+                begun -|= 1;
+                if (begun == 0) end = i + 1;
+            },
+            else => break,
+        };
+        return end;
     }
 
     /// Puts the pieces of a line one after the other from `from`: where they
@@ -661,7 +687,7 @@ const Breaker = struct {
                     p.width -= given;
                     rest -= given;
                 },
-                .close, .out_of_flow, .forced_break => {},
+                .open, .close, .out_of_flow, .forced_break => {},
                 else => break,
             }
         }
