@@ -44,7 +44,8 @@ const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
-const CallText = @import("dom").CallText;
+const dom = @import("dom");
+const CallText = dom.CallText;
 const Short = CallText.Short;
 
 const FunctionCallbackInfo = ffi.FunctionCallbackInfo;
@@ -322,6 +323,48 @@ pub inline fn textArgument(isolate: *Isolate, info: *const FunctionCallbackInfo,
     return readText(isolate, info, index);
 }
 
+/// The text of argument `index` that is a Number or a Boolean: ToString of either runs no script, as of a String. Pages write
+/// counts and coordinates as numbers - `textContent = n`, `setAttribute('x', 12.5)` - and states as booleans,
+/// `setAttribute('aria-hidden', true)`. Null for any other value, `textArgument`'s Strings among them. It stands in `place` of
+/// `Arguments.once`: two arguments whose texts are wanted together have one each.
+pub noinline fn primitiveArgument(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int, place: u1) ?*CallText {
+    const caches = existing(isolate) orelse make(isolate) orelse return null;
+    const kept = &caches.arguments.once[place];
+    const text = if (layout.smiArgument(info, index)) |integer|
+        integerText(integer, kept.room[0..32])
+    else if (layout.booleanArgument(isolate, info, index)) |given|
+        if (given) "true" else "false"
+    else number: {
+        var read: ffi.ArgumentRead = undefined;
+        var none: [1]u8 = undefined;
+        FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgument(info, index, &read, &none, none.len);
+        if (read.kind != .number) return null;
+        break :number dom.reflection.numberToString(kept.room[0..32], read.number);
+    };
+    if (text.ptr != &kept.room) @memcpy(kept.room[0..text.len], text);
+    kept.text = .about(kept.room[0..text.len]);
+    return &kept.text;
+}
+
+/// `value` in decimal, at the start of `room`.
+fn integerText(value: i32, room: *[32]u8) []const u8 {
+    var digits: [11]u8 = undefined; // "-2147483648"
+    var at: usize = digits.len;
+    var rest: u32 = @abs(value);
+    while (true) {
+        at -= 1;
+        digits[at] = '0' + @as(u8, @intCast(rest % 10));
+        rest /= 10;
+        if (rest == 0) break;
+    }
+    if (value < 0) {
+        at -= 1;
+        digits[at] = '-';
+    }
+    @memcpy(room[0 .. digits.len - at], digits[at..]);
+    return room[0 .. digits.len - at];
+}
+
 /// `textArgument` of a String the table has not and `Arguments.newText` cannot read, and of an agent's first.
 noinline fn readText(isolate: *Isolate, info: *const FunctionCallbackInfo, index: c_int) ?*CallText {
     const flat = layout.oneByteArgument(info, index);
@@ -408,6 +451,20 @@ noinline fn readPropertyText(isolate: *Isolate, name: *const ffi.Name) ?*CallTex
         break :other caches.arguments.keepAs(@truncate(layout.nameString(name)), &buffer, @intCast(length));
     };
     if (comptime layout.compared) compareName(name, text.bytes());
+    return text;
+}
+
+/// The text of the value a named interceptor's write is given (named_members.zig `answerWrite`), as `textArgument` gives a
+/// call's second argument's and in the same table. BORROWED for the call. Null for a value that is no String of at most
+/// `longest` ASCII letters, flat: the generic steps'.
+pub inline fn writtenText(isolate: *Isolate, value: *const ffi.Value) ?*CallText {
+    const object = layout.writtenObject(value) orelse return null;
+    const caches = existing(isolate) orelse return null;
+    const arguments = &caches.arguments;
+    const key: u32 = @truncate(object);
+    const slot = Arguments.slotOf(key);
+    const text = if (arguments.keys.keys[slot] == key) arguments.texts[slot] else arguments.flatText(object, slot, .{ .argument = 1 }) orelse return null;
+    if (comptime layout.compared) compareName(@ptrCast(value), text.bytes());
     return text;
 }
 

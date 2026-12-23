@@ -404,6 +404,11 @@ pub const Maps = struct {
     /// The most keys elements had at once since the last sweep of the
     /// emptied ones: what bounds how many emptied keys are kept.
     live_peak: u32 = 0,
+    /// Which answers of `knownElementById` a text keeps are still this
+    /// scope's (dom.CallText.found_stamp): a number of the agent's, given
+    /// once, taken when the first answer is kept (`keepAnswer`) and let go
+    /// of - 0 - when an element comes to have an ID here, or has one no more.
+    ids_stamp: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator, scope: Scope) Maps {
         return .{ .allocator = allocator, .scope = scope };
@@ -429,6 +434,7 @@ pub const Maps = struct {
     /// Every key and entry goes; the maps are empty (and exact for an empty
     /// tree).
     fn clear(self: *Maps) void {
+        self.ids_stamp = 0;
         for (self.map.items()) |place| if (place.entries()) |entries| self.free(entries);
         self.map.clear(self.allocator, std.math.maxInt(u32));
         self.totals = .initFill(0);
@@ -487,6 +493,7 @@ pub const Maps = struct {
     /// when `key` became a document's named-property name (its
     /// `document_named` entry's first element).
     fn add(self: *Maps, kinds: std.EnumSet(Kind), key: ValueId, member: Link) error{OutOfMemory}!bool {
+        self.ids_stamp = 0;
         const place = try self.map.findOrFree(self.allocator, Place.homeOf(key), IsKey{ .key = key });
         if (place.isFree()) {
             place.* = .{ .key = key };
@@ -522,6 +529,7 @@ pub const Maps = struct {
     /// no allocation. True when `key` stopped being a document's
     /// named-property name (its `document_named` entry's last element went).
     fn remove(self: *Maps, kinds: std.EnumSet(Kind), key: ValueId, member: Link) bool {
+        self.ids_stamp = 0;
         const place = self.placeOf(key) orelse return self.inexact("removed key not kept", key);
         var stopped_named = false;
         if (place.entries()) |entries| {
@@ -1044,14 +1052,39 @@ pub fn elementById(scope_root: *runtime.Instance, id: []const u8) ById {
 /// now, read and nothing written. error.AskGeneric when giving it takes more: no maps for this root, maps to rebuild,
 /// an ID whose first element is not known yet, a kept link that is gone.
 ///
+/// The answer is kept with the text, for the next call that passes it (`Maps.ids_stamp`): `getElementById('app')` in a loop
+/// reads the text, the scope's number and the element.
+///
 /// In line, as the member is: with what a call, its frame and an answer in memory cost, the look-up took half as long again.
 pub inline fn knownElementById(root: *const NodeBase, id: *CallText) error{AskGeneric}!?*const NodeBase {
     const maps = known: {
-        if (root.node_type == NodeBase.DOCUMENT_NODE) break :known &(stateOfDocument(root.instance()) orelse return error.AskGeneric).tree_index;
+        // The document's state as src/dom reads it (`queryContext`), at the byte it has in every document's State.
+        if (root.node_type == NodeBase.DOCUMENT_NODE) break :known &(document_state.ofBase(root) orelse return error.AskGeneric).tree_index;
         // Of the rest only a shadow root, a tree scope's root, has maps.
         if (root.parent_node != null) return error.AskGeneric;
         break :known mapsOfRoot(@constCast(root)) orelse return error.AskGeneric;
     };
+    if (maps.ids_stamp != 0 and id.found_stamp == maps.ids_stamp) {
+        const kept: ?*const NodeBase = @ptrFromInt(id.found.place);
+        if (builtin.mode == .debug) invariant.assert(kept == (firstWithId(maps, root, id) catch null), @src());
+        return kept;
+    }
+    return keepAnswer(maps, root, id, try firstWithId(maps, root, id));
+}
+
+fn keepAnswer(maps: *Maps, root: *const NodeBase, id: *CallText, answer: ?*const NodeBase) ?*const NodeBase {
+    if (maps.ids_stamp == 0) {
+        const last = @import("agent_hosts.zig").stampsOf(root.instance().ctx) orelse return answer;
+        last.* += 1;
+        maps.ids_stamp = last.*;
+    }
+    id.found_stamp = maps.ids_stamp;
+    id.found = .{ .place = @intFromPtr(answer) };
+    return answer;
+}
+
+/// The first element of `root`'s scope with the ID `id`, by its maps alone.
+noinline fn firstWithId(maps: *Maps, root: *const NodeBase, id: *CallText) error{AskGeneric}!?*const NodeBase {
     if (maps.degraded or maps.ended) return error.AskGeneric;
     if (maps.totals.get(.id) == 0) return null;
     const values = valuesOf(@constCast(root)) orelse return null;

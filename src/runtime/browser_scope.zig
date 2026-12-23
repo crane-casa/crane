@@ -266,8 +266,7 @@ pub const BrowserScope = struct {
         /// html.window.Navigables: every browsing context of the Browser,
         /// read by every navigable lookup (dom.browser_state).
         navigables,
-        /// HTMLOptionElement's and HTMLTextAreaElement's state, kept by value.
-        option_states,
+        /// HTMLTextAreaElement's state, kept by value.
         textarea_states,
         /// runtime.InstanceRegistry's tables, one per impl that keeps one
         /// (its InternalState). The node types read on every DOM call and

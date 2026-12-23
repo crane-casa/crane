@@ -326,20 +326,20 @@ test "members still reach their receivers' and arguments' instances, a proxy's t
 test "a kept holder of nodes costs one cppgc object, as a plain platform object does" {
     // Per kept wrapper on the agent's C++ heap today: V8's slot wrapper for the field (24 B), and for a holder
     // of nodes wr1's HolderAnchor beside it (32 B): 56 B. With the link the anchor is the one object: 24 B
-    // {vptr, instance}, 32 B for a holder {vptr, instance, generation}. Since lane lean1 (GitHub #621, [ruling
-    // lean1-10]) every platform anchor, a holder's too, is 8 B more - the [SameObject] owner it was last linked
-    // to (v8_wrapper.cpp PlatformAnchor::same_object_owner_) - so 32 B with its cppgc header: the bounds below
-    // moved by those 8 B ([ruling lean1-13]).
+    // {vptr, instance}, 32 B for a holder {vptr, instance, generation}. Lane lean1 gave every platform anchor, a
+    // holder's too, 8 B more for the [SameObject] owner it was last linked to ([ruling lean1-10]); lane bind621
+    // moved that word into the wrapper cache's record of the wrapper (v8_wrapper.cpp CraneWrapperCell::
+    // same_object_owner), so an anchor is 24 B with its cppgc header again and the record 8 B more.
     const page = try Page.open();
     defer page.close();
     try page.run(objects);
     const n = 4000;
 
-    const holder_least: f64 = if (non_node_wrappers_use_object_wrap) 24.0 else 58.0;
-    const holder_most: f64 = if (non_node_wrappers_use_object_wrap) 42.0 else 66.0;
+    const holder_least: f64 = if (non_node_wrappers_use_object_wrap) 16.0 else 58.0;
+    const holder_most: f64 = if (non_node_wrappers_use_object_wrap) 34.0 else 66.0;
     const kinds = [_]struct { name: []const u8, make: []const u8, least: f64, most: f64 }{
-        .{ .name = "createEvent's Event (a plain platform object)", .make = "o.keep.push(doc2.createEvent('Event'))", .least = 24.0, .most = 34.0 },
-        .{ .name = "a constructed URLSearchParams (a plain platform object)", .make = "o.keep.push(new URLSearchParams('a=b'))", .least = 24.0, .most = 34.0 },
+        .{ .name = "createEvent's Event (a plain platform object)", .make = "o.keep.push(doc2.createEvent('Event'))", .least = 16.0, .most = 26.0 },
+        .{ .name = "a constructed URLSearchParams (a plain platform object)", .make = "o.keep.push(new URLSearchParams('a=b'))", .least = 16.0, .most = 26.0 },
         .{ .name = "querySelectorAll's NodeList (a holder of nodes)", .make = "o.keep.push(doc2.querySelectorAll('p'))", .least = holder_least, .most = holder_most },
     };
     var wrong: usize = 0;
@@ -463,8 +463,8 @@ test "the snapshot generator refuses an API object that points at a C++-heap obj
 const KeptShape = struct {
     name: []const u8,
     make: []const u8,
-    /// The agent's C++ heap per kept object, bytes: the shape's anchors (32 B a non-node platform object's since
-    /// lane lean1's [SameObject] owner field - 24 B before - and 32 B a node's when the row makes one too).
+    /// The agent's C++ heap per kept object, bytes: the shape's anchors (24 B a non-node platform object's, and 32 B
+    /// a node's when the row makes one too).
     cpp_least: f64,
     cpp_most: f64,
     /// V8's handle tables per kept object, bytes: 16 for each traced reference - the cache's record's, and the
@@ -480,21 +480,21 @@ const KeptShape = struct {
 /// object's proxy. The DOMTokenList and the HTMLCollection each come with the div they hang from (its node
 /// anchor: 32 B).
 const kept_shapes = [_]KeptShape{
-    .{ .name = "Event (a constructor's receiver; born with an own property: a weak handle)", .make = "o.keep.push(new Event('x'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 32.5 },
-    .{ .name = "URLSearchParams (a constructor's receiver)", .make = "o.keep.push(new URLSearchParams('a=b'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
-    .{ .name = "Headers (a constructor's receiver)", .make = "o.keep.push(new Headers())", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
-    .{ .name = "createEvent's Event (wrapped by Crane; a weak handle)", .make = "o.keep.push(doc2.createEvent('Event'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 32.5 },
-    .{ .name = "a div's DOMTokenList (indexed properties; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').classList)", .cpp_least = 56.0, .cpp_most = 68.0, .handles_most = 48.5 },
-    .{ .name = "querySelectorAll's NodeList (a holder of nodes)", .make = "o.keep.push(doc2.querySelectorAll('p'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
-    .{ .name = "a div's HTMLCollection (a holder; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').children)", .cpp_least = 56.0, .cpp_most = 68.0, .handles_most = 48.5 },
+    .{ .name = "Event (a constructor's receiver; born with an own property: a weak handle)", .make = "o.keep.push(new Event('x'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 32.5 },
+    .{ .name = "URLSearchParams (a constructor's receiver)", .make = "o.keep.push(new URLSearchParams('a=b'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
+    .{ .name = "Headers (a constructor's receiver)", .make = "o.keep.push(new Headers())", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
+    .{ .name = "createEvent's Event (wrapped by Crane; a weak handle)", .make = "o.keep.push(doc2.createEvent('Event'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 32.5 },
+    .{ .name = "a div's DOMTokenList (indexed properties; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').classList)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
+    .{ .name = "querySelectorAll's NodeList (a holder of nodes)", .make = "o.keep.push(doc2.querySelectorAll('p'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
+    .{ .name = "a div's HTMLCollection (a holder; a [SameObject] edge: a weak handle; with its div)", .make = "o.keep.push(doc2.createElement('div').children)", .cpp_least = 48.0, .cpp_most = 60.0, .handles_most = 48.5 },
     // The two other holders lane wrap1's brief named (lane wrap2; figures of 2026-11-16, chat2.local: each 16.0 B
     // of V8 handles, 24.0 B of CppHeap, one cache entry - a traced reference and ONE anchor, as a NodeList). A
     // MutationRecord comes from an observer's queue. getComputedStyle of a pseudo-element - an element's own has no
     // instance (GitHub #598; tests/v8/bst598_held_worlds_test.zig) - answers a CSSStyleProperties (CSSOM 6.6.1;
     // src/webidl/impls/Window.zig), which is a holder through the CSSStyleDeclaration level of its state: its
     // wrapper is an unmodified API object the cache holds by a traced reference.
-    .{ .name = "a MutationRecord (a holder of nodes)", .make = "(doc2.body.firstChild.textContent = 'x' + i, o.keep.push(o.observer.takeRecords()[0]))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
-    .{ .name = "getComputedStyle's CSSStyleProperties of a pseudo-element (a holder of its element)", .make = "o.keep.push(getComputedStyle(doc2.body.firstChild, '::before'))", .cpp_least = 24.0, .cpp_most = 34.0, .handles_most = 16.5 },
+    .{ .name = "a MutationRecord (a holder of nodes)", .make = "(doc2.body.firstChild.textContent = 'x' + i, o.keep.push(o.observer.takeRecords()[0]))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
+    .{ .name = "getComputedStyle's CSSStyleProperties of a pseudo-element (a holder of its element)", .make = "o.keep.push(getComputedStyle(doc2.body.firstChild, '::before'))", .cpp_least = 16.0, .cpp_most = 26.0, .handles_most = 16.5 },
 };
 
 test "the four holders the wrapper batches named are holders: each one's type traces the nodes it holds, and its wrapper's record is the cache's" {
@@ -566,12 +566,12 @@ test "a kept non-node wrapper of every shape costs one handle in the cache's own
     // callback record: a 32 B global-handle node of V8's, a 16 B box, a 48 B record, a node in the adapter's
     // armed-handle map and an 88 B cache entry - about 200 of the 312-320 B a kept wrapper cost (gc_bench,
     // tmp/plans/wrap1-evidence/meas0-c.out). Now the wrapper's anchor is what the cache holds it by: the anchor
-    // names a 32 B record of the cache's (instance, slab generation, the wrapper as a v8::TracedReference - 16 B
+    // names a 40 B record of the cache's (instance, slab generation, the wrapper as a v8::TracedReference - 16 B
     // of V8's traced handles, which its handle bytes count where a weak Global's node was 32), the cache's map
     // names the record, and the collector finds a dead wrapper through its anchor. Blink holds a wrapper the
     // same way: a TraceWrapperV8Reference in the ScriptWrappable, no v8::Global
     // (platform/bindings/script_wrappable.h:147, dom_data_store.h). The record's own size is pinned where it is
-    // declared (wrapper_cache.zig `Cell`: 32 bytes, checked at compile time). A wrapper V8 would not drop in a
+    // declared (wrapper_cache.zig `Cell`: 40 bytes, checked at compile time). A wrapper V8 would not drop in a
     // young collection is held by a weak v8::Global made in that same record (the tests below): 32 B of V8's
     // handles, with no box and no 88-byte entry.
     //
@@ -673,7 +673,7 @@ test "a young collection takes every dead wrapper the cache knows of: unchanged,
 }
 
 test "the cache's pool of records gives its memory back once a burst of wrappers is collected" {
-    // The cache issues its 32-byte records from chunks of its own (wrapper_cache.zig `Chunk`). A page that holds
+    // The cache issues its 40-byte records from chunks of its own (wrapper_cache.zig `Chunk`). A page that holds
     // many wrappers at once - 20,000 streams with their readers waiting for a collection - grows the pool; once
     // they are collected the pool must shrink again, as the cache's 88-byte entries did when each was its own
     // allocation: a chunk nothing uses pins its page of the process's heap for the realm's life. One chunk may
@@ -692,7 +692,7 @@ test "the cache's pool of records gives its memory back once a burst of wrappers
     page.fullGC();
     const after = try page.counter("wrapper_cache_pool_bytes");
     std.debug.print("the pool: {d} B before, {d} B with {d} kept wrappers, {d} B after their collection\n", .{ before, grown, n, after });
-    try testing.expect(grown >= before + n * 32);
+    try testing.expect(grown >= before + n * 40);
     // Back to where it was, within the one spare chunk and the chunks the realm's own few wrappers sit in.
     try testing.expect(after <= before + 4 * 1024);
 }

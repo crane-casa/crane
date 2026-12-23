@@ -17,12 +17,19 @@
 //! a handle TryResetRoot answers false for is processed again on the
 //! isolate's thread with ResetRoot (lane wr1 b11 re-read it at the merge
 //! onto 15.7; lesson workflow-the-linked-v8-is-not-the-v8-source-checkout.md).
+//! Crane starts V8 without that Job's workers (snapshot_loader.zig
+//! RUNTIME_V8_FLAGS, --no-parallel-reclaim-unmodified-wrappers; GitHub #650):
+//! asking them and then going through the same blocks again cost more than
+//! doing it once. The rule stands all the same - a flag is no proof that no
+//! thread asks - and so does the handler's answer.
 //!
-//! This file pins the rule at the size where V8 goes parallel: a scavenge
-//! that drops more than 8 young TracedNode blocks' worth of node wrappers
-//! (TracedNodeBlock::Create: at least 256 nodes a block) empties every slot
-//! through ResetRoot - on the agent's thread, or the Debug build aborts -
-//! however many of the handles V8's workers offered to TryResetRoot first.
+//! This file pins:
+//! - the rule at the size where V8 would go parallel: a scavenge that drops
+//!   more than 8 young TracedNode blocks' worth of node wrappers
+//!   (TracedNodeBlock::Create: at least 256 nodes a block) empties every slot
+//!   through ResetRoot - on the agent's thread, or the Debug build aborts;
+//! - that V8 asked TryResetRoot for none of them;
+//! - that TryResetRoot, asked from another thread itself, answers no.
 
 const std = @import("std");
 const test_process = @import("test_process.zig");
@@ -177,7 +184,43 @@ test "node650: the thread check of a dropped wrapper knows the agent's thread fr
     try testing.expect(ffi.v8_test_NodeWrappers_OnTheirThread(page.isolate()));
 }
 
-test "wr10 F2: a scavenge dropping more than 8 young blocks of node wrappers empties every slot through ResetRoot on the agent's thread, whatever V8's workers offered to TryResetRoot" {
+test "wr10 F2: a thread that is not the agent's is told that no wrapper may go there, however often it asks, and the agent's is told the same" {
+    var queue = DeferredTeardown.init(testing.allocator);
+    defer queue.deinit();
+    const page = try Page.open(&queue);
+    defer page.close();
+    const asked_before = ffi.v8_test_NodeWrappers_TryResetRootCalls(page.isolate());
+    const dropped_before = ffi.v8_test_NodeWrappers_Dropped(page.isolate());
+
+    const Worker = struct {
+        isolate: *ffi.Isolate,
+        /// How many of its questions were answered no: none before it ran.
+        refused: usize = 0,
+
+        const questions = 1000;
+
+        fn ask(self: *@This()) void {
+            for (0..questions) |_| self.refused += @intFromBool(!ffi.v8_test_NodeWrappers_TryResetRoot(self.isolate));
+        }
+    };
+    var workers: [2]Worker = @splat(.{ .isolate = page.isolate() });
+    var threads: [workers.len]std.Thread = undefined;
+    var started: usize = 0;
+    {
+        defer for (threads[0..started]) |thread| thread.join();
+        for (&threads, &workers) |*thread, *worker| {
+            thread.* = try std.Thread.spawn(.{}, Worker.ask, .{worker});
+            started += 1;
+        }
+    }
+    for (workers) |worker| try testing.expectEqual(@as(usize, Worker.questions), worker.refused);
+    try testing.expect(!ffi.v8_test_NodeWrappers_TryResetRoot(page.isolate()));
+    // It was the handler that answered, and nothing went.
+    try testing.expectEqual(asked_before + workers.len * Worker.questions + 1, ffi.v8_test_NodeWrappers_TryResetRootCalls(page.isolate()));
+    try testing.expectEqual(dropped_before, ffi.v8_test_NodeWrappers_Dropped(page.isolate()));
+}
+
+test "wr10 F2: a scavenge dropping more than 8 young blocks of node wrappers empties every slot through ResetRoot on the agent's thread, and V8 asks no other thread" {
     var queue = DeferredTeardown.init(testing.allocator);
     defer queue.deinit();
     const page = try Page.open(&queue);
@@ -206,10 +249,7 @@ test "wr10 F2: a scavenge dropping more than 8 young blocks of node wrappers emp
     // loop's registers and feedback still name (wr8's 1,900 of 2,000).
     try testing.expect(dropped >= lone * 95 / 100);
     try testing.expect(live < lone * 5 / 100);
-    // V8 15.7's workers may have offered some of these handles to
-    // TryResetRoot first (0 when the Job ran on the joining thread alone):
-    // it answered false and touched nothing, so every one of them was reset
-    // by ResetRoot - counted in `dropped` above. Never more offers than
-    // handles processed.
-    try testing.expect(tries <= lone + 1024);
+    // V8's workers, which would have offered them to TryResetRoot first, had
+    // no part in it (--no-parallel-reclaim-unmodified-wrappers).
+    try testing.expectEqual(@as(u64, 0), tries);
 }

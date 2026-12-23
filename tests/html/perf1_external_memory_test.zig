@@ -19,7 +19,7 @@ const dom = @import("dom");
 /// A binding call and its return to script, the safe point that tells the engine the figure - of a member with a DOM
 /// algorithm: `document.body` and the other direct members (engines/v8 direct_members.zig) read the node alone, end no
 /// algorithm and tell nothing.
-const a_binding_exit = "void document.hasFocus();";
+const a_binding_exit = "document.normalize();";
 
 fn onFreshThread(comptime exercise: fn () anyerror!void) !void {
     const Run = struct {

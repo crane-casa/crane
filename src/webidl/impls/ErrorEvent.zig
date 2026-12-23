@@ -179,34 +179,23 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     try @import("dom").event_construction.initializeEventState(instance);
 }
 
-/// Getter for message
-/// Spec: "The message attribute must return the value it was initialized to."
-/// Note: Returns owned DOMString - interface layer will free after V8 conversion.
-pub fn get_message(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
-    return try runtime.DOMString.initDupe(instance.ctx.allocator, internal.message.asSlice());
+// message, filename, lineno and colno (HTML 8.1.7.2.1): "must return the value it was initialized to", each a direct member
+// (codegen direct_members.zig) and nothing more.
+
+pub fn direct_message(state: *const State) []const u8 {
+    return if (state.own._internal) |internal| internal.message.asSlice() else "";
 }
 
-/// Getter for filename
-/// Spec: "The filename attribute must return the value it was initialized to."
-pub fn get_filename(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const internal = getInternal(instance) orelse return "";
-    // IMPORTANT: Clone the value - the interface layer will free the returned slice
-    return try instance.ctx.allocator.dupe(u8, internal.filename);
+pub fn direct_filename(state: *const State) []const u8 {
+    return if (state.own._internal) |internal| internal.filename else "";
 }
 
-/// Getter for lineno
-/// Spec: "The lineno attribute must return the value it was initialized to."
-pub fn get_lineno(instance: *runtime.Instance) anyerror!u32 {
-    const internal = getInternal(instance) orelse return 0;
-    return internal.lineno;
+pub fn direct_lineno(state: *const State) u32 {
+    return if (state.own._internal) |internal| internal.lineno else 0;
 }
 
-/// Getter for colno
-/// Spec: "The colno attribute must return the value it was initialized to."
-pub fn get_colno(instance: *runtime.Instance) anyerror!u32 {
-    const internal = getInternal(instance) orelse return 0;
-    return internal.colno;
+pub fn direct_colno(state: *const State) u32 {
+    return if (state.own._internal) |internal| internal.colno else 0;
 }
 
 /// Getter for error

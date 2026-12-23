@@ -211,20 +211,22 @@ pub fn get_translate(instance: *runtime.Instance) anyerror!bool {
     return true;
 }
 
+/// HTML 3.2.6.4 "dir": limited to only known values, in their canonical spelling; "" for any other value and for none.
+const dir_reflection: dom.reflection.EnumeratedSpec = .{ .name = "dir", .keywords = &.{ "ltr", "rtl", "auto" } };
+
 /// Getter for dir
 /// Spec: https://html.spec.whatwg.org/multipage/dom.html#attr-dir
-/// Reflects the dir content attribute (ltr, rtl, auto, or "")
 pub fn get_dir(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    var attribute = try interfaces.Element.call_getAttributeNS(instance, null, runtime.DOMString.initInterned("dir"));
-    defer if (attribute) |*value| value.deinit(instance.ctx.allocator);
-    if (attribute) |value| {
-        const s = value.asSlice();
-        // HTML reflection, limited to known values: return the canonical
-        // keyword for the state, rather than the spelling in the attribute.
-        inline for (.{ "ltr", "rtl", "auto" }) |keyword|
-            if (std.ascii.eqlIgnoreCase(s, keyword)) return runtime.DOMString.initInterned(keyword);
-    }
-    return runtime.DOMString.initEmpty();
+    return dom.reflection.getEnumerated(runtime.DOMString, instance, dir_reflection);
+}
+
+pub const direct_dir = dom.reflection.DirectEnumerated(dir_reflection).read;
+
+/// `hidden`, a direct member (codegen/direct_members.zig), where it is a boolean: "until-found" is the getter's.
+pub fn direct_hidden(element: *const dom.NodeBase) error{AskGeneric}!bool {
+    const data = element_data.ofElement(element);
+    const value = data.valueAt(data.indexOfLocal("hidden") orelse return false).?;
+    return if (value.len == "until-found".len and std.ascii.eqlIgnoreCase(value, "until-found")) error.AskGeneric else true;
 }
 
 /// Getter for hidden
@@ -497,6 +499,11 @@ pub fn set_hidden(instance: *runtime.Instance, value: ?typedefs.BooleanOrUnrestr
     } else {
         removeContentAttribute(instance, "hidden");
     }
+}
+
+/// `set_hidden` with a boolean, a direct member (codegen's direct_members.zig): steps 2 and 7.
+pub fn direct_set_hidden(element: *dom.NodeBase, value: bool) error{AskGeneric}!void {
+    return dom.reflection.setBooleanDirectly(element, comptime dom.attribute_names.comptimeLocalId("hidden"), value);
 }
 
 /// Setter for draggable

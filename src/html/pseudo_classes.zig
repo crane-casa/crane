@@ -195,18 +195,8 @@ fn indeterminate(element: *Instance) bool {
     if (std.mem.eql(u8, kind, "checkbox")) return interfaces.HTMLInputElement.get_indeterminate(element) catch false;
     if (!std.mem.eql(u8, kind, "radio")) return false;
     if (interfaces.HTMLInputElement.get_checked(element) catch false) return false;
-    var name = interfaces.HTMLInputElement.get_name(element) catch return true;
-    defer name.deinit(element.ctx.allocator);
-    if (name.isEmpty()) return true;
-    var owned = forms.ownedAs(element);
-    while (owned.next()) |other| {
-        if (other == element or !forms.isInput(other)) continue;
-        if (!std.mem.eql(u8, inputType(other, &buffer), "radio")) continue;
-        if (!(interfaces.HTMLInputElement.get_checked(other) catch false)) continue;
-        var other_name = interfaces.HTMLInputElement.get_name(other) catch continue;
-        defer other_name.deinit(other.ctx.allocator);
-        if (std.mem.eql(u8, name.asSlice(), other_name.asSlice())) return false;
-    }
+    var group = forms.radioGroup(element) orelse return true;
+    while (group.next()) |button| if (interfaces.HTMLInputElement.get_checked(button) catch false) return false;
     return true;
 }
 

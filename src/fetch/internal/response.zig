@@ -289,8 +289,7 @@ pub const InternalResponse = struct {
                 i += 1;
                 continue;
             }
-            var removed = self.header_list.entries.orderedRemove(i);
-            removed.deinit(self.allocator);
+            self.header_list.removeAt(i);
         }
     }
 
@@ -298,8 +297,7 @@ pub const InternalResponse = struct {
         self.status = 0;
         if (self.status_message.len > 0) self.allocator.free(self.status_message);
         self.status_message = "";
-        self.header_list.deinit();
-        self.header_list = HeaderList.init(self.allocator);
+        self.header_list.clear();
         if (self.body) |b| b.deinit();
         self.body = null;
     }

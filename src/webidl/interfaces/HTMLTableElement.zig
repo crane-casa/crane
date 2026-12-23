@@ -510,12 +510,16 @@ pub const HTMLTableElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub const kept_tBodies = if (@hasDecl(HTMLTableElementImpl, "kept_tBodies")) HTMLTableElementImpl.kept_tBodies else {};
+
     pub fn get_tBodies(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_tBodies) @compileError("HTMLTableElementImpl declares no get_tBodies: HTMLTableElement.tBodies is not implemented");
         return try HTMLTableElementImpl.get_tBodies(instance);
     }
 
     /// Extended attributes: [SameObject]
+    pub const kept_rows = if (@hasDecl(HTMLTableElementImpl, "kept_rows")) HTMLTableElementImpl.kept_rows else {};
+
     pub fn get_rows(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_rows) @compileError("HTMLTableElementImpl declares no get_rows: HTMLTableElement.rows is not implemented");
         return try HTMLTableElementImpl.get_rows(instance);
@@ -528,6 +532,8 @@ pub const HTMLTableElement = struct {
         if (comptime @hasDecl(HTMLTableElementImpl, "get_align")) return try HTMLTableElementImpl.get_align(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "align" });
     }
+
+    pub const direct_align = if (@hasDecl(HTMLTableElementImpl, "direct_align")) HTMLTableElementImpl.direct_align else if (@hasDecl(HTMLTableElementImpl, "get_align")) {} else reflection.Direct(runtime.DOMString, .{ .name = "align" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_align(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -545,6 +551,8 @@ pub const HTMLTableElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "border" });
     }
 
+    pub const direct_border = if (@hasDecl(HTMLTableElementImpl, "direct_border")) HTMLTableElementImpl.direct_border else if (@hasDecl(HTMLTableElementImpl, "get_border")) {} else reflection.Direct(runtime.DOMString, .{ .name = "border" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_border(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -560,6 +568,8 @@ pub const HTMLTableElement = struct {
         if (comptime @hasDecl(HTMLTableElementImpl, "get_frame")) return try HTMLTableElementImpl.get_frame(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "frame" });
     }
+
+    pub const direct_frame = if (@hasDecl(HTMLTableElementImpl, "direct_frame")) HTMLTableElementImpl.direct_frame else if (@hasDecl(HTMLTableElementImpl, "get_frame")) {} else reflection.Direct(runtime.DOMString, .{ .name = "frame" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_frame(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -577,6 +587,8 @@ pub const HTMLTableElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "rules" });
     }
 
+    pub const direct_rules = if (@hasDecl(HTMLTableElementImpl, "direct_rules")) HTMLTableElementImpl.direct_rules else if (@hasDecl(HTMLTableElementImpl, "get_rules")) {} else reflection.Direct(runtime.DOMString, .{ .name = "rules" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_rules(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -592,6 +604,8 @@ pub const HTMLTableElement = struct {
         if (comptime @hasDecl(HTMLTableElementImpl, "get_summary")) return try HTMLTableElementImpl.get_summary(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "summary" });
     }
+
+    pub const direct_summary = if (@hasDecl(HTMLTableElementImpl, "direct_summary")) HTMLTableElementImpl.direct_summary else if (@hasDecl(HTMLTableElementImpl, "get_summary")) {} else reflection.Direct(runtime.DOMString, .{ .name = "summary" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_summary(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -609,6 +623,8 @@ pub const HTMLTableElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "width" });
     }
 
+    pub const direct_width = if (@hasDecl(HTMLTableElementImpl, "direct_width")) HTMLTableElementImpl.direct_width else if (@hasDecl(HTMLTableElementImpl, "get_width")) {} else reflection.Direct(runtime.DOMString, .{ .name = "width" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_width(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -624,6 +640,8 @@ pub const HTMLTableElement = struct {
         if (comptime @hasDecl(HTMLTableElementImpl, "get_bgColor")) return try HTMLTableElementImpl.get_bgColor(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "bgcolor" });
     }
+
+    pub const direct_bgColor = if (@hasDecl(HTMLTableElementImpl, "direct_bgColor")) HTMLTableElementImpl.direct_bgColor else if (@hasDecl(HTMLTableElementImpl, "get_bgColor")) {} else reflection.Direct(runtime.DOMString, .{ .name = "bgcolor" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_bgColor(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -641,6 +659,8 @@ pub const HTMLTableElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "cellpadding" });
     }
 
+    pub const direct_cellPadding = if (@hasDecl(HTMLTableElementImpl, "direct_cellPadding")) HTMLTableElementImpl.direct_cellPadding else if (@hasDecl(HTMLTableElementImpl, "get_cellPadding")) {} else reflection.Direct(runtime.DOMString, .{ .name = "cellpadding" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_cellPadding(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -656,6 +676,8 @@ pub const HTMLTableElement = struct {
         if (comptime @hasDecl(HTMLTableElementImpl, "get_cellSpacing")) return try HTMLTableElementImpl.get_cellSpacing(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "cellspacing" });
     }
+
+    pub const direct_cellSpacing = if (@hasDecl(HTMLTableElementImpl, "direct_cellSpacing")) HTMLTableElementImpl.direct_cellSpacing else if (@hasDecl(HTMLTableElementImpl, "get_cellSpacing")) {} else reflection.Direct(runtime.DOMString, .{ .name = "cellspacing" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_cellSpacing(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -732,6 +754,18 @@ pub const HTMLTableElement = struct {
 
         return try HTMLTableElementImpl.call_deleteTHead(instance);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLTableElementImpl, "set_align"));
+    pub const direct_set_border = reflection.directSetter(runtime.DOMString, .{ .name = "border" }, @hasDecl(HTMLTableElementImpl, "set_border"));
+    pub const direct_set_frame = reflection.directSetter(runtime.DOMString, .{ .name = "frame" }, @hasDecl(HTMLTableElementImpl, "set_frame"));
+    pub const direct_set_rules = reflection.directSetter(runtime.DOMString, .{ .name = "rules" }, @hasDecl(HTMLTableElementImpl, "set_rules"));
+    pub const direct_set_summary = reflection.directSetter(runtime.DOMString, .{ .name = "summary" }, @hasDecl(HTMLTableElementImpl, "set_summary"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLTableElementImpl, "set_width"));
+    pub const direct_set_bgColor = reflection.directSetter(runtime.DOMString, .{ .name = "bgcolor" }, @hasDecl(HTMLTableElementImpl, "set_bgColor"));
+    pub const direct_set_cellPadding = reflection.directSetter(runtime.DOMString, .{ .name = "cellpadding" }, @hasDecl(HTMLTableElementImpl, "set_cellPadding"));
+    pub const direct_set_cellSpacing = reflection.directSetter(runtime.DOMString, .{ .name = "cellspacing" }, @hasDecl(HTMLTableElementImpl, "set_cellSpacing"));
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

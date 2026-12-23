@@ -30,6 +30,7 @@ const document_internals = @import("dom").document_internals;
 const invariant = @import("invariant");
 
 pub const State = Range.State;
+const Own = runtime.OwnState(State, InternalState);
 
 pub const ImplError = error{
     NotImplemented,
@@ -52,6 +53,10 @@ pub const END_TO_START: u16 = 3;
 /// Internal state for Range implementation
 /// Stores boundary points that update when the tree mutates
 pub const InternalState = struct {
+    /// In the range's own State (runtime.OwnState): a range is made and freed often, a page that measures or highlights text makes one for
+    /// each piece of it, and a block of its own for this was 390 instructions of each.
+    pub const embedded_in_state = true;
+
     allocator: std.mem.Allocator,
 
     /// Start boundary point - node
@@ -136,12 +141,9 @@ fn keepContainers(range: *runtime.Instance, internal: *InternalState) void {
 /// item of perf3 D1). dom.range_boundaries promises null "for an object with no
 /// Range state" (`points`): a document's live-range walks (dom.mutation,
 /// execCommand) hand it each listed entry, and boundariesOf answers for every
-/// AbstractRange. The unchecked cast this replaces (InternalStateAccessor:
-/// `instance.getState(State)`) read another type's State at this one's
-/// `own._internal` offset as a pointer.
+/// AbstractRange.
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
+    return Own.get(instance);
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -210,14 +212,7 @@ pub fn init(
     ctx: runtime.Context,
 ) !*runtime.Instance {
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
-
-    // Initialize Range internal state
-    const state = instance.getState(StateType);
-    const internal = try runtime.arenaOf(instance).create(InternalState);
-    internal.* = InternalState.init(allocator);
-    state.own._internal = internal;
-
+    Own.createFor(StateType, instance).* = .init(allocator);
     return instance;
 }
 
@@ -235,25 +230,22 @@ fn boundariesOf(range: *runtime.Instance) ?range_boundaries.Boundaries {
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.start_hold.release(instance, start_slot);
-        internal.end_hold.release(instance, end_slot);
-        // Leave the document's live-range list, which mutation.zig walks on
-        // every insert and remove. Blink holds that list weakly
-        // (HeapHashSet<WeakMember<Range>>); here the range removes itself.
-        // Teardown can free the document first, and the slab reissues its
-        // address, so check it is still the document the range joined.
-        if (internal.owner_document) |doc| {
-            if (internal.owner_generation != 0 and
-                runtime.SlabAllocator.generationOf(doc) == internal.owner_generation)
-            {
-                document_internals.unregisterRange(doc, &internal.link);
-            }
+    const internal = getInternal(instance) orelse return;
+    internal.start_hold.release(instance, start_slot);
+    internal.end_hold.release(instance, end_slot);
+    // Leave the document's live-range list, which mutation.zig walks on
+    // every insert and remove. Blink holds that list weakly
+    // (HeapHashSet<WeakMember<Range>>); here the range removes itself.
+    // Teardown can free the document first, and the slab reissues its
+    // address, so check it is still the document the range joined.
+    if (internal.owner_document) |doc| {
+        if (internal.owner_generation != 0 and
+            runtime.SlabAllocator.generationOf(doc) == internal.owner_generation)
+        {
+            document_internals.unregisterRange(doc, &internal.link);
         }
-        runtime.arenaOf(instance).destroy(InternalState, internal);
-        state.own._internal = null;
     }
+    Own.remove(instance);
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 
@@ -276,6 +268,7 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
 /// createRange() reaches this; the constructor uses it directly.
 fn collapseLive(range: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void {
     const internal = getInternal(range) orelse return error.InvalidStateError;
+    if (internal.owner_document == null and internal.start_container == null) return startLive(internal, range, node, offset);
     const before = selectedBoundaries(internal);
     defer notifySelection(range, internal, before);
     defer keepContainers(range, internal);
@@ -291,6 +284,23 @@ fn collapseLive(range: *runtime.Instance, node: *runtime.Instance, offset: u32) 
     else
         (interfaces.Node.get_ownerDocument(node) catch null) orelse return;
     try joinDocument(internal, range, document);
+}
+
+/// `collapseLive` of a range that has just been made: it has no boundary point, no document and no selection.
+fn startLive(internal: *InternalState, range: *runtime.Instance, container: *runtime.Instance, offset: u32) anyerror!void {
+    const node = dom.instance_bridge.getNodeBase(@ptrCast(container)) orelse return error.InvalidStateError;
+    const document = if (node.node_type == dom.NodeBase.DOCUMENT_NODE)
+        container
+    else
+        (interfaces.Node.get_ownerDocument(container) catch null);
+    if (document) |of| try joinDocument(internal, range, of);
+    internal.start_container = container;
+    internal.start_offset = offset;
+    internal.end_container = container;
+    internal.end_offset = offset;
+    internal.start_hold.takeNode(range, node, start_slot);
+    internal.end_hold.takeNode(range, node, end_slot);
+    range_boundaries.noteContainer(container);
 }
 
 /// Blink's Range::UpdateOwnerDocumentIfNeeded. A live range is kept in the

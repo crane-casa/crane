@@ -436,6 +436,8 @@ pub const HTMLGeolocationElement = struct {
         return try reflection.get(bool, instance, .{ .name = "autolocate" });
     }
 
+    pub const direct_autolocate = if (@hasDecl(HTMLGeolocationElementImpl, "direct_autolocate")) HTMLGeolocationElementImpl.direct_autolocate else if (@hasDecl(HTMLGeolocationElementImpl, "get_autolocate")) {} else reflection.Direct(bool, .{ .name = "autolocate" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_autolocate(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -451,6 +453,8 @@ pub const HTMLGeolocationElement = struct {
         if (comptime @hasDecl(HTMLGeolocationElementImpl, "get_watch")) return try HTMLGeolocationElementImpl.get_watch(instance);
         return try reflection.get(bool, instance, .{ .name = "watch" });
     }
+
+    pub const direct_watch = if (@hasDecl(HTMLGeolocationElementImpl, "direct_watch")) HTMLGeolocationElementImpl.direct_watch else if (@hasDecl(HTMLGeolocationElementImpl, "get_watch")) {} else reflection.Direct(bool, .{ .name = "watch" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_watch(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -490,6 +494,11 @@ pub const HTMLGeolocationElement = struct {
 
     pub const get_onpromptdismiss = mixins.PowerfulFeatureObserver.get_onpromptdismiss;
     pub const set_onpromptdismiss = mixins.PowerfulFeatureObserver.set_onpromptdismiss;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_autolocate = reflection.directSetter(bool, .{ .name = "autolocate" }, @hasDecl(HTMLGeolocationElementImpl, "set_autolocate"));
+    pub const direct_set_watch = reflection.directSetter(bool, .{ .name = "watch" }, @hasDecl(HTMLGeolocationElementImpl, "set_watch"));
 
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onlocation", "set_onvalidationstatuschange", "set_onpromptaction", "set_onpromptdismiss" };

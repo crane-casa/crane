@@ -94,18 +94,9 @@ pub fn get_devicePosture(instance: *runtime.Instance) anyerror!*runtime.Instance
 /// supported by the device" - none on a headless device (0, as headless
 /// Chrome answers), unless the host emulates touch for the tab
 /// (html.window.host_overrides: CDP Emulation.setTouchEmulationEnabled).
-pub fn get_maxTouchPoints(instance: *runtime.Instance) anyerror!i32 {
-    if (hostOverridesOf(instance)) |overrides| if (overrides.max_touch_points) |points| return points;
-    return 0;
-}
-
-/// The host's overrides for the tab this navigator's Window shows
-/// (html.window.host_overrides: CDP's Emulation, WebDriver BiDi's
-/// emulation), if it is a Window's.
-fn hostOverridesOf(instance: *runtime.Instance) ?*const @import("html").window.host_overrides.HostOverrides {
-    const window = @import("html").user_activation.windowOfRealm(instance.ctx) orelse return null;
-    const bc = @import("dom").browser_state.browsingContextOf(window) orelse return null;
-    return &bc.getTop().host_overrides;
+pub fn direct_maxTouchPoints(navigator: *const runtime.Instance) i32 {
+    const overrides = @import("html").navigator_reports.tabOverrides(navigator.ctx) orelse return 0;
+    return overrides.max_touch_points orelse 0;
 }
 
 /// Getter for attribution

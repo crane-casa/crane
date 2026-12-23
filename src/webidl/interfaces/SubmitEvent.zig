@@ -192,16 +192,19 @@ pub const SubmitEvent = struct {
     }
 
     pub fn get_submitter(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_submitter) @compileError("SubmitEventImpl declares no get_submitter: SubmitEvent.submitter is not implemented");
-        return try SubmitEventImpl.get_submitter(instance);
+        return if (comptime @hasDecl(SubmitEventImpl, "get_submitter")) try SubmitEventImpl.get_submitter(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_submitter);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_submitter = SubmitEventImpl.direct_submitter;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_submitter = @hasDecl(SubmitEventImpl, "get_submitter"),
+        .get_submitter = true,
         .call_constructor = @hasDecl(SubmitEventImpl, "call_constructor"),
     };
 };

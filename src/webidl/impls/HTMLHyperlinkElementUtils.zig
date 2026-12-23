@@ -26,7 +26,8 @@ const HTMLHyperlinkElementUtils = interfaces.HTMLHyperlinkElementUtils;
 
 // The element's href attribute, read in place (dom.element_data, which
 // Element installs).
-const element_data = @import("dom").element_data;
+const dom = @import("dom");
+const element_data = dom.element_data;
 const html = @import("html");
 
 pub const State = HTMLHyperlinkElementUtils.State;
@@ -44,12 +45,12 @@ pub fn installHooks() void {
     // HTML "set the url": "whenever those elements have their href content
     // attribute set, changed, or removed" - and when they are created, whose
     // attributes are appended through the same steps.
-    @import("dom").attribute_change_steps.installForAttribute(html_namespace, "href", .{ .change = &hrefChanged, .acts_on_copy = &@import("dom").hyperlink_url_origin.actsOnCopy });
+    @import("dom").attribute_change_steps.installForAttribute(html_namespace, "href", .{ .change = &hrefChanged, .acts_on_copy = &@import("dom").hyperlink_url_origin.actsOnCopy, .quiet = true });
 }
 
 const html_namespace = "http://www.w3.org/1999/xhtml";
 
-/// HTML "set the url", for an a or area element's href (no namespace).
+/// HTML "set the url", for an a or area element's href (no namespace). Quiet: the url is the element's own.
 fn hrefChanged(instance: *runtime.Instance, _: []const u8, _: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
     if (namespace != null) return;
     if (!ownsOriginExtraction(instance)) return;
@@ -97,6 +98,13 @@ fn hrefAttribute(element: *runtime.Instance) ?[]const u8 {
 // Getters
 // =============================================================================
 
+/// `href`, a direct member (codegen direct_members.zig), where the url is written as its serialization is (dom.plain_urls). The
+/// rest - one the parser has to make, and one that is kept parsed - is the getter's.
+pub fn direct_href(element: *const dom.NodeBase) error{AskGeneric}!dom.JoinedText {
+    const data = dom.element_data.ofElement(element);
+    return dom.reflection.resolved(element, data.valueAt(data.indexOfLocal("href") orelse return .{}).?);
+}
+
 /// Getter for href: "1. Reinitialize url. 2. Let url be this's url. 3. If url
 /// is null and this has no href content attribute, return the empty string.
 /// 4. Otherwise, if url is null, return this's href content attribute's
@@ -118,12 +126,4 @@ pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
     return @constCast(try @import("url_serializer").serialize(allocator, url, false));
 }
 
-// =============================================================================
-// Setters
-// =============================================================================
-
-/// Setter for href: "set this's href content attribute's value to the given
-/// value."
-pub fn set_href(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    try interfaces.Element.call_setAttribute(instance, runtime.DOMString.initInterned("href"), .{ .domstring = runtime.DOMString.initInterned(value) });
-}
+// The setter of href, "set this's href content attribute's value to the given value", is [ReflectSetter]'s (dom.reflection).

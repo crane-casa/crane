@@ -50,6 +50,11 @@ pub const Header = struct {
 pub const HeaderList = struct {
     allocator: Allocator,
     entries: std.ArrayListUnmanaged(Header),
+    /// Moves with every change of the list, each of which goes through a
+    /// function of this file: what was made of it is still so while the number
+    /// is the same (a Headers object's sorted list, one for a whole
+    /// iteration).
+    changes: u32 = 0,
 
     /// HTTP tab or space bytes (0x09 or 0x20)
     const HTTP_TAB_OR_SPACE = [_]u8{ 0x09, 0x20 };
@@ -248,6 +253,21 @@ pub const HeaderList = struct {
             h.deinit(self.allocator);
         }
         try self.entries.append(self.allocator, header);
+        self.changes +%= 1;
+    }
+
+    /// Take out the header at `index`.
+    pub fn removeAt(self: *HeaderList, index: usize) void {
+        var removed = self.entries.orderedRemove(index);
+        removed.deinit(self.allocator);
+        self.changes +%= 1;
+    }
+
+    /// Take out every header.
+    pub fn clear(self: *HeaderList) void {
+        for (self.entries.items) |*header| header.deinit(self.allocator);
+        self.entries.clearAndFree(self.allocator);
+        self.changes +%= 1;
     }
 
     /// Delete all headers with the given name.
@@ -258,8 +278,7 @@ pub const HeaderList = struct {
         var i: usize = 0;
         while (i < self.entries.items.len) {
             if (std.ascii.eqlIgnoreCase(self.entries.items[i].name, name)) {
-                var removed = self.entries.orderedRemove(i);
-                removed.deinit(self.allocator);
+                self.removeAt(i);
             } else {
                 i += 1;
             }
@@ -282,12 +301,12 @@ pub const HeaderList = struct {
                     const replacement = try self.allocator.dupe(u8, value);
                     self.allocator.free(self.entries.items[i].value);
                     self.entries.items[i].value = replacement;
+                    self.changes +%= 1;
                     found_first = true;
                     i += 1;
                 } else {
                     // Remove subsequent matching headers
-                    var removed = self.entries.orderedRemove(i);
-                    removed.deinit(self.allocator);
+                    self.removeAt(i);
                 }
             } else {
                 i += 1;
@@ -316,6 +335,7 @@ pub const HeaderList = struct {
                 );
                 self.allocator.free(header.value);
                 header.value = new_value;
+                self.changes +%= 1;
                 return;
             }
         }
@@ -602,6 +622,37 @@ test "HeaderList: getSetCookie returns separate values" {
     try std.testing.expectEqual(@as(usize, 2), cookies.len);
     try std.testing.expectEqualStrings("a=1", cookies[0]);
     try std.testing.expectEqualStrings("b=2", cookies[1]);
+}
+
+test "HeaderList: every change moves its number, and a read does not" {
+    var list = HeaderList.init(std.testing.allocator);
+    defer list.deinit();
+    const Change = struct {
+        fn moved(of: *const HeaderList, last: *u32) !void {
+            try std.testing.expect(of.changes != last.*);
+            last.* = of.changes;
+        }
+    };
+    var last = list.changes;
+    try list.append("b", "2");
+    try Change.moved(&list, &last);
+    try list.append("a", "1");
+    try Change.moved(&list, &last);
+    try list.set("a", "3");
+    try Change.moved(&list, &last);
+    try list.combine("a", "4");
+    try Change.moved(&list, &last);
+    var sorted = try list.sortAndCombine(std.testing.allocator);
+    defer sorted.deinit();
+    list.delete("none");
+    try std.testing.expect(list.contains("a") and list.changes == last);
+    list.delete("a");
+    try Change.moved(&list, &last);
+    list.removeAt(0);
+    try Change.moved(&list, &last);
+    list.clear();
+    try Change.moved(&list, &last);
+    try std.testing.expect(list.isEmpty());
 }
 
 test "HeaderList: sortAndCombine sorts and combines (except Set-Cookie)" {

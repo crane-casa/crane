@@ -23,14 +23,17 @@ pub fn installHooks() void {
 }
 
 pub fn get_onLine(instance: *runtime.Instance) anyerror!bool {
-    if (comptime !implemented.get_onLine) @compileError("NavigatorOnLineImpl declares no get_onLine: NavigatorOnLine.onLine is not implemented");
-    return try NavigatorOnLineImpl.get_onLine(instance);
+    return if (comptime @hasDecl(NavigatorOnLineImpl, "get_onLine")) try NavigatorOnLineImpl.get_onLine(instance) else try @import("dom").direct_getter.value(bool, instance, direct_onLine);
 }
+
+/// Direct members (codegen direct_members.zig): each is a function of its
+/// object alone, which the binding answers a call with.
+pub const direct_onLine = NavigatorOnLineImpl.direct_onLine;
 
 /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
 /// each member function has steps - the impl's function, or steps this file
 /// writes itself. A member is exposed if and only if it does: the Meta
 /// tables keep only these rows (webidl.exposure).
 pub const implemented = .{
-    .get_onLine = @hasDecl(NavigatorOnLineImpl, "get_onLine"),
+    .get_onLine = true,
 };

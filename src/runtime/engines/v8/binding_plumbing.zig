@@ -73,19 +73,19 @@ pub const Constructor = struct {
     /// [HTMLConstructor]: with the agent's host hook, the construction is
     /// HTML's (`constructHTMLElement`).
     html_constructor: bool,
+    vtable: *const runtime.VTable,
+    /// Its objects are no nodes and get nothing after their construction but
+    /// their link: what this callback made says what the next one of the
+    /// realm needs (plain_object_wrap.learnConstructor, `constructPlainly`).
+    plain: bool,
     /// The Worker and MutationObserver constructors log their steps at debug.
     traces_construction: bool,
     /// DOMException: its instance gets a `stack` (`captureDOMExceptionStack`).
     dom_exception: bool,
-    /// The interface's own steps: convert the arguments and call its
-    /// constructor (`V8Interface.callConstructorWithArgs`).
-    construct: *const fn (
-        info: *const v8.FunctionCallbackInfo,
-        allocator: std.mem.Allocator,
-        ctx: runtime.Context,
-        current_context: *v8.Context,
-        isolate: *v8.Isolate,
-    ) anyerror!*runtime.Instance,
+    /// The interface's own steps: convert the arguments in the call's
+    /// `frame` and call its constructor in `ctx`, the realm the object is
+    /// made in (`V8Interface.callConstructorWithArgs`).
+    construct: *const fn (info: *const v8.FunctionCallbackInfo, allocator: std.mem.Allocator, ctx: runtime.Context, frame: *CallFrame) anyerror!*runtime.Instance,
     /// Its conditional [LegacyUnforgeable] members, installed on a new
     /// instance (`V8Interface.installConditionalUnforgeables`), or null.
     install_conditional_unforgeables: ?*const fn (isolate: *v8.Isolate, context: *v8.Context, object: *v8.Object) void,
@@ -99,6 +99,8 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
     // (dom_algorithm.zig; refcount design 9, risk 4).
     const algorithm = dom_algorithm.enter(info.getIsolate());
     defer dom_algorithm.leaveToScript(algorithm);
+
+    if (self.plain) if (constructPlainly(info, self, algorithm)) return;
 
     // Always-on stderr debug for Worker and MutationObserver constructor to trace issues
     if (self.traces_construction) {
@@ -223,9 +225,11 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
     if (self.traces_construction) {
         log.debug("[CTOR_CALLBACK] {s} calling callConstructorWithArgs\n", .{self.interface_name});
     }
+    var frame: CallFrame = .borrowing(info, current_context, constructor_context);
     // The steps may bind the receiver to their instance themselves
     // (`Construction.bindOf`).
     var construction: Construction = .{
+        .info = info,
         .constructor = self,
         .isolate = isolate,
         .receiver = this_obj,
@@ -239,7 +243,7 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
     };
     const outer = if (algorithm.storage) |storage| storage.construction else null;
     if (algorithm.storage) |storage| storage.construction = &construction;
-    const made = self.construct(info, allocator, instance_realm, current_context, isolate);
+    const made = self.construct(info, allocator, instance_realm, &frame);
     if (algorithm.storage) |storage| storage.construction = outer;
     const instance = made catch |err| {
         // ExceptionPending means an exception was already rethrown during conversion
@@ -250,65 +254,85 @@ pub fn construct(info: *const v8.FunctionCallbackInfo, self: *const Constructor)
         if (err == conv.ConversionError.ExceptionPending) {
             return;
         }
-        // Throw appropriate error type based on error name
-        // Use throwWebIDLError which properly creates DOMException for WebIDL errors
-        // Owned: this returns a fresh Global<Context> per call, which nothing was
-        // disposing - 2 leaked handles per DOM object created. Dispose the OWNED
-        // one only; the `orelse` fallback is borrowed and freeing it would be a
-        // double free.
-        const function_ctx_owned = info.getFunctionCreationContext();
-        defer if (function_ctx_owned) |c| v8.v8_Context_Dispose(c);
-        const function_ctx = function_ctx_owned orelse current_context;
-        conv.throwWebIDLErrorFromContext(isolate, function_ctx, @errorName(err));
-        return;
+        return throwFailure(info, isolate, current_context, err);
     };
+    construction.end(instance, current_context);
+}
 
-    if (construction.bound) |bound| {
-        // The receiver is its wrapper already.
-        invariant.assert(bound == instance, @src());
-    } else {
-        // An instance its own construction already wrapped (a traced edge
-        // made its wrapper): that wrapper, given NewTarget's prototype, is
-        // the result - binding `this_obj` instead would replace it, and
-        // every edge drawn on it with it (WrapperCache.set refuses). The
-        // receiver is then bound to nothing, and released.
-        if (interface.adoptExistingWrapperIn(info, this_obj, instance, constructor_context, ctx)) return;
+/// The constructor failed with `err`: the exception WebIDL has for it, in the constructor's realm.
+fn throwFailure(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, current_context: *v8.Context, err: anyerror) void {
+    // Use throwWebIDLError which properly creates DOMException for WebIDL errors
+    // Owned: this returns a fresh Global<Context> per call, which nothing was
+    // disposing - 2 leaked handles per DOM object created. Dispose the OWNED
+    // one only; the `orelse` fallback is borrowed and freeing it would be a
+    // double free.
+    const function_ctx_owned = info.getFunctionCreationContext();
+    defer if (function_ctx_owned) |c| v8.v8_Context_Dispose(c);
+    conv.throwWebIDLErrorFromContext(isolate, function_ctx_owned orelse current_context, @errorName(err));
+}
 
-        // A receiver that cannot be bound - no API object, which V8 never
-        // makes for an interface's constructor - or that the cache cannot
-        // take (OutOfMemory) reaches nothing: the construction fails, the
-        // instance, which nothing else ever wrapped, is freed, and the error
-        // is thrown. Returning `this` anyway left an instance nothing owned
-        // (Codex row 15 Q22).
-        construction.bind(instance) catch |err| {
-            instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
-            const function_ctx_owned = info.getFunctionCreationContext();
-            defer if (function_ctx_owned) |c| v8.v8_Context_Dispose(c);
-            conv.throwWebIDLErrorFromContext(isolate, function_ctx_owned orelse current_context, @errorName(err));
-            return;
-        };
+/// `construct` where the object V8 made is one the interface's constructor makes in a realm of the page's
+/// (plain_object_wrap.zig, "A constructor's object"): its map says which. Its prototype is the interface prototype object
+/// of that realm then, so there is none to settle (WebIDL 3.8 "internally create a new object implementing the interface",
+/// steps 3.2-3.3), NewTarget is the interface object itself, and the call is the main world's. The arguments, the
+/// constructor's own steps and the link are left. False, with nothing done, for any other call.
+fn constructPlainly(info: *const v8.FunctionCallbackInfo, self: *const Constructor, algorithm: dom_algorithm.Frame) bool {
+    const layout = @import("v8_layout.zig");
+    const isolate = layout.isolateOf(info);
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return false;
+    const found = storage.constructors.find(self.vtable, layout.constructed(info) orelse return false) orelse return false;
+    const realm = found.realm;
+    const allocator = @import("isolate_allocator.zig").getOrInitAgentAllocator(isolate) catch return false;
+    // V8 calls in the constructor's own context. The realm's handle of it, BORROWED, unless converting an argument may keep
+    // the one it is given (`params_retain_context`): that conversion gets one of its own.
+    const own: *v8.Context = @ptrCast(@alignCast(realm.engine_ctx orelse return false));
+    var frame: CallFrame = .borrowing(info, own, own);
+    if (self.params_retain_context) {
+        frame.current = null;
+        frame.owns_current = true;
+        frame.retain_current = true;
     }
-
-    // ========================================
-    // POST-CONSTRUCTOR HOOKS: Interface-specific initialization
-    // ========================================
-    // For DOMException: add stack property per WebIDL spec
-    // If the implementation has a stack property on normal errors, DOMException must too
-    if (self.dom_exception) {
-        interface.captureDOMExceptionStack(construction.receiver, isolate, constructor_context);
-    }
-
-    // Return 'this' (V8 does this automatically for constructors)
+    defer frame.release();
+    var receiver_taken = false;
+    var construction: Construction = .{
+        .info = info,
+        .constructor = self,
+        .isolate = isolate,
+        // Made for the generic steps alone, when they are asked.
+        .receiver = null,
+        .receiver_taken = &receiver_taken,
+        .constructor_context = own,
+        .realm = realm,
+        .instance_realm = realm,
+        .in_world = false,
+        .queue = algorithm.queue,
+        .frame = storage.call_roots.frames,
+        .plain = true,
+    };
+    defer if (construction.receiver) |receiver| if (!receiver_taken) v8.v8_Object_Dispose(receiver);
+    const outer = storage.construction;
+    storage.construction = &construction;
+    const made = self.construct(info, allocator, realm, &frame);
+    storage.construction = outer;
+    const instance = made catch |err| {
+        // ExceptionPending: the conversion rethrew one (a toString() that threw).
+        if (err != conv.ConversionError.ExceptionPending) throwFailure(info, isolate, own, err);
+        return true;
+    };
+    construction.end(instance, own);
+    return true;
 }
 
 /// A construct call whose constructor steps are running: the receiver V8 made
 /// for it (WebIDL 3.7.2 [[Construct]]'s O), and the instance that is to be it.
 pub const Construction = struct {
+    info: *const v8.FunctionCallbackInfo,
     constructor: *const Constructor,
     isolate: *v8.Isolate,
     /// The caller's Global until the wrapper cache takes it
-    /// (`receiver_taken`), and the handle the cache answers from then on.
-    receiver: *v8.Object,
+    /// (`receiver_taken`), and the handle the cache answers from then on. Null
+    /// while a plain construction has asked for none (`handle`).
+    receiver: ?*v8.Object,
     receiver_taken: *bool,
     constructor_context: *v8.Context,
     /// The realm whose cache keeps the wrapper: the constructor's, an isolated
@@ -322,6 +346,9 @@ pub const Construction = struct {
     /// (isolate_templates.CallRoots.frames): the steps run in it, and a call
     /// their script makes is a frame above.
     frame: u32,
+    /// The receiver is an object the realm's prepared one says all about
+    /// (`constructPlainly`).
+    plain: bool = false,
     /// Whose wrapper the receiver is.
     bound: ?*runtime.Instance = null,
 
@@ -343,13 +370,68 @@ pub const Construction = struct {
         return true;
     }
 
+    /// The constructor steps made `instance`: the receiver is its wrapper from
+    /// here, if they did not bind it themselves, and the call returns it (V8
+    /// does that by itself for a constructor).
+    fn end(self: *Construction, instance: *runtime.Instance, current_context: *v8.Context) void {
+        if (self.bound) |bound| {
+            // The receiver is its wrapper already.
+            invariant.assert(bound == instance, @src());
+        } else if (!(self.bindPlainly(instance) catch |err| return self.failed(instance, current_context, err))) {
+            // An instance its own construction already wrapped (a traced edge
+            // made its wrapper): that wrapper, given NewTarget's prototype, is
+            // the result - binding the receiver instead would replace it, and
+            // every edge drawn on it with it (WrapperCache.set refuses). The
+            // receiver is then bound to nothing, and released.
+            if (interface.adoptExistingWrapperIn(self.info, self.handle(), instance, self.constructor_context, self.realm)) return;
+            self.bind(instance) catch |err| return self.failed(instance, current_context, err);
+        }
+        // For DOMException: add stack property per WebIDL spec
+        // If the implementation has a stack property on normal errors, DOMException must too
+        if (self.constructor.dom_exception) interface.captureDOMExceptionStack(self.handle(), self.isolate, self.constructor_context);
+    }
+
+    /// A receiver that cannot be bound - no API object, which V8 never makes
+    /// for an interface's constructor - or that the cache cannot take
+    /// (OutOfMemory) reaches nothing: the construction fails, the instance,
+    /// which nothing else ever wrapped, is freed, and the error is thrown.
+    /// Returning `this` anyway left an instance nothing owned (Codex row 15
+    /// Q22).
+    fn failed(self: *Construction, instance: *runtime.Instance, current_context: *v8.Context, err: anyerror) void {
+        instance.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(instance));
+        throwFailure(self.info, self.isolate, current_context, err);
+    }
+
+    /// A handle of the receiver, the caller's as `receiver` says.
+    fn handle(self: *Construction) *v8.Object {
+        if (self.receiver == null) self.receiver = self.info.getThis();
+        return self.receiver.?;
+    }
+
+    /// `bind` by what the realm's prepared object says, with no handle and
+    /// nothing looked up (plain_object_wrap.takeReceiver). False, with nothing
+    /// done, for what the generic steps link: a construction that is not
+    /// plain, a realm that ended or moved its map while the conversions and the
+    /// steps ran script, an object they wrapped or drew an edge from.
+    fn bindPlainly(self: *Construction, instance: *runtime.Instance) error{OutOfMemory}!bool {
+        if (!self.plain) return false;
+        const plain_object_wrap = @import("plain_object_wrap.zig");
+        const storage = isolate_templates.getTemplateStorage(self.isolate) orelse return false;
+        const known = storage.constructors.find(self.constructor.vtable, @import("v8_layout.zig").constructed(self.info).?) orelse return false;
+        if (known.realm != self.realm or known.cache.constructedWaits(instance)) return false;
+        try plain_object_wrap.takeReceiver(self.isolate, self.info, known, instance);
+        self.bound = instance;
+        return true;
+    }
+
     /// The receiver as `instance`'s wrapper, from which the wrapper cache owns
     /// the instance. On an error the receiver reaches nothing, and `instance`
     /// is still its maker's to free.
     fn bind(self: *Construction, instance: *runtime.Instance) anyerror!void {
+        if (try self.bindPlainly(instance)) return;
         // The link: `this` reaches the instance through its anchor
         // (platform_anchor.zig; a node's is made when the cache takes it).
-        const receiver = self.receiver;
+        const receiver = self.handle();
         const linked = if (self.in_world) interface.setInstanceInWorld(self.isolate, receiver, instance) else interface.setInstance(self.isolate, receiver, instance);
         if (!linked) return error.TypeError;
         if (self.constructor.install_conditional_unforgeables) |install| install(self.isolate, self.constructor_context, receiver);
@@ -378,6 +460,7 @@ pub const Construction = struct {
             return err;
         };
         self.receiver_taken.* = true;
+        if (self.constructor.plain and !self.in_world) @import("plain_object_wrap.zig").learnConstructor(cache, instance, self.info, self.isolate);
     }
 };
 
@@ -1784,7 +1867,7 @@ noinline fn returnOtherPropertyText(isolate: *v8.Isolate, info: *const v8.Proper
 }
 
 /// Whether every byte of `bytes` is ASCII (below 0x80): sixteen at a time.
-fn allAscii(bytes: []const u8) bool {
+pub fn allAscii(bytes: []const u8) bool {
     const Lanes = @Vector(16, u8);
     var i: usize = 0;
     while (i + 16 <= bytes.len) : (i += 16) {
@@ -1818,24 +1901,24 @@ fn allAscii(bytes: []const u8) bool {
 /// and set both properties again, about 5,000 instructions of a
 /// `controller.signal` read).
 ///
-/// `owner_instance` is the owner's platform object: a child whose wrapper has
-/// a platform anchor remembers it once both edges are in place, so that the
-/// next read by that owner draws and checks nothing (`linkSameObject`).
+/// `owner_instance` is the owner's platform object: the record of the child's
+/// wrapper remembers it once both edges are in place, so that the next read by
+/// that owner draws and checks nothing (`linkSameObject`).
 pub fn recordSameObjectEdge(isolate: *v8.Isolate, owner: *v8.Object, owner_instance: *const runtime.Instance, prop_name: []const u8, child: *v8.Value) void {
     v8.v8_Object_LinkSameObject(isolate, owner, owner_instance, prop_name.ptr, prop_name.len, child);
 }
 
 /// A [SameObject] attribute's read ties the child it made, `child`, to the
 /// owner it read (`edge`): nothing when the child's wrapper is tied to that
-/// owner already - its platform anchor names it (v8_Value_SameObjectLinkedTo;
-/// PlatformAnchor::same_object_owner_ in v8_wrapper.cpp says why a match can
+/// owner already - its record names it (v8_Value_SameObjectLinkedTo;
+/// CraneWrapperCell::same_object_owner in v8_wrapper.cpp says why a match can
 /// only name the linked owner) - else `recordSameObjectEdge`, through a
 /// handle for `this` made for it alone. Lane lean1, GitHub #621: after GitHub
 /// #620 the edges were drawn once per wrapper pair, but every read still
 /// checked both directions (two GetPrivate lookups), read the realm's id and
 /// hashed the keys, and made `this` a Global - about 1,500 instructions of a
 /// `controller.signal` or `el.classList` read on Linux. A node child (a
-/// MutationRecord's target) has no platform anchor to remember an owner, and
+/// MutationRecord's target) has no record to remember an owner, and
 /// a child several owners share (IDBIndex.objectStore) remembers the last:
 /// those reads run the full check, as before. The Debug read-path counter
 /// `same_object_links` counts each check run.
@@ -2028,7 +2111,7 @@ const Receiver = struct { instance: ?*anyopaque, is_node: bool = false };
 ///
 /// It was one of two calls into v8_wrapper.cpp, 153 instructions of a node
 /// member's own (lane bind621, GitHub #621).
-inline fn receiverOf(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate) Receiver {
+pub inline fn receiverOf(info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate) Receiver {
     switch (v8.v8_layout.receiverWrapped(isolate, info)) {
         .node => |named| if (named) |slot| {
             if (node_wrappers.instanceOfSlot(@ptrCast(slot))) |instance| return .{ .instance = instance, .is_node = true };
@@ -2640,35 +2723,25 @@ pub fn convertReturnValue(
 // Installation
 // ============================================================================
 
-/// Register operation `method_name` on `proto_tmpl` with `callback` (its
-/// operation callback): a FunctionTemplate of length `arity`, no prototype,
-/// `attributes`, and V8's security check for a cross-origin `this` when
-/// `engine_checks_receiver` (V8Interface.engineChecksReceiver).
+/// Register operation `method_name` on `proto_tmpl`: a FunctionTemplate of
+/// `function`, of length `arity`, no prototype, `attributes`.
 ///
-/// CROSS-REALM SUPPORT: no V8 signature. V8's signature checking is too
-/// strict for WebIDL cross-realm semantics: when obj is created via
-/// `new child.DOMParser()` (child realm's FunctionTemplate) and we call
-/// `DOMParser.prototype.method.call(obj, ...)` (parent realm's method), V8's
-/// signature check rejects it because obj's FunctionTemplate differs from the
-/// parent realm's receiver template. Per WebIDL, cross-realm `this` values
-/// work - an object created as a DOMParser in ANY realm is usable with
-/// DOMParser methods from ANY realm (within the same agent/isolate). The
-/// operation callback validates `this` by its instance's state ancestry
-/// (`operationReceiver`), which holds across realms.
+/// `function.receiver` is the template V8 checks `this` against before it
+/// calls, its v8::Signature: a direct member's interface's own (interface.zig
+/// `signs_receivers`), which every realm's objects of the interface are made
+/// from. Null for every other operation, whose callback validates `this` by
+/// its instance's state ancestry (`operationReceiver`).
+/// `function.accepts_any_receiver` is false for V8's security check of a
+/// cross-origin `this` (V8Interface.engineChecksReceiver).
 pub fn registerMethod(
     isolate: *v8.Isolate,
     proto_tmpl: *v8.ObjectTemplate,
-    callback: v8.FunctionCallback,
+    function: *const v8.TemplateFunction,
     method_name: []const u8,
     arity: c_int,
     attributes: c_int,
-    engine_checks_receiver: bool,
 ) void {
-    const method_tmpl = v8.v8_FunctionTemplate_New(
-        isolate,
-        callback,
-        null,
-    ) orelse {
+    const method_tmpl = v8.v8_FunctionTemplate_NewMember(isolate, function) orelse {
         std.debug.panic("Failed to create function template for method", .{});
     };
     // ObjectTemplate::Set below keeps the method template itself.
@@ -2682,10 +2755,6 @@ pub fn registerMethod(
     // the legacy "arguments"/"caller" properties.
     // This ensures Reflect.ownKeys(method) returns ["length", "name"].
     v8.v8_FunctionTemplate_RemovePrototype(method_tmpl);
-
-    // WebIDL's security check for a cross-origin `this`, unless HTML
-    // lists the operation (cross_origin.zig).
-    if (engine_checks_receiver) v8.v8_FunctionTemplate_SetAcceptAnyReceiver(method_tmpl, false);
 
     // Add FunctionTemplate to prototype (not the function itself)
     // ObjectTemplate::Set accepts Templates or primitives
@@ -2845,10 +2914,10 @@ fn heldSetterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter, iso
     self.write(info, of, &frame, &value, &value_handed_over);
 }
 
-/// The call's return value is `instance`, a node a direct member answered with that has no wrapper yet
+/// The call's return value is `instance`, an object a direct member answered with that has no wrapper yet
 /// (direct_members.zig): the last step of the generic callback, in its bracket and by its conversion - the wrapper made
-/// in the node's relevant realm, whoever's function was called. The member's own reads are over, and nothing after this
-/// reads a node: a finalizer the bracket's end runs meets no pointer of the call. No collection frees the node before its
+/// in the object's relevant realm, whoever's function was called. The member's own reads are over, and nothing after this
+/// reads a node: a finalizer the bracket's end runs meets no pointer of the call. No collection frees the object before its
 /// wrapper names it (dom_algorithm.zig). False, with nothing done, when there is no memory for the wrapper: the generic
 /// callback, run then from its first step, throws what it throws.
 pub noinline fn returnNewWrapper(info: *const v8.FunctionCallbackInfo, instance: *runtime.Instance) bool {

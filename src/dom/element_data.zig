@@ -1097,6 +1097,33 @@ pub const View = struct {
         return self.name.local_name;
     }
 
+    /// DOM 4.4 "equals" of two elements of one Browser themselves: "its namespace, namespace prefix, local name, and its attribute list's
+    /// size", and "each attribute in its attribute list has an attribute that equals an attribute in B's". A name and a value each have
+    /// one record in a Browser, so most pairs are compared by their numbers. An attribute's prefix is no part of what it is compared by.
+    pub fn equals(self: View, other: View) bool {
+        if (self.name != other.name and !(std.mem.eql(u8, self.name.local_name, other.name.local_name) and
+            attribute_names.optionalEql(self.name.namespace_uri, other.name.namespace_uri) and attribute_names.optionalEql(self.name.prefix, other.name.prefix))) return false;
+        if (self.data.attrs == other.data.attrs) return true;
+        const count = self.getAttributeCount();
+        if (count != other.getAttributeCount()) return false;
+        for (0..count) |at| {
+            // `entryAt`: a style attribute that CSSOM set has its text made here. Two that nobody has read have one number,
+            // whatever their declarations are.
+            const entry = self.entryAt(at);
+            const beside = other.entryAt(at);
+            // The same markup lists them in the same order.
+            if (beside.name == entry.name and beside.value == entry.value) continue;
+            const names = self.namesTable();
+            const name = attribute_names.record(names, entry.name);
+            for (0..count) |place| {
+                const found = other.entryAt(place);
+                if (found.value != entry.value) continue;
+                if (found.name == entry.name or attribute_names.record(names, found.name).isNamed(name.namespace_uri, name.local_name)) break;
+            } else return false;
+        }
+        return true;
+    }
+
     /// The element's ID (DOM 4.9 "set / unset element's ID": its id
     /// attribute's value in no namespace; empty is no ID), or "". Read from
     /// the list through the header's index (lane nd2 N3), BORROWED: the
@@ -1105,6 +1132,18 @@ pub const View = struct {
     pub inline fn idValue(self: View) []const u8 {
         const list = self.data.attrs orelse return "";
         return list.valueAt(self, self.valuesTable(), list.id_index, id_name);
+    }
+
+    /// `idValue` and `classValue` in line, for a direct member (engines/v8 direct_members.zig): the call, with this view handed
+    /// over in memory, was a third of `el.id`'s own steps (lane bind621, GitHub #621).
+    pub inline fn idValueHere(self: View) []const u8 {
+        const list = self.data.attrs orelse return "";
+        return @call(.always_inline, AttributeList.valueAt, .{ list, self, self.valuesTable(), list.id_index, id_name });
+    }
+
+    pub inline fn classValueHere(self: View) []const u8 {
+        const list = self.data.attrs orelse return "";
+        return @call(.always_inline, AttributeList.valueAt, .{ list, self, self.valuesTable(), list.class_index, class_name });
     }
 
     /// `idValue`, with the values table a reader of many elements of this

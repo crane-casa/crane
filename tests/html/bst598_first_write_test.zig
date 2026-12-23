@@ -138,6 +138,8 @@ fn everyReader(page: Page) !void {
         .{ "main.textContent = ''; const e = made(red); const c = document.implementation.createHTMLDocument('').importNode(main, true); e.style.color = ''; c.innerHTML", "<p style=\"color: red;\"></p>" },
         .{ "document.implementation.createHTMLDocument('').adoptNode(made(red)).getAttribute('style')", "color: red;" },
         .{ "made(red).isEqualNode(made(red)) + ' ' + made(red).isEqualNode(made((s) => { s.color = 'blue'; }))", "true false" },
+        // One of them read before, and one with its attributes in another order.
+        .{ "((a, b, c) => { a.getAttribute('style'); a.id = b.id = 'x'; c.id = 'x'; c.style.color = 'red'; return a.isEqualNode(b) + ' ' + b.isEqualNode(a) + ' ' + c.isEqualNode(made(red)) + ' ' + b.isEqualNode(c); })(made(red), made(red), document.createElement('p'))", "true true false true" },
         .{ "made(red).matches('[style=\"color: red;\"]') + ' ' + made(red).matches('[style*=blue]') + ' ' + made(red).matches('[style]')", "true false true" },
         .{ "main.textContent = ''; made(red); main.querySelectorAll('[style^=\"color: r\"]').length", "1" },
         // An exact value, whose text nobody ever made: a query has a number for no such value, and must not say that no

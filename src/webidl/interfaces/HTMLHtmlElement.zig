@@ -379,6 +379,8 @@ pub const HTMLHtmlElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "version" });
     }
 
+    pub const direct_version = if (@hasDecl(HTMLHtmlElementImpl, "direct_version")) HTMLHtmlElementImpl.direct_version else if (@hasDecl(HTMLHtmlElementImpl, "get_version")) {} else reflection.Direct(runtime.DOMString, .{ .name = "version" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_version(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -388,6 +390,10 @@ pub const HTMLHtmlElement = struct {
         if (comptime @hasDecl(HTMLHtmlElementImpl, "set_version")) return try HTMLHtmlElementImpl.set_version(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "version" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_version = reflection.directSetter(runtime.DOMString, .{ .name = "version" }, @hasDecl(HTMLHtmlElementImpl, "set_version"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

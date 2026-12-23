@@ -164,25 +164,19 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     }
 }
 
-/// Getter for data. A copy: the binding frees what a USVString getter
-/// returns.
-pub fn get_data(instance: *runtime.Instance) anyerror!?runtime.USVString {
-    const internal = getInternal(instance) orelse return null;
-    const data = internal.data orelse return null;
-    if (data.len == 0) return "";
-    return try instance.ctx.allocator.dupe(u8, data);
+// data, isComposing and inputType: what the event was initialized to, each a direct member (codegen direct_members.zig) and
+// nothing more.
+
+pub fn direct_data(state: *const State) ?[]const u8 {
+    return if (state.own._internal) |internal| internal.data else null;
 }
 
-/// Getter for isComposing
-pub fn get_isComposing(instance: *runtime.Instance) anyerror!bool {
-    const internal = getInternal(instance) orelse return false;
-    return internal.is_composing;
+pub fn direct_isComposing(state: *const State) bool {
+    return if (state.own._internal) |internal| internal.is_composing else false;
 }
 
-/// Getter for inputType. A copy, as data's.
-pub fn get_inputType(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
-    return runtime.DOMString.initDupe(instance.ctx.allocator, internal.input_type);
+pub fn direct_inputType(state: *const State) []const u8 {
+    return if (state.own._internal) |internal| internal.input_type else "";
 }
 
 /// Getter for dataTransfer: the DataTransfer the event was initialized

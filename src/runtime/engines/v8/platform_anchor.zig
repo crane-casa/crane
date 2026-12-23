@@ -9,7 +9,7 @@
 //! (third_party/blink/renderer/platform/bindings/v8_dom_wrapper.h:103-118, wrapper_type_info.h:206-223; Chromium
 //! 157.0.8103.51). Blink's wrappable is the DOM object itself; Crane's instances are Zig objects with their own
 //! lifetime (reference counting, src/AGENTS.md "DOM lifetime"), so the wrappable is an anchor that names the
-//! instance - v8_wrapper.cpp's PlatformAnchor, 24 bytes of the agent's C++ heap, or for a holder of nodes the
+//! instance - v8_wrapper.cpp's PlatformAnchor, 16 bytes of the agent's C++ heap, or for a holder of nodes the
 //! HolderAnchor that also traces what it holds (wr1's P6) - and, once the realm's wrapper cache has taken the
 //! wrapper, the cache's record of it, through which the collector tells the cache that the wrapper died
 //! (wrapper_cache.zig, lane wrap1 b3). A node's wrapper has had this shape since the wrapper

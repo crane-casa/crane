@@ -275,16 +275,13 @@ fn attribute(instance: *runtime.Instance, comptime name: []const u8) ?[]u8 {
     return form_associated.attributeValue(instance.ctx.allocator, instance, name) catch null;
 }
 
-/// Getter for type: "1. If this is a submit button, then return "submit".
+/// type: "1. If this is a submit button, then return "submit".
 /// 2. Let state be this's type attribute. 3. Assert: state is not in the
 /// Submit Button state. 4. If state is in the Auto state, then return
 /// "button". 5. Return the keyword value corresponding to state."
-pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    if (form_associated.isSubmitButton(instance)) return runtime.DOMString.initInterned("submit");
-    return runtime.DOMString.initInterned(switch (form_associated.buttonType(instance)) {
-        .reset => "reset",
-        else => "button",
-    });
+/// A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_type(button: *const dom.NodeBase) []const u8 {
+    return form_associated.buttonTypeKeyword(button);
 }
 
 /// Getter for command: "1. Let command be this's command attribute. 2. If
@@ -344,9 +341,9 @@ pub fn set_commandForElement(instance: *runtime.Instance, value: ?*runtime.Insta
     instance.getState(State).own._internal.?.command_target = dom.custom_elements.KeptInstance.of(value.?);
 }
 
-/// Getter for form: the element's form owner.
-pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return form_associated.formOwner(instance);
+/// form: the element's form owner. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_form(element: *const dom.NodeBase) ?*const dom.NodeBase {
+    return form_associated.formOwnerOf(element);
 }
 
 /// Getter for formAction: reflects formaction as a URL, "except that on

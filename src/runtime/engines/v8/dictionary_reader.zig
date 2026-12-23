@@ -15,6 +15,12 @@
 //! call, a scope, two handles and a look-up of its key; an underlying source
 //! of three functions takes one too (lane str652).
 //!
+//! What a member costs that the object has not: nothing much, once a type is
+//! converted often. The adapter then asks a plain object for all the names in
+//! one function of script, and reads one by one only what script gave or could
+//! see read (v8_wrapper.cpp "DICTIONARY READERS", GitHub #843). Nothing here
+//! knows: the members come in the same order with the same states.
+//!
 //! Blink reads a dictionary the same way in its generated FillMembers
 //! (bindings/core/v8/generated_dictionary_helper.h, GetDictionaryMemberFromV8Object):
 //! Locals in one scope, the keys an array of v8::Eternal<v8::Name> found once
@@ -86,7 +92,7 @@ pub const DictionaryReader = struct {
     pub fn release(self: *DictionaryReader) void {
         for (self.reads[self.handed..self.end], self.dictionary.members[self.handed..self.end]) |read, asked| {
             const has_handle = switch (read.state) {
-                .value => true,
+                .value, .string => true,
                 .null => asked.kind == .value or asked.kind == .callback,
                 else => false,
             };

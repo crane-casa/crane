@@ -165,7 +165,7 @@ pub const XPathNSResolver = struct {
     const engine = @import("engine");
 
     /// WebIDL 3.11 "call a user object's operation" for `lookupNamespaceURI`.
-    pub fn invoke_lookupNamespaceURI(
+    pub inline fn invoke_lookupNamespaceURI(
         realm: engine.Context,
         callback: *const engine.CallbackInterface,
         this_arg: engine.CallbackThis,

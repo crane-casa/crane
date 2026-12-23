@@ -202,8 +202,11 @@ pub const MediaQueryListEvent = struct {
     }
 
     pub fn get_matches(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_matches) @compileError("MediaQueryListEventImpl declares no get_matches: MediaQueryListEvent.matches is not implemented");
-        return try MediaQueryListEventImpl.get_matches(instance);
+        return instance.getState(State).own.matches;
+    }
+
+    pub inline fn direct_matches(state: *const State) bool {
+        return state.own.matches;
     }
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
@@ -212,7 +215,7 @@ pub const MediaQueryListEvent = struct {
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
         .get_media = @hasDecl(MediaQueryListEventImpl, "get_media"),
-        .get_matches = @hasDecl(MediaQueryListEventImpl, "get_matches"),
+        .get_matches = true,
         .call_constructor = @hasDecl(MediaQueryListEventImpl, "call_constructor"),
     };
 };

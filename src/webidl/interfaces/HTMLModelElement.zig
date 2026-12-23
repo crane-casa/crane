@@ -414,11 +414,17 @@ pub const HTMLModelElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "stagemode" });
     }
 
+    pub const direct_stageMode = if (@hasDecl(HTMLModelElementImpl, "direct_stageMode")) HTMLModelElementImpl.direct_stageMode else if (@hasDecl(HTMLModelElementImpl, "get_stageMode")) {} else reflection.Direct(runtime.DOMString, .{ .name = "stagemode" }).read;
+
     /// Extended attributes: [Reflect=stagemode]
     pub fn set_stageMode(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         if (comptime @hasDecl(HTMLModelElementImpl, "set_stageMode")) return try HTMLModelElementImpl.set_stageMode(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "stagemode" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_stageMode = reflection.directSetter(runtime.DOMString, .{ .name = "stagemode" }, @hasDecl(HTMLModelElementImpl, "set_stageMode"));
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

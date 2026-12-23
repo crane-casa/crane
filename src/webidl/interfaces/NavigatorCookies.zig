@@ -66,15 +66,18 @@ pub const NavigatorCookies = struct {
     }
 
     pub fn get_cookieEnabled(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_cookieEnabled) @compileError("NavigatorCookiesImpl declares no get_cookieEnabled: NavigatorCookies.cookieEnabled is not implemented");
-        return try NavigatorCookiesImpl.get_cookieEnabled(instance);
+        return if (comptime @hasDecl(NavigatorCookiesImpl, "get_cookieEnabled")) try NavigatorCookiesImpl.get_cookieEnabled(instance) else try @import("dom").direct_getter.value(bool, instance, direct_cookieEnabled);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_cookieEnabled = NavigatorCookiesImpl.direct_cookieEnabled;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_cookieEnabled = @hasDecl(NavigatorCookiesImpl, "get_cookieEnabled"),
+        .get_cookieEnabled = true,
     };
 };

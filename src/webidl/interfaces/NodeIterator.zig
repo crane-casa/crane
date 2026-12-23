@@ -180,18 +180,15 @@ pub const NodeIterator = struct {
 
     /// Extended attributes: [SameObject]
     pub fn get_root(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_root) @compileError("NodeIteratorImpl declares no get_root: NodeIterator.root is not implemented");
-        return try NodeIteratorImpl.get_root(instance);
+        return if (comptime @hasDecl(NodeIteratorImpl, "get_root")) try NodeIteratorImpl.get_root(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_root);
     }
 
     pub fn get_referenceNode(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_referenceNode) @compileError("NodeIteratorImpl declares no get_referenceNode: NodeIterator.referenceNode is not implemented");
-        return try NodeIteratorImpl.get_referenceNode(instance);
+        return if (comptime @hasDecl(NodeIteratorImpl, "get_referenceNode")) try NodeIteratorImpl.get_referenceNode(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_referenceNode);
     }
 
     pub fn get_pointerBeforeReferenceNode(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_pointerBeforeReferenceNode) @compileError("NodeIteratorImpl declares no get_pointerBeforeReferenceNode: NodeIterator.pointerBeforeReferenceNode is not implemented");
-        return try NodeIteratorImpl.get_pointerBeforeReferenceNode(instance);
+        return if (comptime @hasDecl(NodeIteratorImpl, "get_pointerBeforeReferenceNode")) try NodeIteratorImpl.get_pointerBeforeReferenceNode(instance) else try @import("dom").direct_getter.value(bool, instance, direct_pointerBeforeReferenceNode);
     }
 
     pub fn get_whatToShow(instance: *runtime.Instance) anyerror!u32 {
@@ -230,9 +227,9 @@ pub const NodeIterator = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_root = @hasDecl(NodeIteratorImpl, "get_root"),
-        .get_referenceNode = @hasDecl(NodeIteratorImpl, "get_referenceNode"),
-        .get_pointerBeforeReferenceNode = @hasDecl(NodeIteratorImpl, "get_pointerBeforeReferenceNode"),
+        .get_root = true,
+        .get_referenceNode = true,
+        .get_pointerBeforeReferenceNode = true,
         .get_whatToShow = @hasDecl(NodeIteratorImpl, "get_whatToShow"),
         .get_filter = @hasDecl(NodeIteratorImpl, "get_filter"),
         .call_previousNode = @hasDecl(NodeIteratorImpl, "call_previousNode"),

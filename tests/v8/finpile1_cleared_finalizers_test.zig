@@ -130,13 +130,13 @@ const Page = struct {
     /// One binding's return into script at depth zero (an Event's `type`
     /// getter): the agent's safe point.
     fn callBinding(self: Page) !void {
-        try self.run("void (globalThis.kept ??= new Event('kept')).timeStamp;");
+        try self.run("(globalThis.kept ??= new Event('kept')).cancelBubble = false;");
     }
 
     /// `n` such returns in one script.
     fn exits(self: Page, n: usize) !void {
         var buffer: [96]u8 = undefined;
-        try self.run(try std.fmt.bufPrint(&buffer, "for (let i = 0; i < {d}; i++) void kept.timeStamp;", .{n}));
+        try self.run(try std.fmt.bufPrint(&buffer, "for (let i = 0; i < {d}; i++) kept.cancelBubble = false;", .{n}));
     }
 
     fn queued(self: Page) usize {
@@ -333,9 +333,9 @@ fn readCounts(page: Page, source: []const u8) ![3]u64 {
 const look_source =
     \\globalThis.look = function () {
     \\  const before = queued();
-    \\  void kept.timeStamp;
+    \\  kept.cancelBubble = false;
     \\  const one = queued();
-    \\  for (let i = 0; i < 400; i++) void kept.timeStamp;
+    \\  for (let i = 0; i < 400; i++) kept.cancelBubble = false;
     \\  globalThis.counts = [before, one, queued()].join();
     \\};
 ;
@@ -427,7 +427,7 @@ test "records a collection inside a callback queued, of objects made before it, 
         \\  armAll();
         \\  collect();
         \\  const before = queued();
-        \\  for (let i = 0; i < 400; i++) void kept.timeStamp;
+        \\  for (let i = 0; i < 400; i++) kept.cancelBubble = false;
         \\  globalThis.counts = [before, queued(), 0].join();
         \\};
     );
@@ -512,13 +512,13 @@ test "cleared records left waiting inside callbacks meet a cancel, a realm's end
     const page = self.page;
     try Builtins.define(page);
     try page.run(
-        \\globalThis.one = function () { void kept.timeStamp; };
+        \\globalThis.one = function () { kept.cancelBubble = false; };
         \\globalThis.cancelThenMany = function () {
-        \\  void kept.timeStamp;
+        \\  kept.cancelBubble = false;
         \\  cancel();
-        \\  for (let i = 0; i < 32; i++) void kept.timeStamp;
+        \\  for (let i = 0; i < 32; i++) kept.cancelBubble = false;
         \\};
-        \\globalThis.many = function () { for (let i = 0; i < 64; i++) void kept.timeStamp; };
+        \\globalThis.many = function () { for (let i = 0; i < 64; i++) kept.cancelBubble = false; };
     );
 
     // A cancel between a callback's slices.

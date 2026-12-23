@@ -54,6 +54,9 @@ const Fixture = struct {
 
     fn slot(self: *Fixture, name: []const u8) !*runtime.Instance {
         const s = try self.element("slot");
+        // A slot's lists, and the index of its tree's slots, come from the partition of the scope's heap that only node
+        // memory is in. A test that counts them, or refuses them, hands the slot its own allocator before there is one.
+        slots.ownSlotState(nodeOf(s)).?.satellite = self.scope.allocator;
         if (name.len > 0) try setAttribute(s, "name", name);
         return s;
     }
@@ -279,19 +282,53 @@ test "a slot moves between a named tree and one whose assignment is HTML's assig
 
 test "after any run of changes each slot has the nodes the standard finds, in tree order" {
     // Two slots for each name: the first of a name in tree order has its nodes.
-    try anyRunOfChanges(&.{ "", "a", "b" }, 6, 12, 400);
+    try anyRunOfChanges(std.testing.allocator, &.{ "", "a", "b" }, 6, 12, 400);
 }
+
+test "and so it is in a tree that there is no memory for an index of" {
+    var refusing: Refusing = .{ .bytes = @sizeOf(slots.RootSlots.Index) };
+    try anyRunOfChanges(refusing.allocator(), &.{ "", "a", "b" }, 6, 12, 200);
+    // Each change of a slot asks for it once more.
+    try std.testing.expect(refusing.refused > 50);
+}
+
+/// The testing allocator, with no memory for a block of `bytes`.
+const Refusing = struct {
+    bytes: usize,
+    refused: usize = 0,
+
+    fn allocator(self: *Refusing) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+    fn alloc(raw: *anyopaque, len: usize, alignment: std.mem.Alignment, address: usize) ?[*]u8 {
+        const self: *Refusing = @ptrCast(@alignCast(raw));
+        if (len == self.bytes) {
+            self.refused += 1;
+            return null;
+        }
+        return std.testing.allocator.rawAlloc(len, alignment, address);
+    }
+    fn resize(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, address: usize) bool {
+        return std.testing.allocator.rawResize(memory, alignment, len, address);
+    }
+    fn remap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, len: usize, address: usize) ?[*]u8 {
+        return std.testing.allocator.rawRemap(memory, alignment, len, address);
+    }
+    fn free(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, address: usize) void {
+        std.testing.allocator.rawFree(memory, alignment, address);
+    }
+};
 
 test "and so it is in a tree with more names than one bucket of the index holds" {
     @setEvalBranchQuota(20_000);
     comptime var names: []const []const u8 = &.{ "", "a", "b" };
     inline for (3..30) |i| names = names ++ &[_][]const u8{std.fmt.comptimePrint("n{d}", .{i})};
-    try anyRunOfChanges(names, 40, 45, 150);
+    try anyRunOfChanges(std.testing.allocator, names, 40, 45, 150);
 }
 
-fn anyRunOfChanges(comptime names: []const []const u8, comptime slot_count: usize, comptime child_count: usize, changes: usize) !void {
+fn anyRunOfChanges(allocator: std.mem.Allocator, comptime names: []const []const u8, comptime slot_count: usize, comptime child_count: usize, changes: usize) !void {
     var f: Fixture = undefined;
-    try f.init(std.testing.allocator);
+    try f.init(allocator);
     defer f.deinit();
 
     var all_slots: [slot_count]*runtime.Instance = undefined;
@@ -450,4 +487,25 @@ test "a child, and a slot, that comes, goes or takes another name costs no walk 
     const looked_at = try looksOfChanges(&f, child, last);
     errdefer std.debug.print("looked at {any}\n", .{looked_at});
     for (looked_at) |count| try std.testing.expect(count <= 24);
+}
+
+test "a shadow root keeps one word for its slots, and the first of them makes one block for all" {
+    // An index of 72 bytes was in the state of every shadow root, and thousands are made for a page's styles alone (GitHub #876).
+    try std.testing.expectEqual(@sizeOf(usize), @sizeOf(slots.RootSlots));
+    // The whole state of a root with no slot: 456 bytes before.
+    try std.testing.expect(@sizeOf(interfaces.ShadowRoot.State) <= 384);
+    var counting = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var f: Fixture = undefined;
+    try f.init(counting.allocator());
+    defer f.deinit();
+    // The first child makes what a tree's first change makes.
+    try append(f.shadow, try f.element("p"));
+    const children = [_]*runtime.Instance{ try f.element("p"), try f.slot("a"), try f.slot("b"), try f.slot("a"), try f.element("p") };
+    var made: [children.len]usize = undefined;
+    for (children, &made) |child, *count| {
+        const before = counting.allocations;
+        try append(f.shadow, child);
+        count.* = counting.allocations - before;
+    }
+    try std.testing.expectEqual([_]usize{ 0, 1, 0, 0, 0 }, made);
 }

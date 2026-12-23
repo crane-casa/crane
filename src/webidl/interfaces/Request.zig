@@ -292,13 +292,11 @@ pub const Request = struct {
     }
 
     pub fn get_method(instance: *runtime.Instance) anyerror!runtime.ByteString {
-        if (comptime !implemented.get_method) @compileError("RequestImpl declares no get_method: Request.method is not implemented");
-        return try RequestImpl.get_method(instance);
+        return if (comptime @hasDecl(RequestImpl, "get_method")) try RequestImpl.get_method(instance) else try @import("dom").direct_getter.value(runtime.ByteString, instance, direct_method);
     }
 
     pub fn get_url(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_url) @compileError("RequestImpl declares no get_url: Request.url is not implemented");
-        return try RequestImpl.get_url(instance);
+        return if (comptime @hasDecl(RequestImpl, "get_url")) try RequestImpl.get_url(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_url);
     }
 
     /// Extended attributes: [SameObject]
@@ -320,48 +318,39 @@ pub const Request = struct {
     }
 
     pub fn get_destination(instance: *runtime.Instance) anyerror!RequestDestination {
-        if (comptime !implemented.get_destination) @compileError("RequestImpl declares no get_destination: Request.destination is not implemented");
-        return try RequestImpl.get_destination(instance);
+        return if (comptime @hasDecl(RequestImpl, "get_destination")) try RequestImpl.get_destination(instance) else try @import("dom").direct_getter.value(RequestDestination, instance, direct_destination);
     }
 
     pub fn get_referrer(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_referrer) @compileError("RequestImpl declares no get_referrer: Request.referrer is not implemented");
-        return try RequestImpl.get_referrer(instance);
+        return if (comptime @hasDecl(RequestImpl, "get_referrer")) try RequestImpl.get_referrer(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_referrer);
     }
 
     pub fn get_referrerPolicy(instance: *runtime.Instance) anyerror!ReferrerPolicy {
-        if (comptime !implemented.get_referrerPolicy) @compileError("RequestImpl declares no get_referrerPolicy: Request.referrerPolicy is not implemented");
-        return try RequestImpl.get_referrerPolicy(instance);
+        return if (comptime @hasDecl(RequestImpl, "get_referrerPolicy")) try RequestImpl.get_referrerPolicy(instance) else try @import("dom").direct_getter.value(ReferrerPolicy, instance, direct_referrerPolicy);
     }
 
     pub fn get_mode(instance: *runtime.Instance) anyerror!RequestMode {
-        if (comptime !implemented.get_mode) @compileError("RequestImpl declares no get_mode: Request.mode is not implemented");
-        return try RequestImpl.get_mode(instance);
+        return if (comptime @hasDecl(RequestImpl, "get_mode")) try RequestImpl.get_mode(instance) else try @import("dom").direct_getter.value(RequestMode, instance, direct_mode);
     }
 
     pub fn get_credentials(instance: *runtime.Instance) anyerror!RequestCredentials {
-        if (comptime !implemented.get_credentials) @compileError("RequestImpl declares no get_credentials: Request.credentials is not implemented");
-        return try RequestImpl.get_credentials(instance);
+        return if (comptime @hasDecl(RequestImpl, "get_credentials")) try RequestImpl.get_credentials(instance) else try @import("dom").direct_getter.value(RequestCredentials, instance, direct_credentials);
     }
 
     pub fn get_cache(instance: *runtime.Instance) anyerror!RequestCache {
-        if (comptime !implemented.get_cache) @compileError("RequestImpl declares no get_cache: Request.cache is not implemented");
-        return try RequestImpl.get_cache(instance);
+        return if (comptime @hasDecl(RequestImpl, "get_cache")) try RequestImpl.get_cache(instance) else try @import("dom").direct_getter.value(RequestCache, instance, direct_cache);
     }
 
     pub fn get_redirect(instance: *runtime.Instance) anyerror!RequestRedirect {
-        if (comptime !implemented.get_redirect) @compileError("RequestImpl declares no get_redirect: Request.redirect is not implemented");
-        return try RequestImpl.get_redirect(instance);
+        return if (comptime @hasDecl(RequestImpl, "get_redirect")) try RequestImpl.get_redirect(instance) else try @import("dom").direct_getter.value(RequestRedirect, instance, direct_redirect);
     }
 
     pub fn get_integrity(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_integrity) @compileError("RequestImpl declares no get_integrity: Request.integrity is not implemented");
-        return try RequestImpl.get_integrity(instance);
+        return if (comptime @hasDecl(RequestImpl, "get_integrity")) try RequestImpl.get_integrity(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_integrity);
     }
 
     pub fn get_keepalive(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_keepalive) @compileError("RequestImpl declares no get_keepalive: Request.keepalive is not implemented");
-        return try RequestImpl.get_keepalive(instance);
+        return if (comptime @hasDecl(RequestImpl, "get_keepalive")) try RequestImpl.get_keepalive(instance) else try @import("dom").direct_getter.value(bool, instance, direct_keepalive);
     }
 
     pub fn get_isReloadNavigation(instance: *runtime.Instance) anyerror!bool {
@@ -414,6 +403,20 @@ pub const Request = struct {
         return try RequestImpl.call_clone(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_method = RequestImpl.direct_method;
+    pub const direct_url = RequestImpl.direct_url;
+    pub const direct_destination = RequestImpl.direct_destination;
+    pub const direct_referrer = RequestImpl.direct_referrer;
+    pub const direct_referrerPolicy = RequestImpl.direct_referrerPolicy;
+    pub const direct_mode = RequestImpl.direct_mode;
+    pub const direct_credentials = RequestImpl.direct_credentials;
+    pub const direct_cache = RequestImpl.direct_cache;
+    pub const direct_redirect = RequestImpl.direct_redirect;
+    pub const direct_integrity = RequestImpl.direct_integrity;
+    pub const direct_keepalive = RequestImpl.direct_keepalive;
+
     /// WebIDL ByteString results: each byte becomes the code unit of its value.
     pub const byte_string_returns = .{
         "get_method",
@@ -442,18 +445,18 @@ pub const Request = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_method = @hasDecl(RequestImpl, "get_method"),
-        .get_url = @hasDecl(RequestImpl, "get_url"),
+        .get_method = true,
+        .get_url = true,
         .get_headers = @hasDecl(RequestImpl, "get_headers"),
-        .get_destination = @hasDecl(RequestImpl, "get_destination"),
-        .get_referrer = @hasDecl(RequestImpl, "get_referrer"),
-        .get_referrerPolicy = @hasDecl(RequestImpl, "get_referrerPolicy"),
-        .get_mode = @hasDecl(RequestImpl, "get_mode"),
-        .get_credentials = @hasDecl(RequestImpl, "get_credentials"),
-        .get_cache = @hasDecl(RequestImpl, "get_cache"),
-        .get_redirect = @hasDecl(RequestImpl, "get_redirect"),
-        .get_integrity = @hasDecl(RequestImpl, "get_integrity"),
-        .get_keepalive = @hasDecl(RequestImpl, "get_keepalive"),
+        .get_destination = true,
+        .get_referrer = true,
+        .get_referrerPolicy = true,
+        .get_mode = true,
+        .get_credentials = true,
+        .get_cache = true,
+        .get_redirect = true,
+        .get_integrity = true,
+        .get_keepalive = true,
         .get_isReloadNavigation = @hasDecl(RequestImpl, "get_isReloadNavigation"),
         .get_isHistoryNavigation = @hasDecl(RequestImpl, "get_isHistoryNavigation"),
         .get_signal = @hasDecl(RequestImpl, "get_signal"),

@@ -250,10 +250,16 @@ fn clearNonce(instance: *runtime.Instance) void {
 /// module reflects it.
 /// Spec: https://html.spec.whatwg.org/multipage/interaction.html#dom-tabindex
 pub fn get_tabIndex(instance: *runtime.Instance) anyerror!i32 {
-    const data = element_data.of(instance) orelse return -1;
+    if (element_data.of(instance) == null) return -1;
+    return direct_tabIndex(dom.node_base.ofState(instance.state));
+}
+
+/// `tabIndex`, a direct member (codegen/direct_members.zig).
+pub fn direct_tabIndex(element: *const dom.NodeBase) i32 {
+    const data = element_data.ofElement(element);
     // Getter steps 1-2: HTML's integer prefix parser, then the IDL long range.
-    if (element_data.getAttributeByNamespaceAndLocalName(data, null, "tabindex")) |attribute| {
-        if (dom.reflection.parseInteger(attribute.value)) |parsed| {
+    if (data.indexOfLocal("tabindex")) |index| {
+        if (dom.reflection.parseInteger(data.valueAt(index).?)) |parsed| {
             if (parsed >= std.math.minInt(i32) and parsed <= std.math.maxInt(i32)) return @intCast(parsed);
         }
     }
@@ -270,16 +276,16 @@ pub fn get_tabIndex(instance: *runtime.Instance) anyerror!i32 {
             if (std.mem.eql(u8, name, tag)) return 0;
         }
         if (std.mem.eql(u8, name, "summary")) {
-            const parent = (try interfaces.Node.get_parentElement(instance)) orelse return -1;
-            const parent_data = element_data.of(parent) orelse return -1;
+            const parent = element.parent_node orelse return -1;
+            const parent_data = element_data.ofNode(parent) orelse return -1;
             if (!std.mem.eql(u8, parent_data.namespaceSlice() orelse "", html_namespace) or
                 !std.mem.eql(u8, parent_data.localName(), "details")) return -1;
             // A summary for its parent details is its first summary child.
-            var child = try interfaces.Node.get_firstChild(parent);
-            while (child) |node| : (child = try interfaces.Node.get_nextSibling(node)) {
-                const child_data = element_data.of(node) orelse continue;
+            var child: ?*const dom.NodeBase = parent.firstChild();
+            while (child) |node| : (child = node.next_sibling) {
+                const child_data = element_data.ofNode(node) orelse continue;
                 if (std.mem.eql(u8, child_data.namespaceSlice() orelse "", html_namespace) and
-                    std.mem.eql(u8, child_data.localName(), "summary")) return if (node == instance) 0 else -1;
+                    std.mem.eql(u8, child_data.localName(), "summary")) return if (node == element) 0 else -1;
             }
         }
     } else if (std.mem.eql(u8, name, "a") and

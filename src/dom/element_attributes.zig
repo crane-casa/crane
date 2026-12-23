@@ -31,6 +31,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const attribute_names = @import("attribute_names.zig");
 const attribute_values = @import("attribute_values.zig");
+const work_counts = @import("work_counts.zig");
 const Copies = @import("attribute_change_steps.zig").Copies;
 const CallText = @import("call_text.zig").CallText;
 const NameId = attribute_names.NameId;
@@ -131,7 +132,9 @@ pub const Implementation = struct {
     set: *const fn (element: *runtime.Instance, local_name: []const u8, value: []const u8, prefix: ?[]const u8, namespace: ?[]const u8) Error!void,
     set_directly: *const fn (element: *NodeBase, name: NameId, value: *CallText) error{AskGeneric}!void,
     set_value_directly: *const fn (element: *NodeBase, name: NameId, value: ValueId) error{AskGeneric}!void,
+    set_named_directly: *const fn (element: *NodeBase, name: *CallText, value: *CallText) error{AskGeneric}!void,
     remove: *const fn (element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) void,
+    remove_directly: *const fn (element: *NodeBase, name: NameId) error{AskGeneric}!void,
     node_at: *const fn (element: *runtime.Instance, index: usize) Error!?*runtime.Instance,
     existing_node_at: *const fn (element: *runtime.Instance, index: usize) ?*runtime.Instance,
     set_parsed: *const fn (element: *runtime.Instance, attributes: []const Attribute, cache: ?*SharingCache) Error!void,
@@ -226,7 +229,31 @@ pub const SetOptions = struct {
 /// Spec: https://dom.spec.whatwg.org/#concept-element-attributes-set-value
 pub fn set(element: *runtime.Instance, local_name: []const u8, value: []const u8, options: SetOptions) Error!void {
     const impl = implementation.get() orelse return error.InvalidStateError;
+    if (options.prefix == null and options.namespace == null and setQuietly(element, &impl, local_name, value)) return;
     return impl.set(element, local_name, value, options.prefix, options.namespace);
+}
+
+/// `set` of a static name where nobody is told of the change, as a direct member makes it (`setDirectly`): most of what a page
+/// sets through a property - `a.href`, `label.htmlFor`, `button.disabled` - is such an attribute. False, and nothing done, for
+/// any other change.
+fn setQuietly(element: *runtime.Instance, impl: *const Implementation, local_name: []const u8, value: []const u8) bool {
+    const node = quietElement(element) orelse return false;
+    const name = attribute_names.staticLocalId(local_name) orelse return false;
+    const scope = runtime.BrowserScope.ofInstance(element);
+    const number = attribute_values.intern(scope, value) catch return false;
+    impl.set_value_directly(node, name, number) catch {
+        attribute_values.release(scope, number);
+        return false;
+    };
+    work_counts.add(.quiet_attributes);
+    return true;
+}
+
+/// `element`'s node, for a change made the direct way; null where a test wants none so (node_steps.overrideDirectForTest).
+inline fn quietElement(element: *runtime.Instance) ?*NodeBase {
+    if (!@import("node_steps.zig").directWritesNow()) return null;
+    const node = @import("node_base.zig").ofLiveNode(element) orelse return null;
+    return if (node.node_type == NodeBase.ELEMENT_NODE) node else null;
 }
 
 /// `set` for a direct member (codegen's direct_members.zig): the static name `name`, in no
@@ -278,6 +305,20 @@ pub fn styleSet(write: *const StyleWrite, plain: bool) Error!void {
     return impl.style_set(write, plain);
 }
 
+/// "Remove an attribute by namespace and local name" of the static name `name` in no namespace, for a direct member: as
+/// `setDirectly`. Nothing when there is no such attribute.
+pub fn removeDirectly(element: *NodeBase, name: NameId) error{AskGeneric}!void {
+    if (implementation.read().*) |*impl| return impl.remove_directly(element, name);
+    return error.AskGeneric;
+}
+
+/// `setDirectly` of the name `name`, whatever it is: a name with a letter to lowercase, or one that is no attribute's, is
+/// error.AskGeneric too.
+pub fn setNamedDirectly(element: *NodeBase, name: *CallText, value: *CallText) error{AskGeneric}!void {
+    if (implementation.read().*) |*impl| return impl.set_named_directly(element, name, value);
+    return error.AskGeneric;
+}
+
 /// DOM "remove an attribute by namespace and local name" (a namespace of ""
 /// is null): nothing when there is no such attribute. HTML's "delete the
 /// content attribute" of a reflected attribute, with a null namespace.
@@ -285,6 +326,9 @@ pub fn styleSet(write: *const StyleWrite, plain: bool) Error!void {
 /// Spec: https://dom.spec.whatwg.org/#concept-element-attributes-remove-by-namespace
 pub fn remove(element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) void {
     const impl = implementation.get() orelse return;
+    if (namespace == null) if (quietElement(element)) |node| if (attribute_names.staticLocalId(local_name)) |name| {
+        if (impl.remove_directly(node, name)) return work_counts.add(.quiet_attributes) else |_| {}
+    };
     impl.remove(element, namespace, local_name);
 }
 

@@ -284,108 +284,167 @@ pub const MouseEvent = struct {
     }
 
     pub fn get_screenX(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_screenX) @compileError("MouseEventImpl declares no get_screenX: MouseEvent.screenX is not implemented");
-        return try MouseEventImpl.get_screenX(instance);
+        return instance.getState(State).own.screenX;
+    }
+
+    pub inline fn direct_screenX(state: *const State) i32 {
+        return state.own.screenX;
     }
 
     pub fn get_screenY(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_screenY) @compileError("MouseEventImpl declares no get_screenY: MouseEvent.screenY is not implemented");
-        return try MouseEventImpl.get_screenY(instance);
+        return instance.getState(State).own.screenY;
+    }
+
+    pub inline fn direct_screenY(state: *const State) i32 {
+        return state.own.screenY;
     }
 
     pub fn get_clientX(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_clientX) @compileError("MouseEventImpl declares no get_clientX: MouseEvent.clientX is not implemented");
-        return try MouseEventImpl.get_clientX(instance);
+        return instance.getState(State).own.clientX;
+    }
+
+    pub inline fn direct_clientX(state: *const State) i32 {
+        return state.own.clientX;
     }
 
     pub fn get_clientY(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_clientY) @compileError("MouseEventImpl declares no get_clientY: MouseEvent.clientY is not implemented");
-        return try MouseEventImpl.get_clientY(instance);
+        return instance.getState(State).own.clientY;
+    }
+
+    pub inline fn direct_clientY(state: *const State) i32 {
+        return state.own.clientY;
     }
 
     pub fn get_layerX(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_layerX) @compileError("MouseEventImpl declares no get_layerX: MouseEvent.layerX is not implemented");
-        return try MouseEventImpl.get_layerX(instance);
+        return instance.getState(State).own.layerX;
+    }
+
+    pub inline fn direct_layerX(state: *const State) i32 {
+        return state.own.layerX;
     }
 
     pub fn get_layerY(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_layerY) @compileError("MouseEventImpl declares no get_layerY: MouseEvent.layerY is not implemented");
-        return try MouseEventImpl.get_layerY(instance);
+        return instance.getState(State).own.layerY;
+    }
+
+    pub inline fn direct_layerY(state: *const State) i32 {
+        return state.own.layerY;
     }
 
     pub fn get_ctrlKey(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_ctrlKey) @compileError("MouseEventImpl declares no get_ctrlKey: MouseEvent.ctrlKey is not implemented");
-        return try MouseEventImpl.get_ctrlKey(instance);
+        return instance.getState(State).own.ctrlKey;
+    }
+
+    pub inline fn direct_ctrlKey(state: *const State) bool {
+        return state.own.ctrlKey;
     }
 
     pub fn get_shiftKey(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_shiftKey) @compileError("MouseEventImpl declares no get_shiftKey: MouseEvent.shiftKey is not implemented");
-        return try MouseEventImpl.get_shiftKey(instance);
+        return instance.getState(State).own.shiftKey;
+    }
+
+    pub inline fn direct_shiftKey(state: *const State) bool {
+        return state.own.shiftKey;
     }
 
     pub fn get_altKey(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_altKey) @compileError("MouseEventImpl declares no get_altKey: MouseEvent.altKey is not implemented");
-        return try MouseEventImpl.get_altKey(instance);
+        return instance.getState(State).own.altKey;
+    }
+
+    pub inline fn direct_altKey(state: *const State) bool {
+        return state.own.altKey;
     }
 
     pub fn get_metaKey(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_metaKey) @compileError("MouseEventImpl declares no get_metaKey: MouseEvent.metaKey is not implemented");
-        return try MouseEventImpl.get_metaKey(instance);
+        return instance.getState(State).own.metaKey;
+    }
+
+    pub inline fn direct_metaKey(state: *const State) bool {
+        return state.own.metaKey;
     }
 
     pub fn get_button(instance: *runtime.Instance) anyerror!i16 {
-        if (comptime !implemented.get_button) @compileError("MouseEventImpl declares no get_button: MouseEvent.button is not implemented");
-        return try MouseEventImpl.get_button(instance);
+        return instance.getState(State).own.button;
+    }
+
+    pub inline fn direct_button(state: *const State) i16 {
+        return state.own.button;
     }
 
     pub fn get_buttons(instance: *runtime.Instance) anyerror!u16 {
-        if (comptime !implemented.get_buttons) @compileError("MouseEventImpl declares no get_buttons: MouseEvent.buttons is not implemented");
-        return try MouseEventImpl.get_buttons(instance);
+        return instance.getState(State).own.buttons;
+    }
+
+    pub inline fn direct_buttons(state: *const State) u16 {
+        return state.own.buttons;
     }
 
     pub fn get_relatedTarget(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_relatedTarget) @compileError("MouseEventImpl declares no get_relatedTarget: MouseEvent.relatedTarget is not implemented");
-        return try MouseEventImpl.get_relatedTarget(instance);
+        return if (comptime @hasDecl(MouseEventImpl, "get_relatedTarget")) try MouseEventImpl.get_relatedTarget(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_relatedTarget);
     }
 
     pub fn get_pageX(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_pageX) @compileError("MouseEventImpl declares no get_pageX: MouseEvent.pageX is not implemented");
-        return try MouseEventImpl.get_pageX(instance);
+        return instance.getState(State).own.pageX;
+    }
+
+    pub inline fn direct_pageX(state: *const State) f64 {
+        return state.own.pageX;
     }
 
     pub fn get_pageY(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_pageY) @compileError("MouseEventImpl declares no get_pageY: MouseEvent.pageY is not implemented");
-        return try MouseEventImpl.get_pageY(instance);
+        return instance.getState(State).own.pageY;
+    }
+
+    pub inline fn direct_pageY(state: *const State) f64 {
+        return state.own.pageY;
     }
 
     pub fn get_x(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_x) @compileError("MouseEventImpl declares no get_x: MouseEvent.x is not implemented");
-        return try MouseEventImpl.get_x(instance);
+        return instance.getState(State).own.x;
+    }
+
+    pub inline fn direct_x(state: *const State) f64 {
+        return state.own.x;
     }
 
     pub fn get_y(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_y) @compileError("MouseEventImpl declares no get_y: MouseEvent.y is not implemented");
-        return try MouseEventImpl.get_y(instance);
+        return instance.getState(State).own.y;
+    }
+
+    pub inline fn direct_y(state: *const State) f64 {
+        return state.own.y;
     }
 
     pub fn get_offsetX(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_offsetX) @compileError("MouseEventImpl declares no get_offsetX: MouseEvent.offsetX is not implemented");
-        return try MouseEventImpl.get_offsetX(instance);
+        return instance.getState(State).own.offsetX;
+    }
+
+    pub inline fn direct_offsetX(state: *const State) f64 {
+        return state.own.offsetX;
     }
 
     pub fn get_offsetY(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_offsetY) @compileError("MouseEventImpl declares no get_offsetY: MouseEvent.offsetY is not implemented");
-        return try MouseEventImpl.get_offsetY(instance);
+        return instance.getState(State).own.offsetY;
+    }
+
+    pub inline fn direct_offsetY(state: *const State) f64 {
+        return state.own.offsetY;
     }
 
     pub fn get_movementX(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_movementX) @compileError("MouseEventImpl declares no get_movementX: MouseEvent.movementX is not implemented");
-        return try MouseEventImpl.get_movementX(instance);
+        return instance.getState(State).own.movementX;
+    }
+
+    pub inline fn direct_movementX(state: *const State) f64 {
+        return state.own.movementX;
     }
 
     pub fn get_movementY(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_movementY) @compileError("MouseEventImpl declares no get_movementY: MouseEvent.movementY is not implemented");
-        return try MouseEventImpl.get_movementY(instance);
+        return instance.getState(State).own.movementY;
+    }
+
+    pub inline fn direct_movementY(state: *const State) f64 {
+        return state.own.movementY;
     }
 
     pub fn call_getModifierState(instance: *runtime.Instance, keyArg: runtime.DOMString) anyerror!bool {
@@ -399,6 +458,10 @@ pub const MouseEvent = struct {
 
         return try MouseEventImpl.call_initMouseEvent(instance, typeArg, bubblesArg, cancelableArg, viewArg, detailArg, screenXArg, screenYArg, clientXArg, clientYArg, ctrlKeyArg, altKeyArg, shiftKeyArg, metaKeyArg, buttonArg, relatedTargetArg);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_relatedTarget = MouseEventImpl.direct_relatedTarget;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
@@ -414,27 +477,27 @@ pub const MouseEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_screenX = @hasDecl(MouseEventImpl, "get_screenX"),
-        .get_screenY = @hasDecl(MouseEventImpl, "get_screenY"),
-        .get_clientX = @hasDecl(MouseEventImpl, "get_clientX"),
-        .get_clientY = @hasDecl(MouseEventImpl, "get_clientY"),
-        .get_layerX = @hasDecl(MouseEventImpl, "get_layerX"),
-        .get_layerY = @hasDecl(MouseEventImpl, "get_layerY"),
-        .get_ctrlKey = @hasDecl(MouseEventImpl, "get_ctrlKey"),
-        .get_shiftKey = @hasDecl(MouseEventImpl, "get_shiftKey"),
-        .get_altKey = @hasDecl(MouseEventImpl, "get_altKey"),
-        .get_metaKey = @hasDecl(MouseEventImpl, "get_metaKey"),
-        .get_button = @hasDecl(MouseEventImpl, "get_button"),
-        .get_buttons = @hasDecl(MouseEventImpl, "get_buttons"),
-        .get_relatedTarget = @hasDecl(MouseEventImpl, "get_relatedTarget"),
-        .get_pageX = @hasDecl(MouseEventImpl, "get_pageX"),
-        .get_pageY = @hasDecl(MouseEventImpl, "get_pageY"),
-        .get_x = @hasDecl(MouseEventImpl, "get_x"),
-        .get_y = @hasDecl(MouseEventImpl, "get_y"),
-        .get_offsetX = @hasDecl(MouseEventImpl, "get_offsetX"),
-        .get_offsetY = @hasDecl(MouseEventImpl, "get_offsetY"),
-        .get_movementX = @hasDecl(MouseEventImpl, "get_movementX"),
-        .get_movementY = @hasDecl(MouseEventImpl, "get_movementY"),
+        .get_screenX = true,
+        .get_screenY = true,
+        .get_clientX = true,
+        .get_clientY = true,
+        .get_layerX = true,
+        .get_layerY = true,
+        .get_ctrlKey = true,
+        .get_shiftKey = true,
+        .get_altKey = true,
+        .get_metaKey = true,
+        .get_button = true,
+        .get_buttons = true,
+        .get_relatedTarget = true,
+        .get_pageX = true,
+        .get_pageY = true,
+        .get_x = true,
+        .get_y = true,
+        .get_offsetX = true,
+        .get_offsetY = true,
+        .get_movementX = true,
+        .get_movementY = true,
         .call_getModifierState = @hasDecl(MouseEventImpl, "call_getModifierState"),
         .call_initMouseEvent = @hasDecl(MouseEventImpl, "call_initMouseEvent"),
         .call_constructor = @hasDecl(MouseEventImpl, "call_constructor"),

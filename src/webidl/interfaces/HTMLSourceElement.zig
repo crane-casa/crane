@@ -403,6 +403,8 @@ pub const HTMLSourceElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "src", .url = true });
     }
 
+    pub const direct_src = if (@hasDecl(HTMLSourceElementImpl, "direct_src")) HTMLSourceElementImpl.direct_src else if (@hasDecl(HTMLSourceElementImpl, "get_src")) {} else reflection.Direct(runtime.USVString, .{ .name = "src", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_src(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -418,6 +420,8 @@ pub const HTMLSourceElement = struct {
         if (comptime @hasDecl(HTMLSourceElementImpl, "get_type")) return try HTMLSourceElementImpl.get_type(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
+
+    pub const direct_type = if (@hasDecl(HTMLSourceElementImpl, "direct_type")) HTMLSourceElementImpl.direct_type else if (@hasDecl(HTMLSourceElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -435,6 +439,8 @@ pub const HTMLSourceElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "srcset" });
     }
 
+    pub const direct_srcset = if (@hasDecl(HTMLSourceElementImpl, "direct_srcset")) HTMLSourceElementImpl.direct_srcset else if (@hasDecl(HTMLSourceElementImpl, "get_srcset")) {} else reflection.Direct(runtime.USVString, .{ .name = "srcset" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_srcset(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -450,6 +456,8 @@ pub const HTMLSourceElement = struct {
         if (comptime @hasDecl(HTMLSourceElementImpl, "get_sizes")) return try HTMLSourceElementImpl.get_sizes(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "sizes" });
     }
+
+    pub const direct_sizes = if (@hasDecl(HTMLSourceElementImpl, "direct_sizes")) HTMLSourceElementImpl.direct_sizes else if (@hasDecl(HTMLSourceElementImpl, "get_sizes")) {} else reflection.Direct(runtime.DOMString, .{ .name = "sizes" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_sizes(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -467,6 +475,8 @@ pub const HTMLSourceElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "media" });
     }
 
+    pub const direct_media = if (@hasDecl(HTMLSourceElementImpl, "direct_media")) HTMLSourceElementImpl.direct_media else if (@hasDecl(HTMLSourceElementImpl, "get_media")) {} else reflection.Direct(runtime.DOMString, .{ .name = "media" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_media(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -482,6 +492,8 @@ pub const HTMLSourceElement = struct {
         if (comptime @hasDecl(HTMLSourceElementImpl, "get_width")) return try HTMLSourceElementImpl.get_width(instance);
         return try reflection.get(u32, instance, .{ .name = "width" });
     }
+
+    pub const direct_width = if (@hasDecl(HTMLSourceElementImpl, "direct_width")) HTMLSourceElementImpl.direct_width else if (@hasDecl(HTMLSourceElementImpl, "get_width")) {} else reflection.Direct(u32, .{ .name = "width" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_width(instance: *runtime.Instance, value: u32) anyerror!void {
@@ -499,6 +511,8 @@ pub const HTMLSourceElement = struct {
         return try reflection.get(u32, instance, .{ .name = "height" });
     }
 
+    pub const direct_height = if (@hasDecl(HTMLSourceElementImpl, "direct_height")) HTMLSourceElementImpl.direct_height else if (@hasDecl(HTMLSourceElementImpl, "get_height")) {} else reflection.Direct(u32, .{ .name = "height" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_height(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -508,6 +522,16 @@ pub const HTMLSourceElement = struct {
         if (comptime @hasDecl(HTMLSourceElementImpl, "set_height")) return try HTMLSourceElementImpl.set_height(instance, value);
         try reflection.set(u32, instance, .{ .name = "height" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLSourceElementImpl, "set_src"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLSourceElementImpl, "set_type"));
+    pub const direct_set_srcset = reflection.directSetter(runtime.USVString, .{ .name = "srcset" }, @hasDecl(HTMLSourceElementImpl, "set_srcset"));
+    pub const direct_set_sizes = reflection.directSetter(runtime.DOMString, .{ .name = "sizes" }, @hasDecl(HTMLSourceElementImpl, "set_sizes"));
+    pub const direct_set_media = reflection.directSetter(runtime.DOMString, .{ .name = "media" }, @hasDecl(HTMLSourceElementImpl, "set_media"));
+    pub const direct_set_width = reflection.directSetter(u32, .{ .name = "width" }, @hasDecl(HTMLSourceElementImpl, "set_width"));
+    pub const direct_set_height = reflection.directSetter(u32, .{ .name = "height" }, @hasDecl(HTMLSourceElementImpl, "set_height"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
