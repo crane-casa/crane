@@ -1995,6 +1995,31 @@ test "a line whose first word has no room beside a float begins below it, in a b
     });
 }
 
+test "an inline box that ends where the line wraps ends on that line, and so does an empty one after the space; one that begins after the space begins on the next line (CSS Text 3 5.1; as Chrome 159, Firefox 161 and Safari 27.3; GitHub #907)" {
+    const fifteen = "XXXXXXXXXXXXXXX";
+    const inline_style = test_tree.inlineBox();
+    var padded = inline_style;
+    padded.padding[1] = fixed(10);
+    var wide_padding = inline_style;
+    wide_padding.padding[1] = fixed(40);
+    const br: Part = .{ .name = "br", .style = inline_style };
+    const next: Part = .span("XXX", &.{xywh(0, 25, 30, 10)});
+    try expectParagraphs(&.{
+        .{ .what = "after the space", .height = 40, .parts = &.{ .span(fifteen ++ " ", &.{xywh(0, 5, 150, 10)}), next } },
+        .{ .what = "before the space", .height = 40, .parts = &.{ .span(fifteen, &.{xywh(0, 5, 150, 10)}), .{ .text = " " }, next } },
+        .{ .what = "with one around it", .height = 40, .parts = &.{ .{ .name = "span", .style = inline_style, .rects = &.{xywh(0, 5, 150, 10)}, .parts = &.{.span(fifteen ++ " ", &.{xywh(0, 5, 150, 10)})} }, next } },
+        .{ .what = "an empty one", .height = 40, .parts = &.{ .span(fifteen ++ " ", &.{xywh(0, 5, 150, 10)}), .{ .name = "span", .style = inline_style, .rects = &.{xywh(150, 5, 0, 10)} }, next } },
+        .{ .what = "with padding at its end", .height = 40, .parts = &.{ .{ .name = "span", .style = padded, .content = fifteen ++ " ", .rects = &.{xywh(0, 5, 160, 10)} }, next } },
+        .{ .what = "after an inline-block", .height = 40, .parts = &.{ .{ .name = "span", .style = inline_style, .rects = &.{xywh(0, 5, 160, 10)}, .parts = &.{.{ .name = "b", .style = sized(test_tree.inlineBlock(), 160, 5), .rects = &.{xywh(0, 8, 160, 5)} }} }, next } },
+        .{ .what = "after preserved spaces", .collapse = .preserve, .height = 40, .parts = &.{ .span(fifteen ++ "  ", &.{xywh(0, 5, 170, 10)}), next } },
+        .{ .what = "with padding that has no room", .height = 40, .scroll_width = 190, .parts = &.{ .{ .name = "span", .style = wide_padding, .content = fifteen ++ " ", .rects = &.{xywh(0, 5, 190, 10)} }, next } },
+        .{ .what = "after a <br>", .height = 40, .parts = &.{ .{ .name = "span", .style = inline_style, .content = "XXX", .rects = &.{xywh(0, 5, 30, 10)}, .parts = &.{br} }, next } },
+        .{ .what = "after the <br> that ends the block", .height = 20, .parts = &.{.{ .name = "span", .style = inline_style, .content = "XXX", .rects = &.{xywh(0, 5, 30, 10)}, .parts = &.{br} }} },
+        .{ .what = "an empty one after a <br>", .height = 40, .parts = &.{ .{ .text = "XXX" }, br, .{ .name = "span", .style = inline_style, .rects = &.{xywh(0, 25, 0, 10)} }, next } },
+        .{ .what = "one that begins there", .height = 40, .parts = &.{ .{ .text = fifteen ++ " " }, .{ .name = "span", .style = inline_style, .rects = &.{xywh(0, 25, 30, 10)}, .parts = &.{next} } } },
+    });
+}
+
 test "preserved spaces at a line's end hang: those past the line's room take none, and the box does not scroll for them; those of white-space: pre and break-spaces do not hang (CSS Text 3 4.1.2; as Firefox 161, whose text rectangles end at the line's room, and Chrome 159 and Safari 27.3 but for those; GitHub #897)" {
     const ten = "XXXXXXXXXX";
     const twenty = "                    ";
