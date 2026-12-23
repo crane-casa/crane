@@ -223,7 +223,7 @@ pub fn requestOptions(c: *Converter, json: dictionaries.PublicKeyCredentialReque
 /// For options with no `ArrayBuffer` member (credBlob, which
 /// tests/html/bugs808_credential_requests_test.zig has).
 fn noArrayBuffer(_: runtime.Context, _: []const u8) engine.Error!runtime.JSValue {
-    unreachable;
+    return error.OperationFailed;
 }
 
 test "creation options decode every Base64URLString, and name the one that does not" {
