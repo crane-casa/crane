@@ -395,10 +395,12 @@ fn weighEvenly(rest: []const runtime.lifetime.DeadWrapper) usize {
     for (0..looked) |i| {
         const wrapper = rest[i * rest.len / looked];
         if (runtime.SlabAllocator.generationOf(wrapper.instance) != wrapper.generation or runtime.instance_lifecycle.isCleanupStarted(wrapper.instance)) continue;
+        const refcount = @import("refcount.zig");
         const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
-        if (node.parent_node != null or node.rc_flags.hosted or node.node_type == NodeBase.DOCUMENT_NODE or !node.wrapper.isEmpty()) continue;
-        if (node.subtree_holds != 1 or @import("refcount.zig").count(node) != 1) continue;
-        bytes += tree_teardown.measureUpTo(node, @import("plain_teardown.zig").Slice.most_of_a_tree).bytes;
+        if (!node.wrapper.isEmpty() or refcount.count(node) != 1) continue;
+        const root = refcount.root(null, node);
+        if (root.subtree_holds != 1 or root.node_type == NodeBase.DOCUMENT_NODE) continue;
+        bytes += tree_teardown.measureUpTo(root, @import("plain_teardown.zig").Slice.most_of_a_tree).bytes;
     }
     return bytes * rest.len / looked;
 }

@@ -250,9 +250,9 @@ pub const Registry = struct {
     /// Wrappers whose anchor holds their slot now, in the builds that count
     /// them (`counts_live`).
     live: usize = 0,
-    /// Wrappers a young collection dropped whose reference went there and then
-    /// (plain_node_wrap.zig `dropped`), cumulative (tests: counted in Debug
-    /// builds alone).
+    /// Wrappers a collection dropped whose reference went there and then
+    /// (plain_node_wrap.zig `dropped`, `letStandingGo`), cumulative (tests:
+    /// counted in Debug builds alone).
     left_in_place: u64 = 0,
     released: std.ArrayListUnmanaged(Released) = .empty,
     /// How many of `released`, from its start, the last step of the drain left for the next (`step`); 0 for none.
@@ -372,6 +372,25 @@ pub const Registry = struct {
             plain_node_wrap.judge(self, slot);
         }
         freeRaw(*NodeWrapperSlot, self.allocator, block);
+    }
+
+    /// Of what a full collection recorded from `from` on, each reference that is no tree's last goes in place, as a young
+    /// collection's do (`judgeDropped`): what waits for the drain, a step at a time, is what ends something. Not where they are
+    /// recorded (`collected`): the trees that die are counted by all of them (dom.dying_trees). No V8 call, no free.
+    fn letStandingGo(self: *Registry, from: usize) void {
+        const items = self.released.items;
+        var to = from;
+        for (items[from..], from..) |released, i| {
+            if (items.len - i > 8) @prefetch(items[i + 8].target, .{ .rw = .write });
+            const stands = runtime.SlabAllocator.generationOf(released.instance) == released.generation and !runtime.instance_lifecycle.isCleanupStarted(released.instance);
+            if (stands and @import("dom").refcount.wrapperLeaves(@ptrCast(@alignCast(released.target)))) {
+                if (counts_live) self.left_in_place += 1;
+                continue;
+            }
+            items[to] = released;
+            to += 1;
+        }
+        self.released.shrinkRetainingCapacity(to);
     }
 
     /// `record`, when the list has room for one more; false, and nothing done, when it has none.
@@ -1178,6 +1197,7 @@ fn markedCallback(raw_registry: ?*anyopaque) callconv(.c) void {
     if (!registry.ended) {
         var tracer: Tracer = .{ .visitor = undefined, .registry = registry };
         @import("external_memory.zig").endOfMarking(registry.isolate, recorded[from..], &tracer);
+        registry.letStandingGo(from);
     }
     endSet(&registry.visited, registry.allocator);
     registry.last_visited = .{ 0, 0 };
