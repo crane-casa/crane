@@ -22,11 +22,12 @@
 //!    `link-write`: every assignment to a node's sibling or child links
 //!    (`<expr>.next_sibling`, `<expr>.previous_or_last`,
 //!    `<expr>.child_or_leaf.first_child`), and every pointer taken to one,
-//!    outside NodeBase's `linkChildBefore` and `unlinkChild` (lane ins653).
-//!    Those two also move what the parent keeps about its children, the
-//!    count and the cursor of childNodes (dom.child_index): a third writer
-//!    leaves the count wrong and the cursor on a node that left, freed or
-//!    not. Struct initialisers are not writes: a node is born unlinked. The
+//!    outside NodeBase's `linkIn` and `unlinkOut` (lane ins653): the one
+//!    body each of `linkChildBefore` and `unlinkChild` and of their forms.
+//!    Those also move what the parent keeps about its children, the count
+//!    and the cursor of childNodes (dom.child_index): a third writer leaves
+//!    the count wrong and the cursor on a node that left, freed or not.
+//!    Struct initialisers are not writes: a node is born unlinked. The
 //!    parser's and the layout kit's own trees have fields of the same names
 //!    (`own_link_trees`).
 //! 2. `ref-in-node-state`: a field of a node's own state whose type holds a
@@ -87,7 +88,7 @@ const parent_owner_files = [_][]const u8{ "src/dom/node_base.zig", "src/dom/refc
 /// `link-write`: where a node's links live, and the two functions there that
 /// write them.
 const link_file = "src/dom/node_base.zig";
-const link_writers = [_][]const u8{ "linkChildBefore", "unlinkChild" };
+const link_writers = [_][]const u8{ "linkIn", "unlinkOut" };
 
 /// Trees of another type whose links have the same names: the parser's
 /// tokens-to-nodes tree and the layout kit's box tree. No NodeBase there.
@@ -297,7 +298,7 @@ pub fn findings(gpa: std.mem.Allocator, path: []const u8, source: [:0]const u8) 
             }
         }
 
-        // Rule 1, the links: written by linkChildBefore and unlinkChild alone.
+        // Rule 1, the links: written by linkIn and unlinkOut alone.
         if (checks_links) {
             const target: ?std.zig.Ast.Node.Index = switch (tree.nodeTag(node)) {
                 .assign => tree.nodeData(node).node_and_node[0],
@@ -701,16 +702,16 @@ test "child-word: the first-child word is named in NodeBase's file only" {
     try expectFindings("src/dom/node_base.zig", source, &.{});
 }
 
-test "link-write: a node's links are written by linkChildBefore and unlinkChild alone" {
+test "link-write: a node's links are written by linkIn and unlinkOut alone" {
     const source =
         \\const NodeBase = struct {
         \\    next_sibling: ?*NodeBase = null,
-        \\    pub fn linkChildBefore(self: *NodeBase, child: *NodeBase, before: ?*NodeBase) void {
+        \\    inline fn linkIn(self: *NodeBase, child: *NodeBase, before: ?*NodeBase) void {
         \\        child.next_sibling = before;
         \\        child.previous_or_last = before;
         \\        self.child_or_leaf.first_child = child;
         \\    }
-        \\    pub fn unlinkChild(_: *NodeBase, child: *NodeBase) void {
+        \\    inline fn unlinkOut(_: *NodeBase, child: *NodeBase) void {
         \\        child.next_sibling = null;
         \\    }
         \\    pub fn third(self: *NodeBase, child: *NodeBase) *?*NodeBase {
@@ -725,7 +726,7 @@ test "link-write: a node's links are written by linkChildBefore and unlinkChild 
     try expectFindings("src/dom/node_base.zig", source, &.{ "13:link-write", "14:link-write", "15:link-write", "16:link-write" });
     // Anywhere else no function is a writer, whatever its name.
     const elsewhere =
-        \\fn linkChildBefore(child: *NodeBase, state: anytype) void {
+        \\fn linkIn(child: *NodeBase, state: anytype) void {
         \\    child.next_sibling = null;
         \\    state.structure.first_child = true;
         \\}

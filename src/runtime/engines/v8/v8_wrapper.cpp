@@ -4894,6 +4894,25 @@ bool v8_ResultStrings_KeepProperty(CraneResultStrings* kept, int slot, const Pro
     return keepResultString(kept, slot, info->GetIsolate(), info->GetReturnValue().Get());
 }
 
+/// The String of a text's bytes: one for each of its code units with `ascii`,
+/// else UTF-8.
+static MaybeLocal<String> stringOfText(Isolate* isolate, const char* bytes, int length, bool ascii) {
+    if (ascii) return String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(bytes), NewStringType::kNormal, length);
+    return String::NewFromUtf8(isolate, bytes, NewStringType::kNormal, length);
+}
+
+bool v8_ResultStrings_KeepText(CraneResultStrings* kept, int slot, Isolate* isolate, const char* bytes, int length, bool ascii) {
+    if (slot < 0 || slot >= 256) return false;
+    HandleScope handle_scope(isolate);
+    Local<String> string;
+    if (!stringOfText(isolate, bytes, length, ascii).ToLocal(&string)) {
+        kept->strings[slot].Reset();
+        return false;
+    }
+    kept->strings[slot].Reset(isolate, string);
+    return true;
+}
+
 /// Whether `value`, what a call returns, is a String of `length` bytes of WTF-8. Debug comparisons only.
 static bool isText(Isolate* isolate, Local<Value> value, const char* bytes, int length) {
     if (!value->IsString()) return false;
@@ -16599,6 +16618,20 @@ void v8_PropertyCallbackInfo_SetReturnString(const PropertyCallbackInfo<Value>* 
     info->GetReturnValue().Set(newResultString(info->GetIsolate(), bytes, length, one_byte));
 }
 
+/// For a setter that a prototype has for some of the objects under it, called
+/// on another of them: the receiver is given what an assignment to a name that
+/// is nowhere on its prototype chain gives it, a property of its own (ECMAScript
+/// OrdinarySetWithOwnDescriptor, CreateDataProperty). `name` is one-byte.
+/// Nothing for an object that takes no new property.
+void v8_FunctionCallbackInfo_CreateOnReceiver(const FunctionCallbackInfo<Value>* info, const uint8_t* name, size_t length) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<String> key;
+    if (!String::NewFromOneByte(isolate, name, NewStringType::kInternalized, static_cast<int>(length)).ToLocal(&key)) return;
+    Local<Value> value = (*info)[0];
+    (void)info->This()->CreateDataProperty(isolate->GetCurrentContext(), key, value);
+}
+
 /// A null result: the root, no handle.
 void v8_FunctionCallbackInfo_SetReturnNull(const FunctionCallbackInfo<Value>* info) {
     info->GetReturnValue().SetNull();
@@ -17440,8 +17473,8 @@ void v8_ObjectTemplate_SetMemberAccessor(
 /// CSSOM 6.6.2's CSS property attributes: `count` accessor properties on
 /// `tpl`, the i-th named names[i] (lengths[i] bytes, one-byte), with one
 /// getter FunctionTemplate of `getter` and one setter FunctionTemplate of
-/// `setter` each, whose data is the Integer i - the callbacks are shared, and
-/// read which attribute they run for from it. As every attribute: the
+/// `setter` each, whose data is the Integer first + i - the callbacks are
+/// shared, and read which attribute they run for from it. As every attribute: the
 /// functions are named "get <name>" and "set <name>", of lengths 0 and 1,
 /// and the property is enumerable and configurable. The templates are the
 /// isolate's; V8 makes a function from one only when script reads it from
@@ -17450,6 +17483,7 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
     Global<ObjectTemplate>* tpl,
     const char* const* names,
     const size_t* lengths,
+    size_t first,
     size_t count,
     FunctionCallback getter,
     FunctionCallback setter
@@ -17473,7 +17507,7 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
         HandleScope item_scope(isolate);
         std::string name(names[i], lengths[i]);
         Local<String> key = String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(name.data()), NewStringType::kInternalized, static_cast<int>(name.size())).ToLocalChecked();
-        Local<Integer> data = Integer::NewFromUnsigned(isolate, static_cast<uint32_t>(i));
+        Local<Integer> data = Integer::NewFromUnsigned(isolate, static_cast<uint32_t>(first + i));
         Local<FunctionTemplate> getter_tpl = FunctionTemplate::New(isolate, getter, data);
         std::string getter_name = std::string("get ") + name;
         getter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(getter_name.data()), NewStringType::kNormal, static_cast<int>(getter_name.size())).ToLocalChecked());
@@ -17702,9 +17736,10 @@ typedef Intercepted (*InterceptedIndexedSetterCallback)(
     Local<Value> value,
     const PropertyCallbackInfo<Boolean>& info);
 
-// ObjectTemplate - set indexed property handler with definer support
-// This enables proper [[DefineOwnProperty]] handling per WebIDL spec
-void v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
+// ObjectTemplate - set indexed property handler of a list: with definer support, which is
+// [[DefineOwnProperty]] per WebIDL, and with the two answers V8 can have in one call, where a value
+// is in the list and an Array of its items (list_arrays.zig).
+void v8_ObjectTemplate_SetIndexedPropertyHandlerOfList(
     Global<ObjectTemplate>* tpl,
     IndexedPropertyGetterCallback getter,
     InterceptedIndexedSetterCallback setter,
@@ -17712,7 +17747,9 @@ void v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
     IndexedPropertyDeleterCallback deleter,
     IndexedPropertyEnumeratorCallbackV2 enumerator,
     InterceptedIndexedDefinerCallback definer,
-    InterceptedIndexedDescriptorCallback descriptor
+    InterceptedIndexedDescriptorCallback descriptor,
+    IndexedPropertyIndexOfCallback index_of,
+    IndexedPropertyIterableToListCallback iterable_to_list
 ) {
     Isolate* isolate = Isolate::GetCurrent();
     HandleScope handle_scope(isolate);
@@ -17727,9 +17764,25 @@ void v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
         enumerator,  // enumerator callback for Reflect.ownKeys
         definer,     // definer callback for Object.defineProperty()
         descriptor,  // descriptor callback (returns Intercepted)
+        index_of,
+        iterable_to_list,
         Local<Value>(),  // data (not needed)
         PropertyHandlerFlags::kNone
     ));
+}
+
+// The same with neither answer.
+void v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
+    Global<ObjectTemplate>* tpl,
+    IndexedPropertyGetterCallback getter,
+    InterceptedIndexedSetterCallback setter,
+    InterceptedIndexedQueryCallback query,
+    IndexedPropertyDeleterCallback deleter,
+    IndexedPropertyEnumeratorCallbackV2 enumerator,
+    InterceptedIndexedDefinerCallback definer,
+    InterceptedIndexedDescriptorCallback descriptor
+) {
+    v8_ObjectTemplate_SetIndexedPropertyHandlerOfList(tpl, getter, setter, query, deleter, enumerator, definer, descriptor, nullptr, nullptr);
 }
 
 // ObjectTemplate - create instance from template
@@ -17888,6 +17941,40 @@ void v8_PropertyCallbackInfo_SetReturnValue(const PropertyCallbackInfo<Value>* i
     }
 
     info->GetReturnValue().Set(*value);
+}
+
+/// An indexed interceptor's `iterable_to_list` answers with an Array of the current realm: the holder's `length` items, or with
+/// `length` -1 as many as reading its `length` says. `wrappers` writes where the wrappers of the items from `from` on are - each a
+/// TracedReference, a node's slot or a wrapper record's - at most `room` of them, and says how many: none from the first on that it
+/// has none for, which is read here as script reads it. It makes nothing, so no collection comes between a place and its handle.
+///
+/// The handles are the scope's, a word an item, as Blink's are (a LocalVector, bind_gen/interface.py): Array::New takes them all at once.
+void v8_PropertyCallbackInfo_ReturnList(const PropertyCallbackInfo<Value>* info, int64_t length, uint32_t (*wrappers)(const PropertyCallbackInfo<Value>* info, uint32_t from, const TracedReference<Value>** places, uint32_t room)) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Context> context = isolate->GetCurrentContext();
+    Local<Object> list = info->Holder();
+    if (length < 0) {
+        Local<Value> said;
+        if (!list->Get(context, String::NewFromUtf8Literal(isolate, "length", NewStringType::kInternalized)).ToLocal(&said)) return;
+        uint32_t count;
+        if (!said->Uint32Value(context).To(&count)) return;
+        length = count;
+    }
+    LocalVector<Value> items(isolate);
+    items.reserve(static_cast<size_t>(length));
+    const TracedReference<Value>* places[64];
+    while (items.size() < static_cast<size_t>(length)) {
+        const uint32_t from = static_cast<uint32_t>(items.size());
+        const uint32_t room = std::min<uint32_t>(static_cast<uint32_t>(length) - from, 64);
+        const uint32_t named = wrappers ? wrappers(info, from, places, room) : 0;
+        for (uint32_t i = 0; i < named; i++) items.push_back(places[i]->Get(isolate));
+        if (named == room) continue;
+        Local<Value> item;
+        if (!list->Get(context, from + named).ToLocal(&item)) return;
+        items.push_back(item);
+    }
+    info->GetReturnValue().Set(Array::New(isolate, items.data(), items.size()));
 }
 
 // PropertyCallbackInfo - set return value to undefined
@@ -26100,10 +26187,25 @@ struct CraneKnownCall {
     V8ErrorInfo* site;
     /// Out: 1 when `context` was the entered and the current one already.
     int32_t context_was_entered;
-    /// Out, written for status 0 by v8_Callback_CallKnownHandler alone: what
-    /// the function returned (exactBoolean).
+    /// Out, written for status 0 by a call that reads what the function
+    /// returned, as its KnownAnswer says.
     int32_t returned;
 };
+
+/// What a known call reads of the value its callback returns: nothing, for
+/// `undefined` or an `any` nobody looks at; exactBoolean, for an event
+/// handler's; the number an integer type of 32 bits or fewer converts from
+/// (WebIDL ConvertToInt with no extended attribute: ToInt32's, whose low bits
+/// are the type's), for a NodeFilter's.
+enum class KnownAnswer { kNone, kExactBoolean, kInteger };
+
+/// `value` as `answer` says, in `returned`. False: it threw as it was
+/// converted - by an object's valueOf, which runs here, or for a Symbol.
+__attribute__((always_inline)) static inline bool readKnownAnswer(Local<Context> context, Local<Value> value, KnownAnswer answer, int32_t* returned) {
+    if (answer == KnownAnswer::kExactBoolean) *returned = exactBoolean(value);
+    if (answer == KnownAnswer::kInteger) return value->Int32Value(context).To(returned);
+    return true;
+}
 
 /// An observer's known call (v8_Callback_CallKnownObserver): `call`, and before
 /// its argument a sequence of platform objects, whose Array the call makes once
@@ -26146,27 +26248,77 @@ static MaybeLocal<Value> knownSequence(CraneKnownObserverCall* call) {
     return scope.Escape(Array::New(isolate, elements, static_cast<size_t>(count)).As<Value>());
 }
 
+/// ffi.KnownValue, field for field.
+struct CraneKnownValue {
+    int32_t kind;
+    uint32_t length;
+    union {
+        const char* bytes;
+        const CraneResultStrings* kept;
+        double number;
+    } of;
+};
+
+/// A known call with values for its arguments (v8_Callback_CallKnownValues):
+/// kKnownValues at the most, `call`'s own argument null.
+struct CraneKnownValuesCall {
+    CraneKnownCall call;
+    int32_t count;
+    const CraneKnownValue* values;
+};
+static constexpr int kKnownValues = 4;
+
+/// `value` as a local: a primitive, which is no realm's. It may allocate, and
+/// runs no script. Empty for a text V8 makes no String of.
+static MaybeLocal<Value> knownValue(Isolate* isolate, const CraneKnownValue& value) {
+    switch (value.kind) {
+        case 0: return Undefined(isolate).As<Value>();
+        case 1: return Null(isolate).As<Value>();
+        case 2: return True(isolate).As<Value>();
+        case 3: return False(isolate).As<Value>();
+        case 4: return Number::New(isolate, value.of.number).As<Value>();
+        case 7: return value.of.kept->strings[value.length].Get(isolate).As<Value>();
+        default: {
+            Local<String> string;
+            if (!stringOfText(isolate, value.of.bytes, static_cast<int>(value.length), value.kind == 5).ToLocal(&string)) return {};
+            return string.As<Value>();
+        }
+    }
+}
+
 /// v8_Callback_CallScriptFunction for the call most listeners get: made below
 /// other script, so with no clean up after it and no backup incumbent anyone
-/// could see (protocol_callbacks.callKnownFunction), for a callback that
-/// returns nothing, or an event handler (`handler`, a constant: what it
-/// returned is looked at). Its steps are that function's, in its order. The answer is
-/// its status: 0 a normal return, 1 thrown, 2 ended by the host's abort, -1
-/// nothing ran (a handle a collection emptied).
+/// could see (protocol_callbacks.callKnownFunction). Its steps are that
+/// function's, in its order. The answer is its status: 0 a normal return, 1
+/// thrown, 2 ended by the host's abort, -1 nothing ran (a handle a collection
+/// emptied).
 ///
-/// `observer` is `call`'s, for a call with a sequence argument, and a constant
-/// null for one without, in which nothing is left of it.
-__attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* call, CraneKnownObserverCall* observer, bool handler) {
+/// The parameters but `call` are constants of each caller below, and nothing is
+/// left in it of what it has none of. `observer` is `call`'s, for a call with a
+/// sequence argument, and null for one without; so is `given`, for a call with
+/// values, of which there are `room` at the most.
+extern "C++" {
+template <int room>
+__attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* call, CraneKnownObserverCall* observer, const CraneKnownValuesCall* given, KnownAnswer answer) {
     Isolate* isolate = call->isolate;
     if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
     HandleScope handle_scope(isolate);
-    // Every handle read before anything runs.
+    // Every handle read before anything runs. A filter is called on nothing.
     Local<Function> function = call->function->Get(isolate).As<Function>();
-    Local<Value> receiver = call->receiver->Get(isolate);
-    Local<Value> argv[2];
+    Local<Value> receiver;
+    if (answer == KnownAnswer::kInteger) receiver = Undefined(isolate);
+    else receiver = call->receiver->Get(isolate);
+    Local<Value> argv[room];
     int argc = observer ? 1 : 0;
-    if (call->argument) argv[argc++] = call->argument->Get(isolate);
+    if (!given && call->argument) argv[argc++] = call->argument->Get(isolate);
     Local<Context> context = call->context->Get(isolate);
+    if (given) {
+        // Each is the call's own from here on: a text made, or one the table
+        // has - which the next may take the place of.
+        for (; argc < given->count; argc++) {
+            if (!knownValue(isolate, given->values[argc]).ToLocal(&argv[argc])) return -1;
+        }
+    }
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
     MaybeContextScope context_scope(context, already);
@@ -26175,30 +26327,40 @@ __attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* c
         if (observer->record) observer->record(observer->data);
     }
     TryCatch try_catch(isolate);
-    MaybeLocal<Value> result;
+    bool returned;
+    const auto steps = [&]() __attribute__((always_inline)) {
+        Local<Value> result;
+        returned = function->Call(isolate, context, receiver, argc, argv).ToLocal(&result) && readKnownAnswer(context, result, answer, &call->returned);
+    };
     const IsolateData* record = isolateData(isolate);
     if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
         // As scriptFunctionCallIn: a scope is open further out on this stack.
-        result = function->Call(isolate, context, receiver, argc, argv);
+        steps();
     } else {
         SuppressHostMicrotasks hold_call_depth(isolate);
-        result = function->Call(isolate, context, receiver, argc, argv);
+        steps();
     }
-    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) {
-        if (handler) call->returned = exactBoolean(result.ToLocalChecked());
-        return 0;
-    }
+    if (V8_LIKELY(!try_catch.HasCaught() && returned)) return 0;
     if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
     call->thrown = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
     call->site = errorInfoAtThrowSite(isolate, context, try_catch);
     return 1;
 }
+}  // extern "C++"
 
-int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) { return callKnown(call, nullptr, false); }
+int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) { return callKnown<2>(call, nullptr, nullptr, KnownAnswer::kNone); }
 
-int32_t v8_Callback_CallKnownHandler(CraneKnownCall* call) { return callKnown(call, nullptr, true); }
+int32_t v8_Callback_CallKnownHandler(CraneKnownCall* call) { return callKnown<2>(call, nullptr, nullptr, KnownAnswer::kExactBoolean); }
 
-int32_t v8_Callback_CallKnownObserver(CraneKnownObserverCall* observer) { return callKnown(&observer->call, observer, false); }
+/// The function is called on undefined, whatever `receiver` is.
+int32_t v8_Callback_CallKnownFilter(CraneKnownCall* call) { return callKnown<2>(call, nullptr, nullptr, KnownAnswer::kInteger); }
+
+int32_t v8_Callback_CallKnownObserver(CraneKnownObserverCall* observer) { return callKnown<2>(&observer->call, observer, nullptr, KnownAnswer::kNone); }
+
+int32_t v8_Callback_CallKnownValues(CraneKnownValuesCall* given) {
+    if (given->count < 0 || given->count > kKnownValues) return -1;
+    return callKnown<kKnownValues>(&given->call, nullptr, given, KnownAnswer::kNone);
+}
 
 /// An object's known call: `call`, whose `function` is an ordinary object a
 /// script made in its context (v8_Value_IsScriptObject), and its receiver too,
@@ -26219,7 +26381,7 @@ struct CraneKnownObjectCall {
 /// `this`: it can be a bound function or another realm's, which is not its own
 /// incumbent, so the stored callback context is pushed (step 8). The answer is
 /// callKnown's, and 1 for an operation that is not callable.
-int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) {
+__attribute__((always_inline)) static inline int32_t callKnownObject(CraneKnownObjectCall* known, KnownAnswer answer) {
     CraneKnownCall* call = &known->call;
     Isolate* isolate = call->isolate;
     if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
@@ -26236,9 +26398,9 @@ int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) {
     std::optional<Context::BackupIncumbentScope> incumbent;
     if (known->incumbent && !known->incumbent->IsEmpty()) incumbent.emplace(known->incumbent->Get(isolate));
     TryCatch try_catch(isolate);
-    MaybeLocal<Value> result;
+    bool returned = false;
     bool callable = true;
-    const auto steps = [&] {
+    const auto steps = [&]() __attribute__((always_inline)) {
         // 10.1-10.2. Let X be ? Get(O, opName).
         Local<Value> operation;
         if (!object->Get(context, name).ToLocal(&operation)) return;
@@ -26248,7 +26410,8 @@ int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) {
             return;
         }
         // 10.5, 12. Call(X, O, jsArgs).
-        result = operation.As<Function>()->Call(isolate, context, object, 1, &argument);
+        Local<Value> result;
+        returned = operation.As<Function>()->Call(isolate, context, object, 1, &argument).ToLocal(&result) && readKnownAnswer(context, result, answer, &call->returned);
     };
     const IsolateData* record = isolateData(isolate);
     if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
@@ -26263,12 +26426,16 @@ int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) {
         call->site = nullptr;
         return 1;
     }
-    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) return 0;
+    if (V8_LIKELY(!try_catch.HasCaught() && returned)) return 0;
     if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
     call->thrown = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
     call->site = errorInfoAtThrowSite(isolate, context, try_catch);
     return 1;
 }
+
+int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) { return callKnownObject(known, KnownAnswer::kNone); }
+
+int32_t v8_Callback_CallKnownObjectFilter(CraneKnownObjectCall* known) { return callKnownObject(known, KnownAnswer::kInteger); }
 
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site
 /// (`errorInfoAtThrowSite`). Returns true iff `body` threw a catchable

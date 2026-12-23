@@ -1619,7 +1619,7 @@ fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_
     // reached it as a subject alone (Cached.keep_serial).
     cached.keep_serial = if (cached.invalidated) cached.keep_serial and subject_only else subject_only;
     cached.invalidated = true;
-    state.rules_moved = true;
+    state.known.rules_moved = true;
     // Its pseudo-elements' styles too: a rule like `.a::before`, or an
     // attr() in one, depends on its classes and attributes even when its own
     // style does not, and they would otherwise stay valid under a kept serial.
@@ -1822,9 +1822,9 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // still do, unless one names the attribute in its subject
     // (engine.styleAttributeNamed).
     const state = if (which == .style and relation == Relation{}) element_style.existingOf(element) else null;
-    const rules_moved = if (state) |known| known.rules_moved else true;
+    const rules_moved = if (state) |its| its.known.rules_moved else true;
     if (!invalidate(node, keepsSubtree(own) and !node.is_shadow_host)) return;
-    if (state) |known| known.rules_moved = rules_moved;
+    if (state) |its| its.known.rules_moved = rules_moved;
     if (by_sets and !invalidateDescendantsOnce(features, node, &change.sets)) return;
     if (!invalidateSiblings(node, relation)) return;
     handled(engine);
@@ -1984,16 +1984,23 @@ pub inline fn usedResourcesStale(document: *const NodeBase) bool {
 
 /// Whether the styles of the document whose own node is `document_base`, and whose engine is `engine`, take serials
 /// (attributeChanged says who counts them): a realm that has a counter keeps
-/// it, and the document's features remember that it was there.
+/// it for as long as it has its tab, and the document's features remember that
+/// it was there. A document may outlive that: a page that goes changes the
+/// state of its elements in its last steps, and script of another page may hold
+/// those of a frame that is gone.
 inline fn countsSerials(engine: *engine_mod.StyleEngine, document_base: *const NodeBase) bool {
     const features = if (engine.rare) |rare| rare.invalidation.features else null;
-    if (features) |known| if (known.serials_counted) {
-        if (audits and !realmCountsSerials(document_base)) invariant.fail(@src(), "a document's styles took serials, and its realm has no counter");
-        return true;
-    };
+    if (features) |known| if (known.serials_counted and hasTab(document_base)) return true;
     if (!realmCountsSerials(document_base)) return false;
     if (features) |known| known.serials_counted = true;
     return true;
+}
+
+/// Whether the document's realm is a Window's that has not ended: such a one
+/// has its tab at hand, any other is asked in full (runtime.TabScope.ofRealm).
+inline fn hasTab(document_base: *const NodeBase) bool {
+    const document = document_base.registeredInstance() orelse return false;
+    return document.ctx.tab_scope != null;
 }
 
 noinline fn realmCountsSerials(document_base: *const NodeBase) bool {
@@ -2013,6 +2020,7 @@ pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *en
     const record = comptime attribute_names.staticRecord(style_attribute);
     const alone = node.is_connected and !engine.resolving and engine.hasActiveSheets() and
         (if (engine.rare) |rare| if (rare.invalidation.features) |features| features.style_unnamed and features.serials_counted and !features.opaque_selector else false else false) and
+        hasTab(document_base) and
         !inUseShadowTreeOf(node, document_base);
     if (!alone) return attributeChanged(node, document_base, style_attribute, record, old, .unwritten);
     if (audits) {
@@ -2029,10 +2037,10 @@ pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *en
 /// asks).
 inline fn invalidateOwn(node: *NodeBase, document_base: *NodeBase, state: ?*element_style.ElementStyle) bool {
     layoutHears(node, document_base);
-    const known = state orelse return true;
-    const rules_moved = known.rules_moved;
-    defer known.rules_moved = rules_moved;
-    return invalidateState(node, known, !node.is_shadow_host);
+    const its = state orelse return true;
+    const rules_moved = its.known.rules_moved;
+    defer its.known.rules_moved = rules_moved;
+    return invalidateState(node, its, !node.is_shadow_host);
 }
 
 /// A change handled (StyleEngine.domChangeHandled).
@@ -2806,7 +2814,7 @@ fn markInserted(node: *NodeBase) bool {
         if (state.cached) |*cached| {
             cached.keep_serial = false;
             cached.invalidated = true;
-            state.rules_moved = true;
+            state.known.rules_moved = true;
             for (state.pseudo.items) |*p| p.cached.invalidated = true;
         }
         state.walk.subtree = true;
@@ -2897,10 +2905,15 @@ fn attributesAreArguments(numbers: *const Numbers, node: *NodeBase, data: elemen
             if (numbers.isArgument(.id, @backingInt(entry.value))) return true;
         }
     }
-    return false;
+    // The class that an SVG animation gives is no attribute's: by its text.
+    return if (data.hasAnimatedClass()) null else false;
 }
 
 fn attributesAreArgumentsByText(features: *const Features, data: element_data.View) bool {
+    if (data.hasAnimatedClass()) {
+        var classes: Tokens = .of(data.classValue());
+        while (classes.next()) |class| if (features.lookup(.class, class).in_has) return true;
+    }
     var index: usize = 0;
     while (data.attributeAt(index)) |attribute| : (index += 1) {
         if (attribute.namespace_uri != null) continue;

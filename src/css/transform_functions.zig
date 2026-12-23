@@ -31,13 +31,62 @@ pub const Kind = enum {
     perspective,
 
     fn parse(raw: []const u8) ?Kind {
+        if (std.mem.indexOfScalar(u8, raw, '\\') == null) return ofPlain(raw);
         inline for (@typeInfo(Kind).@"enum".field_names, @typeInfo(Kind).@"enum".field_values) |field_name, field_value| {
             if (tokens.nameEql(raw, field_name)) return @fromBackingInt(@intCast(field_value));
         }
         return null;
     }
 
-    fn arity(self: Kind) struct { min: usize, max: usize } {
+    /// The function named `name`, which has no escape in it.
+    pub fn ofPlain(name: []const u8) ?Kind {
+        var buffer: [longest]u8 = undefined;
+        if (name.len > buffer.len) return null;
+        return by_name.get(std.ascii.lowerString(&buffer, name));
+    }
+
+    const longest = "perspective".len;
+
+    /// By its name in lower case.
+    const by_name = blk: {
+        @setEvalBranchQuota(100_000);
+        const names = @typeInfo(Kind).@"enum".field_names;
+        var list: [names.len]struct { []const u8, Kind } = undefined;
+        for (&list, names) |*entry, name| {
+            std.debug.assert(name.len <= longest);
+            var lower: [name.len]u8 = undefined;
+            _ = std.ascii.lowerString(&lower, name);
+            const kept = lower;
+            entry.* = .{ &kept, @field(Kind, name) };
+        }
+        break :blk std.StaticStringMap(Kind).initComptime(list);
+    };
+
+    /// The argument at `index` that the number `value` with the unit `unit` is, as
+    /// `consume` makes it: a number, or one in px, % or deg. Null for another unit,
+    /// and for one that the grammar does not take there.
+    pub fn plainArgument(self: Kind, index: usize, value: f64, unit: []const u8) ?Number {
+        const kind = self.grammar(index).kind;
+        if (unit.len == 0) return switch (kind) {
+            .number, .number_percentage => Number.scalar(value),
+            // Transforms 1 section 7: 0 is an angle and a length without its unit.
+            .angle => if (value == 0) .{ .literal = .{ .value = 0, .unit = .deg } } else null,
+            else => if (value == 0) .{ .literal = .{ .value = value, .unit = .px } } else null,
+        };
+        if (unit.len == 1 and unit[0] == '%') return switch (kind) {
+            .number_percentage => Number.scalar(value / 100),
+            .length_percentage => Number.percent(value),
+            else => null,
+        };
+        if (unit.len == 2 and unit[0] == 'p' and unit[1] == 'x') return switch (kind) {
+            .length, .length_percentage => if (value < self.grammar(index).minimum) null else .{ .literal = .{ .value = value, .unit = .px } },
+            else => null,
+        };
+        if (kind == .angle and std.mem.eql(u8, unit, "deg")) return .{ .literal = .{ .value = value, .unit = .deg } };
+        return null;
+    }
+
+    pub fn arity(self: Kind) struct { min: usize, max: usize } {
         return switch (self) {
             .matrix => .{ .min = 6, .max = 6 },
             .matrix3d => .{ .min = 16, .max = 16 },
@@ -81,10 +130,8 @@ pub const Function = struct {
         errdefer allocator.free(arguments);
         var count: usize = 0;
         errdefer for (arguments[0..count]) |argument| argument.unref();
-        var argument_context = context;
-        argument_context.percentage_basis = null;
         for (self.arguments, arguments) |argument, *destination| {
-            destination.* = try argument.compute(allocator, argument_context);
+            destination.* = try computeArgument(argument, allocator, context);
             count += 1;
         }
         return .{ .allocator = allocator, .kind = self.kind, .arguments = arguments, .computed = true };
@@ -115,6 +162,14 @@ pub const Function = struct {
         try out.append(allocator, ')');
     }
 };
+
+/// `argument` computed as an argument of one of these: a percentage stays one.
+pub fn computeArgument(argument: Number, allocator: Allocator, context: math.Context) Allocator.Error!Number {
+    if (argument == .literal and context.percentage_basis == null) return argument.compute(allocator, context);
+    var own = context;
+    own.percentage_basis = null;
+    return argument.compute(allocator, own);
+}
 
 /// Consume one complete function. Failure leaves the stream unchanged;
 /// success leaves following transform functions for the containing grammar.

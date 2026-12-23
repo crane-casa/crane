@@ -62,6 +62,8 @@ fn collect(tree: *const Tree, arena: Allocator, index: Index, is_root: bool, flo
         return;
     }
     try flow.append(arena, index);
+    // What a box skips is not painted, nor hit (CSS Contain 2 4).
+    if (box.style.content_visibility_hidden) return;
     var it = tree.children(index);
     while (it.next()) |child| try collect(tree, arena, child, false, flow, layers);
 }

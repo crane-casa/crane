@@ -1724,16 +1724,22 @@ pub const Rect = extern struct {
 /// What a size read of a box answers (`boxSize`; GitHub #585): its border
 /// box's size, which offsetWidth and offsetHeight read, and its client box
 /// (`BoxMetrics.client`), which clientTop, clientLeft, clientWidth and
-/// clientHeight read - no position, no offsetParent, no scroll extent. And its
-/// content box, which an img's width and height and a ResizeObserver read.
+/// clientHeight read - no position, no offsetParent, no scroll extent.
 pub const BoxSize = extern struct {
     offset: Size,
     client: Rect,
-    /// The content box: `x` and `y` are its place in the padding box, the used
-    /// left and top padding. The box's own for the root and the body too, whose
-    /// `client` may be the viewport's; all zero for a non-replaced inline box
-    /// (GitHub #875).
+};
+
+/// A box's content box beside its border box's size (`contentBox`; GitHub
+/// #875): what an img's width and height and a ResizeObserver read.
+pub const ContentBox = extern struct {
+    /// `x` and `y` are its place in the padding box, the used left and top
+    /// padding. The box's own for the root and the body too, whose client box
+    /// (`BoxMetrics.client`) may be the viewport's; all zero for a non-replaced
+    /// inline box.
     content: Rect,
+    /// `BoxSize.offset`.
+    offset: Size,
     /// A non-replaced inline box: it has an `offset` size, and no content box
     /// (`BoxFlags.inline_box`).
     inline_box: bool,
@@ -1943,6 +1949,11 @@ pub const LayoutStyle = extern struct {
     /// matches :open (its picker shows its options).
     base_select: bool = false,
     picker_open: bool = false,
+    /// An HTML details element: its first summary child is laid out first, and the rest in a block of their own (the two slots of
+    /// its shadow tree, HTML 15.5.5). `details_open` while it has its `open` attribute: without it that block skips its contents,
+    /// as `content-visibility: hidden` does.
+    details: bool = false,
+    details_open: bool = false,
     /// Any containment is active on the box (CSS Contain 2 2: layout, paint,
     /// style, size or inline-size - from `contain`, `content-visibility` or
     /// `container-type`). An `html` or `body` box with one keeps the body's
@@ -2075,9 +2086,11 @@ pub const LayoutSource = extern struct {
     /// The renderer has made the boxes of the open pass and goes on to place
     /// them: it reads no more computed styles, but a generated text's. Crane
     /// counts what a pass did before it as the style recalculation of the
-    /// script that waits for the pass (Long Animation Frames 3.2.3), as Blink
-    /// counts its layout tree's update (Document::UpdateStyleAndLayoutTree).
-    /// Optional: a renderer that does not say so leaves its whole pass counted.
+    /// script that waits for the pass, and what it does from here to `endPass`
+    /// as its layout (Long Animation Frames 3.2.3), as Blink counts its layout
+    /// tree's update (Document::UpdateStyleAndLayoutTree) and its layout
+    /// (LocalFrameView::PerformLayout). Optional: a renderer that does not say
+    /// so has its whole pass counted as style.
     boxesMade: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) void = null,
     /// Whether any value a layout reads of `node` - what `style` answers
     /// for it, which pseudo-element boxes `children` lists for it, what
@@ -2245,6 +2258,17 @@ pub inline fn layoutBox(browser: *BrowserPlatform, document: LayoutNode, node: L
 pub inline fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?BoxSize {
     comptime gate(.layout, "boxSize");
     return impl.boxSize(browser, document, node);
+}
+
+/// The node's box's content box (GitHub #875), where a percentage of its
+/// padding is resolved against what only the renderer knows. An operation of
+/// its own: a loop of offsetWidth reads pays nothing for it. Blink's
+/// LayoutReplaced and ResizeObserver read PhysicalContentBoxRect and
+/// ContentSize, WebKit's contentBoxRect, Gecko's nsIFrame::GetContentRect.
+/// Null: no layout box.
+pub inline fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?ContentBox {
+    comptime gate(.layout, "contentBox");
+    return impl.contentBox(browser, document, node);
 }
 
 /// getClientRects (CSSOM View 6): the border box of each of the node's box

@@ -123,15 +123,20 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
 
 /// The node's sizes (protocol 6.9 boxSize; GitHub #585): what `metrics`
 /// answers for offset width and height - the border box's - and its client
-/// box, with nothing else `metrics` reads - and its content box, placed in its
-/// padding box.
+/// box, with nothing else `metrics` reads.
 pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
+    const box = tree.get(index);
+    return .{ .offset = .{ .width = box.width, .height = box.height }, .client = clientBox(tree, frame, index) };
+}
+
+/// The node's content box, placed in its padding box, and its border box's size
+/// (protocol 6.9 contentBox; GitHub #875).
+pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
     const box = tree.get(index);
     const inline_box = isInline(box);
     return .{
-        .offset = .{ .width = box.width, .height = box.height },
-        .client = clientBox(tree, frame, index),
         .content = if (inline_box) .{} else contentBox(box),
+        .offset = .{ .width = box.width, .height = box.height },
         .inline_box = inline_box,
     };
 }
@@ -388,6 +393,15 @@ const nowhere: Reach = .{ nothing, nothing };
 pub fn extent(tree: *Tree, index: Index) Reach {
     const box = tree.get(index);
     if (box.flags.overflow_valid) return .{ box.extent_right, box.extent_bottom };
+    if (box.style.content_visibility_hidden) {
+        // Paint containment: what is skipped is drawn nowhere (CSS Contain 2 3.4, 4).
+        box.extent_right, box.extent_bottom = nowhere;
+        if (tree.has_rtl) tree.lefts.items[index] = no_left;
+        box.flat_reaches = false;
+        box.flags.overflow_valid = true;
+        box.flags.escapes = false;
+        return nowhere;
+    }
     var max_right, var max_bottom = nowhere;
     // Those of the children with no area (`flatReach`).
     var flat_right, var flat_bottom = nowhere;
@@ -397,7 +411,7 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     // Line boxes are in this box itself, not in an anonymous one.
     var holds_lines = false;
     // The root's is the initial containing block's.
-    const contains = box.style.position != .static or box.parent == box_tree.none;
+    const contains = box.holdsPositioned() or box.parent == box_tree.none;
     var escapes = false;
     const child_x, const child_y = childOrigin(box);
     var child = box.first_child;

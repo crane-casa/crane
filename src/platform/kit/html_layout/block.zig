@@ -371,6 +371,8 @@ pub fn establishesBfc(tree: *const Tree, box: *const Box) bool {
     const style = box.style;
     if (style.display.inner != .flow) return true;
     if (style.display.box == .internal) return true;
+    // Layout containment (CSS Contain 2 3.3, 4).
+    if (style.content_visibility_hidden) return true;
     if (style.overflow_x != .visible and style.overflow_x != .clip) return true;
     if (style.overflow_y != .visible and style.overflow_y != .clip) return true;
     if (box.kind == .anonymous_block) return false;
@@ -1065,7 +1067,7 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
         var at = tree.get(index).parent;
         while (at != box_tree.none) : (at = tree.get(at).parent) {
             const a = tree.get(at);
-            if (a.style.position != .static and (a.kind != .inline_box)) {
+            if (a.holdsPositioned() and (a.kind != .inline_box)) {
                 const ax, const ay = tree.absolute(at);
                 const a_border = a.border();
                 cb_x = ax + a_border[left];

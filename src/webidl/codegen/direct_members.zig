@@ -18,6 +18,9 @@
 //!                                                                  `sequence<DOMString>`, which the member writes
 //!     fn (node: *NodeBase, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, flag: bool) void
 //!                                                                  addEventListener and removeEventListener
+//!     fn (target: *runtime.Instance, event: *runtime.Instance) error{AskGeneric}!bool
+//!                                                                  dispatchEvent, which runs script, in the bracket of
+//!                                                                  the generic callback (`dispatches`)
 //!
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first; and for a
 //! mixin of several of those, `object: *const runtime.Instance`.
@@ -59,6 +62,7 @@
 //!
 //! and, for an interface whose objects are no nodes, `state: *State` first, its generated State:
 //!
+//!     fn (state: *State, node: *NodeBase) error{AskGeneric}!void                  `direct_set_<attribute>`, of a `Node`
 //!     fn (state: *State, texts: *const dom.CallTexts) error{AskGeneric}!void      any number of `DOMString`s, of which the call
 //!                                                                                 has one to eight
 //!     fn (state: *State, text: *dom.CallText, other: *dom.CallText) error{AskGeneric}!bool        two of them
@@ -235,6 +239,7 @@ pub const entries = [_]Entry{
     .{ .definer = "AbortSignal", .member = "aborted" },
     .{ .definer = "EventTarget", .member = "addEventListener" },
     .{ .definer = "EventTarget", .member = "removeEventListener" },
+    .{ .definer = "EventTarget", .member = "dispatchEvent" },
     .{ .definer = "Event", .member = "type" },
     .{ .definer = "Event", .member = "target" },
     .{ .definer = "Event", .member = "srcElement" },
@@ -250,6 +255,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Event", .member = "preventDefault" },
 } ++
     // The nodes and the words of what a page observes and walks.
+    [_]Entry{.{ .definer = "TreeWalker", .member = "currentNode", .setter = true }} ++
     of("MutationRecord", &.{ "type", "target" }) ++
     of("TreeWalker", &.{ "root", "currentNode", "parentNode", "firstChild", "lastChild", "previousSibling", "nextSibling", "previousNode", "nextNode" }) ++
     of("NodeIterator", &.{ "root", "referenceNode", "pointerBeforeReferenceNode", "nextNode", "previousNode" }) ++
@@ -422,12 +428,12 @@ pub fn setterRefusal(attr: types.Attribute) ?[]const u8 {
     if (setterStepsRefusal(attr)) |refused| return refused;
     // Of a nullable one the direct path takes a String too: null and undefined are the generic callback's.
     for (setter_types) |name| if (std.mem.eql(u8, attr.idlType.type, name)) return null;
-    return "its value is not a `DOMString` or a `boolean`";
+    return "its value is not a `DOMString`, a `boolean` or a `Node`";
 }
 
-/// The types of the attributes whose setter is a direct member: a String's, a boolean's, and `hidden`'s, a union by the name
-/// argument_unions.zig gives it, of which the member is given the boolean that most of its writes are.
-const setter_types = [_][]const u8{ "DOMString", "boolean", "BooleanOrUnrestrictedDoubleOrDOMString" };
+/// The types of the attributes whose setter is a direct member: a String's, a boolean's, a node's, and `hidden`'s, a union by
+/// the name argument_unions.zig gives it, of which the member is given the boolean that most of its writes are.
+const setter_types = [_][]const u8{ "DOMString", "boolean", "Node", "BooleanOrUnrestrictedDoubleOrDOMString" };
 
 /// `setterRefusal` on account of its steps, whatever its type.
 pub fn setterStepsRefusal(attr: types.Attribute) ?[]const u8 {
@@ -447,6 +453,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (refusedAttribute(op.extAttrs) != null) return "its extended attribute asks for a step the direct path does not run";
     // A second one, optional, after a string: the member's is the call that leaves it out.
     const one_more = op.arguments.len == 2 and op.arguments[1].optional and !op.arguments[1].variadic;
+    if (dispatches(op)) return null;
     if (op.arguments.len == 1 or one_more) {
         const argument = op.arguments[0];
         const plain = !argument.idlType.nullable and argument.extAttrs.len == 0;
@@ -467,6 +474,15 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (listOfTexts(op.idlType)) return if (op.arguments.len == 0) null else "its result is a list and it takes an argument";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
     return "its result is not a boolean, a string, a list of strings, a node, a NodeList, an HTMLCollection or nothing";
+}
+
+/// Whether `op` is EventTarget's `boolean dispatchEvent(Event event)` (DOM 2.7). The one direct member that runs script: the
+/// binding calls it in the bracket the generic callback runs in, and it is given the two objects the call is of.
+fn dispatches(op: types.Operation) bool {
+    if (op.arguments.len != 1 or !std.mem.eql(u8, op.name orelse return false, "dispatchEvent")) return false;
+    const event = op.arguments[0];
+    return !event.optional and !event.variadic and !event.idlType.nullable and std.mem.eql(u8, event.idlType.type, "Event") and
+        std.mem.eql(u8, op.idlType.type, "boolean");
 }
 
 /// Whether a string type, whose argument a direct member is given where it is a String: a USVString's and a ByteString's where it is ASCII

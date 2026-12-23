@@ -66,6 +66,8 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const runtime = @import("runtime");
+const infra = @import("infra");
+const invariant = @import("invariant");
 const attribute_names = @import("attribute_names.zig");
 const element_name = @import("element_name.zig");
 const PlaceTable = @import("place_table.zig").PlaceTable;
@@ -100,8 +102,9 @@ pub const ValueId = enum(u32) {
     pub const none: ValueId = @fromBackingInt(std.math.maxInt(u32));
 
     /// Whether it names a record: neither the empty value nor an unwritten
-    /// one does, whose index bits are 0 (a record's are its slot + 1).
-    inline fn hasRecord(self: ValueId) bool {
+    /// one does, whose index bits are 0 (a record's are its slot + 1). One
+    /// question for the two.
+    pub inline fn hasRecord(self: ValueId) bool {
         return @backingInt(self) & index_mask != 0;
     }
 
@@ -414,6 +417,12 @@ pub const Table = struct {
     /// page churns (style, data-*, aria writes, freed at once past the
     /// ring's per-record cap) leave every selector's ids valid.
     operand_frees: u64 = 0,
+    /// The classes that SVG animations give elements (SVG Animations 2 2.6),
+    /// each by the address of its element's data (dom.element_data), which
+    /// does not move: what selectors match there in the place of the class
+    /// attribute (GitHub #140). An entry goes with its element, or before.
+    animated_classes: std.AutoHashMapUnmanaged(usize, ValueId) = .empty,
+    animated_guard: infra.tombstones.TombstoneGuard = .{},
     /// Measurements: the passes class reads made over class values' bytes
     /// (a split, or a byte compare), and the ClassNames alive and their
     /// bytes.
@@ -546,6 +555,34 @@ pub const Table = struct {
         return .{ .allocator = allocator };
     }
 
+    /// The class that selectors match on the element whose data (dom.
+    /// element_data) is at `data`: `value` from now on, which an SVG animation
+    /// gives. The table keeps a reference of its own, and lets go of the one
+    /// it kept for the element before.
+    pub fn animateClass(self: *Table, data: usize, value: ValueId) error{OutOfMemory}!void {
+        const found = self.animated_classes.getPtr(data) orelse added: {
+            self.animated_guard.beforeInsert(&self.animated_classes);
+            const entry = try self.animated_classes.getOrPutValue(self.allocator, data, .empty);
+            break :added entry.value_ptr;
+        };
+        const before = found.*;
+        found.* = value;
+        self.retain(value);
+        self.release(before);
+    }
+
+    /// The class that `animateClass` gave the element whose data is at `data`.
+    pub fn animatedClass(self: *const Table, data: usize) ValueId {
+        return self.animated_classes.get(data) orelse invariant.fail(@src(), "an element's list says that its class is animated, and the table has none for it");
+    }
+
+    /// The element whose data is at `data` has its attribute's class again, or goes.
+    pub fn stopAnimatingClass(self: *Table, data: usize) void {
+        const entry = self.animated_classes.fetchRemove(data) orelse invariant.fail(@src(), "an element's animated class ends that never began");
+        self.animated_guard.noteRemoval(&self.animated_classes);
+        self.release(entry.value);
+    }
+
     /// A block of `bytes` was made: the Browser's DOM memory has it.
     inline fn noteMade(self: *Table, bytes: usize) void {
         if (self.memory) |memory| memory.add(runtime.gc.ExternalMemory.blockBytes(bytes));
@@ -564,6 +601,7 @@ pub const Table = struct {
         // Every record is gone: the lists' references with them.
         for (self.class_names.items) |names| if (names) |n| destroyClassNames(self.allocator, n);
         self.class_names.deinit(self.allocator);
+        self.animated_classes.deinit(self.allocator);
         self.operand_slots.deinit(self.allocator);
         self.style_lookups.deinit(self.allocator);
         self.records.deinit(self.allocator);
@@ -1204,6 +1242,13 @@ pub fn classTable(scope: *runtime.BrowserScope) ?*Table {
     const table = scope.existingTable(.attribute_values, Table) orelse return null;
     element_name.checkOwnerThread(scope);
     return table;
+}
+
+/// The element whose data is at `data` has its attribute's class again, or
+/// goes. After the scope's tables ended it touches nothing.
+pub fn stopAnimatingClass(scope: *runtime.BrowserScope, data: usize) void {
+    const table = classTable(scope) orelse return;
+    table.stopAnimatingClass(data);
 }
 
 /// `id`'s bytes in `table` ("" for .empty; any other id needs the table its

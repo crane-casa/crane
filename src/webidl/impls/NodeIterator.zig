@@ -467,18 +467,15 @@ fn traverse(instance: *runtime.Instance, comptime direction: Direction) ImplErro
             },
         }
         // Step 3.3's node is the original candidate, even if removal retargets
-        // the candidate tuple. Gecko holds its testNode across filtering too.
+        // the candidate tuple. Gecko holds its testNode across filtering too:
+        // the filter runs script, and so may the conversion of what it
+        // answers. A counted reference (refcount design 1.2: a stack frame
+        // across a step that can run script), as WebKit's traversals' locals
+        // are `RefPtr<Node>`s.
         const node = internal.candidate orelse return null;
-        const held: ?engine.Owned = if (internal.filter != null)
-            engine.retainValue(node.ctx, .{ .instance = node }) catch |err| return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                error.ExceptionPending => error.ExceptionPending,
-                else => error.InvalidStateError,
-            }
-        else
-            null;
-        // Covers callback AND return-value conversion, which can run JS/GC.
-        defer if (held) |value| value.release();
+        var held: dom_module.node_holds.RefHold = .{};
+        held.set(node);
+        defer held.release();
         // Step 3.4: filter. The candidate edge is cleared even when it throws.
         const result = try filterNode(instance, node);
         if (result == NodeFilter.FILTER_ACCEPT) {
@@ -519,15 +516,9 @@ fn filterNode(instance: *runtime.Instance, node: *runtime.Instance) ImplError!u1
         return NodeFilter.FILTER_ACCEPT;
     }
 
-    // Step 5: Set traverser's active flag
+    // Step 5: Set traverser's active flag. The traversal holds `node` across
+    // the call, which runs script (`traverse`).
     internal.active_flag = true;
-
-    // The traversal holds `node` across the call, which runs script (refcount
-    // design 1.2: a stack frame across a step that can run script; WebKit's
-    // traversals keep `RefPtr<Node>` locals). SHADOW MODE: counted only.
-    var held: dom_module.node_holds.RefHold = .{};
-    held.set(node);
-    defer held.release();
 
     // Step 6: Let result be the return value of call a user object's operation
     // with filter's callback, "acceptNode", and « node ».

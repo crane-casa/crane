@@ -117,6 +117,19 @@ pub noinline fn indexed(comptime Interface: type, comptime Definer: type, compti
     return .answered;
 }
 
+/// `list_arrays.Nodes.wrappers` for a holder that is an isolated world's wrapper: where that world's wrappers of the items are.
+pub noinline fn wrappersOf(comptime Interface: type, comptime Definer: type, comptime read: anytype, info: *const ffi.PropertyCallbackInfo, from: u32, places: []*const anyopaque) u32 {
+    const link = layout.holderPlatformLink(layout.isolateOfProperty(info), info);
+    const list = stateOfHolder(Interface, link) catch return 0;
+    for (places, from..) |*place, index| {
+        const item = (direct_members.askIndexed(.auto, Definer, read, list, @intCast(index)) catch null) orelse return @intCast(index - from);
+        const wrapper = wrapperBeside(link, instanceOf(item)) orelse return @intCast(index - from);
+        if (!layout.hasWrapper(wrapper)) return @intCast(index - from);
+        place.* = wrapper;
+    }
+    return @intCast(places.len);
+}
+
 /// `named_members.answer` for a holder that is an isolated world's wrapper, of a name whose value is an object.
 pub noinline fn named(comptime Interface: type, comptime Definer: type, comptime read: anytype, comptime whole: named_members.Whole, name: *const ffi.Name, info: *const ffi.PropertyCallbackInfo) named_members.Named {
     const isolate = layout.isolateOfProperty(info);

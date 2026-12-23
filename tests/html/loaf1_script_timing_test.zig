@@ -17,6 +17,7 @@ const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
+const platform = @import("platform");
 const browser_mod = @import("browser");
 const loop_settle = @import("loop_settle.zig");
 
@@ -60,6 +61,16 @@ fn loadPage(browser: *browser_mod.Browser, body: []const u8) !void {
 fn run(browser: *browser_mod.Browser, source: []const u8) !void {
     _ = try browser.evaluateScript(source);
     while (!try truthy(browser, "done")) try loop_settle.settle(browser);
+}
+
+/// Settles until `source` holds: a page that comes to rest without it fails.
+fn settleUntil(browser: *browser_mod.Browser, source: []const u8) !void {
+    for (0..100) |_| {
+        if (try truthy(browser, source)) return;
+        try loop_settle.settle(browser);
+    }
+    std.debug.print("never came: {s}\n", .{source});
+    return error.NeverCame;
 }
 
 /// The frames completed since `before`, newest last.
@@ -301,6 +312,56 @@ test "the style update a geometry read in a timer handler forces is its forced s
     try testing.expectEqualStrings("restyle", script.attribution.source_function_name);
     try testing.expect(script.forced_style_duration_ms > 0);
     try testing.expect(script.forced_style_duration_ms + script.forced_layout_duration_ms <= spanMs(script));
+}
+
+const listed_page = "<div id=list></div><div id=after>after</div><script>list.innerHTML = '<p>a row of text</p>'.repeat(200);</script>";
+
+test "the layout a geometry read in a timer handler forces is its forced layout duration, beside its forced style duration (GitHub #857)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    defer browser.deinit();
+    try loadPage(browser, listed_page);
+    const document = try platformObject(browser, "document");
+    const before = dom.frame_timing.completedFrames(document).len;
+
+    try run(browser,
+        \\setTimeout(function relayout() {
+        \\  for (let i = 0; i < 20; i++) {
+        \\    list.style.width = (100 + i) + "px";
+        \\    void after.offsetTop;
+        \\  }
+        \\  busy(60);
+        \\  done = true;
+        \\}, 0);
+    );
+    const script = try onlyScript(document, before, .user_callback);
+    try testing.expectEqualStrings("relayout", script.attribution.source_function_name);
+    try testing.expect(script.forced_layout_duration_ms > 0);
+    try testing.expect(script.forced_style_duration_ms > 0);
+    // No time is counted twice.
+    try testing.expect(script.forced_style_duration_ms + script.forced_layout_duration_ms <= spanMs(script));
+}
+
+test "a layout the rendering update makes is the frame's layout duration, and no script's (GitHub #857)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
+    defer browser.deinit();
+    // The observer's sizes are read in each rendering update (HTML 8.1.7.3
+    // step 16), by no script. The handler asks for one.
+    try loadPage(browser, listed_page ++ "<script>globalThis.sizes = 0; new ResizeObserver(() => { sizes++; }).observe(list);</script>");
+    const document = try platformObject(browser, "document");
+    try settleUntil(browser, "sizes === 1");
+    const before = dom.frame_timing.completedFrames(document).len;
+
+    try run(browser, "setTimeout(function change() { list.style.width = '123px'; requestAnimationFrame(() => {}); busy(60); done = true; }, 0);");
+    try settleUntil(browser, "sizes === 2");
+    for (framesSince(document, before)) |frame| for (frame.scripts) |script| {
+        if (!std.mem.eql(u8, script.attribution.source_function_name, "change")) continue;
+        try testing.expectEqual(@as(f64, 0), script.forced_layout_duration_ms);
+        try testing.expect(frame.layout_duration_ms > 0);
+        return;
+    };
+    return error.NoScript;
 }
 
 test "a script nested in a long script is not an entry point of its own" {

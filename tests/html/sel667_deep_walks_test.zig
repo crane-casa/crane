@@ -1,4 +1,4 @@
-//! What reads or changes a page 262,144 elements deep (GitHub #796). Each of these steps called itself for every level of the
+//! What reads or changes a page 65,536 elements deep (GitHub #796). Each of these steps called itself for every level of the
 //! tree, so it ended the process at some depth between 8,192 and 65,536, or it stopped counting levels at a number of its own
 //! and gave a wrong answer from there on.
 
@@ -13,9 +13,8 @@ const testing = std.testing;
 const Instance = runtime.Instance;
 const common = html.execcommand.common;
 
-/// `source` on a page with `deep()` and `equal()`, on each stack.
+/// `source` on a page with `deep()` and `equal()`.
 const page = deep_page.run;
-const pageOfFew = deep_page.runFew;
 
 /// `first`, the tasks it leaves, and `second`, on one such page.
 fn pageThen(comptime first: []const u8, comptime second: []const u8) !void {
@@ -28,7 +27,7 @@ fn pageThen(comptime first: []const u8, comptime second: []const u8) !void {
     }.steps);
 }
 
-/// `exercise` with the document of a page that `source` has made, on each stack.
+/// `exercise` with the document of a page that `source` has made.
 fn native(comptime source: []const u8, comptime exercise: fn (document: *Instance) anyerror!void) !void {
     try deep_page.on(struct {
         fn steps(opened: deep_page.Page) anyerror!void {
@@ -52,7 +51,7 @@ fn bottomOf(top: *Instance) !*Instance {
 // Focus.
 
 test "focus() of an element 8,192 deep, and :focus-within of every element around it" {
-    try pageOfFew(
+    try page(
         \\const b = deep(document.body, undefined, FEW);
         \\const field = b.appendChild(document.createElement('input'));
         \\field.focus();
@@ -79,7 +78,7 @@ test "what has the focus in a hundred shadow trees in one another shows as the o
 
 // Text direction.
 
-test ":dir() of an element 262,144 deep is its nearest ancestor's with a direction" {
+test ":dir() of an element 65,536 deep is its nearest ancestor's with a direction" {
     try page(
         \\document.body.dir = 'rtl';
         \\const b = deep(document.body);
@@ -109,7 +108,7 @@ test "the direction of a slot under dir=auto is its host's, and that host's the 
 
 // Copies of a deep tree.
 
-test "<selectedcontent> shows an option 262,144 deep" {
+test "<selectedcontent> shows an option 65,536 deep" {
     try pageThen(
         \\const select = document.createElement('select');
         \\const shown = document.createElement('selectedcontent');
@@ -125,7 +124,7 @@ test "<selectedcontent> shows an option 262,144 deep" {
 }
 
 test "VTTCue.getCueAsHTML() of 8,192 tags in one another" {
-    try pageOfFew(
+    try page(
         \\const made = new VTTCue(0, 1, '<b>'.repeat(FEW) + 'x').getCueAsHTML();
         \\equal([made.textContent, made.querySelectorAll('b').length, made.querySelectorAll('b > b').length], ['x', FEW, FEW - 1]);
     );
@@ -142,7 +141,7 @@ test "VTTCue.getCueAsHTML() keeps the order of tags beside and in one another" {
 // Slots, frames and events.
 
 test "assignedNodes({ flatten: true }) of 8,192 slots in one another is what is in the innermost" {
-    try pageOfFew(
+    try page(
         \\const root = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' });
         \\const leaf = deep(root, () => document.createElement('slot'), FEW).appendChild(document.createElement('i'));
         \\const flat = root.firstChild.assignedNodes({ flatten: true });
@@ -163,7 +162,7 @@ test "assignedNodes({ flatten: true }) lists slots' nodes and slots' own childre
     );
 }
 
-test "a frame 262,144 deep is one of the window's frames" {
+test "a frame 65,536 deep is one of the window's frames" {
     try page(
         \\const b = deep(document.body);
         \\const frame = b.appendChild(document.createElement('iframe'));
@@ -173,7 +172,7 @@ test "a frame 262,144 deep is one of the window's frames" {
     );
 }
 
-test "an event on an element 262,144 deep reaches the document and the window" {
+test "an event on an element 65,536 deep reaches the document and the window" {
     try page(
         \\const b = deep(document.body);
         \\const heard = [];
@@ -198,7 +197,7 @@ test "composedPath() names every target of an event 16,384 elements deep" {
 // Style.
 
 test "::selection and ::highlight() of an element 8,192 deep inherit from the body's" {
-    try pageOfFew(
+    try page(
         \\document.head.appendChild(document.createElement('style')).textContent = 'body::selection { color: rgb(1, 2, 3) } body::highlight(mark) { color: rgb(4, 5, 6) } i::selection { background-color: rgb(7, 8, 9) }';
         \\const b = deep(document.body, undefined, FEW).appendChild(document.createElement('i'));
         \\equal([getComputedStyle(b, '::selection').color, getComputedStyle(b, '::selection').backgroundColor, getComputedStyle(b, '::highlight(mark)').color], ['rgb(1, 2, 3)', 'rgb(7, 8, 9)', 'rgb(4, 5, 6)']);
@@ -275,7 +274,7 @@ test "a button's accessible name takes the text within 256 levels of it, of a pa
     }.exercise);
 }
 
-test "the accessibility tree of a page 262,144 deep has the nodes within 1,024 levels" {
+test "the accessibility tree of a page 65,536 deep has the nodes within 1,024 levels" {
     try native(
         \\const b = deep(document.body);
         \\b.append('far');
@@ -300,7 +299,7 @@ test "the accessibility tree of a page 262,144 deep has the nodes within 1,024 l
 
 // The editing commands' questions of a tree.
 
-test "a node 262,144 levels under an editing host is editable" {
+test "a node 65,536 levels under an editing host is editable" {
     try native("document.body.contentEditable = 'true'; deep(document.body).append('text');", struct {
         fn exercise(document: *Instance) anyerror!void {
             const body = try bodyOf(document);

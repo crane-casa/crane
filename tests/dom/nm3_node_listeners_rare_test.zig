@@ -182,13 +182,13 @@ test "the list keeps its listeners while the rare block and its own block grow a
     const base = baseOf(div);
 
     try dom.event_handlers.setRaw(div, "click", raw("1"));
-    const rare_block = base.rare.block;
+    const rare_block = base.rare.block();
     const first_list = base.eventListeners().header;
 
     // Other rare fields: the rare block grows past its one slot and moves
     // (16 -> 32 bytes at the second field, 32 -> 64 at the fourth).
     try base.setStaticNodeName("EMBED");
-    try testing.expect(base.rare.block != rare_block);
+    try testing.expect(base.rare.block() != rare_block);
     try testing.expectEqual(@as(usize, 32), base.rare.blockBytes());
     try rare_data.putBytes(base.rareContext(), &base.rare, .nonce, "n");
     try rare_data.putBytes(base.rareContext(), &base.rare, .is_value, "v");

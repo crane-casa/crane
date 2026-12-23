@@ -736,15 +736,15 @@ fn dimensionAttribute(instance: *runtime.Instance, name: []const u8) ?u32 {
 /// Blink's HTMLImageElement::LayoutBoxWidth (PhysicalContentBoxRect), WebKit's
 /// HTMLImageElement::width (contentBoxRect) and Gecko's
 /// nsGenericHTMLElement::GetWidthHeightForImage (GetContentRect) read it. The
-/// platform's renderer gives it (boxSize, docs/platform-protocol.md 6.9) -
+/// platform's renderer gives it (contentBox, docs/platform-protocol.md 6.9) -
 /// Crane never computes a box itself (D3, the user 2026-11-09 22:21 UTC).
 /// HTML's width and height return it only when the image is being rendered;
 /// null when it is not - or with no layout at all. Read through
 /// html.layout_reads, as every geometry read: from the first one on the
 /// layout is told what the page changes (GitHub #862).
 fn renderedSize(instance: *runtime.Instance) ?struct { u32, u32 } {
-    const size = @import("html").layout_reads.boxSize(instance) orelse return null;
-    return .{ roundedCss(size.content.width), roundedCss(size.content.height) };
+    const box = @import("html").layout_reads.contentBox(instance) orelse return null;
+    return .{ roundedCss(box.content.width), roundedCss(box.content.height) };
 }
 
 fn roundedCss(value: f64) u32 {

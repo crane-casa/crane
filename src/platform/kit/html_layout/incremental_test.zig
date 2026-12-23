@@ -141,6 +141,13 @@ pub const Fixture = struct {
             whole.setSource(self.tree.source());
         }
         const fresh = whole.ensure(TestTree.document) orelse return error.NoLayout;
+        if (self.doc().tree.lays_out_skipped) {
+            // What is skipped has boxes too, once one was asked for.
+            fresh.tree.lays_out_skipped = true;
+            fresh.revision = null;
+            fresh.clean = false;
+            _ = whole.ensure(TestTree.document) orelse return error.NoLayout;
+        }
         var message: [512]u8 = undefined;
         if (verify.differs(&self.doc().tree, &fresh.tree, &message)) |difference| {
             self.dump(TestTree.document.id, 0);
@@ -515,6 +522,52 @@ test "a removed node freed by the read: its boxes still go - by the id kept, or 
     try f.expectWhole();
     try testing.expectEqual(@as(f64, 0), (try f.rect(c)).y);
     try testing.expectEqual(full, f.layout.full_passes);
+}
+
+test "a details element's first summary removed with no box leaves its place to the next summary, and the last one's to the user agent's line (GitHub #713)" {
+    for ([_]bool{ false, true }) |freed| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = test_tree.block();
+        style.line_height = .{ .kind = .length, .value = 18 };
+        style.details = true;
+        const details = try f.tree.element(body, "details", style);
+        const hidden = try f.tree.element(details, "summary", test_tree.none());
+        const next = try f.tree.element(details, "summary", sized(test_tree.block(), null, 7));
+        const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+        try f.start();
+        const full = f.layout.full_passes;
+        // Closed: nothing but the first summary has a box, and it has none.
+        try testing.expectEqual(@as(f64, 0), (try f.rect(after)).y);
+        f.tree.remove(hidden);
+        if (freed) f.tree.free(hidden);
+        f.removed(details, hidden);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 7), (try f.rect(next)).height);
+        try testing.expectEqual(@as(f64, 7), (try f.rect(after)).y);
+        // The other one hidden, then removed. It was display: contents once, in
+        // the body: that is not where it is missed.
+        f.tree.remove(next);
+        f.removed(details, next);
+        f.tree.at(next).style = test_tree.contents();
+        try f.tree.insertBefore(body, next, after);
+        f.inserted(body, next);
+        try f.expectWhole();
+        f.tree.remove(next);
+        f.removed(body, next);
+        f.tree.at(next).style = test_tree.none();
+        try f.tree.insertBefore(details, next, 0);
+        f.inserted(details, next);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 0), (try f.rect(after)).y);
+        f.tree.remove(next);
+        if (freed) f.tree.free(next);
+        f.removed(details, next);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 18), (try f.rect(after)).y);
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
 }
 
 test "a display: contents element removed with no box regenerates the level it was generated into, found by that level's node - never by a box index another box has taken since" {
@@ -1764,9 +1817,11 @@ const Fuzz = struct {
     /// between them; 7: the same changes, from a source that reports what it
     /// resolves while a pass reads it, to a layout that keeps few reports; 8:
     /// from one that numbers its styles, which few of the elements have to
-    /// themselves; 9: a third of the boxes clip or scroll, by the axis, and a
-    /// third are lower than what is in them; 10: and a third are
-    /// right-to-left).
+    /// themselves; 9: some elements are details or summaries, some boxes skip
+    /// their contents, and now and then a box is asked for that has none for
+    /// being skipped; 10: the boxes of 8, of which a third clip or scroll, by
+    /// the axis, and a third are lower than what is in them; 11: and a third
+    /// are right-to-left; 12: all of 9 and 11).
     version: u8 = 2,
     /// Version 8: the styles most of the elements have.
     few: [6]LayoutStyle = undefined,
@@ -1782,6 +1837,36 @@ const Fuzz = struct {
         self.elements.deinit(testing.allocator);
         self.texts.deinit(testing.allocator);
         self.pseudos.deinit(testing.allocator);
+    }
+
+    /// Whether the version has details elements and contents that are skipped.
+    fn skipsContents(self: *const Fuzz) bool {
+        return self.version == 9 or self.version >= 12;
+    }
+
+    /// A style for an element called `local`.
+    fn styleOf(self: *Fuzz, local: []const u8) LayoutStyle {
+        var s = self.style();
+        if (!self.skipsContents()) return s;
+        if (std.mem.eql(u8, local, "details")) {
+            s.details = true;
+            s.details_open = self.rand.boolean();
+        } else if (self.rand.uintLessThan(u8, 20) == 0) {
+            s.content_visibility_hidden = true;
+            s.size_containment = .size;
+            s.contained = true;
+        }
+        return s;
+    }
+
+    /// What a new element is called.
+    fn newName(self: *Fuzz) []const u8 {
+        if (!self.skipsContents()) return "div";
+        return switch (self.rand.uintLessThan(u8, 8)) {
+            0, 1 => "details",
+            2, 3 => "summary",
+            else => "div",
+        };
     }
 
     fn style(self: *Fuzz) LayoutStyle {
@@ -1857,7 +1942,7 @@ const Fuzz = struct {
             if (r.boolean()) s.inset[0] = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 400)));
             if (r.boolean()) s.inset[3] = LayoutLength.fixed(@floatFromInt(r.uintLessThan(u32, 400)));
         }
-        if (self.version < 9) return s;
+        if (self.version < 10) return s;
         if (r.uintLessThan(u8, 3) == 0) {
             const axes = [_][2]LayoutStyle.Overflow{ .{ .hidden, .hidden }, .{ .auto, .scroll }, .{ .clip, .clip }, .{ .clip, .visible }, .{ .visible, .clip } };
             s.overflow_x, s.overflow_y = axes[r.uintLessThan(usize, axes.len)];
@@ -1870,7 +1955,7 @@ const Fuzz = struct {
             s.margin[2] = LayoutLength.fixed(@floatFromInt(@as(i32, @intCast(r.uintLessThan(u32, 60))) - 20));
         }
         if (r.uintLessThan(u8, 16) == 0) s.margin_trim_block_end = true;
-        if (self.version < 10) return s;
+        if (self.version < 11) return s;
         if (r.uintLessThan(u8, 3) == 0) s.direction = .rtl;
         return s;
     }
@@ -1920,7 +2005,8 @@ const Fuzz = struct {
 
     fn addElement(self: *Fuzz, parent: u64) !u64 {
         const tree = &self.f.tree;
-        const id = try tree.element(parent, "div", self.style());
+        const called = self.newName();
+        const id = try tree.element(parent, called, self.styleOf(called));
         try self.elements.append(testing.allocator, id);
         return id;
     }
@@ -1990,7 +2076,7 @@ const Fuzz = struct {
                 if (self.elements.items.len == 0) return;
                 const element = self.elements.items[r.uintLessThan(usize, self.elements.items.len)];
                 const was = f.tree.at(element).style;
-                f.tree.at(element).style = self.style();
+                f.tree.at(element).style = self.styleOf(f.tree.at(element).name);
                 const now = f.tree.at(element).style;
                 f.note("({s}/{s}/{s} {s} {s} -> {s}/{s}/{s} {s} {s}) ", .{ @tagName(was.display.box), @tagName(was.display.outer), @tagName(was.display.inner), @tagName(was.position), @tagName(was.float), @tagName(now.display.box), @tagName(now.display.outer), @tagName(now.display.inner), @tagName(now.position), @tagName(now.float) });
                 f.restyled(element);
@@ -2016,7 +2102,8 @@ const Fuzz = struct {
                     try self.texts.append(testing.allocator, id);
                     break :blk id;
                 } else blk: {
-                    const id = try f.tree.create(.{ .kind = .element, .name = "div", .style = self.style() });
+                    const called = self.newName();
+                    const id = try f.tree.create(.{ .kind = .element, .name = called, .style = self.styleOf(called) });
                     try self.elements.append(testing.allocator, id);
                     // Now and then with children of its own, made before it
                     // is inserted (their reports before its own).
@@ -2097,6 +2184,9 @@ const Fuzz = struct {
         const pool = if (self.rand.boolean() or self.texts.items.len == 0) self.elements.items else self.texts.items;
         if (pool.len == 0) return;
         const node = pool[self.rand.uintLessThan(usize, pool.len)];
+        // A read that lays out what is skipped does so for the rest of the
+        // round: seldom, so that rounds go on without.
+        if (self.skipsContents() and !self.f.layout.isRendered(TestTree.document, .{ .id = node }) and self.rand.uintLessThan(u8, 30) != 0) return;
         _ = self.f.layout.layoutBox(TestTree.document, .{ .id = node });
     }
 };
@@ -2174,14 +2264,28 @@ test "fuzz (version 8): a source that numbers its styles, most of them many elem
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 8);
 }
 
-test "fuzz (version 9): boxes that scroll and boxes that clip, by the axis, lower than what is in them, their margins and line heights changed: every box's overflow is the whole layout's (GitHub #839)" {
-    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x839);
+test "fuzz (version 9): details and summaries, contents that are skipped and those asked for all the same (GitHub #713)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x713);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 9);
 }
 
-test "fuzz (version 10): the same boxes, a third of them right-to-left: every box's overflow to its left is the whole layout's (GitHub #895)" {
-    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x895);
+test "fuzz (version 10): boxes that scroll and boxes that clip, by the axis, lower than what is in them, their margins and line heights changed: every box's overflow is the whole layout's (GitHub #839)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x839);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 10);
+}
+
+test "fuzz (version 11): the same boxes, a third of them right-to-left: every box's overflow to its left is the whole layout's (GitHub #895)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x895);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 11);
+}
+
+test "a fuzz round that once differed (version 12): in a document with right-to-left boxes, one that comes to skip its contents reaches out to no side (GitHub #713, #895)" {
+    try fuzzRound(0xbb9f063362d3b119, 12);
+}
+
+test "fuzz (version 12): boxes that scroll, clip and are right-to-left, with details, summaries and contents that are skipped in and around them (GitHub #713, #839, #895)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x839713);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 12);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both
@@ -2195,15 +2299,15 @@ fn movedBySide(style: LayoutStyle) LayoutStyle {
     return s;
 }
 
-test "a fuzz round that once differed (version 9): an inline box that was laid out as a block and is an inline box again keeps no end of its content (GitHub #839)" {
-    try fuzzRound(0x85eadef650e342f8, 9);
+test "a fuzz round that once differed (version 10): an inline box that was laid out as a block and is an inline box again keeps no end of its content (GitHub #839)" {
+    try fuzzRound(0x85eadef650e342f8, 10);
 }
 
-test "fuzz rounds that once differed (versions 4, 5, 7 and 10): a right-to-left inline box is scrolled nowhere (GitHub #895)" {
+test "fuzz rounds that once differed (versions 4, 5, 7 and 11): a right-to-left inline box is scrolled nowhere (GitHub #895)" {
     try fuzzRound(0x1e427fff57587ce8, 4);
     try fuzzRound(0x39d3e5788f4bd44b, 5);
     try fuzzRound(0x9a0e2ae87c1b5111, 7);
-    try fuzzRound(0x45247b06879eb40, 10);
+    try fuzzRound(0x45247b06879eb40, 11);
 }
 
 test "a relatively positioned inline-block with both sides set, in an inline box, is moved by the other one when its block's direction changes (GitHub #647)" {

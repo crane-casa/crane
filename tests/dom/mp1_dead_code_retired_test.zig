@@ -6,8 +6,9 @@
 //! caller:
 //!
 //! 1. The XPath tokenizer and parser in src/dom/xpath: the XPathExpression
-//!    impl has a parser of its own and reads only the grammar's types
-//!    (dom.xpath.ast), which stay.
+//!    impl had a parser of its own and read only the grammar's types
+//!    (dom.xpath.ast), which stayed until the evaluation had its own
+//!    (src/dom/xpath/expression.zig, GitHub #883).
 //! 2. src/dom/fast_path.zig, a querySelector selector classifier: only its
 //!    own test called it. Selector matching uses src/selector/fast_paths.zig.
 //! 3. infra.BloomFilter: only ElementWithBase used it. The selector
@@ -24,11 +25,10 @@ const testing = std.testing;
 const dom = @import("dom");
 const infra = @import("infra");
 
-test "the XPath tokenizer and parser that nothing calls are gone; the grammar's types stay" {
+test "the XPath tokenizer, parser and grammar types that nothing reads are gone" {
     try testing.expect(!@hasDecl(dom.xpath, "tokenizer"));
     try testing.expect(!@hasDecl(dom.xpath, "parser"));
-    // XPathExpression's impl reads these.
-    try testing.expect(@hasDecl(dom.xpath, "ast"));
+    try testing.expect(!@hasDecl(dom.xpath, "ast"));
 }
 
 test "the querySelector fast-path classifier that only its own test called is gone" {

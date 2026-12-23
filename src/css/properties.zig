@@ -37,6 +37,7 @@ const sorting = @import("sorting");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const tokenizer_mod = @import("tokenizer.zig");
+const value_text = @import("value_text.zig");
 const Tokenizer = tokenizer_mod.Tokenizer;
 const Token = tokenizer_mod.Token;
 const values = @import("style_values.zig");
@@ -2019,8 +2020,18 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
     //
     // One plain token - a word, a number - opens nothing, holds no function
     // and no bad string or url: the questions below are its grammar's alone.
-    const only = tokenizer_mod.onlyToken(source_text);
-    var closed: ?[]u8 = if (only == null and options.closes_at_eof and std.mem.indexOfAny(u8, source_text, "([{\"'\\") != null)
+    return parseTokens(options, property, source_text, tokenizer_mod.onlyToken(source_text), out);
+}
+
+/// `parseDeclaration` of a text whose only token `only` is, null for one with
+/// more.
+fn parseTokens(options: ParseOptions, property: Property, source_text: []const u8, only: ?tokenizer_mod.Only, out: *std.ArrayList(Assignment)) Allocator.Error!bool {
+    const content_functions = property == .longhand and property.longhand == .content;
+    // ... and most others answer them at one look. (A user agent sheet's have
+    // one function more.)
+    const plain: ?value_text.Plain = if (only == null and !options.user_agent) .of(source_text) else null;
+    if (builtin.mode == .debug) if (plain) |known| try checkPlainText(options.allocator, source_text, content_functions, known);
+    var closed: ?[]u8 = if (only == null and plain == null and options.closes_at_eof and std.mem.indexOfAny(u8, source_text, "([{\"'\\") != null)
         try @import("substitution.zig").closeAtEof(options.allocator, source_text)
     else
         null;
@@ -2036,18 +2047,20 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
         out.shrinkRetainingCapacity(start);
     }
     // A CSS-wide keyword alone (CSS Values 4 6.1) sets every longhand.
-    if (if (only) |one| cssWideToken(one.token) else cssWideKeyword(text)) |keyword| {
+    if (if (only) |one| cssWideToken(one.token) else if (plain == null) cssWideKeyword(text) else null) |keyword| {
         switch (property) {
             .longhand => |l| try out.append(options.allocator, .{ .longhand = l, .value = .{ .css_wide = keyword } }),
             .shorthand => |s| for (s.longhands()) |l| try out.append(options.allocator, .{ .longhand = l, .value = .{ .css_wide = keyword } }),
         }
         return true;
     }
-    const content_functions = property == .longhand and property.longhand == .content;
     const opaque_image = (property == .longhand and property.longhand == .background_image) or
         (property == .shorthand and property.shorthand == .background);
     var functions = FunctionFlags{};
-    if (only == null and containsUnsupportedToken(text, content_functions, options.user_agent, &functions)) return false;
+    if (plain) |known| {
+        if (known.unsupported and !content_functions) return false;
+        functions = .{ .numeric_random = known.numeric_random, .substitution = known.substitution };
+    } else if (only == null and containsUnsupportedToken(text, content_functions, options.user_agent, &functions)) return false;
     // Values 5 "Resolving in Properties": a value with an arbitrary
     // substitution function (var(), env(), random-item()) whose functions
     // all match their argument grammars is valid at parse time, and is a
@@ -2080,7 +2093,7 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
     var scoped_options = options;
     scoped_options.reject_opaque_image_math = opaque_image;
     if (scope) |*owned| scoped_options.random_scope = owned;
-    var stream = if (only) |one| Stream.ofOne(text, one) else Stream.init(text);
+    var stream: Stream = if (only) |one| .ofOne(text, one) else .{ .tok = .init(text), .text = text };
     const ok = switch (property) {
         .longhand => |l| blk: {
             const value = (try wholeLonghand(scoped_options, l, &stream)) orelse break :blk false;
@@ -2100,16 +2113,17 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
 /// `parseDeclaration` of a longhand: the value it sets, a reference the
 /// caller owns; null when `text` is no value of its.
 pub fn parseLonghandDeclaration(options: ParseOptions, l: Longhand, text: []const u8) Allocator.Error!?Assigned {
-    if (@import("plain_values.zig").read(l, text)) |value| return .{ .value = value };
+    if (try @import("plain_values.zig").readIn(options.allocator, l, text)) |value| return .{ .value = value };
     if (tokenizer_mod.onlyToken(text)) |only| {
         const set = try parseOneToken(options, l, text, only);
         if (builtin.mode == .debug) checkOneToken(options, l, text, set);
         return set;
     }
-    // A longhand sets itself alone.
-    var set: std.ArrayList(Assignment) = .empty;
-    defer set.deinit(options.allocator);
-    if (!try parseDeclaration(options, .{ .longhand = l }, text, &set)) return null;
+    // A longhand sets itself alone: the list has its one place here, and never
+    // asks for another.
+    var one: [1]Assignment = undefined;
+    var set: std.ArrayList(Assignment) = .initBuffer(&one);
+    if (!try parseTokens(options, .{ .longhand = l }, text, null, &set)) return null;
     invariant.assert(set.items.len == 1 and set.items[0].longhand == l, @src());
     return set.items[0].value;
 }
@@ -2142,6 +2156,23 @@ fn checkOneToken(options: ParseOptions, l: Longhand, text: []const u8, set: ?Ass
 /// `l`'s grammar makes of it, in quirks mode as out of it.
 pub fn checkPlain(l: Longhand, text: []const u8, value: Value) void {
     for ([_]bool{ false, true }) |quirks| checkOneToken(.{ .allocator = .failing, .quirks = quirks, .closes_at_eof = true }, l, text, .{ .value = value });
+}
+
+/// Debug: `set`, read off `text` at one look (plain_values.readSet), is what
+/// `s`'s grammar makes of it, in quirks mode as out of it.
+pub fn checkPlainSet(s: Shorthand, text: []const u8, set: *const @import("plain_values.zig").Set) void {
+    for ([_]bool{ false, true }) |quirks| {
+        var memory: [8192]u8 = undefined;
+        var fixed = std.heap.FixedBufferAllocator.init(&memory);
+        var assignments: std.ArrayList(Assignment) = .empty;
+        const found = parseDeclaration(.{ .allocator = fixed.allocator(), .quirks = quirks, .closes_at_eof = true }, .{ .shorthand = s }, text, &assignments) catch continue;
+        defer for (assignments.items) |a| a.value.release();
+        const longhands = s.longhands();
+        const same = found and assignments.items.len == longhands.len and for (assignments.items, longhands, 0..) |a, l, i| {
+            if (a.longhand != l or a.value != .value or !a.value.value.eql(set.valueAt(l, i))) break false;
+        } else true;
+        if (!same) std.debug.panic("{s}: `{s}` read at one look is not what the declaration's parse makes of it", .{ s.name(), text });
+    }
 }
 
 /// `parseLonghand` of the whole stream: null, nothing kept, when more follows
@@ -2207,10 +2238,22 @@ fn containsUnsupportedToken(text: []const u8, content_functions: bool, user_agen
         if (content_functions) continue;
         if (token.token_type != .function) continue;
         if (math_values.isFunction(token)) continue;
-        for ([_][]const u8{ "attr", "round", "mod", "rem", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp", "progress", "calc-size", "if" }) |f| {
+        for (value_text.unsupported_functions) |f| {
             if (tokenizer_mod.nameEql(token.value, f)) return true;
         }
     }
+}
+
+/// Debug: what one look said of `text` is what each question's own walk over
+/// its tokens says.
+fn checkPlainText(allocator: Allocator, text: []const u8, content_functions: bool, plain: value_text.Plain) Allocator.Error!void {
+    const whole = try @import("substitution.zig").closeAtEof(allocator, text);
+    defer allocator.free(whole);
+    var functions = FunctionFlags{};
+    const unsupported = containsUnsupportedToken(text, content_functions, false, &functions);
+    if (!std.mem.eql(u8, whole, text) or cssWideKeyword(text) != null or unsupported != (plain.unsupported and !content_functions) or
+        (!unsupported and (functions.numeric_random != plain.numeric_random or functions.substitution != plain.substitution)))
+        std.debug.panic("a value's text looked at once is not what its tokens say: {s}", .{text});
 }
 
 // H-TYPED-NUMERIC-INPUT / H-TYPED-IMAGE-INPUT, Q71 storage form.
@@ -2935,13 +2978,13 @@ pub fn colorValue(options: ParseOptions, stream: *Stream, def: *const Info) Allo
     const property_name = def.longhand.name();
     if (color_mod.ColorParser.parse(&tok, property_name, &ctx)) |c| {
         advanceTo(stream, rest, &tok);
-        // A <named-color> keeps its keyword; a hashless hex color (the
-        // quirk) does not.
-        if (t.token_type == .ident and !(options.quirks and def.quirky_color and tokenizer_mod.isHexColor(t.value))) {
-            // One written with an escape: the color parser decoded it.
+        // A <named-color> written with an escape keeps its keyword too. Any
+        // other word the color parser took is a hashless hex color (the
+        // quirk), however it is written, and keeps its numbers.
+        if (t.token_type == .ident and std.mem.indexOfScalar(u8, t.value, '\\') != null) {
             const decoded = try tokenizer_mod.decode(options.allocator, t.value);
             defer options.allocator.free(decoded);
-            return .{ .color = Color.ofName(decoded) orelse invariant.fail(@src(), "the color parser read a name that is no <named-color>") };
+            if (Color.ofName(decoded)) |color| return .{ .color = color };
         }
         return .{ .color = .{ .rgba = c } };
     } else |_| {}
@@ -3850,7 +3893,7 @@ pub fn serializeValue(l: Longhand, value: Value, out: *std.ArrayList(u8), alloca
         .font_width_keyword => |v| try out.appendSlice(allocator, v.name()),
         .font_oblique => |v| try v.serialize(out, allocator),
         .font_settings => |v| try v.serialize(out, allocator),
-        .font_family => |v| try out.appendSlice(allocator, v.text.bytes),
+        .font_family => |v| try out.appendSlice(allocator, v.text),
         .font_size_adjust => |v| try v.serialize(out, allocator),
         .font_system => {}, // Pending specified system longhand (Q28).
         .gap_list => |list| try list.serialize(l, out, allocator),
@@ -3865,6 +3908,28 @@ pub fn serializeAssigned(l: Longhand, assigned: Assigned, out: *std.ArrayList(u8
         .css_wide => |k| try out.appendSlice(allocator, k.name()),
         .value => |v| try serializeValue(l, v, out, allocator),
     }
+}
+
+/// What `serializeAssigned` writes of a value whose text is one of the
+/// program's own - a keyword, a color's name, a display - so that its reader
+/// writes nothing (GitHub #872); null for every other value.
+pub fn wordOf(l: Longhand, assigned: Assigned) ?[]const u8 {
+    return switch (assigned) {
+        .css_wide => |k| k.name(),
+        .value => |v| switch (v) {
+            // `center`, the initial value of these, is written as a position.
+            .keyword => |k| if (k == .center and (l == .object_position or l == .transform_origin or l == .perspective_origin)) null else k.name(),
+            .display => |d| d.text(),
+            .color => |c| switch (c) {
+                .named => |n| n.name.bytes,
+                .system => |s| s.keyword(),
+                .current => "currentcolor",
+                .transparent_keyword => "transparent",
+                .rgba, .expression, .resolved_system => null,
+            },
+            else => null,
+        },
+    };
 }
 
 /// How a shorthand is serialized from its longhands.
@@ -4399,6 +4464,44 @@ test "logical sides map by writing mode and direction" {
     try testing.expectEqual(PhysicalSide.right, physicalSide(.block_start, .vertical_rl, .ltr));
     try testing.expectEqual(PhysicalSide.bottom, physicalSide(.inline_start, .sideways_lr, .ltr));
     try testing.expectEqual(Longhand.margin_left, physicalLonghand(.margin, .left));
+}
+
+test "wordOf: a value's own word is what it is serialized to" {
+    const allocator = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
+    const Check = struct {
+        fn of(text: *std.ArrayList(u8), l: Longhand, assigned: Assigned) !bool {
+            text.clearRetainingCapacity();
+            try serializeAssigned(l, assigned, text, allocator);
+            const word = wordOf(l, assigned) orelse return false;
+            try std.testing.expectEqualStrings(text.items, word);
+            return true;
+        }
+    };
+    for (std.enums.values(Longhand)) |l| for (std.enums.values(values.Keyword)) |k| {
+        if (!try Check.of(&out, l, .{ .value = .kw(k) })) try std.testing.expect(k == .center);
+    };
+    for (std.enums.values(values.CssWide)) |k| try std.testing.expect(try Check.of(&out, .color, .{ .css_wide = k }));
+    for ([_][]const u8{ "none", "contents", "block", "inline", "run-in", "flow-root", "inline-block", "table", "inline-table", "flex", "inline-flex", "grid", "inline-grid", "ruby", "block ruby", "math", "block math", "run-in flow-root", "run-in table", "run-in flex", "run-in grid", "run-in ruby", "run-in math", "list-item", "inline list-item", "run-in list-item", "flow-root list-item", "inline flow-root list-item", "run-in flow-root list-item", "table-cell", "table-row-group", "ruby-text", "-webkit-box", "-webkit-inline-box" }) |text| {
+        const value = (try parseLonghandDeclaration(.{ .allocator = allocator }, .display, text)) orelse return error.NotADisplay;
+        defer value.release();
+        try std.testing.expect(try Check.of(&out, .display, value));
+        try std.testing.expectEqualStrings(text, out.items);
+    }
+    for ([_][]const u8{ "RED", "rebeccapurple", "transparent", "currentColor", "CanvasText" }) |text| {
+        const value = (try parseLonghandDeclaration(.{ .allocator = allocator }, .color, text)) orelse return error.NotAColor;
+        defer value.release();
+        try std.testing.expect(try Check.of(&out, .color, value));
+        try std.testing.expect(std.ascii.eqlIgnoreCase(text, out.items));
+    }
+    // A text that is made is no word.
+    for ([_]struct { Longhand, []const u8 }{ .{ .color, "rgb(1, 2, 3)" }, .{ .left, "1px" }, .{ .opacity, "0.5" }, .{ .z_index, "3" }, .{ .object_position, "center" } }) |of| {
+        const value = (try parseLonghandDeclaration(.{ .allocator = allocator }, of[0], of[1])) orelse return error.NotAValue;
+        defer value.release();
+        try std.testing.expect(!try Check.of(&out, of[0], value));
+        try std.testing.expect(out.items.len > 0);
+    }
 }
 
 test "CSSOM enumeration sorts names independently of property blocks" {

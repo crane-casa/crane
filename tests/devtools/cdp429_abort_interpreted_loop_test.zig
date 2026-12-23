@@ -64,12 +64,13 @@
 //! the script the abort was asked in made at least one binding entry after
 //! the ask - it ran on past the check that asked it. The agent's deferred
 //! teardown queue counts them in test builds (runtime.gc.TeardownProbe:
-//! every call from script into a platform object, the loop's
-//! performance.now() among them, between engine.abortInterruptedScript and
-//! the end of that script). A V8 change that delivered a termination asked
-//! for inside an interrupt at the same check would leave none, and fail it
-//! in every run: then the abort is immediate here too, and these tests and
-//! #429 are updated.
+//! every call from script into a platform object but those the binding answers
+//! outside its bracket, as performance.now() since GH #621 - so each turn of
+//! the loops calls performance.clearMarks() too - between
+//! engine.abortInterruptedScript and the end of that script). A V8 change that
+//! delivered a termination asked for inside an interrupt at the same check
+//! would leave none, and fail it in every run: then the abort is immediate
+//! here too, and these tests and #429 are updated.
 //!
 //! The fifth-start test makes no such claim, because two checks can stand
 //! directly behind each other (GH #840; read in V8 15.7.112.43, seen once on a
@@ -94,8 +95,8 @@
 //! At most one: the callback whose task the close was posted in, between
 //! that task's boundary check and its callback's start. A close that waited
 //! behind the page's queued intervals (GH #417: 0.75 s of 150-ms callbacks)
-//! begins several. The page's performance.now() is the loop's native call,
-//! the subject of these tests, not a measurement.
+//! begins several. The page's performance.now() and clearMarks() are the
+//! loop's native calls, the subject of these tests, not a measurement.
 
 const std = @import("std");
 const testing = std.testing;
@@ -112,13 +113,14 @@ const LeakChecked = @import("root").poisoning.DebugAllocator(.{ .thread_safe = t
 /// How long any one wait lasts at most: a give-up (module give_up).
 const wait_ms: u64 = 30_000;
 
-/// 20 intervals, each callback busy for 150 ms in a loop whose body is only a
-/// native call: the thread is always in one of them.
-const native_call_loop_url = "data:text/html,<script>let n = 0; for (let k = 0; k < 20; k++) setInterval(() => { const id = ++n; console.log('s', id); const t = performance.now(); while (performance.now() - t < 150) {} console.log('e', id); }, 50);</script>";
+/// 20 intervals, each callback busy for 150 ms in a loop whose body is only
+/// native calls: the thread is always in one of them. performance.clearMarks()
+/// is the one the binding counts.
+const native_call_loop_url = "data:text/html,<script>let n = 0; for (let k = 0; k < 20; k++) setInterval(() => { const id = ++n; console.log('s', id); const t = performance.now(); while (performance.now() - t < 150) performance.clearMarks(); console.log('e', id); }, 50);</script>";
 
 /// The same, with the loop calling a bytecode function each turn - through
 /// a Proxy, so no tier inlines the call away (above).
-const js_call_loop_url = "data:text/html,<script>const now = new Proxy(function () { return performance.now(); }, {}); let n = 0; for (let k = 0; k < 20; k++) setInterval(() => { const id = ++n; console.log('s', id); const t = now(); while (now() - t < 150) {} console.log('e', id); }, 50);</script>";
+const js_call_loop_url = "data:text/html,<script>const now = new Proxy(function () { performance.clearMarks(); return performance.now(); }, {}); let n = 0; for (let k = 0; k < 20; k++) setInterval(() => { const id = ++n; console.log('s', id); const t = now(); while (now() - t < 150) {} console.log('e', id); }, 50);</script>";
 
 /// The next message, or null when none is ready after one poll of the
 /// socket of `poll_ms` - the caller's pace, never a bound.
@@ -333,7 +335,7 @@ test "closeTarget asked while a native-call loop's callback is held before it ru
 }
 
 /// The most binding entries the JavaScript-call loop may make between its
-/// abort's ask and its stop: a few turns (one performance.now() each; 0 or 2
+/// abort's ask and its stop: a few turns (one performance.clearMarks() each; 0 or 2
 /// were traced), far below the shortest budget period traced, 1,116 calls -
 /// what a loop whose call was inlined away runs before its next check.
 const js_call_entries_max: u64 = 16;

@@ -5,8 +5,10 @@
 //! are CSSStyleDeclaration's (the construction chain makes its state, and
 //! the inherited members run its impl); this level adds `cssFloat` and the
 //! camel-cased, webkit-cased and dashed attributes, which the binding
-//! defines as accessors on the prototype (`css_property_attributes`): no
-//! named property of the object itself, as in Firefox and Safari
+//! defines as accessors on the prototype (`css_property_attributes`), the
+//! dashed ones on CSSStyleDeclaration's, where V8 keeps both prototypes fast
+//! (GitHub #872; docs/deviations.md): no named property of the object
+//! itself, as in Firefox and Safari
 //! (css/cssom/cssstyledeclaration-properties.html: Firefox 160 1/1, Safari
 //! 27.2 1/1, Chrome 157 0/1 - Blink's named interceptor - at wpt.fyi runs
 //! 4877168468033536, 6479119966273536, 4786307730243584).
@@ -21,6 +23,7 @@ const webidl = @import("webidl");
 const CSSStyleProperties = interfaces.CSSStyleProperties;
 const css_attributes = @import("dom").style.css_attributes;
 const inline_style = @import("dom").style.inline_style;
+const member_values = @import("dom").style.member_values;
 
 pub const State = CSSStyleProperties.State;
 
@@ -76,8 +79,9 @@ pub fn setCssPropertyAttribute(instance: *runtime.Instance, index: usize, value:
 
 // ============================================================================
 // An element's computed declaration that has no instance (codegen's
-// held_results.zig): these attributes of its element's, through
-// CSSStyleDeclaration's own (its generated `held`)
+// held_results.zig): these attributes of its element's. A read's property is
+// known (dom.style.member_values), and a write is refused by CSSStyleDeclaration's
+// own setProperty (its generated `held`)
 // ============================================================================
 
 const Held = interfaces.CSSStyleDeclaration.held;
@@ -92,7 +96,7 @@ pub fn held_set_cssFloat(element: *runtime.Instance, value: typedefs.CSSOMString
 
 pub fn held_getCssPropertyAttribute(element: *runtime.Instance, index: usize) anyerror!runtime.DOMString {
     if (index >= css_attributes.attributes.len) return error.TypeError;
-    return Held.call_getPropertyValue(element, runtime.DOMString.initInterned(css_attributes.attributes[index].property));
+    return member_values.computedValue(element, css_attributes.attributes[index].is);
 }
 
 pub fn held_setCssPropertyAttribute(element: *runtime.Instance, index: usize, value: runtime.DOMString) anyerror!void {
@@ -102,9 +106,10 @@ pub fn held_setCssPropertyAttribute(element: *runtime.Instance, index: usize, va
 
 // ============================================================================
 // `element.style`, whose object has no instance either (codegen's
-// held_results.zig, "Kept objects"): these attributes of its element's, through
-// CSSStyleDeclaration's own (its generated `kept`, which has the [CEReactions]
-// brackets)
+// held_results.zig, "Kept objects"): these attributes of its element's. Their
+// property is known (dom.style.member_values, dom.style.inline_style); cssFloat's
+// go through CSSStyleDeclaration's own (its generated `kept`, which has the
+// [CEReactions] brackets)
 // ============================================================================
 
 const Kept = interfaces.CSSStyleDeclaration.kept;
@@ -119,7 +124,7 @@ pub fn kept_set_cssFloat(element: *runtime.Instance, value: typedefs.CSSOMString
 
 pub fn kept_getCssPropertyAttribute(element: *runtime.Instance, index: usize) anyerror!runtime.DOMString {
     if (index >= css_attributes.attributes.len) return error.TypeError;
-    return Kept.call_getPropertyValue(element, runtime.DOMString.initInterned(css_attributes.attributes[index].property));
+    return member_values.inlineValue(element, css_attributes.attributes[index].is);
 }
 
 /// "Invoke setProperty()" of the attribute's property, which is known: its

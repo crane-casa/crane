@@ -52,14 +52,14 @@ test "a node that never needs rare data has none" {
     try nodes.open(testing.allocator);
     defer nodes.close();
     const node = try nodes.bare(.element);
-    try testing.expect(node.rare.block == null);
+    try testing.expect(node.rare.block() == null);
     try testing.expectEqualStrings("", node.nodeName());
     try testing.expect(!node.hasOwnedNodeName());
     try testing.expect(!node.hasRegisteredObservers());
     var entries = node.registeredObservers();
     try testing.expect(entries.next() == null);
     node.deinitRareData();
-    try testing.expect(node.rare.block == null);
+    try testing.expect(node.rare.block() == null);
 }
 
 test "the list's head is made once and never moves; the list keeps registration order" {
@@ -127,6 +127,6 @@ test "the node name lives in rare data, and an owned one is freed with it" {
     try testing.expectEqualStrings("IFRAME", node.nodeName());
 
     node.deinitRareData();
-    try testing.expect(node.rare.block == null);
+    try testing.expect(node.rare.block() == null);
     try testing.expectEqualStrings("", node.nodeName());
 }

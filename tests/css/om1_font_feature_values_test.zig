@@ -69,11 +69,11 @@ fn parseAndSerialize(allocator: std.mem.Allocator) anyerror!void {
     try std.testing.expect(css.font_feature_values.Block.parse("historical-forms") == null);
     for ([_][]const u8{ "", "serif", "A,,B", "\"A\" B" }) |invalid| {
         try std.testing.expect(!try data.setFamily(invalid));
-        try std.testing.expectEqualStrings("\"serif\", Foo Bar", data.font_families.text.bytes);
+        try std.testing.expectEqualStrings("\"serif\", Foo Bar", data.font_families.text);
     }
     for ([_][]const u8{ "--A", "A, B", "Foo Bar", "\"serif\"" }, [_][]const u8{ "--A", "A, B", "Foo Bar", "\"serif\"" }) |source, want| {
         try std.testing.expect(try data.setFamily(source));
-        try std.testing.expectEqualStrings(want, data.font_families.text.bytes);
+        try std.testing.expectEqualStrings(want, data.font_families.text);
     }
 }
 
