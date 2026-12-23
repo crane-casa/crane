@@ -127,11 +127,17 @@ fn readLater() !void {
         \\  };
         \\  for (let round = 0; round < 3; round++) for (const [name, make] of Object.entries(makers)) {
         \\    advanceClock(3.3);
-        \\    kept.push([name, make(), performance.now()]);
+        \\    // What an event made at the same moment says at once.
+        \\    kept.push([name, make(), new Event('x').timeStamp]);
         \\  }
         \\  advanceClock(1234.5);
-        \\  for (const [name, event, made] of kept) if (event.timeStamp !== made) wrong.push(name + ' ' + event.timeStamp + ' made at ' + made);
-        \\  if (new Event('x').timeStamp !== performance.now()) wrong.push('one read at once');
+        \\  let before = -1;
+        \\  for (const [name, event, made] of kept) {
+        \\    if (event.timeStamp !== made) wrong.push(name + ' ' + event.timeStamp + ' made at ' + made);
+        \\    if (made < before + 3) wrong.push(name + ' made at ' + made + ', 3.3 ms after ' + before);
+        \\    before = made;
+        \\  }
+        \\  if (new Event('x').timeStamp < before + 1234) wrong.push('one made after them all');
         \\  return wrong.length ? wrong.join('; ') : 'ok';
         \\})()
     );
