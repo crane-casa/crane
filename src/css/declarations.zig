@@ -24,6 +24,7 @@ const values = @import("style_values.zig");
 const custom_properties = @import("custom_properties.zig");
 const computed_style = @import("computed_style.zig");
 const pending_values = @import("pending_values.zig");
+const plain_values = @import("plain_values.zig");
 
 const Longhand = properties.Longhand;
 const Shorthand = properties.Shorthand;
@@ -104,7 +105,7 @@ pub const DeclarationBlock = struct {
     /// directly (page descriptors, font faces, font requests, animation
     /// effect blocks) never writes an element's own block, the only blocks
     /// whose hash is read; Debug builds recompute every cached hash read.
-    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "setProperty", "setSupportedProperty", "setPlain", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
+    pub const content_writers = [_][]const u8{ "deinit", "clear", "appendDeclarations", "setProperty", "setSupportedProperty", "setPlain", "setPlainSet", "setPlainCustom", "setValidatedProperty", "setValidatedCustom", "removeProperty", "removeSupportedProperty", "setCssText" };
 
     pub const Kind = packed struct(u8) {
         /// Anchor Position 1 §6.4 limits position-try descriptors at every
@@ -703,6 +704,25 @@ pub const DeclarationBlock = struct {
         return self.setDeclaration(l, .{ .value = value }, false);
     }
 
+    /// `setSupportedProperty` of the shorthand `s`, whose longhands' values were
+    /// read at one look (`plain_values.readSet`): from its step 6. An element's own
+    /// block.
+    pub fn setPlainSet(self: *DeclarationBlock, s: Shorthand, set: *const plain_values.Set) Allocator.Error!bool {
+        invariant.assert(self.kind.context == .style, @src());
+        const longhands = s.longhands();
+        if (self.indexOf(longhands[0]) == null) try self.makeRoom(longhands.len);
+        var changed = false;
+        // Written before, they stand one after another.
+        var next: usize = 0;
+        for (longhands, 0..) |l, i| {
+            const entries = self.entries.items;
+            const found = if (next < entries.len and entries[next] == .typed and entries[next].typed.longhand == l) next else self.indexOf(l);
+            if (try self.setFound(found, l, .{ .value = set.valueAt(l, i) }, false)) changed = true;
+            next = if (found) |index| index + 1 else 0;
+        }
+        return changed;
+    }
+
     /// Typed OM §3: install a complete already-validated native value.
     /// Borrowed assignments are retained before any old declaration can die.
     /// The existing CSSOM mutation algorithm preserves position and observes
@@ -762,8 +782,13 @@ pub const DeclarationBlock = struct {
     /// CSSOM "set a CSS declaration": the value consumed (released when not
     /// kept). True when the block changed.
     fn setDeclaration(self: *DeclarationBlock, l: Longhand, value: Assigned, important: bool) Allocator.Error!bool {
+        return self.setFound(self.indexOf(l), l, value, important);
+    }
+
+    /// `setDeclaration` of `l`, whose declaration is at `found`, null for none.
+    inline fn setFound(self: *DeclarationBlock, found: ?usize, l: Longhand, value: Assigned, important: bool) Allocator.Error!bool {
         // CSSOM "set a CSS declaration" steps 1-2.
-        if (self.indexOf(l)) |i| {
+        if (found) |i| {
             // "If property is in a logical property group and there is a
             // declaration after it in declarations whose property is in the
             // same group but uses a different mapping logic, needs append is

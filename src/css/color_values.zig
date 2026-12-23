@@ -534,6 +534,85 @@ pub fn parse(options: properties.ParseOptions, stream: *properties.Stream) Alloc
     };
 }
 
+/// The color `text` is, when that is an rgb() or an hsl() as scripts write them:
+/// its name in lower case, numbers of up to 15 digits, alone, in % or, for the hue,
+/// in deg, and commas or spaces between them. Null for any other text, which
+/// `parse` reads (GitHub #918). Each channel is what `Parser.channels` makes of
+/// it: literal numbers clamp at once, and the color is its bytes.
+///
+/// Blink reads these by itself too (CSSParserFastPaths, core/css/parser/
+/// css_parser_fast_paths.cc: ParseColor's rgb(), rgba(), hsl() and hsla()). Debug
+/// builds read every such text both ways (properties.checkPlain).
+pub fn readPlain(text: []const u8) ?values.RgbaColor {
+    if (text.len < "rgb(0 0 0)".len) return null;
+    const open: usize = if (text[3] == '(') 3 else if (text[3] == 'a' and text[4] == '(') 4 else return null;
+    const hsl = switch (text[0]) {
+        'r' => if (text[1] == 'g' and text[2] == 'b') false else return null,
+        'h' => if (text[1] == 's' and text[2] == 'l') true else return null,
+        else => return null,
+    };
+    var at = open + 1;
+    var channels: [3]math.Numeric = undefined;
+    channels[0] = plainNumber(text, &at, hsl) orelse return null;
+    const commas = text[at] == ',';
+    for (channels[1..]) |*channel| {
+        if (commas) {
+            if (text[at] != ',') return null;
+            at += 1;
+        }
+        channel.* = plainNumber(text, &at, false) orelse return null;
+    }
+    var alpha: f64 = 1;
+    if (text[at] == @as(u8, if (commas) ',' else '/')) {
+        at += 1;
+        const given = plainNumber(text, &at, false) orelse return null;
+        alpha = std.math.clamp(plainPart(given, 1), 0, 1);
+    }
+    if (text[at] != ')' or at + 1 != text.len) return null;
+    // Color 4 section 5.1: with commas, all of one kind; hsl()'s two are percentages.
+    if (commas and (channels[1].unit != channels[2].unit or channels[2].unit != if (hsl) .percent else channels[0].unit)) return null;
+    if (hsl) return legacyBytes(.{
+        .space = .hsl,
+        .channels = .{ spaces.normalizeHue(channels[0].value), @max(0, plainPart(channels[1], 100)), plainPart(channels[2], 100) },
+        .alpha = alpha,
+    });
+    var bytes: [3]u8 = undefined;
+    for (&bytes, channels) |*out, channel| out.* = byte(std.math.clamp(plainPart(channel, 255), 0, 255) / 255);
+    return .{ .r = bytes[0], .g = bytes[1], .b = bytes[2], .a = @floatCast(alpha) };
+}
+
+/// A number, or that part of `whole` when it is a percentage (`normalizeComponent`).
+inline fn plainPart(number: math.Numeric, whole: f64) f64 {
+    return if (number.unit == .percent) (number.value / 100) * whole else number.value;
+}
+
+/// The number at `at.*` in `text`, spaces before and after it taken, with what
+/// ends it - a comma, a slash, the bracket or the next number - at `at.*`. The unit
+/// of a hue's `deg` is a number's: they are the same angle.
+inline fn plainNumber(text: []const u8, at: *usize, hue: bool) ?math.Numeric {
+    var i = at.*;
+    while (i < text.len and text[i] == ' ') i += 1;
+    const decimal = tokens.Decimal.at(text[i..]) orelse return null;
+    i += decimal.len;
+    var unit: math.Unit = .number;
+    if (i < text.len and text[i] == '%') {
+        if (hue) return null;
+        unit = .percent;
+        i += 1;
+    } else if (hue and std.mem.startsWith(u8, text[i..], "deg")) i += "deg".len;
+    const end = i;
+    while (i < text.len and text[i] == ' ') i += 1;
+    if (i == text.len) return null;
+    switch (text[i]) {
+        ',', '/', ')' => {},
+        // The next one, a space before it.
+        '0'...'9', '.', '+', '-' => if (i == end) return null,
+        else => return null,
+    }
+    at.* = i;
+    return .{ .value = decimal.value, .unit = unit };
+}
+
 const Parser = struct {
     options: properties.ParseOptions,
     stream: *properties.Stream,

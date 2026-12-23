@@ -2113,7 +2113,7 @@ fn parseTokens(options: ParseOptions, property: Property, source_text: []const u
 /// `parseDeclaration` of a longhand: the value it sets, a reference the
 /// caller owns; null when `text` is no value of its.
 pub fn parseLonghandDeclaration(options: ParseOptions, l: Longhand, text: []const u8) Allocator.Error!?Assigned {
-    if (@import("plain_values.zig").read(l, text)) |value| return .{ .value = value };
+    if (try @import("plain_values.zig").readIn(options.allocator, l, text)) |value| return .{ .value = value };
     if (tokenizer_mod.onlyToken(text)) |only| {
         const set = try parseOneToken(options, l, text, only);
         if (builtin.mode == .debug) checkOneToken(options, l, text, set);
@@ -2155,6 +2155,23 @@ fn checkOneToken(options: ParseOptions, l: Longhand, text: []const u8, set: ?Ass
 /// `l`'s grammar makes of it, in quirks mode as out of it.
 pub fn checkPlain(l: Longhand, text: []const u8, value: Value) void {
     for ([_]bool{ false, true }) |quirks| checkOneToken(.{ .allocator = .failing, .quirks = quirks, .closes_at_eof = true }, l, text, .{ .value = value });
+}
+
+/// Debug: `set`, read off `text` at one look (plain_values.readSet), is what
+/// `s`'s grammar makes of it, in quirks mode as out of it.
+pub fn checkPlainSet(s: Shorthand, text: []const u8, set: *const @import("plain_values.zig").Set) void {
+    for ([_]bool{ false, true }) |quirks| {
+        var memory: [8192]u8 = undefined;
+        var fixed = std.heap.FixedBufferAllocator.init(&memory);
+        var assignments: std.ArrayList(Assignment) = .empty;
+        const found = parseDeclaration(.{ .allocator = fixed.allocator(), .quirks = quirks, .closes_at_eof = true }, .{ .shorthand = s }, text, &assignments) catch continue;
+        defer for (assignments.items) |a| a.value.release();
+        const longhands = s.longhands();
+        const same = found and assignments.items.len == longhands.len and for (assignments.items, longhands, 0..) |a, l, i| {
+            if (a.longhand != l or a.value != .value or !a.value.value.eql(set.valueAt(l, i))) break false;
+        } else true;
+        if (!same) std.debug.panic("{s}: `{s}` read at one look is not what the declaration's parse makes of it", .{ s.name(), text });
+    }
 }
 
 /// `parseLonghand` of the whole stream: null, nothing kept, when more follows

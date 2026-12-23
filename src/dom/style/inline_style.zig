@@ -190,10 +190,16 @@ pub fn editProperty(edit: *const Edit, name: []const u8, value: []const u8, prio
 /// priority: what a CSS property attribute's setter does (CSSOM 6.6.2).
 pub fn setSupportedProperty(element: *runtime.Instance, property: css.properties.Property, value: []const u8) (Allocator.Error || element_attributes.Error)!void {
     const edit = try Edit.begin(element) orelse return;
-    if (property == .longhand) if (css.plain_values.read(property.longhand, value)) |plain| {
-        if (try edit.block.setPlain(property.longhand, plain)) try edit.endOf(true);
-        return;
-    };
+    switch (property) {
+        .longhand => |l| if (try css.plain_values.readIn(edit.block.allocator, l, value)) |plain| {
+            if (try edit.block.setPlain(l, plain)) try edit.endOf(true);
+            return;
+        },
+        .shorthand => |s| if (css.plain_values.readSet(s, value)) |set| {
+            if (try edit.block.setPlainSet(s, &set)) try edit.endOf(true);
+            return;
+        },
+    }
     // setProperty step 3: "If value is the empty string, invoke
     // removeProperty() with property as argument and return."
     const changed = if (value.len == 0) edit.block.removeSupportedProperty(property) else changed: {

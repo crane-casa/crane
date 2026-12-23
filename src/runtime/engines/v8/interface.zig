@@ -8619,15 +8619,17 @@ pub fn V8Interface(comptime Interface: type) type {
         }
 
         /// The setter of a kept object's attribute - `element.style.left = '4px'` - with the value a String the argument table
-        /// has or takes (string_caches.zig): converted already, with no handle and no script. `heldSetter` and `cssWrite` are
-        /// the steps of every other value, and these are theirs without what such a value has no use for. It needs no
+        /// has or takes (string_caches.zig), or a Number, `opacity = 0.5`, whose text runs no script either: converted
+        /// already, with no handle. `heldSetter` and `cssWrite` are the steps of every other value, and these are theirs
+        /// without what such a value has no use for. It needs no
         /// binding catch scope (catch_scope.zig): the setter's steps run no script and throw nothing into V8, so nothing can
         /// be pending when the bracket of `Interface.setCssPropertyAttribute` runs an element's reactions. The text is
         /// BORROWED until then, and nothing after reads it (GitHub #766).
         fn keptCssPropertySetter(info: *const v8.FunctionCallbackInfo, of: *runtime.Instance) void {
             const isolate = v8.v8_layout.isolateOf(info);
             const index = cssAttributeIndex(info) orelse return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
-            const text = string_caches.textArgument(isolate, info, 0) orelse return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
+            const text = string_caches.textArgument(isolate, info, 0) orelse string_caches.primitiveArgument(isolate, info, 0, 0) orelse
+                return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
             const algorithm = dom_algorithm.enter(isolate);
             defer dom_algorithm.leaveToScript(algorithm);
             Interface.setCssPropertyAttribute(of, index, runtime.DOMString.initInterned(text.bytes())) catch |err| return setterFailed(info, isolate, err);
