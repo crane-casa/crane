@@ -5022,6 +5022,10 @@ pub const TracedSlot = struct {
     /// declares: kept by `name`. A child's place only (`traceChildChecked`,
     /// `traceEachOther`, `forgetTracedChild`), never a value's: a field
     /// that holds undefined holds nothing.
+    ///
+    /// With `same_object`: a child that has no need of its owner, which no
+    /// edge back keeps then - a controller's signal, which script may hold
+    /// long after the controller - and that no other object ever hands out.
     field: ?u8 = null,
 
     /// `traceChildFromWrappers` alone: the walk of the owner's tree names the
