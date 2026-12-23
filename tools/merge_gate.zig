@@ -15217,8 +15217,9 @@ test "mg853: a crash is found wherever the A/B's evidence shows one: an added fi
     for ([_]Case{
         // The tip alone ran it: no line of THE A/B block names it.
         .{ .files = &.{.{ .path = "ab/ab-compare.txt", .text = compare ++ "==== ADDED: 1 listed files that the base main-x's worklist does not hold, run by the tip alone (no base to compare)\n  added files: OK 0, ERROR 0, TIMEOUT 0, CRASH 1; blocking 1; passed subtests 0\n  ADDED-CRASH crane/c.html: CRASH 0 passed, 0 failed\n" }}, .path = "crane/c.html", .needle = "ab-tip: CRASH 0 passed" },
-        // It passed in the A/B and crashed in a re-run.
-        .{ .files = &.{.{ .path = "ab/rerun2-tip/journal.jsonl", .text = comptime rerunRecord("url/a.html", "CRASH", "0", "0", "production") }}, .path = "url/a.html", .needle = "rerun2-tip" },
+        // It finished in the A/B, where it lost a subtest, and crashed in a re-run: that one passed nothing that main passed, so
+        // the file's loss and the subtest's came back too, and each is refused beside the crash.
+        .{ .files = &.{.{ .path = "ab/rerun2-tip/journal.jsonl", .text = comptime rerunRecord("url/a.html", "CRASH", "0", "0", "production") }}, .path = "url/a.html", .needle = "rerun2-tip", .others = 2 },
         // One repetition of ten: the file's entry and the subtest it took with it are the crash's.
         .{ .files = &.{
             .{ .path = "ab/ab.log", .text = "A/B START 2:56 PM ET 2026-11-28: 3 files; steps ab bug rerun timers verify; out /x\n-- verify END 3:30 PM ET rc=1 over 2 files: NOT STABLE (its log has the unstable entries)\nA/B END 3:31 PM ET 2026-11-28 -> /x: exit 1 (findings)\n" },
