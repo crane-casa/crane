@@ -1794,7 +1794,7 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   `plain_object_runs`, the runs of them that were ended together, counted
 ///   in the builds that test alone;
 /// - `arrays_on_engine_heap`: the Uint8Arrays of a few bytes that the binding
-///   made on V8's own heap so far (v8_FunctionCallbackInfo_SetReturnUint8Array),
+///   made on V8's own heap so far (v8_FunctionCallbackInfo_SetReturnUtf8),
 ///   counted in the builds that test alone;
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the

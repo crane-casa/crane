@@ -13579,12 +13579,36 @@ static Local<Object> newBytesOnHeap(Isolate* isolate, const uint8_t* bytes, size
     return array;
 }
 
-/// A new Uint8Array of a copy of `bytes` as the call's result, of the function's realm. False, and nothing set, without the memory for it.
-bool v8_FunctionCallbackInfo_SetReturnUint8Array(const FunctionCallbackInfo<Value>* info, const uint8_t* bytes, size_t length) {
+// encoder.encode(text) AND encoder.encodeInto(text, array), FROM V8's STRING INTO THE ARRAY (lane bind621, GitHub #906). The glue of a Rust or a
+// Go program gives it every string so, a view of the program's memory at a time. The String went through a copy of the binding's, the USVString,
+// a code point at a time, and each of the two numbers of the answer through a handle and a property defined by name: 12,900 instructions for
+// twenty characters. Blink does the same as these two (modules/encoding/text_encoder.cc, TextEncoder::encodeInto).
+
+/// Below, with the reading of arguments.
+static bool asciiOnly(const uint8_t* bytes, size_t n);
+
+/// Argument `index`, a String, as the UTF-8 of a USVString (WebIDL 3.2.12: a lone surrogate is U+FFFD, three bytes as it is itself) in a new
+/// Uint8Array, the call's result, of the function's realm. False, and nothing set, for any other value, and without the memory for it.
+bool v8_FunctionCallbackInfo_SetReturnUtf8(const FunctionCallbackInfo<Value>* info, int index) {
+    if (index >= info->Length()) return false;
     Isolate* isolate = info->GetIsolate();
     HandleScope handle_scope(isolate);
+    Local<Value> value = (*info)[index];
+    if (!value->IsString()) return false;
+    Local<String> text = value.As<String>();
+    const size_t characters = static_cast<size_t>(text->Length());
+    uint8_t room[kMostOnHeap];
+    bool ascii = false;
+    {
+        // Where V8 has the characters, until it allocates next. A String of parts is one whole from here on, as after any reading of it.
+        String::ValueView view(isolate, text);
+        ascii = view.is_one_byte() && asciiOnly(view.data8(), characters);
+        if (ascii && characters <= kMostOnHeap) memcpy(room, view.data8(), characters);
+    }
+    const size_t length = ascii ? characters : text->Utf8Length(isolate);
     if (length <= kMostOnHeap) {
-        Local<Object> array = newBytesOnHeap(isolate, bytes, length);
+        if (!ascii) text->WriteUtf8(isolate, reinterpret_cast<char*>(room), sizeof room, String::WriteFlags::kReplaceInvalidUtf8);
+        Local<Object> array = newBytesOnHeap(isolate, room, length);
         if (!array.IsEmpty()) {
             info->GetReturnValue().Set(array);
             return true;
@@ -13592,8 +13616,53 @@ bool v8_FunctionCallbackInfo_SetReturnUint8Array(const FunctionCallbackInfo<Valu
     }
     Local<ArrayBuffer> buffer;
     if (!ArrayBuffer::MaybeNew(isolate, length, BackingStoreInitializationMode::kUninitialized).ToLocal(&buffer)) return false;
-    if (length != 0) memcpy(buffer->Data(), bytes, length);
+    if (ascii) {
+        String::ValueView view(isolate, text);
+        if (length != 0) memcpy(buffer->Data(), view.data8(), length);
+    } else {
+        text->WriteUtf8(isolate, static_cast<char*>(buffer->Data()), length, String::WriteFlags::kReplaceInvalidUtf8);
+    }
     info->GetReturnValue().Set(Uint8Array::New(buffer, 0, length));
+    return true;
+}
+
+/// The same bytes into the second argument, a Uint8Array over memory that is this agent's alone and that script cannot resize: a code point at a
+/// time, as many whole ones as it has room for (Encoding 8.3.2, encodeInto(source, destination)). The call's result is a new object of `shape`,
+/// whose two names take how many UTF-16 code units were read and how many bytes were written, in that order. False, with nothing written or
+/// set, for any other two values.
+bool v8_FunctionCallbackInfo_SetReturnUtf8Into(const FunctionCallbackInfo<Value>* info, const CraneDictionaryShape* shape) {
+    if (info->Length() < 2) return false;
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Value> value = (*info)[0];
+    Local<Value> into = (*info)[1];
+    if (!value->IsString() || !into->IsUint8Array()) return false;
+    Local<Uint8Array> array = into.As<Uint8Array>();
+    // An array whose bytes are on V8's heap has them in a buffer from here on, as after any reading of `buffer`.
+    Local<ArrayBuffer> buffer = array->Buffer();
+    if (buffer->IsSharedArrayBuffer() || buffer->IsResizableByUserJavaScript()) return false;
+    Local<String> text = value.As<String>();
+    const size_t characters = static_cast<size_t>(text->Length());
+    // 0 for one whose buffer was taken away.
+    const size_t room = array->ByteLength();
+    size_t read = 0;
+    size_t written = 0;
+    if (room != 0 && characters != 0) {
+        uint8_t* to = static_cast<uint8_t*>(buffer->Data()) + array->ByteOffset();
+        {
+            String::ValueView view(isolate, text);
+            const size_t fit = characters < room ? characters : room;
+            if (view.is_one_byte() && asciiOnly(view.data8(), fit)) {
+                memcpy(to, view.data8(), fit);
+                read = written = fit;
+            }
+        }
+        if (read == 0) written = text->WriteUtf8(isolate, reinterpret_cast<char*>(to), room, String::WriteFlags::kReplaceInvalidUtf8, &read);
+    }
+    const CraneDictionaryValue values[] = {{3, 0, static_cast<double>(read), nullptr}, {3, 0, static_cast<double>(written), nullptr}};
+    Local<Object> result;
+    if (!newShapedObject(isolate, isolate->GetCurrentContext(), shape, values).ToLocal(&result)) return false;
+    info->GetReturnValue().Set(result);
     return true;
 }
 

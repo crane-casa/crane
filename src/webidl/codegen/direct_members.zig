@@ -17,6 +17,8 @@
 //!     fn (state: *const State, input: dom.CallBytes, options: dom.Omitted) T   one whose first argument is a buffer or a view of one
 //!     fn (object: *const runtime.Instance, data: dom.CallCharacters) T         one that reads its `DOMString`'s characters, not its text:
 //!                                                                  T writes itself where the binding has room (dom.CallCharacters)
+//!     fn (state: *const State, input: dom.CallString) dom.Utf8     one whose result the engine makes of the String that is its argument;
+//!                                                                  and encodeInto(), which writes it into its second, a `dom.CallArray`
 //!     fn (node: *const NodeBase, list: *dom.TextList) void         an operation with no argument whose result is a
 //!                                                                  `sequence<DOMString>`, which the member writes
 //!     fn (node: *NodeBase, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, flag: bool) void
@@ -99,7 +101,7 @@
 //! was not passed. What an `any` holds is lent for the call.
 //!
 //! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`),
-//! `dom.NewBytes`, of which the binding makes a new Uint8Array, a `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
+//! a `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
 //! nothing, or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
 //! call, a result's from the node, whose bytes the binding hands to script before anything else runs. It is given
 //! nothing to make an object or run script with. A member with an
@@ -279,7 +281,7 @@ pub const entries = [_]Entry{
     of("DocumentOrShadowRoot", &.{"activeElement"}) ++
     of("History", &.{ "length", "state" }) ++
     of("Performance", &.{ "now", "timeOrigin" }) ++
-    of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{"encode"}) ++ of("WindowOrWorkerGlobalScope", &.{ "atob", "btoa" }) ++
+    of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{ "encode", "encodeInto" }) ++ of("WindowOrWorkerGlobalScope", &.{ "atob", "btoa" }) ++
     of("MediaQueryList", &.{ "media", "matches" }) ++
     of("Location", &.{ "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash" }) ++
     of("Navigator", &.{"maxTouchPoints"}) ++
@@ -471,12 +473,12 @@ pub fn setterStepsRefusal(attr: types.Attribute) ?[]const u8 {
 pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
-    // [NewObject] says of an array of bytes what the binding does with a `dom.NewBytes`.
+    // [NewObject] says of an array of bytes what the engine does for a `dom.Utf8`.
     if (refusedAttribute(op.extAttrs)) |name| if (!std.mem.eql(u8, name, "NewObject") or !std.mem.eql(u8, op.idlType.type, "Uint8Array")) return "its extended attribute asks for a step the direct path does not run";
     if (madeWithOptions(op)) return null;
     // A second one, optional, after a string: the member's is the call that leaves it out.
     const one_more = op.arguments.len == 2 and op.arguments[1].optional and !op.arguments[1].variadic;
-    if (dispatches(op)) return null;
+    if (dispatches(op) or encodesInto(op)) return null;
     if (op.arguments.len == 1 or one_more) {
         const argument = op.arguments[0];
         const plain = !argument.idlType.nullable and argument.extAttrs.len == 0;
@@ -517,6 +519,16 @@ fn madeWithOptions(op: types.Operation) bool {
     if (op.arguments.len != 1 or op.arguments[0].optional or op.arguments[0].variadic or op.idlType.nullable) return false;
     for (made_with_options) |pair| if (takesPlain(op.arguments[0], pair[0]) and std.mem.eql(u8, op.idlType.type, pair[1])) return true;
     return false;
+}
+
+/// Whether `op` is TextEncoder's `TextEncoderEncodeIntoResult encodeInto(USVString source, [AllowShared] Uint8Array destination)` (Encoding
+/// 8.3.2), of which the engine does all but the conversions of other values.
+fn encodesInto(op: types.Operation) bool {
+    if (op.arguments.len != 2 or !std.mem.eql(u8, op.name orelse return false, "encodeInto")) return false;
+    for (op.arguments, [_][]const u8{ "USVString", "Uint8Array" }) |argument, name| {
+        if (argument.optional or argument.variadic or argument.idlType.nullable or !std.mem.eql(u8, argument.idlType.type, name)) return false;
+    }
+    return std.mem.eql(u8, op.idlType.type, "TextEncoderEncodeIntoResult");
 }
 
 /// Whether a string type, whose argument a direct member is given where it is a String: a USVString's and a ByteString's where it is ASCII

@@ -192,9 +192,9 @@ pub fn keeps(comptime Interface: type, comptime attribute: []const u8) bool {
 
 /// `read`, an operation's direct member, where the operation's argument is a USVString or a ByteString: `Argument`, its Zig type, is
 /// `[]const u8` for both. Each has a step more than a DOMString (WebIDL 3.2.12 replaces a lone surrogate, 3.2.11 refuses a character above
-/// U+00FF), which an ASCII text has nothing for: another is the generic callback's.
-pub fn ofArgument(comptime read: anytype, comptime Argument: type) if (Argument == []const u8) @TypeOf(Ascii(read).ask) else @TypeOf(read) {
-    return if (Argument == []const u8) Ascii(read).ask else read;
+/// U+00FF), which an ASCII text has nothing for: another is the generic callback's. (The engine does the step itself for a String it writes.)
+pub fn ofArgument(comptime read: anytype, comptime Argument: type) if (Argument == []const u8 and !writesUtf8(read)) @TypeOf(Ascii(read).ask) else @TypeOf(read) {
+    return if (Argument == []const u8 and !writesUtf8(read)) Ascii(read).ask else read;
 }
 
 fn Ascii(comptime read: anytype) type {
@@ -624,6 +624,11 @@ inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, compti
         if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
         return .nothing;
     }
+    if (comptime writesUtf8(read)) {
+        try answerUtf8(read, info);
+        if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+        return .nothing;
+    }
     if (comptime takesCharacters(read)) {
         try answerCharacters(read, receiver, isolate, info);
         if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
@@ -860,6 +865,25 @@ fn answerBytesIn(room: *[ffi.argument_bytes_room]u8, comptime read: anytype, rec
     if (length > 1 << 28) return error.AskGeneric;
     const text: []const u8 = try read(receiver, .{ .bytes = bytes[0..length] }, .omitted);
     binding_plumbing.returnText(isolate, info, text);
+}
+
+/// Whether the engine writes the String that is the call's argument (dom.CallString), as `read`'s result says.
+pub fn writesUtf8(comptime read: anytype) bool {
+    const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    return parameters.len >= 2 and parameters[1].? == dom.CallString;
+}
+
+/// The call's result, made of its String by the engine.
+pub inline fn answerUtf8(comptime read: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    const read_and_written = struct {
+        const shape: ffi.DictionaryShape = .of(&.{ "read", "written" });
+    };
+    const done = switch (@typeInfo(@TypeOf(read)).@"fn".return_type.?) {
+        dom.Utf8 => ffi.v8_FunctionCallbackInfo_SetReturnUtf8(info, 0),
+        dom.Utf8Into => ffi.v8_FunctionCallbackInfo_SetReturnUtf8Into(info, &read_and_written.shape),
+        else => comptime unreachable,
+    };
+    if (!done) return error.AskGeneric;
 }
 
 /// Whether `read` reads the characters of its argument (dom.CallCharacters).
@@ -1434,7 +1458,6 @@ pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallback
             .handle => |held| if (!layout.returnHandle(info, @ptrCast(@alignCast(held.ptr)))) return error.AskGeneric,
             .instance => |instance| return setObject(info, instance),
         },
-        dom.NewBytes => if (!ffi.v8_FunctionCallbackInfo_SetReturnUint8Array(info, value.bytes.ptr, value.bytes.len)) return error.AskGeneric,
         []const u8 => binding_plumbing.returnText(isolate, info, value),
         ?[]const u8 => if (value) |text| binding_plumbing.returnText(isolate, info, text) else layout.returnNull(isolate, info),
         dom.JoinedText => {

@@ -2002,7 +2002,11 @@ pub extern fn v8_Array_FromItems(context: *Context, items: [*]const ListItem, co
 pub const argument_bytes_room = 64;
 pub extern fn v8_FunctionCallbackInfo_ArgumentBytes(info: *const FunctionCallbackInfo, index: c_int, room: *[argument_bytes_room]u8, length: *usize) ?[*]const u8;
 pub extern fn v8_FunctionCallbackInfo_ArgumentCharacters(info: *const FunctionCallbackInfo, index: c_int, length: *usize) ?[*]const u8;
-pub extern fn v8_FunctionCallbackInfo_SetReturnUint8Array(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: usize) bool;
+/// Argument `index`, a String, in UTF-8, each lone surrogate as U+FFFD, in a new Uint8Array, as the call's result; and the first argument so
+/// into the second, a Uint8Array, with an object of `shape` that says what was read and what was written. False, with nothing done, for
+/// other values (v8_wrapper.cpp).
+pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8(info: *const FunctionCallbackInfo, index: c_int) bool;
+pub extern fn v8_FunctionCallbackInfo_SetReturnUtf8Into(info: *const FunctionCallbackInfo, shape: *const DictionaryShape) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
 
 /// Create an array [] in a specific context (for cross-realm support).
@@ -3293,7 +3297,7 @@ pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, contex
 /// not make.
 pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
 /// The Uint8Arrays of a few bytes that the binding made on V8's own heap in
-/// `isolate` (v8_FunctionCallbackInfo_SetReturnUint8Array), in the builds that
+/// `isolate` (v8_FunctionCallbackInfo_SetReturnUtf8), in the builds that
 /// test alone.
 pub extern fn v8_Debug_ArraysOnHeap(isolate: ?*Isolate) u64;
 
