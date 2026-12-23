@@ -116,7 +116,7 @@ fn leaving(count: usize) !u64 {
     try fixture.collect();
     var counter = try instruction_count.Counter.start();
     defer counter.deinit();
-    try fixture.expectOk("for (const one of going) one.remove(); document.querySelectorAll('form').length > 0 ? 'ok' : 'none left'");
+    try fixture.expectOk("for (const one of going) one.remove(); going[39].isConnected ? 'still there' : 'ok'");
     return counter.read() / 40;
 }
 
