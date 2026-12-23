@@ -1937,6 +1937,10 @@ pub const ListItem = extern struct {
 /// A new Array of `context`'s realm that holds `items`: owned. Null when a text is longer than a String can be.
 pub extern fn v8_Array_FromItems(context: *Context, items: [*]const ListItem, count: usize) ?*Array;
 /// The same of the call's realm, as its result; false, and nothing set, for none.
+/// The most bytes of a typed array that V8 has in its own heap (typed_array_max_size_in_heap), and so the room for them.
+pub const argument_bytes_room = 64;
+pub extern fn v8_FunctionCallbackInfo_ArgumentBytes(info: *const FunctionCallbackInfo, index: c_int, room: *[argument_bytes_room]u8, length: *usize) ?[*]const u8;
+pub extern fn v8_FunctionCallbackInfo_SetReturnUint8Array(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: usize) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
 
 /// Create an array [] in a specific context (for cross-realm support).

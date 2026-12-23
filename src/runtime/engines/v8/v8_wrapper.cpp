@@ -13421,6 +13421,45 @@ Global<Array>* v8_Array_FromItems(Global<Context>* context, const ListItem* item
     return list.IsEmpty() ? nullptr : trackHandle(new Global<Array>(isolate, list));
 }
 
+/// The bytes of argument `index`, an ArrayBuffer or a view of one, whose memory is this agent's alone and which script cannot resize: where
+/// they are, until V8 allocates next, or in `room`, for a small view whose bytes V8 has in its own heap. None of a detached one. Null for
+/// any other value. (dom.CallBytes; ffi.argument_bytes_room is `most`.)
+const uint8_t* v8_FunctionCallbackInfo_ArgumentBytes(const FunctionCallbackInfo<Value>* info, int index, uint8_t* room, size_t* length) {
+    constexpr size_t most = 64;
+    if (index >= info->Length()) return nullptr;
+    HandleScope handle_scope(info->GetIsolate());
+    Local<Value> value = (*info)[index];
+    *length = 0;
+    if (value->IsArrayBuffer()) {
+        Local<ArrayBuffer> buffer = value.As<ArrayBuffer>();
+        if (buffer->IsResizableByUserJavaScript()) return nullptr;
+        *length = buffer->ByteLength();
+        return *length == 0 ? room : static_cast<const uint8_t*>(buffer->Data());
+    }
+    if (!value->IsArrayBufferView()) return nullptr;
+    Local<ArrayBufferView> view = value.As<ArrayBufferView>();
+    if (view->HasBuffer()) {
+        Local<ArrayBuffer> buffer = view->Buffer();
+        if (buffer->IsSharedArrayBuffer() || buffer->IsResizableByUserJavaScript()) return nullptr;
+    } else if (view->ByteLength() > most) {
+        return nullptr;
+    }
+    MemorySpan<uint8_t> bytes = view->GetContents(MemorySpan<uint8_t>(room, most));
+    *length = bytes.size();
+    return bytes.size() == 0 ? room : bytes.data();
+}
+
+/// A new Uint8Array of a copy of `bytes` as the call's result, of the function's realm. False, and nothing set, without the memory for it.
+bool v8_FunctionCallbackInfo_SetReturnUint8Array(const FunctionCallbackInfo<Value>* info, const uint8_t* bytes, size_t length) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<ArrayBuffer> buffer;
+    if (!ArrayBuffer::MaybeNew(isolate, length, BackingStoreInitializationMode::kUninitialized).ToLocal(&buffer)) return false;
+    if (length != 0) memcpy(buffer->Data(), bytes, length);
+    info->GetReturnValue().Set(Uint8Array::New(buffer, 0, length));
+    return true;
+}
+
 /// `newList` as the call's result, of the function's realm. False, and nothing set, for none.
 bool v8_FunctionCallbackInfo_SetReturnList(const FunctionCallbackInfo<Value>* info, const ListItem* items, size_t count) {
     Isolate* isolate = info->GetIsolate();

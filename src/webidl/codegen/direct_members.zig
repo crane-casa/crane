@@ -14,6 +14,7 @@
 //!     fn (node: *const NodeBase, index: u32) T                     an operation with one `unsigned long` argument
 //!     fn (node: *const NodeBase, options: dom.Omitted) T           an operation with one optional argument, called without it
 //!     fn (node: *const NodeBase, text: *dom.CallText, options: dom.Omitted) T   one with an optional argument after a string
+//!     fn (state: *const State, input: dom.CallBytes, options: dom.Omitted) T   one whose first argument is a buffer or a view of one
 //!     fn (node: *const NodeBase, list: *dom.TextList) void         an operation with no argument whose result is a
 //!                                                                  `sequence<DOMString>`, which the member writes
 //!     fn (node: *NodeBase, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, flag: bool) void
@@ -86,8 +87,8 @@
 //! `direct_constructor`, which makes the object the constructor steps make with no other argument passed, or answers
 //! `error.AskGeneric` with nothing made. The binding ties the object V8 made to it as the call's last step.
 //!
-//! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`), a
-//! `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
+//! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`),
+//! `dom.NewBytes`, of which the binding makes a new Uint8Array, a `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
 //! nothing, or an error union of one with `error.AskGeneric` for a state the generic callback should answer. A text is BORROWED: an argument's for the
 //! call, a result's from the node, whose bytes the binding hands to script before anything else runs. It is given
 //! nothing to make an object or run script with. A member with an
@@ -260,6 +261,7 @@ pub const entries = [_]Entry{
     of("DocumentOrShadowRoot", &.{"activeElement"}) ++
     of("History", &.{"length"}) ++
     of("Performance", &.{ "now", "timeOrigin" }) ++
+    of("TextDecoder", &.{"decode"}) ++ of("TextEncoder", &.{"encode"}) ++
     of("MediaQueryList", &.{ "media", "matches" }) ++
     of("Location", &.{ "href", "origin", "protocol", "host", "hostname", "port", "pathname", "search", "hash" }) ++
     of("Navigator", &.{"maxTouchPoints"}) ++
@@ -390,7 +392,7 @@ const result_types = [_][]const u8{
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
 /// The direct member of an operation that returns a union returns an object of it.
-const operation_result_types = [_][]const u8{ "boolean", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined" };
+const operation_result_types = [_][]const u8{ "boolean", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -449,17 +451,20 @@ pub fn setterStepsRefusal(attr: types.Attribute) ?[]const u8 {
 pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
-    if (refusedAttribute(op.extAttrs) != null) return "its extended attribute asks for a step the direct path does not run";
+    // [NewObject] says of an array of bytes what the binding does with a `dom.NewBytes`.
+    if (refusedAttribute(op.extAttrs)) |name| if (!std.mem.eql(u8, name, "NewObject") or !std.mem.eql(u8, op.idlType.type, "Uint8Array")) return "its extended attribute asks for a step the direct path does not run";
     // A second one, optional, after a string: the member's is the call that leaves it out.
     const one_more = op.arguments.len == 2 and op.arguments[1].optional and !op.arguments[1].variadic;
     if (op.arguments.len == 1 or one_more) {
         const argument = op.arguments[0];
         const plain = !argument.idlType.nullable and argument.extAttrs.len == 0;
         const string = takesText(argument) or (plain and isString(argument.idlType.type));
-        if (one_more and !string) return "it takes a second argument after one that is no string";
+        // Its member is given the bytes: TextDecoder.decode.
+        const buffer = plain and std.mem.eql(u8, argument.idlType.type, "AllowSharedBufferSource");
+        if (one_more and !string and !buffer) return "it takes a second argument after one that is neither a string nor a buffer";
         const index = plain and std.mem.eql(u8, argument.idlType.type, "unsigned long");
         // An optional argument's member is the call's that leaves it out, or is told so; one of any number is the call's that passes one.
-        const taken = if (argument.variadic) takesText(argument) or takesNodeOrText(argument) else argument.optional or takesNode(argument) or string or index;
+        const taken = if (argument.variadic) takesText(argument) or takesNodeOrText(argument) else argument.optional or takesNode(argument) or string or index or buffer;
         if (!taken) return "its argument is not optional, nor a `Node`, a string or an `unsigned long`, nor any number of `DOMString`s or of `(Node or DOMString)`s";
     } else if (op.arguments.len == 2) {
         const first = op.arguments[0];
@@ -698,6 +703,11 @@ test "an operation can be a direct member with no argument, a `Node`, a string o
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .extAttrs = &reactions }, 1));
     var new_object = [_]types.ExtendedAttribute{.{ .name = "NewObject" }};
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Element" }, .extAttrs = &new_object }, 1) != null);
+    // But for new bytes, which the binding makes an array of: TextEncoder.encode.
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "Uint8Array" }, .extAttrs = &new_object }, 1));
+    // The bytes of a buffer, with nothing after it or with something left out: TextDecoder.decode.
+    var buffer = [_]types.Argument{ .{ .name = "input", .idlType = .{ .type = "AllowSharedBufferSource" }, .optional = true }, .{ .name = "options", .idlType = .{ .type = "TextDecodeOptions" }, .optional = true } };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "USVString" }, .arguments = &buffer }, 1));
     // Two texts, one of them a union's member: setAttribute.
     var two = [_]types.Argument{ string[0], .{ .name = "value", .idlType = .{ .type = "TrustedTypeOrDOMString" } } };
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &two }, 1));

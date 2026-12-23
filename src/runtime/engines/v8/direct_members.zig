@@ -566,6 +566,11 @@ inline fn tryAnswer(comptime Interface: type, comptime checked: Receiver, compti
         if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
         return .nothing;
     }
+    if (comptime takesBytes(read)) {
+        try answerBytes(read, receiver, isolate, info);
+        if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+        return .nothing;
+    }
     const result: Answered(read) = if (comptime function.param_types.len == 2 and function.param_types[1].? == ?*const NodeBase)
         @call(page_call, read, .{ receiver, try nodeArgument(isolate, info, 0) })
     else
@@ -713,6 +718,31 @@ fn answerTextsIn(list: *dom.TextList, items: *[dom.TextList.capacity]ffi.ListIte
     try read(receiver, list);
     for (list.slice(), items[0..list.count]) |text, *item| item.* = webidl_conversions.textItem(text) orelse return error.AskGeneric;
     if (!ffi.v8_FunctionCallbackInfo_SetReturnList(info, items, list.count)) return error.AskGeneric;
+}
+
+/// Whether `read` reads the bytes of its argument.
+pub fn takesBytes(comptime read: anytype) bool {
+    const parameters = @typeInfo(@TypeOf(read)).@"fn".param_types;
+    return parameters.len >= 2 and parameters[1].? == dom.CallBytes;
+}
+
+/// The text `read` says of the bytes of the call's one argument, as its result.
+pub noinline fn answerBytes(comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    // The buffer, with ReleaseSafe's 0xAA fill off for its declaration only (interface.zig `keyBufferNote`).
+    @setRuntimeSafety(false);
+    var room: [ffi.argument_bytes_room]u8 = undefined;
+    return answerBytesIn(&room, read, receiver, isolate, info);
+}
+
+fn answerBytesIn(room: *[ffi.argument_bytes_room]u8, comptime read: anytype, receiver: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    comptime std.debug.assert(@typeInfo(@TypeOf(read)).@"fn".param_types[2].? == dom.Omitted);
+    if (layout.argumentCount(info) != 1) return error.AskGeneric;
+    var length: usize = 0;
+    const bytes = ffi.v8_FunctionCallbackInfo_ArgumentBytes(info, 0, room, &length) orelse return error.AskGeneric;
+    // What V8 has no String for is the generic callback's to say.
+    if (length > 1 << 28) return error.AskGeneric;
+    const text: []const u8 = try read(receiver, .{ .bytes = bytes[0..length] }, .omitted);
+    binding_plumbing.returnText(isolate, info, text);
 }
 
 /// What `read` says of `receiver` with the call's arguments, for a member whose arguments, if it has any, are no objects: a
@@ -1182,6 +1212,7 @@ pub inline fn setResult(isolate: *ffi.Isolate, info: *const ffi.FunctionCallback
             .handle => |held| if (!layout.returnHandle(info, @ptrCast(@alignCast(held.ptr)))) return error.AskGeneric,
             .instance => |instance| return setObject(info, instance),
         },
+        dom.NewBytes => if (!ffi.v8_FunctionCallbackInfo_SetReturnUint8Array(info, value.bytes.ptr, value.bytes.len)) return error.AskGeneric,
         []const u8 => binding_plumbing.returnText(isolate, info, value),
         ?[]const u8 => if (value) |text| binding_plumbing.returnText(isolate, info, text) else layout.returnNull(isolate, info),
         dom.JoinedText => {
