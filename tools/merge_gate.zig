@@ -17528,6 +17528,57 @@ test "mg944: a verify at the earlier tree in which a program did not compile sta
     }
 }
 
+test "mg944: a test that failed at the earlier tree, though its file is the same, is answered by its own run at the train's tree" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const second = "tests/css/d_test.zig";
+    const paths = "src/css/c.zig\x00" ++ mg825_tests ++ "\x00" ++ second ++ "\x00";
+    var g: FakeGit = .{};
+    // What repaired the test is no test: documents alone differ here.
+    try earlierRepo(ar, &g, "docs/lessons/l.md\x00", "");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_n ++ " " ++ sha_c, paths);
+    try g.put(ar, "diff --name-only --no-renames -z --diff-filter=AMR " ++ sha_n ++ " " ++ sha_c, paths);
+    try g.put(ar, "diff --name-only --no-renames -z main " ++ sha_t, train_paths ++ second ++ "\x00");
+    try g.put(ar, "diff --name-only --no-renames -z " ++ sha_b ++ " " ++ sha_t, paths);
+    // The only run on macOS that names the second file is one in which a test of the first failed.
+    const out = "VERIFY PASS d_test.test.y: batched 10/10 in one process, alone 5/5\nVERIFY FAIL c_test.test.z: batched 0/10 in one process, alone 0/5\ntest_launcher: tests-css: verify: 1 of 2 tests PASS, 1 FAIL; 11 processes\ntest\n+- test-verify tests-css failure\nBuild Summary: 58/60 steps succeeded (1 failed)\n";
+    const command = "zig build test-verify -Dverify-files=" ++ mg825_tests ++ "," ++ second ++ " --summary line";
+    const failed: EvidenceFile = .{ .path = "train-earlier/verify-all.log", .text = remoteLogAt("20261222T210000", "tree " ++ sha_e ++ " clean", "macos", command, out, "1") };
+    const gate = struct {
+        fn of(a: Allocator, git: Git, files: []const EvidenceFile) !Report {
+            return check(a, git, train2_lane2_opts, try readEvidence(a, try earlierEvidence(a, files)), held_text, train_policy);
+        }
+    }.of;
+    const own: EvidenceFile = .{ .path = "train-earlier/verify-mac.log", .text = verifyOnly(sha_t, "macos", mg825_tests) };
+    const r = try gate(ar, g.git(), &.{ failed, own });
+    if (!reportHas(&r, "OK test-verify (plain) on macos: train-earlier/verify-all.log", "c_test.test.z failed there, of tests/css/c_test.zig, which passes its own run at the train's tree (train-earlier/verify-mac.log)")) {
+        reportPrint(&r);
+        return error.TestUnexpectedResult;
+    }
+    // The run it failed in never answers for its own file, not even when it ended later.
+    const late: EvidenceFile = .{ .path = "train-earlier/verify-all.log", .text = remoteLogAt("20261222T230000", "tree " ++ sha_e ++ " clean", "macos", command, out, "1") };
+    const r2 = try gate(ar, g.git(), &.{ late, own });
+    try testing.expect(reportHas(&r2, "OK test-verify (plain) on macos: train-earlier/verify-mac.log", "for tests/css/c_test.zig"));
+    try testing.expect(reportHas(&r2, "OK test-verify (plain) on macos: train-earlier/verify-all.log", "for tests/css/d_test.zig"));
+    // Without that run, with one of another kind or another OS, or with one that fails, the earlier run says nothing.
+    const tsan = remoteLogAt("20261222T220000", "tree " ++ sha_t ++ " clean", "macos", "zig build test-verify -Dverify-files=" ++ mg825_tests ++ " -Dsanitize-thread --summary line", "test_launcher: tests-css: verify: 4 of 4 tests PASS, 0 FAIL; 1 processes\nBuild Summary: 60/60 steps succeeded\n", "0");
+    const fails = remoteLogAt("20261222T220000", "tree " ++ sha_t ++ " clean", "macos", "zig build test-verify -Dverify-files=" ++ mg825_tests ++ " --summary line", "VERIFY FAIL c_test.test.z: batched 3/10 in one process, alone 5/5\ntest_launcher: tests-css: verify: 3 of 4 tests PASS, 1 FAIL; 21 processes\nBuild Summary: 59/60 steps succeeded (1 failed)\n", "1");
+    for ([_][]const EvidenceFile{
+        &.{failed},
+        &.{ failed, .{ .path = "train-earlier/verify-mac.log", .text = tsan } },
+        &.{ failed, .{ .path = "train-earlier/verify-linux.log", .text = verifyOnly(sha_t, "linux", mg825_tests) } },
+        &.{ failed, .{ .path = "train-earlier/verify-mac.log", .text = fails } },
+    }, 0..) |files, i| {
+        const red = try gate(ar, g.git(), files);
+        if (!reportHas(&red, "MISSING test-verify (plain) on macos", "")) {
+            reportPrint(&red);
+            std.debug.print("case {d}\n", .{i});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
 test "mg825: a flake at the earlier tree is answered by its test's corrected file, and only where that file changed" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
