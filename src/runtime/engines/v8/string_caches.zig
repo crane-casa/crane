@@ -190,7 +190,7 @@ pub const Arguments = struct {
     /// Out of line: a page that builds its strings pays for the call, one that has them does not.
     noinline fn newText(self: *Arguments, info: *const FunctionCallbackInfo, index: c_int, object: usize, slot: Index) ?*CallText {
         const use: Use = .{ .argument = @truncate(@as(u32, @bitCast(index))) };
-        const text = self.flatText(object, slot, use) orelse self.halvesText(object, slot, use) orelse return null;
+        const text = self.flatText(object, slot, use) orelse self.piecesText(object, slot, use) orelse return null;
         if (comptime layout.compared) compareArgument(info, index, text.bytes());
         return text;
     }
@@ -198,20 +198,15 @@ pub const Arguments = struct {
     /// What a String is to a call.
     const Use = union(enum) { argument: u1, property_name };
 
-    /// `newText` of a String that is two flat ones, one behind the other: what `'row ' + i` is from 13 characters on, and
-    /// what most of them are read as once, for a class, a text, a style. V8 puts the two together in a third String first,
-    /// in its young generation (String::Flatten): 375 of the 967 instructions that such an argument took, and the memory
-    /// that a loop of them fills. Read where they stand, there is no third.
-    inline fn halvesText(self: *Arguments, object: usize, slot: Index, use: Use) ?*CallText {
-        const halves = layout.flatHalves(object) orelse return null;
-        const first = layout.flatLength(halves[0]);
-        const length = first +| layout.flatLength(halves[1]);
-        if (length > longest) return null;
+    /// `newText` of a String that is flat ones, one behind the other: what `'row ' + i` is from 13 characters on, and what
+    /// most of them are read as once, for a class, a text, a style. V8 puts them together in another String first, in its
+    /// young generation (String::Flatten): 375 of the 967 instructions that such an argument took, and the memory that a loop
+    /// of them fills. Read where they stand, there is no other.
+    inline fn piecesText(self: *Arguments, object: usize, slot: Index, use: Use) ?*CallText {
         const key: u32 = @truncate(object);
         const again = use == .property_name or self.keys.keys[slot] == key | asked_once;
         const kept = if (again) &self.short[slot] else &self.once[use.argument];
-        if (!copyAscii(&kept.room, layout.flatCharacters(halves[0])[0..first])) return null;
-        if (!copyAscii(kept.room[first..].ptr, layout.flatCharacters(halves[1])[0 .. length - first])) return null;
+        const length = copyPieces(object, &kept.room) orelse return null;
         kept.text = .about(kept.room[0..length]);
         if (again) self.texts[slot] = &kept.text;
         self.keys.keys[slot] = if (again) key else key | asked_once;
@@ -314,21 +309,25 @@ inline fn readInPlace(info: *const FunctionCallbackInfo, index: c_int, read: *ff
     const length = if (layout.oneByteArgument(info, index)) |characters| flat: {
         if (characters.len > buffer.len or !copyAscii(buffer.ptr, characters)) return false;
         break :flat characters.len;
-    } else halvesInPlace(info, index, buffer) orelse return false;
+    } else copyPieces(layout.heapObjectArgument(info, index) orelse return false, buffer) orelse return false;
     read.* = .{ .kind = .string, .length = @intCast(length), .number = 0, .boolean = length != 0, .fits = true, .instance = null };
     if (comptime layout.compared) compareArgument(info, index, buffer[0..length]);
     return true;
 }
 
-/// The text of a String that is two flat ones (`Arguments.halvesText`), in `buffer`: how long it is. Null for any other
-/// value, and for a text that the buffer has no room for or that is not ASCII; what is in the buffer then is nothing.
-inline fn halvesInPlace(info: *const FunctionCallbackInfo, index: c_int, buffer: []u8) ?usize {
-    const halves = layout.flatHalves(layout.heapObjectArgument(info, index) orelse return null) orelse return null;
-    const first = layout.flatLength(halves[0]);
-    const length = first +| layout.flatLength(halves[1]);
-    if (length > buffer.len) return null;
-    if (!copyAscii(buffer.ptr, layout.flatCharacters(halves[0])[0..first])) return null;
-    if (!copyAscii(buffer[first..].ptr, layout.flatCharacters(halves[1])[0 .. length - first])) return null;
+/// The text of the String `object` when it is flat ones, one behind the other (`layout.flatPieces`), in `to`: how long it is.
+/// Null for any other value, and for a text that `to` has no room for or that is not ASCII; what is in `to` then is nothing.
+inline fn copyPieces(object: usize, to: []u8) ?usize {
+    var room: [layout.most_pieces]layout.Tagged = undefined;
+    const pieces = layout.flatPieces(object, &room) orelse return null;
+    // The length of the whole, which each String has.
+    if (layout.flatLength(object) > to.len) return null;
+    var length: usize = 0;
+    for (pieces) |piece| {
+        const own = layout.flatLength(piece);
+        if (own > to.len - length or !copyAscii(to[length..].ptr, layout.flatCharacters(piece)[0..own])) return null;
+        length += own;
+    }
     return length;
 }
 

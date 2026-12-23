@@ -1,7 +1,7 @@
-//! A text that a script puts together of two - `'row ' + i`, `'translate(' + x` - is
-//! read where V8 keeps its halves (GitHub #918; string_caches.zig `halvesText`). V8 makes
-//! such a String of every concatenation from 13 characters on, and puts it together when
-//! somebody reads it flat: a third String at each call.
+//! A text that a script puts together of others - `'row ' + i`, `translate(${x}px, ${y}px)` -
+//! is read where V8 keeps its pieces (GitHub #918; string_caches.zig `copyPieces`). V8 makes
+//! a pair of every concatenation from 13 characters on, and puts it together when somebody
+//! reads it flat: another String at each call.
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
@@ -66,6 +66,45 @@ test "bst598 halves: a text put together of two is the same at every place it is
     if (counts) try testing.expectEqual(before, try apiReads(&page));
 }
 
+test "bst598 halves: a text of two to nine pieces is the same whichever end it was begun at, and one of eight from the left is put together by nobody" {
+    var page = try Page.make();
+    defer page.end();
+    try page_mod.ok(page.realm, prelude);
+    try page_mod.ok(page.realm,
+        \\el.id = 'first'; el.id = 'first';
+        \\// `count` places to cut `length` characters at, another set for each seed.
+        \\globalThis.places = (length, count, seed) => {
+        \\  const at = new Set(); let state = (seed * 48271 + length * 7 + count) % 2147483647 || 1;
+        \\  while (at.size < count) { state = state * 48271 % 2147483647; at.add(1 + state % (length - 1)); }
+        \\  return [...at].sort((a, b) => a - b);
+        \\};
+        \\globalThis.pieces = (text, count, seed) => { const at = [0, ...places(text.length, count - 1, seed), text.length]; return at.slice(1).map((end, i) => flat(text.slice(at[i], end))); };
+        \\globalThis.begun = {
+        \\  left: (parts) => parts.reduce((a, b) => a + b), right: (parts) => parts.reduceRight((b, a) => a + b),
+        \\  middle: (parts) => { const m = parts.length >> 1; return parts.slice(0, m).reduce((a, b) => a + b, '') + parts.slice(m).reduce((a, b) => a + b); },
+        \\  pairs: (parts) => { while (parts.length > 1) { const next = []; for (let i = 0; i < parts.length; i += 2) next.push(parts[i] + (parts[i + 1] ?? '')); parts = next; } return parts[0]; },
+        \\};
+        \\globalThis.wrongOf = (kind, counts, lengths) => {
+        \\  const wrong = [];
+        \\  for (const length of lengths) for (const count of counts) for (let seed = 0; seed < 3; seed++) {
+        \\    const text = textOf(length);
+        \\    for (const [i, take] of takers.entries()) { if (length > 128 && i === 4) continue; const got = take(begun[kind](pieces(text, count, seed))); if (got !== text) wrong.push([kind, length, count, seed, i, got]); }
+        \\  }
+        \\  return wrong.length === 0 ? 'ok' : JSON.stringify(wrong.slice(0, 3));
+        \\};
+        \\'ok'
+    );
+    const before = if (counts) try apiReads(&page) else 0;
+    try page_mod.ok(page.realm, "wrongOf('left', [2, 3, 4, 5, 6, 7, 8], [16, 24, 31, 32, 33, 60, 128, 200, 256])");
+    if (counts) try testing.expectEqual(before, try apiReads(&page));
+    // A ninth piece, and a second half that is a pair, are V8's to put together.
+    try page_mod.ok(page.realm, "wrongOf('left', [9], [24, 32, 60, 200])");
+    for ([_][]const u8{ "right", "middle", "pairs" }) |kind| {
+        var room: [80]u8 = undefined;
+        try page_mod.ok(page.realm, try std.fmt.bufPrint(&room, "wrongOf('{s}', [2, 3, 4, 7, 9], [16, 32, 60, 200])", .{kind}));
+    }
+}
+
 test "bst598 halves: a text of any other shape is the same text" {
     var page = try Page.make();
     defer page.end();
@@ -96,20 +135,25 @@ test "bst598 halves: a text of any other shape is the same text" {
     );
 }
 
-test "bst598 halves: a text of two is right after collections took and moved the Strings before it" {
+test "bst598 halves: a text of pieces is right after collections took and moved the Strings before it, and when its own pieces have grown old" {
     var page = try Page.make();
     defer page.end();
     try page_mod.ok(page.realm, prelude);
     try page_mod.ok(page.realm,
         \\{
+        \\  const row = (i) => 'the row of number ' + i, moved = (i) => 'translate(' + (i % 97) + 'px, ' + (i % 7) + 'px)';
         \\  let wrong = 0, kept = [];
         \\  for (let i = 0; i < 60000; i++) {
-        \\    const s = 'the row of number ' + i, t = 'translate(' + (i % 97) + 'px, ' + (i % 7) + 'px)';
-        \\    if (i % 64 === 0) kept.push(s);
+        \\    const s = row(i), t = moved(i);
+        \\    if (i % 64 === 0) kept.push([i, s, t]);
         \\    el.id = s; el.title = t;
-        \\    if (el.id !== 'the row of number ' + i || el.title.length !== t.length) wrong++;
+        \\    if (el.id !== row(i) || el.title !== moved(i)) wrong++;
         \\  }
-        \\  for (const [i, s] of kept.entries()) { el.id = s; if (el.id !== 'the row of number ' + i * 64) wrong++; }
+        \\  // Made long ago, and read by nobody since: each piece where the last collection put it.
+        \\  for (let round = 0; round < 3; round++) {
+        \\    globalThis.TestUtils?.gc();
+        \\    for (const [i, s, t] of kept) { if (i % 3 === round) { el.id = t; el.title = s; if (el.id !== moved(i) || el.title !== row(i)) wrong++; } }
+        \\  }
         \\  wrong === 0 ? 'ok' : String(wrong)
         \\}
     );
