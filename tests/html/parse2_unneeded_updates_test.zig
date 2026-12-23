@@ -291,6 +291,47 @@ test "parse2 unneeded: what a task changed is looked at once, when it is over" {
     try helpers.onFreshThread(oneTaskOfMany);
 }
 
+/// What a frame's document waits for: the focus of one of its elements, or a transition that it declares.
+const waiting = [_][]const u8{
+    "inside.getElementById('host').focus();",
+    "inside.getElementById('host').focus(); inside.getSelection().collapse(inside.getElementById('host'), 1);",
+    "inside.head.innerHTML = '<style>p { transition: margin-left 1s }</style>'; inside.defaultView.getComputedStyle(inside.getElementById('one')).marginLeft;",
+    "globalThis.observer = new inside.defaultView.ResizeObserver(() => {}); observer.observe(inside.getElementById('one'));",
+};
+
+fn aFrameThatGoes() !void {
+    const page = try Page.open();
+    defer page.close();
+    try page.run(markup);
+    try page.settle();
+    inline for (waiting) |wait| inline for (.{ "host.dataset.n = 1", "host.firstChild.remove()", "one.firstChild.data = 'two'", "host.hidden = true" }) |change| {
+        errdefer std.debug.print("in the frame: {s} then {s}\n", .{ wait, change });
+        try page.run(
+            \\globalThis.frame = document.body.appendChild(document.createElement('iframe'));
+            \\globalThis.inside = frame.contentDocument;
+            \\inside.body.innerHTML = '<p id=one>one</p><div id=host contenteditable><b>b</b><i>i</i></div>';
+        );
+        try page.settle();
+        // All in one task: the document is changed, and its frame goes before anybody could look at it.
+        try page.run("setTimeout(() => { " ++ wait ++ " { const host = inside.getElementById('host'), one = inside.getElementById('one'); " ++ change ++ "; } frame.remove(); }, 0);");
+        try page.settle();
+        // And in two, with a change of the document that is in no frame any more.
+        try page.run("setTimeout(() => { inside.body.append('more'); inside.getElementById('host').dataset.n = 2; }, 0);");
+        try page.settle();
+        try expect(page, "[inside.defaultView, frame.isConnected].join()", ",false");
+    };
+    // The page itself is as it was.
+    try page.run("field.focus();");
+    try page.settle();
+    try page.run("setTimeout(() => { field.disabled = true; }, 0);");
+    try page.settle();
+    try expect(page, "document.activeElement.localName", "body");
+}
+
+test "parse2 unneeded: a frame that goes in the task that changed its document takes what waited in it along" {
+    try helpers.onFreshThread(aFrameThatGoes);
+}
+
 fn longFrames() !void {
     const page = try Page.open();
     defer page.close();
