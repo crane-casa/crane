@@ -1087,8 +1087,9 @@ fn mp3Prefix(prefix: []const u8, limit: usize) Tri {
 fn adtsPrefix(prefix: []const u8, limit: usize) Tri {
     if (matchesAdtsSignature(prefix)) return .match;
     if (prefix.len >= 1 and prefix[0] != 0xFF) return .no_match;
+    if (prefix.len >= 2 and !startsWithAdtsSyncWord(prefix, 0)) return .no_match;
+    if (prefix.len >= 3 and (prefix[2] & 0x3C) >> 2 > 12) return .no_match;
     if (prefix.len < 7) return .need_more;
-    if (!startsWithAdtsSyncWord(prefix, 0) or (prefix[2] & 0x3C) >> 2 > 12) return .no_match;
     const frame_length = adtsFrameLength(prefix);
     if (frame_length < 7 or frame_length + 2 > limit) return .no_match;
     return if (prefix.len >= frame_length + 2) .no_match else .need_more;
