@@ -825,7 +825,7 @@ pub fn direct_getAttribute(element: *const dom.NodeBase, qualifiedName: *dom.Cal
 /// together, call_getAttributeNames's.
 pub fn direct_getAttributeNames(element: *const dom.NodeBase, names: *dom.TextList) error{AskGeneric}!void {
     var attributes = dom.element_data.ofElement(element).attributeIterator();
-    while (attributes.next()) |attribute| if (attribute.prefix != null or !names.add(attribute.local_name)) return error.AskGeneric;
+    while (attributes.nextName()) |attribute| if (attribute.prefix != null or !names.add(attribute.local_name)) return error.AskGeneric;
 }
 
 /// DOM 4.9 hasAttribute(qualifiedName).
