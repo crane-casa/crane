@@ -210,6 +210,49 @@ test "a component of which script has one node stands, whichever it is" {
     try h.onFreshThread(scriptHasOne);
 }
 
+/// Of a shadow root the wrapper alone died: its host stands, held by script, by what it is in, or by the page. It is held by
+/// nothing else then, and one that is empty reads as a node of its own that nobody has.
+fn staysWithItsHost() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    try page.run(page_start);
+    try page.run(
+        \\globalThis.held = []; globalThis.roots = [];
+        \\(function () {
+        \\  for (let i = 0; i < 600; i++) {
+        \\    const n = document.createElement(i % 2 ? 'div' : 'section'), s = n.attachShadow({ mode: 'open', clonable: true, delegatesFocus: i % 5 === 0 });
+        \\    n.setAttribute('i', i);
+        \\    // Nothing was in it, something was, something is.
+        \\    if (i % 4 > 1) s.append('text', document.createElement('slot'));
+        \\    if (i % 4 === 2) s.replaceChildren();
+        \\    if (i % 3 === 0) held.push(n); else if (i % 3 === 1) place.append(n); else { const p = document.createElement('p'); p.append(n); held.push(p); }
+        \\    roots.push(new WeakRef(s));
+        \\  }
+        \\})();
+    );
+    try settle(page);
+    // They died, most of them; and what was freed would be another's by now.
+    try page.run("if (roots.filter((r) => !r.deref()).length < 500) throw new Error('only ' + roots.filter((r) => !r.deref()).length + ' wrappers died');");
+    try page.run("(function () { for (let i = 0; i < 2000; i++) document.createElement('span').attachShadow({ mode: 'closed' }); })();");
+    try page.run(
+        \\(function () {
+        \\  const wrong = [], hosts = [...held.map((n) => n.localName === 'p' ? n.firstChild : n), ...place.children];
+        \\  if (hosts.length !== 600) wrong.push(hosts.length + ' hosts');
+        \\  for (const n of hosts) {
+        \\    const i = +n.getAttribute('i'), s = n.shadowRoot, many = i % 4 === 3 ? 2 : 0;
+        \\    if (!s || s.host !== n || s.mode !== 'open' || s.delegatesFocus !== (i % 5 === 0) || s.childNodes.length !== many || s.isConnected !== n.isConnected) wrong.push(i + ' lost its shadow root');
+        \\    else if (n.cloneNode(true).shadowRoot?.childNodes.length !== many) wrong.push(i + ' its clone');
+        \\  }
+        \\  if (wrong.length) throw new Error(wrong.length + ' of 600: ' + wrong.slice(0, 5).join('; '));
+        \\})();
+    );
+    try dom.refcount.verifyTree(try page.node("document"));
+}
+
+test "a shadow root whose wrapper alone died stays with its host, an empty one too" {
+    try h.onFreshThread(staysWithItsHost);
+}
+
 fn isANewOne() !void {
     const page = try h.Page.open();
     defer page.close();
