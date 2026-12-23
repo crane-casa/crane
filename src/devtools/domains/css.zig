@@ -152,8 +152,14 @@ pub fn sessionEnded(session: *PageSession) void {
 pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) void {
     if (milestone.navigable_id != session.tab) return;
     switch (milestone.event) {
-        // DidCommitLoadForLocalFrame -> Reset.
-        .committed => session.states.CSS.clear(session.allocator),
+        // DidCommitLoadForLocalFrame -> Reset. A page that the back/forward
+        // cache shows again has its sheets already (Restore ->
+        // CompleteEnabled), and no rendering update of its own to come.
+        .committed => |committed| {
+            session.states.CSS.clear(session.allocator);
+            if (!committed.restored) return;
+            if (dom_domain.topDocument(session)) |document| renderingUpdated(session, document);
+        },
         else => {},
     }
 }

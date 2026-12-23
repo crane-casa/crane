@@ -280,7 +280,7 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
     switch (milestone.event) {
         .committed => |committed| {
             discardBindings(session);
-            if (s.enabled and (committed.kind == .initialization or committed.restored)) session.emit(D.documentUpdated, .{});
+            if (s.enabled and committed.kind == .initialization) session.emit(D.documentUpdated, .{});
         },
         .dom_content_loaded => {
             discardBindings(session);
@@ -288,6 +288,12 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
         },
         else => {},
     }
+}
+
+/// The back/forward cache shows the tab's document again, and it has had its
+/// pageshow (InspectorDOMAgent::DidRestoreFromBackForwardCache).
+pub fn shownAgain(session: *PageSession) void {
+    if (session.states.DOM.enabled) session.emit(D.documentUpdated, .{});
 }
 
 /// The session's node ids, made on first use.

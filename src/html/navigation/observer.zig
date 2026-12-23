@@ -33,10 +33,21 @@ const std = @import("std");
 const browsing_context = @import("../window/browsing_context.zig");
 
 const Navigables = browsing_context.Navigables;
+pub const NotRestoredReasons = @import("not_restored_reasons.zig").NotRestoredReasons;
 
 /// Who started a navigation (HTML navigate's user involvement "browser UI",
 /// or a document - a script, a link, a form, a frame's element).
 pub const Initiator = enum { browser_ui, document };
+
+/// What a started navigation is to the session history.
+pub const StartKind = enum {
+    /// To a URL: a new entry, or one in place of the current one.
+    navigate,
+    /// To the document of an entry that a traversal goes to.
+    traverse,
+    /// To the current entry's again.
+    reload,
+};
 
 /// What a navigation's response makes, decided when it is ready to commit.
 pub const ReadyOutcome = enum {
@@ -137,8 +148,10 @@ pub const Event = union(enum) {
     /// A cross-document navigation started loading: past its navigate event,
     /// before beforeunload and its fetch (CDP frameStartedLoading, and
     /// frameRequestedNavigation for one a document started). A traversal's
-    /// or reload's population is one too.
-    started: struct { url: []const u8, initiator: Initiator },
+    /// or reload's population is one too, and so is a traversal to a document
+    /// that the back/forward cache shows again, which fetches nothing: its
+    /// `committed` and `stopped_loading` have the navigation's id.
+    started: struct { url: []const u8, initiator: Initiator, kind: StartKind = .navigate },
     /// A started navigation's request starts: past its beforeunload (a
     /// traversal's or reload's population had its own before it started),
     /// before its fetch and before a held target's wait for the debugger.
@@ -166,12 +179,21 @@ pub const Event = union(enum) {
     /// navigable's active document, before its parser runs a script (CDP
     /// executionContextsCleared, lifecycleEvent init/commit, frameNavigated).
     /// Also an initial about:blank document, with navigation_id 0, and a
-    /// document the back/forward cache shows again (`restored`, CDP
-    /// frameNavigated type BackForwardCacheRestore; navigation_id 0 - the
-    /// document keeps the id its own navigation gave it). `kind` says why
-    /// the document was made (a restored one was made before: its kind is
-    /// `regular` and means nothing).
-    committed: struct { url: []const u8, document: DocumentRef, mime_type: []const u8, error_page: bool = false, restored: bool = false, kind: CommitKind = .regular },
+    /// document the back/forward cache shows again (`restored`; its own id is
+    /// the one of the navigation that made it, not this one's). `kind` says
+    /// why the document was made (a restored one was made before: its kind is
+    /// `regular` and means nothing). `not_restored`: a traversal loaded a
+    /// top-level document again, and this is why the back/forward cache had
+    /// none to show (HTML's not restored reasons of the entry; nothing in it
+    /// when nobody knows); null for every other commit.
+    committed: struct { url: []const u8, document: DocumentRef, mime_type: []const u8, error_page: bool = false, restored: bool = false, kind: CommitKind = .regular, not_restored: ?*const NotRestoredReasons = null },
+    /// The document that the back/forward cache shows again has been told
+    /// so: its pageshow listeners have run, and its frames' (HTML "reactivate
+    /// a document"). Every restore reports it, whatever those listeners did,
+    /// unless they closed its navigable. (CDP frameNavigated, type
+    /// BackForwardCacheRestore: Blink's InspectorPageAgent::
+    /// DidRestoreFromBackForwardCache.)
+    reactivated: struct { document: DocumentRef },
     /// A same-document navigation updated the URL (CDP navigatedWithinDocument).
     same_document: struct { url: []const u8, kind: SameDocumentKind },
     /// A started navigation ended without committing (CDP loadingFailed) -
@@ -197,7 +219,8 @@ pub const Event = union(enum) {
     network_idle: NetworkQuiet,
     /// The navigable is done loading: its document's load has run and no
     /// navigation of it is in flight, or a navigation ended with nothing
-    /// left loading (CDP frameStoppedLoading).
+    /// left loading (CDP frameStoppedLoading). With a navigation_id: the
+    /// traversal's that a restore ended.
     stopped_loading,
     /// A navigable was made: a child navigable (parent_id set), or a
     /// top-level traversable (opener_id: its opener's id, null for noopener

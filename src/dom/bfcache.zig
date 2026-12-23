@@ -344,10 +344,9 @@ pub const KeptFrame = struct {
     realm: runtime.Context,
     /// Its document's node in the not restored reasons the page's unload
     /// built (`Builder.nodeOf`): its index in a preorder walk of that tree,
-    /// the page's own document being 0. Null when the node is not exposed -
-    /// the frame is cross-origin to the page, or inside a cross-origin frame
-    /// - or the tree has none for it: a reason about it is "masked" on the
-    /// root (NotRestoredReasons.recordEviction).
+    /// the page's own document being 0. Null when the tree has none for it: a
+    /// reason about it is "masked" on the root, as for a frame that is
+    /// cross-origin to the page (NotRestoredReasons.recordEviction).
     reasons_node: ?u32 = null,
     /// The session history entry the frame was at when the page was left:
     /// shown again at a step with another of its entries, it goes there. 0
@@ -662,43 +661,20 @@ pub const Builder = struct {
         /// Not same origin with the top-level traversable's document: its
         /// node is masked (steps 3-5).
         cross_origin: bool,
-        /// Its parent document's index in `captured` (preorder: always
-        /// before it); null for the root.
-        parent: ?u32 = null,
     };
 
-    /// `document`'s node in the finished tree (`finish`, which masks the
-    /// cross-origin nodes): its index in a preorder walk of that tree
-    /// (NotRestoredReasons.nodeAt), the root's 0. Null when its node is not
-    /// exposed - the document is cross-origin to the top-level one (its node
-    /// is masked), or inside a cross-origin frame (its node was dropped with
-    /// that frame's children) - or the tree has no node for it. What a kept
-    /// page's eviction needs to put its reason on the right node
-    /// (KeptFrame.reasons_node; GitHub #592).
+    /// `document`'s node in the tree: its index in a preorder walk of it
+    /// (NotRestoredReasons.nodeAt), the root's 0. Null when the tree has no
+    /// node for it. What a kept page's eviction needs to put its reason on the
+    /// right node (KeptFrame.reasons_node; GitHub #592).
     pub fn nodeOf(self: *const Builder, document: *const runtime.Instance) ?u32 {
-        // `captured` is the tree in preorder, each parent before its
-        // children: a node is in the finished tree when its parent is and
-        // is not masked; it is exposed when it is in the tree and not
-        // masked itself.
-        var next: u32 = 0;
+        // `captured` is the tree in preorder.
         for (self.captured.items, 0..) |entry, i| {
-            if (!self.inFinishedTree(i)) continue;
-            const index = next;
-            next += 1;
             if (@as(*const runtime.Instance, entry.document) != document) continue;
             if (runtime.SlabAllocator.generationOf(entry.document) != entry.generation) return null;
-            return if (entry.cross_origin) null else index;
+            return @intCast(i);
         }
         return null;
-    }
-
-    fn inFinishedTree(self: *const Builder, index: usize) bool {
-        var i = index;
-        while (self.captured.items[i].parent) |parent| {
-            if (self.captured.items[parent].cross_origin) return false;
-            i = parent;
-        }
-        return true;
     }
 
     /// Read `document`'s frame tree ("build not restored reasons for
@@ -707,7 +683,7 @@ pub const Builder = struct {
         var builder: Builder = .{ .allocator = allocator, .tree = .{} };
         errdefer builder.deinit();
         const top_window = (interfaces.Document.get_defaultView(document) catch null);
-        try builder.read(&builder.tree, document, top_window, false, 0, null);
+        try builder.read(&builder.tree, document, top_window, false, 0);
         return builder;
     }
 
@@ -731,17 +707,13 @@ pub const Builder = struct {
             (entry.node orelse &self.tree).reasons = try self.allocator.dupe(Reason, details);
         }
         // Steps 3-5: every cross-origin descendant's own reasons decide
-        // step 6 before any of them is masked; then each is masked, the
-        // deepest first (masking a node frees the nodes below it).
+        // step 6, and each is masked.
         var masked = false;
         for (self.captured.items) |entry| {
-            if (entry.cross_origin and (entry.node orelse &self.tree).hasReasons()) masked = true;
-        }
-        var i = self.captured.items.len;
-        while (i > 0) {
-            i -= 1;
-            const entry = self.captured.items[i];
-            if (entry.cross_origin) (entry.node orelse &self.tree).mask(self.allocator);
+            if (!entry.cross_origin) continue;
+            const node = entry.node orelse &self.tree;
+            if (node.hasReasons()) masked = true;
+            node.mask();
         }
         // Step 6.
         if (masked) {
@@ -762,14 +734,12 @@ pub const Builder = struct {
         self.captured.deinit(self.allocator);
     }
 
-    fn read(self: *Builder, node: *NotRestoredReasons, document: *runtime.Instance, top_window: ?*runtime.Instance, cross_origin: bool, depth: usize, parent: ?u32) Allocator.Error!void {
-        const own_index: u32 = @intCast(self.captured.items.len);
+    fn read(self: *Builder, node: *NotRestoredReasons, document: *runtime.Instance, top_window: ?*runtime.Instance, cross_origin: bool, depth: usize) Allocator.Error!void {
         try self.captured.append(self.allocator, .{
             .node = if (depth == 0) null else node,
             .document = document,
             .generation = runtime.SlabAllocator.generationOf(document),
             .cross_origin = cross_origin,
-            .parent = parent,
         });
         // Step 2: the document's URL.
         if (interfaces.Document.get_URL(document)) |url| {
@@ -794,7 +764,7 @@ pub const Builder = struct {
         for (documents.items, nodes) |child, *child_node| {
             try containerAttributes(child_node, child.container, self.allocator);
             const child_cross_origin = if (top_window) |top| !sameOriginWithTop(child.document, top) else false;
-            try self.read(child_node, child.document, top_window, child_cross_origin, depth + 1, own_index);
+            try self.read(child_node, child.document, top_window, child_cross_origin, depth + 1);
         }
     }
 

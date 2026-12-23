@@ -21,9 +21,16 @@
 //! events (`beforeCommit`), the last registers the new realms after them
 //! (`afterCommit`).
 //!
-//! The inspector's groups are tabs (Blink: one per local root frame): a
-//! session sees its tab's realms. auxData is Chrome's:
-//! {"isDefault":..,"type":"default"|"isolated","frameId":".."}.
+//! The inspector's groups are pages (Blink: one per local root frame, and
+//! each page has its own): a session sees the realms of the page its tab
+//! shows. A page that the back/forward cache keeps stays in its group, with
+//! its contexts, the messages its console has had and its scripts, and the
+//! tab's sessions go over to the next page's (`Frames.Turn`, runtime.zig
+//! `goOnIn`) - as Chrome attaches them to the frame host that the tab shows
+//! now, each with its saved state. When the page is shown again they come
+//! back, and the inspector tells each what its domains know of the page:
+//! Runtime the contexts and the messages, Debugger the scripts. auxData is
+//! Chrome's: {"isDefault":..,"type":"default"|"isolated","frameId":".."}.
 //!
 //! Until the engine has the inspector operations (lane cdpw), everything
 //! here compiles to nothing.
@@ -34,6 +41,8 @@ const engine = @import("engine");
 const runtime = @import("runtime");
 const browser_mod = @import("browser");
 const frames = @import("frames.zig");
+const host_bridge = @import("host_bridge.zig");
+const runtime_domain = @import("domains/runtime.zig");
 const PageSession = @import("page_session.zig").PageSession;
 const BrowserSide = @import("browser_side.zig").BrowserSide;
 
@@ -46,9 +55,9 @@ fn inspectorSupported() bool {
     return if (@hasField(engine.Capabilities, "inspector_protocol")) @field(engine.capabilities, "inspector_protocol") != .unsupported else false;
 }
 
-/// The inspector group of tab `tab`.
-pub fn groupOf(tab: u64) u64 {
-    return tab;
+/// The inspector group of the page that `session`'s tab shows.
+pub fn groupOf(session: *const PageSession) u64 {
+    return frames.inspectorGroupOf(session.browser.?.scope, session.tab);
 }
 
 /// A world realm's name, when the engine has worlds; "" for the main world.
@@ -89,9 +98,10 @@ fn registerWithToken(token: u64, realm: runtime.Context, bc: *frames.BrowsingCon
     }) catch return null;
     var origin_buffer: [256]u8 = undefined;
     const origin = originOf(bc, &origin_buffer);
+    const scope = realm.browser_scope orelse return null;
     return engine.inspectorContextCreated(&.{
         .realm = realm,
-        .group = groupOf(top.id),
+        .group = frames.inspectorGroupOf(scope, top.id),
         .name = world_name orelse "",
         .origin = origin,
         .aux_data = aux,
@@ -149,21 +159,16 @@ pub fn registerNavigable(session: *const PageSession, bc: *frames.BrowsingContex
 /// `registerNavigable` with the engine's inspector operations (lane cdpw's bridge):
 /// analysed only when the engine protocol has them.
 fn registerNavigableLive(session: *const PageSession, bc: *frames.BrowsingContext) void {
-    const main = frames.mainRealmOf(bc) orelse return;
-    _ = register(session, main, bc);
-    if (comptime @hasDecl(engine, "worldRealmsOf")) {
-        var worlds: [16]runtime.Context = undefined;
-        const count = @min(engine.worldRealmsOf(main, &worlds), worlds.len);
-        for (worlds[0..count]) |world| _ = register(session, world, bc);
-    }
+    registerOne(session.side.?.token, bc);
 }
 
 /// A cross-document commit in navigable `navigable` of the session's tab,
 /// before its Page events: a top-level one clears the tab's contexts
-/// (`Runtime.executionContextsCleared` to every session of the tab); a
-/// frame's forgets the frame's old realms (executionContextDestroyed for
-/// each) - Blink's DidClearContextsForFrame. Asked by the FIRST session on
-/// the tab only.
+/// (`Runtime.executionContextsCleared` to every session of the tab: their
+/// group's are forgotten, or, when the back/forward cache keeps the page that
+/// is left, they go over to the next page's group); a frame's forgets the
+/// frame's old realms (executionContextDestroyed for each) - Blink's
+/// DidClearContextsForFrame. Asked by the FIRST session on the tab only.
 pub fn beforeCommit(session: *const PageSession, navigable: u64, old_realms: []const runtime.Context) void {
     if (comptime have_inspector) return beforeCommitLive(session, navigable, old_realms);
     return;
@@ -175,7 +180,12 @@ fn beforeCommitLive(session: *const PageSession, navigable: u64, old_realms: []c
     const browser = session.browser orelse return;
     const agent = browser.agent orelse return;
     if (navigable == session.tab) {
-        engine.inspectorResetGroup(agent, groupOf(session.tab));
+        const turn = turnOf(browser, session.tab);
+        if (turn.left == turn.shown) return engine.inspectorResetGroup(agent, groupOf(session));
+        const side = session.side orelse return;
+        for (side.sessions.items) |other| {
+            if (other.tab == session.tab) runtime_domain.goOnIn(other, groupOf(session));
+        }
         return;
     }
     if (comptime @hasDecl(engine, "inspectorContextDestroyed")) {
@@ -188,6 +198,36 @@ fn beforeCommitLive(session: *const PageSession, navigable: u64, old_realms: []c
 /// session on the tab only.
 pub fn afterCommit(session: *const PageSession, bc: *frames.BrowsingContext) void {
     registerNavigable(session, bc);
+}
+
+/// What the last commit in `tab` did to its inspector groups.
+fn turnOf(browser: *host_bridge.Browser, tab: u64) frames.Frames.Turn {
+    const turn = if (frames.of(browser)) |records| records.turn else frames.Frames.Turn{};
+    return if (turn.tab == tab) turn else .{};
+}
+
+/// The back/forward cache shows a page again in the session's tab: the session
+/// goes over to the page's group, and hears of its contexts, its console and
+/// its scripts. Asked by each session on the tab, in turn; the last one makes
+/// known what the inspector did not know of the page - kept before a devtools
+/// server served its Browser - and forgets the page that was left, if the
+/// cache did not keep that one.
+pub fn showAgain(session: *PageSession, bc: *frames.BrowsingContext) void {
+    if (comptime have_inspector) return showAgainLive(session, bc);
+}
+
+/// `showAgain` with the engine's inspector operations: analysed only when the
+/// engine protocol has them.
+fn showAgainLive(session: *PageSession, bc: *frames.BrowsingContext) void {
+    const browser = session.browser orelse return;
+    const agent = browser.agent orelse return;
+    const turn = turnOf(browser, session.tab);
+    if (turn.left != turn.shown) {
+        runtime_domain.goOnIn(session, groupOf(session));
+    } else if (isEdgeSession(session, .first)) engine.inspectorResetGroup(agent, groupOf(session));
+    if (!isEdgeSession(session, .last)) return;
+    registerShown(session.side.?.token, bc);
+    if (turn.left != turn.shown and !turn.left_is_kept) engine.inspectorResetGroup(agent, host_bridge.Browser.inspectorGroup(session.tab, turn.left));
 }
 
 // ============================================================================
@@ -216,17 +256,35 @@ pub fn afterCommit(session: *const PageSession, bc: *frames.BrowsingContext) voi
 /// left to its sessions (`beforeCommit` / `afterCommit`), whose order the
 /// runners depend on. A Browser no devtools server serves has no BrowserSide
 /// and none of this: nothing could ever attach to it.
-pub fn onServedCommit(side: *const BrowserSide, milestone: *const frames.Milestone) void {
-    if (comptime have_inspector) onServedCommitLive(side, milestone);
+///
+/// And in every tab, with a session or without: the inspector forgets the
+/// pages that the back/forward cache has let go, and those of a tab that is
+/// gone.
+pub fn onServedMilestone(side: *const BrowserSide, milestone: *const frames.Milestone) void {
+    if (comptime have_inspector) onServedMilestoneLive(side, milestone);
 }
 
-/// `onServedCommit` with the engine's inspector operations: analysed only
+/// `onServedMilestone` with the engine's inspector operations: analysed only
 /// when the engine protocol has them.
-fn onServedCommitLive(side: *const BrowserSide, milestone: *const frames.Milestone) void {
-    switch (milestone.event) {
-        .committed => {},
+fn onServedMilestoneLive(side: *const BrowserSide, milestone: *const frames.Milestone) void {
+    const browser = side.browser orelse return;
+    const gone: ?u64 = switch (milestone.event) {
+        .committed => null,
+        .navigable_destroyed => milestone.navigable_id,
         else => return,
-    }
+    };
+    if (browser.agent) |agent| if (frames.of(browser)) |records| {
+        while (records.nextGone(gone)) |page| engine.inspectorResetGroup(agent, host_bridge.Browser.inspectorGroup(page.tab, page.group));
+        if (gone) |navigable| records.forget(navigable);
+    };
+    onServedCommitLive(side, milestone);
+}
+
+fn onServedCommitLive(side: *const BrowserSide, milestone: *const frames.Milestone) void {
+    const committed = switch (milestone.event) {
+        .committed => |c| c,
+        else => return,
+    };
     const browser = side.browser orelse return;
     const navigables = @import("dom").browser_state.existingNavigablesIn(browser.scope) orelse return;
     const bc = navigables.byId(milestone.navigable_id) orelse return;
@@ -235,7 +293,10 @@ fn onServedCommitLive(side: *const BrowserSide, milestone: *const frames.Milesto
     if (sessionOnTab(side, tab)) return;
     if (bc.id == tab) {
         const agent = browser.agent orelse return;
-        engine.inspectorResetGroup(agent, groupOf(tab));
+        const turn = turnOf(browser, tab);
+        if (!turn.left_is_kept) engine.inspectorResetGroup(agent, host_bridge.Browser.inspectorGroup(tab, turn.left));
+        // The frames of a page that is shown again too, if they are not known.
+        if (committed.restored) return registerShown(side.token, bc);
     } else if (milestone.navigation_id == 0) {
         // A child's initial about:blank: made known when script reaches it
         // (`onServedTouch`), as page.zig marks it for a tab with sessions.
@@ -244,6 +305,26 @@ fn onServedCommitLive(side: *const BrowserSide, milestone: *const frames.Milesto
     }
     const main = frames.mainRealmOf(bc) orelse return;
     _ = registerWithToken(side.token, main, bc);
+}
+
+/// Every realm of the page in `bc`, its frames' and their worlds', made known.
+fn registerShown(token: u64, bc: *frames.BrowsingContext) void {
+    registerOne(token, bc);
+    for (bc.children.items) |child| {
+        if (child.is_closed or child.active_window == null or child.inspector_pending) continue;
+        registerShown(token, child);
+    }
+}
+
+/// The main world realm of `bc`'s document and its world realms made known.
+fn registerOne(token: u64, bc: *frames.BrowsingContext) void {
+    const main = frames.mainRealmOf(bc) orelse return;
+    _ = registerWithToken(token, main, bc);
+    if (comptime @hasDecl(engine, "worldRealmsOf")) {
+        var worlds: [16]runtime.Context = undefined;
+        const count = @min(engine.worldRealmsOf(main, &worlds), worlds.len);
+        for (worlds[0..count]) |world| _ = registerWithToken(token, world, bc);
+    }
 }
 
 /// Script reached, for the first time, the Window of a frame still on its
@@ -292,16 +373,14 @@ pub fn onServed(side: *const BrowserSide) void {
 fn onServedLive(side: *const BrowserSide) void {
     const browser = side.browser orelse return;
     const navigables = @import("dom").browser_state.existingNavigablesIn(browser.scope) orelse return;
+    // From the tabs down: a frame of a page that the back/forward cache keeps
+    // is on the list too, and is no page's that is shown.
+    const records = frames.of(browser);
     for (navigables.contexts()) |bc| {
-        if (bc.is_closed or bc.active_window == null) continue;
-        if (bc.parent != null and bc.inspector_pending) continue;
-        const main = frames.mainRealmOf(bc) orelse continue;
-        _ = registerWithToken(side.token, main, bc);
-        if (comptime @hasDecl(engine, "worldRealmsOf")) {
-            var worlds: [16]runtime.Context = undefined;
-            const count = @min(engine.worldRealmsOf(main, &worlds), worlds.len);
-            for (worlds[0..count]) |world| _ = registerWithToken(side.token, world, bc);
-        }
+        if (bc.parent != null or bc.is_closed or bc.active_window == null) continue;
+        // The page has a record now: the next commit asks what becomes of it.
+        if (records) |r| _ = r.loaderOf(bc);
+        registerShown(side.token, bc);
     }
 }
 

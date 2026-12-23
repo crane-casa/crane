@@ -13,6 +13,7 @@ const browser_mod = @import("browser");
 const dom = @import("dom");
 const html = @import("html");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
+const http = @import("module1_http_server.zig");
 
 const observer = html.navigation.observer;
 const Tag = std.meta.Tag(observer.Event);
@@ -25,6 +26,8 @@ fn onFreshThread(comptime body: fn () anyerror!void) !void {
         failure: ?anyerror = null,
         fn thread(self: *@This()) void {
             body() catch |err| {
+                // Where it failed: the trace ends with this thread.
+                if (@errorReturnTrace()) |trace| std.debug.dumpErrorReturnTrace(trace);
                 self.failure = err;
             };
         }
@@ -74,6 +77,10 @@ const Recorder = struct {
         outcome: ?observer.ReadyOutcome = null,
         same_document: ?observer.SameDocumentKind = null,
         parent_id: ?u64 = null,
+        kind: ?observer.StartKind = null,
+        initiator: ?observer.Initiator = null,
+        restored: bool = false,
+        not_restored: bool = false,
     };
     seen: std.ArrayListUnmanaged(Seen) = .empty,
     held: ?u64 = null,
@@ -92,12 +99,20 @@ const Recorder = struct {
         const self: *Recorder = @ptrCast(@alignCast(context));
         var seen: Seen = .{ .tag = std.meta.activeTag(milestone.event), .navigable_id = milestone.navigable_id, .navigation_id = milestone.navigation_id };
         const url: []const u8 = switch (milestone.event) {
-            .started => |s| s.url,
+            .started => |s| blk: {
+                seen.kind = s.kind;
+                seen.initiator = s.initiator;
+                break :blk s.url;
+            },
             .ready_to_commit => |r| blk: {
                 seen.outcome = r.outcome;
                 break :blk r.url;
             },
-            .committed => |c| c.url,
+            .committed => |c| blk: {
+                seen.restored = c.restored;
+                seen.not_restored = c.not_restored != null;
+                break :blk c.url;
+            },
             .same_document => |d| blk: {
                 seen.same_document = d.kind;
                 break :blk d.url;
@@ -509,6 +524,67 @@ fn bfcacheRestoreIsCommitted() !void {
 
 test "a traversal back commits the document it shows again, restored from the back/forward cache or loaded" {
     try onFreshThread(bfcacheRestoreIsCommitted);
+}
+
+fn expectStarted(recorder: *const Recorder, tab: u64, kind: observer.StartKind, initiator: observer.Initiator) !void {
+    const started = recorder.first(tab, .started) orelse return error.NotStarted;
+    try testing.expectEqual(kind, started.kind.?);
+    try testing.expectEqual(initiator, started.initiator.?);
+    // From its start to its end.
+    try testing.expect(started.navigation_id != 0);
+    try testing.expectEqual(started.navigation_id, (recorder.first(tab, .committed) orelse return error.NoCommit).navigation_id);
+}
+
+fn restoreMilestones() !void {
+    const server = try http.Server.start(testing.allocator, &.{
+        .{ .path = "/a", .content_type = "text/html", .body = "<!doctype html><title>a</title>" },
+        .{ .path = "/b", .content_type = "text/html", .body = "<!doctype html><title>b</title>" },
+    });
+    defer server.stop();
+    var proxy_buffer: [64]u8 = undefined;
+    const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "", .proxy = .{ .manual = .{ .http = try server.proxyUrl(&proxy_buffer), .no_proxy = "" } } });
+    defer browser.deinit();
+    // Two pages of one tab's history.
+    try browser.navigate("http://kept.test/a", .window);
+    try until(browser, "document.title === 'a' && document.readyState === 'complete'");
+    const tab = browser.hostTraversableId() orelse return error.NoTab;
+    _ = try browser.navigateNavigable(tab, "http://kept.test/b", .{});
+    try until(browser, "document.title === 'b' && document.readyState === 'complete'");
+    var recorder: Recorder = .{};
+    defer recorder.deinit();
+    try recorder.observe(browser);
+    defer recorder.stop(browser);
+    var buffer: [16]Tag = undefined;
+    const restored = [_]Tag{ .started, .committed, .reactivated, .stopped_loading };
+
+    try testing.expect(try browser.traverseHistoryByDelta(tab, -1));
+    try until(browser, "document.title === 'a'");
+    try testing.expectEqualSlices(Tag, &restored, recorder.tagsOf(tab, &buffer));
+    try expectStarted(&recorder, tab, .traverse, .browser_ui);
+    try testing.expect(recorder.first(tab, .committed).?.restored and !recorder.first(tab, .committed).?.not_restored);
+    try testing.expectEqualStrings("http://kept.test/a", recorder.first(tab, .started).?.url);
+    try testing.expectEqual(recorder.first(tab, .started).?.navigation_id, recorder.first(tab, .stopped_loading).?.navigation_id);
+    recorder.reset();
+
+    try browser.current_context.?.runScript("history.forward();");
+    try until(browser, "document.title === 'b'");
+    try testing.expectEqualSlices(Tag, &restored, recorder.tagsOf(tab, &buffer));
+    try expectStarted(&recorder, tab, .traverse, .document);
+    recorder.reset();
+
+    try browser.reloadTraversable(tab);
+    try until(browser, "performance.getEntriesByType('navigation')[0].type === 'reload' && document.readyState === 'complete'");
+    try expectStarted(&recorder, tab, .reload, .browser_ui);
+    try testing.expect(!recorder.first(tab, .committed).?.not_restored);
+    recorder.reset();
+
+    try browser.current_context.?.runScript("globalThis.old = 1; location.reload();");
+    try until(browser, "!('old' in globalThis) && document.readyState === 'complete'");
+    try expectStarted(&recorder, tab, .reload, .document);
+}
+
+test "a document that the back/forward cache shows again is a navigation of its own, from its start to its end; each start says what it is and who asked" {
+    try onFreshThread(restoreMilestones);
 }
 
 /// The first position of `needle` in `haystack`, ASCII case ignored (an HTTP

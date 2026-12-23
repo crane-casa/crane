@@ -327,8 +327,9 @@ fn emitLifecycleTimed(session: *PageSession, bc: *frames.BrowsingContext, name: 
 /// and its milestones reach the sessions as any other (`onMilestone`).
 pub fn onBrowserMilestone(side: *BrowserSide, milestone: *const frames.Milestone) void {
     // A served tab with no session keeps its contexts known, as Chrome's
-    // inspector does (contexts.zig onServedCommit).
-    contexts.onServedCommit(side, milestone);
+    // inspector does, and what a page left there goes with the page
+    // (contexts.zig onServedMilestone).
+    contexts.onServedMilestone(side, milestone);
     noteNavigationInFlight(side, milestone);
 }
 
@@ -834,7 +835,6 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
         .ready_to_commit => |ready| return answerPending(session, milestone.navigation_id, ready.outcome, ready.error_text),
         .aborted => return answerPending(session, milestone.navigation_id, .network_error, "net::ERR_ABORTED"),
         .navigable_destroyed => {
-            if (frames.of(session.browser.?)) |f| f.forget(navigable);
             if (s.enabled and navigable != session.tab and frames.inTab(session, navigable)) {
                 const frame_id = session.frameId(navigable);
                 session.emit(P.frameDetached, .{ .frameId = frame_id.slice(), .reason = .remove });
@@ -862,11 +862,14 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             const loader_id = frames.loaderToken(session, milestone.navigation_id);
             // A frame's first navigation away from its initial about:blank
             // is Chrome's kInitialFrameNavigation (an iframe's src as it is
-            // inserted: HTMLFrameOwnerElement::LoadOrRedirectSubframe).
+            // inserted: HTMLFrameOwnerElement::LoadOrRedirectSubframe), in a
+            // page that a traversal loaded too. A document asks for no other
+            // traversal: its History asks the browser, which starts it.
             const initial_frame = navigable != session.tab and if (frames.navigable(session, navigable)) |bc| (if (frames.documentOf(bc)) |document| @import("dom").document_lifecycle.isInitialAboutBlank(document) else true) else false;
-            if (started.initiator == .document) session.emit(P.frameRequestedNavigation, .{
+            const asked = started.initiator == .document and (initial_frame or started.kind != .traverse);
+            if (asked) session.emit(P.frameRequestedNavigation, .{
                 .frameId = frame_id.slice(),
-                .reason = if (initial_frame) .initialFrameNavigation else .scriptInitiated,
+                .reason = if (initial_frame) .initialFrameNavigation else if (started.kind == .reload) .reload else .scriptInitiated,
                 .url = started.url,
                 .disposition = .currentTab,
             });
@@ -874,13 +877,25 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
                 .frameId = frame_id.slice(),
                 .url = started.url,
                 .loaderId = loader_id.slice(),
-                .navigationType = .differentDocument,
+                .navigationType = switch (started.kind) {
+                    .navigate => .differentDocument,
+                    .traverse => .historyDifferentDocument,
+                    .reload => .reload,
+                },
             });
             session.emit(P.frameStartedLoading, .{ .frameId = frame_id.slice() });
         },
         .committed => |committed| {
-            if (frames.of(session.browser.?)) |f| f.noteCommitted(navigable, committed.document.document, committed.document.generation, milestone.navigation_id);
             const bc = frames.navigable(session, navigable) orelse return;
+            // A page that the back/forward cache shows again: nothing loads
+            // any more. What the other domains know of it follows - Runtime,
+            // Debugger, CSS and Log, each as its agent restores in Blink -
+            // and frameNavigated only once it has had its pageshow
+            // (`reactivated`).
+            if (committed.restored) {
+                if (s.enabled) session.emit(P.frameStoppedLoading, .{ .frameId = frame_id.slice() });
+                return;
+            }
             // Chrome's order (its Puppeteer log, lane cdpr): lifecycle
             // "init" for every session of the tab, then the tab's contexts
             // cleared (contexts.zig), then each session's frameNavigated -
@@ -903,7 +918,20 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
                 defer arena_state.deinit();
                 const frame = frames.describe(session, arena_state.allocator(), bc) catch return;
                 session.emit(P.frameNavigated, .{ .frame = frame, .type = .Navigation });
+                if (committed.not_restored) |why| emitNotRestored(session, arena_state.allocator(), milestone.navigation_id, committed.url, why) catch {};
             }
+        },
+        .reactivated => {
+            const bc = frames.navigable(session, navigable) orelse return;
+            // InspectorPageAgent's and InspectorDOMAgent's
+            // DidRestoreFromBackForwardCache, in Chrome's order.
+            @import("dom.zig").shownAgain(session);
+            if (s.enabled) {
+                emitShownAgain(session, bc);
+                for (bc.children.items) |child| tellFrame(session, child);
+            }
+            @import("runtime.zig").endHold(session);
+            if (s.lifecycle_events) replayLoaded(session, bc);
         },
         .same_document => |same| if (s.enabled) {
             if (s.navigating) {
@@ -935,7 +963,8 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             const bc = frames.navigable(session, navigable) orelse return;
             emitLifecycleAt(session, bc, "networkIdle", quiet.at_ns);
         },
-        .stopped_loading => if (s.enabled) session.emit(P.frameStoppedLoading, .{ .frameId = frame_id.slice() }),
+        // A restore's was told as the page was shown.
+        .stopped_loading => if (s.enabled and milestone.navigation_id == 0) session.emit(P.frameStoppedLoading, .{ .frameId = frame_id.slice() }),
         // document.open(): InspectorPageAgent::DidOpenDocument -
         // documentOpened with the frame as it now is, then lifecycle init.
         .document_opened => {
@@ -950,6 +979,143 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
         },
         else => {},
     }
+}
+
+// ----------------------------------------------------------------------------
+// A page that the back/forward cache shows again
+// ----------------------------------------------------------------------------
+
+/// frameNavigated for the document that `bc` shows again, under its own
+/// loader id.
+fn emitShownAgain(session: *PageSession, bc: *frames.BrowsingContext) void {
+    var arena_state = std.heap.ArenaAllocator.init(session.allocator);
+    defer arena_state.deinit();
+    const frame = frames.describe(session, arena_state.allocator(), bc) catch return;
+    session.emit(P.frameNavigated, .{ .frame = frame, .type = .BackForwardCacheRestore });
+}
+
+/// `bc`, a frame that came back with its page, and the frames in it.
+///
+/// Not Chrome's, stated ([ruling str652-55]; docs/deviations.md; GitHub #884):
+/// Chrome sends the main frame's frameNavigated and no more. A client forgets
+/// a page's frames when its main frame navigates - Playwright
+/// (FrameManager.frameCommittedNewDocumentNavigation) and Puppeteer
+/// (FrameManager #onFrameNavigated) both do - and waits to hear of the new
+/// document's, so with Chrome's list alone the frames of the page are there
+/// and nobody can reach them. Each is told as a new one is, attached and then
+/// navigated, and its contexts after it: a client drops the context of a frame
+/// it does not know.
+fn tellFrame(session: *PageSession, bc: *frames.BrowsingContext) void {
+    if (bc.is_closed or bc.active_window == null) return;
+    const frame_id = session.frameId(bc.id);
+    const parent_id = session.frameId(bc.parent.?.id);
+    session.emit(P.frameAttached, .{ .frameId = frame_id.slice(), .parentFrameId = parent_id.slice() });
+    // One on its initial about:blank document was never told to navigate.
+    const initial = if (frames.documentOf(bc)) |document| @import("dom").document_lifecycle.isInitialAboutBlank(document) else true;
+    if (!initial) emitShownAgain(session, bc);
+    @import("runtime.zig").tellContextsOf(session, bc.id);
+    for (bc.children.items) |child| tellFrame(session, child);
+}
+
+/// How far the documents of `bc` and its frames have come, as
+/// `setLifecycleEventsEnabled` tells it of a page that is there already. Not
+/// Chrome's either (`tellFrame`): a client that waits for the "load" of the
+/// document it saw navigate - Playwright's goBack() and goForward() - would
+/// wait for one that was long before.
+fn replayLoaded(session: *PageSession, bc: *frames.BrowsingContext) void {
+    if (frames.documentOf(bc)) |document| {
+        const ready = interfaces.Document.get_readyState(document) catch ._loading_;
+        if (ready != ._loading_) emitLifecycle(session, bc, "DOMContentLoaded");
+        if (ready == ._complete_) emitLifecycle(session, bc, "load");
+    }
+    for (bc.children.items) |child| {
+        if (child.is_closed or child.active_window == null) continue;
+        replayLoaded(session, child);
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Page.backForwardCacheNotUsed
+// ----------------------------------------------------------------------------
+
+const Why = P.BackForwardCacheNotRestoredExplanation;
+const NotRestoredReasons = @import("html").navigation.observer.NotRestoredReasons;
+
+/// The traversal `navigation_id` loaded the tab's document again, at `url`,
+/// for the reasons `why` (Chrome's PageHandler::BackForwardCacheNotUsed, from
+/// BackForwardCacheMetrics::DidCommitNavigation; content/browser/devtools/
+/// protocol/page_handler.cc, Chromium 160.0.8195.19): every reason of the
+/// page and its frames, and the tree that says whose each is.
+fn emitNotRestored(session: *PageSession, arena: Allocator, navigation_id: u64, url: []const u8, why: *const NotRestoredReasons) !void {
+    var all: std.ArrayListUnmanaged(Why) = .empty;
+    var tree = try explain(arena, why, url, &all);
+    if (all.items.len == 0) {
+        // Nobody knows (Chrome's kUnknown, the root's).
+        try all.append(arena, explanationOf(.masked));
+        tree.explanations = all.items;
+    }
+    const frame_id = session.frameId(session.tab);
+    const loader_id = frames.loaderToken(session, navigation_id);
+    session.emit(P.backForwardCacheNotUsed, .{
+        .frameId = frame_id.slice(),
+        .loaderId = loader_id.slice(),
+        .notRestoredExplanations = all.items,
+        .notRestoredExplanationsTree = tree,
+    });
+}
+
+fn explain(arena: Allocator, node: *const NotRestoredReasons, url: []const u8, all: *std.ArrayListUnmanaged(Why)) Allocator.Error!P.BackForwardCacheNotRestoredExplanationTree {
+    var own: std.ArrayListUnmanaged(Why) = .empty;
+    for (node.reasons orelse &.{}) |reason| {
+        // What the page is told in place of a cross-origin frame's reasons,
+        // which are here at the frame.
+        if (reason == .masked and node.hidesReasons()) continue;
+        const given = explanationOf(reason);
+        try own.append(arena, given);
+        for (all.items) |known| {
+            if (known.reason == given.reason) break;
+        } else try all.append(arena, given);
+    }
+    const children = node.children orelse &.{};
+    const trees = try arena.alloc(P.BackForwardCacheNotRestoredExplanationTree, children.len);
+    for (children, trees) |*child, *tree| tree.* = try explain(arena, child, child.url orelse "", all);
+    return .{ .url = url, .explanations = own.items, .children = trees };
+}
+
+/// Chrome's name and type of a not restored reason (page_handler.cc
+/// NotRestoredReasonToProtocol, BlocklistedFeatureToProtocol,
+/// MapNotRestoredReasonToType, MapBlocklistedFeatureToType).
+fn explanationOf(reason: @import("html").navigation.not_restored_reasons.Reason) Why {
+    return switch (reason) {
+        .fetch => .{ .type = .PageSupportNeeded, .reason = .OutstandingNetworkRequestFetch },
+        .navigation_failure => .{ .type = .Circumstantial, .reason = .ErrorDocument },
+        .parser_aborted => .{ .type = .PageSupportNeeded, .reason = .ParserAborted },
+        .websocket => .{ .type = .SupportPending, .reason = .WebSocket },
+        .lock => .{ .type = .SupportPending, .reason = .WebLocks },
+        .broadcastchannel_message => .{ .type = .Circumstantial, .reason = .BroadcastChannelOnMessage },
+        .navigating => .{ .type = .Circumstantial, .reason = .Loading },
+        .outstanding_network_request => .{ .type = .PageSupportNeeded, .reason = .OutstandingNetworkRequestOthers },
+        .rtc => .{ .type = .PageSupportNeeded, .reason = .WebRTC },
+        .sharedworker => .{ .type = .PageSupportNeeded, .reason = .SharedWorker },
+        .unload_listener => .{ .type = .PageSupportNeeded, .reason = .UnloadHandlerExistsInMainFrame },
+        .webtransport => .{ .type = .PageSupportNeeded, .reason = .WebTransport },
+        .weblocks_contention => .{ .type = .PageSupportNeeded, .reason = .WebLocksContention },
+        .serviceworker_claimed => .{ .type = .Circumstantial, .reason = .ServiceWorkerClaim },
+        .serviceworker_postmessage => .{ .type = .Circumstantial, .reason = .ServiceWorkerPostMessage },
+        .serviceworker_version_activated => .{ .type = .Circumstantial, .reason = .ServiceWorkerVersionActivation },
+        .serviceworker_unregistered => .{ .type = .Circumstantial, .reason = .ServiceWorkerUnregistration },
+        .non_trivial_browsing_context_group => .{ .type = .Circumstantial, .reason = .RelatedActiveContentsExist },
+        .request_method_not_get => .{ .type = .Circumstantial, .reason = .HTTPMethodNotGET },
+        .response_scheme_not_http_or_https => .{ .type = .Circumstantial, .reason = .SchemeNotHTTPOrHTTPS },
+        .cache_disabled => .{ .type = .Circumstantial, .reason = .BackForwardCacheDisabled },
+        .cache_limit => .{ .type = .Circumstantial, .reason = .CacheLimit },
+        .timeout => .{ .type = .Circumstantial, .reason = .Timeout },
+        .moderate_memory_pressure => .{ .type = .Circumstantial, .reason = .CacheLimitPrunedOnModerateMemoryPressure },
+        .critical_memory_pressure => .{ .type = .Circumstantial, .reason = .CacheLimitPrunedOnCriticalMemoryPressure },
+        .ignored_event => .{ .type = .Circumstantial, .reason = .IgnoreEventAndEvict },
+        .renderer_crashed => .{ .type = .Circumstantial, .reason = .RendererProcessCrashed },
+        .masked => .{ .type = .SupportPending, .reason = .Unknown },
+    };
 }
 
 /// Answer the Page.navigate waiting for navigation `navigation_id`, if any.

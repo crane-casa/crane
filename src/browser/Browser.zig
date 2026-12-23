@@ -1743,7 +1743,7 @@ pub const Browser = struct {
             .listed => |target| apply_history_step.changesDocument(bc, history, target),
             .pushed => false,
         };
-        apply_history_step.traverse(bc, self.allocator, .{ .delta = delta }, .{ .cross_document_delta = cross_document, .delta_navigable = bc.id });
+        apply_history_step.traverse(bc, self.allocator, .{ .delta = delta }, .{ .cross_document_delta = cross_document, .delta_navigable = bc.id, .browser_ui = true });
         return true;
     }
 
@@ -2745,11 +2745,26 @@ pub const Browser = struct {
     }
 
     /// The inspector client's runIfWaitingForDebugger: group `group` is a
-    /// tab (devtools contexts.groupOf), whose start hold goes.
+    /// tab's page (devtools contexts.groupOf), and the tab's start hold goes.
     fn inspectorRunIfWaiting(client_host: ?*anyopaque, group: engine.InspectorGroup) void {
         const self: *Browser = @ptrCast(@alignCast(client_host orelse return));
-        self.releaseTab(group);
+        self.releaseTab(tabOfInspectorGroup(group));
     }
+
+    /// The inspector group of a page of tab `tab`: the page the tab shows and
+    /// each one that the back/forward cache keeps for it have a `number` of
+    /// their own (devtools frames.zig), in the bits that no navigable's id
+    /// reaches.
+    pub fn inspectorGroup(tab: TabId, number: u16) engine.InspectorGroup {
+        return tab | @as(u64, number) << inspector_group_shift;
+    }
+
+    /// The tab of an `inspectorGroup`.
+    pub fn tabOfInspectorGroup(group: engine.InspectorGroup) TabId {
+        return group & ((1 << inspector_group_shift) - 1);
+    }
+
+    const inspector_group_shift = 48;
 
     /// The inspector client's runMessageLoopOnPause: the debugger paused
     /// script of tab `group`. This thread blocks in a nested loop that runs

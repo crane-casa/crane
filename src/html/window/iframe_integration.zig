@@ -520,6 +520,10 @@ pub const IFrameIntegration = struct {
     /// commit, cleared after.
     committing_navigation_id: u64 = 0,
     committing_error_page: bool = false,
+    /// While a top-level navigation's commit runs: the session history entry
+    /// that it traverses to, whose document it loads again (the observer's
+    /// `not_restored`); 0 for every other navigation.
+    committing_traversal: u64 = 0,
     /// Why the document being made now is made (the observer's
     /// `committed` kind, Blink's CommitReason): `.regular` unless the
     /// commit setting it says otherwise - the initial about:blank document,

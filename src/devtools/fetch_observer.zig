@@ -228,17 +228,25 @@ pub fn onMilestone(side: *BrowserSide, milestone: *const host_bridge.Milestone) 
             // Its document's factories are made: the browser sessions enabled
             // by now reach its requests (F3c2d).
             noteFactories(side, milestone.navigable_id, fetch_interception.clockNow(side));
-            // The document's loader id, in the record the Page domain reads
-            // (frames.zig): noted here first, as this hears the milestone
-            // before any handler, so a subresource fetch of the new
-            // document finds it whether or not a session has Page on.
-            if (side.browser) |b| if (frames.of(b)) |f| f.noteCommitted(milestone.navigable_id, c.document.document, c.document.generation, milestone.navigation_id);
+            // The document's loader id and its page's inspector group, in the
+            // record the Page domain and contexts.zig read (frames.zig):
+            // noted here, once, as this hears the milestone before any
+            // handler, so a subresource fetch of the new document finds it
+            // whether or not a session has Page on.
+            if (side.browser) |b| if (frames.of(b)) |f| f.noteCommitted(milestone.navigable_id, isTab(b, milestone.navigable_id), milestone.navigation_id, c);
             settleNavigation(state, milestone.navigation_id);
         },
         .aborted => settleNavigation(state, milestone.navigation_id),
         .navigable_destroyed => if (state.clocks.remove(milestone.navigable_id)) state.clocks_guard.noteRemoval(&state.clocks),
         else => {},
     }
+}
+
+/// Whether `navigable` is a top-level traversable.
+fn isTab(b: *host_bridge.Browser, navigable: u64) bool {
+    const navigables = dom.browser_state.existingNavigablesIn(b.scope) orelse return false;
+    const bc = navigables.byId(navigable) orelse return false;
+    return bc.parent == null;
 }
 
 /// `navigable`'s document's factories were made when the browser sessions'

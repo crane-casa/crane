@@ -96,6 +96,14 @@ pub fn Collector(comptime T: type) type {
             return self.navigations.items[0].items;
         }
 
+        /// Where the items that came since id `id` was the next one begin in
+        /// the current navigation.
+        pub fn indexFrom(self: *Self, id: u32) usize {
+            const items = self.currentItems();
+            for (items, 0..) |item, i| if (item.id >= id) return i;
+            return items.len;
+        }
+
         /// getById: null when no kept navigation has it.
         pub fn byId(self: *Self, id: u32) ?*T {
             for (self.navigations.items) |navigation| {

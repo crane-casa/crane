@@ -497,8 +497,11 @@ pub const BrowserSide = struct {
             // <title>, for Target.getTargets (Chrome's WebContents title;
             // no event tells it). The parser's pop of the title element
             // reports it sooner (dom.inspector_probes.titleMayHaveChanged).
+            // Of a document that is shown again, at the entry it is shown at
+            // (GitHub #567).
             .dom_content_loaded => |d| self.postTitleOf(milestone.navigable_id, d.document),
             .load => |d| self.postTitleOf(milestone.navigable_id, d.document),
+            .reactivated => |d| self.postTitleOf(milestone.navigable_id, d.document),
             else => {},
         }
         // A handler may detach its session (a tab's close); walk a copy.
