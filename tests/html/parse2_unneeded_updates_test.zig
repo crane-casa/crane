@@ -244,6 +244,29 @@ test "parse2 unneeded: a page with observers is updated for what may move a box,
     try helpers.onFreshThread(withObservers);
 }
 
+/// The one way from a data attribute to a box: an attr() in what a ::before generates. The style that reads it is made again, and
+/// the layout, which is told of no such attribute, hears of the style.
+fn anAttributeInABox() !void {
+    const page = try Page.open();
+    defer page.close();
+    try page.run(markup ++
+        \\document.head.insertAdjacentHTML('beforeend', '<style>#shown::before { content: attr(data-more); display: block }</style>');
+        \\globalThis.tall = shown.offsetHeight; globalThis.heard = [];
+        \\globalThis.observer = new ResizeObserver(() => heard.push(shown.offsetHeight > tall ? 'taller' : 'as it was')); observer.observe(shown);
+    );
+    try page.settle();
+    try expect(page, "heard.join()", "as it was");
+    try page.run("heard.length = 0; setTimeout(() => { shown.dataset.more = 'x'; }, 0);");
+    try page.settle();
+    try expect(page, "heard.join()", "taller");
+    try expectNone(page, &.{"line.dataset.more = 'x'"});
+}
+
+test "parse2 unneeded: an observer hears of a data attribute that a generated text shows" {
+    if (platform.capabilities.layout == .unsupported) return error.SkipZigTest;
+    try helpers.onFreshThread(anAttributeInABox);
+}
+
 fn oneTaskOfMany() !void {
     const page = try Page.open();
     defer page.close();
