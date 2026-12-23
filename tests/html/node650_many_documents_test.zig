@@ -38,7 +38,8 @@ fn asksTheOnesThatMade() !void {
     // One that begins again is asked again.
     try page.run("(function () { for (let i = 0; i < 3000; i++) all[7].createElement('p'); })(); TestUtils.gc();");
     try testing.expect(prepared_elements.resting(scope) >= 2000);
-    try page.run("TestUtils.gc(); TestUtils.gc();");
+    // Nobody took one: they go at the next safe point that frees dead elements, whichever document's those are.
+    try page.run("(function () { for (let i = 0; i < 10; i++) document.createElement('b'); })(); TestUtils.gc();");
     try testing.expectEqual(@as(usize, 0), prepared_elements.resting(scope));
 }
 
