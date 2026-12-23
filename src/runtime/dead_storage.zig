@@ -39,6 +39,14 @@
 //! it when the maker lets go (`letGo`). A safe point that frees what one collection found dead in slices, with script
 //! between them, is one: each slice's join the first's (`openMore`).
 //!
+//! A document's nodes go by two more rules (`openFor`; GitHub #758). A collection that found few, beside what waits, came while
+//! the page makes the next of what it dropped, or right after the one that found them all: those few join the others, and what
+//! waits stays. It goes at the first safe point that frees more than an eighth as many, at the first idle turn, or with a
+//! release of memory. And when the page took nearly all that could be issued it wants as many again, and those that were too
+//! young are older than any that die now: they are the first of the next period, not the heap's. So a page that draws its rows
+//! again and again asks the heap for next to none, and what waits is never more than what it made in a period and one least age
+//! beside.
+//!
 //! OBJECTS THAT ARE NO NODES leave theirs so too (`DeadObjectStorage`; dead_objects.zig): an Instance slot and a block of the
 //! engine's word and the State (SlabAllocator), kept side by side here, and each in the order of its own addresses when they
 //! are put in order: a block that waits has no partner yet.
@@ -185,6 +193,11 @@ fn StorageOf(comptime Kind: type) type {
                 while (at) |one| : (at = one.next_busy) one.open(count);
             }
 
+            pub fn openFor(self: *Busy, dead: usize, most: usize) void {
+                var at = self.first;
+                while (at) |one| : (at = one.next_busy) one.openFor(dead, most);
+            }
+
             /// One that keeps nothing is asked no more until its maker makes another: not at the idle turn either, so the memory
             /// of its list, eight bytes for each it once kept, goes here.
             pub fn close(self: *Busy) void {
@@ -255,7 +268,7 @@ fn StorageOf(comptime Kind: type) type {
 
         /// How many wait, for tests and reports.
         pub fn waiting(self: *const Self) usize {
-            return (self.runs.items.len + @intFromBool(self.next_is_drawn)) * run_length + self.left + (self.dead.items.len - self.newest);
+            return self.issuable() + (self.dead.items.len - self.newest);
         }
 
         /// Storage an object of the type is made in: `allocWithState`'s answer, its State zero, under a new generation. Null
@@ -313,6 +326,43 @@ fn StorageOf(comptime Kind: type) type {
         /// others, as far as that one's room goes.
         pub fn openMore(self: *Self) void {
             self.room = self.room_after;
+        }
+
+        /// `open` of a document's nodes: `dead` died that script held, and with what hung from them no more than `most`. The
+        /// maker is the page, which may be in the middle of its next ones (the file's comment, "WHEN IT GOES").
+        pub fn openFor(self: *Self, dead: usize, most: usize) void {
+            if (dead *| few < self.waiting()) return self.openMore();
+            const made = self.made;
+            const carried = if (made > self.leastAge() and self.issuable() * few <= made) self.carryNewest() else 0;
+            if (carried == 0) self.giveBack();
+            self.since_ordered +|= 1;
+            self.may_order = self.since_ordered >= order_every;
+            const room: u32 = @intCast(@min(made, most));
+            self.made = 0;
+            if (room + carried <= self.leastAge()) return self.giveBack();
+            // Without memory for more, those carried wait on.
+            self.dead.ensureTotalCapacity(self.allocator, room + carried) catch return;
+            self.room = room;
+            self.room_after = 0;
+        }
+
+        /// A few are fewer than one in so many.
+        const few = 8;
+
+        /// How many wait that may be issued: all but the newest.
+        fn issuable(self: *const Self) usize {
+            return (self.runs.items.len + @intFromBool(self.next_is_drawn)) * run_length + self.left;
+        }
+
+        /// The newest are the oldest of the period that begins, and the few beside them that were not taken go. How many those are.
+        fn carryNewest(self: *Self) u32 {
+            self.giveBackIssuable();
+            const waits = self.dead.items[self.newest..];
+            std.mem.copyForwards(Stored, self.dead.items[0..waits.len], waits);
+            self.dead.items.len = waits.len;
+            self.newest = 0;
+            self.room_after = 0;
+            return @intCast(waits.len);
         }
 
         /// `inst`, of this type and torn down, stays here; false when its storage has to go back to the heap.
@@ -442,17 +492,21 @@ fn StorageOf(comptime Kind: type) type {
         }
 
         fn giveBack(self: *Self) void {
-            const dead = self.dead.items;
-            self.freeAll(dead[self.newest..]);
-            for (self.runs.items) |run| self.freeAll(dead[run * run_length ..][0..run_length]);
+            self.freeAll(self.dead.items[self.newest..]);
+            self.giveBackIssuable();
+            self.dead.clearRetainingCapacity();
+            self.newest = 0;
+            self.room_after = 0;
+        }
+
+        /// `giveBack` of all but the newest, which stay where they are.
+        fn giveBackIssuable(self: *Self) void {
+            for (self.runs.items) |run| self.freeAll(self.dead.items[run * run_length ..][0..run_length]);
             if (self.next_is_drawn) self.freeAll(self.next[0..run_length]);
             self.freeAll(self.now[0..self.left]);
-            self.dead.clearRetainingCapacity();
             self.runs.clearRetainingCapacity();
-            self.newest = 0;
             self.next_is_drawn = false;
             self.left = 0;
-            self.room_after = 0;
         }
 
         fn freeAll(self: *Self, waited: []const Stored) void {

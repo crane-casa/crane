@@ -176,8 +176,8 @@ fn isTheSameCopy() !void {
     }, "", null, testing.allocator, .{ .report = ignore });
     defer testing.allocator.free(said);
     try testing.expectEqualStrings("ok", said);
-    // It was dead ones they were written into, for the greater part.
-    try askedAtMost(4 * 2000 / 2, scope.slab.stats().total_allocated - asked);
+    // It was dead ones that many were written into. A collection may come in the middle, and what then waits go.
+    try askedAtMost(4 * 2000 * 3 / 4, scope.slab.stats().total_allocated - asked);
 }
 
 fn ignore(_: ?*anyopaque, _: *const h.engine.ErrorInfo) void {}
