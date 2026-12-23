@@ -605,6 +605,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             return value;
         }
 
+        /// The value a named interceptor's write is given, when it is a heap object: `value` is its `Local<Value>`, read as
+        /// `nameString` reads the name. Null for a Smi.
+        pub inline fn writtenObject(value: *const ffi.Value) ?Tagged {
+            const written = load(Tagged, @intFromPtr(value), 0);
+            return if (isHeapObject(written)) written else null;
+        }
+
         /// `returnNodeWrapper` of an interceptor's call: `ReturnValue::Set(BasicTracedReference)`.
         pub inline fn returnPropertyWrapper(info: *const PropertyCallbackInfo, slot: *const anyopaque) bool {
             const location = load(usize, @intFromPtr(slot), 0);

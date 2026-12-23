@@ -29,6 +29,8 @@
 //! atoms their DOM compares.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 const dom = @import("dom");
 const ffi = @import("ffi.zig");
@@ -38,6 +40,8 @@ const string_caches = @import("string_caches.zig");
 const binding_plumbing = @import("binding_plumbing.zig");
 const direct_members = @import("direct_members.zig");
 const world_members = @import("world_members.zig");
+
+const checks = builtin.mode == .debug;
 
 /// What a named read came to.
 pub const Named = enum { answered, no_such_name, ask_generic };
@@ -85,6 +89,31 @@ pub inline fn answer(comptime Interface: type, comptime Definer: type, comptime 
     if (!setValue(isolate, info, value)) return .ask_generic;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return .answered;
+}
+
+/// Answer the named interceptor's write of `value` to `name` that `info` is - [[Set]] (WebIDL 3.9.2) step 1.2, of the object
+/// itself: V8 asks no interceptor for a receiver that is another - with `set`, `Definer`'s direct member of the operation that
+/// is `Interface`'s named setter. False with nothing done when the generic steps are to run: for a value that is no String, a
+/// name the setter throws for, a change that somebody is told of.
+///
+/// It is a direct write (direct_members.zig): it queues no tree to tear down, and pays at its end what the agent's queue owes.
+pub inline fn answerWrite(comptime Interface: type, comptime Definer: type, comptime set: anytype, name: *const ffi.Name, value: *const ffi.Value, info: *const ffi.PropertyCallbackInfo) bool {
+    const isolate = layout.isolateOfProperty(info);
+    if (!dom.node_steps.directWritesNow()) return false;
+    const teardown = direct_members.teardownQueue(isolate) orelse return false;
+    // What is written is a text, every world's.
+    const state = direct_members.holderState(Interface, isolate, info, false) catch return false;
+    const name_text = string_caches.propertyText(isolate, name) orelse return false;
+    const value_text = string_caches.writtenText(isolate, value) orelse return false;
+    // Each where the table has it: when the value took the name's place, the name is gone.
+    if (name_text == value_text and layout.nameString(name) != layout.writtenObject(value).?) return false;
+    const queued = if (comptime checks) teardown.queued_total else {};
+    set(direct_members.stateOfDefiner(Definer, state), name_text, value_text) catch return false;
+    if (comptime checks) invariant.assert(teardown.queued_total == queued, @src());
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    protocol_agents.countReadPath(isolate, "direct_writes");
+    teardown.returnToScript();
+    return true;
 }
 
 /// The property's value. False, and nothing set, for an object with no wrapper yet: the generic steps make it.

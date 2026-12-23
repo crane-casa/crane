@@ -302,6 +302,7 @@ pub fn installHooks() void {
         .change = &changeAttributeHook,
         .set = &setAttributeHook,
         .set_directly = &setDirectly,
+        .set_named_directly = &direct_setAttribute,
         .remove = &removeAttributeHook,
         .node_at = &attrNodeAtHook,
         .existing_node_at = &existingAttrNodeAtHook,

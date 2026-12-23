@@ -158,6 +158,7 @@ pub const entries = [_]Entry{
     .{ .definer = "NamedNodeMap", .member = "item" },
     .{ .definer = "NamedNodeMap", .member = "getNamedItem" },
     .{ .definer = "DOMStringMap", .member = "getter" },
+    .{ .definer = "DOMStringMap", .member = "setter" },
     .{ .definer = "DOMTokenList", .member = "length" },
     .{ .definer = "DOMTokenList", .member = "contains" },
     .{ .definer = "Storage", .member = "length" },

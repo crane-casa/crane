@@ -129,6 +129,7 @@ pub const Implementation = struct {
     change: *const fn (element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8, value: []const u8) Error!void,
     set: *const fn (element: *runtime.Instance, local_name: []const u8, value: []const u8, prefix: ?[]const u8, namespace: ?[]const u8) Error!void,
     set_directly: *const fn (element: *NodeBase, name: NameId, value: *CallText) error{AskGeneric}!void,
+    set_named_directly: *const fn (element: *NodeBase, name: *CallText, value: *CallText) error{AskGeneric}!void,
     remove: *const fn (element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) void,
     node_at: *const fn (element: *runtime.Instance, index: usize) Error!?*runtime.Instance,
     existing_node_at: *const fn (element: *runtime.Instance, index: usize) ?*runtime.Instance,
@@ -231,6 +232,13 @@ pub fn set(element: *runtime.Instance, local_name: []const u8, value: []const u8
 pub fn setDirectly(element: *NodeBase, name: NameId, value: *CallText) error{AskGeneric}!void {
     // Read in place: a call of every direct writer but Element's own.
     if (implementation.read().*) |*impl| return impl.set_directly(element, name, value);
+    return error.AskGeneric;
+}
+
+/// `setDirectly` of the name `name`, whatever it is: a name with a letter to lowercase, or one that is no attribute's, is
+/// error.AskGeneric too.
+pub fn setNamedDirectly(element: *NodeBase, name: *CallText, value: *CallText) error{AskGeneric}!void {
+    if (implementation.read().*) |*impl| return impl.set_named_directly(element, name, value);
     return error.AskGeneric;
 }
 

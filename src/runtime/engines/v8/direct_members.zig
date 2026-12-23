@@ -291,7 +291,7 @@ fn writesNode(comptime member: anytype) bool {
 }
 
 /// The agent's teardown queue; null for an isolate that is no agent's.
-inline fn teardownQueue(isolate: *ffi.Isolate) ?*runtime.gc.DeferredTeardown {
+pub inline fn teardownQueue(isolate: *ffi.Isolate) ?*runtime.gc.DeferredTeardown {
     return (isolate_templates.getTemplateStorage(isolate) orelse return null).deferred_teardown;
 }
 

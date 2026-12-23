@@ -7368,7 +7368,19 @@ pub fn V8Interface(comptime Interface: type) type {
             return namedDescriptor(info, key.read(property, info) orelse return .kNo);
         }
 
+        /// The interface with the direct member of this interface's named
+        /// setter (named_members.zig `answerWrite`).
+        const direct_named_setter_of: ?type = if (special.crane_css_properties) null else if (special.named_setter) |setter| direct_members.definerOf(Interface, setter) else null;
+
         fn namedPropertySetter(property: ?*v8.Name, value: ?*v8.Value, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+            // The object itself writes it, first.
+            if (comptime direct_named_setter_of) |Definer| {
+                if (named_members.answerWrite(Interface, Definer, @field(Definer, direct_members.declarationOf(special.named_setter.?)), property orelse return .kNo, value orelse return .kNo, info)) return .kYes;
+            }
+            return namedPropertySetterByName(property, value, info);
+        }
+
+        noinline fn namedPropertySetterByName(property: ?*v8.Name, value: ?*v8.Value, info: *const v8.PropertyCallbackInfo) v8.Intercepted {
             // The key's buffer, with ReleaseSafe's 0xAA fill off for its
             // declaration only (`keyBufferNote`).
             @setRuntimeSafety(false);
