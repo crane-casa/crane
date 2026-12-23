@@ -1,55 +1,33 @@
 //! Implementation for CaptureActionEvent interface
+//!
+//! https://w3c.github.io/mediacapture-handle/actions/#capture-action-event
 
 const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const enums = @import("enums");
 const webidl = @import("webidl");
-const CaptureActionEvent = interfaces.CaptureActionEvent;
+const dictionary_event = @import("dom").dictionary_event;
+const CaptureActionEvent = @import("interfaces").CaptureActionEvent;
 
 pub const State = CaptureActionEvent.State;
+/// What the attribute is initialized to: a CaptureAction, of which the dictionary's member is only the string.
+const Members = struct { base: dictionaries.EventInit, action: enums.CaptureAction };
+pub const InternalState = dictionary_event.DictionaryEvent(CaptureActionEvent, Members);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// The constructor takes no type: "captureaction" is the one the user agent fires the event with. An action that names no
+/// CaptureAction is a TypeError, as WebIDL's conversion to the attribute's type is; one not given is the first of them,
+/// since the attribute has no null and the text is silent.
 pub fn call_constructor(instance: *runtime.Instance, init_data: webidl.Opt(dictionaries.CaptureActionEventInit)) !void {
-    _ = instance;
-    _ = init_data;
-    // TODO: Implement constructor logic with parameters
+    const given: dictionaries.CaptureActionEventInit = if (init_data.was_passed) init_data.value else .{ .base = .{} };
+    const action: enums.CaptureAction = if (given.action) |named| for (enums.CaptureAction.idl_values, 0..) |value, i| {
+        if (std.mem.eql(u8, value, named.asSlice())) break @fromBackingInt(@intCast(i));
+    } else return error.TypeError else ._next_;
+    try InternalState.construct(instance, .initInterned("captureaction"), Members{ .base = given.base, .action = action });
 }
 
-/// Getter for action
 pub fn get_action(instance: *runtime.Instance) anyerror!enums.CaptureAction {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .action);
 }

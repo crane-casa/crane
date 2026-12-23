@@ -248,7 +248,7 @@ pub const DeviceOrientationEvent = struct {
         .get_alpha = @hasDecl(DeviceOrientationEventImpl, "get_alpha"),
         .get_beta = @hasDecl(DeviceOrientationEventImpl, "get_beta"),
         .get_gamma = @hasDecl(DeviceOrientationEventImpl, "get_gamma"),
-        .get_absolute = false, // DeviceOrientationEventImpl.get_absolute is a NotImplemented stub
+        .get_absolute = @hasDecl(DeviceOrientationEventImpl, "get_absolute"),
         .call_static_requestPermission = false, // DeviceOrientationEventImpl.call_static_requestPermission is a NotImplemented stub
         .call_constructor = @hasDecl(DeviceOrientationEventImpl, "call_constructor"),
     };

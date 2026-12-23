@@ -1,62 +1,27 @@
 //! Implementation for MediaEncryptedEvent interface
+//!
+//! https://w3c.github.io/encrypted-media/#mediaencryptedevent
 
-const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const MediaEncryptedEvent = interfaces.MediaEncryptedEvent;
+const dictionary_event = @import("dom").dictionary_event;
+const MediaEncryptedEvent = @import("interfaces").MediaEncryptedEvent;
 
 pub const State = MediaEncryptedEvent.State;
+/// What the event keeps, its construction, its teardown and its trace: its dictionary's members (dom.dictionary_event).
+pub const InternalState = dictionary_event.DictionaryEvent(MediaEncryptedEvent, dictionaries.MediaEncryptedEventInit);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.MediaEncryptedEventInit)) !void {
-    _ = instance;
-    _ = @"type";
-    _ = eventInitDict;
-    // TODO: Implement constructor logic with parameters
+    try InternalState.construct(instance, @"type", eventInitDict);
 }
 
-/// Getter for initDataType
 pub fn get_initDataType(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .initDataType);
 }
 
-/// Getter for initData
 pub fn get_initData(instance: *runtime.Instance) anyerror!?runtime.JSValue {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .initData);
 }

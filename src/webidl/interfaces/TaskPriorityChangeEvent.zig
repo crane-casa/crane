@@ -204,7 +204,7 @@ pub const TaskPriorityChangeEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_previousPriority = false, // TaskPriorityChangeEventImpl.get_previousPriority is a NotImplemented stub
+        .get_previousPriority = @hasDecl(TaskPriorityChangeEventImpl, "get_previousPriority"),
         .call_constructor = @hasDecl(TaskPriorityChangeEventImpl, "call_constructor"),
     };
 };
