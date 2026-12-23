@@ -377,6 +377,10 @@ has to end right before the samples.)
 | `dom.tree-walker-filter-object` | the same with a filter object, whose `acceptNode` is read at each call | |
 | `dom.tree-walker-set-current` | `walker.currentNode = node` | |
 | `dom.node-iterator-next` | a NodeIterator's `nextNode()` | |
+| `dom.tree-walker-texts` | a TreeWalker made over one paragraph, and each of its five texts read (this row to `dom.range-select-node`: workloads/ranges.html, GitHub #785) | |
+| `dom.range-around-word` | a range made, its start and its end set in a text | |
+| `dom.range-move` | the start and the end of one range set in another text | |
+| `dom.range-select-node` | `range.selectNode(node)` of one range | |
 | `dom.attribute-observed` | `setAttribute()` of an attribute that the custom element observes, with its `attributeChangedCallback` (GitHub #880; workloads/reactions.html) | |
 | `dom.attribute-unobserved` | `setAttribute()` of one that it does not | |
 | `dom.dialog-modal` | `showModal()` then `close()` of one `<dialog>`: the top layer, inertness and `:modal` (from crane/dl1-modal-cost.html, lane perfmove1, 2026-12-03) | |
