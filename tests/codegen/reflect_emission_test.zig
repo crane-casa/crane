@@ -135,6 +135,33 @@ test "numeric reflections carry their limit, default and range" {
     try testing.expect(contains(out, "reflection.set(u32, instance, .{ .name = \"cols\", .limit = .positive_with_fallback, .default = 20 }, value);"));
 }
 
+test "the setter of an attribute that reflects is a direct member, an includer's its mixin's where that has one" {
+    var plain = [_]types.ExtendedAttribute{ ext("CEReactions"), ext("Reflect") };
+    var setter = [_]types.ExtendedAttribute{ ext("CEReactions"), ext("ReflectSetter") };
+    var limited = [_]types.ExtendedAttribute{ ext("CEReactions"), ext("ReflectNonNegative") };
+    const attrs = [_]types.Attribute{
+        .{ .name = "vAlign", .idlType = .{ .type = "DOMString" }, .extAttrs = &plain },
+        .{ .name = "noWrap", .idlType = .{ .type = "boolean" }, .extAttrs = &plain },
+        .{ .name = "maxLength", .idlType = .{ .type = "long" }, .extAttrs = &limited },
+        .{ .name = "tabIndex", .idlType = .{ .type = "long" }, .extAttrs = &setter, .mixin = "Focusable" },
+        // A number that no Smi is, a list with [PutForwards], one with no setter, and one that does not reflect.
+        .{ .name = "value", .idlType = .{ .type = "double" }, .extAttrs = &plain },
+        .{ .name = "relList", .idlType = .{ .type = "DOMTokenList" }, .extAttrs = &plain, .readonly = true },
+        .{ .name = "scope", .idlType = .{ .type = "DOMString" } },
+    };
+    var buffer = try render(&attrs, on_element);
+    defer buffer.deinit();
+    const out = buffer.written();
+    try testing.expect(contains(out, "pub const direct_set_vAlign = reflection.directSetter(runtime.DOMString, .{ .name = \"valign\" }, @hasDecl(CellImpl, \"set_vAlign\"));"));
+    try testing.expect(contains(out, "pub const direct_set_noWrap = reflection.directSetter(bool, .{ .name = \"nowrap\" }, @hasDecl(CellImpl, \"set_noWrap\"));"));
+    try testing.expect(contains(out, "pub const direct_set_maxLength = reflection.directSetter(i32, .{ .name = \"maxlength\", .limit = .non_negative }, @hasDecl(CellImpl, \"set_maxLength\"));"));
+    try testing.expect(contains(out, "pub const direct_set_tabIndex = if (@hasDecl(mixins.Focusable, \"direct_set_tabIndex\")) mixins.Focusable.direct_set_tabIndex else @import(\"dom\").reflection.directSetter(i32, .{ .name = \"tabindex\" }, false);"));
+    for ([_][]const u8{ "direct_set_value", "direct_set_relList", "direct_set_scope" }) |name| try testing.expect(!contains(out, name));
+    var elsewhere = try render(&attrs, .{});
+    defer elsewhere.deinit();
+    try testing.expect(!contains(elsewhere.written(), "direct_set_"));
+}
+
 test "a type codegen does not reflect keeps the plain delegate" {
     var extattrs = [_]types.ExtendedAttribute{ ext("CEReactions"), extId("Reflect", "\"aria-activedescendant\"") };
     const attrs = [_]types.Attribute{.{ .name = "ariaActiveDescendantElement", .idlType = .{ .type = "Element", .nullable = true }, .extAttrs = &extattrs }};

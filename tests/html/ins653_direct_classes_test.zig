@@ -1,6 +1,6 @@
-//! Lane ins653 (GitHub #653): `classList.add`, `remove` and `toggle` with one String, of an element whose class nobody is
-//! told of, are answered by the binding's direct path (engines/v8 direct_members.zig; the list is codegen's): the tokens
-//! are compared by their numbers, and the new value goes the way `className` does.
+//! Lane ins653 (GitHub #653, #856): `classList.add` and `remove` with one String to eight, `toggle` and `replace`, of an element
+//! whose class nobody is told of, are answered by the binding's direct path (engines/v8 direct_members.zig; the list is
+//! codegen's): the tokens are compared by their numbers, and the new value goes the way `className` does.
 //!
 //! The first test counts that the direct path engaged, once a call and outside the DOM-algorithm bracket, the second that
 //! it did not where the standard throws, an argument needs a conversion, the list is another attribute's or somebody is to
@@ -38,6 +38,14 @@ const direct_changes = [_]Direct{
     // What reads the classes: a collection, a query, a style.
     .{ "el.className = 'x'; list.add('listed'); const there = listed.length === 1 && listed[0] === el && doc.querySelector('.listed') === el; list.remove('listed'); if (there && listed.length === 0 && !doc.querySelector('.listed')) k++;", 3 },
     .{ "el.className = 'x'; list.add('wide'); const there = getComputedStyle(el).marginLeft + getComputedStyle(span).marginTop; list.toggle('wide'); if (there === '3px4px' && getComputedStyle(el).marginLeft + getComputedStyle(span).marginTop === '0px0px') k++;", 3 },
+    // Several at once: one write, each token once, in the order they are given.
+    .{ "el.className = 'x'; list.add('on', 'off', 'x', 'on'); if (el.className === 'x on off') k++; list.remove('on', 'gone', 'x'); if (el.className !== 'off') k--;", 3 },
+    .{ "el.className = ''; list.add('a' + i, 'b' + i, 'c', 'd', 'e', 'f', 'g', 'h'); if (list.length === 8 && list[0] === 'a' + i && list[7] === 'h') k++; list.remove('c', 'd', 'e', 'f', 'g', 'h', 'a' + i, 'b' + i); if (el.getAttribute('class') !== '') k--;", 3 },
+    .{ "el.className = 'x'; list.add(i, true); if (el.className === 'x ' + i + ' true') k++; list.remove(true, i); if (el.className !== 'x') k--;", 3 },
+    .{ "const n = doc.createElement('i'); n.classList.remove('on', 'off'); if (!n.hasAttribute('class')) k++;", 1 },
+    // One in the place of another: the first of the two is the new one from then on, and the other goes.
+    .{ "el.className = 'a b c'; if (list.replace('a', 'z') === true && el.className === 'z b c' && list.replace('b', 'c') === true && el.className === 'z c' && list.replace('c', 'z') === true && el.className === 'z') k++;", 4 },
+    .{ "el.className = ' a  b '; if (list.replace('q', 'z') === false && el.className === ' a  b ' && list.replace('a', 'a') === true && el.className === 'a b') k++;", 3 },
     // An element that is no HTML element.
     .{ "const v = 'v' + (i & 1); circle.classList.add(v); if (circle.getAttribute('class') === v) k++; circle.classList.remove(v);", 2 },
     // More arguments than the member takes.
@@ -88,8 +96,9 @@ const Generic = struct {
 
 const generic_changes = [_]Generic{
     .{ .what = "a text that is no token", .change = "let threw = ''; for (const t of ['', 'a b', '\\t']) for (const f of ['add', 'remove', 'toggle']) try { list[f](t); } catch (e) { threw += e.name[0]; } if (threw === 'SSSIIIIII' && el.className === 'x') k++;" },
-    .{ .what = "a list of none, and of two", .change = "list.add(); list.remove(); list.add('a', 'b'); const two = el.className === 'x a b'; list.remove('a', 'b'); if (two && el.className === 'x') k++;" },
-    .{ .what = "an argument that is no String", .change = "list.add(i, null); const there = el.className === 'x ' + i + ' null'; list.remove(null); list.toggle(i); list.add({ toString: () => 'made' }); if (there && el.className === 'x made') k++; list.remove(new String('made'));" },
+    .{ .what = "a list of none, and of nine", .change = "list.add(); list.remove(); const nine = [...'abcdefghi']; list.add(...nine); const there = el.className === 'x ' + nine.join(' '); list.remove(...nine); if (there && el.className === 'x') k++;" },
+    .{ .what = "a text that is no token among others", .change = "let threw = ''; for (const f of ['add', 'remove']) for (const t of ['', 'a b']) try { list[f]('on', t, 'x'); } catch (e) { threw += e.name[0]; } for (const [t, u] of [['', 'a b'], ['a b', ''], ['x', 'a b'], ['a b', 'x']]) try { list.replace(t, u); } catch (e) { threw += e.name[0]; } if (threw === 'SISISSII' && el.className === 'x') k++;" },
+    .{ .what = "an argument that is no String", .change = "list.add(i, null); const there = el.className === 'x ' + i + ' null'; list.remove(null); list.toggle({ toString: () => i }); list.add({ toString: () => 'made' }); if (there && el.className === 'x made') k++; list.remove(new String('made'));" },
     .{ .what = "no argument", .change = "try { list.toggle(); } catch (e) { if (e instanceof TypeError) k++; }" },
     .{ .what = "a force that is no boolean", .change = "const a = list.toggle('on', 1), there = el.className, b = list.toggle('on', null); if (a === true && there === 'x on' && b === false && el.className === 'x') k++;" },
     .{ .what = "a receiver that is no list", .change = "try { DOMTokenList.prototype.add.call(el, 'on'); } catch (e) { if (e instanceof TypeError) k++; }" },
@@ -165,8 +174,8 @@ const two_documents =
     \\  const pick = (n) => { seeds[at] = (Math.imul(seeds[at], 1103515245) + 12345) & 0x7fffffff; return (seeds[at] >> 8) % n; };
     \\  const tokens = ['a', 'b', 'c', 'd', 'e', 'A', '\u00e9', 'f'.repeat(40), 'a b', ''];
     \\  for (let i = 0; i < steps; i++) {
-    \\    const list = all[at][pick(all[at].length)].classList, t = tokens[pick(tokens.length)], what = pick(9);
-    \\    try { answers[at].push(what < 3 ? list.add(t) : what < 5 ? list.remove(t) : what < 7 ? list.toggle(t) : what < 8 ? list.toggle(t, pick(2) === 1) : (list.value = ' ' + t + '  a ' + t)); } catch (e) { answers[at].push(e.name); }
+    \\    const list = all[at][pick(all[at].length)].classList, t = tokens[pick(tokens.length)], what = pick(13), more = Array.from({ length: pick(4) }, () => tokens[pick(8)]);
+    \\    try { answers[at].push(what < 3 ? list.add(t) : what < 5 ? list.remove(t) : what < 7 ? list.toggle(t) : what < 8 ? list.toggle(t, pick(2) === 1) : what < 9 ? (list.value = ' ' + t + '  a ' + t) : what < 11 ? list.replace(t, tokens[pick(tokens.length)]) : what < 12 ? list.add(...more, t) : list.remove(t, ...more)); } catch (e) { answers[at].push(e.name); }
     \\  }
     \\};
     \\globalThis.read = (at) => {

@@ -12,6 +12,8 @@ pub const Counts = struct {
     ranges: u64 = 0,
     /// Runs of a parent's children changed steps by a direct writer, or for a Text that stays and has new data (mutation.zig).
     children_steps: u64 = 0,
+    /// Attributes that a property or an algorithm of Crane's own set or removed the direct way (element_attributes.zig).
+    quiet_attributes: u64 = 0,
     /// Clones that nobody is told of and that read their documents, and had not what they need from the last one (node_copy.zig
     /// Last).
     clone_documents: u64 = 0,
