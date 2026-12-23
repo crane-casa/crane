@@ -37,6 +37,7 @@ const sorting = @import("sorting");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const tokenizer_mod = @import("tokenizer.zig");
+const value_text = @import("value_text.zig");
 const Tokenizer = tokenizer_mod.Tokenizer;
 const Token = tokenizer_mod.Token;
 const values = @import("style_values.zig");
@@ -2019,8 +2020,18 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
     //
     // One plain token - a word, a number - opens nothing, holds no function
     // and no bad string or url: the questions below are its grammar's alone.
-    const only = tokenizer_mod.onlyToken(source_text);
-    var closed: ?[]u8 = if (only == null and options.closes_at_eof and std.mem.indexOfAny(u8, source_text, "([{\"'\\") != null)
+    return parseTokens(options, property, source_text, tokenizer_mod.onlyToken(source_text), out);
+}
+
+/// `parseDeclaration` of a text whose only token `only` is, null for one with
+/// more.
+fn parseTokens(options: ParseOptions, property: Property, source_text: []const u8, only: ?tokenizer_mod.Only, out: *std.ArrayList(Assignment)) Allocator.Error!bool {
+    const content_functions = property == .longhand and property.longhand == .content;
+    // ... and most others answer them at one look. (A user agent sheet's have
+    // one function more.)
+    const plain: ?value_text.Plain = if (only == null and !options.user_agent) .of(source_text) else null;
+    if (builtin.mode == .debug) if (plain) |known| try checkPlainText(options.allocator, source_text, content_functions, known);
+    var closed: ?[]u8 = if (only == null and plain == null and options.closes_at_eof and std.mem.indexOfAny(u8, source_text, "([{\"'\\") != null)
         try @import("substitution.zig").closeAtEof(options.allocator, source_text)
     else
         null;
@@ -2036,18 +2047,20 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
         out.shrinkRetainingCapacity(start);
     }
     // A CSS-wide keyword alone (CSS Values 4 6.1) sets every longhand.
-    if (if (only) |one| cssWideToken(one.token) else cssWideKeyword(text)) |keyword| {
+    if (if (only) |one| cssWideToken(one.token) else if (plain == null) cssWideKeyword(text) else null) |keyword| {
         switch (property) {
             .longhand => |l| try out.append(options.allocator, .{ .longhand = l, .value = .{ .css_wide = keyword } }),
             .shorthand => |s| for (s.longhands()) |l| try out.append(options.allocator, .{ .longhand = l, .value = .{ .css_wide = keyword } }),
         }
         return true;
     }
-    const content_functions = property == .longhand and property.longhand == .content;
     const opaque_image = (property == .longhand and property.longhand == .background_image) or
         (property == .shorthand and property.shorthand == .background);
     var functions = FunctionFlags{};
-    if (only == null and containsUnsupportedToken(text, content_functions, options.user_agent, &functions)) return false;
+    if (plain) |known| {
+        if (known.unsupported and !content_functions) return false;
+        functions = .{ .numeric_random = known.numeric_random, .substitution = known.substitution };
+    } else if (only == null and containsUnsupportedToken(text, content_functions, options.user_agent, &functions)) return false;
     // Values 5 "Resolving in Properties": a value with an arbitrary
     // substitution function (var(), env(), random-item()) whose functions
     // all match their argument grammars is valid at parse time, and is a
@@ -2080,7 +2093,7 @@ pub fn parseDeclaration(options: ParseOptions, property: Property, source_text: 
     var scoped_options = options;
     scoped_options.reject_opaque_image_math = opaque_image;
     if (scope) |*owned| scoped_options.random_scope = owned;
-    var stream = if (only) |one| Stream.ofOne(text, one) else Stream.init(text);
+    var stream: Stream = if (only) |one| .ofOne(text, one) else .{ .tok = .init(text), .text = text };
     const ok = switch (property) {
         .longhand => |l| blk: {
             const value = (try wholeLonghand(scoped_options, l, &stream)) orelse break :blk false;
@@ -2109,7 +2122,7 @@ pub fn parseLonghandDeclaration(options: ParseOptions, l: Longhand, text: []cons
     // A longhand sets itself alone.
     var set: std.ArrayList(Assignment) = .empty;
     defer set.deinit(options.allocator);
-    if (!try parseDeclaration(options, .{ .longhand = l }, text, &set)) return null;
+    if (!try parseTokens(options, .{ .longhand = l }, text, null, &set)) return null;
     invariant.assert(set.items.len == 1 and set.items[0].longhand == l, @src());
     return set.items[0].value;
 }
@@ -2207,10 +2220,22 @@ fn containsUnsupportedToken(text: []const u8, content_functions: bool, user_agen
         if (content_functions) continue;
         if (token.token_type != .function) continue;
         if (math_values.isFunction(token)) continue;
-        for ([_][]const u8{ "attr", "round", "mod", "rem", "abs", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp", "progress", "calc-size", "if" }) |f| {
+        for (value_text.unsupported_functions) |f| {
             if (tokenizer_mod.nameEql(token.value, f)) return true;
         }
     }
+}
+
+/// Debug: what one look said of `text` is what each question's own walk over
+/// its tokens says.
+fn checkPlainText(allocator: Allocator, text: []const u8, content_functions: bool, plain: value_text.Plain) Allocator.Error!void {
+    const whole = try @import("substitution.zig").closeAtEof(allocator, text);
+    defer allocator.free(whole);
+    var functions = FunctionFlags{};
+    const unsupported = containsUnsupportedToken(text, content_functions, false, &functions);
+    if (!std.mem.eql(u8, whole, text) or cssWideKeyword(text) != null or unsupported != (plain.unsupported and !content_functions) or
+        (!unsupported and (functions.numeric_random != plain.numeric_random or functions.substitution != plain.substitution)))
+        std.debug.panic("a value's text looked at once is not what its tokens say: {s}", .{text});
 }
 
 // H-TYPED-NUMERIC-INPUT / H-TYPED-IMAGE-INPUT, Q71 storage form.

@@ -18,6 +18,7 @@ const builtin = @import("builtin");
 const properties = @import("properties.zig");
 const values = @import("style_values.zig");
 const color_mod = @import("values/color.zig");
+const tokenizer = @import("tokenizer.zig");
 
 const Longhand = properties.Longhand;
 const Value = values.Value;
@@ -86,34 +87,15 @@ pub fn read(l: Longhand, text: []const u8) ?Value {
 }
 
 fn numeric(takes: *const Takes, text: []const u8) ?Value {
-    var at: usize = @intFromBool(text[0] == '-' or text[0] == '+');
-    var digits: u64 = 0;
-    const whole = at;
-    while (at < text.len and text[at] -% '0' < 10) : (at += 1) digits = digits *% 10 +% (text[at] - '0');
-    var count = at - whole;
-    var fraction: usize = 0;
-    // A point is the number's when a digit follows (CSS Syntax 3 4.3.12).
-    if (at + 1 < text.len and text[at] == '.' and text[at + 1] -% '0' < 10) {
-        at += 1;
-        const first = at;
-        while (at < text.len and text[at] -% '0' < 10) : (at += 1) digits = digits *% 10 +% (text[at] - '0');
-        fraction = at - first;
-        count += fraction;
-    }
-    // A double holds an integer of this many digits, and this power of ten:
-    // their quotient is the number, rounded once, as a parser rounds it.
-    if (count == 0 or count > 15) return null;
-    var n: f64 = @floatFromInt(digits);
-    if (fraction != 0) n /= powers_of_ten[fraction];
-    if (text[0] == '-') n = -n;
-
-    const unit = text[at..];
+    const decimal = tokenizer.Decimal.at(text) orelse return null;
+    const n = decimal.value;
+    const unit = text[decimal.len..];
     if (unit.len == 0) return switch (takes.numbers) {
         // 0 is a length without its unit. Another number is one in quirks
         // mode, for the grammar to say.
         .none => if (n == 0 and takes.lengths != .none) .{ .length = Length.px(0) } else null,
         .opacity => .{ .number = n },
-        .integer => if (fraction == 0) .{ .integer = @intFromFloat(std.math.clamp(n, std.math.minInt(i32), std.math.maxInt(i32))) } else null,
+        .integer => if (decimal.is_integer) .{ .integer = @intFromFloat(std.math.clamp(n, std.math.minInt(i32), std.math.maxInt(i32))) } else null,
         .weight => if (n >= 1 and n <= 1000) .{ .number = n } else null,
         .line_height => if (n >= 0) .{ .number = n } else null,
     };
@@ -122,20 +104,9 @@ fn numeric(takes: *const Takes, text: []const u8) ?Value {
         if (!takes.percentages) return null;
     } else if (takes.lengths == .none) return null;
     if (takes.lengths == .nonnegative and n < 0) return null;
-    // An exponent's `e` begins no unit's name with a digit in it.
     const known: LengthUnit = if (unit.len == 2 and unit[0] == 'p' and unit[1] == 'x') .px else LengthUnit.fromString(unit) orelse return null;
     return .{ .length = Length.init(n, known) };
 }
-
-const powers_of_ten = blk: {
-    var out: [16]f64 = undefined;
-    var power: f64 = 1;
-    for (&out) |*slot| {
-        slot.* = power;
-        power *= 10;
-    }
-    break :blk out;
-};
 
 /// A keyword in lower case, as nearly every one is written.
 fn word(takes: *const Takes, text: []const u8) ?Value {

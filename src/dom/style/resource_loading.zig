@@ -6,6 +6,8 @@
 //! teardown cancels every outstanding fetch before freeing its entries.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const ResourceSelection = @import("engine.zig").ResourceSelection;
 const runtime = @import("runtime");
@@ -468,6 +470,16 @@ fn abortDocument(document: *runtime.Instance) void {
 /// Ordinary color/length declarations have neither '(' nor '@' nor '\\'.
 pub fn mayHaveResources(text: []const u8) bool {
     if (std.mem.indexOfAny(u8, text, "(@\\") == null) return false;
+    // Most values with a function: `translate(1px, 2px)`, `rgb(1, 2, 3)`.
+    if (css.value_text.Plain.of(text)) |plain| {
+        const may = plain.images or plain.substitution;
+        if (builtin.mode == .debug) invariant.assert(may == tokensMayHaveResources(text), @src());
+        return may;
+    }
+    return tokensMayHaveResources(text);
+}
+
+fn tokensMayHaveResources(text: []const u8) bool {
     var tokens = css.Tokenizer.init(text);
     while (true) {
         const token = tokens.next();
