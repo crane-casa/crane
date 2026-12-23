@@ -1406,18 +1406,30 @@ test "a block in an inline box follows the block that comes to be around them, a
     const span = try f.tree.element(holder, "span", test_tree.inlineBox());
     const bold = try f.tree.element(span, "b", test_tree.inlineBox());
     const block = try f.tree.element(bold, "div", sized(test_tree.block(), 50, 10));
+    // Beside another block, the span is in an anonymous one, which each change makes again.
+    const other = try f.tree.element(outer, "div", test_tree.contents());
+    _ = try f.tree.element(other, "div", sized(test_tree.block(), null, 5));
+    const other_span = try f.tree.element(other, "span", test_tree.inlineBox());
+    const inner = try f.tree.element(other_span, "div", sized(test_tree.block(), 50, 10));
     try f.start();
     const full = f.layout.full_passes;
-    try testing.expectEqual(@as(f64, 150), (try f.rect(block)).x);
-    // As wide, and of the other direction: nothing that the block was offered is another.
-    f.tree.at(holder).style = test_tree.block();
-    f.restyled(holder);
-    try f.expectWhole();
-    try testing.expectEqual(@as(f64, 0), (try f.rect(block)).x);
-    f.tree.at(holder).style = test_tree.contents();
-    f.restyled(holder);
-    try f.expectWhole();
-    try testing.expectEqual(@as(f64, 150), (try f.rect(block)).x);
+    for (0..2) |_| {
+        try testing.expectEqual(@as(f64, 150), (try f.rect(block)).x);
+        try testing.expectEqual(@as(f64, 150), (try f.rect(inner)).x);
+        // As wide, and of the other direction: nothing that the blocks were offered is another.
+        for ([_]u64{ holder, other }) |around| {
+            f.tree.at(around).style = test_tree.block();
+            f.restyled(around);
+            try f.expectWhole();
+        }
+        try testing.expectEqual(@as(f64, 0), (try f.rect(block)).x);
+        try testing.expectEqual(@as(f64, 0), (try f.rect(inner)).x);
+        for ([_]u64{ holder, other }) |around| {
+            f.tree.at(around).style = test_tree.contents();
+            f.restyled(around);
+            try f.expectWhole();
+        }
+    }
     try testing.expectEqual(full, f.layout.full_passes);
 }
 

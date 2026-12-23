@@ -1329,12 +1329,15 @@ const Pass = struct {
         try self.generated.put(self.scratch, node.id, {});
         // A linked box in another parent (a new anonymous block, or none
         // now) reads another parent: laid out again, and with an inline box the
-        // blocks in it, whose container is another one now.
+        // blocks in it, whose container is another one now. So it is for one that
+        // was in an anonymous block, whatever its parent's index says: the old
+        // anonymous blocks are gone, and a new box may have the place of one.
         for (offered.entries.items) |entry| {
+            if (!entry.linked) continue;
             const linked = tree.get(entry.box);
-            if (!entry.linked or linked.parent == entry.parent) continue;
-            linked.flags.needs_layout = true;
-            if (linked.kind == .inline_box) self.layOutBlocksOf(entry.box);
+            const moved = linked.parent != entry.parent;
+            if (moved) linked.flags.needs_layout = true;
+            if (linked.kind == .inline_box and (moved or entry.parent != index)) self.layOutBlocksOf(entry.box);
         }
         try self.markLayout(index);
     }
