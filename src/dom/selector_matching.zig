@@ -4767,10 +4767,11 @@ const Matcher = struct {
             return attributeHas(self.html_document, data, attribute);
         }
         var it = data.attributeIterator();
-        while (it.next()) |entry| {
-            if (attribute.namespace == .none and entry.namespace_uri != null) continue;
-            if (!std.mem.eql(u8, entry.local_name, wanted)) continue;
-            // The value's case rule, read only for an attribute that is there.
+        while (it.nextName()) |name| {
+            if (attribute.namespace == .none and name.namespace_uri != null) continue;
+            if (!std.mem.eql(u8, name.local_name, wanted)) continue;
+            // The value, and its case rule, read only for an attribute that is there.
+            const entry: AttributeEntry = .{ .namespace_uri = name.namespace_uri, .prefix = name.prefix, .local_name = name.local_name, .value = it.value() };
             const value_html = name_html or (attribute.html_case_insensitive_value and attribute.case == .default and
                 self.html_document and isHtml(data));
             if (matchesValue(attribute, &entry, value_html)) return true;

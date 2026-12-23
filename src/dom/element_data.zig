@@ -1176,9 +1176,28 @@ pub const View = struct {
 
     /// The attributes in list order, each a view by value. The iterator
     /// keeps an index and reads the list afresh at each step.
+    ///
+    /// `next` reads each one's value, and a style attribute CSSOM set has its
+    /// text made for that (`entryAt`). A reader that wants the names, or the
+    /// value of an attribute it knows by its name, walks with `nextName` and
+    /// asks for that `value` alone: the rule match, which wants the names,
+    /// had the text made at each resolution of a style that CSSOM changed
+    /// (GitHub #766).
     pub const AttributeIterator = struct {
         view: View,
         index: usize = 0,
+
+        pub fn nextName(self: *AttributeIterator) ?*const QualifiedName {
+            const entries = self.view.data.stored();
+            if (self.index >= entries.len) return null;
+            defer self.index += 1;
+            return attribute_names.record(self.view.namesTable(), entries[self.index].name);
+        }
+
+        /// The value of the attribute that `nextName` answered last.
+        pub fn value(self: *const AttributeIterator) []const u8 {
+            return self.view.valueAt(self.index - 1).?;
+        }
 
         pub fn next(self: *AttributeIterator) ?AttributeEntry {
             if (self.index >= self.view.getAttributeCount()) return null;
@@ -1715,7 +1734,7 @@ pub fn mayHaveNamed(node: *const NodeBase, names: *const attribute_names.NameSet
 fn checkNamed(instance: *runtime.Instance, names: *const attribute_names.NameSet, found: bool) void {
     const view = of(instance) orelse invariant.fail(@src(), "mayHaveNamed read an element whose checked data is gone: it is only for a node reached through the tree");
     var attributes = view.attributeIterator();
-    const spelled = while (attributes.next()) |attribute| {
+    const spelled = while (attributes.nextName()) |attribute| {
         if (attribute.namespace_uri != null) continue;
         const id = attribute_names.staticLocalId(attribute.local_name) orelse continue;
         if (names.has(id)) break true;

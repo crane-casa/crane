@@ -5352,10 +5352,10 @@ fn contentAttribute(context: *const anyopaque, name: []const u8) ?[]const u8 {
     const is_html = std.mem.eql(u8, value.namespaceSlice() orelse "", html_namespace) and
         (if (document) |owner| document_internals.getDocumentType(owner) == .html else false);
     var it = value.attributeIterator();
-    while (it.next()) |entry| {
+    while (it.nextName()) |entry| {
         if (entry.namespace_uri != null) continue;
         const matches = if (is_html) std.ascii.eqlIgnoreCase(entry.local_name, name) else std.mem.eql(u8, entry.local_name, name);
-        if (matches) return entry.value;
+        if (matches) return it.value();
     }
     return null;
 }
@@ -5386,13 +5386,13 @@ fn scopedContentAttribute(context: *const anyopaque, declaration_scope: u64, map
     const is_html = std.mem.eql(u8, data.namespaceSlice() orelse "", html_namespace) and
         (if (document) |owner| document_internals.getDocumentType(owner) == .html else false);
     var iterator = data.attributeIterator();
-    while (iterator.next()) |entry| {
+    while (iterator.nextName()) |entry| {
         if (!std.mem.eql(u8, namespace, entry.namespace_uri orelse "")) continue;
         const matches = if (is_html) std.ascii.eqlIgnoreCase(entry.local_name, name) else std.mem.eql(u8, entry.local_name, name);
         if (!matches) continue;
         return .{
             .origin = @intFromPtr(element),
-            .value = entry.value,
+            .value = iterator.value(),
             .namespace = if (namespace.len == 0) null else entry.namespace_uri,
             .local_name = entry.local_name,
         };
@@ -6392,11 +6392,16 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     var dimension_attributes: dimension_hints.Attributes = .{};
     var has_href = false;
     var it = data.attributeIterator();
-    while (it.next()) |entry| {
+    while (it.nextName()) |entry| {
         if (entry.namespace_uri == null) {
-            if (font_eligible) font_attributes.take(entry.local_name, entry.value);
-            if (dimension_eligible) dimension_attributes.take(entry.local_name, entry.value);
-            if (background_eligible and std.mem.eql(u8, entry.local_name, "background")) background = entry.value;
+            // The attributes that give an element's hints: a style attribute
+            // gives none, and its value is left as it is.
+            if ((font_eligible or dimension_eligible or background_eligible) and !std.mem.eql(u8, entry.local_name, "style")) {
+                const value = it.value();
+                if (font_eligible) font_attributes.take(entry.local_name, value);
+                if (dimension_eligible) dimension_attributes.take(entry.local_name, value);
+                if (background_eligible and std.mem.eql(u8, entry.local_name, "background")) background = value;
+            }
             if (std.mem.eql(u8, entry.local_name, "href")) has_href = true;
         }
         if (entry.namespace_uri != null or !all_attribute_names) continue;
@@ -6530,7 +6535,7 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
     // its path has the attribute, or its table has, with another value
     // (match_sharing), so none of them takes this one's answers.
     if (recording and (!is_html or background != null or font_attributes.any() or dimension_attributes.any() or
-        data.findAttribute(null, "style") != null)) res.sharing.?.memo.refuse = true;
+        data.indexOfLocal("style") != null)) res.sharing.?.memo.refuse = true;
 
     // The author origin (CSS Scoping 3): the sheets of the element's own
     // tree - the document's, or its shadow tree's - in that tree's context.

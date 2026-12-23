@@ -228,10 +228,10 @@ pub fn svgHint(element: *runtime.Instance, state: *ElementStyle, data: element_d
     defer more.deinit(state.allocator);
     var any_url = false;
     var it = data.attributeIterator();
-    while (it.next()) |entry| {
+    while (it.nextName()) |entry| {
         if (entry.namespace_uri != null) continue;
         if (css.svg_presentation.lookup(svg_namespace, local, entry.local_name) == null) continue;
-        const input: Key.BorrowedInput = .{ .name = entry.local_name, .value = entry.value };
+        const input: Key.BorrowedInput = .{ .name = entry.local_name, .value = it.value() };
         if (more.items.len == 0 and n < stack_inputs.len) {
             stack_inputs[n] = input;
         } else {
@@ -239,7 +239,7 @@ pub fn svgHint(element: *runtime.Instance, state: *ElementStyle, data: element_d
             try more.append(state.allocator, input);
         }
         n += 1;
-        if (resource_loading.mayHaveResources(entry.value)) any_url = true;
+        if (resource_loading.mayHaveResources(input.value)) any_url = true;
     }
     if (n == 0) {
         state.dropSvgHint();

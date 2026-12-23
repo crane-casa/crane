@@ -3774,7 +3774,7 @@ pub fn call_getAttributeNames(instance: *runtime.Instance) anyerror!runtime.JSVa
 
     var iter = attrsOf(instance, internal).attributeIterator();
     var index: usize = 0;
-    while (iter.next()) |entry| : (index += 1) {
+    while (iter.nextName()) |entry| : (index += 1) {
         const qualified_name: []const u8 = if (entry.prefix) |prefix| name: {
             try made.ensureUnusedCapacity(allocator, 1);
             const joined = try std.fmt.allocPrint(allocator, "{s}:{s}", .{ prefix, entry.local_name });
