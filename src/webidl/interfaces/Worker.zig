@@ -262,6 +262,12 @@ pub const Worker = struct {
         } },
     };
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onerror = mixins.AbstractWorker.direct_set_onerror;
+    pub const direct_set_onmessage = mixins.MessageEventTarget.direct_set_onmessage;
+    pub const direct_set_onmessageerror = mixins.MessageEventTarget.direct_set_onmessageerror;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onerror", "set_onmessage", "set_onmessageerror" };
 

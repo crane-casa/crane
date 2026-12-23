@@ -5214,7 +5214,7 @@ pub fn call_fetchLater(instance: *runtime.Instance, input: typedefs.RequestInfo,
     const requested = try fetch.deferred_fetch.totalRequestLength(request, referrer);
     // 13. Preserve the requested and quota fields on the thrown exception.
     if (quota < requested) {
-        const exception = try interfaces.QuotaExceededError.call_constructor(instance.ctx, .notPassed(), .passed(.{
+        const exception = try interfaces.QuotaExceededError.call_constructor(instance.ctx, .passed(.initInterned("The request is larger than what the origin may still defer")), .passed(.{
             .quota = @floatFromInt(quota),
             .requested = @floatFromInt(requested),
         }));

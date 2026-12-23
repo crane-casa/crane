@@ -114,7 +114,7 @@ pub const DOMStringMap = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(DOMStringMapImpl, "init") and @hasDecl(DOMStringMapImpl, "initOwn")) @compileError("DOMStringMapImpl defines both init and initOwn");
         if (comptime @hasDecl(DOMStringMapImpl, "init")) return DOMStringMapImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(DOMStringMapImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -137,7 +137,7 @@ pub const IDBKeyRange = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(IDBKeyRangeImpl, "init") and @hasDecl(IDBKeyRangeImpl, "initOwn")) @compileError("IDBKeyRangeImpl defines both init and initOwn");
         if (comptime @hasDecl(IDBKeyRangeImpl, "init")) return IDBKeyRangeImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(IDBKeyRangeImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The calls around an event</title>
+<!-- What a page does beside sending an event and hearing it (GitHub #947): makes one the older way, sets an on… handler, asks for
+     the path in a listener, and clicks a checkbox, which has three events. -->
+<script src="../harness.js"></script>
+<body>
+<script>
+let heard = 0;
+const hear = () => { heard++; };
+perf.add('events.create-init', {
+  ops: 100000,
+  run(n) { for (let i = 0; i < n; i++) document.createEvent('Event').initEvent('ping', true, false); },
+});
+perf.add('events.handler-set', {
+  ops: 100000,
+  setup() { this.target = document.body.appendChild(document.createElement('div')); },
+  run(n) { const target = this.target; for (let i = 0; i < n; i++) { target.onclick = hear; target.onclick = null; } },
+  teardown() { this.target.remove(); },
+});
+// A click outside a menu is known by this: the path of an element five deep, with one listener on the document.
+perf.add('events.composed-path', {
+  ops: 50000,
+  setup() {
+    this.top = document.body.appendChild(document.createElement('div'));
+    let at = this.top;
+    for (let i = 0; i < 4; i++) at = at.appendChild(document.createElement('div'));
+    this.at = at;
+    this.ev = new Event('ping', { bubbles: true });
+    const other = document.head;
+    this.listener = (e) => { if (e.composedPath().includes(other)) heard++; };
+    document.addEventListener('ping', this.listener);
+  },
+  run(n) { const { at, ev } = this; for (let i = 0; i < n; i++) at.dispatchEvent(ev); },
+  teardown() { document.removeEventListener('ping', this.listener); this.top.remove(); },
+});
+perf.add('events.check', {
+  ops: 20000,
+  setup() { this.box = document.body.appendChild(Object.assign(document.createElement('input'), { type: 'checkbox' })); },
+  run(n) { const box = this.box; for (let i = 0; i < n; i++) box.click(); },
+  teardown() { this.box.remove(); },
+});
+</script>

@@ -254,6 +254,10 @@ pub const PresentationRequest = struct {
         return try PresentationRequestImpl.call_reconnect(instance, presentationId);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onconnectionavailable = event_handlers.directSetter("onconnectionavailable", @hasDecl(PresentationRequestImpl, "set_onconnectionavailable"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onconnectionavailable"};
 

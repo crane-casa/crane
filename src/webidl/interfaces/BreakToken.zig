@@ -117,7 +117,7 @@ pub const BreakToken = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(BreakTokenImpl, "init") and @hasDecl(BreakTokenImpl, "initOwn")) @compileError("BreakTokenImpl defines both init and initOwn");
         if (comptime @hasDecl(BreakTokenImpl, "init")) return BreakTokenImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(BreakTokenImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

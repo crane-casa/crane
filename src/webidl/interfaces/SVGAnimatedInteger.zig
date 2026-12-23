@@ -112,7 +112,7 @@ pub const SVGAnimatedInteger = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGAnimatedIntegerImpl, "init") and @hasDecl(SVGAnimatedIntegerImpl, "initOwn")) @compileError("SVGAnimatedIntegerImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGAnimatedIntegerImpl, "init")) return SVGAnimatedIntegerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGAnimatedIntegerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

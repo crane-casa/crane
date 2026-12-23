@@ -290,6 +290,10 @@ pub const HIDDevice = struct {
         return try HIDDeviceImpl.call_sendReport(instance, reportId, data);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_oninputreport = event_handlers.directSetter("oninputreport", @hasDecl(HIDDeviceImpl, "set_oninputreport"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_oninputreport"};
 

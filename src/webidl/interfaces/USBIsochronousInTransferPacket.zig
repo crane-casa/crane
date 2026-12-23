@@ -115,7 +115,7 @@ pub const USBIsochronousInTransferPacket = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(USBIsochronousInTransferPacketImpl, "init") and @hasDecl(USBIsochronousInTransferPacketImpl, "initOwn")) @compileError("USBIsochronousInTransferPacketImpl defines both init and initOwn");
         if (comptime @hasDecl(USBIsochronousInTransferPacketImpl, "init")) return USBIsochronousInTransferPacketImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(USBIsochronousInTransferPacketImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

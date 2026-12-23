@@ -114,7 +114,7 @@ test "a root interface's chain makes the instance itself" {
 
     const chain = try body(root, "    pub inline fn initChain(");
     try testing.expect(contains(chain, "if (comptime @hasDecl(BaseImpl, \"init\")) return BaseImpl.init(allocator, StateType, vtable_ptr, ctx);"));
-    try testing.expect(contains(chain, "const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);"));
+    try testing.expect(contains(chain, "const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);"));
     try testing.expect(contains(chain, "runtime.gc.releaseStorage(instance);"));
     try testing.expect(contains(chain, "try BaseImpl.initOwn(instance, allocator, StateType, args);"));
     try testing.expect(!contains(chain, "ParentInterface"));

@@ -48,6 +48,13 @@ pub fn deinit(instance: *runtime.Instance) void {
 // Slottable Attributes
 // =============================================================================
 
+/// `get_assignedSlot`'s direct member (codegen direct_members.zig): the algorithm reads the tree alone. With a DevTools client that watches the
+/// tree the getter's.
+pub fn direct_assignedSlot(node: *const dom.NodeBase) error{AskGeneric}!?*dom.NodeBase {
+    if (dom.inspector_probes.active()) return error.AskGeneric;
+    return dom.shadow_dom_algorithms.findSlot(@constCast(node), true);
+}
+
 /// assignedSlot: "return the result of find a slot given this and true".
 /// Spec: https://dom.spec.whatwg.org/#dom-slotable-assignedslot
 pub fn get_assignedSlot(instance: *runtime.Instance) anyerror!?*runtime.Instance {

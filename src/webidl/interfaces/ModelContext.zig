@@ -247,6 +247,12 @@ pub const ModelContext = struct {
         return try ModelContextImpl.call_executeTool(instance, tool, inputObject, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_ontoolchange = event_handlers.directSetter("ontoolchange", @hasDecl(ModelContextImpl, "set_ontoolchange"));
+    pub const direct_set_ontoolactivated = event_handlers.directSetter("ontoolactivated", @hasDecl(ModelContextImpl, "set_ontoolactivated"));
+    pub const direct_set_ontoolcancel = event_handlers.directSetter("ontoolcancel", @hasDecl(ModelContextImpl, "set_ontoolcancel"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_ontoolchange", "set_ontoolactivated", "set_ontoolcancel" };
 

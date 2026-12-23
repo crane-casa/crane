@@ -163,7 +163,7 @@ pub const EXT_clip_control = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_clip_controlImpl, "init") and @hasDecl(EXT_clip_controlImpl, "initOwn")) @compileError("EXT_clip_controlImpl defines both init and initOwn");
         if (comptime @hasDecl(EXT_clip_controlImpl, "init")) return EXT_clip_controlImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_clip_controlImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

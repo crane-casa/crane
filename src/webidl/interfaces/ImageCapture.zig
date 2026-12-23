@@ -128,7 +128,7 @@ pub const ImageCapture = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ImageCaptureImpl, "init") and @hasDecl(ImageCaptureImpl, "initOwn")) @compileError("ImageCaptureImpl defines both init and initOwn");
         if (comptime @hasDecl(ImageCaptureImpl, "init")) return ImageCaptureImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ImageCaptureImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -111,6 +111,35 @@ test "a signaled slot keeps what script put on it until its slotchange has fired
     try h.onFreshThread(aSignaledSlotWaitsForItsEvent);
 }
 
+/// DOM "replace all" removes the parent's children (step 5) and inserts the node after that (step 6), which takes it from the place
+/// it has. Several go into a DocumentFragment before either.
+fn theOldOnesGoFirst() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    try page.run(
+        \\globalThis.fired = [];
+        \\globalThis.make = () => { globalThis.hosts = ['one', 'two'].map((name) => {
+        \\  const host = document.body.appendChild(document.createElement('div')), slot = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('slot'));
+        \\  host.append(document.createElement('i'), document.createElement('b')); slot.addEventListener('slotchange', () => fired.push(name)); return host;
+        \\}); };
+        \\globalThis.heard = (...words) => { const said = fired.splice(0).join(); if (said !== words.join()) throw new Error('heard ' + said + ', not ' + words); };
+        \\make();
+    );
+    // The first event of each is of its own children.
+    try page.run("heard('one', 'two'); hosts[0].replaceChildren(hosts[1].lastChild);");
+    try page.run("heard('one', 'two'); hosts[1].replaceChildren(hosts[0].lastChild, 'text');");
+    try page.run("heard('one', 'two'); if (hosts[0].firstChild || hosts[1].childNodes.length !== 2) throw new Error('not moved'); hosts[1].replaceChildren(hosts[1].lastChild);");
+    // One that is under an old child, with a slot of its own around it.
+    try page.run("heard('two'); make();");
+    try page.run("heard('one', 'two'); hosts[0].append(hosts[1]);");
+    try page.run("heard('one'); hosts[0].replaceChildren(hosts[1].firstChild);");
+    try page.run("heard('one', 'two'); if (hosts[1].parentNode || hosts[1].childNodes.length !== 1 || hosts[0].childNodes.length !== 1) throw new Error('not moved');");
+}
+
+test "the children of a parent go before the one node that comes in their place leaves its own" {
+    try h.onFreshThread(theOldOnesGoFirst);
+}
+
 fn slotchangePath() !void {
     const page = try h.Page.open();
     defer page.close();

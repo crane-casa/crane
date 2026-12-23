@@ -99,11 +99,24 @@ pub fn decodeInto(output: []u8, data: []const u8) error{InvalidBase64}![]u8 {
     var count: u32 = 0;
     var bits: u32 = 0;
     while (true) {
-        // Steps 5 to 8 of what most of a text is: four characters side by side.
+        // Steps 5 to 8 of what most of a text is: characters side by side. Of a long one sixty-four are asked about once, and where one of
+        // them is none of the alphabet what was written of them is written over.
+        while (in + 64 <= data.len) : (in += 64) {
+            const from = data[in..][0..64];
+            const to = output[out..][0 .. 48 + 1];
+            var of_all: u32 = 0;
+            inline for (0..16) |i| {
+                const four = threeBytes(from[4 * i ..][0..4]);
+                std.mem.writeInt(u32, to[3 * i ..][0..4], four, .little);
+                of_all |= four;
+            }
+            if (of_all & no_character != 0) break;
+            out += 48;
+        }
         while (in + 4 <= data.len) : (in += 4) {
-            const four = places[0][data[in]] | places[1][data[in + 1]] | places[2][data[in + 2]] | places[3][data[in + 3]];
+            const four = threeBytes(data[in..][0..4]);
             if (four & no_character != 0) break;
-            std.mem.writeInt(u32, output[out..][0..4], four << 8, .big);
+            std.mem.writeInt(u32, output[out..][0..4], four, .little);
             out += 3;
         }
         // The next ones by themselves, until the bytes are whole again.
@@ -118,7 +131,7 @@ pub fn decodeInto(output: []u8, data: []const u8) error{InvalidBase64}![]u8 {
             }
             const value = places[3][byte];
             if (value & no_character != 0) return error.InvalidBase64;
-            bits = bits << 6 | value;
+            bits = bits << 6 | value >> 16;
             count += 1;
             if (count == 4) {
                 std.mem.writeInt(u24, output[out..][0..3], @truncate(bits), .big);
@@ -159,12 +172,18 @@ fn endsWithPadding(count: u32, rest: []const u8) bool {
     return missing == 0;
 }
 
-/// The six bits a character stands for, where each of four has them; `no_character` for a byte that is none of the alphabet.
+/// The three bytes that four characters stand for, the first of them lowest; `no_character` above them when one is none of the alphabet.
+inline fn threeBytes(four: *const [4]u8) u32 {
+    return places[0][four[0]] | places[1][four[1]] | places[2][four[2]] | places[3][four[3]];
+}
+
+/// The six bits a character stands for, where each of four has them in the three bytes, the first byte lowest: a text is written with no
+/// byte moved.
 const places: [4][256]u32 = blk: {
     @setEvalBranchQuota(10_000);
     var made: [4][256]u32 = @splat(@splat(no_character));
     for (alphabet, 0..) |character, value| for (0..4) |place| {
-        made[place][character] = value << (18 - 6 * place);
+        made[place][character] = @byteSwap(@as(u32, value) << (18 - 6 * place) << 8);
     };
     break :blk made;
 };

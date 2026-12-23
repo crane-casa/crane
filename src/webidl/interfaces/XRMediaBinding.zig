@@ -121,7 +121,7 @@ pub const XRMediaBinding = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRMediaBindingImpl, "init") and @hasDecl(XRMediaBindingImpl, "initOwn")) @compileError("XRMediaBindingImpl defines both init and initOwn");
         if (comptime @hasDecl(XRMediaBindingImpl, "init")) return XRMediaBindingImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRMediaBindingImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

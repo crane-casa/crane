@@ -277,7 +277,8 @@ pub const ReadPathCounts = struct {
     receiver_api_reads: DebugCount = debug_zero,
     argument_api_reads: DebugCount = debug_zero,
     /// GitHub #829: String arguments, and attribute values, copied to the heap for the member that takes them (conversions.
-    /// argumentStringBytes): one longer than the binding's buffer is, and one the member's type cannot borrow.
+    /// argumentStringBytes): one longer than the binding's buffer is, and one the member's type cannot borrow. And every text that the
+    /// general conversion makes, of an argument that is no String among them.
     argument_text_copies: DebugCount = debug_zero,
     /// GitHub #621: nulls that a generic callback answered with at once, no handle made of them (binding_plumbing.finishGetter and
     /// finishOperation).
@@ -2693,7 +2694,8 @@ pub fn notifyMemoryPressure(agent: *Agent, level: engine.MemoryPressure) void {
             if (@import("isolate_templates.zig").getTemplateStorage(entered.isolate)) |storage| {
                 if (storage.strings) |strings| strings.forgetResults();
             }
-            // And the storage its realms keep for their next objects.
+            // And the storage its realms keep for their next objects, to which
+            // this collection's own dead add nothing (DeadStorage.letGo).
             if (deferredTeardownOf(entered.isolate)) |queue| queue.dead_objects.letGo();
             // This collection takes the page a navigation left, too: what
             // that navigation owed is paid (navigation_collection.zig).

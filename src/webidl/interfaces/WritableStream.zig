@@ -122,7 +122,7 @@ pub const WritableStream = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WritableStreamImpl, "init") and @hasDecl(WritableStreamImpl, "initOwn")) @compileError("WritableStreamImpl defines both init and initOwn");
         if (comptime @hasDecl(WritableStreamImpl, "init")) return WritableStreamImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WritableStreamImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -217,7 +217,7 @@ pub const Event = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EventImpl, "init") and @hasDecl(EventImpl, "initOwn")) @compileError("EventImpl defines both init and initOwn");
         if (comptime @hasDecl(EventImpl, "init")) return EventImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EventImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
@@ -398,9 +398,11 @@ pub const Event = struct {
     pub const direct_defaultPrevented = EventImpl.direct_defaultPrevented;
     pub const direct_isTrusted = EventImpl.direct_isTrusted;
     pub const direct_timeStamp = EventImpl.direct_timeStamp;
+    pub const direct_composedPath = EventImpl.direct_composedPath;
     pub const direct_stopPropagation = EventImpl.direct_stopPropagation;
     pub const direct_stopImmediatePropagation = EventImpl.direct_stopImmediatePropagation;
     pub const direct_preventDefault = EventImpl.direct_preventDefault;
+    pub const direct_initEvent = EventImpl.direct_initEvent;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file

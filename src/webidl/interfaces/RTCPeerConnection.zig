@@ -746,6 +746,18 @@ pub const RTCPeerConnection = struct {
         } },
     };
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onnegotiationneeded = event_handlers.directSetter("onnegotiationneeded", @hasDecl(RTCPeerConnectionImpl, "set_onnegotiationneeded"));
+    pub const direct_set_onicecandidate = event_handlers.directSetter("onicecandidate", @hasDecl(RTCPeerConnectionImpl, "set_onicecandidate"));
+    pub const direct_set_onicecandidateerror = event_handlers.directSetter("onicecandidateerror", @hasDecl(RTCPeerConnectionImpl, "set_onicecandidateerror"));
+    pub const direct_set_onsignalingstatechange = event_handlers.directSetter("onsignalingstatechange", @hasDecl(RTCPeerConnectionImpl, "set_onsignalingstatechange"));
+    pub const direct_set_oniceconnectionstatechange = event_handlers.directSetter("oniceconnectionstatechange", @hasDecl(RTCPeerConnectionImpl, "set_oniceconnectionstatechange"));
+    pub const direct_set_onicegatheringstatechange = event_handlers.directSetter("onicegatheringstatechange", @hasDecl(RTCPeerConnectionImpl, "set_onicegatheringstatechange"));
+    pub const direct_set_onconnectionstatechange = event_handlers.directSetter("onconnectionstatechange", @hasDecl(RTCPeerConnectionImpl, "set_onconnectionstatechange"));
+    pub const direct_set_ontrack = event_handlers.directSetter("ontrack", @hasDecl(RTCPeerConnectionImpl, "set_ontrack"));
+    pub const direct_set_ondatachannel = event_handlers.directSetter("ondatachannel", @hasDecl(RTCPeerConnectionImpl, "set_ondatachannel"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onnegotiationneeded", "set_onicecandidate", "set_onicecandidateerror", "set_onsignalingstatechange", "set_oniceconnectionstatechange", "set_onicegatheringstatechange", "set_onconnectionstatechange", "set_ontrack", "set_ondatachannel" };
 

@@ -106,7 +106,7 @@ pub const MediaStreamTrackHandle = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MediaStreamTrackHandleImpl, "init") and @hasDecl(MediaStreamTrackHandleImpl, "initOwn")) @compileError("MediaStreamTrackHandleImpl defines both init and initOwn");
         if (comptime @hasDecl(MediaStreamTrackHandleImpl, "init")) return MediaStreamTrackHandleImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MediaStreamTrackHandleImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

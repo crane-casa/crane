@@ -127,7 +127,7 @@ pub const ImageData = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ImageDataImpl, "init") and @hasDecl(ImageDataImpl, "initOwn")) @compileError("ImageDataImpl defines both init and initOwn");
         if (comptime @hasDecl(ImageDataImpl, "init")) return ImageDataImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ImageDataImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -122,7 +122,7 @@ pub const WEBGL_depth_texture = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_depth_textureImpl, "init") and @hasDecl(WEBGL_depth_textureImpl, "initOwn")) @compileError("WEBGL_depth_textureImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_depth_textureImpl, "init")) return WEBGL_depth_textureImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_depth_textureImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

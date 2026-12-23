@@ -192,7 +192,7 @@ pub const Response = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ResponseImpl, "init") and @hasDecl(ResponseImpl, "initOwn")) @compileError("ResponseImpl defines both init and initOwn");
         if (comptime @hasDecl(ResponseImpl, "init")) return ResponseImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ResponseImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -77,7 +77,8 @@ const NodeBase = @import("node_base.zig").NodeBase;
 const interfaces = @import("interfaces");
 const instance_bridge = @import("instance_bridge.zig");
 const Hook = @import("hook.zig").Hook;
-const shadow_hosts = @import("shadow_hosts.zig");
+const tree_helpers = @import("tree_helpers.zig");
+const slot_helpers = @import("slot_helpers.zig");
 const template_contents = @import("template_contents.zig");
 const refcount_audit = @import("refcount_audit.zig");
 const refcount_teardown = @import("refcount_teardown.zig");
@@ -322,7 +323,8 @@ fn hostOf(node: *NodeBase) ?*NodeBase {
     // Null for a node already released (a teardown walks up from a node
     // whose hosted root went first).
     const instance = node.registeredInstance() orelse return null;
-    const host = template_contents.host(instance) orelse return null;
+    // A shadow root says it with what the slots ask of it.
+    const host = (if (slot_helpers.slotTree(node)) |tree| tree.host else template_contents.host(instance)) orelse return null;
     return instance_bridge.getNodeBaseUnaudited(host);
 }
 
@@ -1062,6 +1064,31 @@ pub fn wrapperRelease(target: *anyopaque) void {
     wrapperDeref(@ptrCast(@alignCast(target)));
 }
 
+/// `wrapperRelease` at a point where a tree that nothing holds may be freed at once (refcount_teardown.releaseDead): when
+/// that reference was the last hold of a tree, the tree's root, its document not told yet. The caller frees the tree and
+/// tells the document of all it freed (`loneTreesFreed`), or gives the tree to its queue (`treeHeldNoMore`). Null when
+/// something holds the tree still, or it is one the counts end elsewhere: a document's, a host's. Never a Document's own
+/// reference, whose end has work to do (`refcount_teardown.documentDereffed`).
+pub fn wrapperReleaseHere(node: *NodeBase) ?*NodeBase {
+    if (builtin.mode == .debug) invariant.assert(node.node_type != NodeBase.DOCUMENT_NODE, @src());
+    if (!isHeld(node)) {
+        violate(null, "a wrapper released node {*}, whose count is zero", .{node});
+        return null;
+    }
+    node.rc -= NodeBase.rc_one;
+    if (isHeld(node)) return null;
+    const tree_root = lower(null, node) orelse return null;
+    if (tree_root.node_type != NodeBase.DOCUMENT_NODE and tree_root.parent_node == null and !tree_root.rc_flags.hosted and !tree_root.rc_flags.garbage) return tree_root;
+    treeHeldNoMore(tree_root);
+    return null;
+}
+
+/// Nothing holds the tree of `tree_root`: its document hears of it, and it is queued for its teardown.
+pub fn treeHeldNoMore(tree_root: *NodeBase) void {
+    treeLetGo(tree_root);
+    lowered(tree_root);
+}
+
 /// runtime.lifetime's slotOf hook: the engine's wrapper slot of `target`
 /// (what `wrapperAcquire` answers: a NodeBase) - NodeBase.wrapper, which the
 /// adapter reads and writes through this and never by name (the wrapper
@@ -1244,10 +1271,14 @@ inline fn unledgeredDerefIn(node: *NodeBase, comptime who: []const u8, document:
 /// `tree_root`'s word was lowered, or it is a root since just now: when that
 /// left it garbage, it is flagged and queued for teardown (never freed here:
 /// decision D8).
-fn lowered(tree_root: *NodeBase) void {
+inline fn lowered(tree_root: *NodeBase) void {
     // Still held, linked or hosted, or queued already: field tests only (the
     // common case - a removal of a held subtree, a deref that is not the last).
     if (tree_root.subtree_holds != 0 or tree_root.parent_node != null or tree_root.rc_flags.hosted or tree_root.rc_flags.garbage) return;
+    settleTree(tree_root);
+}
+
+noinline fn settleTree(tree_root: *NodeBase) void {
     refcount_teardown.settle(tree_root, if (tree_root.node_type == NodeBase.DOCUMENT_NODE) documentForeignHolds(tree_root) else null);
 }
 
@@ -1886,6 +1917,18 @@ pub fn unlinkForTeardown(node: *NodeBase) void {
 /// A shadow root is attached to `host`, or a template's contents get their
 /// template (`root` is parentless): held, it is one thing below its host.
 pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
+    // As it was made, none of its document's detached trees (dom.node_copy.newUnplaced), its creator's reference all that
+    // holds it: that ends as its place begins, as a copy's does (`linkCopy`), and nothing of it reaches the host's chain.
+    const made: NodeBase.RcFlags = .{ .creator = true };
+    if (@as(u8, @bitCast(hosted_root.rc_flags)) == @as(u8, @bitCast(made)) and hosted_root.rc == NodeBase.rc_one and hosted_root.subtree_holds == 1) {
+        if (builtin.mode == .debug) invariant.assert(hosted_root.parent_node == null and host.registeredInstance() != null, @src());
+        hosted_root.rc_flags = .{ .hosted = true, .creator = false };
+        hosted_root.rc = 0;
+        hosted_root.subtree_holds = 0;
+        const counts = countsOfDocumentNode(host.documentBase() orelse return) orelse return;
+        if (counts.version.layout_watch) @import("layout_source.zig").changedNode(host, .tree);
+        return;
+    }
     if (hosted_root.parent_node != null) violate(null, "hostAttached: node {*} has a parent", .{hosted_root});
     // The host takes it over: its creator's reference ends (refcount7).
     endCreatorReferenceForLink(hosted_root, null);
@@ -2098,7 +2141,7 @@ pub fn nodesFreed(counts: *DocumentCounts, n: u32) void {
 }
 
 /// `n` detached trees of the document whose counts these are and whose node is
-/// `document`, each a lone node that something held until now, were freed the
+/// `document`, each of which something held until now, were freed the
 /// plain way: `nodeFreed`'s part for their roots, beside `nodesFreed`'s. The
 /// document's own tree may have waited for them (decision D6).
 pub fn loneTreesFreed(counts: *DocumentCounts, document: ?*NodeBase, n: u32) void {
@@ -2182,16 +2225,20 @@ pub fn verifyTree(tree_root: *NodeBase) CheckError!void {
 }
 
 /// The shadow root and the template contents `node` hosts (read without the
-/// audit's report: refcount's own walk).
+/// audit's report: refcount's own walk): both, or none of them for a node that
+/// is no host and no template, as nearly every one of the thousands is that a
+/// collection's walk or a tree's teardown asks.
 pub const hostedRoots = hostedRootsOf;
 
 fn hostedRootsOf(node: *NodeBase, out: *[2]?*NodeBase) []?*NodeBase {
-    out.* = .{ null, null };
     const instance = node.registeredInstance() orelse return out[0..0];
-    if (node.is_shadow_host) {
-        if (shadow_hosts.rootForHost(instance)) |shadow| out[0] = instance_bridge.getNodeBaseUnaudited(shadow);
-    }
-    if (instance.stateAs(interfaces.HTMLTemplateElement.State) != null) {
+    // No interface derives from HTMLTemplateElement. By its key: the address of its vtable would bring its members, and with
+    // them the engine, into every program that has the counts, this module's own tests among them.
+    const is_template = instance.vtable.interface_key == comptime runtime.interfaceKey(interfaces.HTMLTemplateElement.Meta.name);
+    if (!node.is_shadow_host and !is_template) return out[0..0];
+    out.* = .{ null, null };
+    if (node.is_shadow_host) out[0] = tree_helpers.shadowRootForHost(node);
+    if (is_template) {
         if (template_contents.contentOf(instance)) |content| out[1] = instance_bridge.getNodeBaseUnaudited(content);
     }
     return out[0..2];

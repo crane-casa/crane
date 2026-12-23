@@ -334,7 +334,7 @@ pub const Key = struct {
     /// What each of its listeners has of it (`Bits.tag`).
     tag: Tag,
 
-    pub fn of(bytes: []const u8) Key {
+    pub inline fn of(bytes: []const u8) Key {
         const first = firstWord(bytes);
         const last = lastWord(bytes);
         const slot = static_ids.slotOf(bytes.len, first, last);
@@ -593,7 +593,7 @@ pub const Header = packed struct(u64) {
     capacity: u31,
     /// The target's owner hears every change of the list
     /// (dom.event_listener_changes.watch). In the block, not in every
-    /// target: an owner that asks makes the block (lesson
+    /// target (lesson
     /// architecture-keep-while-listening-needs-the-listener-list-to-tell-its-owner.md).
     watched: bool,
 };
@@ -835,7 +835,7 @@ pub const List = struct {
     /// The bytes the list has allocated (its block), for measurements.
     pub fn allocatedBytes(self: List) usize {
         const header = self.header orelse return 0;
-        return blockBytes(header.capacity);
+        return if (header == &unheard) 0 else blockBytes(header.capacity);
     }
 
     pub fn watched(self: List) bool {
@@ -843,11 +843,18 @@ pub const List = struct {
         return header.watched;
     }
 
-    /// Mark the list watched, making its block (with room for nothing) if
-    /// the target has none yet.
-    pub fn watch(self: *List, allocator: std.mem.Allocator) error{OutOfMemory}!void {
-        if (self.header == null) self.header = try make(allocator, 0);
-        self.header.?.watched = true;
+    /// The header of every watched list that never had a listener, so that
+    /// watching one takes no block: most signals that follow another
+    /// (`AbortSignal.any`) are never listened to. Never written.
+    const unheard: Header = .{ .len = 0, .capacity = 0, .watched = true };
+
+    /// Mark the list watched.
+    pub fn watch(self: *List) void {
+        const header = self.header orelse {
+            self.header = @constCast(&unheard);
+            return;
+        };
+        if (header != &unheard) header.watched = true;
     }
 
     /// Whether the block has room for `count` more listeners now: then
@@ -867,12 +874,16 @@ pub const List = struct {
     /// callback whenever it is asked, and seldom the same for two. It is not
     /// asked about an event handler's.
     pub fn ensureUnusedCapacity(self: *List, allocator: std.mem.Allocator, count: usize, numbers: anytype) error{OutOfMemory}!void {
-        const header = self.header orelse {
+        const old = self.header;
+        if (old == null or old == &unheard) {
             // The first listener's block holds exactly one (most targets that
             // have one have only one).
-            self.header = try make(allocator, std.math.ceilPowerOfTwoAssert(usize, @max(count, 1)));
+            const first = try make(allocator, std.math.ceilPowerOfTwoAssert(usize, @max(count, 1)));
+            first.watched = old != null;
+            self.header = first;
             return;
-        };
+        }
+        const header = old.?;
         const needed = @as(usize, header.len) + count;
         if (needed <= header.capacity) return;
         // The places of listeners that are gone are room as well, when they
@@ -934,39 +945,45 @@ pub const List = struct {
         self.appendAssumeCapacity(listener, numbers);
     }
 
-    pub fn appendAssumeCapacity(self: *List, listener: Listener, numbers: anytype) void {
+    pub inline fn appendAssumeCapacity(self: *List, listener: Listener, numbers: anytype) void {
         const header = self.header.?;
         if (builtin.mode == .debug) {
             invariant.assert(listener.bits.tag == Key.of(listener.type.slice()).tag, @src());
             invariant.assert(header.len < header.capacity, @src());
             if (header.len > 0) invariant.assert(entries(header)[header.len - 1].bits.id < listener.bits.id, @src());
         }
-        const place = header.len;
-        entries(header)[place] = listener;
+        entries(header)[header.len] = listener;
         header.len += 1;
-        if (header.capacity < long_from) return;
+        if (header.capacity >= long_from) nameLast(header, numbers);
+    }
+
+    /// The last listener of a long list has just come: the index has it too.
+    noinline fn nameLast(header: *Header, numbers: anytype) void {
         const index: Index = .of(header);
-        index.name(place, numbers);
-        index.put(place);
+        index.name(header.len - 1, numbers);
+        index.put(header.len - 1);
     }
 
     /// Take the listener at `index` out of the list, keeping the order of
     /// the rest. Returns it, BY VALUE: what it owns is the caller's.
-    pub fn removeAt(self: *List, index: usize) Listener {
+    ///
+    /// In line, as `appendAssumeCapacity`, and what a long list does out of
+    /// line in both: a target with one listener or two, which gains and loses
+    /// it with every render of a page, paid for the calls (GitHub #891).
+    pub inline fn removeAt(self: *List, index: usize) Listener {
         const header = self.header.?;
-        const items = entries(header)[0..header.len];
-        const removed = items[index];
-        if (header.capacity >= long_from) {
-            takeFromLong(header, index);
-            return removed;
+        const removed = entries(header)[index];
+        if (header.capacity >= long_from) takeFromLong(header, index) else {
+            // Those behind it move up; most often there is none.
+            const items = entries(header)[0..header.len];
+            for (index + 1..items.len) |from| items[from - 1] = items[from];
+            header.len -= 1;
         }
-        std.mem.copyForwards(Listener, items[index .. items.len - 1], items[index + 1 ..]);
-        header.len -= 1;
         return removed;
     }
 
     /// `removeAt` of a long list: the others stay where they are.
-    fn takeFromLong(header: *Header, place: usize) void {
+    noinline fn takeFromLong(header: *Header, place: usize) void {
         const index: Index = .of(header);
         index.take(place);
         index.items[place] = .{ .type = .none, .object = null, .context = null, .bits = .{ .id = index.items[place].bits.id, .tag = 0 } };
@@ -1012,7 +1029,7 @@ pub const List = struct {
     /// Free the block. What its listeners own must have been released.
     pub fn deinit(self: *List, allocator: std.mem.Allocator) void {
         const header = self.header orelse return;
-        allocator.free(block(header));
+        if (header != &unheard) allocator.free(block(header));
         self.header = null;
     }
 
@@ -1498,16 +1515,30 @@ test "a list is one pointer; an empty list has no block; the first listener's bl
     try testing.expectEqual(@as(usize, 8 + 4 * 32), list.allocatedBytes());
 }
 
-test "watching makes a block with room for nothing, and the first listener grows it to one" {
+test "a list is watched with no block before it has a listener, and the first one's block is watched" {
     var list: List = .{};
     defer list.deinit(testing.allocator);
     try testing.expect(!list.watched());
-    try list.watch(testing.allocator);
+    list.watch();
+    list.watch();
     try testing.expect(list.watched());
-    try testing.expectEqual(@as(usize, 8), list.allocatedBytes());
+    try testing.expectEqual(@as(usize, 0), list.allocatedBytes());
+    try testing.expectEqual(@as(usize, 0), list.len());
+    try testing.expect(!list.hasUnusedCapacity(1));
     try list.append(testing.allocator, testListener(5, try EventType.init(testing.allocator, "change")), TestNumbers{});
     try testing.expect(list.watched());
     try testing.expectEqual(@as(usize, 40), list.allocatedBytes());
+    // One that has a listener is watched where it is, and another list that waits is still as it was.
+    var heard: List = .{};
+    defer heard.deinit(testing.allocator);
+    try heard.append(testing.allocator, testListener(6, try EventType.init(testing.allocator, "change")), TestNumbers{});
+    try testing.expect(!heard.watched());
+    heard.watch();
+    try testing.expect(heard.watched());
+    var waiting: List = .{};
+    waiting.watch();
+    waiting.deinit(testing.allocator);
+    try testing.expect(!waiting.watched());
 }
 
 test "removeAt keeps the order of the rest; indexOfId finds by id" {

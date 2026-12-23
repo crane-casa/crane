@@ -21,53 +21,38 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
-/// Internal state for DOMException: its name, message and legacy code.
-///
-/// Its lifetime is its object's (lane leak3): the block is a block of the
-/// Browser's state arena, made by `initializeException` and given back by
-/// `deinit` (runtime.arenaOf: `create`/`destroy`, its free lists), and the two
-/// strings are the Browser allocator's (runtime.allocatorOf), freed with it.
-/// They were the arena's `dupe` - its bump path, which never frees - with no
-/// destroy at all, so every exception a page made, threw or cloned kept its
-/// state and both strings until its Browser ended (allocator-hardening design
-/// 10.1 item 1).
+/// A DOMException's own state, kept by value in its State (runtime.OwnState):
+/// its name, message and legacy code. What it owns is its Browser's
+/// (runtime.allocatorOf) and goes with it (lane leak3).
 pub const InternalState = struct {
-    /// Owned by the instance's Browser allocator; "" is not allocated.
-    message: []const u8,
-    /// Owned by the instance's Browser allocator.
-    name: []const u8,
-    code: u16,
+    pub const embedded_in_state = true;
 
-    /// Free the strings and give the block back: `instance` is the
-    /// exception whose state this is.
-    fn destroy(self: *InternalState, instance: *runtime.Instance) void {
-        const allocator = runtime.allocatorOf(instance);
+    /// OWNED; "" is not allocated.
+    message: []const u8 = "",
+    /// One of `names`, by the text there, or OWNED.
+    name: []const u8 = "Error",
+    code: u16 = 0,
+
+    /// Whether `name` is of the exception's own: a script's.
+    name_owned: bool = false,
+
+    fn release(self: *const InternalState, allocator: std.mem.Allocator) void {
         if (self.message.len > 0) allocator.free(self.message);
-        allocator.free(self.name);
-        runtime.arenaOf(instance).destroy(InternalState, self);
+        if (self.name_owned) allocator.free(self.name);
     }
 };
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    return instance;
+const Own = runtime.OwnState(State, InternalState);
+
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime StateType: type, _: anytype) !void {
+    Own.createFor(StateType, instance).* = .{};
 }
 
-/// Deinitialize instance: its internal state goes with it (a derived
-/// exception's chain reaches here through DOMException's deinitChain).
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        state.own._internal = null;
-        internal.destroy(instance);
-    }
-    // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+/// A derived exception's destruction comes here too (the generated chain).
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const internal = Own.get(instance) orelse return;
+    internal.release(runtime.allocatorOf(instance));
+    Own.remove(instance);
 }
 
 /// Constructor implementation
@@ -87,29 +72,23 @@ pub fn installHooks() void {
 
 /// Set `instance`'s name and message (and so its legacy code): the
 /// constructor's steps 1-2, the deserialization steps' 1-2, and every
-/// exception the platform makes (dom.dom_exceptions). The state is the
-/// instance's own, freed by `deinit` (`InternalState`).
-fn initializeException(instance: *runtime.Instance, name_str: []const u8, msg_str: []const u8) !void {
-    const state = instance.getState(State);
+/// exception the platform makes (dom.dom_exceptions).
+fn initializeException(instance: *runtime.Instance, name: []const u8, message: []const u8) !void {
+    const internal = Own.get(instance) orelse return error.InvalidStateError;
     const allocator = runtime.allocatorOf(instance);
-    const arena = runtime.arenaOf(instance);
-
-    const internal = try arena.create(InternalState);
-    errdefer arena.destroy(InternalState, internal);
-    const owned_message: []const u8 = if (msg_str.len > 0) try allocator.dupe(u8, msg_str) else "";
-    errdefer if (owned_message.len > 0) allocator.free(owned_message);
-    const owned_name = try allocator.dupe(u8, name_str);
-
-    internal.* = .{
-        .message = owned_message,
-        .name = owned_name,
-        // The legacy code is the name's (WebIDL 2.8.1, the error names table).
-        .code = getLegacyCodeForName(name_str),
-    };
-
+    var made: InternalState = .{};
+    if (message.len > 0) made.message = try allocator.dupe(u8, message);
+    errdefer made.release(allocator);
+    if (names.getIndex(name)) |known| {
+        made.name = names.keys()[known];
+        made.code = names.values()[known];
+    } else {
+        made.name = try allocator.dupe(u8, name);
+        made.name_owned = true;
+    }
     // Set once per exception; a second setting replaces the first, freed.
-    if (state.own._internal) |previous| previous.destroy(instance);
-    state.own._internal = internal;
+    internal.release(allocator);
+    internal.* = made;
 }
 
 // ============================================================================
@@ -129,12 +108,12 @@ fn initializeException(instance: *runtime.Instance, name_str: []const u8, msg_st
 /// empty string - Blink writes a null string for the same reason, keeping
 /// the slot so the record's layout need not change when one is kept.
 pub fn serializationSteps(value: *runtime.Instance, serialized: *runtime.SerializationRecord) !void {
-    const internal = value.getState(State).own._internal;
+    const internal = Own.get(value) orelse return error.InvalidStateError;
     // Step 1: a DOMException made without its constructor's steps has the
     // default name, as `name` answers it.
-    try serialized.writeString(if (internal) |i| i.name else "Error");
+    try serialized.writeString(internal.name);
     // Step 2.
-    try serialized.writeString(if (internal) |i| i.message else "");
+    try serialized.writeString(internal.message);
     // Step 3.
     try serialized.writeString("");
 }
@@ -159,10 +138,8 @@ pub fn deserializationSteps(serialized: *runtime.DeserializationRecord, value: *
 /// Returns the error name (e.g., "NotSupportedError", "InvalidStateError")
 /// Note: Returns owned DOMString - interface layer will free after V8 conversion.
 pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse {
-        return try runtime.DOMString.initDupe(instance.ctx.allocator, "Error");
-    };
+    const internal = Own.get(instance) orelse return error.InvalidStateError;
+    if (!internal.name_owned) return runtime.DOMString.initInterned(internal.name);
     return try runtime.DOMString.initDupe(instance.ctx.allocator, internal.name);
 }
 
@@ -170,45 +147,51 @@ pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// Returns the error message
 /// Note: Returns owned DOMString - interface layer will free after V8 conversion.
 pub fn get_message(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return runtime.DOMString.empty;
+    const internal = Own.get(instance) orelse return error.InvalidStateError;
     return try runtime.DOMString.initDupe(instance.ctx.allocator, internal.message);
 }
 
 /// Getter for code
 /// Returns the legacy error code (0 for newer error names)
 pub fn get_code(instance: *runtime.Instance) anyerror!u16 {
-    const state = instance.getState(State);
-    const internal = state.own._internal orelse return 0;
+    const internal = Own.get(instance) orelse return error.InvalidStateError;
     return internal.code;
 }
 
-/// Get legacy error code for a DOMException name
-/// Per WebIDL spec: https://webidl.spec.whatwg.org/#idl-DOMException-error-names
-fn getLegacyCodeForName(name: []const u8) u16 {
-    const legacy_codes = std.StaticStringMap(u16).initComptime(.{
-        .{ "IndexSizeError", 1 },
-        .{ "HierarchyRequestError", 3 },
-        .{ "WrongDocumentError", 4 },
-        .{ "InvalidCharacterError", 5 },
-        .{ "NoModificationAllowedError", 7 },
-        .{ "NotFoundError", 8 },
-        .{ "NotSupportedError", 9 },
-        .{ "InUseAttributeError", 10 },
-        .{ "InvalidStateError", 11 },
-        .{ "SyntaxError", 12 },
-        .{ "InvalidModificationError", 13 },
-        .{ "NamespaceError", 14 },
-        .{ "InvalidAccessError", 15 },
-        .{ "TypeMismatchError", 17 },
-        .{ "SecurityError", 18 },
-        .{ "NetworkError", 19 },
-        .{ "AbortError", 20 },
-        .{ "URLMismatchError", 21 },
-        .{ "QuotaExceededError", 22 },
-        .{ "TimeoutError", 23 },
-        .{ "InvalidNodeTypeError", 24 },
-        .{ "DataCloneError", 25 },
-    });
-    return legacy_codes.get(name) orelse 0;
-}
+/// The names WebIDL gives (2.8.1, the error names table), each with its legacy
+/// code, 0 for those that have none: an exception of one of them keeps no copy.
+const names = std.StaticStringMap(u16).initComptime(.{
+    .{ "IndexSizeError", 1 },
+    .{ "HierarchyRequestError", 3 },
+    .{ "WrongDocumentError", 4 },
+    .{ "InvalidCharacterError", 5 },
+    .{ "NoModificationAllowedError", 7 },
+    .{ "NotFoundError", 8 },
+    .{ "NotSupportedError", 9 },
+    .{ "InUseAttributeError", 10 },
+    .{ "InvalidStateError", 11 },
+    .{ "SyntaxError", 12 },
+    .{ "InvalidModificationError", 13 },
+    .{ "NamespaceError", 14 },
+    .{ "InvalidAccessError", 15 },
+    .{ "TypeMismatchError", 17 },
+    .{ "SecurityError", 18 },
+    .{ "NetworkError", 19 },
+    .{ "AbortError", 20 },
+    .{ "URLMismatchError", 21 },
+    .{ "QuotaExceededError", 22 },
+    .{ "TimeoutError", 23 },
+    .{ "InvalidNodeTypeError", 24 },
+    .{ "DataCloneError", 25 },
+    .{ "EncodingError", 0 },
+    .{ "NotReadableError", 0 },
+    .{ "UnknownError", 0 },
+    .{ "ConstraintError", 0 },
+    .{ "DataError", 0 },
+    .{ "TransactionInactiveError", 0 },
+    .{ "ReadOnlyError", 0 },
+    .{ "VersionError", 0 },
+    .{ "OperationError", 0 },
+    .{ "NotAllowedError", 0 },
+    .{ "Error", 0 },
+});

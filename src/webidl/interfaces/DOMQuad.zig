@@ -171,7 +171,7 @@ pub const DOMQuad = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(DOMQuadImpl, "init") and @hasDecl(DOMQuadImpl, "initOwn")) @compileError("DOMQuadImpl defines both init and initOwn");
         if (comptime @hasDecl(DOMQuadImpl, "init")) return DOMQuadImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(DOMQuadImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

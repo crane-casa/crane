@@ -318,7 +318,7 @@ pub const WEBGL_compressed_texture_astc = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_compressed_texture_astcImpl, "init") and @hasDecl(WEBGL_compressed_texture_astcImpl, "initOwn")) @compileError("WEBGL_compressed_texture_astcImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_compressed_texture_astcImpl, "init")) return WEBGL_compressed_texture_astcImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_compressed_texture_astcImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
