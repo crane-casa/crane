@@ -96,16 +96,27 @@ test "GH784: dropping large results makes the engine collect" {
     try fixture.ok(page.realm, make_nodes);
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
 
-    // 15,000 results of 1,000 nodes, each dropped at once, 200 to a script:
-    // 120 MB of addresses, and a few hundred bytes of V8's own heap each. V8
-    // has a limit of its own for memory an embedder tells it (64 MB before a
-    // first full collection), and the newest 32 MB may wait to be told
-    // (runtime.gc.ExternalMemory.untold_most): told the arrays, it collects
-    // before the page is done.
+    // Results of 1,000 nodes, each dropped at once, 200 to a script: 8 KB of
+    // addresses and a few hundred bytes of V8's own heap each. V8 collects for
+    // memory that an embedder tells it once its limit is passed by a margin
+    // (heap.cc Heap::UpdateExternalMemory, AllocationLimitOvershotByLargeMargin),
+    // so the page goes on until it has, and no further than the 288 MB that
+    // 12,000 results kept when nobody told it (24 bytes for a node then). It
+    // was told of 98 MB when it did, of 131: the newest 32 MB may wait
+    // (runtime.gc.ExternalMemory.untold_most).
+    const most = 288 * 1000 * 1000;
     const before = fullCollections(isolate);
-    for (0..75) |_| try fixture.ok(page.realm, "for (let i = 0; i < 200; i++) document.querySelectorAll('b'); 'ok'");
+    var results: usize = 0;
+    var live: u64 = 0;
+    var told: u64 = 0;
+    while (fullCollections(isolate) == before and live < most) : (results += 200) {
+        live = @max(live, ffi.v8_Debug_WrappedInstanceBytes(isolate, false));
+        told = @max(told, ffi.v8_Debug_WrappedInstanceBytes(isolate, true));
+        try fixture.ok(page.realm, "for (let i = 0; i < 200; i++) document.querySelectorAll('b'); 'ok'");
+    }
     const ran = fullCollections(isolate) - before;
-    const live = ffi.v8_Debug_WrappedInstanceBytes(isolate, false);
-    std.debug.print("GH784: 15,000 dropped results of 1,000 nodes: V8 ran {d} full collections, {d} B are still behind live wrappers\n", .{ ran, live });
+    std.debug.print("GH784: {d} dropped results of 1,000 nodes: V8 ran {d} full collections, {d} B were behind live wrappers and {d} B told\n", .{ results, ran, live, told });
+    // V8 heard of them: all but what may wait.
+    try testing.expect(told + runtime.gc.ExternalMemory.untold_most + 200 * 2 * address_bytes * nodes >= live);
     try testing.expect(ran >= 1);
 }
