@@ -62,10 +62,14 @@ globalThis.walk = (() => {
     //   (step 7.1): where a node moves within its parent, a boundary in it or in the parent may come out one off;
     // - "adopt" gives an element and a shadow root the registry of their new document, which is none in one without a window: no
     //   custom element is upgraded there;
-    // - assign() of a slot that is in no shadow tree changes nothing, as such a slot finds no slottables; Chrome tells a slotchange.
+    // - assign() of a slot that is in no shadow tree changes nothing, as such a slot finds no slottables; Chrome tells a slotchange;
+    // - an empty name, or an empty slot attribute, where there was none changes nothing ("attribute change steps" of a slot and of
+    //   a slottable, steps 1.2 to 1.4), and no name changes a slot of a tree whose assignment is manual; Chrome tells a slotchange;
+    // - a slot that assign() gave nodes which are no children of its host has none; Chrome tells a slotchange when it goes.
     const under = (b, a) => { for (; a; a = a.parentNode ?? a.host) if (a === b) return true; return false; };
     const ranged = (b, parent) => b.parentNode === parent && ranges.some((r) => [r.startContainer, r.endContainer].some((at) => at === parent || b.contains(at)));
     const alike = (b, a, parent) => !chrome || !under(b, a) && !ranged(b, parent);
+    const call = (n, attribute, to) => { if (!chrome || (to || n.getAttribute?.(attribute)) && n.getRootNode().slotAssignment !== 'manual') n[attribute] = to; };
     const tags = ['div', 'section', 'p', 'span', 'article', ...(chrome === 'documents' ? [] : ['x-part'])], tag = chrome === 'documents' ? 'p' : 'x-part';
 
     const element = () => { const n = document.createElement(any(tags)); if (draw(2)) n.setAttribute('n', made++); return n; };
@@ -84,6 +88,7 @@ globalThis.walk = (() => {
       if (draw(2)) n.append(element(), 'text' + made++);
       if (draw(12) === 0) s.adoptedStyleSheets = [sheet];
       if (draw(4) === 0) keep(s);
+      if (draw(3) === 0) s.addEventListener('slotchange', hear);
       if (placed) place.append(n);
       return n;
     };
@@ -94,7 +99,7 @@ globalThis.walk = (() => {
       if (to && !to.contains(place)) kept[at] = to;
     };
     tell = (what, n) => heard.push(what + ' ' + name(n));
-    const hear = (e) => heard.push(e.type + ' ' + name(e.target));
+    const hear = (e) => { if (!chrome || !e.target.given) heard.push(e.type + ' ' + name(e.target)); };
     const told = (records) => heard.push(...records.map((r) => r.type + ' ' + name(r.target) + ' ' + r.addedNodes.length + ' ' + r.removedNodes.length));
 
     const does = [
@@ -115,14 +120,14 @@ globalThis.walk = (() => {
       () => { const a = node(), b = node(); if (!chrome) a.replaceChildren(...draw(3) ? [b] : [b, 'text' + made++]); else if (b.nodeType !== 11 && alike(b, a, a)) a.replaceChildren(b); },
       () => { node().textContent = draw(2) ? 'text' + made++ : ''; },
       () => { node().id = any(['top', 'id3', '']); },
-      () => { node().slot = any(['title', '', 'other']); },
-      () => { node().name = any(['title', '', 'other']); },
+      () => { call(node(), 'slot', any(['title', '', 'other'])); },
+      () => { call(node(), 'name', any(['title', '', 'other'])); },
       () => { const n = node(); if (size(n) < 60) keep(n.cloneNode(true)); },
       () => { const n = node(); if (size(n) < 60) keep(document.importNode(n, true)); },
       () => { node().innerHTML = '<i>x</i><slot id=id3></slot>'; },
       () => { node().innerHTML = '<' + tag + '>light</' + tag + '>'; },
       () => { node().setHTMLUnsafe('<div><template shadowrootmode=open shadowrootclonable><slot></slot></template><p>in</p></div>'); },
-      () => { const all = kept.filter((n) => n.localName === 'slot' && (!chrome || n.getRootNode().host)); if (all.length) any(all).assign(...[node(), node()].filter((n) => n.nodeType !== 11)); },
+      () => { const all = kept.filter((n) => n.localName === 'slot' && (!chrome || n.getRootNode().host)); if (all.length) { const s = any(all); s.given = true; s.assign(...[node(), node()].filter((n) => n.nodeType !== 11)); } },
       () => { node().normalize(); },
       () => { node().addEventListener('slotchange', hear); },
       () => { const range = document.createRange(); range.selectNodeContents(node()); ranges[draw(3)] = range; },

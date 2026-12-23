@@ -158,7 +158,7 @@ fn slotTreeOf(instance: *runtime.Instance) ?@import("dom").slot_helpers.SlotTree
     if (instance.vtable != &ShadowRoot.vtable) return null;
     // Its State is what the vtable says, and it is alive (slot_helpers.slotTree).
     const internal = @constCast(Registry.ofState(@ptrCast(@alignCast(instance.state))) orelse return null);
-    if (@import("builtin").mode == .debug) std.debug.assert(internal == getInternal(instance));
+    if (@import("builtin").mode == .debug) @import("invariant").assert(internal == getInternal(instance), @src());
     return .{ .slots = &internal.slots, .manual = internal.slot_assignment_mode == ._manual_, .host = internal.host };
 }
 

@@ -81,7 +81,7 @@ fn sweepRemaining(scope: *runtime.BrowserScope) void {
 /// times for each slot that comes or goes, so its State is taken as what it is.
 fn slotStateOf(instance: *runtime.Instance) ?*dom.slot_helpers.SlotState {
     const internal = Registry.ofState(@ptrCast(@alignCast(instance.state)));
-    if (@import("builtin").mode == .debug) std.debug.assert(internal == getInternal(instance));
+    if (@import("builtin").mode == .debug) @import("invariant").assert(internal == getInternal(instance), @src());
     return &@constCast(internal orelse return null).slot;
 }
 
