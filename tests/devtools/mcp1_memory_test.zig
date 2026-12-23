@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const platform = @import("platform");
 const Harness = @import("mcp1_harness.zig").Harness;
 
@@ -165,8 +166,8 @@ test "take_heapsnapshot: saves valid V8 snapshot, normalizes extension, enforces
     r = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { window.hold = () => alert('hold'); return 1; }\"}");
     try testing.expect(!r.is_error);
     try h.evaluateBetweenCalls("setTimeout(hold)");
-    var tries: u32 = 0;
-    while (tries < 100) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("an open dialog")) {
         try h.settle(50);
         const lp = try h.tool("list_pages", "{}");
         if (std.mem.startsWith(u8, lp.text, "# Open dialog")) break;

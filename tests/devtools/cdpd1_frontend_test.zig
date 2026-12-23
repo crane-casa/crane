@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Allocator = std.mem.Allocator;
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
@@ -70,8 +71,8 @@ fn progress(comptime format: []const u8, args: anytype) void {
 
 /// Wait (30 s) until the front end's text holds `needle`.
 fn waitForText(allocator: Allocator, client: *cdp.Client, session: []const u8, needle: []const u8) !void {
-    var tries: usize = 0;
-    while (tries < 300) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(needle)) {
         const text = try evaluate(allocator, client, session, deep_text);
         defer allocator.free(text);
         if (std.mem.indexOf(u8, text, needle) != null) return;
