@@ -39,6 +39,8 @@ pub fn atobBytes(allocator: std.mem.Allocator, data: []const u8) Error![]u8 {
 /// btoa(data): the base64 of data's code points as bytes. The caller owns
 /// the result.
 pub fn btoa(allocator: std.mem.Allocator, data: []const u8) Error![]u8 {
+    // An ASCII text is its own bytes.
+    if (infra.bytes.isAsciiByteSequence(data)) return @constCast(try infra.base64.forgivingBase64Encode(allocator, data));
     // "throw an "InvalidCharacterError" DOMException if data contains any
     // character whose code point is greater than U+00FF. Otherwise ...
     // convert data to a byte sequence whose nth byte is the eight-bit

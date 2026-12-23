@@ -159,6 +159,8 @@ pub fn isomorphicEncode(allocator: Allocator, string: String) !ByteSequence {
 /// byte. A lone surrogate reaches here as U+FFFD, and fails the same way.
 /// WHATWG Infra Standard §4.6 "isomorphic encode"
 pub fn isomorphicEncodeUtf8(allocator: Allocator, text: []const u8) ByteError![]u8 {
+    // An ASCII text is its own bytes.
+    if (isAsciiByteSequence(text)) return allocator.dupe(u8, text);
     const view = std.unicode.Utf8View.init(text) catch return ByteError.InvalidUtf8;
     var bytes: std.ArrayListUnmanaged(u8) = .empty;
     errdefer bytes.deinit(allocator);
@@ -175,6 +177,7 @@ pub fn isomorphicEncodeUtf8(allocator: Allocator, text: []const u8) ByteError![]
 /// as the code point of the same value.
 /// WHATWG Infra Standard §4.4 "isomorphic decode"
 pub fn isomorphicDecodeToUtf8(allocator: Allocator, bytes: ByteSequence) ByteError![]u8 {
+    if (isAsciiByteSequence(bytes)) return allocator.dupe(u8, bytes);
     var text: std.ArrayListUnmanaged(u8) = .empty;
     errdefer text.deinit(allocator);
     try text.ensureTotalCapacity(allocator, bytes.len * 2);

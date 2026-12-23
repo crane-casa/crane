@@ -6,10 +6,7 @@
 //! Serializes a list of name-value tuples into application/x-www-form-urlencoded format.
 
 const std = @import("std");
-const infra = @import("infra");
 const Tuple = @import("form_parser").Tuple;
-const percentEncodeAfterEncoding = @import("percent_encoding").percentEncodeAfterEncoding;
-const EncodeSet = @import("encode_sets").EncodeSet;
 
 /// application/x-www-form-urlencoded serializing (spec lines 1706-1724)
 ///
@@ -30,83 +27,59 @@ const EncodeSet = @import("encode_sets").EncodeSet;
 /// [("key", "value")] → "key=value"
 /// [("a", "b c")] → "a=b+c"  // space becomes +
 /// ```
+///
+/// How long the text is comes first, so it is one allocation, written once.
 pub fn serialize(allocator: std.mem.Allocator, tuples: []const Tuple) ![]u8 {
-    // Step 2: Empty output
-    var output = infra.List(u8).init(allocator);
-    errdefer output.deinit();
-
-    // Step 3: For each tuple
-    for (tuples) |tuple| {
-        // Step 3.1: Assert name and value are scalar value strings (strings in Zig are UTF-8)
-        // (no assertion needed in Zig)
-
-        // Step 3.2-3.3: Percent-encode name and value
-        const name = try percentEncodeWithPlus(allocator, tuple.name);
-        defer allocator.free(name);
-
-        const value = try percentEncodeWithPlus(allocator, tuple.value);
-        defer allocator.free(value);
-
-        // Step 3.4: Append "&" if output not empty
-        if (output.len > 0) {
-            try output.append('&');
+    if (tuples.len == 0) return &.{};
+    // Step 3.5's "=" of each tuple, and step 3.4's "&" before each but the first: the output is not empty once one is written.
+    var length = 2 * tuples.len - 1;
+    for (tuples) |tuple| length += encodedLength(tuple.name) + encodedLength(tuple.value);
+    const text = try allocator.alloc(u8, length);
+    var at: usize = 0;
+    for (tuples, 0..) |tuple, i| {
+        if (i != 0) {
+            text[at] = '&';
+            at += 1;
         }
-
-        // Step 3.5: Append name=value
-        try output.appendSlice(name);
-        try output.append('=');
-        try output.appendSlice(value);
+        at = encode(text, at, tuple.name);
+        text[at] = '=';
+        at = encode(text, at + 1, tuple.value);
     }
-
-    // Step 4: Return output
-    return output.toOwnedSlice();
+    return text;
 }
 
-/// Percent-encode string with form_urlencoded encode set and space_as_plus=true
-///
-/// This is a simplified version that handles the form encoding directly.
-/// For now, we'll use a basic implementation that handles common cases.
-fn percentEncodeWithPlus(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
-    var output = infra.List(u8).init(allocator);
-    errdefer output.deinit();
+/// What each byte is in the text: itself, "+" for a space, and 0 for one that is percent-encoded - all but ASCII alphanumeric, "*", "-",
+/// "." and "_" (the application/x-www-form-urlencoded percent-encode set, with spaceAsPlus).
+const written: [256]u8 = table: {
+    var bytes: [256]u8 = @splat(0);
+    for (0..256) |byte| switch (byte) {
+        'A'...'Z', 'a'...'z', '0'...'9', '*', '-', '.', '_' => bytes[byte] = byte,
+        ' ' => bytes[byte] = '+',
+        else => {},
+    };
+    break :table bytes;
+};
 
+fn encodedLength(input: []const u8) usize {
+    var length = input.len;
+    for (input) |byte| length += 2 * @as(usize, @intFromBool(written[byte] == 0));
+    return length;
+}
+
+/// Write `input` to `text` from `start` on, and answer where it ends.
+fn encode(text: []u8, start: usize, input: []const u8) usize {
+    var at = start;
     for (input) |byte| {
-        // Space becomes +
-        if (byte == ' ') {
-            try output.append('+');
+        if (written[byte] != 0) {
+            text[at] = written[byte];
+            at += 1;
             continue;
         }
-
-        // Check if needs encoding per form_urlencoded encode set
-        if (shouldEncodeForForm(byte)) {
-            // Percent-encode
-            const hex = "0123456789ABCDEF";
-            try output.append('%');
-            try output.append(hex[byte >> 4]);
-            try output.append(hex[byte & 0x0F]);
-        } else {
-            try output.append(byte);
-        }
+        const hex = "0123456789ABCDEF";
+        text[at..][0..3].* = .{ '%', hex[byte >> 4], hex[byte & 0x0F] };
+        at += 3;
     }
-
-    return output.toOwnedSlice();
-}
-
-/// Check if byte should be percent-encoded for form_urlencoded
-///
-/// form_urlencoded percent-encode set (spec line 174):
-/// - component percent-encode set (line 170)
-/// - Plus: !, ', (, ), ~
-///
-/// For simplicity, we encode everything except:
-/// - ASCII alphanumeric
-/// - * - . _ (unreserved characters commonly allowed)
-fn shouldEncodeForForm(byte: u8) bool {
-    return switch (byte) {
-        'A'...'Z', 'a'...'z', '0'...'9' => false,
-        '*', '-', '.', '_' => false,
-        else => true,
-    };
+    return at;
 }
 
 // ============================================================================
