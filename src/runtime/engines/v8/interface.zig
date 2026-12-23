@@ -1372,6 +1372,8 @@ fn frameCallback(
 /// code units, an `object`'s type. What the conversion made is freed when one
 /// fails.
 fn finishArgChecks(comptime T: type, comptime mode: ArgMode, allocator: std.mem.Allocator, value: *T) !void {
+    // A sequence's elements were asked as each was converted (`convertArgValue`).
+    if (comptime mode.sequence and conv.elementsHaveChecks(T, mode.elementChecks())) return;
     if (comptime mode.restricted) {
         conv.requireFinite(T, value.*) catch |err| {
             freeConvertedArg(T, allocator, value.*);
@@ -1403,6 +1405,7 @@ fn convertArgValue(
     arg: *v8.Value,
 ) conv.ConversionError!T {
     if (comptime mode.interface != null) return conv.fromV8ValueAs(T, mode.interface, allocator, isolate, context, arg);
+    if (comptime mode.sequence and conv.elementsHaveChecks(T, mode.elementChecks())) return conv.fromV8ValueAs(T, conv.ElementOf(mode.elementChecks()), allocator, isolate, context, arg);
     return conv.fromV8ValueInteger(T, mode.integer, allocator, isolate, context, arg);
 }
 
@@ -1960,6 +1963,11 @@ pub const ArgMode = struct {
     /// 3.2.21 in its place in the argument list, never collected as a
     /// variadic (`sequenceArgumentMask`).
     sequence: bool = false,
+
+    /// What each element of a sequence argument is asked.
+    fn elementChecks(comptime mode: ArgMode) conv.ElementChecks {
+        return .{ .restricted = mode.restricted, .byte_string = mode.byte_string, .object = mode.object, .integer = mode.integer };
+    }
 };
 
 fn argModesOf(comptime Interface: type, comptime fn_name: []const u8) ArgModes {
