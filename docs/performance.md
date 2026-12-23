@@ -351,6 +351,8 @@ has to end right before the samples.)
 | `dom.slot-assignment` | 1,000 shadow hosts built from a template with a named and a default slot, filled, a child moved between slots by renaming, a slot removed and re-inserted, the hosts removed; time per host (from crane/sl-shadow-heavy-1000-hosts.html) | |
 | `observers.mutation-construct` | `new MutationObserver(fn)`, `observe` and `disconnect`: a callback converted and kept per op (from lane bind1, 2026-11-23) | |
 | `observers.mutation-deliver` | 20,000 MutationObserver deliveries one after another, each callback making the next mutation | |
+| `dom.tree-walker-filter` | one `nextNode()` of a tree walker over 10,000 elements, called by a message listener, whose filter makes one object a node: the callbacks of one native loop, inside which no script is back in the listener (GitHub #874; workloads/native-loops.html); one op is one node | |
+| `observers.mutation-deliver-in-listener` | 10,000 deliveries as in `observers.mutation-deliver`, in the microtask checkpoint at the end of a message listener, as after every event and timer of a page | |
 | `observers.resize-construct` | `new ResizeObserver(fn)`, `observe` and `disconnect` (observations are the rendering steps', so none is delivered) | |
 | `observers.intersection-construct` | `new IntersectionObserver(fn)`, `observe` and `disconnect`, as above | |
 | `parser.inner-html-large` | a 300 KB document body through `innerHTML` | |

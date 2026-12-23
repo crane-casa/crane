@@ -229,6 +229,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             return @truncate(receiver);
         }
 
+        /// Argument `index`, which the call passed, by its compressed address (as `receiverAddress`); a Smi's own word, which is no
+        /// heap object's, for one.
+        pub inline fn argumentAddress(info: *const FunctionCallbackInfo, comptime index: c_int) u32 {
+            if (comptime compared) agree(argumentAt(info, index) != null, @src());
+            return @truncate(frameOf(info)[first_argument_index + index]);
+        }
+
         /// The context V8 had in its context register as it made the frame, by its compressed address (as `receiverAddress`):
         /// the realm's own context for a function V8's builtins call; for one the optimizing compiler calls in place, the
         /// calling function's - a closure's, when it has one (js-call-reducer.cc ReduceCallApiFunction leaves the call its
@@ -239,6 +246,28 @@ pub fn Reads(comptime moved: ?Moved) type {
             const context = frameOf(info)[context_index];
             if (comptime compared) agree(isHeapObject(context) and ffi.v8_FunctionCallbackInfo_DebugIsInContext(info, context), @src());
             return @truncate(context);
+        }
+
+        /// The object V8 made for a construct call - `FunctionCallbackInfo::IsConstructCall`, `This` - or null for any other
+        /// call: a tagged address, valid until the next thing that can collect.
+        pub inline fn constructed(info: *const FunctionCallbackInfo) ?Tagged {
+            const construct = frameOf(info)[placed("frame_type_index")] == placed("construct_frame_type") << smi_shift;
+            if (comptime compared) agree(info.isConstructCall() == construct, @src());
+            return if (construct) frameOf(info)[receiver_index] else null;
+        }
+
+        /// The map of the heap object `object`, compressed (`Internals::kHeapObjectMapOffset`): the same number for two objects
+        /// whose map is one, until a full collection moves it.
+        pub inline fn mapOf(object: Tagged) u32 {
+            return load(u32, object, @as(usize, placed("object_map_offset")) -% heap_object_tag);
+        }
+
+        /// Whether the object a handle holds has the map of the heap object `object`: one constructor made both, of one realm,
+        /// and nothing was done to either. False for an empty handle.
+        pub inline fn sameMap(handle: *const anyopaque, object: Tagged) bool {
+            const location = load(usize, @intFromPtr(handle), 0);
+            if (location == 0) return false;
+            return mapOf(load(Tagged, location, 0)) == mapOf(object);
         }
 
         /// The wrapper slot of the node `this` wraps, or null (`nodeSlotOf`). `FunctionCallbackInfo::This` is an object

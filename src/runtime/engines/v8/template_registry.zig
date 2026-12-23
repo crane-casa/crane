@@ -480,6 +480,7 @@ pub fn wrapInstanceAsV8Object(
         const location = try @import("engine").createLocationObject(realm, runtime.JSValue.fromHandle(v8_object));
         break :blk @as(*v8.Object, @ptrCast(@alignCast(location.value.handle.ptr)));
     } else v8_object;
+    const proxied = final_object != v8_object;
 
     // Note: v8_FunctionTemplate_NewWrapper returns a Global<Object>* handle,
     // so final_object is already persistent across HandleScopes.
@@ -536,10 +537,12 @@ pub fn wrapInstanceAsV8Object(
                 @import("interface_bindings.zig").Document.installNamedShadows(instance, held) catch |err| {
                     log.warn("a document's wrapper has not every named property shadow: {s}", .{@errorName(err)});
                 };
-            } else if (own_interface and !in_world and !added_members) {
-                // Nothing was done to this wrapper but its link: a node's
-                // next one of the interface here is one entry into V8.
-                @import("plain_node_wrap.zig").learn(cache, instance, registered.index, isolate, context);
+            } else if (own_interface and !in_world and !added_members and !proxied) {
+                // Nothing was done to this wrapper but its link: the next
+                // one of the interface here is one entry into V8.
+                if (instance.vtable.counted != null) {
+                    @import("plain_node_wrap.zig").learn(cache, instance, registered.index, isolate, context);
+                } else @import("plain_object_wrap.zig").learn(cache, instance, registered.index, isolate, context);
             }
             return held;
         } else {

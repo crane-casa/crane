@@ -1295,8 +1295,13 @@ fn argBorrows(comptime T: type, comptime mode: ArgMode) bool {
 fn argBufferLen(comptime params: anytype, comptime modes: ArgModes, comptime i: usize) usize {
     if (i >= params.len) return 0;
     const P = params[i].type orelse return 0;
+    return bufferLenOf(P, argMode(modes, i - 1));
+}
+
+/// `argBufferLen` for an argument of type `P` converted by `mode`.
+fn bufferLenOf(comptime P: type, comptime mode: ArgMode) usize {
     // A variadic argument is a slice, which never borrows.
-    if (argBorrows(P, argMode(modes, i - 1))) return conv.argument_buffer_len;
+    if (argBorrows(P, mode)) return conv.argument_buffer_len;
     return if (isCallbackValueShape(P)) @sizeOf(usize) else 0;
 }
 
@@ -5512,8 +5517,12 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Uses comptime reflection to parse constructor arguments and call
         /// the appropriate Interface.call_constructor() with converted arguments.
         fn constructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (comptime has_direct_constructor) if (direct_members.construct(Interface, Interface.direct_constructor, info)) return;
             binding_plumbing.construct(info, &constructor_plumbing);
         }
+
+        // hasdecl: codegen writes `direct_constructor` into a generated interface its direct_members.zig lists, and into no other
+        const has_direct_constructor = @hasDecl(Interface, "direct_constructor");
 
         /// What this interface's constructor callback needs that is its own;
         /// the rest of its steps are binding_plumbing.construct's, shared by
@@ -5534,313 +5543,87 @@ pub fn V8Interface(comptime Interface: type) type {
                 break :blk false;
             },
             .html_constructor = is_html_constructor,
+            .vtable = &Interface.vtable,
+            .plain = !is_html_constructor and Interface.vtable.counted == null and !hasConditionalUnforgeables(Interface) and
+                !std.mem.eql(u8, interface_name, "DOMException"),
             .traces_construction = std.mem.eql(u8, interface_name, "Worker") or std.mem.eql(u8, interface_name, "MutationObserver"),
             .dom_exception = std.mem.eql(u8, interface_name, "DOMException"),
-            .construct = construct,
+            .construct = callConstructorWithArgs,
             .install_conditional_unforgeables = if (hasConditionalUnforgeables(Interface)) installConditionalUnforgeables else null,
         };
 
-        /// The constructor's own steps: its arguments converted and its
-        /// impl called (`callConstructorWithArgs`).
-        fn construct(
-            info: *const v8.FunctionCallbackInfo,
-            allocator: std.mem.Allocator,
-            ctx: runtime.Context,
-            v8_context: *v8.Context,
-            isolate: *v8.Isolate,
-        ) anyerror!*runtime.Instance {
-            return callConstructorWithArgs(info, allocator, ctx, v8_context, isolate);
-        }
-
-        /// Call constructor with arguments parsed using comptime reflection
+        /// The interface's own constructor steps with the call's arguments, each converted as the parameter's type and
+        /// codegen's tables have it. The number a call must have is asked before any is converted (WebIDL 3.7.1 steps
+        /// 1.6-1.7, 3.6 step 5: an empty effective overload set throws first; Blink's bind_gen/interface.py
+        /// make_check_argument_length does the same).
         ///
-        /// This function uses @typeInfo to inspect the Interface.call_constructor signature
-        /// and automatically parse and convert the required arguments from V8.
-        fn callConstructorWithArgs(
-            info: *const v8.FunctionCallbackInfo,
-            allocator: std.mem.Allocator,
-            ctx: runtime.Context,
-            v8_context: *v8.Context,
-            isolate: *v8.Isolate,
-        ) !*runtime.Instance {
-            // Get constructor function type info at comptime
-            const constructor_fn = Interface.call_constructor;
-            const fn_info = @typeInfo(@TypeOf(constructor_fn)).@"fn";
-            const params = zig017ParamsOf(fn_info);
-
-            // Verify first two parameters are allocator and context (our convention)
-            if (params.len < 1) {
-                @compileError("Constructor must have at least context parameter");
-            }
-
-            // Calculate number of WebIDL parameters (excluding allocator and context)
-            const webidl_param_count = params.len - 1;
-
-            // Check argument count from JavaScript
-            const js_arg_count = info.length();
-
-            // WebIDL 3.7.1 steps 1.6–1.7 / 3.6 step 5: an empty effective
-            // overload set throws before converting ANY argument. Blink's
-            // bind_gen/interface.py make_check_argument_length does the same.
+        /// Arguments convert in the call's current context, the caller's realm (`frame.currentContext`); `ctx` is the
+        /// constructor's, where the object is made.
+        fn callConstructorWithArgs(info: *const v8.FunctionCallbackInfo, allocator: std.mem.Allocator, ctx: runtime.Context, frame: *CallFrame) anyerror!*runtime.Instance {
             if (comptime @hasDecl(Interface, "constructor_required_arguments")) {
-                if (js_arg_count < Interface.constructor_required_arguments) return error.NotEnoughArguments;
+                if (info.length() < Interface.constructor_required_arguments) return error.NotEnoughArguments;
             }
-
-            // Build arguments tuple at comptime based on constructor signature
-            // Note: Constructors use ctx.allocator internally for consistency with deinit
-            if (webidl_param_count == 0) {
-                // No arguments constructor
-                return try Interface.call_constructor(ctx);
-            } else if (webidl_param_count == 1) {
-                // Single argument constructor
-                const Param1Type = params[1].type.?;
-
-                // Debug for MutationObserver
-                if (comptime std.mem.eql(u8, interface_name, "MutationObserver")) {
-                    log.debug("[CTOR_ARGS] MutationObserver single-param path, Param1Type={s}, js_arg_count={d}\n", .{ @typeName(Param1Type), js_arg_count });
-                }
-
-                // An overloaded constructor takes its interface's generated
-                // ConstructorArgs. Any other union parameter - a DOMString
-                // (a union(enum) of its storage), CSSNumberish - is one
-                // argument, converted and freed like every other: taken for a
-                // ConstructorArgs, `new BroadcastChannel(name)` built its name
-                // as an "interned" arm the cleanup never frees, and leaked the
-                // argument's handle with it.
-                if (comptime @hasDecl(Interface, "ConstructorArgs") and Param1Type == Interface.ConstructorArgs) {
-                    // Overloaded: the overload resolution algorithm picks
-                    // the variant over codegen's `constructor_overloads`.
+            const params = comptime zig017ParamsOf(@typeInfo(@TypeOf(Interface.call_constructor)).@"fn");
+            // An overloaded constructor takes its interface's generated ConstructorArgs. Any other union parameter - a
+            // DOMString (a union(enum) of its storage), CSSNumberish - is one argument, converted and freed like every
+            // other: taken for a ConstructorArgs, `new BroadcastChannel(name)` built its name as an "interned" arm the
+            // cleanup never frees, and leaked the argument's handle with it.
+            if (comptime params.len == 2 and @hasDecl(Interface, "ConstructorArgs")) {
+                if (comptime params[1].type.? == Interface.ConstructorArgs) {
+                    // The overload resolution algorithm picks the variant over codegen's `constructor_overloads`.
                     const args = try overload_resolver.resolveConstructorOverloadWith(
-                        Param1Type,
+                        Interface.ConstructorArgs,
                         Interface.constructor_overloads,
                         if (@hasDecl(Interface, "constructor_interface_arguments")) Interface.constructor_interface_arguments else .{},
                         if (@hasDecl(Interface, "constructor_restricted_floats")) Interface.constructor_restricted_floats else .{},
                         info,
                         allocator,
-                        isolate,
-                        v8_context,
+                        frame.isolate,
+                        frame.currentContext() orelse return conv.ConversionError.TypeError,
                     );
-                    defer overload_resolver.freeConstructorOverload(Param1Type, Interface.constructor_overloads, allocator, args);
+                    defer overload_resolver.freeConstructorOverload(Interface.ConstructorArgs, Interface.constructor_overloads, allocator, args);
                     return try Interface.call_constructor(ctx, args);
                 }
-
-                // A sole variadic `T... args` (CSSMathSum's) collects every
-                // argument, as an operation's does.
-                if (comptime isVariadicParam(Param1Type) and !constructorArgMode(Interface, 0).sequence) {
-                    const ElemType = @typeInfo(Param1Type).pointer.child;
-                    const rest = try collectVariadicArgs(ElemType, comptime constructorArgMode(Interface, 0), allocator, isolate, v8_context, info, 0);
-                    defer {
-                        for (rest) |elem| freeArgument(ElemType, allocator, elem);
-                        if (rest.len > 0) allocator.free(rest);
-                    }
-                    return try Interface.call_constructor(ctx, rest);
-                }
-
-                // Normal single-parameter constructor
-                // Parameter may be optional - check type and provide default if needed
-                const arg1 = if (js_arg_count >= 1) blk: {
-                    if (comptime std.mem.eql(u8, interface_name, "MutationObserver")) {
-                        log.debug("[CTOR_ARGS] MutationObserver converting arg from V8...\n", .{});
-                    }
-                    const v8_arg1 = info.get(0);
-                    const converted = try convertArg(Param1Type, comptime constructorArgMode(Interface, 0), allocator, isolate, v8_context, v8_arg1);
-                    if (comptime std.mem.eql(u8, interface_name, "MutationObserver")) {
-                        log.debug("[CTOR_ARGS] MutationObserver arg converted OK\n", .{});
-                    }
-                    break :blk converted;
-                } else blk: {
-                    // No argument provided - use getDefaultArgValue for consistent handling
-                    if (comptime getDefaultArgValue(Param1Type)) |default_val| {
-                        break :blk default_val;
-                    } else if (comptime canUseUndefined(Param1Type)) {
-                        break :blk undefined;
-                    } else {
-                        return error.NotEnoughArguments;
-                    }
-                };
-                defer freeArgument(Param1Type, allocator, arg1);
-
-                if (comptime std.mem.eql(u8, interface_name, "MutationObserver")) {
-                    log.debug("[CTOR_ARGS] MutationObserver calling Interface.call_constructor...\n", .{});
-                }
-                const result = try Interface.call_constructor(ctx, arg1);
-                if (comptime std.mem.eql(u8, interface_name, "MutationObserver")) {
-                    log.debug("[CTOR_ARGS] MutationObserver call_constructor returned OK\n", .{});
-                }
-                return result;
-            } else if (webidl_param_count == 2) {
-                // Two arguments constructor (second may be optional dictionary)
-                const Param1Type = params[1].type.?;
-                const Param2Type = params[2].type.?;
-
-                // Check if first param has a default (e.g., webidl.Opt or optional)
-                const arg1 = if (js_arg_count >= 1) blk: {
-                    const v8_arg1 = info.get(0);
-                    break :blk try convertArg(Param1Type, comptime constructorArgMode(Interface, 0), allocator, isolate, v8_context, v8_arg1);
-                } else blk: {
-                    // Try default for first param
-                    if (comptime getDefaultArgValue(Param1Type)) |default_val| {
-                        break :blk default_val;
-                    } else if (comptime canUseUndefined(Param1Type)) {
-                        break :blk undefined;
-                    } else {
-                        return error.NotEnoughArguments;
-                    }
-                };
-                defer freeArgument(Param1Type, allocator, arg1);
-
-                // A trailing variadic collects every argument from its index.
-                if (comptime isVariadicParam(Param2Type) and !constructorArgMode(Interface, 1).sequence) {
-                    const ElemType = @typeInfo(Param2Type).pointer.child;
-                    const rest = try collectVariadicArgs(ElemType, comptime constructorArgMode(Interface, 1), allocator, isolate, v8_context, info, 1);
-                    defer {
-                        for (rest) |elem| freeArgument(ElemType, allocator, elem);
-                        if (rest.len > 0) allocator.free(rest);
-                    }
-                    return try Interface.call_constructor(ctx, arg1, rest);
-                }
-
-                // Second param may be optional (use default if not provided)
-                const arg2 = if (js_arg_count >= 2) blk: {
-                    const v8_arg2 = info.get(1);
-                    break :blk try convertArg(Param2Type, comptime constructorArgMode(Interface, 1), allocator, isolate, v8_context, v8_arg2);
-                } else blk: {
-                    // Use getDefaultArgValue for consistent handling
-                    if (comptime getDefaultArgValue(Param2Type)) |default_val| {
-                        break :blk default_val;
-                    } else if (comptime canUseUndefined(Param2Type)) {
-                        break :blk undefined;
-                    } else {
-                        return error.NotEnoughArguments;
-                    }
-                };
-                defer freeArgument(Param2Type, allocator, arg2);
-
-                return try Interface.call_constructor(ctx, arg1, arg2);
-            } else if (webidl_param_count == 3) {
-                // Three arguments constructor (all may be optional)
-                const Param1Type = params[1].type.?;
-                const Param2Type = params[2].type.?;
-                const Param3Type = params[3].type.?;
-
-                // Handle first parameter - may be optional
-                const arg1 = if (js_arg_count >= 1) blk: {
-                    const v8_arg1 = info.get(0);
-                    break :blk try convertArg(Param1Type, comptime constructorArgMode(Interface, 0), allocator, isolate, v8_context, v8_arg1);
-                } else blk: {
-                    if (comptime getDefaultArgValue(Param1Type)) |default_val| {
-                        break :blk default_val;
-                    } else if (comptime canUseUndefined(Param1Type)) {
-                        break :blk undefined;
-                    } else {
-                        return error.NotEnoughArguments;
-                    }
-                };
-                defer freeArgument(Param1Type, allocator, arg1);
-
-                // Handle second parameter - may be optional
-                const arg2 = if (js_arg_count >= 2) blk: {
-                    const v8_arg2 = info.get(1);
-                    break :blk try convertArg(Param2Type, comptime constructorArgMode(Interface, 1), allocator, isolate, v8_context, v8_arg2);
-                } else blk: {
-                    if (comptime getDefaultArgValue(Param2Type)) |default_val| {
-                        break :blk default_val;
-                    } else if (comptime canUseUndefined(Param2Type)) {
-                        break :blk undefined;
-                    } else {
-                        return error.NotEnoughArguments;
-                    }
-                };
-                defer freeArgument(Param2Type, allocator, arg2);
-
-                // Handle third parameter - may be optional
-                const arg3 = if (js_arg_count >= 3) blk: {
-                    const v8_arg3 = info.get(2);
-                    break :blk try convertArg(Param3Type, comptime constructorArgMode(Interface, 2), allocator, isolate, v8_context, v8_arg3);
-                } else blk: {
-                    if (comptime getDefaultArgValue(Param3Type)) |default_val| {
-                        break :blk default_val;
-                    } else if (comptime canUseUndefined(Param3Type)) {
-                        break :blk undefined;
-                    } else {
-                        return error.NotEnoughArguments;
-                    }
-                };
-                defer freeArgument(Param3Type, allocator, arg3);
-
-                return try Interface.call_constructor(ctx, arg1, arg2, arg3);
-            } else if (webidl_param_count == 4) {
-                // Four arguments constructor (all may be optional)
-                const Param1Type = params[1].type.?;
-                const Param2Type = params[2].type.?;
-                const Param3Type = params[3].type.?;
-                const Param4Type = params[4].type.?;
-
-                // Handle first parameter - may be optional
-                const arg1 = if (js_arg_count >= 1) blk: {
-                    const v8_arg1 = info.get(0);
-                    break :blk try convertArg(Param1Type, comptime constructorArgMode(Interface, 0), allocator, isolate, v8_context, v8_arg1);
-                } else blk: {
-                    if (comptime getDefaultArgValue(Param1Type)) |default_val| {
-                        break :blk default_val;
-                    } else if (comptime canUseUndefined(Param1Type)) {
-                        break :blk undefined;
-                    } else {
-                        return error.NotEnoughArguments;
-                    }
-                };
-                defer freeArgument(Param1Type, allocator, arg1);
-
-                // Handle second parameter - may be optional
-                const arg2 = if (js_arg_count >= 2) blk: {
-                    const v8_arg2 = info.get(1);
-                    break :blk try convertArg(Param2Type, comptime constructorArgMode(Interface, 1), allocator, isolate, v8_context, v8_arg2);
-                } else blk: {
-                    if (comptime getDefaultArgValue(Param2Type)) |default_val| {
-                        break :blk default_val;
-                    } else if (comptime canUseUndefined(Param2Type)) {
-                        break :blk undefined;
-                    } else {
-                        return error.NotEnoughArguments;
-                    }
-                };
-                defer freeArgument(Param2Type, allocator, arg2);
-
-                // Handle third parameter - may be optional
-                const arg3 = if (js_arg_count >= 3) blk: {
-                    const v8_arg3 = info.get(2);
-                    break :blk try convertArg(Param3Type, comptime constructorArgMode(Interface, 2), allocator, isolate, v8_context, v8_arg3);
-                } else blk: {
-                    if (comptime getDefaultArgValue(Param3Type)) |default_val| {
-                        break :blk default_val;
-                    } else if (comptime canUseUndefined(Param3Type)) {
-                        break :blk undefined;
-                    } else {
-                        return error.NotEnoughArguments;
-                    }
-                };
-                defer freeArgument(Param3Type, allocator, arg3);
-
-                // Handle fourth parameter - may be optional
-                const arg4 = if (js_arg_count >= 4) blk: {
-                    const v8_arg4 = info.get(3);
-                    break :blk try convertArg(Param4Type, comptime constructorArgMode(Interface, 3), allocator, isolate, v8_context, v8_arg4);
-                } else blk: {
-                    if (comptime getDefaultArgValue(Param4Type)) |default_val| {
-                        break :blk default_val;
-                    } else if (comptime canUseUndefined(Param4Type)) {
-                        break :blk undefined;
-                    } else {
-                        return error.NotEnoughArguments;
-                    }
-                };
-                defer freeArgument(Param4Type, allocator, arg4);
-
-                return try Interface.call_constructor(ctx, arg1, arg2, arg3, arg4);
-            } else {
-                // TODO: Support more than 4 parameters if needed
-                @compileError("Constructors with more than 4 parameters not yet supported");
             }
+            return constructWith(0, info, allocator, ctx, frame, .{});
+        }
+
+        /// `callConstructorWithArgs` from the argument at `at` on, `converted` being those before it: each is converted
+        /// before the next is read, and freed once the constructor has returned or a later one failed.
+        ///
+        /// An argument is read as an operation's is (`convertArgAtBorrowing`; node650, GitHub #650): a String that fits
+        /// from a buffer of this frame's, a dictionary from the call's own object, a value whose conversion runs no
+        /// script with no handle. Each was a persistent handle of its own, made and disposed for one conversion, and a
+        /// string a copy on the heap: 1,900 of the 11,000 instructions of `new CustomEvent('x', { detail })`.
+        fn constructWith(comptime at: usize, info: *const v8.FunctionCallbackInfo, allocator: std.mem.Allocator, ctx: runtime.Context, frame: *CallFrame, converted: anytype) anyerror!*runtime.Instance {
+            const params = comptime zig017ParamsOf(@typeInfo(@TypeOf(Interface.call_constructor)).@"fn");
+            if (comptime at + 1 == params.len) return @call(.auto, Interface.call_constructor, .{ctx} ++ converted);
+            const P = params[at + 1].type.?;
+            const mode = comptime constructorArgMode(Interface, at);
+            // A last variadic `T... args` (CSSMathSum's) collects every argument from its place on, as an operation's does.
+            if (comptime isVariadicParam(P) and !mode.sequence) {
+                if (comptime at + 2 != params.len) @compileError(name ++ "'s constructor: a variadic parameter is its last");
+                const ElemType = @typeInfo(P).pointer.child;
+                const rest = try collectVariadicArgs(ElemType, mode, allocator, frame.isolate, frame.currentContext() orelse return conv.ConversionError.TypeError, info, at);
+                defer {
+                    for (rest) |elem| freeArgument(ElemType, allocator, elem);
+                    if (rest.len > 0) allocator.free(rest);
+                }
+                return constructWith(at + 1, info, allocator, ctx, frame, converted ++ .{rest});
+            }
+            // What a borrowed string or callback points at while the constructor runs. The impl keeps what it keeps by a
+            // copy or a handle of its own: every argument is the binding's, let go below.
+            var buffer: [bufferLenOf(P, mode)]u8 align(@alignOf(usize)) = undefined;
+            const arg: P = if (info.length() > at)
+                try convertArgAtBorrowing(P, mode, false, allocator, frame.isolate, frame, info, at, &buffer)
+            else if (comptime getDefaultArgValue(P)) |default|
+                default
+            else if (comptime canUseUndefined(P))
+                undefined
+            else
+                return error.NotEnoughArguments;
+            defer freeArgument(P, allocator, arg);
+            return constructWith(at + 1, info, allocator, ctx, frame, converted ++ .{arg});
         }
 
         /// Callback for non-constructible interfaces

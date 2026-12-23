@@ -15,6 +15,7 @@
 
 // v8-function-callback.h, FunctionCallbackInfo<T>: indexes into values_, eight bytes each.
 CRANE_V8_FRAME(argc_index, 0, kArgcIndex)
+CRANE_V8_FRAME(frame_type_index, 2, kFrameTypeIndex)
 CRANE_V8_FRAME(isolate_index, 5, kIsolateIndex)
 CRANE_V8_FRAME(return_value_index, 6, kReturnValueIndex)
 CRANE_V8_FRAME(context_index, 7, kContextIndex)
@@ -65,6 +66,9 @@ CRANE_V8_LAYOUT(string_representation_mask, 0x0f, internal::Internals::kStringRe
 CRANE_V8_LAYOUT(string_sequential_one_byte, 0x08, internal::Internals::kStringEncodingMask)
 CRANE_V8_LAYOUT(string_length_offset, 8, internal::Internals::kStringResourceOffset - internal::kApiInt32Size)
 CRANE_V8_LAYOUT(string_characters_offset, 12, internal::Internals::kStringResourceOffset)
+
+// v8-internal.h, Internals: the frame of a construct call.
+CRANE_V8_LAYOUT(construct_frame_type, 19, internal::Internals::kFrameTypeApiConstructExit)
 
 // v8-exception.h: a TryCatch, which catch_scope.zig keeps in a binding call's frame.
 CRANE_V8_LAYOUT(try_catch_size, 48, sizeof(TryCatch))

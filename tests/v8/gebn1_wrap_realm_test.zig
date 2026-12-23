@@ -104,6 +104,10 @@ test "a wrap of an object its realm's cache keeps reads that cache straight from
     // the cache keeps it, as the binding leaves an object script has seen.
     const controller = try interfaces.AbortController.init(testing.allocator, page.realm);
     const first = try page.wrapperOf(controller);
+    // A wrapper that is a copy of its realm's prepared object is answered from the object's own record (GitHub #650,
+    // plain_object_wrap.zig), and no cache is read. With the realm's table of them closed it is one of the others: a
+    // Location's, one of an interface with members of its realm's own.
+    page.cache.plain_objects.isolate = null;
     const before = page.cache.direct_reads_for_test;
     // Every later wrap answers that wrapper, from the realm's own cache.
     for (0..100) |_| try testing.expectEqual(first, try page.wrapperOf(controller));
@@ -112,6 +116,9 @@ test "a wrap of an object its realm's cache keeps reads that cache straight from
     try testing.expect(direct >= 100);
     // The realm is in its agent's map: the flag the path reads says so.
     try testing.expect(page.cache.in_realm_map);
+    page.cache.plain_objects.isolate = page.isolate;
+    for (0..100) |_| try testing.expectEqual(first, try page.wrapperOf(controller));
+    try testing.expectEqual(before + direct, page.cache.direct_reads_for_test);
 }
 
 /// What the realm finalizer saw when the realm's end ran it: the realm out of
