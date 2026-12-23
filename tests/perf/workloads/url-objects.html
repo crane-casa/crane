@@ -2,8 +2,8 @@
 <meta charset="utf-8">
 <title>URL objects: a page's own parsing</title>
 <!-- What a router, a fetch wrapper and an analytics script do for each link and request: a reference resolved against a base URL, and a
-     query read by name (lane bind621, GitHub #829); and the request that every fetch() makes (GitHub #920). url.html measures the parser
-     through an anchor's attribute. -->
+     query read by name, a URL whose parts are set, and the URLs that a page's own scripts, links and forms have (lane bind621, GitHub
+     #829); and the request that every fetch() makes (GitHub #920). url.html measures the parser through an anchor's attribute. -->
 <script src="../harness.js"></script>
 <script>
 const base = 'https://example.test/app/orders/list?page=2&sort=date#top';
@@ -15,6 +15,40 @@ perf.add('url.construct', {
 perf.add('url.search-params', {
   ops: 20000,
   run(n) { let k = 0; for (let i = 0; i < n; i++) k += new URL(base).searchParams.get(i & 1 ? 'page' : 'sort').length; this.sink = k; },
+});
+// A router's own changes of one URL: another path, another query, no fragment (GitHub #829).
+perf.add('url.set-parts', {
+  ops: 20000,
+  setup() { this.url = new URL(base); },
+  run(n) {
+    const url = this.url;
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      url.pathname = i & 1 ? '/app/orders/42' : '/app/customers';
+      url.search = i & 1 ? '?page=3' : '?sort=name&page=1';
+      url.hash = i & 1 ? '#row-7' : '';
+      k += url.href.length;
+    }
+    this.sink = k;
+  },
+});
+// The URLs that a page's own elements have, resolved at each read: what a loader or a crawler asks of a page's scripts, links and forms
+// (GitHub #829). The attributes are references to the document's own host, as most of a page's are.
+perf.add('url.reflect', {
+  ops: 20000,
+  setup() {
+    const script = document.createElement('script'), link = document.createElement('link'), form = document.createElement('form');
+    script.setAttribute('src', '/assets/app.min.js');
+    link.setAttribute('href', '../styles/site.css?v=7');
+    form.setAttribute('action', '/orders/search');
+    Object.assign(this, {script, link, form});
+  },
+  run(n) {
+    const {script, link, form} = this;
+    let k = 0;
+    for (let i = 0; i < n; i++) k += script.src.length + link.href.length + form.action.length;
+    this.sink = k;
+  },
 });
 perf.add('fetch.request-construct', {
   ops: 20000,

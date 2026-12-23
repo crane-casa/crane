@@ -216,6 +216,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "head" },
     .{ .definer = "Document", .member = "body" },
     .{ .definer = "Document", .member = "createElement", .makes = true },
+    .{ .definer = "Document", .member = "createElementNS", .makes = true },
     .{ .definer = "Document", .member = "importNode", .makes = true },
     .{ .definer = "Document", .member = "createTextNode", .makes = true },
     .{ .definer = "Document", .member = "createComment", .makes = true },
@@ -240,6 +241,7 @@ pub const entries = [_]Entry{
     .{ .definer = "DOMStringMap", .member = "getter" },
     .{ .definer = "DOMStringMap", .member = "setter" },
     .{ .definer = "DOMTokenList", .member = "length" },
+    .{ .definer = "DOMTokenList", .member = "value" },
     .{ .definer = "DOMTokenList", .member = "contains" },
     .{ .definer = "DOMTokenList", .member = "add" },
     .{ .definer = "DOMTokenList", .member = "remove" },
@@ -288,6 +290,8 @@ pub const entries = [_]Entry{
     // What a page reads of a form's controls.
     of("HTMLButtonElement", &.{ "form", "type" }) ++
     of("HTMLFieldSetElement", &.{"form"}) ++
+    of("HTMLFormElement", &.{"action"}) ++
+    of("Slottable", &.{"assignedSlot"}) ++
     of("HTMLInputElement", &.{ "form", "selectionStart", "selectionEnd" }) ++
     of("HTMLObjectElement", &.{"form"}) ++
     of("HTMLOptionElement", &.{ "form", "label", "selected", "value", "text", "index" }) ++
@@ -577,8 +581,8 @@ const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
-/// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - after a node, its
-/// object or its one required argument, with an optional `boolean` last.
+/// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - for a namespace and a name,
+/// its two required arguments, or after a node, its object or its one required argument, with an optional `boolean` last.
 pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
@@ -605,6 +609,12 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         return null;
     }
     if (!node) return "its first argument is no required `DOMString`";
+    if (first.idlType.nullable and std.mem.eql(u8, first.idlType.type, "DOMString") and op.arguments.len > 1 and takesPlain(op.arguments[1], "DOMString")) {
+        // `createElementNS(DOMString? namespace, DOMString qualifiedName, ...)`.
+        for (op.arguments[0..2]) |argument| if (argument.optional or argument.variadic or argument.extAttrs.len != 0) return "its namespace and its name are not both required";
+        for (op.arguments[2..]) |argument| if (!argument.optional) return "it takes more than two required arguments";
+        return null;
+    }
     const flag = switch (op.arguments.len) {
         1 => first,
         2 => if (takesNode(first) and !first.idlType.nullable and !first.optional) op.arguments[1] else return "its first argument is no required `DOMString` or `Node`",
@@ -825,6 +835,16 @@ test "an operation that makes a node can be a direct member when it takes an opt
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .arguments = &flag }, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &flag, .static = true }, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Range" }, .extAttrs = &made, .arguments = &flag }, 1) != null);
+    // A namespace and a name, with options that a call leaves out: createElementNS. The namespace alone can be null.
+    var named = [_]types.Argument{ .{ .name = "namespace", .idlType = .{ .type = "DOMString", .nullable = true } }, .{ .name = "qualifiedName", .idlType = .{ .type = "DOMString" } }, .{ .name = "options", .idlType = .{ .type = "DOMStringOrElementCreationOptions" }, .optional = true } };
+    const element: types.IDLType = .{ .type = "Element" };
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &named }, 1));
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = named[0..2] }, 1));
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = named[0..1] }, 1) != null);
+    named[2].optional = false;
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &named }, 1) != null);
+    named[1].idlType.nullable = true;
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = named[0..2] }, 1) != null);
     // An entry that does not say that it makes one is a reader's, or a writer's.
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &flag }, 1) != null);
 }

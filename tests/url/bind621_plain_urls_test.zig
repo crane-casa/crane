@@ -234,6 +234,45 @@ test "over generated inputs and every kind of base URL the one pass answers as t
     try testing.expect(answered > 1_500);
 }
 
+/// Whether `part` of `of` is read off `given` in one pass. A Debug build has the states make each that is, and compares the two.
+fn setAndCompare(of: *const URLRecord, comptime part: parser.SetPart, given: []const u8) !bool {
+    if (part == .path and of.path == .opaque_path) return false;
+    var one: URLRecord = undefined;
+    const is_plain = try plain.replaceInto(&one, of, part, given);
+    if (is_plain) one.deinit();
+    var record = try parser.parse(A, of.text, null);
+    defer record.deinit();
+    try parser.setPart(&record, part, given);
+    // Its text is its URL.
+    var again = try byStates(record.text, null);
+    defer again.deinit();
+    try testing.expect(record.same(&again));
+    return is_plain;
+}
+
+test "over generated values and every kind of URL a part that is set is what the states make of it" {
+    var made = try Bases.make();
+    defer made.deinit();
+    var generator: std.Random.DefaultPrng = .init(829);
+    const random = generator.random();
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(A);
+    var answered: usize = 0;
+    for (0..9_000) |round| {
+        input.clearRetainingCapacity();
+        for (0..random.uintLessThan(usize, 5)) |i| {
+            if (i != 0 or random.boolean()) try input.append(A, '/');
+            try put(&input, random, if (random.uintLessThan(u8, 3) == 0) segments else segments[0..7]);
+        }
+        if (round % 4 == 0) try put(&input, random, queries);
+        if (round % 5 == 0) try put(&input, random, fragments);
+        const of = made.at(random.uintLessThan(usize, made.records.len)) orelse continue;
+        errdefer std.debug.print("'{s}' of {s}\n", .{ input.items, of.text });
+        inline for (comptime std.enums.values(parser.SetPart)) |part| answered += @intFromBool(try setAndCompare(of, part, input.items));
+    }
+    try testing.expect(answered > 3_000);
+}
+
 /// One of WPT's data files, null where the checkout has no web tests.
 fn vectors(comptime name: []const u8) !?std.json.Parsed(std.json.Value) {
     const bytes = std.Io.Dir.cwd().readFileAlloc(testing.io, "tests/wpt/url/resources/" ++ name, A, .limited(4 << 20)) catch |err| switch (err) {
@@ -313,7 +352,7 @@ test "over every host of WPT's toascii.json the one pass answers as the states d
 fn set(record: *URLRecord, name: []const u8, value: []const u8) !void {
     const Setter = enum { protocol, username, password, host, hostname, port, pathname, search, hash };
     const setter = std.meta.stringToEnum(Setter, name) orelse return error.NoSuchSetter;
-    var input = value;
+    const input = value;
     switch (setter) {
         .protocol => {},
         .username, .password => {
@@ -329,15 +368,15 @@ fn set(record: *URLRecord, name: []const u8, value: []const u8) !void {
         },
         .pathname => {
             if (record.hasOpaquePath()) return;
-            try record.setPath(.{ .segments = .{} });
+            return parser.setPart(record, .path, value);
         },
         .search => {
             if (value.len == 0) return record.setQuery(null);
-            if (value[0] == '?') input = value[1..];
+            return parser.setPart(record, .query, value[@intFromBool(value[0] == '?')..]);
         },
         .hash => {
             if (value.len == 0) return record.setFragment(null);
-            if (value[0] == '#') input = value[1..];
+            return parser.setPart(record, .fragment, value[@intFromBool(value[0] == '#')..]);
         },
     }
     const text = if (setter == .protocol) try std.mem.concat(A, u8, &.{ value, ":" }) else try A.dupe(u8, input);
@@ -347,10 +386,7 @@ fn set(record: *URLRecord, name: []const u8, value: []const u8) !void {
         .host => .host,
         .hostname => .hostname,
         .port => .port,
-        .pathname => .path_start,
-        .search => .query,
-        .hash => .fragment,
-        .username, .password => unreachable,
+        .username, .password, .pathname, .search, .hash => unreachable,
     }, record) catch |err| if (err == error.OutOfMemory) return err;
 }
 
@@ -475,6 +511,17 @@ test "a URL longer than its places can say is not made, and no memory is asked f
     const long = @as([*]const u8, "a")[0..std.math.maxInt(u32)];
     var none = testing.FailingAllocator.init(A, .{ .fail_index = 0 });
     try testing.expectError(error.OutOfMemory, URLRecord.make(none.allocator(), .{ .scheme = "data", .path = .{ .opaque_path = long } }));
-    try testing.expectError(error.OutOfMemory, URLRecord.join(none.allocator(), .{ .authority = .{ .scheme = "https", .domain = "a.test", .port = null } }, .{ .before = &.{""}, .query = long }, never));
+    var record: URLRecord = undefined;
+    try testing.expectError(error.OutOfMemory, record.join(none.allocator(), .{ .authority = .{ .scheme = "https", .domain = "a.test", .port = null } }, .{ .before = &.{""}, .query = long }, never));
+    try testing.expectError(error.OutOfMemory, record.copy(none.allocator(), .{
+        .head = "https://a.test/",
+        .tail = long,
+        .at = undefined,
+        .host = null,
+        .port = null,
+        .path = .opaque_path,
+        .has_query = false,
+        .has_fragment = false,
+    }));
     try testing.expect(!none.has_induced_failure);
 }

@@ -238,6 +238,16 @@ fn readForDirect(state: *const State, set: *TokenSet) error{AskGeneric}!void {
     set.readElement(internal, internal.element orelse return error.AskGeneric) catch return error.AskGeneric;
 }
 
+/// `get_value`, a direct member: what "this's serialize steps" get, BORROWED from the element's attribute.
+pub fn direct_value(state: *const State) error{AskGeneric}![]const u8 {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    const data = dom.element_data.of(internal.element orelse return error.AskGeneric) orelse return error.AskGeneric;
+    // Not the class that selectors see: an SVG animation may give the element another.
+    if (internal.of_class) return data.classAttributeValue();
+    const name = (internal.attr_name orelse return error.AskGeneric).asSlice();
+    return if (data.findAttribute(null, name)) |attribute| attribute.value else "";
+}
+
 /// `get_length`, a direct member.
 pub fn direct_length(state: *const State) error{AskGeneric}!u32 {
     var set: TokenSet = .{};

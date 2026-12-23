@@ -277,7 +277,8 @@ pub const ReadPathCounts = struct {
     receiver_api_reads: DebugCount = debug_zero,
     argument_api_reads: DebugCount = debug_zero,
     /// GitHub #829: String arguments, and attribute values, copied to the heap for the member that takes them (conversions.
-    /// argumentStringBytes): one longer than the binding's buffer is, and one the member's type cannot borrow.
+    /// argumentStringBytes): one longer than the binding's buffer is, and one the member's type cannot borrow. And every text that the
+    /// general conversion makes, of an argument that is no String among them.
     argument_text_copies: DebugCount = debug_zero,
     /// GitHub #621: nulls that a generic callback answered with at once, no handle made of them (binding_plumbing.finishGetter and
     /// finishOperation).

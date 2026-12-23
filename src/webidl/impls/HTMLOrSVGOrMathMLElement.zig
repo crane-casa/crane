@@ -257,9 +257,8 @@ pub fn get_tabIndex(instance: *runtime.Instance) anyerror!i32 {
 /// Whether `name`, one in the HTML namespace, is one of `tags`: names of HTML's own table, each of which has ONE record for every element
 /// of that name with no prefix.
 inline fn isOneOf(name: *const dom.element_name.ElementName, comptime tags: []const []const u8) bool {
-    const intern = @import("html_core").tag_name_intern.internElementName;
-    inline for (tags) |tag| if (name == comptime intern(html_namespace, null, tag).?) return true;
-    if (name.is_static) return false;
+    const table = @import("html_core").tag_name_intern;
+    if (table.htmlPlaceOf(name)) |place| return table.HtmlTags(tags).has(place);
     inline for (tags) |tag| if (std.mem.eql(u8, name.local_name, tag)) return true;
     return false;
 }

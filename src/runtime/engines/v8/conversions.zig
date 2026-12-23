@@ -230,7 +230,6 @@ pub fn fromV8String(
     context: *v8.Context,
     value: *v8.String,
 ) ConversionError!runtime.DOMString {
-    _ = isolate;
     _ = context;
 
     // Get UTF-8 length (excludes null terminator)
@@ -245,6 +244,7 @@ pub fn fromV8String(
     }
 
     // Allocate buffer for UTF-8 data
+    @import("protocol_agents.zig").countReadPath(isolate, "argument_text_copies");
     const buffer = try allocator.alloc(u8, @intCast(length));
     errdefer allocator.free(buffer);
 
@@ -1881,6 +1881,51 @@ pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []u
     @compileError("borrowedArgument: not an argReadBorrows type: " ++ @typeName(T));
 }
 
+/// Whether `T` is a text and nothing else: a DOMString or a USVString, nullable or optional.
+pub fn isText(comptime T: type) bool {
+    comptime {
+        if (T == runtime.DOMString or T == []const u8) return true;
+        return switch (@typeInfo(T)) {
+            .optional => |info| isText(info.child),
+            // webidl.Opt here (`argReadBorrows`).
+            .@"struct" => @hasField(T, "was_passed") and isText(@FieldType(T, "value")),
+            else => false,
+        };
+    }
+}
+
+/// An argument of type `T` (`isText`) that is no String, from what `read` says of it: "the result of ToString(V)" (WebIDL 3.2.10 step 2,
+/// 3.2.12), read as a String's text is, into `buffer` where it fits - `borrowedArgument` then - and else into a block of its own. A URL
+/// object given for a url, and a number for an attribute's value, were a handle, a length, a copy on the heap and its release each
+/// (GitHub #829). Null, with nothing done, for a Symbol or a BigInt: the general conversion's.
+pub fn textOfArgument(comptime T: type, allocator: std.mem.Allocator, info: *const v8.FunctionCallbackInfo, index: c_int, read: *ArgumentRead, buffer: []u8) ConversionError!?T {
+    switch (read.kind) {
+        .undefined, .null, .boolean, .number, .object => {},
+        else => return null,
+    }
+    const long = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgumentToString(info, index, read, buffer.ptr, @intCast(buffer.len));
+    // "Per WebIDL 3.2.1": what script threw stays pending, with its own throw site.
+    if (read.kind != .string) return ConversionError.ExceptionPending;
+    const string = long orelse return borrowedArgument(T, read, buffer);
+    defer v8.v8_String_Dispose(string);
+    @import("protocol_agents.zig").countReadPath(@import("v8_layout.zig").isolateOf(info), "argument_text_copies");
+    const bytes = try allocator.alloc(u8, @intCast(read.length));
+    errdefer allocator.free(bytes);
+    if (v8.v8_String_WriteUtf8(string, bytes.ptr, read.length) != read.length) return ConversionError.StringError;
+    return ownedText(T, bytes);
+}
+
+/// `bytes`, WTF-8 that is given over, as a value of type `T` (`isText`).
+fn ownedText(comptime T: type, bytes: []u8) T {
+    if (comptime T == runtime.DOMString) return runtime.DOMString.initOwned(bytes);
+    if (comptime T == []const u8) {
+        if (mayHoldSurrogate(bytes)) replaceLoneSurrogates(bytes);
+        return bytes;
+    }
+    if (comptime @typeInfo(T) == .optional) return ownedText(@typeInfo(T).optional.child, bytes);
+    return T.passed(ownedText(@FieldType(T, "value"), bytes));
+}
+
 /// Whether the WTF-8 `text` has the byte that a surrogate begins with, as few texts have: Hangul does too, and some more.
 inline fn mayHoldSurrogate(text: []const u8) bool {
     const Block = @Vector(16, u8);
@@ -3188,6 +3233,7 @@ fn convertValueAs(
             if (length < 0) return ConversionError.StringError;
             if (length == 0) return &[_]u8{};
 
+            @import("protocol_agents.zig").countReadPath(isolate, "argument_text_copies");
             const buffer = try allocator.alloc(u8, @intCast(length));
             const written = v8.v8_String_WriteUtf8(string, buffer.ptr, @intCast(length));
             if (written != length) {
