@@ -232,8 +232,8 @@ pub const Plain = struct {
     /// level's state made on first use in a block of its own, or the word a level says by that it
     /// owns something, in bytes from the NodeBase; 0 for a type that keeps none of them.
     object: usize,
-    /// As `object`, of a type that has two: a shadow root's, and an SVG element's that keeps several (`Level.compose`). 0 for any other, every
-    /// HTML element's among them.
+    /// As `object`, of a type that has two: a shadow root's, a form's (its relList and its own state), and an SVG element's that keeps
+    /// several (`Level.compose`). 0 for any other.
     second: usize,
     /// As `object`, those beyond the first two, of an SVG element's; none where `second` is 0.
     more: []const u32,
@@ -744,6 +744,8 @@ pub const Slice = struct {
                 .element => |fields| fields,
                 .text, .fragment, .shadow_root => return null,
             };
+            // The loop reads one word.
+            if (plain.second != 0) return null;
             return .{
                 .state_bytes = state_bytes,
                 .style = fields.style,

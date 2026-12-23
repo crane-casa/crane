@@ -123,6 +123,11 @@ pub fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode
     return null;
 }
 
+pub fn currentLayout(browser: *BrowserPlatform, document: LayoutNode) u32 {
+    _ = .{ browser, document };
+    return 0;
+}
+
 pub fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.ContentBox {
     _ = .{ browser, document, node };
     return null;
