@@ -6,7 +6,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const storage = @import("storage");
 const engine = @import("engine");
-const file = @import("file");
+const indexeddb_values = @import("indexeddb_values.zig");
 const Hook = @import("hook.zig").Hook;
 
 pub const FactorySteps = struct {
@@ -138,7 +138,7 @@ pub const Operation = struct {
     bytes: ?[]const u8 = null,
     /// Optional sidecar attachments (file-backed BlobData handles) carried
     /// from the synchronous clone step in `add`/`put`/`cursor.update` until
-    /// `executeStorageWrite` materializes them into inline storage bytes.
+    /// `executeStorageWrite` reads their files and stores the bytes.
     attachments: ?*runtime.SerializedAttachments = null,
     limit: ?u32 = null,
     direction: storage.indexeddb.IDBCursorDirection = .next,
@@ -250,89 +250,29 @@ pub fn storeKeyPath(store: *const storage.indexeddb.IDBObjectStore) ?storage.ind
     return null;
 }
 
-/// IndexedDB 6.1 "store a record into an object store" step 4,
-/// `! StructuredSerializeForStorage(value)`, for the clone's file-backed Blobs
-/// and Files: "clone a value" (5.11 step 3) kept each as a handle in the
-/// operation's sidecar (engine.structuredSerializeForStorageWithAttachments)
-/// rather than reading its file at put(); its underlying byte sequence is
-/// read here, into a sidecar of in-memory data at the same indices, so the
-/// record is serialized inline with no I/O. Null when nothing was attached.
-///
-/// A file that cannot be read fails the request with "UnknownError": the
-/// spec has no step for it (its "!" says the serialization cannot fail), and
-/// its error table gives UnknownError to an operation that "failed for
-/// transient reasons unrelated to the database itself or not covered by any
-/// other error". Firefox and Safari fail the put request with UnknownError
-/// and the transaction aborts with it (probe, lane blobsrc2, chat.local
-/// 2026-11-29 2:33 PM UTC: Firefox 159.0.1, Safari 27.2; Gecko
-/// ObjectStoreAddOrPutRequestOp::DoDatabaseWork maps a failed
-/// CreateFileFromStream to NS_ERROR_DOM_INDEXEDDB_UNKNOWN_ERR,
-/// dom/indexedDB/ActorsParent.cpp at firefox 46b47ff24a; WebKit
-/// IDBTransaction::putOrAddOnServer, "Error preparing Blob/File data to be
-/// stored in object store", Source/WebCore/Modules/indexeddb/IDBTransaction.cpp
-/// at 7b383b2a63). Chrome 157 lets the request succeed and aborts the
-/// transaction at commit with DataError (Transaction::BlobWriteComplete,
-/// content/browser/indexed_db/instance/transaction.cc at chromium
-/// 1fa7bf144c). Crane follows the Firefox + Safari majority (ruling
-/// blobsrc2-3). A file changed since its selection is stored as it now is,
-/// with no error (dom.blob_bytes.readModeFor(.indexeddb_store), the user's
-/// ruling blobsrc2-9: the Firefox + Safari majority).
-fn resolveAttachments(realm: runtime.Context, allocator: std.mem.Allocator, attachments: ?*runtime.SerializedAttachments) !?*runtime.SerializedAttachments {
-    const source = attachments orelse return null;
-    const resolved = try runtime.SerializedAttachments.create(allocator);
-    errdefer resolved.release();
-    for (source.items.items) |entry| {
-        // Only file-backed Blob data is attached today (Blob's serialization
-        // steps); any other attachment is one this step cannot store.
-        if (entry.tag != runtime.SerializedAttachments.blob_tag) return error.DataCloneError;
-        const data: *file.BlobData = @ptrCast(@alignCast(entry.ptr));
-        // Its file as it now is (dom.blob_bytes.readModeFor, ruling
-        // blobsrc2-9): a file changed since its selection is stored with its
-        // new bytes; one that is gone fails.
-        const bytes = data.readAll(allocator, @import("blob_bytes.zig").readModeFor(.indexeddb_store)) catch |err| return switch (err) {
-            error.OutOfMemory => error.OutOfMemory,
-            error.NotFoundError, error.NotReadableError => error.UnknownError,
-        };
-        defer allocator.free(bytes);
-        const memory = try file.BlobData.initWithType(realm.allocator, bytes, data.getType());
-        _ = resolved.append(entry.tag, memory, &releaseBlobData) catch |err| {
-            memory.deinit();
-            return err;
-        };
-    }
-    return resolved;
-}
-
-fn releaseBlobData(ptr: *anyopaque) void {
-    const data: *file.BlobData = @ptrCast(@alignCast(ptr));
-    data.deinit();
-}
-
 /// ED 6.1 plus 5.6.5.4: finish all allocation and uniqueness checks before
 /// publishing a record or any of its indexes. The native write is the last
 /// fallible operation; index publication thereafter cannot fail.
 pub fn executeStorageWrite(realm: runtime.Context, store: *storage.indexeddb.IDBObjectStore, operation: *Operation) anyerror!*storage.indexeddb.IDBRequest {
-    // The clone's file-backed Blobs and Files, read now (`resolveAttachments`):
-    // the record below is serialized inline, with no file left to read.
-    const resolved = try resolveAttachments(realm, operation.allocator, operation.attachments);
-    defer if (resolved) |attachments| attachments.release();
-    const clone = try engine.structuredDeserializeWithOptions(realm, operation.bytes.?, .{ .attachments = resolved });
-    defer clone.release();
+    const handles = operation.indexes orelse &.{};
     const supplied_key: ?storage.indexeddb.IDBKey = if (operation.cursor_write) |write| write.key else operation.key;
     const key = supplied_key orelse blk: {
         const number = store.getCurrentKeyGeneratorValue();
         if (number > 9007199254740992) return error.ConstraintError;
         break :blk storage.indexeddb.IDBKey.number(@floatFromInt(number));
     };
-    // Step 1.1.3: inject only into the clone, before extracting index keys.
-    if (supplied_key == null) if (storeKeyPath(store)) |path| {
-        if (path != .single) return error.DataError;
-        try @import("indexeddb_keys.zig").inject(realm, clone.value, key, path.single);
-    };
-    @import("work_counts.zig").add(.values_serialized);
-    const bytes = try engine.structuredSerializeForStorage(realm, clone.value, operation.allocator);
-    defer operation.allocator.free(bytes);
-    const handles = operation.indexes orelse &.{};
+    // Step 1.1.3: the generated key is part of the value.
+    const generated: ?indexeddb_values.Generated = if (supplied_key != null) null else if (storeKeyPath(store)) |path| switch (path) {
+        .single => |single| .{ .number = key.value.number, .path = single },
+        .array => return error.DataError,
+    } else null;
+    // Step 4: what the call serialized, with what came after it in front (indexeddb_values.zig).
+    const with_parts = try indexeddb_values.withParts(operation.allocator, generated, operation.attachments, operation.bytes.?);
+    defer if (with_parts) |owned| operation.allocator.free(owned);
+    const bytes = with_parts orelse operation.bytes.?;
+    // Step 5 takes the index keys from the value that a reader of the record gets.
+    const value: ?engine.Owned = if (handles.len != 0) try indexeddb_values.read(realm, bytes) else null;
+    defer if (value) |made| made.release();
     const staged = try operation.allocator.alloc(storage.indexeddb.IDBIndex.PreparedEntries, handles.len);
     var made: usize = 0;
     defer {
@@ -340,7 +280,7 @@ pub fn executeStorageWrite(realm: runtime.Context, store: *storage.indexeddb.IDB
         operation.allocator.free(staged);
     }
     for (handles, 0..) |index, i| {
-        var extracted = try extractIndexKey(realm, index, clone.value, operation.allocator);
+        var extracted = try extractIndexKey(realm, index, value.?.value, operation.allocator);
         defer if (extracted) |*owned| owned.deinit();
         var single: [1]storage.indexeddb.IDBKey = undefined;
         const keys: []const storage.indexeddb.IDBKey = if (extracted) |owned| blk: {
@@ -382,7 +322,7 @@ pub fn populateIndex(realm: runtime.Context, index: *storage.indexeddb.IDBIndex)
         defer index.allocator.free(record.value);
         if (after) |*old| old.deinit();
         after = record.key;
-        const value = try engine.structuredDeserialize(realm, record.value);
+        const value = try indexeddb_values.read(realm, record.value);
         defer value.release();
         var key = try extractIndexKey(realm, index, value.value, index.allocator) orelse continue;
         defer key.deinit();
@@ -460,7 +400,7 @@ pub fn retrieve(source: *runtime.Instance, request: *runtime.Instance, native_so
     while (cursor.got_value and values.items.len < limit) {
         const value = switch (operation.kind) {
             .all_keys => try @import("indexeddb_keys.zig").toValue(realm, cursor.primary_key.?),
-            .all_values => try engine.structuredDeserialize(realm, cursor.value.?),
+            .all_values => try indexeddb_values.read(realm, cursor.value.?),
             .all_records => blk: {
                 const record = try interfaces.IDBRecord.init(realm.allocator, realm);
                 errdefer if (!engine.hasWrapper(record)) runtime.Instance.deinit(record);

@@ -468,6 +468,7 @@ test {
 }
 
 pub const indexeddb_keys = @import("indexeddb_keys.zig");
+pub const indexeddb_values = @import("indexeddb_values.zig");
 
 /// HTML media owner algorithms without an IDL member.
 pub const media_elements = @import("media_elements.zig");

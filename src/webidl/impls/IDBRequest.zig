@@ -129,7 +129,7 @@ fn readResult(instance: *runtime.Instance, internal: *InternalState) !runtime.JS
     if (!instance.ctx.hasEngine()) return error.InvalidStateError;
     if (engine.tracedValue(instance, .{ .name = "idb.result" })) |value| return value.take();
     if (internal.serialized_result) |bytes| {
-        const value = try engine.structuredDeserialize(instance.ctx, bytes);
+        const value = try dom.indexeddb_values.read(instance.ctx, bytes);
         errdefer value.release();
         try engine.traceValueChecked(instance, value.value, .{ .name = "idb.result" });
         return value.take();
