@@ -99,10 +99,9 @@ const Range = struct {
     fn of(slider: *Instance) Range {
         const minimum = number(slider, "min") orelse 0;
         const maximum = @max(number(slider, "max") orelse 100, minimum);
-        const step: ?f64 = if (std.ascii.eqlIgnoreCase(attribute(slider, "step") orelse "", "any"))
-            null
-        else if (number(slider, "step")) |given| (if (given > 0) given else 1) else 1;
-        return .{ .minimum = minimum, .maximum = maximum, .step = step, .value = interfaces.HTMLInputElement.get_valueAsNumber(slider) catch minimum };
+        const given = number(slider, "step") orelse 1;
+        const any = std.ascii.eqlIgnoreCase(attribute(slider, "step") orelse "", "any");
+        return .{ .minimum = minimum, .maximum = maximum, .step = if (any) null else if (given > 0) given else 1, .value = interfaces.HTMLInputElement.get_valueAsNumber(slider) catch minimum };
     }
 
     fn number(slider: *Instance, name: []const u8) ?f64 {

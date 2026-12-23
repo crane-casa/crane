@@ -118,7 +118,7 @@ test "a control, a field and an editing host keep the keys that are theirs" {
 }
 
 fn frames() !void {
-    const p = try Page.open(tall("<iframe id=x style='display:block;border:0;width:300px;height:200px'></iframe>") ++
+    const p = try Page.open(comptime tall("<iframe id=x style='display:block;border:0;width:300px;height:200px'></iframe>") ++
         \\ const inner = x.contentDocument; inner.body.style.margin = 0; inner.body.innerHTML = '<div style="width:500px;height:350px"></div>'; x.contentWindow.focus();
         \\ globalThis.both = () => x.contentWindow.scrollX + ' ' + x.contentWindow.scrollY + ' ' + at();
     );
