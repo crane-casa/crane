@@ -641,8 +641,13 @@ pub const ElementStyle = struct {
     }
 
     /// The element left the document (its removing steps): no cached style
-    /// of it is a before-change style any more.
+    /// of it is a before-change style any more. And what the layout read of
+    /// it is unknown from here, as after `dropCache`: a resolution tells
+    /// that an element lost its ::before and ::after boxes by `rendered`,
+    /// which is cleared here, so that under a parent with display: none it
+    /// would find nothing changed.
     pub fn markRemoved(self: *ElementStyle) void {
+        self.layout = .{ .state = self.layout.state };
         if (self.cached) |*c| c.rendered = false;
         for (self.pseudo.items) |*p| p.cached.rendered = false;
     }
