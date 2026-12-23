@@ -7177,10 +7177,12 @@ pub fn V8Interface(comptime Interface: type) type {
             if (comptime !has_named_getter) return .kNo;
             const instance = holderInstance(info) orelse return .kNo;
             if (!isVisible(instance, info, key)) return .kNo;
-            const attributes: i32 = if (special.legacy_unenumerable_named_properties) v8.PropertyAttribute.DontEnum else 0;
-            info.setReturnValueInt32(attributes);
+            info.setReturnValueInt32(named_attributes);
             return .kYes;
         }
+
+        /// What `namedQuery` says of a visible named property.
+        const named_attributes: i32 = if (special.legacy_unenumerable_named_properties) v8.PropertyAttribute.DontEnum else 0;
 
         /// [[GetOwnProperty]] (3.9.1, LegacyPlatformObjectGetOwnProperty step
         /// 2): a visible named property's descriptor - {[[Value]]: the named
@@ -7443,6 +7445,16 @@ pub fn V8Interface(comptime Interface: type) type {
         }
 
         fn namedPropertyQuery(property: *v8.Name, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+            // The object itself answers, first.
+            if (comptime direct_named_of != null and named_properties_mask) switch (named_members.answerQuery(Interface, holder_kind, direct_named_of.?, @field(direct_named_of.?, direct_members.declarationOf(special.named_getter.?)), direct_named_whole, named_attributes, property, info)) {
+                .answered => return .kYes,
+                .no_such_name => return .kNo,
+                .ask_generic => {},
+            };
+            return namedPropertyQueryByName(property, info);
+        }
+
+        noinline fn namedPropertyQueryByName(property: *v8.Name, info: *const v8.PropertyCallbackInfo) v8.Intercepted {
             // The key's buffer, with ReleaseSafe's 0xAA fill off for its
             // declaration only (`keyBufferNote`).
             @setRuntimeSafety(false);

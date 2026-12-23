@@ -90,6 +90,25 @@ pub inline fn answer(comptime Interface: type, comptime holder: direct_members.H
     return .answered;
 }
 
+/// Answer the named interceptor's query that `info` is - whether the object has a property `name`, for `in`, hasOwnProperty and
+/// each name of an Object.keys - with the member that `answer` asks: a name is one of the object's supported ones when it has a
+/// value. `attributes` are the property's (interface.zig `namedQuery`).
+///
+/// For an interface with [LegacyOverrideBuiltIns] alone, whose names nothing of the prototype chain hides (WebIDL 3.9.7, step 3).
+/// Of any other's V8 can ask for the object's own property, and has not looked at the chain then.
+pub inline fn answerQuery(comptime Interface: type, comptime holder: direct_members.Holder, comptime Definer: type, comptime read: anytype, comptime whole: Whole, comptime attributes: i32, name: *const ffi.Name, info: *const ffi.PropertyCallbackInfo) Named {
+    comptime std.debug.assert(whole != .unless_there);
+    const isolate = layout.isolateOfProperty(info);
+    // Every world's.
+    const state = direct_members.holderState(Interface, holder, isolate, info, false) catch return .ask_generic;
+    const text = string_caches.propertyText(isolate, name) orelse return .ask_generic;
+    const value = @call(direct_members.page_call, read, .{ direct_members.stateOfDefiner(Definer, state), text }) catch return .ask_generic;
+    if (value == null or isHidden(whole, state, name, info)) return .no_such_name;
+    info.setReturnValueInt32(attributes);
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    return .answered;
+}
+
 /// Whether a property that V8 has not looked for hides the name `name`, which the object whose State is `state` has.
 pub inline fn isHidden(comptime whole: Whole, state: anytype, name: *const ffi.Name, info: *const ffi.PropertyCallbackInfo) bool {
     return switch (whole) {
