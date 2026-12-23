@@ -5548,6 +5548,15 @@ pub fn instanceToV8Checked(isolate: *v8.Isolate, instance: *runtime.Instance) er
     return instanceToV8InWorld(isolate, instance, world);
 }
 
+/// The main world's wrapper of an object that has it, or one whose wrapper is
+/// a copy of its realm's prepared object: one entry into V8 at most, and none
+/// of `instanceToV8InWorld`'s look-ups (GitHub #650). Never undefined; null for
+/// that, the long way.
+pub inline fn plainWrapper(isolate: *v8.Isolate, instance: *runtime.Instance) ?*v8.Value {
+    const wrapper = if (instance.vtable.counted != null) @import("plain_node_wrap.zig").wrap(isolate, instance, .anywhere) else @import("plain_object_wrap.zig").wrap(isolate, instance);
+    return @ptrCast(wrapper orelse return null);
+}
+
 /// `instanceToV8Checked` in `world` (engine.WorldId; protocol_worlds.zig):
 /// the object's wrapper in its relevant realm's world realm for `world` - the
 /// relevant realm itself for the main world. An object with no realm in that
@@ -5563,13 +5572,7 @@ pub fn instanceToV8InWorld(isolate: *v8.Isolate, instance: *runtime.Instance, wo
         return v8.v8_Undefined(isolate) orelse invariant.fail(@src(), "an isolate always has undefined");
     }
 
-    // An object that has its wrapper, or one whose wrapper is a copy of its
-    // realm's prepared object: one entry into V8 at most, and none of the
-    // look-ups below (GitHub #650).
-    if (world == 0) {
-        const plain = if (instance.vtable.counted != null) @import("plain_node_wrap.zig").wrap(isolate, instance, .anywhere) else @import("plain_object_wrap.zig").wrap(isolate, instance);
-        if (plain) |wrapper| return @ptrCast(wrapper);
-    }
+    if (world == 0) if (plainWrapper(isolate, instance)) |wrapper| return wrapper;
 
     // Get interface name from instance vtable
     const interface_name = template_registry.getInstanceInterfaceName(instance);

@@ -999,7 +999,8 @@ const HeardBy = struct {
 /// `storeDirectly` for a change that somebody hears of.
 noinline fn storeTold(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, hearers: *const HeardBy) error{AskGeneric}!void {
     const first = hearers.first orelse return storeNow(element, attributes, index, document, name, record, new_value, writer, hearers.itself, null);
-    var records: Records = .{};
+    var records: Records = undefined;
+    records.begin();
     defer records.deinit();
     const old_value = if (index) |at| attributes.data.storedAt(at).?.value else null;
     records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
@@ -1072,7 +1073,8 @@ inline fn takeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View
 /// `takeDirectly` for a change that somebody hears of (`storeTold`).
 noinline fn takeTold(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, hearers: *const HeardBy) error{AskGeneric}!void {
     const first = hearers.first orelse return takeNow(element, attributes, index, document, name, record, writer, hearers.itself, null);
-    var records: Records = .{};
+    var records: Records = undefined;
+    records.begin();
     defer records.deinit();
     const old_value = attributes.data.storedAt(index).?.value;
     records.prepare(element, first, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
