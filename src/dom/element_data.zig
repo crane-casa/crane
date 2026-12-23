@@ -1279,6 +1279,19 @@ pub const View = struct {
         return if (entry.value == .unwritten) self.data.writeOut(self.scope, index) else entry;
     }
 
+    /// The value id at `index` of an attribute whose name is not `style`: no other attribute's value is ever unwritten, so a walk that
+    /// compares one attribute of every element asks nothing about it (GitHub #915).
+    pub inline fn writtenIdAt(self: View, index: usize) attribute_values.ValueId {
+        const value = self.data.stored()[index].value;
+        if (debug_checks) invariant.assert(value != .unwritten, @src());
+        return value;
+    }
+
+    /// `valueAt` of such an attribute, which is there.
+    pub inline fn writtenBytesAt(self: View, index: usize) []const u8 {
+        return attribute_values.bytesIn(self.valuesTable(), self.writtenIdAt(index));
+    }
+
     /// `entryAt` for a caller that can fail, before a write that gives the
     /// attribute's old value to "handle attribute changes".
     pub fn writtenAt(self: View, index: usize) error{OutOfMemory}!Entry {
