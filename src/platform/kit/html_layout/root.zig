@@ -102,8 +102,10 @@ pub const DocumentLayout = struct {
     /// A layout pass of this document is running (`ensure`): one never
     /// starts inside another of the same document.
     in_pass: bool = false,
-    /// Counts the layout passes of this document (`ensure`): what the tree,
-    /// its boxes and the viewport were made at.
+    /// The last layout pass of this document (`ensure`), by its number among
+    /// the Browser's (`Layout.passes`): what the tree, its boxes and the
+    /// viewport were made at. No two layouts have one number, a document's
+    /// that was discarded and laid out again included (`currentNumber`).
     epoch: u64 = 0,
     /// The epoch `scroll` was last clamped at (`readFrame`): a read after no
     /// pass clamps nothing again [ruling lazy635-36].
@@ -215,6 +217,10 @@ pub const Layout = struct {
     metrics_reads: u64 = 0,
     size_reads: u64 = 0,
     check_clean: CleanCheck = if (builtin.mode == .debug) .assert else .off,
+    /// `currentNumber` is asking: a read that it makes lays nothing out, of any
+    /// document (`ensure`), and says here that it would have.
+    asking: bool = false,
+    would_pass: bool = false,
 
     pub const CleanCheck = enum { off, count, assert };
 
@@ -309,7 +315,33 @@ pub const Layout = struct {
                 return doc;
             }
         }
+        if (self.asking) {
+            @branchHint(.cold);
+            self.would_pass = true;
+            return null;
+        }
         return self.pass(doc, src, document, now);
+    }
+
+    /// Protocol 6.9 currentLayout: the number of the kept layout of
+    /// `document` if `ensure` would answer with it - its own tests, and never
+    /// a pass, nor one of the document around it, whose layout a framed
+    /// document's viewport is read from. 0 for a document never laid out,
+    /// whose pass is running, or of which something was reported since.
+    pub fn currentNumber(self: *Layout, document: LayoutNode) u32 {
+        const src = self.source orelse return 0;
+        const doc = self.documents.get(document.id) orelse return 0;
+        const was = doc.revision orelse return 0;
+        if (doc.in_pass or self.asking or doc.reports.items.len != 0 or doc.reports_overflowed) return 0;
+        self.asking = true;
+        self.would_pass = false;
+        defer self.asking = false;
+        const clean = doc.clean and pulledInputs(src, document) == doc.pulled;
+        if (!clean) {
+            const now = source.revision(src, document);
+            if (now.tree != was.tree or now.document != was.document) return 0;
+        }
+        return if (self.would_pass) 0 else @intCast(1 + doc.epoch % std.math.maxInt(u32));
     }
 
     /// `document`'s layout, made empty if it has none yet; null when it
@@ -377,7 +409,7 @@ pub const Layout = struct {
         doc.in_pass = true;
         defer doc.in_pass = false;
         self.passes += 1;
-        doc.epoch +%= 1;
+        doc.epoch = self.passes;
         // One pass, one extent of reads (protocol 6.9 LayoutSource.beginPass;
         // GitHub #586): the incremental layout, its Debug verification's
         // whole layout, or the whole layout - and the revision read after it.
@@ -704,6 +736,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn boxSize(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.BoxSize {
             return layoutOf(browser).boxSize(document, node);
+        }
+
+        pub fn currentLayout(browser: *BrowserPlatform, document: LayoutNode) u32 {
+            return layoutOf(browser).currentNumber(document);
         }
 
         pub fn contentBox(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) ?platform.ContentBox {
