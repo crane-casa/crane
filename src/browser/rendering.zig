@@ -198,6 +198,10 @@ const FrameRequest = struct {
     event_timing_only: bool = false,
 };
 
+/// A document in which something changed that somebody may wait for, by address and generation: it may be gone before the
+/// task that changed it is over.
+const Changed = struct { document: *runtime.Instance, generation: u64 };
+
 /// A tab's frame clock and its documents' rendering state (the tab scope's
 /// `frames` slot; `framesOf`).
 pub const Frames = struct {
@@ -231,6 +235,12 @@ pub const Frames = struct {
     /// The documents that asked for a rendering opportunity
     /// (`requestFrame`). Borrowed identities: their navigables own them.
     requests: std.ArrayListUnmanaged(FrameRequest) = .empty,
+    /// The documents that changed in the task that runs, each once
+    /// (`noteChange`), and when the first of them did (the loop's clock): the
+    /// moment from which an update that one of them needs is due. Looked at
+    /// when the task is over (`lookAtChanges`), and empty between tasks.
+    changed: std.ArrayListUnmanaged(Changed) = .empty,
+    changed_ns: i64 = 0,
     /// What the frame in progress took of a document's map, borrowed from
     /// `updateTheRendering`'s stack while it runs them, and whose map that is.
     /// cancelAnimationFrame has to be able to reach it: per HTML's "run the
@@ -317,6 +327,7 @@ pub const Frames = struct {
         self.detachRenderingTask();
         self.dropCallbacks();
         self.requests.deinit(self.allocator);
+        self.changed.deinit(self.allocator);
         self.animations.deinit();
     }
 
@@ -330,6 +341,7 @@ pub const Frames = struct {
         self.detachRenderingTask();
         self.dropCallbacks();
         self.requests.clearAndFree(self.allocator);
+        self.changed.clearAndFree(self.allocator);
         self.animations.deinit();
         self.animations = dom_mod.animations.Registry.init(self.allocator);
     }
@@ -377,11 +389,14 @@ pub const Frames = struct {
 /// where the frame timer's own deadline is rounded up to the millisecond.
 /// An opportunity armed only for Event Timing's dispatch is none: no
 /// rendering update is coming for it ([ruling bindfix2-7]; the loop's
-/// timers still wake it, `frameTimerFired`).
+/// timers still wake it, `frameTimerFired`). While a task runs that changed
+/// something, the moment that the update would have, if the change is found to
+/// need one (`lookAtChanges`): the task queue marks the place of that moment
+/// (EventLoop.noteRefreshMoment, the one that asks inside a task).
 pub fn nextRenderDeadline(frames: *const Frames) ?i64 {
-    if (frames.timer_id == null) return null;
-    if (!wantsRenderingUpdate(frames)) return null;
-    return frames.timer_due_ns;
+    if (frames.timer_id != null and wantsRenderingUpdate(frames)) return frames.timer_due_ns;
+    if (frames.changed.items.len != 0 and frames.timer_id == null) return dueAfter(frames, frames.changed_ns);
+    return null;
 }
 
 /// Whether the next opportunity is a rendering update: a document has
@@ -553,6 +568,7 @@ fn dropRunning(frames: *Frames, context: anytype, comptime goes: fn (@TypeOf(con
 /// (Context.installHooks).
 pub const loop_hooks: update_the_rendering.Loop = .{
     .request_frame = requestFrame,
+    .note_change = noteChange,
     .request_event_timing_dispatch = requestEventTimingDispatch,
     .animation_registry = animationRegistryOf,
     .latest_refresh = latestRefreshOf,
@@ -581,6 +597,10 @@ fn clockOf(realm: runtime.Context) ?platform.BrowserClock {
 /// update that never came (GitHub #904).
 pub fn renderingExpectedOf(document: *runtime.Instance) bool {
     const frames = existingFramesOf(document.ctx) orelse return false;
+    // What a task of the loop's changed is looked at by now. A task that a
+    // script entry point outside of the loop is (dom.frame_timing.
+    // recordPseudoTaskEndTime) is over here.
+    if (frames.changed.items.len != 0) if (frames.event_loop) |loop| lookAtChanges(loop);
     return frames.rendering_task != null or nextRenderDeadline(frames) != null;
 }
 
@@ -600,7 +620,7 @@ fn latestRefreshOf(realm: runtime.Context) ?i64 {
 /// The Document owns that work; this records only a borrowed identity, and
 /// only for the active document of a live navigable.
 pub fn requestFrame(document: *runtime.Instance) void {
-    askForFrame(document, false);
+    askForFrame(document, false, null);
 }
 
 /// `document`'s Window has Event Timing entries to dispatch
@@ -610,10 +630,48 @@ pub fn requestFrame(document: *runtime.Instance) void {
 /// document already has keeps its kind: a whole update dispatches the
 /// entries too (its step after mark paint timing).
 pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
-    askForFrame(document, true);
+    askForFrame(document, true, null);
 }
 
-fn askForFrame(document: *runtime.Instance, event_timing_only: bool) void {
+/// Something of `document` changed that somebody may wait for
+/// (update_the_rendering.noteChange): the end of the task looks at it. The
+/// clock is read for the first of the task: an update is due at the refresh
+/// moment after the change, where a browser's is, which marked something stale
+/// at that change - and a long task may run past it.
+pub fn noteChange(document: *runtime.Instance) void {
+    const frames = framesOf(document.ctx) orelse return;
+    const loop = frames.event_loop orelse return;
+    const generation = runtime.SlabAllocator.generationOf(document);
+    // By its watch and for its images both.
+    for (frames.changed.items) |one| if (one.document == document and one.generation == generation) return;
+    if (frames.changed.items.len == 0) frames.changed_ns = frames.nowNs();
+    frames.changed.append(frames.allocator, .{ .document = document, .generation = generation }) catch return requestFrame(document);
+    loop.changes_noted = true;
+}
+
+/// A task of `loop` is over, and something changed in it that somebody may
+/// wait for (EventLoop.endOfTask, which asks for this by one word): each such
+/// document is looked at once (update_the_rendering.look), and has its
+/// rendering opportunity if there is work for one. Runs no script and ends no
+/// tab.
+pub fn lookAtChanges(loop: *EventLoop) void {
+    loop.changes_noted = false;
+    for (loop.frame_clocks.items) |frames| {
+        while (frames.changed.pop()) |one| {
+            const document = one.document;
+            if (runtime.SlabAllocator.generationOf(document) != one.generation) continue;
+            if (instance_lifecycle.isCleanupStarted(document) or !document.ctx.hasEngine()) continue;
+            switch (update_the_rendering.look(document)) {
+                .work => askForFrame(document, false, frames.changed_ns),
+                .nothing => dom_mod.refcount.watchRendering(document, true),
+                .nobody => {},
+            }
+        }
+    }
+}
+
+/// `since`: the moment from which the frame is due, when that is before now.
+fn askForFrame(document: *runtime.Instance, event_timing_only: bool, since: ?i64) void {
     // A document being torn down, or whose realm ended, has no next frame.
     if (instance_lifecycle.isCleanupStarted(document)) return;
     const realm = document.ctx;
@@ -629,7 +687,7 @@ fn askForFrame(document: *runtime.Instance, event_timing_only: bool) void {
             request.asked_in = frames.frame_number;
             // Work for a whole update makes the request one.
             if (!event_timing_only) request.event_timing_only = false;
-            schedule(frames);
+            scheduleFrom(frames, since);
             return;
         }
     }
@@ -641,7 +699,7 @@ fn askForFrame(document: *runtime.Instance, event_timing_only: bool) void {
         .document_generation = runtime.SlabAllocator.generationOf(document),
         .realm = realm,
     } }) catch return;
-    schedule(frames);
+    scheduleFrom(frames, since);
 }
 
 /// Whether `document`'s owners still have work for a frame although nothing
@@ -707,17 +765,25 @@ const EndedRealms = struct {
 /// unarmed and waits to arm: the loop counts that as pending work and the
 /// next turn tries again (`clockWaitsToArm`, `deliverPassedOpportunities`).
 fn schedule(frames: *Frames) void {
+    scheduleFrom(frames, null);
+}
+
+/// The refresh moment that a frame asked for at `at_ns` has: the first after it and after the last rendering opportunity - at
+/// most one opportunity per refresh - and, after an update that overran its frame while the page loads, no sooner than 3 times
+/// its cost after its start (`pacedFrom`).
+fn dueAfter(frames: *const Frames, at_ns: i64) i64 {
+    return frames.nextRefreshAtOrAfter(pacedFrom(@max(at_ns, frames.last_render_opportunity_ns + 1), frames.last_update_start_ns, frames.paced_cost_ns));
+}
+
+/// `schedule` for a frame that is due from `since` on (null: from now).
+fn scheduleFrom(frames: *Frames, since: ?i64) void {
     retireRequests(frames);
     if (!waitsToArm(frames)) return;
     const loop = frames.event_loop orelse return;
     const timers = loop.timerInterface() orelse return;
     refreshIntervalFromPlatform(frames);
     const now = frames.nowNs();
-    // The next refresh moment after the last rendering opportunity: at most
-    // one opportunity per refresh - and, after an update that overran its
-    // frame while the page loads, no sooner than 3 times its cost after its
-    // start (`pacedFrom`).
-    const due = frames.nextRefreshAtOrAfter(pacedFrom(@max(now, frames.last_render_opportunity_ns + 1), frames.last_update_start_ns, frames.paced_cost_ns));
+    const due = dueAfter(frames, since orelse now);
     const wait_ns = due - now;
     const wait_ms: u64 = if (wait_ns <= 0) 0 else @intCast(std.math.divCeil(i64, wait_ns, std.time.ns_per_ms) catch |err| invariant.unexpected(err, @src()));
     const id = timers.setTimeout(wait_ms, frameTimerFired, frames);
@@ -1176,6 +1242,18 @@ fn updateTheRendering(frames: *Frames) void {
         if (html_mod.focus.topLevelDocumentOf(document.document) != document.document) continue;
         html_mod.autofocus.flush(document.document);
     }
+    // From here on, those who wait for a change are told of the ones before,
+    // and one that comes after is looked at when the update is over: the
+    // documents in which somebody waits are watched again
+    // (update_the_rendering.watch).
+    for (documents.items) |document| {
+        if (dispatchState(frames, &token) == null) break;
+        if (document.current()) update_the_rendering.forgetFrames(document.document);
+    }
+    for (documents.items) |document| {
+        if (dispatchState(frames, &token) == null) break;
+        if (document.current()) update_the_rendering.watch(document.document);
+    }
     // 8. The resize steps.
     runOwnerStep(frames, &token, documents.items, .resize, frame);
     // 9. The scroll steps (CSSOM View 13.2). Listeners run script: revalidate.
@@ -1264,13 +1342,6 @@ fn updateTheRendering(frames: *Frames) void {
         if (last_realm) |realm| if (realm.hasEngine()) Context.performMicrotaskCheckpoint(realm);
     }
 
-    // While an observer of the tab waits, what changes from here on asks for
-    // the opportunity that tells it (update_the_rendering.changed).
-    for (documents.items) |document| {
-        if (dispatchState(frames, &token) == null) break;
-        if (document.current()) update_the_rendering.watchObserved(document.document);
-    }
-
     // 15. Let unsafeStyleAndLayoutStartTime be the unsafe shared current time.
     frame.style_and_layout_start_ns = frames.nowNs();
 
@@ -1290,11 +1361,9 @@ fn updateTheRendering(frames: *Frames) void {
         if (!document.current()) continue;
         if (dom_mod.focused_area.get(document.document) == null) continue;
         if (!dom_mod.document_activity.fullyActive(document.document, document.document_generation)) continue;
+        // Still an element: the next change that may unfocus it is noted
+        // (`watch`, above).
         _ = html_mod.focus.focusedAreaOf(document.document);
-        // Still an element: the next mutation that may unfocus it asks for
-        // the next fixup (dom.update_the_rendering's watch).
-        if (!document.current()) continue;
-        if (dom_mod.focused_area.get(document.document) != null) update_the_rendering.watchFocusedArea(document.document);
     }
     // 18. View transitions. 19. Intersection observations.
     runOwnerStep(frames, &token, documents.items, .view_transitions, frame);

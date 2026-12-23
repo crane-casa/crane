@@ -13,9 +13,10 @@
 //! Stated: Blink keeps a list with `change` listeners alive while its
 //! document lives (MediaQueryList::HasPendingActivity); here a list script
 //! no longer references can be collected with its listeners, and reports
-//! nothing after that. A rendering update runs only while animation frame
-//! callbacks are pending (src/browser/Context.zig), so a change is reported
-//! at the next such frame.
+//! nothing after that. What moves the media environment asks for the
+//! rendering update that reports it: the host's change of a window or a media
+//! feature, and for a frame the change of the page around it that gives the
+//! frame another size (dom.update_the_rendering, `watchAround`; GitHub #974).
 //!
 //! Spec: https://drafts.csswg.org/cssom-view/#the-mediaquerylist-interface
 
@@ -92,6 +93,10 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
         // The list still answers `matches`; it reports no change.
         log.warn("MediaQueryList not registered for change events: {}", .{err});
     };
+    // One of a frame's document: the page around the frame is looked at for it from here on, and it was just evaluated by the
+    // size that the frame has there.
+    dom.update_the_rendering.watchAround(document);
+    @import("html").layout_reads.askedForViewport(document);
 }
 
 pub fn deinitOwn(instance: *runtime.Instance) void {
