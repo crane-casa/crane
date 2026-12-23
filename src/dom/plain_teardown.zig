@@ -108,12 +108,15 @@ pub const Level = union(enum) {
     text,
     /// Element's: its name record, its attribute list and its style state go.
     element: ElementFields,
+    /// DocumentFragment's: nothing. A template's contents are not freed so while their template has them: their flags say
+    /// that they are hosted.
+    fragment,
 
     pub const Composed = Plain;
 
     /// `runtime.plainTeardownOf`'s: the teardown of a State chain whose levels declare `levels`,
-    /// base first. Null for a chain that is no node's, for a node that is neither an element nor
-    /// character data, for one with a level that makes a block of its own with the node, and for
+    /// base first. Null for a chain that is no node's, for a node that is none of an element, character
+    /// data and a fragment, for one with a level that makes a block of its own with the node, and for
     /// one with two words `keepsObject` would have to read (no type here has).
     pub fn compose(comptime levels: []const Level, comptime shape: runtime.PlainTeardownShape) ?Plain {
         comptime {
@@ -134,6 +137,7 @@ pub const Level = union(enum) {
                     .node => node_level = i,
                     .text => content = .text,
                     .element => |fields| content = .{ .element = fields },
+                    .fragment => content = .fragment,
                 }
                 const above = i - (node_level orelse continue);
                 if (shape.kept[i] and level != .nothing_until_made) live |= @as(u8, 1) << @intCast(above);
@@ -147,7 +151,7 @@ pub const Level = union(enum) {
                 .content = what,
                 .storage_bytes = SlabAllocator.nodeBytes(shape.size, shape.alignment),
                 .object = if (asked.len == 0) 0 else asked[0] - node_base.offset_in_state,
-                .flags = @bitCast(Flags{ .live = live, .child_facts = if (what == .text) a_leaf else 0, .element = if (what == .text) 0 else uncustomized }),
+                .flags = @bitCast(Flags{ .live = live, .child_facts = if (what == .text) a_leaf else 0, .element = if (what == .element) uncustomized else 0 }),
             };
         }
     }
@@ -178,7 +182,7 @@ pub const Plain = struct {
     /// What the node's flag bytes read, under `flags_mask`.
     flags: u64,
 
-    pub const Content = union(enum) { text, element: ElementFields };
+    pub const Content = union(enum) { text, element: ElementFields, fragment };
 
     /// `instance`'s type's, or null.
     pub inline fn of(instance: *const runtime.Instance) ?*const Plain {
@@ -331,7 +335,7 @@ pub fn isAsMade(node: *const NodeBase) bool {
     const plain = Plain.of(instance) orelse return false;
     const fields = switch (plain.content) {
         .element => |fields| fields,
-        .text => return false,
+        .text, .fragment => return false,
     };
     const made: NodeBase.RcFlags = .{ .creator = true, .foreign = true };
     const flags = flagsOf(node);
@@ -538,7 +542,7 @@ pub const Slice = struct {
         fn of(plain: *const Plain, state_bytes: usize) ?Places {
             const fields = switch (plain.content) {
                 .element => |fields| fields,
-                .text => return null,
+                .text, .fragment => return null,
             };
             return .{
                 .state_bytes = state_bytes,
@@ -608,7 +612,7 @@ pub const Slice = struct {
     inline fn holdsNothing(self: *Slice, node: *const NodeBase, plain: *const Plain) bool {
         const fields = switch (plain.content) {
             .element => |fields| fields,
-            .text => return false,
+            .text, .fragment => return false,
         };
         const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
         const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
@@ -729,6 +733,7 @@ inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.B
             // The words that say so go with the node's storage.
             if (audits) text.reset();
         },
+        .fragment => {},
         .element => |fields| {
             const style: *?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
             if (style.*) |state| {
