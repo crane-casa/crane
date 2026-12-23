@@ -202,8 +202,8 @@ const Active = struct {
     /// Each connected shadow tree's that has any.
     scopes: std.ArrayList(Scope) = .empty,
     /// Whether an author sheet here styles ::before, ::after or ::marker
-    /// (generatedPseudoRules); null until first asked.
-    generated_pseudo_rules: ?bool = null,
+    /// (generatedPseudoRules).
+    generated_pseudo_rules: Asked = .unknown,
     /// Whether another size of the viewport may choose other rules
     /// (viewportRules).
     viewport_rules: Asked = .unknown,
@@ -8345,11 +8345,11 @@ fn generatedPseudoRules(node: *NodeBase) bool {
     const document = instanceOf(root) orelse return false;
     const engine = hooks.engineOf(document) orelse return false;
     const active = if (engine.active) |*a| a else return false;
-    if (active.generated_pseudo_rules) |known| return known;
+    if (active.generated_pseudo_rules.answer()) |known| return known;
     const found = sheetsStyleGenerated(active.sheets.items) or for (active.scopes.items) |*scope| {
         if (sheetsStyleGenerated(scope.sheets.items)) break true;
     } else false;
-    active.generated_pseudo_rules = found;
+    active.generated_pseudo_rules = .of(found);
     return found;
 }
 
