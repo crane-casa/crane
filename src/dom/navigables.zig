@@ -39,6 +39,7 @@ const document_fetches = @import("document_fetches.zig");
 const window_documents = @import("window_documents.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const tree_helpers = @import("tree_helpers.zig");
+const refcount = @import("refcount.zig");
 const fire_event = @import("fire_event.zig");
 const webidl = @import("webidl");
 const dictionaries = @import("dictionaries");
@@ -867,7 +868,21 @@ pub fn childNavigablesOf(document: *runtime.Instance, allocator: std.mem.Allocat
     const navigable = @import("browser_state.zig").browsingContextOf(window) orelse return out;
     if (navigable.children.items.len == 0) return out;
     const root = instance_bridge.getNodeBase(document) orelse return out;
-    collectContainers(navigable, root, &out, allocator, 0);
+    // One loop over the links, whatever the depth, until every child
+    // navigable is found. The walk this replaced called itself for each child
+    // and stopped at 512 levels: a frame nested deeper was not found when the
+    // back/forward cache read its document's frames (GitHub #796).
+    var at = refcount.nextInTree(root, root);
+    while (at) |node| : (at = refcount.nextInTree(root, node)) {
+        if (node.node_type != 1 or !isContainerName(node.nodeName())) continue;
+        const ptr = instance_bridge.getInstance(node) orelse continue;
+        for (navigable.children.items) |bc| {
+            if (bc.container != ptr) continue;
+            out.append(allocator, .{ .container = @ptrCast(@alignCast(ptr)), .browsing_context = bc }) catch return out;
+            break;
+        }
+        if (out.items.len == navigable.children.items.len) break;
+    }
     return out;
 }
 
@@ -928,11 +943,7 @@ fn containsChild(navigable: *BrowsingContext, child: *BrowsingContext) bool {
 /// parent is null, so its tree's root is the shadow root itself).
 fn inDocumentTree(node: *NodeBase, root: *NodeBase) bool {
     var at = node;
-    var depth: usize = 0;
-    while (at.parent_node) |parent| : (depth += 1) {
-        if (depth > 4096) return false;
-        at = parent;
-    }
+    while (at.parent_node) |parent| at = parent;
     return at == root;
 }
 
@@ -972,24 +983,6 @@ pub fn childNavigablesInAllTreesOf(document: *runtime.Instance, allocator: std.m
         if (out.items.len == children) break;
     }
     return out;
-}
-
-fn collectContainers(navigable: *BrowsingContext, node: *NodeBase, out: *std.ArrayListUnmanaged(ChildNavigable), allocator: std.mem.Allocator, depth: usize) void {
-    if (depth > 512) return;
-    var child_walk = node.children();
-    while (child_walk.next()) |child| {
-        if (child.node_type == 1 and isContainerName(child.nodeName())) {
-            if (instance_bridge.getInstance(child)) |ptr| {
-                for (navigable.children.items) |bc| {
-                    if (bc.container == ptr) {
-                        out.append(allocator, .{ .container = @ptrCast(@alignCast(ptr)), .browsing_context = bc }) catch return;
-                        break;
-                    }
-                }
-            }
-        }
-        collectContainers(navigable, child, out, allocator, depth + 1);
-    }
 }
 
 /// A document of `inclusiveDescendantDocuments`.

@@ -8,6 +8,7 @@ pub const ValidationState = enum { inapplicable, valid, invalid };
 const core = @import("html_core");
 const node_holds = @import("node_holds.zig");
 const instance_bridge = @import("instance_bridge.zig");
+const invariant = @import("invariant");
 const Hook = @import("hook.zig").Hook;
 
 pub const State = core.custom_element_reaction.State;
@@ -19,35 +20,104 @@ fn realmIsLive(realm: runtime.Context) bool {
     return realm.hasEngine();
 }
 const Returns = core.custom_element_returns.PendingReturns(runtime.Context, engine.Owned);
-pub const AgentState = core.custom_element_agent.AgentState(*runtime.Instance, runtime.Context, Reaction, engine.Owned, ElementHold, Returns, realmIsLive);
+pub const AgentState = core.custom_element_agent.AgentState(*runtime.Instance, runtime.Context, Reaction, engine.Owned, QueuedElement, Waiting, Returns, realmIsLive);
 
-/// An element a custom element reaction record, or the upgrade constructing
-/// it, holds for script: refcount design 2.4's GCReachableRef in shadow mode
-/// (lane refcount5, step 5e). A strong root on the element's wrapper - made
-/// by engine.retainValue, which wraps an element script never saw: the
-/// shadow-mode net, since until counts decide a tree with no wrapper is
-/// freed with its collected root - and one counted reference
-/// (node_holds.CountedRef). WebKit keeps a queued element with
-/// `Vector<Ref<Element>, 4> m_elements` (CustomElementQueue, dom/
+/// What a custom element reaction record holds of its element: one counted
+/// reference (node_holds.CountedRef), which keeps the node. Its wrapper - a
+/// custom element's is the object its class made, and no other could take its
+/// place - and those of its trees a collection keeps while the record is there,
+/// by asking the agent what waits (`Waiting`). WebKit keeps a queued element
+/// with `Vector<Ref<Element>, 4> m_elements` (CustomElementQueue, dom/
 /// CustomElementReactionQueue.h) and its wrapper through
 /// isInCustomElementReactionQueue, which JSNodeOwner::isReachableFromOpaqueRoots
-/// reads for a disconnected node (bindings/js/JSNodeCustom.cpp); an upgrading
-/// one with JSCustomElementInterface's `Vector<RefPtr<Element>, 1>
-/// m_constructionStack`.
+/// reads for a disconnected node (bindings/js/JSNodeCustom.cpp); Blink's
+/// collector traces the reaction stack (CustomElementReactionStack::Trace). A
+/// handle of the wrapper's own, made and freed for each queued element, was 900
+/// instructions of the reaction (lane ins653).
 ///
-/// Chainless and copied by value: every holder lets go before anything can
-/// free its element - a record at its agent's quiescence, its cancellation
+/// Chainless and copied by value: every record lets go before anything can
+/// free its element - at its agent's quiescence, its cancellation
 /// (Element.deinitOwn, before Node.deinit frees the NodeBase), its realm's
 /// end (clearRealm runs before the realm's instances are destroyed) or the
-/// agent's (releasePending, before its engine goes); an upgrade at its own
-/// return - and CountedRef forgets a node whose teardown began.
+/// agent's (releasePending, before its engine goes) - and CountedRef forgets a
+/// node whose teardown began.
+pub const QueuedElement = struct {
+    counted: node_holds.CountedRef = .{},
+    element: *runtime.Instance,
+
+    /// Runs no script (AgentState.enqueue's `acquire` contract).
+    pub fn take(element: *runtime.Instance) QueuedElement {
+        var held: QueuedElement = .{ .element = element };
+        held.counted.take(element, instance_bridge.getNodeBase(@ptrCast(element)));
+        return held;
+    }
+
+    /// Let go, exactly once.
+    pub fn release(self: QueuedElement) void {
+        var counted = self.counted;
+        counted.release(self.element);
+    }
+};
+
+/// What a collection has to know of an agent's queued reactions, while there
+/// are any: a stack root (runtime.gc.StackRoot), on the agent's queue from the
+/// first record to the last one's end. It keeps the wrapper of each queued
+/// element, with its trees', and the functions of each waiting reaction's
+/// definition, whose registry may have no other keeper left. A node whose
+/// wrapper script never changed is not kept in a scavenge, and needs none: the
+/// next read makes it one.
+pub const Waiting = struct {
+    /// Set by `begin`: what only holds an agent's state - html_core's own tests, with no engine - names no tracer.
+    root: runtime.gc.StackRoot = undefined,
+    queue: ?*runtime.gc.DeferredTeardown = null,
+
+    /// An agent with no queue (an engine-less test's) has no collector to ask.
+    pub fn begin(self: *Waiting, element: *runtime.Instance) void {
+        invariant.assert(self.queue == null, @src());
+        const queue = @import("refcount_teardown.zig").queueOf(element) orelse return;
+        self.root = .{ .trace = trace };
+        queue.pushStackRoot(&self.root);
+        self.queue = queue;
+    }
+
+    pub fn end(self: *Waiting) void {
+        const queue = self.queue orelse return;
+        queue.removeStackRoot(&self.root);
+        self.queue = null;
+    }
+
+    /// In a collection's atomic pause: read-only, no allocation, no lock.
+    fn trace(root: *runtime.gc.StackRoot, tracer: *engine.Tracer) void {
+        const self: *Waiting = @fieldParentPtr("root", root);
+        const state: *AgentState = @alignCast(@fieldParentPtr("waiting", self));
+        var current = state.records;
+        while (current) |record| : (current = record.next) {
+            if (record.cancelled) continue;
+            if (record.root) |held| if (held.counted.base) |node| @import("wrapper_tracing.zig").traceHeld(node, tracer);
+            record.reactions.forEach(tracer, traceReaction);
+        }
+    }
+
+    fn traceReaction(tracer: *engine.Tracer, reaction: *const Reaction) void {
+        reaction.definition.trace(tracer);
+    }
+};
+
+/// An element an upgrade constructs, held for script across the construction:
+/// refcount design 2.4's GCReachableRef in shadow mode (lane refcount5, step
+/// 5e). A strong root on the element's wrapper - made by engine.retainValue,
+/// which wraps an element script never saw - and one counted reference
+/// (node_holds.CountedRef), as WebKit's JSCustomElementInterface keeps the
+/// element: `Vector<RefPtr<Element>, 1> m_constructionStack`.
+///
+/// Chainless and copied by value: the upgrade lets go at its own return.
 pub const ElementHold = struct {
     root: engine.Owned,
     counted: node_holds.CountedRef = .{},
     element: *runtime.Instance,
 
     /// Root `element`'s wrapper and take a counted reference. Runs no
-    /// script (AgentState.enqueue's `acquire` contract).
+    /// script.
     pub fn take(element: *runtime.Instance) !ElementHold {
         const root = try engine.retainValue(element.ctx, .{ .instance = element });
         var held: ElementHold = .{ .root = root, .element = element };

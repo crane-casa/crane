@@ -18,6 +18,7 @@ const ffi = @import("ffi.zig");
 const support = @import("protocol_support.zig");
 const conversions = @import("conversions.zig");
 const interface = @import("interface.zig");
+const held_objects = @import("held_objects.zig");
 const realm_entry = @import("realm_entry.zig");
 const value_operations = @import("value_operations.zig");
 const protocol_agents = @import("protocol_agents.zig");
@@ -427,7 +428,9 @@ pub fn objectKind(realm: Context, value: JSValue) engine.ObjectKind {
     // internal slot - the predicate Error.isError reads for an API wrapper.
     if (conversions.platformObjectOf(handle)) |instance| {
         if (conversions.isDOMExceptionInstance(instance)) return .@"error";
+        return .other;
     }
+    if (held_objects.isHeld(entered.isolate, handle)) return .platform_object;
     return .other;
 }
 

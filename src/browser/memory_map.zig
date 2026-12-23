@@ -86,8 +86,8 @@ pub fn collect(scope: *runtime.BrowserScope, allocator: std.mem.Allocator) !Repo
             if (!gop.found_existing) {
                 gop.value_ptr.* = .{ .name = name };
             }
-            const state_b = runtime.ArenaAllocator.heldBytes(runtime.SlabAllocator.stateBlockBytes(instance.vtable), instance.vtable.state_align);
             const slot_b = runtime.SlabAllocator.slot_bytes;
+            const state_b = runtime.SlabAllocator.heldBytes(instance.vtable) - slot_b;
             const sat_b = satelliteBytesOf(instance);
 
             gop.value_ptr.count += 1;

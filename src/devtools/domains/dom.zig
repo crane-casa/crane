@@ -447,16 +447,23 @@ pub fn getOuterHTML(session: *PageSession, params: D.getOuterHTML.Params, reply:
     reply.ok(.{ .outerHTML = markup.asSlice() });
 }
 
-/// Every shadow root in `node`'s subtree, closed ones too, in tree order.
-fn collectShadowRoots(allocator: Allocator, node: *runtime.Instance, roots: *std.ArrayListUnmanaged(*runtime.Instance)) !void {
-    if (node.implements(interfaces.Element.State)) {
+/// Every shadow root in `top`'s subtree, closed ones too, in tree order. A
+/// loop over a list of the nodes still to visit, the next one last: the
+/// subtree is as deep as the page's script made it (GitHub #796).
+fn collectShadowRoots(allocator: Allocator, top: *runtime.Instance, roots: *std.ArrayListUnmanaged(*runtime.Instance)) !void {
+    var pending: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
+    defer pending.deinit(allocator);
+    try pending.append(allocator, top);
+    while (pending.pop()) |node| {
+        var child = interfaces.Node.get_lastChild(try @import("dom").template_contents.insertionTarget(node)) catch null;
+        while (child) |c| : (child = interfaces.Node.get_previousSibling(c) catch null) try pending.append(allocator, c);
+        if (!node.implements(interfaces.Element.State)) continue;
+        // A host's shadow tree comes before its children.
         if (@import("dom").shadow_hosts.rootForHost(node)) |root| {
             try roots.append(allocator, root);
-            try collectShadowRoots(allocator, root, roots);
+            try pending.append(allocator, root);
         }
     }
-    var child = interfaces.Node.get_firstChild(try @import("dom").template_contents.insertionTarget(node)) catch null;
-    while (child) |c| : (child = interfaces.Node.get_nextSibling(c) catch null) try collectShadowRoots(allocator, c, roots);
 }
 
 /// The bound node `node_id`, which must be a container (an element, a
@@ -588,7 +595,13 @@ pub fn getFlattenedDocument(session: *PageSession, params: D.getFlattenedDocumen
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var nodes: std.ArrayListUnmanaged(D.Node) = .empty;
-    const root = try buildNode(session, arena, document, depth, params.pierce orelse false, .{ .bindings = &map.document, .flatten = &nodes });
+    var deeper: std.ArrayListUnmanaged(Deeper) = .empty;
+    const build: Build = .{ .bindings = &map.document, .flatten = .{ .nodes = &nodes, .deeper = &deeper } };
+    const root = try buildNode(session, arena, document, depth, params.pierce orelse false, build);
+    // The list is flat, so it has every node however deep the tree is: what
+    // lies `max_nesting` under a node begun is built after it.
+    var at: usize = 0;
+    while (at < deeper.items.len) : (at += 1) _ = try buildChildren(session, arena, deeper.items[at].container, deeper.items[at].depth, params.pierce orelse false, build);
     try nodes.append(arena, root);
     reply.ok(.{ .nodes = nodes.items });
 }
@@ -1441,30 +1454,38 @@ fn shadowRootOf(node: *runtime.Instance) ?*runtime.Instance {
 /// unrelated shadow hosts pending.
 fn collectFlushedShadowRoots(
     allocator: Allocator,
-    slot: *runtime.Instance,
+    first: *runtime.Instance,
     flatten: bool,
     roots: *std.ArrayListUnmanaged(*runtime.Instance),
 ) void {
-    const root = shadowRootOf(slot) orelse return;
-    for (roots.items) |seen| if (seen == root) return;
-    roots.append(allocator, root) catch return;
-    if (!flatten) return;
-    const base = dom.instance_bridge.getNodeBase(slot) orelse return;
-    const state = dom.slot_helpers.slotState(base) orelse return;
-    if (state.hasAssignedNodes()) {
-        for (state.assigned_nodes.items) |ref| {
-            const assigned = ref.get() orelse continue;
-            if (dom.slot_helpers.slotState(assigned) == null) continue;
-            const child_slot = assigned.registeredInstance() orelse continue;
-            collectFlushedShadowRoots(allocator, child_slot, true, roots);
+    // The slots still to look at, the next one last (GitHub #796: a slot's
+    // nodes are slots again as often as the page's script likes).
+    var slots: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
+    defer slots.deinit(allocator);
+    slots.append(allocator, first) catch return;
+    next: while (slots.pop()) |slot| {
+        const root = shadowRootOf(slot) orelse continue;
+        for (roots.items) |seen| if (seen == root) continue :next;
+        roots.append(allocator, root) catch return;
+        if (!flatten) return;
+        const base = dom.instance_bridge.getNodeBase(slot) orelse continue;
+        const state = dom.slot_helpers.slotState(base) orelse continue;
+        const before = slots.items.len;
+        if (state.hasAssignedNodes()) {
+            for (state.assigned_nodes.items) |ref| {
+                const assigned = ref.get() orelse continue;
+                if (dom.slot_helpers.slotState(assigned) == null) continue;
+                slots.append(allocator, assigned.registeredInstance() orelse continue) catch return;
+            }
+        } else {
+            var child = interfaces.Node.get_firstChild(slot) catch null;
+            while (child) |c| : (child = interfaces.Node.get_nextSibling(c) catch null) {
+                const child_base = dom.instance_bridge.getNodeBase(c) orelse continue;
+                if (dom.slot_helpers.slotState(child_base) == null) continue;
+                slots.append(allocator, c) catch return;
+            }
         }
-    } else {
-        var child = interfaces.Node.get_firstChild(slot) catch null;
-        while (child) |c| : (child = interfaces.Node.get_nextSibling(c) catch null) {
-            const child_base = dom.instance_bridge.getNodeBase(c) orelse continue;
-            if (dom.slot_helpers.slotState(child_base) == null) continue;
-            collectFlushedShadowRoots(allocator, c, true, roots);
-        }
+        std.mem.reverse(*runtime.Instance, slots.items[before..]);
     }
 }
 
@@ -1830,6 +1851,21 @@ fn innerParent(session: *PageSession, node: *runtime.Instance) ?*runtime.Instanc
 /// their children further down - in the map the node is bound in (the
 /// document's, or a detached tree's: id_to_nodes_map_).
 fn pushChildNodes(session: *PageSession, node_id: i64, depth: i64, pierce: bool) !void {
+    // The nodes whose children are still to push, the next one last: a client
+    // that has a deep tree in part asks for the rest of it here, and Blink's
+    // call for each child is a frame a level (GitHub #796).
+    var pending: std.ArrayListUnmanaged(Push) = .empty;
+    defer pending.deinit(session.allocator);
+    try pending.append(session.allocator, .{ .id = node_id, .depth = depth });
+    while (pending.pop()) |next| try pushChildNodesOf(session, next, pierce, &pending);
+}
+
+const Push = struct { id: i64, depth: i64 };
+
+/// `pushChildNodes` for one node; the children it goes on to join `pending`.
+fn pushChildNodesOf(session: *PageSession, push: Push, pierce: bool, pending: *std.ArrayListUnmanaged(Push)) !void {
+    const node_id = push.id;
+    const depth = push.depth;
     const map = session.states.DOM.map orelse return;
     const node = map.nodeOf(node_id) orelse return;
     const node_type = interfaces.Node.get_nodeType(node) catch 0;
@@ -1837,11 +1873,13 @@ fn pushChildNodes(session: *PageSession, node_id: i64, depth: i64, pierce: bool)
     const bindings = map.bindingsOf(node_id) orelse return;
     if (map.childrenRequested(node_id)) {
         if (depth <= 1) return;
+        const before = pending.items.len;
         var child = innerFirstChild(session, node);
         while (child) |c| : (child = innerNextSibling(session, c)) {
             const child_id = bindings.idOf(c);
-            if (child_id != 0) try pushChildNodes(session, child_id, depth - 1, pierce);
+            if (child_id != 0) try pending.append(session.allocator, .{ .id = child_id, .depth = depth - 1 });
         }
+        std.mem.reverse(Push, pending.items[before..]);
         return;
     }
     var arena_state = std.heap.ArenaAllocator.init(session.allocator);
@@ -1906,7 +1944,9 @@ fn pushNodePath(session: *PageSession, node: *runtime.Instance) !i64 {
 /// node built under the root (flatten_result).
 const Build = struct {
     bindings: ?*Bindings = null,
-    flatten: ?*std.ArrayListUnmanaged(D.Node) = null,
+    flatten: ?struct { nodes: *std.ArrayListUnmanaged(D.Node), deeper: *std.ArrayListUnmanaged(Deeper) } = null,
+    /// How many nodes this one is built in (`max_nesting`).
+    nesting: u32 = 0,
     /// The node was just inserted: Blink's style recalc has not made its
     /// pseudo-elements yet, so it is built with none (the next rendering
     /// update adds them: pseudoElementAdded). Not passed to what is built
@@ -1919,6 +1959,25 @@ const Build = struct {
     /// update). Not passed to what is built under it.
     no_assigned_slot: bool = false,
 };
+
+/// How deep one answer nests nodes in nodes: the HTML parser's own bound and
+/// room for a document, a fragment and a text around it, so that every page
+/// made of markup is described to the depth the client asked for. Only script
+/// makes a deeper tree. Of it, a node this deep in the answer comes as one past
+/// the depth asked for does - its childNodeCount, and no children - and the
+/// client asks for the rest with DOM.requestChildNodes; getFlattenedDocument's
+/// flat list has it all (GitHub #796).
+///
+/// Blink builds the answer with frames for each level and no bound of its own;
+/// its message writer then fails the whole answer past 300 values in one
+/// another, two for each level of the tree ("CBOR: stack limit exceeded":
+/// third_party/inspector_protocol/crdtp/cbor.cc, kStackLimit). A part of the
+/// tree and the way to the rest is more use to a client than an error.
+const max_nesting = @import("html").TreeBuilder.max_dom_tree_depth + 8;
+
+/// getFlattenedDocument: a container whose children are built once the node
+/// begun is, `max_nesting` above it.
+const Deeper = struct { container: *runtime.Instance, depth: i64 };
 
 /// The pseudo-elements CDP's DOM.Node lists, in ForEachSupportedPseudo's
 /// order (inspector_dom_agent.cc): each with its key kind (NodeIds.
@@ -1990,8 +2049,10 @@ fn buildPseudoNode(session: *PageSession, element: *runtime.Instance, pseudo: Ps
 /// Blink's BuildObjectForNode. With `build.bindings` the node and what is
 /// built under it are bound (pushed to the client); without one a node's id
 /// is the one the client has, if any.
-fn buildNode(session: *PageSession, arena: Allocator, node: *runtime.Instance, depth_in: i64, pierce: bool, build: Build) Allocator.Error!D.Node {
+fn buildNode(session: *PageSession, arena: Allocator, node: *runtime.Instance, depth_in: i64, pierce: bool, asked: Build) Allocator.Error!D.Node {
     var depth = depth_in;
+    var build = asked;
+    build.nesting += 1;
     const ids = nodeIds(session) orelse return error.OutOfMemory;
     const map = session.states.DOM.map;
     const node_id: i64 = if (build.bindings) |b| try map.?.bindIn(b, node) else if (map) |m| m.boundId(node) else 0;
@@ -2135,9 +2196,18 @@ fn buildNode(session: *PageSession, arena: Allocator, node: *runtime.Instance, d
         var under = build;
         under.no_pseudos = false;
         under.no_assigned_slot = false;
-        const children = try buildChildren(session, arena, node, depth, pierce, under);
-        // "Push children along with shadow in any case."
-        if (children.len != 0 or depth != 0) described.children = children;
+        if (depth != 0 and build.nesting > max_nesting) {
+            // Left for the client to ask for, or for the flat list to take
+            // once the node begun is done.
+            if (build.flatten) |flat| {
+                try flat.deeper.append(arena, .{ .container = node, .depth = depth });
+                described.children = &.{};
+            }
+        } else {
+            const children = try buildChildren(session, arena, node, depth, pierce, under);
+            // "Push children along with shadow in any case."
+            if (children.len != 0 or depth != 0) described.children = children;
+        }
     }
     return described;
 }
@@ -2157,7 +2227,7 @@ fn buildChildren(session: *PageSession, arena: Allocator, container: *runtime.In
                 var child_node = try buildNode(session, arena, only, 0, pierce, build);
                 const parent_id = try map.?.bindIn(bindings, container);
                 child_node.parentId = parent_id;
-                if (build.flatten) |flat| try flat.append(arena, child_node) else try children.append(arena, child_node);
+                if (build.flatten) |flat| try flat.nodes.append(arena, child_node) else try children.append(arena, child_node);
                 try map.?.markChildrenRequested(parent_id);
             }
         }
@@ -2170,7 +2240,7 @@ fn buildChildren(session: *PageSession, arena: Allocator, container: *runtime.In
     while (child) |c| : (child = innerNextSibling(session, c)) {
         var child_node = try buildNode(session, arena, c, depth - 1, pierce, build);
         child_node.parentId = parent_id;
-        if (build.flatten) |flat| try flat.append(arena, child_node) else try children.append(arena, child_node);
+        if (build.flatten) |flat| try flat.nodes.append(arena, child_node) else try children.append(arena, child_node);
     }
     return children.items;
 }

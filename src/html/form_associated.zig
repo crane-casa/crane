@@ -3,7 +3,7 @@
 //! elements through their interfaces and the dom hooks; it keeps no state.
 //!
 //!   * tree order and element tests
-//!   * the form owner (§ 4.10.18.3)
+//!   * the form owner (§ 4.10.18.3), and what a form holds (forms/held_elements.zig)
 //!   * disabled form controls (§ 4.10.19.5)
 //!   * buttons and submit buttons (§ 4.10.6, § 4.10.5.1.18-19)
 //!   * labelable elements and a label's labeled control (§ 4.10.4)
@@ -38,6 +38,13 @@ const engine = @import("engine");
 const log = std.log.scoped(.forms);
 
 const Instance = runtime.Instance;
+const NodeBase = @import("dom").NodeBase;
+const parser_form_owners = @import("dom").parser_form_owners;
+const held_elements = @import("forms/held_elements.zig");
+pub const Held = held_elements.Held;
+pub const heldBy = held_elements.heldBy;
+pub const heldByAsking = held_elements.heldByAsking;
+pub const ownedAs = held_elements.ownedAs;
 
 // ============================================================================
 // Tree order and element tests
@@ -169,7 +176,8 @@ pub fn firstElementWithId(root: *Instance, id: []const u8) ?*Instance {
 /// 5. Otherwise, if element has an ancestor form element, then associate
 ///    element with the nearest such ancestor form element.
 pub fn formOwner(element: *Instance) ?*Instance {
-    return resolveFormOwner(element, false);
+    const owner = resolveFormOwner(@import("dom").instance_bridge.getNodeBase(element) orelse return null, false) orelse return null;
+    return owner.instance();
 }
 
 /// Reset the owner of a target already validated as listed. In particular,
@@ -177,28 +185,36 @@ pub fn formOwner(element: *Instance) ?*Instance {
 /// 12 sets its state to custom, so isListed cannot establish that fact yet.
 /// The caller must validate the target's form-associated definition first.
 pub fn formOwnerForListedElement(element: *Instance) ?*Instance {
-    return resolveFormOwner(element, true);
+    const owner = resolveFormOwner(@import("dom").instance_bridge.getNodeBase(element) orelse return null, true) orelse return null;
+    return owner.instance();
 }
 
-fn resolveFormOwner(element: *Instance, comptime known_listed: bool) ?*Instance {
+fn resolveFormOwner(element: *const NodeBase, comptime known_listed: bool) ?*const NodeBase {
     if (parserFormOwner(element)) |form| return form;
-    const connected = interfaces.Node.get_isConnected(element) catch false;
-    if (connected and hasAttribute(element, "form")) {
+    if (element.is_connected) if (formAttribute(element)) |id| {
         // HTML "reset the form owner", step 4: only listed elements use
         // this attribute. An img falls through to its nearest ancestor form
         // (step 5); elements without the attribute take the existing path.
-        if (known_listed or isListed(element)) {
-            var value = (interfaces.Element.call_getAttribute(element, runtime.DOMString.initInterned("form")) catch null) orelse return null;
-            defer value.deinit(element.ctx.allocator);
-            const found = firstElementWithId(rootOf(element), value.asSlice()) orelse return null;
-            return if (isForm(found)) found else null;
+        if (known_listed or isListed(element.instance())) {
+            const found = firstElementWithId(rootOf(element.instance()), id) orelse return null;
+            return if (isForm(found)) @import("dom").instance_bridge.getNodeBase(found) else null;
         }
-    }
-    var ancestor = parentOf(element);
-    while (ancestor) |a| : (ancestor = parentOf(a)) {
-        if (isForm(a)) return a;
+    };
+    var ancestor = element.parent_node;
+    while (ancestor) |a| : (ancestor = a.parent_node) {
+        if (a.node_type == NodeBase.ELEMENT_NODE and a.instance().vtable == &interfaces.HTMLFormElement.vtable) return a;
     }
     return null;
+}
+
+/// `element`'s form attribute, borrowed from it.
+inline fn formAttribute(element: *const NodeBase) ?[]const u8 {
+    const data = @import("dom").element_data.ofNode(element) orelse return null;
+    return data.valueAt(data.indexOfLocal("form") orelse return null);
+}
+
+fn nodeOf(instance: *const Instance) *NodeBase {
+    return @import("dom").node_base.ofState(instance.state);
 }
 
 /// The nearest inclusive ancestor of `node` that is a form element.
@@ -234,6 +250,8 @@ pub fn parserAssociate(element: *Instance, form: *Instance, intended_parent: *In
     if (rootOf(intended_parent) != rootOf(form)) return;
     if (nearestFormInclusive(intended_parent) == form) return;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
+    // The form holds an element that is not below it.
+    nodeOf(form).child_facts.of_type.holds_outside = true;
     try @import("dom").document_internals.addParserFormAssociation(document, .{
         .control = element,
         .control_generation = runtime.SlabAllocator.generationOf(element),
@@ -249,44 +267,25 @@ pub fn parserAssociate(element: *Instance, form: *Instance, intended_parent: *In
 
 /// The form the parser associated `element` with, while that association
 /// stands: both still the instances it was made on, and in one tree (a
-/// removal that separates them drops it; this check is the net).
-fn parserFormOwner(element: *Instance) ?*Instance {
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return null;
-    const list = @import("dom").document_internals.parserFormAssociations(document) orelse return null;
-    if (list.items.len == 0) return null;
-    for (list.items) |entry| {
-        if (entry.control != element) continue;
-        if (runtime.SlabAllocator.generationOf(entry.control) != entry.control_generation) continue;
-        if (runtime.SlabAllocator.generationOf(entry.form) != entry.form_generation) continue;
-        if (rootOf(element) != rootOf(entry.form)) continue;
-        return entry.form;
-    }
-    return null;
+/// removal that separates them ends it; this check is the net).
+fn parserFormOwner(element: *const NodeBase) ?*const NodeBase {
+    const associations = parser_form_owners.of(element) orelse return null;
+    const form = nodeOf(associations.formOf(element.instance()) orelse return null);
+    return if (parser_form_owners.topOf(form) == parser_form_owners.topOf(element)) form else null;
 }
 
 /// "Reset the form owner" for parser associations, after `node` was
-/// inserted, removed or moved: drop each association of `node`'s document
+/// inserted, removed or moved: end each association of `node`'s document
 /// whose control and form no longer share a tree (a removed control, HTML
 /// removing steps step 4; a removed form, Blink's and WebKit's - see the
-/// module comment), or whose instances are gone. Insertion keeps them: the
-/// parser inserted flag is set. Nothing to do, and one length check, when
-/// the document has none.
+/// module comment). Insertion keeps them: the parser inserted flag is set.
+/// Nothing to do, and one length check, when the document has none.
 pub fn parserAssociationsAfterMutation(node: *Instance, new_parent: ?*Instance) void {
     if (new_parent != null) return;
-    const document = (interfaces.Node.get_ownerDocument(node) catch null) orelse return;
-    const list = @import("dom").document_internals.parserFormAssociations(document) orelse return;
-    if (list.items.len == 0) return;
-    var index: usize = 0;
-    while (index < list.items.len) {
-        const entry = list.items[index];
-        const live = runtime.SlabAllocator.generationOf(entry.control) == entry.control_generation and
-            runtime.SlabAllocator.generationOf(entry.form) == entry.form_generation;
-        if (live and rootOf(entry.control) == rootOf(entry.form)) {
-            index += 1;
-            continue;
-        }
-        _ = list.swapRemove(index);
-    }
+    const root = nodeOf(node);
+    if (root.node_type != NodeBase.ELEMENT_NODE) return;
+    const associations = parser_form_owners.of(root) orelse return;
+    associations.part(root);
 }
 
 /// "When a listed form-associated element's form attribute is set, changed,
@@ -297,12 +296,8 @@ pub fn parserAssociationAttributeChanged(element: *Instance, local_name: []const
     // HTML's reset trigger applies only to listed form-associated elements;
     // an img's otherwise inert form attribute must preserve its parser owner.
     if (!isListed(element)) return;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    const list = @import("dom").document_internals.parserFormAssociations(document) orelse return;
-    var index: usize = 0;
-    while (index < list.items.len) {
-        if (list.items[index].control == element) _ = list.swapRemove(index) else index += 1;
-    }
+    const associations = parser_form_owners.of(nodeOf(element)) orelse return;
+    associations.end(element);
 }
 
 // ============================================================================
@@ -384,6 +379,15 @@ pub fn inputType(input: *Instance, buffer: []u8) []const u8 {
     return buffer[0..n];
 }
 
+/// Whether `element` is an input element in the Image Button state, its
+/// type attribute read where it is.
+pub fn isImageButton(element: *Instance) bool {
+    if (!isInput(element)) return false;
+    const data = @import("dom").element_data.of(element) orelse return false;
+    const index = data.indexOfLocal("type") orelse return false;
+    return std.ascii.eqlIgnoreCase(data.valueAt(index) orelse "", "image");
+}
+
 /// A button element "is a submit button" when its type attribute is in the
 /// Submit Button state, or in the Auto state with neither a command nor a
 /// commandfor attribute and a parent that is not a select element; an input
@@ -447,13 +451,15 @@ pub fn customDisabledState(element: *Instance) ?bool {
 /// HTML 4.16.3 :valid/:invalid read constraints without firing invalid events.
 pub fn validationState(element: *Instance) @import("dom").custom_elements.ValidationState {
     const fieldset = element.stateAs(interfaces.HTMLFieldSetElement.State) != null;
-    const form = isForm(element);
-    if (!fieldset and !form) return controlValidationState(element);
-    const root = if (form) rootOf(element) else element;
-    var next: ?*Instance = if (form) root else interfaces.Node.get_firstChild(root) catch null;
-    while (next) |control| : (next = nextInTree(control, root, false)) {
+    if (isForm(element)) {
+        var held = heldBy(element);
+        while (held.next()) |control| if (controlValidationState(control) == .invalid) return .invalid;
+        return .valid;
+    }
+    if (!fieldset) return controlValidationState(element);
+    var next: ?*Instance = interfaces.Node.get_firstChild(element) catch null;
+    while (next) |control| : (next = nextInTree(control, element, false)) {
         if (!isElement(control)) continue;
-        if (form and formOwner(control) != element) continue;
         if (controlValidationState(control) == .invalid) return .invalid;
     }
     return .valid;
@@ -510,16 +516,29 @@ pub fn labeledControl(label: *Instance) ?*Instance {
     return null;
 }
 
+const LabelName = struct {
+    pub fn matches(_: *const LabelName, name: *const @import("dom").element_name.ElementName) bool {
+        return name.is(.html, "label");
+    }
+};
+
 /// The label elements in `element`'s tree whose labeled control is
 /// `element`, in tree order. The list is the caller's.
 pub fn labelsOf(allocator: std.mem.Allocator, element: *Instance) ![]*Instance {
+    const dom = @import("dom");
     var out: std.ArrayListUnmanaged(*Instance) = .empty;
     errdefer out.deinit(allocator);
-    const root = rootOf(element);
-    var node: ?*Instance = root;
-    while (node) |n| : (node = nextInTree(n, root, false)) {
-        if (n.stateAs(interfaces.HTMLLabelElement.State) == null) continue;
-        if (labeledControl(n) == element) try out.append(allocator, n);
+    const root = dom.instance_bridge.getNodeBase(rootOf(element)) orelse return &.{};
+    // Of most elements a word is read, the address of their name.
+    const reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(element)) orelse return &.{};
+    const wanted: LabelName = .{};
+    var names: dom.descendant_elements.Judged(LabelName) = .{ .filter = &wanted };
+    // The root is an element in a tree that is in no document.
+    var at = if (root.node_type == NodeBase.ELEMENT_NODE) root else dom.descendant_elements.elementAfter(root, root);
+    while (at) |node| : (at = dom.descendant_elements.elementAfter(node, root)) {
+        if (!names.passes(reader.viewOf(node).name)) continue;
+        const label = node.instance();
+        if (labeledControl(label) == element) try out.append(allocator, label);
     }
     return out.toOwnedSlice(allocator);
 }
@@ -560,65 +579,71 @@ pub fn isAutoDirectionalityFormAssociated(element: *Instance) bool {
     return false;
 }
 
-/// "The directionality" of `element`.
+/// "The directionality" of `element`: one loop up its ancestors, whatever their number (the walk stopped at 8,192, GitHub
+/// #796). The auto directionality of an element with a slot under it is the directionality of that slot's host, so it goes
+/// on from there.
 pub fn directionality(element: *Instance) Direction {
-    // A bound on the parent walk: no real tree is anywhere near this deep.
     var current = element;
-    var depth: usize = 0;
-    while (depth < 8192) : (depth += 1) {
-        switch (dirState(current)) {
+    while (true) {
+        const auto = switch (dirState(current)) {
             .ltr => return .ltr,
             .rtl => return .rtl,
-            .auto => return autoDirectionality(current) orelse .ltr,
-            .undefined => {
-                // bdi: its auto directionality, or 'ltr'.
-                if (directionalityElement(current, "bdi")) return autoDirectionality(current) orelse .ltr;
-                // An input in the Telephone state: 'ltr'.
-                if (isInput(current)) {
-                    var buffer: [16]u8 = undefined;
-                    if (std.mem.eql(u8, inputType(current, &buffer), "tel")) return .ltr;
-                }
-                // Otherwise the parent directionality: a shadow root's host's,
-                // an element parent's, or 'ltr'.
-                const parent = parentOf(current) orelse return .ltr;
-                if (parent.stateAs(interfaces.ShadowRoot.State) != null) {
-                    current = (interfaces.ShadowRoot.get_host(parent) catch null) orelse return .ltr;
-                    continue;
-                }
-                if (!isElement(parent)) return .ltr;
-                current = parent;
-            },
+            .auto => true,
+            // bdi: its auto directionality, or 'ltr'.
+            .undefined => directionalityElement(current, "bdi"),
+        };
+        if (auto) switch (autoDirectionality(current)) {
+            .none => return .ltr,
+            .is => |direction| return direction,
+            .as => |host| current = host,
+        } else {
+            // An input in the Telephone state: 'ltr'.
+            if (isInput(current)) {
+                var buffer: [16]u8 = undefined;
+                if (std.mem.eql(u8, inputType(current, &buffer), "tel")) return .ltr;
+            }
+            // Otherwise the parent directionality: a shadow root's host's,
+            // an element parent's, or 'ltr'.
+            const parent = parentOf(current) orelse return .ltr;
+            if (parent.stateAs(interfaces.ShadowRoot.State) != null) {
+                current = (interfaces.ShadowRoot.get_host(parent) catch null) orelse return .ltr;
+                continue;
+            }
+            if (!isElement(parent)) return .ltr;
+            current = parent;
         }
     }
-    return .ltr;
 }
 
+/// An auto directionality: none, a direction, or the directionality of `as`.
+const Auto = union(enum) { none, is: Direction, as: *Instance };
+
 /// HTML 3.2.6.4: auto directionality of controls, assigned slots and text.
-fn autoDirectionality(element: *Instance) ?Direction {
+fn autoDirectionality(element: *Instance) Auto {
     // 1. An auto-directionality form-associated element: from its value.
     if (isAutoDirectionalityFormAssociated(element)) {
         const allocator = element.ctx.allocator;
         var value = (if (isTextArea(element))
             interfaces.HTMLTextAreaElement.get_value(element)
         else
-            interfaces.HTMLInputElement.get_value(element)) catch return null;
+            interfaces.HTMLInputElement.get_value(element)) catch return .none;
         defer value.deinit(allocator);
         // 1.1-1.2: the first strong character decides; a value with none
         // that is not empty is 'ltr'.
-        if (firstStrongDirection(value.asSlice())) |d| return d;
-        if (value.asSlice().len > 0) return .ltr;
-        return null;
+        if (firstStrongDirection(value.asSlice())) |d| return .{ .is = d };
+        if (value.asSlice().len > 0) return .{ .is = .ltr };
+        return .none;
     }
     // Step 2: a shadow slot with assigned nodes uses those nodes, not fallback.
     if (element.stateAs(interfaces.HTMLSlotElement.State) != null and shadowRootHost(element) != null) {
-        const assigned = @import("dom").shadow_dom_algorithms.assignedNodes(element.ctx.allocator, element, false, false) catch return null;
+        const assigned = @import("dom").shadow_dom_algorithms.assignedNodes(element.ctx.allocator, element, false, false) catch return .none;
         defer element.ctx.allocator.free(assigned);
         if (assigned.len != 0) {
             for (assigned) |child| {
-                const direction = if (isTextNode(child)) textDirectionality(child) else containedTextAutoDirectionality(child, true);
-                if (direction) |d| return d;
+                const found: Auto = if (isTextNode(child)) (if (textDirectionality(child)) |d| .{ .is = d } else .none) else containedTextAutoDirectionality(child, true);
+                if (found != .none) return found;
             }
-            return null;
+            return .none;
         }
     }
     // Step 3: contained text, canExcludeRoot false.
@@ -643,8 +668,8 @@ pub fn firstStrongDirection(text: []const u8) ?Direction {
 
 /// HTML's contained text auto directionality, steps 1–2. Skip entire
 /// excluded subtrees; CDATASection is a Text node too (DOM's Text interface).
-fn containedTextAutoDirectionality(element: *Instance, can_exclude_root: bool) ?Direction {
-    if (can_exclude_root and excludesDirectionality(element)) return null;
+fn containedTextAutoDirectionality(element: *Instance, can_exclude_root: bool) Auto {
+    if (can_exclude_root and excludesDirectionality(element)) return .none;
     var node = nextInTree(element, element, false);
     while (node) |n| {
         if (isElement(n)) {
@@ -654,14 +679,14 @@ fn containedTextAutoDirectionality(element: *Instance, can_exclude_root: bool) ?
             }
             // Step 1.2: a descendant shadow slot uses its host direction.
             if (n.stateAs(interfaces.HTMLSlotElement.State) != null) {
-                if (shadowRootHost(n)) |host| return directionality(host);
+                if (shadowRootHost(n)) |host| return .{ .as = host };
             }
         } else if (isTextNode(n)) {
-            if (textDirectionality(n)) |d| return d;
+            if (textDirectionality(n)) |d| return .{ .is = d };
         }
         node = nextInTree(n, element, false);
     }
-    return null;
+    return .none;
 }
 
 fn excludesDirectionality(element: *Instance) bool {

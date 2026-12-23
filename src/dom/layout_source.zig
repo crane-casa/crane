@@ -14,7 +14,8 @@
 //! is its originating element's id with the pseudo-element's kind in two
 //! bits.
 //!
-//!     bits 63..32  the slot's index in the Browser's heap window (offset >> 5)
+//!     bits 63..32  the slot's place in the Browser's heap window (offset >> 4: the
+//!                  head of its node's block, runtime.heap.node_head_bytes)
 //!     bits 31..30  the box: the node itself, ::before, ::after or ::marker
 //!     bits 29..0   the slot's generation, its low 30 bits
 //!
@@ -61,7 +62,10 @@ const Value = css.style_values.Value;
 pub const Pseudo = enum(u2) { none = 0, before = 1, after = 2, marker = 3 };
 
 const Heap = runtime.BrowserScope.Heap;
-const slot_shift = std.math.log2_int(usize, runtime.SlabAllocator.slot_bytes);
+const slot_shift = std.math.log2_int(usize, runtime.heap.classes.natural_alignment);
+comptime {
+    if (Heap.profile != .pointer32 and (Heap.layout.cage.end() - 1) >> slot_shift > std.math.maxInt(u32)) @compileError("a node's place in the window does not fit its layout id");
+}
 const address_mask: u64 = (@as(u64, 1) << 56) - 1;
 const generation_bits = 30;
 const generation_mask: u64 = (@as(u64, 1) << generation_bits) - 1;
@@ -95,12 +99,10 @@ pub fn resolve(anchor: *const Instance, id: LayoutNode) ?Resolved {
 fn resolveIn(base: u64, id: LayoutNode) ?Resolved {
     if (id.id == 0) return null;
     const offset = (id.id >> 32) << slot_shift;
-    // Only a slot of the heap's objects range is read: an id that is no
+    // Only a place in the heap's range of nodes is read: an id that is no
     // node's (an address handed in by mistake) names nothing.
-    if (Heap.profile == .full) {
-        if (offset < Heap.layout.objects.offset or offset >= Heap.layout.objects.end()) return null;
-    } else if (Heap.profile == .small) {
-        if (offset >= Heap.layout.window_bytes) return null;
+    if (Heap.profile != .pointer32) {
+        if (offset < Heap.layout.first_node_offset or offset >= Heap.layout.cage.end()) return null;
     }
     const address = base + offset;
     if (address == 0) return null;

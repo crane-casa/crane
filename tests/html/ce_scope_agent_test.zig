@@ -11,8 +11,8 @@ fn makeWindow(realm: runtime.Context, _: runtime.JSValue, _: ?*anyopaque) ?*runt
     return interfaces.Window.init(testing.allocator, realm) catch null;
 }
 fn report(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
-fn acquire(_: void, element: *runtime.Instance) !ce.ElementHold {
-    return ce.ElementHold.take(element);
+fn acquire(_: void, element: *runtime.Instance) !ce.QueuedElement {
+    return ce.QueuedElement.take(element);
 }
 
 fn exercise() !void {
@@ -58,10 +58,13 @@ fn exercise() !void {
     const element = try interfaces.HTMLElement.init(testing.allocator, parent);
     const element_root = try engine.retainValue(parent, .{ .instance = element });
     defer element_root.release();
-    var reaction = try ce.Reaction.initCallback(testing.allocator, parent, .{
-        .function = callback,
+    const definition = try ce.Definition.initTraced(testing.allocator, "ce-scope", "ce-scope", .{ .hold = .{}, .context = null });
+    defer definition.deinit();
+    definition.lifecycle_callbacks.connectedCallback = .{
+        .hold = (engine.BorrowedCallbackFunction{ .function = callback.value }).keepTraced().hold,
         .context = parent,
-    }, .connected, .none);
+    };
+    var reaction = try ce.Reaction.initCallback(testing.allocator, parent, definition, .connected, .none);
     var queued = false;
     defer if (!queued) reaction.deinit();
 

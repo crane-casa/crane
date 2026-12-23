@@ -22,7 +22,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The SVG image element's insertion steps, dispatched by kind
     /// (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .insertion = &insertionSteps, .adopting = &adoptingSteps };
 
     loader: ?*images.Loader = null,
     /// A fetch queued for the next microtask checkpoint (`queueUpdate`) that
@@ -68,7 +68,6 @@ const Registry = runtime.InstanceRegistry(.svg_image_element, InternalState);
 pub fn installHooks() void {
     resources.installAttributeSteps();
     dom.style.hooks.install(.{ .svg_image_resource_changed = queueUpdate });
-    dom.adopting_steps.install(adoptingSteps);
     dom.orphan_states.installRegistrySweep(Registry);
     dom.document_fetches.install(.{ .discard = discardRealm, .prepare_abort = prepareAbort, .abort = abortDocument });
 }

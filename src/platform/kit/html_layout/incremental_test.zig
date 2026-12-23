@@ -17,20 +17,20 @@ const LayoutLength = platform.LayoutLength;
 const LayoutStyle = platform.LayoutStyle;
 const Rect = platform.Rect;
 
-const Fixture = struct {
+pub const Fixture = struct {
     tree: TestTree,
     layout: root.Layout,
     /// The fuzz's record of what it did, printed when a layout differs.
     log: std.ArrayList(u8) = .empty,
 
-    fn init() !Fixture {
+    pub fn init() !Fixture {
         var f: Fixture = .{ .tree = try TestTree.init(testing.allocator), .layout = .init(testing.allocator) };
         // The tests compare themselves (`expectWhole`), with a message.
         f.layout.verify_incremental = false;
         return f;
     }
 
-    fn deinit(self: *Fixture) void {
+    pub fn deinit(self: *Fixture) void {
         self.layout.deinit();
         self.tree.deinit();
         self.log.deinit(testing.allocator);
@@ -55,17 +55,17 @@ const Fixture = struct {
     }
 
     /// The first read: the whole document.
-    fn start(self: *Fixture) !void {
+    pub fn start(self: *Fixture) !void {
         self.layout.setSource(self.tree.source());
         _ = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
     }
 
-    fn doc(self: *Fixture) *root.DocumentLayout {
+    pub fn doc(self: *Fixture) *root.DocumentLayout {
         return self.layout.documents.get(TestTree.document.id).?;
     }
 
     /// A DOM change: its report, and the tree part of the revision moved.
-    fn mutated(self: *Fixture, node: u64, reason: platform.InvalidationReason) void {
+    pub fn mutated(self: *Fixture, node: u64, reason: platform.InvalidationReason) void {
         self.note("{s} {d}; ", .{ @tagName(reason), node });
         self.tree.touch();
         self.layout.invalidate(TestTree.document, .{ .id = node }, reason, .none);
@@ -73,7 +73,7 @@ const Fixture = struct {
 
     /// `child` inserted into `parent` (DOM insert): its report names both,
     /// `child` none for a node that makes no box (a comment).
-    fn inserted(self: *Fixture, parent: u64, child: u64) void {
+    pub fn inserted(self: *Fixture, parent: u64, child: u64) void {
         self.note("inserted {d} {d}; ", .{ parent, child });
         self.tree.touch();
         const named: u64 = if (self.tree.at(child).kind == .none) 0 else child;
@@ -81,7 +81,7 @@ const Fixture = struct {
     }
 
     /// `child` removed from `parent` (DOM remove).
-    fn removed(self: *Fixture, parent: u64, child: u64) void {
+    pub fn removed(self: *Fixture, parent: u64, child: u64) void {
         self.note("removed {d} {d}; ", .{ parent, child });
         self.tree.touch();
         const named: u64 = if (self.tree.at(child).kind == .none) 0 else child;
@@ -89,17 +89,17 @@ const Fixture = struct {
     }
 
     /// Source nodes box generation has read so far.
-    fn visits(self: *Fixture) u64 {
+    pub fn visits(self: *Fixture) u64 {
         return self.doc().tree.visits;
     }
 
     /// A style change narrowed to an element: its report alone.
-    fn restyled(self: *Fixture, node: u64) void {
+    pub fn restyled(self: *Fixture, node: u64) void {
         self.note("style {d}; ", .{node});
         self.layout.invalidate(TestTree.document, .{ .id = node }, .style, .none);
     }
 
-    fn rect(self: *Fixture, node: u64) !Rect {
+    pub fn rect(self: *Fixture, node: u64) !Rect {
         const rects = try self.layout.clientRects(TestTree.document, .{ .id = node }, testing.allocator);
         defer testing.allocator.free(rects);
         if (rects.len == 0) return error.NoBox;
@@ -118,7 +118,7 @@ const Fixture = struct {
 
     /// Lay out what was reported (a read), then compare with a whole-
     /// document layout of the same tree.
-    fn expectWhole(self: *Fixture) !void {
+    pub fn expectWhole(self: *Fixture) !void {
         _ = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
         var whole: root.Layout = .init(testing.allocator);
         defer whole.deinit();

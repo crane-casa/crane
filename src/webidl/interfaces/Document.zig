@@ -2751,8 +2751,12 @@ pub const Document = struct {
     pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;
     pub const direct_getElementsByTagName = DocumentImpl.direct_getElementsByTagName;
     pub const direct_getElementsByClassName = DocumentImpl.direct_getElementsByClassName;
+    pub const direct_createElement = DocumentImpl.direct_createElement;
     pub const direct_getElementsByName = DocumentImpl.direct_getElementsByName;
     pub const direct_getElementById = mixins.NonElementParentNode.direct_getElementById;
+    pub const direct_prepend = mixins.ParentNode.direct_prepend;
+    pub const direct_append = mixins.ParentNode.direct_append;
+    pub const direct_replaceChildren = mixins.ParentNode.direct_replaceChildren;
     pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for

@@ -28,7 +28,6 @@ const std = @import("std");
 const runtime = @import("runtime");
 const same_object = @import("same_object.zig");
 const SpeculationEagerness = @import("document_scripts.zig").SpeculationEagerness;
-const ParserFormAssociation = @import("document_internals.zig").ParserFormAssociation;
 
 pub const DocumentRareData = struct {
     /// The DOM memory this block is counted in (its document's Browser's),
@@ -122,7 +121,10 @@ pub const DocumentRareData = struct {
     /// the tree's (a misnested or foster-parented control), kept until
     /// "reset the form owner" undoes them (html/form_associated.zig). Raw
     /// links, generation-checked: they keep nothing alive.
-    parser_form_associations: std.ArrayListUnmanaged(ParserFormAssociation) = .empty,
+    parser_form_associations: @import("parser_form_owners.zig").Associations = .{},
+
+    /// What the document's forms hold that is not below them, while that is known (document_internals.heldElsewhere).
+    held_elsewhere: std.ArrayListUnmanaged(@import("document_internals.zig").HeldElsewhere) = .empty,
 
     /// HTML 2.5.7: the document's lazy load intersection observer - its
     /// targets, weak links (dom.lazy_load_observer). Empty for a document
@@ -195,6 +197,7 @@ pub const DocumentRareData = struct {
         if (self.pragma_language) |language| allocator.free(language);
         if (self.robots_tag) |value| allocator.free(value);
         self.parser_form_associations.deinit(allocator);
+        self.held_elsewhere.deinit(allocator);
         self.lazy_load_targets.deinit(allocator);
         self.smil.deinit(allocator);
         self.use_shadow.deinit(allocator);

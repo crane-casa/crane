@@ -206,12 +206,12 @@ test "a parser form association marks the document, and a removal that parts the
     // HTML removing steps step 4: "if removedNode is a form-associated element with a non-null form
     // owner and removedNode and its form owner are no longer in the same tree, then reset".
     try remove(page.html, control);
-    try testing.expectEqual(@as(usize, 0), dom.document_internals.parserFormAssociations(page.document).?.items.len);
+    try testing.expectEqual(@as(usize, 0), dom.document_internals.parserFormAssociations(page.document).?.count());
     try append(page.html, control);
     // HTML 4.10.18.3: a form attribute set on the control resets it too.
     try dom.document_internals.addParserFormAssociation(page.document, association);
     try interfaces.Element.call_setAttribute(control, str("form"), .{ .domstring = str("elsewhere") });
-    try testing.expectEqual(@as(usize, 0), dom.document_internals.parserFormAssociations(page.document).?.items.len);
+    try testing.expectEqual(@as(usize, 0), dom.document_internals.parserFormAssociations(page.document).?.count());
 }
 
 test "a form with past names marks its document" {

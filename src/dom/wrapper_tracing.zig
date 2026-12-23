@@ -80,10 +80,14 @@
 //! visited.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const runtime = @import("runtime");
 const engine = @import("engine");
+const hook = @import("hook.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
+const node_rare_data = @import("node_rare_data.zig");
 const refcount = @import("refcount.zig");
+const rare_data = @import("node_rare_data.zig");
 
 /// runtime.lifetime's `traceTree` hook (installed by dom.refcount at process
 /// start): `target` - a counted node, as the wrapper's acquire answered it -
@@ -95,7 +99,11 @@ const refcount = @import("refcount.zig");
 /// kept one's rooted anchor): a lone `target` names nothing again.
 pub fn traceTree(target: *anyopaque, tracer: *engine.Tracer) void {
     const node: *NodeBase = @ptrCast(@alignCast(target));
-    const tree_root = refcount.root(null, node);
+    // Its document is its root and says so (`traceHeld` asks the same): asked
+    // for every wrapper of a page, a climb was the page's wrapped nodes times
+    // its depth.
+    if (connectedDocument(node)) |document| return walkTree(document, node, node, tracer);
+    const tree_root = rootOf(node);
     walkTree(tree_root, node, node, tracer);
     walkDocument(node, tree_root, tracer);
 }
@@ -107,10 +115,36 @@ pub fn traceTree(target: *anyopaque, tracer: *engine.Tracer) void {
 /// pause; reads only.
 pub fn traceHeld(node: *NodeBase, tracer: *engine.Tracer) void {
     if (connectedDocument(node)) |document| return walkTree(document, null, node, tracer);
-    const tree_root = refcount.root(null, node);
+    const tree_root = rootOf(node);
     walkTree(tree_root, null, node, tracer);
     walkDocument(node, tree_root, tracer);
 }
+
+/// `node`'s host-including root, climbed to.
+inline fn rootOf(node: *NodeBase) *NodeBase {
+    const tree_root = refcount.root(null, node);
+    if (builtin.is_test) climb_count.climbed(node, tree_root);
+    return tree_root;
+}
+
+/// A test's count of the steps a collection climbs to find the trees that the
+/// nodes it reached are in. A climb for each wrapper is the page's wrapped
+/// nodes times its depth. It exists in test builds only: a build that is not a
+/// test has neither the variable nor the count.
+pub const climb_count = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the count its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var counter: hook.Hook(?*u64) = .init(null);
+
+    pub fn overrideForTest(count: *u64) @TypeOf(counter).Override {
+        return counter.overrideForTest(count);
+    }
+
+    fn climbed(node: *NodeBase, tree_root: *NodeBase) void {
+        const count = counter.get() orelse return;
+        var at = node;
+        while (at != tree_root) : (at = refcount.hostIncludingParent(at) orelse return) count.* += 1;
+    }
+} else struct {};
 
 /// The Document a connected `node` is in - its host-including root and its
 /// node document at once (connected: its shadow-including root is a
@@ -124,14 +158,17 @@ pub fn connectedDocument(node: *NodeBase) ?*NodeBase {
     return node.documentBase();
 }
 
-/// `node` holds for script itself (`NodeBase.traces_held`): its event
-/// listener list's traced values, the MutationObservers its registered
-/// observer list names, and the nodes its type's `trace_held_nodes` names.
+/// `node` holds for script itself (`NodeBase.traces_held`): the objects the
+/// engine keeps for it, its event listener list's traced values, the
+/// MutationObservers its registered observer list names, the live lists of its
+/// children, and the nodes its type's `trace_held_nodes` names.
 fn traceHolderNode(node: *NodeBase, tracer: *engine.Tracer) void {
     const instance = node.registeredInstance() orelse return;
     // A node whose teardown began holds nothing any more.
     if (runtime.instance_lifecycle.isCleanupStarted(instance)) return;
+    if (node.traces_held.objects) traceKeptObjects(node, tracer);
     traceNodeValues(node, tracer);
+    if (node.traces_held.child_lists) traceChildLists(node, tracer);
     const trace = instance.vtable.trace_held_nodes orelse return;
     trace(instance, tracer);
 }
@@ -168,6 +205,23 @@ pub fn noteWrapWaits(base: *NodeBase) void {
     base.traces_held.waits = true;
 }
 
+/// The node whose NodeBase is `base` keeps an object for script that the engine
+/// alone has, by a hold in its rare data (`kept_objects`): the walk traces it
+/// from the node from here (`traces_held.objects`, never cleared). Unlike a
+/// listener's callback it asks nothing for the node's wrapper: the object
+/// itself keeps that, so while one lives that script could tell from the next,
+/// the node is wrapped, held, and visited.
+pub fn keepsObject(base: *NodeBase) void {
+    base.traces_held.objects = true;
+}
+
+/// The fields of a node's rare data whose slot is the hold of such an object.
+const kept_objects = [_]rare_data.Field{.style_object};
+
+fn traceKeptObjects(node: *NodeBase, tracer: *engine.Tracer) void {
+    inline for (kept_objects) |field| if (rare_data.get(node.rare, field)) |hold| engine.traceHeld(tracer, .{ .handle = hold });
+}
+
 /// Refcount step 8 (decision D7; the trace-time design of 2026-11-23): what
 /// a node keeps for script that can reach back to it - its listeners'
 /// callbacks and event handlers' functions (engine.TracedHold, `bits.traced`)
@@ -189,6 +243,19 @@ fn traceNodeValues(node: *NodeBase, tracer: *engine.Tracer) void {
         if (runtime.SlabAllocator.generationOf(observer) != registered.observer_generation) continue;
         engine.traceWrapperOf(tracer, observer);
     }
+}
+
+/// The wrappers of `node`'s childNodes and children lists, which its rare data
+/// names: `node.childNodes` is one object for as long as script can reach the
+/// node, and what script put on it is there at the next read. Each list holds
+/// its node (its wrapper traces it: `traceHeld`), so the walk visits a node with
+/// one. Blink: Node::Trace -> NodeRareData -> NodeListsNodeData's
+/// `Member<NodeList> child_node_list_` and `Member<HTMLCollection>`. Until lane
+/// ins653 the pair was tied by edges, which made both wrappers objects V8 will
+/// not drop in a young collection: a node whose list was read once stayed, with
+/// its whole tree, until a full one.
+fn traceChildLists(node: *NodeBase, tracer: *engine.Tracer) void {
+    inline for (.{ .child_nodes, .children }) |field| if (node_rare_data.get(node.rare, field)) |list| engine.traceWrapperOf(tracer, list);
 }
 
 /// The roots of the trees `node` keeps: its host-including tree's, and its

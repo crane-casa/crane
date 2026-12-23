@@ -28,9 +28,18 @@ const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 
+/// `TooDeep`: more than `max_schemas` schemas validated in one another.
+pub const CheckError = Allocator.Error || error{TooDeep};
+
+/// A `$ref` may lead back to the schema it is in, with the same data, and the
+/// functions here call themselves for each schema in a schema: `{"$ref": "#"}`
+/// had no end but the stack's (GitHub #841). The reference's calls have the same
+/// one, and answer a RangeError.
+const max_schemas = 1024;
+
 /// ajv 6.15.0's `errorsText(validate.errors)` for `data` against `schema`
 /// (`new ajv()`'s defaults), or null when the data is valid.
-pub fn errorsText(arena: Allocator, schema: Value, data: Value) Allocator.Error!?[]const u8 {
+pub fn errorsText(arena: Allocator, schema: Value, data: Value) CheckError!?[]const u8 {
     var v: Validator = .{ .arena = arena, .root = schema };
     if (try v.validate(schema, data, "")) return null;
     // errorsText: dataVar + dataPath + " " + message, joined by ", ".
@@ -51,15 +60,20 @@ const Validator = struct {
     arena: Allocator,
     root: Value,
     errors: std.ArrayList(Error) = .empty,
+    /// How many schemas are being validated in one another.
+    schemas: usize = 0,
 
-    fn fail(self: *Validator, path: []const u8, comptime format: []const u8, args: anytype) Allocator.Error!bool {
+    fn fail(self: *Validator, path: []const u8, comptime format: []const u8, args: anytype) CheckError!bool {
         try self.errors.append(self.arena, .{ .path = path, .message = try std.fmt.allocPrint(self.arena, format, args) });
         return false;
     }
 
     /// One schema against one value: true when valid. Errors of the first
     /// failing keyword are appended (allErrors false).
-    fn validate(self: *Validator, schema: Value, data: Value, path: []const u8) Allocator.Error!bool {
+    fn validate(self: *Validator, schema: Value, data: Value, path: []const u8) CheckError!bool {
+        if (self.schemas == max_schemas) return error.TooDeep;
+        self.schemas += 1;
+        defer self.schemas -= 1;
         switch (schema) {
             .bool => |b| return b or try self.fail(path, "boolean schema is false", .{}),
             .object => {},
@@ -103,7 +117,7 @@ const Validator = struct {
         return true;
     }
 
-    fn groupRules(self: *Validator, comptime group: Group, s: std.json.ObjectMap, data: Value, path: []const u8) Allocator.Error!bool {
+    fn groupRules(self: *Validator, comptime group: Group, s: std.json.ObjectMap, data: Value, path: []const u8) CheckError!bool {
         switch (group) {
             .number => {
                 if (s.contains("maximum") or s.contains("exclusiveMaximum")) {
@@ -138,7 +152,7 @@ const Validator = struct {
 
     /// _limit.jst for maximum (`is_max`) or minimum, with its exclusive
     /// keyword (a number, draft-06+, or a boolean, draft-04).
-    fn limit(self: *Validator, s: std.json.ObjectMap, data: Value, path: []const u8, is_max: bool) Allocator.Error!bool {
+    fn limit(self: *Validator, s: std.json.ObjectMap, data: Value, path: []const u8, is_max: bool) CheckError!bool {
         const keyword_value = s.get(if (is_max) "maximum" else "minimum");
         const excl_value = s.get(if (is_max) "exclusiveMaximum" else "exclusiveMinimum");
         const x = numberOf(data).?;
@@ -173,7 +187,7 @@ const Validator = struct {
         return self.fail(path, "should be {s} {s}", .{ op, try jsNumber(self.arena, bound) });
     }
 
-    fn arrayRules(self: *Validator, s: std.json.ObjectMap, items: []const Value, path: []const u8) Allocator.Error!bool {
+    fn arrayRules(self: *Validator, s: std.json.ObjectMap, items: []const Value, path: []const u8) CheckError!bool {
         if (s.get("maxItems")) |m| if (numberOf(m)) |n| if (@as(f64, @floatFromInt(items.len)) > n) {
             return self.fail(path, "should NOT have more than {s} items", .{try jsNumber(self.arena, m)});
         };
@@ -247,7 +261,7 @@ const Validator = struct {
         return true;
     }
 
-    fn objectRules(self: *Validator, s: std.json.ObjectMap, object: std.json.ObjectMap, path: []const u8) Allocator.Error!bool {
+    fn objectRules(self: *Validator, s: std.json.ObjectMap, object: std.json.ObjectMap, path: []const u8) CheckError!bool {
         const count: f64 = @floatFromInt(object.count());
         if (s.get("maxProperties")) |m| if (numberOf(m)) |n| if (count > n) {
             return self.fail(path, "should NOT have more than {s} properties", .{try jsNumber(self.arena, m)});
@@ -293,7 +307,7 @@ const Validator = struct {
 
     /// properties.jst: additional properties first (in the data's key
     /// order), then each property of the schema in its key order.
-    fn propertiesRule(self: *Validator, s: std.json.ObjectMap, properties: ?std.json.ObjectMap, required: []const Value, object: std.json.ObjectMap, path: []const u8) Allocator.Error!bool {
+    fn propertiesRule(self: *Validator, s: std.json.ObjectMap, properties: ?std.json.ObjectMap, required: []const Value, object: std.json.ObjectMap, path: []const u8) CheckError!bool {
         const additional = s.get("additionalProperties");
         const no_additional = additional != null and additional.? == .bool and !additional.?.bool;
         const additional_schema = additional != null and additional.? == .object and additional.?.object.count() > 0;
@@ -320,7 +334,7 @@ const Validator = struct {
         return true;
     }
 
-    fn generalRules(self: *Validator, s: std.json.ObjectMap, data: Value, path: []const u8) Allocator.Error!bool {
+    fn generalRules(self: *Validator, s: std.json.ObjectMap, data: Value, path: []const u8) CheckError!bool {
         if (s.get("const")) |c| if (!deepEqual(c, data)) return self.fail(path, "should be equal to constant", .{});
         if (s.get("enum")) |e| if (e == .array) {
             const found = for (e.array.items) |item| {

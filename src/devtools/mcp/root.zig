@@ -19,6 +19,7 @@ pub const url_check = @import("url_check.zig");
 pub const url_policy = @import("url_policy.zig");
 pub const text = @import("text.zig");
 pub const json_error = @import("json_error.zig");
+pub const json_value = @import("json_value.zig");
 pub const ajv = @import("ajv.zig");
 pub const network = @import("network.zig");
 pub const keyboard = @import("keyboard.zig");

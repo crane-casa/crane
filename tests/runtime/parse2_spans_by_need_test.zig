@@ -30,8 +30,9 @@ const MiB: usize = 1024 * KiB;
 const block_bytes: usize = 1024;
 const per_span: usize = heap.span_bytes / block_bytes;
 
-/// A block of a partition whose spans wait by need: a node's State, a block
-/// beside a node, a general object.
+/// A block of a partition whose spans wait by need: a node's, a block beside a
+/// node, a general object. (A node's by its State, whose place in the block is
+/// after the Instance's: heap.node_head_bytes.)
 const Kind = enum {
     node,
     satellite,
@@ -39,7 +40,7 @@ const Kind = enum {
 
     fn alloc(kind: Kind, engine: *heap.Engine, size: usize) ![*]u8 {
         return switch (kind) {
-            .node => engine.alloc(.{ .node = .element }, size, 8, null, @returnAddress()),
+            .node => engine.alloc(.{ .node = .element }, size - heap.node_head_bytes, 8, null, @returnAddress()),
             .satellite => engine.allocSatellite(size, 8, @returnAddress()),
             .objects => engine.allocGeneral(.objects, size, 8, @returnAddress()),
         };
@@ -47,7 +48,7 @@ const Kind = enum {
 
     fn free(kind: Kind, engine: *heap.Engine, block: [*]u8, size: usize) void {
         switch (kind) {
-            .node => engine.free(block, size, 8),
+            .node => engine.free(block, size - heap.node_head_bytes, 8),
             .satellite => engine.freeSatellite(block, size, 8),
             .objects => engine.freeGeneral(block, size, 8),
         }

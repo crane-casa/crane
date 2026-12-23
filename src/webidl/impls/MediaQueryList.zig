@@ -44,9 +44,10 @@ pub const construction_args = .{ "media_document", "media_query" };
 pub const InternalState = struct {
     allocator: std.mem.Allocator,
     /// The associated document: a raw back link (the document's engine
-    /// lists this object, not the other way), with its generation.
+    /// lists this object by `link`, not the other way), with its generation.
     document: *runtime.Instance,
     document_generation: u64,
+    link: dom.style.engine.MediaQueryLists.Link = .{},
     /// The associated media query list.
     list: css.media_queries.MediaQueryList,
     /// The associated media: the list, serialized. Owned.
@@ -96,7 +97,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     };
     internal.reported_matches = evaluate(internal);
     instance.getState(State).own._internal = internal;
-    if (dom.style.engine.engineOf(document)) |engine| engine.addMediaQueryList(instance) catch |err| {
+    if (dom.style.engine.engineOf(document)) |engine| engine.addMediaQueryList(instance, &internal.link) catch |err| {
         // The list still answers `matches`; it reports no change.
         log.warn("MediaQueryList not registered for change events: {}", .{err});
     };
@@ -106,7 +107,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     const internal = state.own._internal orelse return;
     if (internal.liveDocument()) |document| {
-        if (dom.style.engine.engineOf(document)) |engine| engine.removeMediaQueryList(instance);
+        if (dom.style.engine.engineOf(document)) |engine| engine.removeMediaQueryList(&internal.link);
     }
     internal.list.deinit();
     internal.allocator.free(internal.media);

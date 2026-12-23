@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>The members frameworks change a page with</title>
+<!-- insertion-forms.js in a clean page. -->
+<script src="../harness.js"></script>
+<script src="insertion-forms.js"></script>
+<body>
+<script>
+const forms = insertionForms(() => {});
+perf.add('dom.append-node', forms['append-node']);
+perf.add('dom.before-replace', forms['before-replace']);
+perf.add('dom.replace-children', forms['replace-children']);
+perf.add('dom.reorder', forms['reorder']);
+perf.add('dom.small-tree', forms['small-tree']);
+perf.add('dom.fragment', forms['fragment']);
+perf.add('dom.template-mount', forms['template-mount']);
+perf.add('dom.class-on-off', forms['class-on-off']);
+perf.add('dom.attribute-on-off', forms['attribute-on-off']);
+</script>

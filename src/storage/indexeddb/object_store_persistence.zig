@@ -32,6 +32,7 @@
 const std = @import("std");
 const IDBKey = @import("key.zig").IDBKey;
 const IDBKeyType = @import("key.zig").IDBKeyType;
+const max_nesting = @import("key.zig").max_nesting;
 const KeyPath = @import("key_path.zig").KeyPath;
 
 // ============================================================================
@@ -178,6 +179,12 @@ pub const KeyDecodingError = error{ OutOfMemory, InvalidKey };
 
 /// Decode bytes to an IDBKey
 pub fn decodeKey(allocator: std.mem.Allocator, data: []const u8) KeyDecodingError!IDBKey {
+    return decodeKeyIn(allocator, data, 0);
+}
+
+/// `decodeKey`, in `arrays` arrays. More of them than a key nests are no key
+/// that was ever encoded.
+fn decodeKeyIn(allocator: std.mem.Allocator, data: []const u8, arrays: usize) KeyDecodingError!IDBKey {
     if (data.len == 0) return error.InvalidKey;
 
     const tag: KeyTypeTag = @fromBackingInt(@intCast(data[0]));
@@ -187,7 +194,7 @@ pub fn decodeKey(allocator: std.mem.Allocator, data: []const u8) KeyDecodingErro
         .string => decodeString(allocator, data[1..]),
         .date => decodeDate(data[1..]),
         .binary => decodeBinary(allocator, data[1..]),
-        .array => decodeArray(allocator, data[1..]),
+        .array => if (arrays < max_nesting) decodeArray(allocator, data[1..], arrays + 1) else error.InvalidKey,
         .neg_infinity, .pos_infinity => error.InvalidKey,
     };
 }
@@ -233,7 +240,7 @@ fn decodeBinary(allocator: std.mem.Allocator, data: []const u8) !IDBKey {
     return IDBKey.binaryOwned(allocator, data);
 }
 
-fn decodeArray(allocator: std.mem.Allocator, data: []const u8) !IDBKey {
+fn decodeArray(allocator: std.mem.Allocator, data: []const u8, arrays: usize) !IDBKey {
     if (data.len < 4) return error.InvalidKey;
 
     // Read array length (big-endian u32)
@@ -243,7 +250,11 @@ fn decodeArray(allocator: std.mem.Allocator, data: []const u8) !IDBKey {
         @as(u32, data[3]);
 
     var elements = try allocator.alloc(IDBKey, len);
-    errdefer allocator.free(elements);
+    var made: usize = 0;
+    errdefer {
+        for (elements[0..made]) |*element| element.deinit();
+        allocator.free(elements);
+    }
 
     var pos: usize = 4;
     for (0..len) |i| {
@@ -258,7 +269,8 @@ fn decodeArray(allocator: std.mem.Allocator, data: []const u8) !IDBKey {
 
         if (pos + elem_len > data.len) return error.InvalidKey;
 
-        elements[i] = try decodeKey(allocator, data[pos .. pos + elem_len]);
+        elements[i] = try decodeKeyIn(allocator, data[pos .. pos + elem_len], arrays);
+        made += 1;
         pos += elem_len;
     }
 

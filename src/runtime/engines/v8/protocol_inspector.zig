@@ -24,7 +24,8 @@
 //!   V8 while the context exists. A context belongs to one group: registering
 //!   it in another moves it.
 //! - HOST SESSIONS (`Session`, engine.inspectorConnect): a V8InspectorSession
-//!   in the host's group whose messages go to the host's channel as UTF-8.
+//!   in the host's group whose messages go to the host's channel as JSON, which
+//!   the adapter writes (inspector_json.zig).
 //!   -Dcdp=false compiles them out (the capability is unsupported, so no
 //!   operation of this file but the REPL's `inspectorOf` is referenced; the
 //!   C++ session machinery behind them is reached only from here, and the
@@ -49,8 +50,10 @@ const support = @import("protocol_support.zig");
 const realm_finalizers = @import("realm_finalizers.zig");
 const WrapperCache = @import("wrapper_cache.zig").WrapperCache;
 const context_manager = @import("context_manager.zig");
+const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const realm_entry = @import("realm_entry.zig");
+const inspector_json = @import("inspector_json.zig");
 
 const Context = engine.Context;
 const JSValue = engine.JSValue;
@@ -101,6 +104,7 @@ pub const Inspector = struct {
             .default_context = defaultContext,
             .value_subtype = valueSubtype,
             .description = description,
+            .any_interface = anyInterface,
         };
         ffi.v8_Inspector_SetHooks(native, &self.hooks);
         return self;
@@ -334,15 +338,22 @@ fn sessionOf(session: *engine.InspectorSession) *Session {
     return @ptrCast(@alignCast(session));
 }
 
-/// A session's message out (CraneInspectorSession's channel): to the host.
-/// None once the agent is killed - its script reached its memory limit, or the
-/// host ended it: V8's inspector would answer the command that was running
+/// A session's message out (CraneInspectorSession's channel): to the host, as
+/// JSON. None once the agent is killed - its script reached its memory limit, or
+/// the host ended it: V8's inspector would answer the command that was running
 /// "Execution was terminated", where the renderer of a browser is gone and
 /// answers nothing. The host has the command still, for the tab's crash.
-fn onSend(host: ?*anyopaque, utf8: [*]const u8, length: usize) callconv(.c) void {
+fn onSend(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) void {
     const session: *Session = @ptrCast(@alignCast(host orelse return));
     if (protocol_agents.memoryLimitExceeded(session.inspector.isolate)) return;
-    session.channel.send(session.channel.context, utf8[0..length]);
+    const allocator = session.inspector.allocator;
+    var json: std.ArrayList(u8) = .empty;
+    defer json.deinit(allocator);
+    inspector_json.write(allocator, &json, bytes[0..length]) catch |err| {
+        log.err("a message of the inspector is lost: {t}", .{err});
+        return;
+    };
+    session.channel.send(session.channel.context, json.items);
 }
 
 // ---- V8InspectorClient's answers (CraneInspectorHooks) ----
@@ -408,6 +419,18 @@ fn description(host: ?*anyopaque, instance: *anyopaque, buffer: [*]u8, capacity:
     return written.len;
 }
 
+/// The templates of the isolate's interfaces, and that of a window's named
+/// properties object, for what the isolate's heap query leaves out
+/// (v8_wrapper.cpp isInspectableHeapObject).
+fn anyInterface(host: ?*anyopaque, data: ?*anyopaque, asks: *const fn (data: ?*anyopaque, template: *ffi.FunctionTemplate) callconv(.c) bool) callconv(.c) bool {
+    const inspector = inspectorOfHost(host) orelse return false;
+    if (protocol_agents.callbackRecordOf(inspector.isolate)) |record| if (record.window_properties_template) |template| if (asks(data, template)) return true;
+    const storage = isolate_templates.getTemplateStorage(inspector.isolate) orelse return false;
+    var registered = storage.registered.valueIterator();
+    while (registered.next()) |interface| if (asks(data, interface.template)) return true;
+    return false;
+}
+
 // ============================================================================
 // The operations
 // ============================================================================
@@ -428,8 +451,8 @@ pub fn installInspectorClient(agent: *engine.Agent, client: ?*const engine.Inspe
     inspector.client = client;
 }
 
-/// engine.inspectorConnect.
-pub fn inspectorConnect(agent: *engine.Agent, group: engine.InspectorGroup, channel: engine.InspectorChannel) Error!*engine.InspectorSession {
+/// A session of `agent`'s inspector for `group`, made from V8's `state`.
+fn connect(agent: *engine.Agent, group: engine.InspectorGroup, channel: engine.InspectorChannel, state: []const u8) Error!*Session {
     if (group == 0) return error.OperationFailed;
     const inspector = protocol_agents.inspectorOf(isolateOfAgent(agent)) orelse return error.OperationFailed;
     if (inspector.ended) return error.OperationFailed;
@@ -438,9 +461,14 @@ pub fn inspectorConnect(agent: *engine.Agent, group: engine.InspectorGroup, chan
     try inspector.sessions.ensureUnusedCapacity(inspector.allocator, 1);
     const v8_group = try inspector.v8Group(group);
     session.* = .{ .inspector = inspector, .native = null, .channel = channel, .group = v8_group };
-    session.native = ffi.v8_InspectorSession_New(inspector.native, v8_group, onSend, session) orelse return error.OperationFailed;
+    session.native = ffi.v8_InspectorSession_New(inspector.native, v8_group, onSend, session, state.ptr, state.len) orelse return error.OperationFailed;
     inspector.sessions.appendAssumeCapacity(session);
-    return @ptrCast(session);
+    return session;
+}
+
+/// engine.inspectorConnect.
+pub fn inspectorConnect(agent: *engine.Agent, group: engine.InspectorGroup, channel: engine.InspectorChannel) Error!*engine.InspectorSession {
+    return @ptrCast(try connect(agent, group, channel, inspector_json.session_state));
 }
 
 /// engine.inspectorConnectWithState: V8's session made from `state` (V8Inspector::
@@ -448,17 +476,8 @@ pub fn inspectorConnect(agent: *engine.Agent, group: engine.InspectorGroup, chan
 /// near-heap-limit callback goes back on top after it, as after a dispatched
 /// Debugger.enable - a restored debugger adds V8's (memory_limit.zig, GH #418).
 pub fn inspectorConnectWithState(agent: *engine.Agent, group: engine.InspectorGroup, channel: engine.InspectorChannel, state: []const u8) Error!*engine.InspectorSession {
-    if (group == 0) return error.OperationFailed;
-    const inspector = protocol_agents.inspectorOf(isolateOfAgent(agent)) orelse return error.OperationFailed;
-    if (inspector.ended) return error.OperationFailed;
-    const session = try inspector.allocator.create(Session);
-    errdefer inspector.allocator.destroy(session);
-    try inspector.sessions.ensureUnusedCapacity(inspector.allocator, 1);
-    const v8_group = try inspector.v8Group(group);
-    session.* = .{ .inspector = inspector, .native = null, .channel = channel, .group = v8_group };
-    session.native = ffi.v8_InspectorSession_NewWithState(inspector.native, v8_group, onSend, session, state.ptr, state.len) orelse return error.OperationFailed;
-    inspector.sessions.appendAssumeCapacity(session);
-    protocol_agents.raiseMemoryLimitCallback(inspector.isolate);
+    const session = try connect(agent, group, channel, state);
+    protocol_agents.raiseMemoryLimitCallback(session.inspector.isolate);
     return @ptrCast(session);
 }
 
@@ -564,7 +583,8 @@ pub fn inspectorRealmOfContextId(agent: *engine.Agent, id: i64) ?Context {
     return registered.realm;
 }
 
-/// What CraneInspectorSession::Wrap hands back: the whole response, copied.
+/// What CraneInspectorSession::Wrap hands back - the whole response, in V8's
+/// binary form - or a text, copied.
 const Captured = struct {
     allocator: std.mem.Allocator,
     bytes: ?[]u8 = null,
@@ -597,8 +617,13 @@ pub fn inspectorWrap(opaque_session: *engine.InspectorSession, realm: Context, v
     defer if (captured.bytes) |bytes| allocator.free(bytes);
     if (!ffi.v8_InspectorSession_Wrap(native, registered.id, held, object_group.ptr, object_group.len, Captured.sink, &captured)) return error.OperationFailed;
     if (captured.failed) return error.OutOfMemory;
-    const response = captured.bytes orelse return error.OperationFailed;
-    return remoteObjectOfResponse(allocator, response);
+    var response: std.ArrayList(u8) = .empty;
+    defer response.deinit(allocator);
+    inspector_json.write(allocator, &response, captured.bytes orelse return error.OperationFailed) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Malformed => return error.OperationFailed,
+    };
+    return remoteObjectOfResponse(allocator, response.items);
 }
 
 /// `result.result` of a Runtime.evaluate response, as JSON text OWNED by

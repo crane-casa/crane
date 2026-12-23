@@ -5374,9 +5374,10 @@ pub fn instanceToV8InWorld(isolate: *v8.Isolate, instance: *runtime.Instance, wo
         return v8.v8_Undefined(isolate) orelse invariant.fail(@src(), "an isolate always has undefined");
     }
 
-    // A node whose wrapper is a copy of its realm's prepared object: one
-    // entry into V8, and none of the look-ups below (GitHub #650).
-    if (world == 0) if (@import("plain_node_wrap.zig").wrap(isolate, instance)) |wrapper| return @ptrCast(wrapper);
+    // A node that has its wrapper, or one whose wrapper is a copy of its
+    // realm's prepared object: one entry into V8 at most, and none of the
+    // look-ups below (GitHub #650).
+    if (world == 0) if (@import("plain_node_wrap.zig").wrap(isolate, instance, .anywhere)) |wrapper| return @ptrCast(wrapper);
 
     // Get interface name from instance vtable
     const interface_name = template_registry.getInstanceInterfaceName(instance);

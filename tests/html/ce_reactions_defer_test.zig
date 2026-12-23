@@ -7,25 +7,29 @@ const Payload = struct {
         self.drops.* += 1;
     }
 };
-const Queue = @import("html_core").custom_element_reactions.Reactions(u32, Payload);
+const reactions = @import("html_core").custom_element_reactions;
+const Element = struct { reactions: reactions.Queue(Payload) = .{} };
+const Queue = reactions.Reactions(*Element, Payload);
 const Log = struct {
     values: [8]u32 = undefined,
     len: usize = 0,
-    fn invoke(self: *@This(), _: u32, payload: *Payload) void {
+    fn invoke(self: *@This(), _: *Element, payload: *Payload) void {
         self.values[self.len] = payload.value;
         self.len += 1;
     }
 };
 
 test "CE deferred scope: a pending exception defers the popped frame without invoking it" {
+    var elements: [3]Element = @splat(.{});
+    defer for (&elements) |*element| element.reactions.deinit(testing.allocator);
     var queue = Queue.init(testing.allocator);
     defer queue.deinit();
     var drops: usize = 0;
     var log = Log{};
     queue.begin();
-    _ = try queue.enqueue(1, .{ .value = 10, .drops = &drops });
+    _ = try queue.enqueue(&elements[1], .{ .value = 10, .drops = &drops });
     queue.begin();
-    _ = try queue.enqueue(2, .{ .value = 20, .drops = &drops });
+    _ = try queue.enqueue(&elements[2], .{ .value = 20, .drops = &drops });
     try testing.expect(try queue.deferCurrent());
     try testing.expectEqual(@as(usize, 1), queue.scopes.depth);
     try testing.expectEqual(@as(usize, 0), log.len);
@@ -37,13 +41,15 @@ test "CE deferred scope: a pending exception defers the popped frame without inv
 }
 
 test "CE deferred scope: existing backup work keeps its order and its single scheduled microtask" {
+    var elements: [3]Element = @splat(.{});
+    defer for (&elements) |*element| element.reactions.deinit(testing.allocator);
     var queue = Queue.init(testing.allocator);
     defer queue.deinit();
     var drops: usize = 0;
     var log = Log{};
-    try testing.expect(try queue.enqueue(1, .{ .value = 10, .drops = &drops }));
+    try testing.expect(try queue.enqueue(&elements[1], .{ .value = 10, .drops = &drops }));
     queue.begin();
-    _ = try queue.enqueue(2, .{ .value = 20, .drops = &drops });
+    _ = try queue.enqueue(&elements[2], .{ .value = 20, .drops = &drops });
     try testing.expect(!try queue.deferCurrent());
     queue.invokeBackup(&log, Log.invoke);
     try testing.expectEqualSlices(u32, &.{ 10, 20 }, log.values[0..log.len]);
@@ -54,6 +60,8 @@ test "CE deferred scope: existing backup work keeps its order and its single sch
 }
 
 fn allocationFailures(allocator: std.mem.Allocator) !void {
+    var elements: [41]Element = @splat(.{});
+    defer for (&elements) |*element| element.reactions.deinit(allocator);
     var queue = Queue.init(allocator);
     var drops: usize = 0;
     var accepted: usize = 0;
@@ -61,11 +69,11 @@ fn allocationFailures(allocator: std.mem.Allocator) !void {
         queue.deinit();
         std.debug.assert(drops == accepted);
     }
-    _ = try queue.enqueue(99, .{ .value = 99, .drops = &drops });
+    _ = try queue.enqueue(&elements[40], .{ .value = 99, .drops = &drops });
     accepted += 1;
     queue.begin();
     for (0..40) |i| {
-        _ = try queue.enqueue(@intCast(i), .{ .value = @intCast(i), .drops = &drops });
+        _ = try queue.enqueue(&elements[i], .{ .value = @intCast(i), .drops = &drops });
         accepted += 1;
     }
     _ = try queue.deferCurrent();
