@@ -494,7 +494,6 @@ const Pass = struct {
     fn removed(self: *Pass, parent: LayoutNode, child: LayoutNode) Error!void {
         // The parent is what a renderer that keeps no boxes reads (`.tree`
         // on it); the boxes kept say where the child's were.
-        _ = parent;
         const tree = self.tree;
         // The box it had at the last layout, in the level it left (its
         // parent's, or past a display: contents parent its nearest boxed
@@ -508,7 +507,14 @@ const Pass = struct {
         // box, display: none, a node freed since that was neither). The
         // level is found by its node: the box it had when the entry was made
         // may be freed, and its slot another box's since.
-        const entry = tree.contents.fetchSwapRemove(child.id) orelse return;
+        const entry = tree.contents.fetchSwapRemove(child.id) orelse {
+            // But a details element's first summary with no box had its place
+            // all the same (`detailsChildren`): another summary has it now, or
+            // the user agent's line. Freed, it no longer says what it was.
+            const at = tree.of(parent) orelse return;
+            if (tree.get(at).node_kind == .element and tree.get(at).style.details) try self.regenerateLevel(at, true);
+            return;
+        };
         const level = tree.of(.{ .id = entry.value }) orelse return;
         if (tree.get(level).node_kind == .text) return;
         return self.regenerateLevel(level, true);

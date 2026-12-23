@@ -507,6 +507,42 @@ test "a removed node freed by the read: its boxes still go - by the id kept, or 
     try testing.expectEqual(full, f.layout.full_passes);
 }
 
+test "a details element's first summary removed with no box leaves its place to the next summary, and the last one's to the user agent's line (GitHub #713)" {
+    for ([_]bool{ false, true }) |freed| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        var style = test_tree.block();
+        style.line_height = .{ .kind = .length, .value = 18 };
+        style.details = true;
+        const details = try f.tree.element(body, "details", style);
+        const hidden = try f.tree.element(details, "summary", test_tree.none());
+        const next = try f.tree.element(details, "summary", sized(test_tree.block(), null, 7));
+        const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+        try f.start();
+        const full = f.layout.full_passes;
+        // Closed: nothing but the first summary has a box, and it has none.
+        try testing.expectEqual(@as(f64, 0), (try f.rect(after)).y);
+        f.tree.remove(hidden);
+        if (freed) f.tree.free(hidden);
+        f.removed(details, hidden);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 7), (try f.rect(next)).height);
+        try testing.expectEqual(@as(f64, 7), (try f.rect(after)).y);
+        // The other one hidden, then removed.
+        f.tree.at(next).style = test_tree.none();
+        f.restyled(next);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 0), (try f.rect(after)).y);
+        f.tree.remove(next);
+        if (freed) f.tree.free(next);
+        f.removed(details, next);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 18), (try f.rect(after)).y);
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
+}
+
 test "a display: contents element removed with no box regenerates the level it was generated into, found by that level's node - never by a box index another box has taken since" {
     var f = try Fixture.init();
     defer f.deinit();
