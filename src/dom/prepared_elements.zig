@@ -114,12 +114,13 @@ pub const PreparedElements = struct {
     /// The storage of the interface whose vtable is `vtable`, or null when the document has none for it. A page's next node
     /// is, as a rule, of one of the few interfaces its last ones were.
     pub inline fn storageOf(self: *PreparedElements, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
-        const recent = &self.recent[vtable.interface_key % recent_storages];
+        // The seventeen interfaces most of a page's nodes are of have a place each.
+        const recent = &self.recent[(vtable.interface_key *% 0x51BC758F) >> 16 & (recent_storages - 1)];
         if (recent.*) |storage| if (storage.dead.vtable == vtable) return &storage.dead;
         return self.findStorage(vtable, recent);
     }
 
-    const recent_storages = 8;
+    const recent_storages = 64;
 
     noinline fn findStorage(self: *PreparedElements, vtable: *const runtime.VTable, recent: *?*Storage) ?*runtime.DeadStorage {
         var at = self.storage;

@@ -37,6 +37,7 @@ const Registry = document_state.Registry;
 
 // A node's node document, set through Node's step (dom.node_document).
 const node_document = @import("dom").node_document;
+const node_copy = @import("dom").node_copy;
 const dom_lifecycle = @import("dom").document_lifecycle;
 const same_object = @import("dom").same_object;
 
@@ -4017,21 +4018,27 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
 }
 
 // `createRange()`, `createTextNode(data)`, `createComment(data)` and `createDocumentFragment()`, direct members that make their
-// answer (codegen direct_members.zig): the steps run no script.
+// answer (codegen direct_members.zig): the steps run no script. The three nodes are born with their document
+// (dom.node_copy.newIn) where nobody is told of each new one, and else made by the member's own steps.
 
 pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.Instance {
     return call_createRange(@constCast(document.instance())) catch error.AskGeneric;
 }
 
 pub fn direct_createTextNode(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
-    return madeNode(call_createTextNode(@constCast(document.instance()), .initInterned(data.bytes())));
+    const string = data.bytes();
+    if (node_copy.newIn(interfaces.Text, @constCast(document), .{ .data = string })) |text| return text;
+    return madeNode(call_createTextNode(@constCast(document.instance()), .initInterned(string)));
 }
 
 pub fn direct_createComment(document: *const NodeBase, data: *@import("dom").CallText) error{AskGeneric}!*NodeBase {
-    return madeNode(call_createComment(@constCast(document.instance()), .initInterned(data.bytes())));
+    const string = data.bytes();
+    if (node_copy.newIn(interfaces.Comment, @constCast(document), .{ .data = string })) |comment| return comment;
+    return madeNode(call_createComment(@constCast(document.instance()), .initInterned(string)));
 }
 
 pub fn direct_createDocumentFragment(document: *const NodeBase) error{AskGeneric}!*NodeBase {
+    if (node_copy.newIn(interfaces.DocumentFragment, @constCast(document), .{})) |fragment| return fragment;
     return madeNode(call_createDocumentFragment(@constCast(document.instance())));
 }
 

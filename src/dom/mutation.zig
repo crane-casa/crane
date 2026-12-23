@@ -2601,7 +2601,7 @@ pub noinline fn insertTextDirectly(string: []const u8, parent: *NodeBase, child:
     const around: Around = .of(parent);
     // Before the Text is made, so that a parent that somebody listens to costs none.
     const children = askParent(parent, .insertion, &around) catch return error.AskGeneric;
-    const text = node_copy.newTextUnder(parent, around.counts orelse return error.AskGeneric, string) catch return error.AskGeneric;
+    const text = try newTextFor(parent, &around, string);
     var coming: Coming = undefined;
     coming.ask(text, parent, child, children, &around, null) catch {
         dropNewText(text);
@@ -2614,14 +2614,19 @@ pub noinline fn insertTextDirectly(string: []const u8, parent: *NodeBase, child:
 noinline fn replaceWithTextDirectly(child: *NodeBase, string: []const u8, parent: *NodeBase) error{AskGeneric}!void {
     const around: Around = .of(parent);
     _ = askParent(parent, .removal, &around) catch return error.AskGeneric;
-    const text = node_copy.newTextUnder(parent, around.counts orelse return error.AskGeneric, string) catch return error.AskGeneric;
+    const text = try newTextFor(parent, &around, string);
     replaceDirectly(child, text, parent) catch {
         dropNewText(text);
         return error.AskGeneric;
     };
 }
 
-/// `node_copy.newTextUnder`'s node, which nothing but its maker ever knew.
+/// A new Text whose data is `string`, for a place within `parent`: no part of the tree yet.
+inline fn newTextFor(parent: *NodeBase, around: *const Around, string: []const u8) error{AskGeneric}!*NodeBase {
+    return node_copy.newTextUnder(parent, around.document orelse return error.AskGeneric, around.counts orelse return error.AskGeneric, string) catch error.AskGeneric;
+}
+
+/// `newTextFor`'s node, which nothing but its maker ever knew.
 fn dropNewText(text: *NodeBase) void {
     interfaces.Text.deinit(text.instance());
 }
@@ -2816,7 +2821,6 @@ fn isUnderOneOf(node: *NodeBase, nodes: []const ?*NodeBase) bool {
 
 /// "Convert nodes into a node" step 1: a new Text for each string of `given`, in its place there. On a no there is none.
 noinline fn makeTexts(given: *const CallNodes, parent: *NodeBase, connected: bool, around: *const Around, listed: *Listed) error{AskGeneric}!void {
-    const counts = around.counts orelse return error.AskGeneric;
     const nodes = given.given();
     var made: [call_lists.most]u8 = undefined;
     var count: usize = 0;
@@ -2824,7 +2828,7 @@ noinline fn makeTexts(given: *const CallNodes, parent: *NodeBase, connected: boo
     for (nodes, 0..) |*argument, at| {
         if (argument.* != null) continue;
         const string = (given.textAt(at) orelse return error.AskGeneric).bytes();
-        const text = node_copy.newTextUnder(parent, counts, string) catch return error.AskGeneric;
+        const text = try newTextFor(parent, around, string);
         argument.* = text;
         made[count] = @intCast(at);
         count += 1;
@@ -3185,7 +3189,7 @@ pub fn replaceAllWithTextDirectly(parent: *NodeBase, string: []const u8) error{A
     const place = try textPlace(parent);
     if (place.takes != null) return putString(parent, &place, string);
     // Nothing of the tree has changed yet: a failed allocation is a no.
-    putText(parent, &place, node_copy.newTextUnder(parent, place.around.counts.?, string) catch return error.AskGeneric);
+    putText(parent, &place, try newTextFor(parent, &place.around, string));
 }
 
 fn textPlace(parent: *NodeBase) error{AskGeneric}!TextPlace {
