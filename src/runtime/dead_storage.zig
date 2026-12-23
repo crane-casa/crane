@@ -199,6 +199,17 @@ fn StorageOf(comptime Kind: type) type {
                 while (self.first) |one| one.letGo();
             }
 
+            /// What was not taken since the last safe point goes back to the heap, whoever's it is: for one that opens each of
+            /// them when the first of its dead comes, which it may not.
+            pub fn giveBack(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| {
+                    at = one.next_busy;
+                    one.giveBack();
+                    if (one.made == 0) one.letGo();
+                }
+            }
+
             fn join(self: *Busy, one: *Self) void {
                 one.is_busy = true;
                 one.previous_busy = null;

@@ -12,7 +12,7 @@
 //!
 //! WHEN. An agent's safe point that ends what a collection found dead leaves with a realm as many of an interface as the realm
 //! made since the last such safe point (`Agent.storageFor`, `Agent.close`); what of them the realm has not taken by the next
-//! one goes back to the heap there. All of them go when the realm leaves its agent (`destroy`), when the agent's event loop
+//! one goes back to the heap there, whether another of them died or not. All of them go when the realm leaves its agent (`destroy`), when the agent's event loop
 //! has nothing to do and at a critical memory notice (`Agent.letGo`). A realm that never drops one has none of this.
 //!
 //! On the agent's thread, outside its collector.
@@ -91,12 +91,20 @@ pub const DeadObjects = struct {
         first: ?*DeadObjects = null,
         /// The kinds that take storage now, linked by `next_open`.
         opened: ?*Kind = null,
+        /// The storages that hold any, or whose realm made an object since the last safe point.
+        busy: DeadObjectStorage.Busy = .{},
+        /// The collection whose dead the last safe point ended.
+        collection: u32 = 0,
 
         /// Where a dead object of `realm`, of the interface whose vtable is `vtable`, leaves its storage at the safe point that
         /// ends what `collection` found dead, `waiting` objects at most; null for the heap. It takes some until `close`.
         /// `realm` is attached and in its agent's map.
         pub fn storageFor(self: *Agent, allocator: std.mem.Allocator, realm: Context, vtable: *const VTable, collection: u32, waiting: usize) ?*DeadObjectStorage {
             if (vtable.keeps_storage == 0) return null;
+            if (collection != self.collection) {
+                self.collection = collection;
+                self.busy.giveBack();
+            }
             const objects = realm.dead_objects orelse self.create(allocator, realm) orelse return null;
             const place = vtable.keeps_storage - 1;
             const kind = objects.kinds[place] orelse {
@@ -104,6 +112,7 @@ pub const DeadObjects = struct {
                 const slab = &(realm.browserScope() orelse return null).slab;
                 const made = allocator.create(Kind) catch return null;
                 made.* = .{ .storage = .init(allocator, slab, vtable), .collection = collection };
+                made.storage.busy = &self.busy;
                 objects.kinds[place] = made;
                 return null;
             };
@@ -138,10 +147,7 @@ pub const DeadObjects = struct {
         /// Every realm's storage goes back to the heap: the event loop has nothing to do, or the system is short of memory.
         pub fn letGo(self: *Agent) void {
             invariant.assert(self.opened == null, @src());
-            var at = self.first;
-            while (at) |objects| : (at = objects.next) {
-                for (objects.kinds) |made| if (made) |kind| kind.storage.letGo();
-            }
+            self.busy.letGo();
         }
 
         /// How many dead objects' storage waits, for tests and reports.
