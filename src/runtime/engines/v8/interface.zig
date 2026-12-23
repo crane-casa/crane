@@ -3051,7 +3051,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 ext_refs.registerPointer(@intFromPtr(&indexedPropertyDeleter));
                 if (comptime list_arrays_of) |Of| {
                     ext_refs.registerPointer(@intFromPtr(&Of.iterableToList));
-                    if (@hasDecl(Of, "indexOf")) ext_refs.registerPointer(@intFromPtr(&Of.indexOf));
+                    if (comptime Of.index_of) |index_of| ext_refs.registerPointer(@intFromPtr(index_of));
                 }
             }
             if (forwards_indices) {
@@ -4073,7 +4073,7 @@ pub fn V8Interface(comptime Interface: type) type {
                         indexedPropertyEnumerator,
                         indexedPropertyDefiner,
                         indexedPropertyDescriptor,
-                        if (comptime list_arrays_of) |Of| if (@hasDecl(Of, "indexOf")) &Of.indexOf else null else null,
+                        if (comptime list_arrays_of) |Of| Of.index_of else null,
                         if (comptime list_arrays_of) |Of| &Of.iterableToList else null,
                     );
                 } else {

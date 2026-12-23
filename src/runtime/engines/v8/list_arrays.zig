@@ -37,6 +37,8 @@ const not_found = std.math.maxInt(u32);
 /// `iterable_to_list` of a list whose items only its indexed getter gives: V8 reads each through it.
 pub fn Items(comptime Interface: type) type {
     return struct {
+        pub const index_of: ?ffi.IndexedPropertyIndexOfCallback = null;
+
         pub fn iterableToList(info: *const ffi.PropertyCallbackInfo) callconv(.c) void {
             ffi.v8_PropertyCallbackInfo_ReturnList(info, lengthOf(Interface, info), null);
         }
@@ -46,6 +48,8 @@ pub fn Items(comptime Interface: type) type {
 /// Both callbacks of a list of nodes, whose indexed getter is `getter` and is answered by `read`, a direct member of `Definer`'s.
 pub fn Nodes(comptime Interface: type, comptime Definer: type, comptime read: anytype, comptime getter: anytype) type {
     return struct {
+        pub const index_of: ?ffi.IndexedPropertyIndexOfCallback = &indexOf;
+
         pub fn iterableToList(info: *const ffi.PropertyCallbackInfo) callconv(.c) void {
             protocol_agents.countReadPath(layout.isolateOfProperty(info), "direct_member_calls");
             ffi.v8_PropertyCallbackInfo_ReturnList(info, lengthOf(Interface, info), &wrappers);
@@ -71,7 +75,7 @@ pub fn Nodes(comptime Interface: type, comptime Definer: type, comptime read: an
         /// `index_of`: the first index in `[start, end)` whose item is `value`, and in `length`, which comes as what script read,
         /// how many items there are: V8 looks past them itself. The list and a wrapper of the same node are of one world, so the item
         /// is `value` when it is its node.
-        pub fn indexOf(value: *const ffi.Value, start: u32, end: u32, length: *u32, info: *const ffi.PropertyCallbackInfo) callconv(.c) u32 {
+        fn indexOf(value: *const ffi.Value, start: u32, end: u32, length: *u32, info: *const ffi.PropertyCallbackInfo) callconv(.c) u32 {
             const isolate = layout.isolateOfProperty(info);
             const instance = listOf(info) orelse {
                 length.* = 0;
