@@ -6545,6 +6545,13 @@ pub fn build(b: *std.Build) void {
     }) });
     test_step.dependOn(&addSuiteRun(b, launch, test_suites_tests, "tools-test_suites", null).step);
 
+    // tools/lint_steps.zig: which steps `lints` must run (checkLints), std-only.
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_steps.zig"),
+        .target = b.graph.host,
+        .optimize = .Debug,
+    }) }), "tools-lint_steps", null).step);
+
     // tools/zig_toolchain.zig: the configure's refusal of every Zig but the
     // pinned 0.17 (the comptime block at the top of this file), std-only.
     const zig_toolchain_tests = b.addTest(.{ .root_module = b.createModule(.{
