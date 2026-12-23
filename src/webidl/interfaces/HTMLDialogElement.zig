@@ -402,6 +402,8 @@ pub const HTMLDialogElement = struct {
         return try reflection.get(bool, instance, .{ .name = "open" });
     }
 
+    pub const direct_open = if (@hasDecl(HTMLDialogElementImpl, "direct_open")) HTMLDialogElementImpl.direct_open else if (@hasDecl(HTMLDialogElementImpl, "get_open")) {} else reflection.Direct(bool, .{ .name = "open" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_open(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks

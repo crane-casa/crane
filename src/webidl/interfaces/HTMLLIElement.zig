@@ -383,6 +383,8 @@ pub const HTMLLIElement = struct {
         return try reflection.get(i32, instance, .{ .name = "value" });
     }
 
+    pub const direct_value = if (@hasDecl(HTMLLIElementImpl, "direct_value")) HTMLLIElementImpl.direct_value else if (@hasDecl(HTMLLIElementImpl, "get_value")) {} else reflection.Direct(i32, .{ .name = "value" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_value(instance: *runtime.Instance, value: i32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -398,6 +400,8 @@ pub const HTMLLIElement = struct {
         if (comptime @hasDecl(HTMLLIElementImpl, "get_type")) return try HTMLLIElementImpl.get_type(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
+
+    pub const direct_type = if (@hasDecl(HTMLLIElementImpl, "direct_type")) HTMLLIElementImpl.direct_type else if (@hasDecl(HTMLLIElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {

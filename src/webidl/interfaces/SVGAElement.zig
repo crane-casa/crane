@@ -465,6 +465,8 @@ pub const SVGAElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "download" });
     }
 
+    pub const direct_download = if (@hasDecl(SVGAElementImpl, "direct_download")) SVGAElementImpl.direct_download else reflection.Direct(runtime.DOMString, .{ .name = "download" }).read;
+
     /// Extended attributes: [Reflect]
     pub fn set_download(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         if (comptime !@hasDecl(SVGAElementImpl, "set_download")) @compileError("SVGAElementImpl.set_download was a NotImplemented stub when this file was generated: regenerate (zig build codegen -- --dest-root src/webidl/)");
@@ -477,6 +479,8 @@ pub const SVGAElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "ping" });
     }
 
+    pub const direct_ping = if (@hasDecl(SVGAElementImpl, "direct_ping")) SVGAElementImpl.direct_ping else reflection.Direct(runtime.USVString, .{ .name = "ping" }).read;
+
     /// Extended attributes: [Reflect]
     pub fn set_ping(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         if (comptime !@hasDecl(SVGAElementImpl, "set_ping")) @compileError("SVGAElementImpl.set_ping was a NotImplemented stub when this file was generated: regenerate (zig build codegen -- --dest-root src/webidl/)");
@@ -488,6 +492,8 @@ pub const SVGAElement = struct {
         if (comptime @hasDecl(SVGAElementImpl, "get_rel")) return try SVGAElementImpl.get_rel(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "rel" });
     }
+
+    pub const direct_rel = if (@hasDecl(SVGAElementImpl, "direct_rel")) SVGAElementImpl.direct_rel else if (@hasDecl(SVGAElementImpl, "get_rel")) {} else reflection.Direct(runtime.DOMString, .{ .name = "rel" }).read;
 
     /// Extended attributes: [Reflect]
     pub fn set_rel(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -591,10 +597,25 @@ pub const SVGAElement = struct {
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_hreflang = mixins.HyperlinkElementUtils.get_hreflang;
     pub const set_hreflang = mixins.HyperlinkElementUtils.set_hreflang;
+    pub const direct_hreflang = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_hreflang")) mixins.HyperlinkElementUtils.direct_hreflang else {};
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_type = mixins.HyperlinkElementUtils.get_type;
     pub const set_type = mixins.HyperlinkElementUtils.set_type;
+    pub const direct_type = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_type")) mixins.HyperlinkElementUtils.direct_type else {};
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_origin = mixins.HyperlinkElementUtils.direct_origin;
+    pub const direct_protocol = mixins.HyperlinkElementUtils.direct_protocol;
+    pub const direct_username = mixins.HyperlinkElementUtils.direct_username;
+    pub const direct_password = mixins.HyperlinkElementUtils.direct_password;
+    pub const direct_host = mixins.HyperlinkElementUtils.direct_host;
+    pub const direct_hostname = mixins.HyperlinkElementUtils.direct_hostname;
+    pub const direct_port = mixins.HyperlinkElementUtils.direct_port;
+    pub const direct_pathname = mixins.HyperlinkElementUtils.direct_pathname;
+    pub const direct_search = mixins.HyperlinkElementUtils.direct_search;
+    pub const direct_hash = mixins.HyperlinkElementUtils.direct_hash;
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

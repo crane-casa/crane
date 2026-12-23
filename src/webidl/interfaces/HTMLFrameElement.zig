@@ -414,6 +414,8 @@ pub const HTMLFrameElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLFrameElementImpl, "direct_name")) HTMLFrameElementImpl.direct_name else if (@hasDecl(HTMLFrameElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -429,6 +431,8 @@ pub const HTMLFrameElement = struct {
         if (comptime @hasDecl(HTMLFrameElementImpl, "get_scrolling")) return try HTMLFrameElementImpl.get_scrolling(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "scrolling" });
     }
+
+    pub const direct_scrolling = if (@hasDecl(HTMLFrameElementImpl, "direct_scrolling")) HTMLFrameElementImpl.direct_scrolling else if (@hasDecl(HTMLFrameElementImpl, "get_scrolling")) {} else reflection.Direct(runtime.DOMString, .{ .name = "scrolling" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_scrolling(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -446,6 +450,8 @@ pub const HTMLFrameElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "src", .url = true });
     }
 
+    pub const direct_src = if (@hasDecl(HTMLFrameElementImpl, "direct_src")) HTMLFrameElementImpl.direct_src else if (@hasDecl(HTMLFrameElementImpl, "get_src")) {} else reflection.Direct(runtime.USVString, .{ .name = "src", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_src(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -461,6 +467,8 @@ pub const HTMLFrameElement = struct {
         if (comptime @hasDecl(HTMLFrameElementImpl, "get_frameBorder")) return try HTMLFrameElementImpl.get_frameBorder(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "frameborder" });
     }
+
+    pub const direct_frameBorder = if (@hasDecl(HTMLFrameElementImpl, "direct_frameBorder")) HTMLFrameElementImpl.direct_frameBorder else if (@hasDecl(HTMLFrameElementImpl, "get_frameBorder")) {} else reflection.Direct(runtime.DOMString, .{ .name = "frameborder" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_frameBorder(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -478,6 +486,8 @@ pub const HTMLFrameElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "longdesc", .url = true });
     }
 
+    pub const direct_longDesc = if (@hasDecl(HTMLFrameElementImpl, "direct_longDesc")) HTMLFrameElementImpl.direct_longDesc else if (@hasDecl(HTMLFrameElementImpl, "get_longDesc")) {} else reflection.Direct(runtime.USVString, .{ .name = "longdesc", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_longDesc(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -493,6 +503,8 @@ pub const HTMLFrameElement = struct {
         if (comptime @hasDecl(HTMLFrameElementImpl, "get_noResize")) return try HTMLFrameElementImpl.get_noResize(instance);
         return try reflection.get(bool, instance, .{ .name = "noresize" });
     }
+
+    pub const direct_noResize = if (@hasDecl(HTMLFrameElementImpl, "direct_noResize")) HTMLFrameElementImpl.direct_noResize else if (@hasDecl(HTMLFrameElementImpl, "get_noResize")) {} else reflection.Direct(bool, .{ .name = "noresize" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_noResize(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -520,6 +532,8 @@ pub const HTMLFrameElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "marginheight" });
     }
 
+    pub const direct_marginHeight = if (@hasDecl(HTMLFrameElementImpl, "direct_marginHeight")) HTMLFrameElementImpl.direct_marginHeight else if (@hasDecl(HTMLFrameElementImpl, "get_marginHeight")) {} else reflection.Direct(runtime.DOMString, .{ .name = "marginheight" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_marginHeight(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -535,6 +549,8 @@ pub const HTMLFrameElement = struct {
         if (comptime @hasDecl(HTMLFrameElementImpl, "get_marginWidth")) return try HTMLFrameElementImpl.get_marginWidth(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "marginwidth" });
     }
+
+    pub const direct_marginWidth = if (@hasDecl(HTMLFrameElementImpl, "direct_marginWidth")) HTMLFrameElementImpl.direct_marginWidth else if (@hasDecl(HTMLFrameElementImpl, "get_marginWidth")) {} else reflection.Direct(runtime.DOMString, .{ .name = "marginwidth" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_marginWidth(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {

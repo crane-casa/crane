@@ -399,6 +399,8 @@ pub const HTMLTableColElement = struct {
         return try reflection.get(u32, instance, .{ .name = "span", .default = 1, .range = .{ 1, 1000 } });
     }
 
+    pub const direct_span = if (@hasDecl(HTMLTableColElementImpl, "direct_span")) HTMLTableColElementImpl.direct_span else if (@hasDecl(HTMLTableColElementImpl, "get_span")) {} else reflection.Direct(u32, .{ .name = "span", .default = 1, .range = .{ 1, 1000 } }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [ReflectDefault=1], [ReflectRange=(1,1000)]
     pub fn set_span(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -414,6 +416,8 @@ pub const HTMLTableColElement = struct {
         if (comptime @hasDecl(HTMLTableColElementImpl, "get_align")) return try HTMLTableColElementImpl.get_align(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "align" });
     }
+
+    pub const direct_align = if (@hasDecl(HTMLTableColElementImpl, "direct_align")) HTMLTableColElementImpl.direct_align else if (@hasDecl(HTMLTableColElementImpl, "get_align")) {} else reflection.Direct(runtime.DOMString, .{ .name = "align" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_align(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -431,6 +435,8 @@ pub const HTMLTableColElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "char" });
     }
 
+    pub const direct_ch = if (@hasDecl(HTMLTableColElementImpl, "direct_ch")) HTMLTableColElementImpl.direct_ch else if (@hasDecl(HTMLTableColElementImpl, "get_ch")) {} else reflection.Direct(runtime.DOMString, .{ .name = "char" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect="char"]
     pub fn set_ch(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -446,6 +452,8 @@ pub const HTMLTableColElement = struct {
         if (comptime @hasDecl(HTMLTableColElementImpl, "get_chOff")) return try HTMLTableColElementImpl.get_chOff(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "charoff" });
     }
+
+    pub const direct_chOff = if (@hasDecl(HTMLTableColElementImpl, "direct_chOff")) HTMLTableColElementImpl.direct_chOff else if (@hasDecl(HTMLTableColElementImpl, "get_chOff")) {} else reflection.Direct(runtime.DOMString, .{ .name = "charoff" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect="charoff"]
     pub fn set_chOff(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -463,6 +471,8 @@ pub const HTMLTableColElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "valign" });
     }
 
+    pub const direct_vAlign = if (@hasDecl(HTMLTableColElementImpl, "direct_vAlign")) HTMLTableColElementImpl.direct_vAlign else if (@hasDecl(HTMLTableColElementImpl, "get_vAlign")) {} else reflection.Direct(runtime.DOMString, .{ .name = "valign" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_vAlign(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -478,6 +488,8 @@ pub const HTMLTableColElement = struct {
         if (comptime @hasDecl(HTMLTableColElementImpl, "get_width")) return try HTMLTableColElementImpl.get_width(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "width" });
     }
+
+    pub const direct_width = if (@hasDecl(HTMLTableColElementImpl, "direct_width")) HTMLTableColElementImpl.direct_width else if (@hasDecl(HTMLTableColElementImpl, "get_width")) {} else reflection.Direct(runtime.DOMString, .{ .name = "width" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_width(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {

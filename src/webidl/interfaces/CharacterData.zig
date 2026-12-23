@@ -284,8 +284,7 @@ pub const CharacterData = struct {
 
     /// Extended attributes: [LegacyNullToEmptyString]
     pub fn get_data(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_data) @compileError("CharacterDataImpl declares no get_data: CharacterData.data is not implemented");
-        return try CharacterDataImpl.get_data(instance);
+        return if (comptime @hasDecl(CharacterDataImpl, "get_data")) try CharacterDataImpl.get_data(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_data);
     }
 
     /// Extended attributes: [LegacyNullToEmptyString]
@@ -295,8 +294,7 @@ pub const CharacterData = struct {
     }
 
     pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_length) @compileError("CharacterDataImpl declares no get_length: CharacterData.length is not implemented");
-        return try CharacterDataImpl.get_length(instance);
+        return if (comptime @hasDecl(CharacterDataImpl, "get_length")) try CharacterDataImpl.get_length(instance) else try @import("dom").direct_getter.value(u32, instance, direct_length);
     }
 
     pub const get_previousElementSibling = mixins.NonDocumentTypeChildNode.get_previousElementSibling;
@@ -369,6 +367,7 @@ pub const CharacterData = struct {
     /// object alone, which the binding answers a call with.
     pub const direct_data = CharacterDataImpl.direct_data;
     pub const direct_set_data = CharacterDataImpl.direct_set_data;
+    pub const direct_length = CharacterDataImpl.direct_length;
     pub const direct_previousElementSibling = mixins.NonDocumentTypeChildNode.direct_previousElementSibling;
     pub const direct_nextElementSibling = mixins.NonDocumentTypeChildNode.direct_nextElementSibling;
     pub const direct_remove = mixins.ChildNode.direct_remove;
@@ -414,9 +413,9 @@ pub const CharacterData = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_data = @hasDecl(CharacterDataImpl, "get_data"),
+        .get_data = true,
         .set_data = @hasDecl(CharacterDataImpl, "set_data"),
-        .get_length = @hasDecl(CharacterDataImpl, "get_length"),
+        .get_length = true,
         .get_previousElementSibling = mixins.NonDocumentTypeChildNode.implemented.get_previousElementSibling,
         .get_nextElementSibling = mixins.NonDocumentTypeChildNode.implemented.get_nextElementSibling,
         .call_before = mixins.ChildNode.implemented.call_before,

@@ -379,6 +379,8 @@ pub const HTMLHtmlElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "version" });
     }
 
+    pub const direct_version = if (@hasDecl(HTMLHtmlElementImpl, "direct_version")) HTMLHtmlElementImpl.direct_version else if (@hasDecl(HTMLHtmlElementImpl, "get_version")) {} else reflection.Direct(runtime.DOMString, .{ .name = "version" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_version(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks

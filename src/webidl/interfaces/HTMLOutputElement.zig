@@ -461,8 +461,7 @@ pub const HTMLOutputElement = struct {
     }
 
     pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_form) @compileError("HTMLOutputElementImpl declares no get_form: HTMLOutputElement.form is not implemented");
-        return try HTMLOutputElementImpl.get_form(instance);
+        return if (comptime @hasDecl(HTMLOutputElementImpl, "get_form")) try HTMLOutputElementImpl.get_form(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_form);
     }
 
     /// Extended attributes: [CEReactions], [Reflect]
@@ -470,6 +469,8 @@ pub const HTMLOutputElement = struct {
         if (comptime @hasDecl(HTMLOutputElementImpl, "get_name")) return try HTMLOutputElementImpl.get_name(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
+
+    pub const direct_name = if (@hasDecl(HTMLOutputElementImpl, "direct_name")) HTMLOutputElementImpl.direct_name else if (@hasDecl(HTMLOutputElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -554,6 +555,10 @@ pub const HTMLOutputElement = struct {
         return try HTMLOutputElementImpl.call_checkValidity(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_form = HTMLOutputElementImpl.direct_form;
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves
@@ -571,7 +576,7 @@ pub const HTMLOutputElement = struct {
     pub const implemented = .{
         .get_htmlFor = true,
         .set_htmlFor = true,
-        .get_form = @hasDecl(HTMLOutputElementImpl, "get_form"),
+        .get_form = true,
         .get_name = true,
         .set_name = true,
         .get_type = @hasDecl(HTMLOutputElementImpl, "get_type"),

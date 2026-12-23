@@ -1280,8 +1280,7 @@ pub const Window = struct {
     }
 
     pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_name) @compileError("WindowImpl declares no get_name: Window.name is not implemented");
-        return try WindowImpl.get_name(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_name")) try WindowImpl.get_name(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_name);
     }
 
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -1638,8 +1637,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_innerWidth(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_innerWidth) @compileError("WindowImpl declares no get_innerWidth: Window.innerWidth is not implemented");
-        return try WindowImpl.get_innerWidth(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_innerWidth")) try WindowImpl.get_innerWidth(instance) else try @import("dom").direct_getter.value(i32, instance, direct_innerWidth);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1652,8 +1650,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_innerHeight(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_innerHeight) @compileError("WindowImpl declares no get_innerHeight: Window.innerHeight is not implemented");
-        return try WindowImpl.get_innerHeight(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_innerHeight")) try WindowImpl.get_innerHeight(instance) else try @import("dom").direct_getter.value(i32, instance, direct_innerHeight);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1666,8 +1663,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_scrollX(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_scrollX) @compileError("WindowImpl declares no get_scrollX: Window.scrollX is not implemented");
-        return try WindowImpl.get_scrollX(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_scrollX")) try WindowImpl.get_scrollX(instance) else try @import("dom").direct_getter.value(f64, instance, direct_scrollX);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1680,8 +1676,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_pageXOffset(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_pageXOffset) @compileError("WindowImpl declares no get_pageXOffset: Window.pageXOffset is not implemented");
-        return try WindowImpl.get_pageXOffset(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_pageXOffset")) try WindowImpl.get_pageXOffset(instance) else try @import("dom").direct_getter.value(f64, instance, direct_pageXOffset);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1694,8 +1689,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_scrollY(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_scrollY) @compileError("WindowImpl declares no get_scrollY: Window.scrollY is not implemented");
-        return try WindowImpl.get_scrollY(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_scrollY")) try WindowImpl.get_scrollY(instance) else try @import("dom").direct_getter.value(f64, instance, direct_scrollY);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1708,8 +1702,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_pageYOffset(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_pageYOffset) @compileError("WindowImpl declares no get_pageYOffset: Window.pageYOffset is not implemented");
-        return try WindowImpl.get_pageYOffset(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_pageYOffset")) try WindowImpl.get_pageYOffset(instance) else try @import("dom").direct_getter.value(f64, instance, direct_pageYOffset);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1722,8 +1715,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_screenX(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_screenX) @compileError("WindowImpl declares no get_screenX: Window.screenX is not implemented");
-        return try WindowImpl.get_screenX(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_screenX")) try WindowImpl.get_screenX(instance) else try @import("dom").direct_getter.value(i32, instance, direct_screenX);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1736,8 +1728,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_screenLeft(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_screenLeft) @compileError("WindowImpl declares no get_screenLeft: Window.screenLeft is not implemented");
-        return try WindowImpl.get_screenLeft(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_screenLeft")) try WindowImpl.get_screenLeft(instance) else try @import("dom").direct_getter.value(i32, instance, direct_screenLeft);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1750,8 +1741,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_screenY(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_screenY) @compileError("WindowImpl declares no get_screenY: Window.screenY is not implemented");
-        return try WindowImpl.get_screenY(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_screenY")) try WindowImpl.get_screenY(instance) else try @import("dom").direct_getter.value(i32, instance, direct_screenY);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1764,8 +1754,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_screenTop(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_screenTop) @compileError("WindowImpl declares no get_screenTop: Window.screenTop is not implemented");
-        return try WindowImpl.get_screenTop(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_screenTop")) try WindowImpl.get_screenTop(instance) else try @import("dom").direct_getter.value(i32, instance, direct_screenTop);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1778,8 +1767,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_outerWidth(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_outerWidth) @compileError("WindowImpl declares no get_outerWidth: Window.outerWidth is not implemented");
-        return try WindowImpl.get_outerWidth(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_outerWidth")) try WindowImpl.get_outerWidth(instance) else try @import("dom").direct_getter.value(i32, instance, direct_outerWidth);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1792,8 +1780,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_outerHeight(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_outerHeight) @compileError("WindowImpl declares no get_outerHeight: Window.outerHeight is not implemented");
-        return try WindowImpl.get_outerHeight(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_outerHeight")) try WindowImpl.get_outerHeight(instance) else try @import("dom").direct_getter.value(i32, instance, direct_outerHeight);
     }
 
     /// Extended attributes: [Replaceable]
@@ -1806,8 +1793,7 @@ pub const Window = struct {
 
     /// Extended attributes: [Replaceable]
     pub fn get_devicePixelRatio(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_devicePixelRatio) @compileError("WindowImpl declares no get_devicePixelRatio: Window.devicePixelRatio is not implemented");
-        return try WindowImpl.get_devicePixelRatio(instance);
+        return if (comptime @hasDecl(WindowImpl, "get_devicePixelRatio")) try WindowImpl.get_devicePixelRatio(instance) else try @import("dom").direct_getter.value(f64, instance, direct_devicePixelRatio);
     }
 
     /// Extended attributes: [Replaceable]
@@ -2770,6 +2756,23 @@ pub const Window = struct {
         } },
     };
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_name = WindowImpl.direct_name;
+    pub const direct_innerWidth = WindowImpl.direct_innerWidth;
+    pub const direct_innerHeight = WindowImpl.direct_innerHeight;
+    pub const direct_scrollX = WindowImpl.direct_scrollX;
+    pub const direct_pageXOffset = WindowImpl.direct_pageXOffset;
+    pub const direct_scrollY = WindowImpl.direct_scrollY;
+    pub const direct_pageYOffset = WindowImpl.direct_pageYOffset;
+    pub const direct_screenX = WindowImpl.direct_screenX;
+    pub const direct_screenLeft = WindowImpl.direct_screenLeft;
+    pub const direct_screenY = WindowImpl.direct_screenY;
+    pub const direct_screenTop = WindowImpl.direct_screenTop;
+    pub const direct_outerWidth = WindowImpl.direct_outerWidth;
+    pub const direct_outerHeight = WindowImpl.direct_outerHeight;
+    pub const direct_devicePixelRatio = WindowImpl.direct_devicePixelRatio;
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{
@@ -2845,7 +2848,7 @@ pub const Window = struct {
         .get_self = @hasDecl(WindowImpl, "get_self"),
         .set_self = @hasDecl(WindowImpl, "get_self"),
         .get_document = @hasDecl(WindowImpl, "get_document"),
-        .get_name = @hasDecl(WindowImpl, "get_name"),
+        .get_name = true,
         .set_name = @hasDecl(WindowImpl, "set_name"),
         .get_location = @hasDecl(WindowImpl, "get_location"),
         .set_location = @hasDecl(WindowImpl, "get_location"),
@@ -2894,32 +2897,32 @@ pub const Window = struct {
         .set_screen = @hasDecl(WindowImpl, "get_screen"),
         .get_visualViewport = @hasDecl(WindowImpl, "get_visualViewport"),
         .set_visualViewport = @hasDecl(WindowImpl, "get_visualViewport"),
-        .get_innerWidth = @hasDecl(WindowImpl, "get_innerWidth"),
-        .set_innerWidth = @hasDecl(WindowImpl, "get_innerWidth"),
-        .get_innerHeight = @hasDecl(WindowImpl, "get_innerHeight"),
-        .set_innerHeight = @hasDecl(WindowImpl, "get_innerHeight"),
-        .get_scrollX = @hasDecl(WindowImpl, "get_scrollX"),
-        .set_scrollX = @hasDecl(WindowImpl, "get_scrollX"),
-        .get_pageXOffset = @hasDecl(WindowImpl, "get_pageXOffset"),
-        .set_pageXOffset = @hasDecl(WindowImpl, "get_pageXOffset"),
-        .get_scrollY = @hasDecl(WindowImpl, "get_scrollY"),
-        .set_scrollY = @hasDecl(WindowImpl, "get_scrollY"),
-        .get_pageYOffset = @hasDecl(WindowImpl, "get_pageYOffset"),
-        .set_pageYOffset = @hasDecl(WindowImpl, "get_pageYOffset"),
-        .get_screenX = @hasDecl(WindowImpl, "get_screenX"),
-        .set_screenX = @hasDecl(WindowImpl, "get_screenX"),
-        .get_screenLeft = @hasDecl(WindowImpl, "get_screenLeft"),
-        .set_screenLeft = @hasDecl(WindowImpl, "get_screenLeft"),
-        .get_screenY = @hasDecl(WindowImpl, "get_screenY"),
-        .set_screenY = @hasDecl(WindowImpl, "get_screenY"),
-        .get_screenTop = @hasDecl(WindowImpl, "get_screenTop"),
-        .set_screenTop = @hasDecl(WindowImpl, "get_screenTop"),
-        .get_outerWidth = @hasDecl(WindowImpl, "get_outerWidth"),
-        .set_outerWidth = @hasDecl(WindowImpl, "get_outerWidth"),
-        .get_outerHeight = @hasDecl(WindowImpl, "get_outerHeight"),
-        .set_outerHeight = @hasDecl(WindowImpl, "get_outerHeight"),
-        .get_devicePixelRatio = @hasDecl(WindowImpl, "get_devicePixelRatio"),
-        .set_devicePixelRatio = @hasDecl(WindowImpl, "get_devicePixelRatio"),
+        .get_innerWidth = true,
+        .set_innerWidth = true,
+        .get_innerHeight = true,
+        .set_innerHeight = true,
+        .get_scrollX = true,
+        .set_scrollX = true,
+        .get_pageXOffset = true,
+        .set_pageXOffset = true,
+        .get_scrollY = true,
+        .set_scrollY = true,
+        .get_pageYOffset = true,
+        .set_pageYOffset = true,
+        .get_screenX = true,
+        .set_screenX = true,
+        .get_screenLeft = true,
+        .set_screenLeft = true,
+        .get_screenY = true,
+        .set_screenY = true,
+        .get_screenTop = true,
+        .set_screenTop = true,
+        .get_outerWidth = true,
+        .set_outerWidth = true,
+        .get_outerHeight = true,
+        .set_outerHeight = true,
+        .get_devicePixelRatio = true,
+        .set_devicePixelRatio = true,
         .get_documentPictureInPicture = false, // WindowImpl.get_documentPictureInPicture is a NotImplemented stub
         .get_event = @hasDecl(WindowImpl, "get_event"),
         .set_event = @hasDecl(WindowImpl, "get_event"),

@@ -366,6 +366,8 @@ pub const SVGScriptElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
 
+    pub const direct_type = if (@hasDecl(SVGScriptElementImpl, "direct_type")) SVGScriptElementImpl.direct_type else if (@hasDecl(SVGScriptElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
+
     /// Extended attributes: [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         if (comptime @hasDecl(SVGScriptElementImpl, "set_type")) return try SVGScriptElementImpl.set_type(instance, value);

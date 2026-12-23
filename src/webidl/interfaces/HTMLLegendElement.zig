@@ -388,6 +388,8 @@ pub const HTMLLegendElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "align" });
     }
 
+    pub const direct_align = if (@hasDecl(HTMLLegendElementImpl, "direct_align")) HTMLLegendElementImpl.direct_align else if (@hasDecl(HTMLLegendElementImpl, "get_align")) {} else reflection.Direct(runtime.DOMString, .{ .name = "align" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_align(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks

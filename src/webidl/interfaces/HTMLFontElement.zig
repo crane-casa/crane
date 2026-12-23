@@ -387,6 +387,8 @@ pub const HTMLFontElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "color" });
     }
 
+    pub const direct_color = if (@hasDecl(HTMLFontElementImpl, "direct_color")) HTMLFontElementImpl.direct_color else if (@hasDecl(HTMLFontElementImpl, "get_color")) {} else reflection.Direct(runtime.DOMString, .{ .name = "color" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_color(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -403,6 +405,8 @@ pub const HTMLFontElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "face" });
     }
 
+    pub const direct_face = if (@hasDecl(HTMLFontElementImpl, "direct_face")) HTMLFontElementImpl.direct_face else if (@hasDecl(HTMLFontElementImpl, "get_face")) {} else reflection.Direct(runtime.DOMString, .{ .name = "face" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_face(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -418,6 +422,8 @@ pub const HTMLFontElement = struct {
         if (comptime @hasDecl(HTMLFontElementImpl, "get_size")) return try HTMLFontElementImpl.get_size(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "size" });
     }
+
+    pub const direct_size = if (@hasDecl(HTMLFontElementImpl, "direct_size")) HTMLFontElementImpl.direct_size else if (@hasDecl(HTMLFontElementImpl, "get_size")) {} else reflection.Direct(runtime.DOMString, .{ .name = "size" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_size(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {

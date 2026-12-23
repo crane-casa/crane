@@ -49,6 +49,8 @@ pub fn get_autofocus(instance: *runtime.Instance) anyerror!bool {
     return try reflection.get(bool, instance, .{ .name = "autofocus" });
 }
 
+pub const direct_autofocus = if (@hasDecl(HTMLOrSVGOrMathMLElementImpl, "direct_autofocus")) HTMLOrSVGOrMathMLElementImpl.direct_autofocus else if (@hasDecl(HTMLOrSVGOrMathMLElementImpl, "get_autofocus")) {} else reflection.Direct(bool, .{ .name = "autofocus" }).read;
+
 /// Extended attributes: [CEReactions], [Reflect]
 pub fn set_autofocus(instance: *runtime.Instance, value: bool) anyerror!void {
     // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -61,8 +63,7 @@ pub fn set_autofocus(instance: *runtime.Instance, value: bool) anyerror!void {
 
 /// Extended attributes: [CEReactions], [ReflectSetter]
 pub fn get_tabIndex(instance: *runtime.Instance) anyerror!i32 {
-    if (comptime !implemented.get_tabIndex) @compileError("HTMLOrSVGOrMathMLElementImpl declares no get_tabIndex: HTMLOrSVGOrMathMLElement.tabIndex is not implemented");
-    return try HTMLOrSVGOrMathMLElementImpl.get_tabIndex(instance);
+    return if (comptime @hasDecl(HTMLOrSVGOrMathMLElementImpl, "get_tabIndex")) try HTMLOrSVGOrMathMLElementImpl.get_tabIndex(instance) else try @import("dom").direct_getter.value(i32, instance, direct_tabIndex);
 }
 
 /// Extended attributes: [CEReactions], [ReflectSetter]
@@ -86,6 +87,10 @@ pub fn call_blur(instance: *runtime.Instance) anyerror!void {
     return try HTMLOrSVGOrMathMLElementImpl.call_blur(instance);
 }
 
+/// Direct members (codegen direct_members.zig): each is a function of its
+/// object alone, which the binding answers a call with.
+pub const direct_tabIndex = HTMLOrSVGOrMathMLElementImpl.direct_tabIndex;
+
 /// HTML [CEReactions]: the functions that run a custom element reactions
 /// bracket - the binding dispatches each in a catch scope, where
 /// engine.withPendingExceptionSetAside sets aside what the member leaves
@@ -105,7 +110,7 @@ pub const implemented = .{
     .set_nonce = @hasDecl(HTMLOrSVGOrMathMLElementImpl, "set_nonce"),
     .get_autofocus = true,
     .set_autofocus = true,
-    .get_tabIndex = @hasDecl(HTMLOrSVGOrMathMLElementImpl, "get_tabIndex"),
+    .get_tabIndex = true,
     .set_tabIndex = true,
     .call_focus = @hasDecl(HTMLOrSVGOrMathMLElementImpl, "call_focus"),
     .call_blur = @hasDecl(HTMLOrSVGOrMathMLElementImpl, "call_blur"),

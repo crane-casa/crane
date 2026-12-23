@@ -454,6 +454,8 @@ pub const HTMLTrackElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "src", .url = true });
     }
 
+    pub const direct_src = if (@hasDecl(HTMLTrackElementImpl, "direct_src")) HTMLTrackElementImpl.direct_src else if (@hasDecl(HTMLTrackElementImpl, "get_src")) {} else reflection.Direct(runtime.USVString, .{ .name = "src", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_src(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -469,6 +471,8 @@ pub const HTMLTrackElement = struct {
         if (comptime @hasDecl(HTMLTrackElementImpl, "get_srclang")) return try HTMLTrackElementImpl.get_srclang(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "srclang" });
     }
+
+    pub const direct_srclang = if (@hasDecl(HTMLTrackElementImpl, "direct_srclang")) HTMLTrackElementImpl.direct_srclang else if (@hasDecl(HTMLTrackElementImpl, "get_srclang")) {} else reflection.Direct(runtime.DOMString, .{ .name = "srclang" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_srclang(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -486,6 +490,8 @@ pub const HTMLTrackElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "label" });
     }
 
+    pub const direct_label = if (@hasDecl(HTMLTrackElementImpl, "direct_label")) HTMLTrackElementImpl.direct_label else if (@hasDecl(HTMLTrackElementImpl, "get_label")) {} else reflection.Direct(runtime.DOMString, .{ .name = "label" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_label(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -501,6 +507,8 @@ pub const HTMLTrackElement = struct {
         if (comptime @hasDecl(HTMLTrackElementImpl, "get_default")) return try HTMLTrackElementImpl.get_default(instance);
         return try reflection.get(bool, instance, .{ .name = "default" });
     }
+
+    pub const direct_default = if (@hasDecl(HTMLTrackElementImpl, "direct_default")) HTMLTrackElementImpl.direct_default else if (@hasDecl(HTMLTrackElementImpl, "get_default")) {} else reflection.Direct(bool, .{ .name = "default" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_default(instance: *runtime.Instance, value: bool) anyerror!void {

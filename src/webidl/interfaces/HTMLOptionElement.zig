@@ -407,6 +407,8 @@ pub const HTMLOptionElement = struct {
         return try reflection.get(bool, instance, .{ .name = "disabled" });
     }
 
+    pub const direct_disabled = if (@hasDecl(HTMLOptionElementImpl, "direct_disabled")) HTMLOptionElementImpl.direct_disabled else if (@hasDecl(HTMLOptionElementImpl, "get_disabled")) {} else reflection.Direct(bool, .{ .name = "disabled" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -418,14 +420,12 @@ pub const HTMLOptionElement = struct {
     }
 
     pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_form) @compileError("HTMLOptionElementImpl declares no get_form: HTMLOptionElement.form is not implemented");
-        return try HTMLOptionElementImpl.get_form(instance);
+        return if (comptime @hasDecl(HTMLOptionElementImpl, "get_form")) try HTMLOptionElementImpl.get_form(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_form);
     }
 
     /// Extended attributes: [CEReactions], [ReflectSetter]
     pub fn get_label(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_label) @compileError("HTMLOptionElementImpl declares no get_label: HTMLOptionElement.label is not implemented");
-        return try HTMLOptionElementImpl.get_label(instance);
+        return if (comptime @hasDecl(HTMLOptionElementImpl, "get_label")) try HTMLOptionElementImpl.get_label(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_label);
     }
 
     /// Extended attributes: [CEReactions], [ReflectSetter]
@@ -444,6 +444,8 @@ pub const HTMLOptionElement = struct {
         return try reflection.get(bool, instance, .{ .name = "selected" });
     }
 
+    pub const direct_defaultSelected = if (@hasDecl(HTMLOptionElementImpl, "direct_defaultSelected")) HTMLOptionElementImpl.direct_defaultSelected else if (@hasDecl(HTMLOptionElementImpl, "get_defaultSelected")) {} else reflection.Direct(bool, .{ .name = "selected" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect="selected"]
     pub fn set_defaultSelected(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -456,8 +458,7 @@ pub const HTMLOptionElement = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_selected(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_selected) @compileError("HTMLOptionElementImpl declares no get_selected: HTMLOptionElement.selected is not implemented");
-        return try HTMLOptionElementImpl.get_selected(instance);
+        return if (comptime @hasDecl(HTMLOptionElementImpl, "get_selected")) try HTMLOptionElementImpl.get_selected(instance) else try @import("dom").direct_getter.value(bool, instance, direct_selected);
     }
 
     /// Extended attributes: [CEReactions]
@@ -472,8 +473,7 @@ pub const HTMLOptionElement = struct {
 
     /// Extended attributes: [CEReactions], [ReflectSetter]
     pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_value) @compileError("HTMLOptionElementImpl declares no get_value: HTMLOptionElement.value is not implemented");
-        return try HTMLOptionElementImpl.get_value(instance);
+        return if (comptime @hasDecl(HTMLOptionElementImpl, "get_value")) try HTMLOptionElementImpl.get_value(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_value);
     }
 
     /// Extended attributes: [CEReactions], [ReflectSetter]
@@ -488,8 +488,7 @@ pub const HTMLOptionElement = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_text(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_text) @compileError("HTMLOptionElementImpl declares no get_text: HTMLOptionElement.text is not implemented");
-        return try HTMLOptionElementImpl.get_text(instance);
+        return if (comptime @hasDecl(HTMLOptionElementImpl, "get_text")) try HTMLOptionElementImpl.get_text(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_text);
     }
 
     /// Extended attributes: [CEReactions]
@@ -503,9 +502,17 @@ pub const HTMLOptionElement = struct {
     }
 
     pub fn get_index(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_index) @compileError("HTMLOptionElementImpl declares no get_index: HTMLOptionElement.index is not implemented");
-        return try HTMLOptionElementImpl.get_index(instance);
+        return if (comptime @hasDecl(HTMLOptionElementImpl, "get_index")) try HTMLOptionElementImpl.get_index(instance) else try @import("dom").direct_getter.value(i32, instance, direct_index);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_form = HTMLOptionElementImpl.direct_form;
+    pub const direct_label = HTMLOptionElementImpl.direct_label;
+    pub const direct_selected = HTMLOptionElementImpl.direct_selected;
+    pub const direct_value = HTMLOptionElementImpl.direct_value;
+    pub const direct_text = HTMLOptionElementImpl.direct_text;
+    pub const direct_index = HTMLOptionElementImpl.direct_index;
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
@@ -527,18 +534,18 @@ pub const HTMLOptionElement = struct {
     pub const implemented = .{
         .get_disabled = true,
         .set_disabled = true,
-        .get_form = @hasDecl(HTMLOptionElementImpl, "get_form"),
-        .get_label = @hasDecl(HTMLOptionElementImpl, "get_label"),
+        .get_form = true,
+        .get_label = true,
         .set_label = true,
         .get_defaultSelected = true,
         .set_defaultSelected = true,
-        .get_selected = @hasDecl(HTMLOptionElementImpl, "get_selected"),
+        .get_selected = true,
         .set_selected = @hasDecl(HTMLOptionElementImpl, "set_selected"),
-        .get_value = @hasDecl(HTMLOptionElementImpl, "get_value"),
+        .get_value = true,
         .set_value = true,
-        .get_text = @hasDecl(HTMLOptionElementImpl, "get_text"),
+        .get_text = true,
         .set_text = @hasDecl(HTMLOptionElementImpl, "set_text"),
-        .get_index = @hasDecl(HTMLOptionElementImpl, "get_index"),
+        .get_index = true,
         .call_constructor = @hasDecl(HTMLOptionElementImpl, "call_constructor"),
     };
 };

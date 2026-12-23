@@ -498,6 +498,8 @@ pub const HTMLSelectElement = struct {
         return try reflection.get(bool, instance, .{ .name = "disabled" });
     }
 
+    pub const direct_disabled = if (@hasDecl(HTMLSelectElementImpl, "direct_disabled")) HTMLSelectElementImpl.direct_disabled else if (@hasDecl(HTMLSelectElementImpl, "get_disabled")) {} else reflection.Direct(bool, .{ .name = "disabled" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -509,8 +511,7 @@ pub const HTMLSelectElement = struct {
     }
 
     pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_form) @compileError("HTMLSelectElementImpl declares no get_form: HTMLSelectElement.form is not implemented");
-        return try HTMLSelectElementImpl.get_form(instance);
+        return if (comptime @hasDecl(HTMLSelectElementImpl, "get_form")) try HTMLSelectElementImpl.get_form(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_form);
     }
 
     /// Extended attributes: [CEReactions], [Reflect]
@@ -518,6 +519,8 @@ pub const HTMLSelectElement = struct {
         if (comptime @hasDecl(HTMLSelectElementImpl, "get_multiple")) return try HTMLSelectElementImpl.get_multiple(instance);
         return try reflection.get(bool, instance, .{ .name = "multiple" });
     }
+
+    pub const direct_multiple = if (@hasDecl(HTMLSelectElementImpl, "direct_multiple")) HTMLSelectElementImpl.direct_multiple else if (@hasDecl(HTMLSelectElementImpl, "get_multiple")) {} else reflection.Direct(bool, .{ .name = "multiple" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_multiple(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -535,6 +538,8 @@ pub const HTMLSelectElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLSelectElementImpl, "direct_name")) HTMLSelectElementImpl.direct_name else if (@hasDecl(HTMLSelectElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -550,6 +555,8 @@ pub const HTMLSelectElement = struct {
         if (comptime @hasDecl(HTMLSelectElementImpl, "get_required")) return try HTMLSelectElementImpl.get_required(instance);
         return try reflection.get(bool, instance, .{ .name = "required" });
     }
+
+    pub const direct_required = if (@hasDecl(HTMLSelectElementImpl, "direct_required")) HTMLSelectElementImpl.direct_required else if (@hasDecl(HTMLSelectElementImpl, "get_required")) {} else reflection.Direct(bool, .{ .name = "required" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_required(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -567,6 +574,8 @@ pub const HTMLSelectElement = struct {
         return try reflection.get(u32, instance, .{ .name = "size", .default = 0 });
     }
 
+    pub const direct_size = if (@hasDecl(HTMLSelectElementImpl, "direct_size")) HTMLSelectElementImpl.direct_size else if (@hasDecl(HTMLSelectElementImpl, "get_size")) {} else reflection.Direct(u32, .{ .name = "size", .default = 0 }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [ReflectDefault=0]
     pub fn set_size(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -578,11 +587,12 @@ pub const HTMLSelectElement = struct {
     }
 
     pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_type) @compileError("HTMLSelectElementImpl declares no get_type: HTMLSelectElement.type is not implemented");
-        return try HTMLSelectElementImpl.get_type(instance);
+        return if (comptime @hasDecl(HTMLSelectElementImpl, "get_type")) try HTMLSelectElementImpl.get_type(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_type);
     }
 
     /// Extended attributes: [SameObject]
+    pub const kept_options = if (@hasDecl(HTMLSelectElementImpl, "kept_options")) HTMLSelectElementImpl.kept_options else {};
+
     pub fn get_options(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_options) @compileError("HTMLSelectElementImpl declares no get_options: HTMLSelectElement.options is not implemented");
         return try HTMLSelectElementImpl.get_options(instance);
@@ -590,8 +600,7 @@ pub const HTMLSelectElement = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_length) @compileError("HTMLSelectElementImpl declares no get_length: HTMLSelectElement.length is not implemented");
-        return try HTMLSelectElementImpl.get_length(instance);
+        return if (comptime @hasDecl(HTMLSelectElementImpl, "get_length")) try HTMLSelectElementImpl.get_length(instance) else try @import("dom").direct_getter.value(u32, instance, direct_length);
     }
 
     /// Extended attributes: [CEReactions]
@@ -605,6 +614,8 @@ pub const HTMLSelectElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub const kept_selectedOptions = if (@hasDecl(HTMLSelectElementImpl, "kept_selectedOptions")) HTMLSelectElementImpl.kept_selectedOptions else {};
+
     pub fn get_selectedOptions(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_selectedOptions) @compileError("HTMLSelectElementImpl declares no get_selectedOptions: HTMLSelectElement.selectedOptions is not implemented");
         return try HTMLSelectElementImpl.get_selectedOptions(instance);
@@ -612,8 +623,7 @@ pub const HTMLSelectElement = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_selectedIndex(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_selectedIndex) @compileError("HTMLSelectElementImpl declares no get_selectedIndex: HTMLSelectElement.selectedIndex is not implemented");
-        return try HTMLSelectElementImpl.get_selectedIndex(instance);
+        return if (comptime @hasDecl(HTMLSelectElementImpl, "get_selectedIndex")) try HTMLSelectElementImpl.get_selectedIndex(instance) else try @import("dom").direct_getter.value(i32, instance, direct_selectedIndex);
     }
 
     /// Extended attributes: [CEReactions]
@@ -628,8 +638,7 @@ pub const HTMLSelectElement = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_value) @compileError("HTMLSelectElementImpl declares no get_value: HTMLSelectElement.value is not implemented");
-        return try HTMLSelectElementImpl.get_value(instance);
+        return if (comptime @hasDecl(HTMLSelectElementImpl, "get_value")) try HTMLSelectElementImpl.get_value(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_value);
     }
 
     /// Extended attributes: [CEReactions]
@@ -752,6 +761,15 @@ pub const HTMLSelectElement = struct {
         } },
     };
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_form = HTMLSelectElementImpl.direct_form;
+    pub const direct_type = HTMLSelectElementImpl.direct_type;
+    pub const direct_length = HTMLSelectElementImpl.direct_length;
+    pub const direct_selectedIndex = HTMLSelectElementImpl.direct_selectedIndex;
+    pub const direct_value = HTMLSelectElementImpl.direct_value;
+    pub const direct_item = HTMLSelectElementImpl.direct_item;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,
@@ -789,7 +807,7 @@ pub const HTMLSelectElement = struct {
         .set_autocomplete = true,
         .get_disabled = true,
         .set_disabled = true,
-        .get_form = @hasDecl(HTMLSelectElementImpl, "get_form"),
+        .get_form = true,
         .get_multiple = true,
         .set_multiple = true,
         .get_name = true,
@@ -798,14 +816,14 @@ pub const HTMLSelectElement = struct {
         .set_required = true,
         .get_size = true,
         .set_size = true,
-        .get_type = @hasDecl(HTMLSelectElementImpl, "get_type"),
+        .get_type = true,
         .get_options = @hasDecl(HTMLSelectElementImpl, "get_options"),
-        .get_length = @hasDecl(HTMLSelectElementImpl, "get_length"),
+        .get_length = true,
         .set_length = @hasDecl(HTMLSelectElementImpl, "set_length"),
         .get_selectedOptions = @hasDecl(HTMLSelectElementImpl, "get_selectedOptions"),
-        .get_selectedIndex = @hasDecl(HTMLSelectElementImpl, "get_selectedIndex"),
+        .get_selectedIndex = true,
         .set_selectedIndex = @hasDecl(HTMLSelectElementImpl, "set_selectedIndex"),
-        .get_value = @hasDecl(HTMLSelectElementImpl, "get_value"),
+        .get_value = true,
         .set_value = @hasDecl(HTMLSelectElementImpl, "set_value"),
         .get_willValidate = @hasDecl(HTMLSelectElementImpl, "get_willValidate"),
         .get_validity = @hasDecl(HTMLSelectElementImpl, "get_validity"),

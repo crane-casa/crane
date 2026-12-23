@@ -236,6 +236,11 @@ pub const Headers = struct {
         return try HeadersImpl.call_append(instance, name, value);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_get = HeadersImpl.direct_get;
+    pub const direct_has = HeadersImpl.direct_has;
+
     /// WebIDL ByteString values: a code unit above 0xFF throws a TypeError
     /// for (bit i = argument i; an attribute setter's value is bit 0).
     pub const byte_string_arguments = .{

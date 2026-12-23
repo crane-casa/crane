@@ -182,8 +182,7 @@ pub const Storage = struct {
     }
 
     pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_length) @compileError("StorageImpl declares no get_length: Storage.length is not implemented");
-        return try StorageImpl.get_length(instance);
+        return if (comptime @hasDecl(StorageImpl, "get_length")) try StorageImpl.get_length(instance) else try @import("dom").direct_getter.value(u32, instance, direct_length);
     }
 
     pub fn call_getItem(instance: *runtime.Instance, key: runtime.DOMString) anyerror!?runtime.DOMString {
@@ -226,7 +225,7 @@ pub const Storage = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_length = @hasDecl(StorageImpl, "get_length"),
+        .get_length = true,
         .call_getItem = @hasDecl(StorageImpl, "call_getItem"),
         .call_removeItem = @hasDecl(StorageImpl, "call_removeItem"),
         .call_clear = @hasDecl(StorageImpl, "call_clear"),

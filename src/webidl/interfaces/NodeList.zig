@@ -174,8 +174,7 @@ pub const NodeList = struct {
     }
 
     pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_length) @compileError("NodeListImpl declares no get_length: NodeList.length is not implemented");
-        return try NodeListImpl.get_length(instance);
+        return if (comptime @hasDecl(NodeListImpl, "get_length")) try NodeListImpl.get_length(instance) else try @import("dom").direct_getter.value(u32, instance, direct_length);
     }
 
     pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Instance {
@@ -195,7 +194,7 @@ pub const NodeList = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_length = @hasDecl(NodeListImpl, "get_length"),
+        .get_length = true,
         .call_item = @hasDecl(NodeListImpl, "call_item"),
     };
 };

@@ -393,6 +393,8 @@ pub const HTMLInstallElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "manifest", .url = true });
     }
 
+    pub const direct_manifest = if (@hasDecl(HTMLInstallElementImpl, "direct_manifest")) HTMLInstallElementImpl.direct_manifest else if (@hasDecl(HTMLInstallElementImpl, "get_manifest")) {} else reflection.Direct(runtime.USVString, .{ .name = "manifest", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_manifest(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -408,6 +410,8 @@ pub const HTMLInstallElement = struct {
         if (comptime @hasDecl(HTMLInstallElementImpl, "get_manifestId")) return try HTMLInstallElementImpl.get_manifestId(instance);
         return try reflection.get(runtime.USVString, instance, .{ .name = "manifestid", .url = true });
     }
+
+    pub const direct_manifestId = if (@hasDecl(HTMLInstallElementImpl, "direct_manifestId")) HTMLInstallElementImpl.direct_manifestId else if (@hasDecl(HTMLInstallElementImpl, "get_manifestId")) {} else reflection.Direct(runtime.USVString, .{ .name = "manifestid", .url = true }).read;
 
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_manifestId(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {

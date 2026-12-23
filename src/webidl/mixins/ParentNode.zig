@@ -36,18 +36,15 @@ pub fn get_children(instance: *runtime.Instance) anyerror!*runtime.Instance {
 }
 
 pub fn get_firstElementChild(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    if (comptime !implemented.get_firstElementChild) @compileError("ParentNodeImpl declares no get_firstElementChild: ParentNode.firstElementChild is not implemented");
-    return try ParentNodeImpl.get_firstElementChild(instance);
+    return if (comptime @hasDecl(ParentNodeImpl, "get_firstElementChild")) try ParentNodeImpl.get_firstElementChild(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_firstElementChild);
 }
 
 pub fn get_lastElementChild(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    if (comptime !implemented.get_lastElementChild) @compileError("ParentNodeImpl declares no get_lastElementChild: ParentNode.lastElementChild is not implemented");
-    return try ParentNodeImpl.get_lastElementChild(instance);
+    return if (comptime @hasDecl(ParentNodeImpl, "get_lastElementChild")) try ParentNodeImpl.get_lastElementChild(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_lastElementChild);
 }
 
 pub fn get_childElementCount(instance: *runtime.Instance) anyerror!u32 {
-    if (comptime !implemented.get_childElementCount) @compileError("ParentNodeImpl declares no get_childElementCount: ParentNode.childElementCount is not implemented");
-    return try ParentNodeImpl.get_childElementCount(instance);
+    return if (comptime @hasDecl(ParentNodeImpl, "get_childElementCount")) try ParentNodeImpl.get_childElementCount(instance) else try @import("dom").direct_getter.value(u32, instance, direct_childElementCount);
 }
 
 pub fn call_querySelector(instance: *runtime.Instance, selectors: runtime.DOMString) anyerror!?*runtime.Instance {
@@ -143,9 +140,9 @@ pub const ce_reactions = .{
 /// tables keep only these rows (webidl.exposure).
 pub const implemented = .{
     .get_children = @hasDecl(ParentNodeImpl, "get_children"),
-    .get_firstElementChild = @hasDecl(ParentNodeImpl, "get_firstElementChild"),
-    .get_lastElementChild = @hasDecl(ParentNodeImpl, "get_lastElementChild"),
-    .get_childElementCount = @hasDecl(ParentNodeImpl, "get_childElementCount"),
+    .get_firstElementChild = true,
+    .get_lastElementChild = true,
+    .get_childElementCount = true,
     .call_querySelector = @hasDecl(ParentNodeImpl, "call_querySelector"),
     .call_querySelectorAll = @hasDecl(ParentNodeImpl, "call_querySelectorAll"),
     .call_prepend = @hasDecl(ParentNodeImpl, "call_prepend"),

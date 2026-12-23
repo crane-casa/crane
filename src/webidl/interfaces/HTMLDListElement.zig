@@ -379,6 +379,8 @@ pub const HTMLDListElement = struct {
         return try reflection.get(bool, instance, .{ .name = "compact" });
     }
 
+    pub const direct_compact = if (@hasDecl(HTMLDListElementImpl, "direct_compact")) HTMLDListElementImpl.direct_compact else if (@hasDecl(HTMLDListElementImpl, "get_compact")) {} else reflection.Direct(bool, .{ .name = "compact" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_compact(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks

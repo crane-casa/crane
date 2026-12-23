@@ -379,6 +379,8 @@ pub const HTMLTimeElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "datetime" });
     }
 
+    pub const direct_dateTime = if (@hasDecl(HTMLTimeElementImpl, "direct_dateTime")) HTMLTimeElementImpl.direct_dateTime else if (@hasDecl(HTMLTimeElementImpl, "get_dateTime")) {} else reflection.Direct(runtime.DOMString, .{ .name = "datetime" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_dateTime(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks

@@ -191,8 +191,7 @@ pub const TreeWalker = struct {
 
     /// Extended attributes: [SameObject]
     pub fn get_root(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_root) @compileError("TreeWalkerImpl declares no get_root: TreeWalker.root is not implemented");
-        return try TreeWalkerImpl.get_root(instance);
+        return if (comptime @hasDecl(TreeWalkerImpl, "get_root")) try TreeWalkerImpl.get_root(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_root);
     }
 
     pub fn get_whatToShow(instance: *runtime.Instance) anyerror!u32 {
@@ -206,8 +205,7 @@ pub const TreeWalker = struct {
     }
 
     pub fn get_currentNode(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_currentNode) @compileError("TreeWalkerImpl declares no get_currentNode: TreeWalker.currentNode is not implemented");
-        return try TreeWalkerImpl.get_currentNode(instance);
+        return if (comptime @hasDecl(TreeWalkerImpl, "get_currentNode")) try TreeWalkerImpl.get_currentNode(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_currentNode);
     }
 
     pub fn set_currentNode(instance: *runtime.Instance, value: *runtime.Instance) anyerror!void {
@@ -268,10 +266,10 @@ pub const TreeWalker = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_root = @hasDecl(TreeWalkerImpl, "get_root"),
+        .get_root = true,
         .get_whatToShow = @hasDecl(TreeWalkerImpl, "get_whatToShow"),
         .get_filter = @hasDecl(TreeWalkerImpl, "get_filter"),
-        .get_currentNode = @hasDecl(TreeWalkerImpl, "get_currentNode"),
+        .get_currentNode = true,
         .set_currentNode = @hasDecl(TreeWalkerImpl, "set_currentNode"),
         .call_firstChild = @hasDecl(TreeWalkerImpl, "call_firstChild"),
         .call_previousSibling = @hasDecl(TreeWalkerImpl, "call_previousSibling"),

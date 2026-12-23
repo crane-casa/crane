@@ -436,6 +436,8 @@ pub const HTMLGeolocationElement = struct {
         return try reflection.get(bool, instance, .{ .name = "autolocate" });
     }
 
+    pub const direct_autolocate = if (@hasDecl(HTMLGeolocationElementImpl, "direct_autolocate")) HTMLGeolocationElementImpl.direct_autolocate else if (@hasDecl(HTMLGeolocationElementImpl, "get_autolocate")) {} else reflection.Direct(bool, .{ .name = "autolocate" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_autolocate(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -451,6 +453,8 @@ pub const HTMLGeolocationElement = struct {
         if (comptime @hasDecl(HTMLGeolocationElementImpl, "get_watch")) return try HTMLGeolocationElementImpl.get_watch(instance);
         return try reflection.get(bool, instance, .{ .name = "watch" });
     }
+
+    pub const direct_watch = if (@hasDecl(HTMLGeolocationElementImpl, "direct_watch")) HTMLGeolocationElementImpl.direct_watch else if (@hasDecl(HTMLGeolocationElementImpl, "get_watch")) {} else reflection.Direct(bool, .{ .name = "watch" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_watch(instance: *runtime.Instance, value: bool) anyerror!void {

@@ -383,6 +383,8 @@ pub const HTMLOptGroupElement = struct {
         return try reflection.get(bool, instance, .{ .name = "disabled" });
     }
 
+    pub const direct_disabled = if (@hasDecl(HTMLOptGroupElementImpl, "direct_disabled")) HTMLOptGroupElementImpl.direct_disabled else if (@hasDecl(HTMLOptGroupElementImpl, "get_disabled")) {} else reflection.Direct(bool, .{ .name = "disabled" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -398,6 +400,8 @@ pub const HTMLOptGroupElement = struct {
         if (comptime @hasDecl(HTMLOptGroupElementImpl, "get_label")) return try HTMLOptGroupElementImpl.get_label(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "label" });
     }
+
+    pub const direct_label = if (@hasDecl(HTMLOptGroupElementImpl, "direct_label")) HTMLOptGroupElementImpl.direct_label else if (@hasDecl(HTMLOptGroupElementImpl, "get_label")) {} else reflection.Direct(runtime.DOMString, .{ .name = "label" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_label(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {

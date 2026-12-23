@@ -502,6 +502,8 @@ pub const HTMLAnchorElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "download" });
     }
 
+    pub const direct_download = if (@hasDecl(HTMLAnchorElementImpl, "direct_download")) HTMLAnchorElementImpl.direct_download else if (@hasDecl(HTMLAnchorElementImpl, "get_download")) {} else reflection.Direct(runtime.DOMString, .{ .name = "download" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_download(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -518,6 +520,8 @@ pub const HTMLAnchorElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "ping" });
     }
 
+    pub const direct_ping = if (@hasDecl(HTMLAnchorElementImpl, "direct_ping")) HTMLAnchorElementImpl.direct_ping else if (@hasDecl(HTMLAnchorElementImpl, "get_ping")) {} else reflection.Direct(runtime.USVString, .{ .name = "ping" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_ping(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -533,6 +537,8 @@ pub const HTMLAnchorElement = struct {
         if (comptime @hasDecl(HTMLAnchorElementImpl, "get_rel")) return try HTMLAnchorElementImpl.get_rel(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "rel" });
     }
+
+    pub const direct_rel = if (@hasDecl(HTMLAnchorElementImpl, "direct_rel")) HTMLAnchorElementImpl.direct_rel else if (@hasDecl(HTMLAnchorElementImpl, "get_rel")) {} else reflection.Direct(runtime.DOMString, .{ .name = "rel" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_rel(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -610,6 +616,8 @@ pub const HTMLAnchorElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "coords" });
     }
 
+    pub const direct_coords = if (@hasDecl(HTMLAnchorElementImpl, "direct_coords")) HTMLAnchorElementImpl.direct_coords else if (@hasDecl(HTMLAnchorElementImpl, "get_coords")) {} else reflection.Direct(runtime.DOMString, .{ .name = "coords" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_coords(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -625,6 +633,8 @@ pub const HTMLAnchorElement = struct {
         if (comptime @hasDecl(HTMLAnchorElementImpl, "get_charset")) return try HTMLAnchorElementImpl.get_charset(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "charset" });
     }
+
+    pub const direct_charset = if (@hasDecl(HTMLAnchorElementImpl, "direct_charset")) HTMLAnchorElementImpl.direct_charset else if (@hasDecl(HTMLAnchorElementImpl, "get_charset")) {} else reflection.Direct(runtime.DOMString, .{ .name = "charset" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_charset(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -642,6 +652,8 @@ pub const HTMLAnchorElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLAnchorElementImpl, "direct_name")) HTMLAnchorElementImpl.direct_name else if (@hasDecl(HTMLAnchorElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -658,6 +670,8 @@ pub const HTMLAnchorElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "rev" });
     }
 
+    pub const direct_rev = if (@hasDecl(HTMLAnchorElementImpl, "direct_rev")) HTMLAnchorElementImpl.direct_rev else if (@hasDecl(HTMLAnchorElementImpl, "get_rev")) {} else reflection.Direct(runtime.DOMString, .{ .name = "rev" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_rev(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -673,6 +687,8 @@ pub const HTMLAnchorElement = struct {
         if (comptime @hasDecl(HTMLAnchorElementImpl, "get_shape")) return try HTMLAnchorElementImpl.get_shape(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "shape" });
     }
+
+    pub const direct_shape = if (@hasDecl(HTMLAnchorElementImpl, "direct_shape")) HTMLAnchorElementImpl.direct_shape else if (@hasDecl(HTMLAnchorElementImpl, "get_shape")) {} else reflection.Direct(runtime.DOMString, .{ .name = "shape" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_shape(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -741,10 +757,12 @@ pub const HTMLAnchorElement = struct {
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_hreflang = mixins.HyperlinkElementUtils.get_hreflang;
     pub const set_hreflang = mixins.HyperlinkElementUtils.set_hreflang;
+    pub const direct_hreflang = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_hreflang")) mixins.HyperlinkElementUtils.direct_hreflang else {};
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_type = mixins.HyperlinkElementUtils.get_type;
     pub const set_type = mixins.HyperlinkElementUtils.set_type;
+    pub const direct_type = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_type")) mixins.HyperlinkElementUtils.direct_type else {};
 
     /// Extended attributes: [CEReactions], [ReflectSetter], [Stringifier]
     pub const get_href = mixins.HTMLHyperlinkElementUtils.get_href;
@@ -753,6 +771,21 @@ pub const HTMLAnchorElement = struct {
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_target = mixins.HTMLHyperlinkElementUtils.get_target;
     pub const set_target = mixins.HTMLHyperlinkElementUtils.set_target;
+    pub const direct_target = if (@hasDecl(mixins.HTMLHyperlinkElementUtils, "direct_target")) mixins.HTMLHyperlinkElementUtils.direct_target else {};
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_origin = mixins.HyperlinkElementUtils.direct_origin;
+    pub const direct_protocol = mixins.HyperlinkElementUtils.direct_protocol;
+    pub const direct_username = mixins.HyperlinkElementUtils.direct_username;
+    pub const direct_password = mixins.HyperlinkElementUtils.direct_password;
+    pub const direct_host = mixins.HyperlinkElementUtils.direct_host;
+    pub const direct_hostname = mixins.HyperlinkElementUtils.direct_hostname;
+    pub const direct_port = mixins.HyperlinkElementUtils.direct_port;
+    pub const direct_pathname = mixins.HyperlinkElementUtils.direct_pathname;
+    pub const direct_search = mixins.HyperlinkElementUtils.direct_search;
+    pub const direct_hash = mixins.HyperlinkElementUtils.direct_hash;
+    pub const direct_href = mixins.HTMLHyperlinkElementUtils.direct_href;
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

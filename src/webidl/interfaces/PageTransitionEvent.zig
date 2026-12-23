@@ -192,8 +192,11 @@ pub const PageTransitionEvent = struct {
     }
 
     pub fn get_persisted(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_persisted) @compileError("PageTransitionEventImpl declares no get_persisted: PageTransitionEvent.persisted is not implemented");
-        return try PageTransitionEventImpl.get_persisted(instance);
+        return instance.getState(State).own.persisted;
+    }
+
+    pub inline fn direct_persisted(state: *const State) bool {
+        return state.own.persisted;
     }
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
@@ -201,7 +204,7 @@ pub const PageTransitionEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_persisted = @hasDecl(PageTransitionEventImpl, "get_persisted"),
+        .get_persisted = true,
         .call_constructor = @hasDecl(PageTransitionEventImpl, "call_constructor"),
     };
 };

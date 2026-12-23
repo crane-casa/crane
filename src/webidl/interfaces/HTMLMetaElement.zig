@@ -395,6 +395,8 @@ pub const HTMLMetaElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLMetaElementImpl, "direct_name")) HTMLMetaElementImpl.direct_name else if (@hasDecl(HTMLMetaElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -410,6 +412,8 @@ pub const HTMLMetaElement = struct {
         if (comptime @hasDecl(HTMLMetaElementImpl, "get_httpEquiv")) return try HTMLMetaElementImpl.get_httpEquiv(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "http-equiv" });
     }
+
+    pub const direct_httpEquiv = if (@hasDecl(HTMLMetaElementImpl, "direct_httpEquiv")) HTMLMetaElementImpl.direct_httpEquiv else if (@hasDecl(HTMLMetaElementImpl, "get_httpEquiv")) {} else reflection.Direct(runtime.DOMString, .{ .name = "http-equiv" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect="http-equiv"]
     pub fn set_httpEquiv(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -427,6 +431,8 @@ pub const HTMLMetaElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "content" });
     }
 
+    pub const direct_content = if (@hasDecl(HTMLMetaElementImpl, "direct_content")) HTMLMetaElementImpl.direct_content else if (@hasDecl(HTMLMetaElementImpl, "get_content")) {} else reflection.Direct(runtime.DOMString, .{ .name = "content" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_content(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -443,6 +449,8 @@ pub const HTMLMetaElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "media" });
     }
 
+    pub const direct_media = if (@hasDecl(HTMLMetaElementImpl, "direct_media")) HTMLMetaElementImpl.direct_media else if (@hasDecl(HTMLMetaElementImpl, "get_media")) {} else reflection.Direct(runtime.DOMString, .{ .name = "media" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_media(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -458,6 +466,8 @@ pub const HTMLMetaElement = struct {
         if (comptime @hasDecl(HTMLMetaElementImpl, "get_scheme")) return try HTMLMetaElementImpl.get_scheme(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "scheme" });
     }
+
+    pub const direct_scheme = if (@hasDecl(HTMLMetaElementImpl, "direct_scheme")) HTMLMetaElementImpl.direct_scheme else if (@hasDecl(HTMLMetaElementImpl, "get_scheme")) {} else reflection.Direct(runtime.DOMString, .{ .name = "scheme" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_scheme(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {

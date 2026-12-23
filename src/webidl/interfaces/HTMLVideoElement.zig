@@ -449,6 +449,8 @@ pub const HTMLVideoElement = struct {
         return try reflection.get(u32, instance, .{ .name = "width" });
     }
 
+    pub const direct_width = if (@hasDecl(HTMLVideoElementImpl, "direct_width")) HTMLVideoElementImpl.direct_width else if (@hasDecl(HTMLVideoElementImpl, "get_width")) {} else reflection.Direct(u32, .{ .name = "width" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_width(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -464,6 +466,8 @@ pub const HTMLVideoElement = struct {
         if (comptime @hasDecl(HTMLVideoElementImpl, "get_height")) return try HTMLVideoElementImpl.get_height(instance);
         return try reflection.get(u32, instance, .{ .name = "height" });
     }
+
+    pub const direct_height = if (@hasDecl(HTMLVideoElementImpl, "direct_height")) HTMLVideoElementImpl.direct_height else if (@hasDecl(HTMLVideoElementImpl, "get_height")) {} else reflection.Direct(u32, .{ .name = "height" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_height(instance: *runtime.Instance, value: u32) anyerror!void {
@@ -491,6 +495,8 @@ pub const HTMLVideoElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "poster", .url = true });
     }
 
+    pub const direct_poster = if (@hasDecl(HTMLVideoElementImpl, "direct_poster")) HTMLVideoElementImpl.direct_poster else if (@hasDecl(HTMLVideoElementImpl, "get_poster")) {} else reflection.Direct(runtime.USVString, .{ .name = "poster", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_poster(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -506,6 +512,8 @@ pub const HTMLVideoElement = struct {
         if (comptime @hasDecl(HTMLVideoElementImpl, "get_playsInline")) return try HTMLVideoElementImpl.get_playsInline(instance);
         return try reflection.get(bool, instance, .{ .name = "playsinline" });
     }
+
+    pub const direct_playsInline = if (@hasDecl(HTMLVideoElementImpl, "direct_playsInline")) HTMLVideoElementImpl.direct_playsInline else if (@hasDecl(HTMLVideoElementImpl, "get_playsInline")) {} else reflection.Direct(bool, .{ .name = "playsinline" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_playsInline(instance: *runtime.Instance, value: bool) anyerror!void {

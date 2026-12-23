@@ -197,22 +197,25 @@ pub const HashChangeEvent = struct {
     }
 
     pub fn get_oldURL(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_oldURL) @compileError("HashChangeEventImpl declares no get_oldURL: HashChangeEvent.oldURL is not implemented");
-        return try HashChangeEventImpl.get_oldURL(instance);
+        return if (comptime @hasDecl(HashChangeEventImpl, "get_oldURL")) try HashChangeEventImpl.get_oldURL(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_oldURL);
     }
 
     pub fn get_newURL(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_newURL) @compileError("HashChangeEventImpl declares no get_newURL: HashChangeEvent.newURL is not implemented");
-        return try HashChangeEventImpl.get_newURL(instance);
+        return if (comptime @hasDecl(HashChangeEventImpl, "get_newURL")) try HashChangeEventImpl.get_newURL(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_newURL);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_oldURL = HashChangeEventImpl.direct_oldURL;
+    pub const direct_newURL = HashChangeEventImpl.direct_newURL;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_oldURL = @hasDecl(HashChangeEventImpl, "get_oldURL"),
-        .get_newURL = @hasDecl(HashChangeEventImpl, "get_newURL"),
+        .get_oldURL = true,
+        .get_newURL = true,
         .call_constructor = @hasDecl(HashChangeEventImpl, "call_constructor"),
     };
 };

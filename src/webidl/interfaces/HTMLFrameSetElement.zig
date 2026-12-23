@@ -471,6 +471,8 @@ pub const HTMLFrameSetElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "cols" });
     }
 
+    pub const direct_cols = if (@hasDecl(HTMLFrameSetElementImpl, "direct_cols")) HTMLFrameSetElementImpl.direct_cols else if (@hasDecl(HTMLFrameSetElementImpl, "get_cols")) {} else reflection.Direct(runtime.DOMString, .{ .name = "cols" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_cols(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -486,6 +488,8 @@ pub const HTMLFrameSetElement = struct {
         if (comptime @hasDecl(HTMLFrameSetElementImpl, "get_rows")) return try HTMLFrameSetElementImpl.get_rows(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "rows" });
     }
+
+    pub const direct_rows = if (@hasDecl(HTMLFrameSetElementImpl, "direct_rows")) HTMLFrameSetElementImpl.direct_rows else if (@hasDecl(HTMLFrameSetElementImpl, "get_rows")) {} else reflection.Direct(runtime.DOMString, .{ .name = "rows" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_rows(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {

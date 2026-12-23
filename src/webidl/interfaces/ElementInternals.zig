@@ -523,6 +523,7 @@ pub const ElementInternals = struct {
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_role = mixins.ARIAMixin.get_role;
     pub const set_role = mixins.ARIAMixin.set_role;
+    pub const direct_role = if (@hasDecl(mixins.ARIAMixin, "direct_role")) mixins.ARIAMixin.direct_role else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-activedescendant"]
     pub const get_ariaActiveDescendantElement = mixins.ARIAMixin.get_ariaActiveDescendantElement;
@@ -531,42 +532,52 @@ pub const ElementInternals = struct {
     /// Extended attributes: [CEReactions], [Reflect="aria-atomic"]
     pub const get_ariaAtomic = mixins.ARIAMixin.get_ariaAtomic;
     pub const set_ariaAtomic = mixins.ARIAMixin.set_ariaAtomic;
+    pub const direct_ariaAtomic = if (@hasDecl(mixins.ARIAMixin, "direct_ariaAtomic")) mixins.ARIAMixin.direct_ariaAtomic else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-autocomplete"]
     pub const get_ariaAutoComplete = mixins.ARIAMixin.get_ariaAutoComplete;
     pub const set_ariaAutoComplete = mixins.ARIAMixin.set_ariaAutoComplete;
+    pub const direct_ariaAutoComplete = if (@hasDecl(mixins.ARIAMixin, "direct_ariaAutoComplete")) mixins.ARIAMixin.direct_ariaAutoComplete else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-braillelabel"]
     pub const get_ariaBrailleLabel = mixins.ARIAMixin.get_ariaBrailleLabel;
     pub const set_ariaBrailleLabel = mixins.ARIAMixin.set_ariaBrailleLabel;
+    pub const direct_ariaBrailleLabel = if (@hasDecl(mixins.ARIAMixin, "direct_ariaBrailleLabel")) mixins.ARIAMixin.direct_ariaBrailleLabel else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-brailleroledescription"]
     pub const get_ariaBrailleRoleDescription = mixins.ARIAMixin.get_ariaBrailleRoleDescription;
     pub const set_ariaBrailleRoleDescription = mixins.ARIAMixin.set_ariaBrailleRoleDescription;
+    pub const direct_ariaBrailleRoleDescription = if (@hasDecl(mixins.ARIAMixin, "direct_ariaBrailleRoleDescription")) mixins.ARIAMixin.direct_ariaBrailleRoleDescription else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-busy"]
     pub const get_ariaBusy = mixins.ARIAMixin.get_ariaBusy;
     pub const set_ariaBusy = mixins.ARIAMixin.set_ariaBusy;
+    pub const direct_ariaBusy = if (@hasDecl(mixins.ARIAMixin, "direct_ariaBusy")) mixins.ARIAMixin.direct_ariaBusy else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-checked"]
     pub const get_ariaChecked = mixins.ARIAMixin.get_ariaChecked;
     pub const set_ariaChecked = mixins.ARIAMixin.set_ariaChecked;
+    pub const direct_ariaChecked = if (@hasDecl(mixins.ARIAMixin, "direct_ariaChecked")) mixins.ARIAMixin.direct_ariaChecked else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-colcount"]
     pub const get_ariaColCount = mixins.ARIAMixin.get_ariaColCount;
     pub const set_ariaColCount = mixins.ARIAMixin.set_ariaColCount;
+    pub const direct_ariaColCount = if (@hasDecl(mixins.ARIAMixin, "direct_ariaColCount")) mixins.ARIAMixin.direct_ariaColCount else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-colindex"]
     pub const get_ariaColIndex = mixins.ARIAMixin.get_ariaColIndex;
     pub const set_ariaColIndex = mixins.ARIAMixin.set_ariaColIndex;
+    pub const direct_ariaColIndex = if (@hasDecl(mixins.ARIAMixin, "direct_ariaColIndex")) mixins.ARIAMixin.direct_ariaColIndex else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-colindextext"]
     pub const get_ariaColIndexText = mixins.ARIAMixin.get_ariaColIndexText;
     pub const set_ariaColIndexText = mixins.ARIAMixin.set_ariaColIndexText;
+    pub const direct_ariaColIndexText = if (@hasDecl(mixins.ARIAMixin, "direct_ariaColIndexText")) mixins.ARIAMixin.direct_ariaColIndexText else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-colspan"]
     pub const get_ariaColSpan = mixins.ARIAMixin.get_ariaColSpan;
     pub const set_ariaColSpan = mixins.ARIAMixin.set_ariaColSpan;
+    pub const direct_ariaColSpan = if (@hasDecl(mixins.ARIAMixin, "direct_ariaColSpan")) mixins.ARIAMixin.direct_ariaColSpan else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-controls"]
     pub const get_ariaControlsElements = mixins.ARIAMixin.get_ariaControlsElements;
@@ -575,6 +586,7 @@ pub const ElementInternals = struct {
     /// Extended attributes: [CEReactions], [Reflect="aria-current"]
     pub const get_ariaCurrent = mixins.ARIAMixin.get_ariaCurrent;
     pub const set_ariaCurrent = mixins.ARIAMixin.set_ariaCurrent;
+    pub const direct_ariaCurrent = if (@hasDecl(mixins.ARIAMixin, "direct_ariaCurrent")) mixins.ARIAMixin.direct_ariaCurrent else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-describedby"]
     pub const get_ariaDescribedByElements = mixins.ARIAMixin.get_ariaDescribedByElements;
@@ -583,6 +595,7 @@ pub const ElementInternals = struct {
     /// Extended attributes: [CEReactions], [Reflect="aria-description"]
     pub const get_ariaDescription = mixins.ARIAMixin.get_ariaDescription;
     pub const set_ariaDescription = mixins.ARIAMixin.set_ariaDescription;
+    pub const direct_ariaDescription = if (@hasDecl(mixins.ARIAMixin, "direct_ariaDescription")) mixins.ARIAMixin.direct_ariaDescription else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-details"]
     pub const get_ariaDetailsElements = mixins.ARIAMixin.get_ariaDetailsElements;
@@ -591,6 +604,7 @@ pub const ElementInternals = struct {
     /// Extended attributes: [CEReactions], [Reflect="aria-disabled"]
     pub const get_ariaDisabled = mixins.ARIAMixin.get_ariaDisabled;
     pub const set_ariaDisabled = mixins.ARIAMixin.set_ariaDisabled;
+    pub const direct_ariaDisabled = if (@hasDecl(mixins.ARIAMixin, "direct_ariaDisabled")) mixins.ARIAMixin.direct_ariaDisabled else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-errormessage"]
     pub const get_ariaErrorMessageElements = mixins.ARIAMixin.get_ariaErrorMessageElements;
@@ -599,6 +613,7 @@ pub const ElementInternals = struct {
     /// Extended attributes: [CEReactions], [Reflect="aria-expanded"]
     pub const get_ariaExpanded = mixins.ARIAMixin.get_ariaExpanded;
     pub const set_ariaExpanded = mixins.ARIAMixin.set_ariaExpanded;
+    pub const direct_ariaExpanded = if (@hasDecl(mixins.ARIAMixin, "direct_ariaExpanded")) mixins.ARIAMixin.direct_ariaExpanded else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-flowto"]
     pub const get_ariaFlowToElements = mixins.ARIAMixin.get_ariaFlowToElements;
@@ -607,22 +622,27 @@ pub const ElementInternals = struct {
     /// Extended attributes: [CEReactions], [Reflect="aria-haspopup"]
     pub const get_ariaHasPopup = mixins.ARIAMixin.get_ariaHasPopup;
     pub const set_ariaHasPopup = mixins.ARIAMixin.set_ariaHasPopup;
+    pub const direct_ariaHasPopup = if (@hasDecl(mixins.ARIAMixin, "direct_ariaHasPopup")) mixins.ARIAMixin.direct_ariaHasPopup else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-hidden"]
     pub const get_ariaHidden = mixins.ARIAMixin.get_ariaHidden;
     pub const set_ariaHidden = mixins.ARIAMixin.set_ariaHidden;
+    pub const direct_ariaHidden = if (@hasDecl(mixins.ARIAMixin, "direct_ariaHidden")) mixins.ARIAMixin.direct_ariaHidden else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-invalid"]
     pub const get_ariaInvalid = mixins.ARIAMixin.get_ariaInvalid;
     pub const set_ariaInvalid = mixins.ARIAMixin.set_ariaInvalid;
+    pub const direct_ariaInvalid = if (@hasDecl(mixins.ARIAMixin, "direct_ariaInvalid")) mixins.ARIAMixin.direct_ariaInvalid else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-keyshortcuts"]
     pub const get_ariaKeyShortcuts = mixins.ARIAMixin.get_ariaKeyShortcuts;
     pub const set_ariaKeyShortcuts = mixins.ARIAMixin.set_ariaKeyShortcuts;
+    pub const direct_ariaKeyShortcuts = if (@hasDecl(mixins.ARIAMixin, "direct_ariaKeyShortcuts")) mixins.ARIAMixin.direct_ariaKeyShortcuts else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-label"]
     pub const get_ariaLabel = mixins.ARIAMixin.get_ariaLabel;
     pub const set_ariaLabel = mixins.ARIAMixin.set_ariaLabel;
+    pub const direct_ariaLabel = if (@hasDecl(mixins.ARIAMixin, "direct_ariaLabel")) mixins.ARIAMixin.direct_ariaLabel else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-labelledby"]
     pub const get_ariaLabelledByElements = mixins.ARIAMixin.get_ariaLabelledByElements;
@@ -631,26 +651,32 @@ pub const ElementInternals = struct {
     /// Extended attributes: [CEReactions], [Reflect="aria-level"]
     pub const get_ariaLevel = mixins.ARIAMixin.get_ariaLevel;
     pub const set_ariaLevel = mixins.ARIAMixin.set_ariaLevel;
+    pub const direct_ariaLevel = if (@hasDecl(mixins.ARIAMixin, "direct_ariaLevel")) mixins.ARIAMixin.direct_ariaLevel else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-live"]
     pub const get_ariaLive = mixins.ARIAMixin.get_ariaLive;
     pub const set_ariaLive = mixins.ARIAMixin.set_ariaLive;
+    pub const direct_ariaLive = if (@hasDecl(mixins.ARIAMixin, "direct_ariaLive")) mixins.ARIAMixin.direct_ariaLive else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-modal"]
     pub const get_ariaModal = mixins.ARIAMixin.get_ariaModal;
     pub const set_ariaModal = mixins.ARIAMixin.set_ariaModal;
+    pub const direct_ariaModal = if (@hasDecl(mixins.ARIAMixin, "direct_ariaModal")) mixins.ARIAMixin.direct_ariaModal else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-multiline"]
     pub const get_ariaMultiLine = mixins.ARIAMixin.get_ariaMultiLine;
     pub const set_ariaMultiLine = mixins.ARIAMixin.set_ariaMultiLine;
+    pub const direct_ariaMultiLine = if (@hasDecl(mixins.ARIAMixin, "direct_ariaMultiLine")) mixins.ARIAMixin.direct_ariaMultiLine else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-multiselectable"]
     pub const get_ariaMultiSelectable = mixins.ARIAMixin.get_ariaMultiSelectable;
     pub const set_ariaMultiSelectable = mixins.ARIAMixin.set_ariaMultiSelectable;
+    pub const direct_ariaMultiSelectable = if (@hasDecl(mixins.ARIAMixin, "direct_ariaMultiSelectable")) mixins.ARIAMixin.direct_ariaMultiSelectable else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-orientation"]
     pub const get_ariaOrientation = mixins.ARIAMixin.get_ariaOrientation;
     pub const set_ariaOrientation = mixins.ARIAMixin.set_ariaOrientation;
+    pub const direct_ariaOrientation = if (@hasDecl(mixins.ARIAMixin, "direct_ariaOrientation")) mixins.ARIAMixin.direct_ariaOrientation else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-owns"]
     pub const get_ariaOwnsElements = mixins.ARIAMixin.get_ariaOwnsElements;
@@ -659,74 +685,92 @@ pub const ElementInternals = struct {
     /// Extended attributes: [CEReactions], [Reflect="aria-placeholder"]
     pub const get_ariaPlaceholder = mixins.ARIAMixin.get_ariaPlaceholder;
     pub const set_ariaPlaceholder = mixins.ARIAMixin.set_ariaPlaceholder;
+    pub const direct_ariaPlaceholder = if (@hasDecl(mixins.ARIAMixin, "direct_ariaPlaceholder")) mixins.ARIAMixin.direct_ariaPlaceholder else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-posinset"]
     pub const get_ariaPosInSet = mixins.ARIAMixin.get_ariaPosInSet;
     pub const set_ariaPosInSet = mixins.ARIAMixin.set_ariaPosInSet;
+    pub const direct_ariaPosInSet = if (@hasDecl(mixins.ARIAMixin, "direct_ariaPosInSet")) mixins.ARIAMixin.direct_ariaPosInSet else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-pressed"]
     pub const get_ariaPressed = mixins.ARIAMixin.get_ariaPressed;
     pub const set_ariaPressed = mixins.ARIAMixin.set_ariaPressed;
+    pub const direct_ariaPressed = if (@hasDecl(mixins.ARIAMixin, "direct_ariaPressed")) mixins.ARIAMixin.direct_ariaPressed else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-readonly"]
     pub const get_ariaReadOnly = mixins.ARIAMixin.get_ariaReadOnly;
     pub const set_ariaReadOnly = mixins.ARIAMixin.set_ariaReadOnly;
+    pub const direct_ariaReadOnly = if (@hasDecl(mixins.ARIAMixin, "direct_ariaReadOnly")) mixins.ARIAMixin.direct_ariaReadOnly else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-relevant"]
     pub const get_ariaRelevant = mixins.ARIAMixin.get_ariaRelevant;
     pub const set_ariaRelevant = mixins.ARIAMixin.set_ariaRelevant;
+    pub const direct_ariaRelevant = if (@hasDecl(mixins.ARIAMixin, "direct_ariaRelevant")) mixins.ARIAMixin.direct_ariaRelevant else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-required"]
     pub const get_ariaRequired = mixins.ARIAMixin.get_ariaRequired;
     pub const set_ariaRequired = mixins.ARIAMixin.set_ariaRequired;
+    pub const direct_ariaRequired = if (@hasDecl(mixins.ARIAMixin, "direct_ariaRequired")) mixins.ARIAMixin.direct_ariaRequired else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-roledescription"]
     pub const get_ariaRoleDescription = mixins.ARIAMixin.get_ariaRoleDescription;
     pub const set_ariaRoleDescription = mixins.ARIAMixin.set_ariaRoleDescription;
+    pub const direct_ariaRoleDescription = if (@hasDecl(mixins.ARIAMixin, "direct_ariaRoleDescription")) mixins.ARIAMixin.direct_ariaRoleDescription else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-rowcount"]
     pub const get_ariaRowCount = mixins.ARIAMixin.get_ariaRowCount;
     pub const set_ariaRowCount = mixins.ARIAMixin.set_ariaRowCount;
+    pub const direct_ariaRowCount = if (@hasDecl(mixins.ARIAMixin, "direct_ariaRowCount")) mixins.ARIAMixin.direct_ariaRowCount else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-rowindex"]
     pub const get_ariaRowIndex = mixins.ARIAMixin.get_ariaRowIndex;
     pub const set_ariaRowIndex = mixins.ARIAMixin.set_ariaRowIndex;
+    pub const direct_ariaRowIndex = if (@hasDecl(mixins.ARIAMixin, "direct_ariaRowIndex")) mixins.ARIAMixin.direct_ariaRowIndex else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-rowindextext"]
     pub const get_ariaRowIndexText = mixins.ARIAMixin.get_ariaRowIndexText;
     pub const set_ariaRowIndexText = mixins.ARIAMixin.set_ariaRowIndexText;
+    pub const direct_ariaRowIndexText = if (@hasDecl(mixins.ARIAMixin, "direct_ariaRowIndexText")) mixins.ARIAMixin.direct_ariaRowIndexText else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-rowspan"]
     pub const get_ariaRowSpan = mixins.ARIAMixin.get_ariaRowSpan;
     pub const set_ariaRowSpan = mixins.ARIAMixin.set_ariaRowSpan;
+    pub const direct_ariaRowSpan = if (@hasDecl(mixins.ARIAMixin, "direct_ariaRowSpan")) mixins.ARIAMixin.direct_ariaRowSpan else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-selected"]
     pub const get_ariaSelected = mixins.ARIAMixin.get_ariaSelected;
     pub const set_ariaSelected = mixins.ARIAMixin.set_ariaSelected;
+    pub const direct_ariaSelected = if (@hasDecl(mixins.ARIAMixin, "direct_ariaSelected")) mixins.ARIAMixin.direct_ariaSelected else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-setsize"]
     pub const get_ariaSetSize = mixins.ARIAMixin.get_ariaSetSize;
     pub const set_ariaSetSize = mixins.ARIAMixin.set_ariaSetSize;
+    pub const direct_ariaSetSize = if (@hasDecl(mixins.ARIAMixin, "direct_ariaSetSize")) mixins.ARIAMixin.direct_ariaSetSize else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-sort"]
     pub const get_ariaSort = mixins.ARIAMixin.get_ariaSort;
     pub const set_ariaSort = mixins.ARIAMixin.set_ariaSort;
+    pub const direct_ariaSort = if (@hasDecl(mixins.ARIAMixin, "direct_ariaSort")) mixins.ARIAMixin.direct_ariaSort else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-valuemax"]
     pub const get_ariaValueMax = mixins.ARIAMixin.get_ariaValueMax;
     pub const set_ariaValueMax = mixins.ARIAMixin.set_ariaValueMax;
+    pub const direct_ariaValueMax = if (@hasDecl(mixins.ARIAMixin, "direct_ariaValueMax")) mixins.ARIAMixin.direct_ariaValueMax else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-valuemin"]
     pub const get_ariaValueMin = mixins.ARIAMixin.get_ariaValueMin;
     pub const set_ariaValueMin = mixins.ARIAMixin.set_ariaValueMin;
+    pub const direct_ariaValueMin = if (@hasDecl(mixins.ARIAMixin, "direct_ariaValueMin")) mixins.ARIAMixin.direct_ariaValueMin else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-valuenow"]
     pub const get_ariaValueNow = mixins.ARIAMixin.get_ariaValueNow;
     pub const set_ariaValueNow = mixins.ARIAMixin.set_ariaValueNow;
+    pub const direct_ariaValueNow = if (@hasDecl(mixins.ARIAMixin, "direct_ariaValueNow")) mixins.ARIAMixin.direct_ariaValueNow else {};
 
     /// Extended attributes: [CEReactions], [Reflect="aria-valuetext"]
     pub const get_ariaValueText = mixins.ARIAMixin.get_ariaValueText;
     pub const set_ariaValueText = mixins.ARIAMixin.set_ariaValueText;
+    pub const direct_ariaValueText = if (@hasDecl(mixins.ARIAMixin, "direct_ariaValueText")) mixins.ARIAMixin.direct_ariaValueText else {};
 
     pub fn call_checkValidity(instance: *runtime.Instance) anyerror!bool {
         if (comptime !implemented.call_checkValidity) @compileError("ElementInternalsImpl declares no call_checkValidity: ElementInternals.checkValidity is not implemented");
