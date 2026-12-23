@@ -94,8 +94,14 @@ pub fn install(control: Control) void {
 /// declare the two functions below (dom.node_steps). HTMLOptionElement
 /// installs them: both change the selectedness of a select's options, which
 /// is the options' state.
-pub const SelectionAttributeSteps = struct { select: AttributeSteps, optgroup: AttributeSteps };
-const AttributeSteps = @import("attribute_change_steps.zig").Steps;
+pub const SelectionAttributeSteps = struct {
+    select: *const fn (*runtime.Instance, SelectAttribute, ?[]const u8, ?[]const u8) void,
+    optgroup: *const fn (*runtime.Instance, OptGroupAttribute, ?[]const u8, ?[]const u8) void,
+};
+/// The attributes the two are for.
+pub const SelectAttribute = enum { multiple, size };
+pub const OptGroupAttribute = enum { disabled };
+const TypeSteps = @import("attribute_change_steps.zig").TypeSteps;
 // process-wide: the option impl's selectedness steps - the same two functions for every Browser, installed once at process start (hook.zig)
 var selection_attribute_steps: hook.Hook(?SelectionAttributeSteps) = .init(null);
 
@@ -104,13 +110,17 @@ pub fn installSelectionAttributeSteps(steps: SelectionAttributeSteps) void {
 }
 
 /// HTML 4.10.7: a select's multiple or size attribute changed.
-pub fn selectAttributeChanged(select: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    (selection_attribute_steps.get() orelse return).select(select, local_name, old_value, value, namespace);
+pub const select_attribute_steps: TypeSteps = .of(SelectAttribute, selectAttributeChanged);
+
+fn selectAttributeChanged(select: *runtime.Instance, name: SelectAttribute, old_value: ?[]const u8, value: ?[]const u8) void {
+    (selection_attribute_steps.get() orelse return).select(select, name, old_value, value);
 }
 
 /// HTML 4.10.9: an optgroup's disabled attribute changed.
-pub fn optgroupAttributeChanged(group: *runtime.Instance, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
-    (selection_attribute_steps.get() orelse return).optgroup(group, local_name, old_value, value, namespace);
+pub const optgroup_attribute_steps: TypeSteps = .of(OptGroupAttribute, optgroupAttributeChanged);
+
+fn optgroupAttributeChanged(group: *runtime.Instance, name: OptGroupAttribute, old_value: ?[]const u8, value: ?[]const u8) void {
+    (selection_attribute_steps.get() orelse return).optgroup(group, name, old_value, value);
 }
 
 /// Run `element`'s reset algorithm, if its type has one installed.

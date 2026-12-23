@@ -292,6 +292,10 @@ pub const QualifiedName = struct {
     id: u32 = 0,
     /// One of the comptime records rather than a Browser's.
     is_static: bool = true,
+    /// A dynamic record's: the attribute is in no namespace, and ASCII lowercase
+    /// leaves its name as it is, so its id is the one a style sheet's name in
+    /// lower case has (dom.style invalidation.zig). A static record says nothing.
+    plain: bool = false,
 
     /// Whether this name's namespace is `namespace_uri` and its local name
     /// is `local_name` (null matches only null): an attribute's identity in
@@ -520,6 +524,10 @@ pub const names = [_][]const u8{
     "movablelimits",               "accent",                          "accentunder",              "lspace",               "rspace",
     "fence",                       "separator",                       "minsize",                  "maxsize",              "columnspan",
     "rowspacing",                  "columnspacing",                   "notation",                 "encoding",
+
+    // CSS Shadow Parts 1: any element's.
+                "exportparts",
+    "part",
 };
 
 /// HTML "adjust foreign attributes": the names the parser puts in a
@@ -862,6 +870,9 @@ fn create(allocator: std.mem.Allocator, namespace_uri: ?[]const u8, prefix: ?[]c
         .local_name = local,
         .references = 1,
         .is_static = false,
+        .plain = namespace_uri == null and prefix == null and for (local) |byte| {
+            if (std.ascii.isUpper(byte)) break false;
+        } else true,
     };
     return name;
 }

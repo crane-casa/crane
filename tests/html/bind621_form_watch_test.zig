@@ -191,7 +191,8 @@ test "a form's names and controls are read from its own state after every change
         const direct = try fixture.counter("direct_member_calls");
         const missed = try fixture.counter("direct_named_misses");
         errdefer std.debug.print("read: {s}\n", .{read[0]});
-        try fixture.expectOk(comptime loopOf("text.data = String(i); " ++ read[0]));
+        // By a member that is not direct, or the count below would hold the write too.
+        try fixture.expectOk(comptime loopOf("text.replaceData(0, 9, String(i)); " ++ read[0]));
         try testing.expectEqual(100 * read[1], try fixture.counter("direct_member_calls") - direct);
         try testing.expectEqual(100 * read[2], try fixture.counter("direct_named_misses") - missed);
     }

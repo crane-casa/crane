@@ -675,7 +675,10 @@ pub fn of(element: *runtime.Instance) ?*ElementStyle {
     const made = ElementStyle.createForElement(element) catch return null;
     slot.* = made;
     // Its removal has something to end from here (css_transitions.removingSteps).
-    if (instance_bridge.getNodeBase(element)) |base| base.noteInDocument("element_styles_seen");
+    if (instance_bridge.getNodeBase(element)) |base| {
+        base.child_facts.styled = true;
+        base.noteInDocument("element_styles_seen");
+    }
     hooks.controlStyleStateCreated(element);
     return made;
 }

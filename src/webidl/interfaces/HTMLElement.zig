@@ -1755,6 +1755,10 @@ pub const HTMLElement = struct {
 
     pub const call_focus = mixins.HTMLOrSVGOrMathMLElement.call_focus;
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_set_title = HTMLElementImpl.direct_set_title;
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

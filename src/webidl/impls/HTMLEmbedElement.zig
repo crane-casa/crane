@@ -33,7 +33,7 @@ pub const ImplError = error{
 pub const InternalState = struct {
     /// The embed element's post-connection and removing steps, dispatched by
     /// kind (dom.node_steps; GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps, .attribute_changed = &attributeChangeSteps };
+    pub const node_steps: dom.node_steps.Steps = .{ .removing = &removingSteps, .post_connection = &postConnectionSteps, .attribute_changed = .of(Stepped, attributeChangeSteps) };
 
     content: *embedded_content.Content,
 
@@ -65,7 +65,7 @@ fn sweepRemaining(scope: *runtime.BrowserScope) void {
 pub fn installHooks() void {
     // "Has its src attribute set, changed, or removed or its type attribute
     // set, changed, or removed".
-    dom.attribute_change_steps.install("embed", &attributeChangeSteps);
+    dom.attribute_change_steps.install("embed", InternalState.node_steps.attribute_changed.?);
     dom.teardown_sweeps.install(.element_types, &sweepRemaining);
 }
 
@@ -135,18 +135,12 @@ fn removingSteps(node: *dom.NodeBase, old_parent: ?*dom.NodeBase) bool {
     return true;
 }
 
-fn attributeChangeSteps(
-    element: *runtime.Instance,
-    local_name: []const u8,
-    old_value: ?[]const u8,
-    value: ?[]const u8,
-    namespace: ?[]const u8,
-) void {
-    _ = old_value;
-    _ = value;
-    if (namespace != null) return;
+/// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
+const Stepped = enum { src, type };
+
+fn attributeChangeSteps(element: *runtime.Instance, name: Stepped, _: ?[]const u8, _: ?[]const u8) void {
     const internal = getInternal(element) orelse return;
-    embedded_content.attributeChanged(internal.content, local_name);
+    embedded_content.attributeChanged(internal.content, @tagName(name));
 }
 
 // ============================================================================
