@@ -841,15 +841,12 @@ fn reportBench(bench: *const options.Bench, samples: []const Sample) bool {
     if (last.resident) |resident| std.debug.print("  footprint at the end: {d:.1} MB resident\n", .{@as(f64, @floatFromInt(resident)) / (1024.0 * 1024.0)});
     if (bench.wrappers_per_cycle) {
         const name = "object_globals_from.ObjectTemplate_NewInstance";
-        // Copies made in one entry, counted apart: a plain node's, and another object's. An engine from before them has no
-        // such counts.
-        const node = "plain_node_wraps";
-        const object = "plain_object_wraps";
+        // Those of plain nodes are copies made in one entry, counted apart; an engine from before that has no such count.
+        const plain = "plain_node_wraps";
         if (last.counter(name)) |made| {
             const cycles_run: f64 = @floatFromInt(@max(last.cycle - first.cycle, 1));
-            var all = made - (first.counter(name) orelse 0);
-            for ([_][]const u8{ node, object }) |plain| all += (last.counter(plain) orelse 0) - (first.counter(plain) orelse 0);
-            std.debug.print("  wrappers made per cycle: {d:.2} (the engine's wrapper creations, {s}, {s} and {s})\n", .{ @as(f64, @floatFromInt(all)) / cycles_run, name, node, object });
+            const all = made - (first.counter(name) orelse 0) + (last.counter(plain) orelse 0) - (first.counter(plain) orelse 0);
+            std.debug.print("  wrappers made per cycle: {d:.2} (the engine's wrapper creations, {s} and {s})\n", .{ @as(f64, @floatFromInt(all)) / cycles_run, name, plain });
         } else std.debug.print("  wrappers made per cycle: not measured (the engine reports no {s})\n", .{name});
     }
     const want = bench.kept_wrappers orelse return true;
