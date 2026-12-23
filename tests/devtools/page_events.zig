@@ -144,6 +144,24 @@ pub const Site = struct {
         return false;
     }
 
+    /// Until `path` was asked for, since the last `takeAsked`. False when it was
+    /// not in 20 s.
+    pub fn awaitAsked(self: *Site, path: []const u8) bool {
+        for (0..20_000) |_| {
+            if (self.wasAsked(path)) return true;
+            std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+        return false;
+    }
+
+    fn wasAsked(self: *Site, path: []const u8) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        var lines = std.mem.tokenizeScalar(u8, self.asked.items, '\n');
+        while (lines.next()) |line| if (std.mem.eql(u8, line[0 .. std.mem.indexOfScalar(u8, line, ' ') orelse line.len], path)) return true;
+        return false;
+    }
+
     /// Whether `path` is held; with none, whether a request waits.
     fn holds(self: *Site, path: ?[]const u8) bool {
         std.Io.Threaded.mutexLockUncancelable(&self.lock);
