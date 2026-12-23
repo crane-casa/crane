@@ -279,19 +279,19 @@ test "a slot moves between a named tree and one whose assignment is HTML's assig
 
 test "after any run of changes each slot has the nodes the standard finds, in tree order" {
     // Two slots for each name: the first of a name in tree order has its nodes.
-    try anyRunOfChanges(&.{ "", "a", "b" }, 6, 12, 400);
+    try anyRunOfChanges(std.testing.allocator, &.{ "", "a", "b" }, 6, 12, 400);
 }
 
 test "and so it is in a tree with more names than one bucket of the index holds" {
     @setEvalBranchQuota(20_000);
     comptime var names: []const []const u8 = &.{ "", "a", "b" };
     inline for (3..30) |i| names = names ++ &[_][]const u8{std.fmt.comptimePrint("n{d}", .{i})};
-    try anyRunOfChanges(names, 40, 45, 150);
+    try anyRunOfChanges(std.testing.allocator, names, 40, 45, 150);
 }
 
-fn anyRunOfChanges(comptime names: []const []const u8, comptime slot_count: usize, comptime child_count: usize, changes: usize) !void {
+fn anyRunOfChanges(allocator: std.mem.Allocator, comptime names: []const []const u8, comptime slot_count: usize, comptime child_count: usize, changes: usize) !void {
     var f: Fixture = undefined;
-    try f.init(std.testing.allocator);
+    try f.init(allocator);
     defer f.deinit();
 
     var all_slots: [slot_count]*runtime.Instance = undefined;
@@ -450,4 +450,24 @@ test "a child, and a slot, that comes, goes or takes another name costs no walk 
     const looked_at = try looksOfChanges(&f, child, last);
     errdefer std.debug.print("looked at {any}\n", .{looked_at});
     for (looked_at) |count| try std.testing.expect(count <= 24);
+}
+
+test "a shadow root keeps one word for its slots, and the first of them makes one block for all" {
+    // An index of 72 bytes was in the state of every shadow root, and thousands are made for a page's styles alone (GitHub #876).
+    try std.testing.expectEqual(@sizeOf(usize), @sizeOf(slots.RootSlots));
+    try std.testing.expectEqual(@as(usize, 392), @sizeOf(interfaces.ShadowRoot.State));
+    var counting = std.testing.FailingAllocator.init(std.testing.allocator, .{});
+    var f: Fixture = undefined;
+    try f.init(counting.allocator());
+    defer f.deinit();
+    // The first child makes what a tree's first change makes.
+    try append(f.shadow, try f.element("p"));
+    const children = [_]*runtime.Instance{ try f.element("p"), try f.slot("a"), try f.slot("b"), try f.slot("a"), try f.element("p") };
+    var made: [children.len]usize = undefined;
+    for (children, &made) |child, *count| {
+        const before = counting.allocations;
+        try append(f.shadow, child);
+        count.* = counting.allocations - before;
+    }
+    try std.testing.expectEqual([_]usize{ 0, 1, 0, 0, 0 }, made);
 }
