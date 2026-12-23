@@ -383,7 +383,8 @@ test "an address that the host gives while a Back asks whether to leave comes be
     // evaluation is for as long as the page takes to come. The prompt's
     // listener may still be at its work: the evaluation above ended as the
     // prompt opened.)
-    for (0..1_000) |_| {
+    const waiting = give_up.Deadline.default();
+    while (waiting.on("the address to be shown")) {
         const at = try host.evaluate(allocator, tab, "document.readyState === 'complete' ? document.title : ''", .{}, give_up.hostCall(give_up.default_ms));
         defer at.deinit(allocator);
         if (std.mem.indexOf(u8, at.json, "the address") == null) {

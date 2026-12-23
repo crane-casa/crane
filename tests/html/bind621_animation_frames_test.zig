@@ -11,6 +11,7 @@
 //! - the handle is WebIDL's `unsigned long`: a string of a number names a callback too.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const html = @import("html");
@@ -152,7 +153,8 @@ const routes = [_]http.Route{
 
 /// Turn the loop until the tab `context` shows the page `path`, loaded, and has nothing left to do.
 fn show(browser: *browser_mod.Browser, context: *html.BrowsingContext, comptime path: []const u8) !runtime.Context {
-    for (0..500) |_| {
+    const limit = give_up.Deadline.default();
+    while (limit.on(path)) {
         if (context.getActiveWindow()) |window| {
             const realm = @as(*runtime.Instance, @ptrCast(@alignCast(window))).ctx;
             const answer = try engine.evaluateClassicScriptToString(realm, .{ .utf8 = "document.readyState + location.pathname" }, "", null, testing.allocator, .{ .report = @import("bind621_page.zig").ignoreReport });

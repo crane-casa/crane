@@ -237,9 +237,9 @@ fn momentWithinATask(asks: bool) !void {
     const loop = browser.event_loop orelse return error.NoEventLoop;
     // A frame first, so that the next is not starved.
     _ = try browser.evaluateScript("requestAnimationFrame(() => { framed = true; });");
-    var turns: usize = 0;
-    while (!try truthy(browser, "framed")) : (turns += 1) {
-        if (turns == 2000) return error.TimedOut;
+    const waiting = give_up.Deadline.default();
+    while (!try truthy(browser, "framed")) {
+        try waiting.check("a frame");
         _ = loop.runOnceBlocking(1);
     }
     if (!asks) try (browser.current_context orelse return error.NoPage).runScript("requestAnimationFrame(() => log.push('raf'));");
