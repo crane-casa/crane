@@ -643,17 +643,12 @@ fn fireSyntheticPointerEvent(target: *runtime.Instance, comptime event_type: []c
     _ = interfaces.EventTarget.call_dispatchEvent(target, event) catch {};
 }
 
-/// Whether `instance` is a disabled form control: a button, input, select or
-/// textarea with a disabled attribute. Deviation, stated: a control disabled
-/// only through a disabled fieldset ancestor is not recognised here.
+/// Whether `instance` is a form control that is disabled (HTML 4.10.18.5): by
+/// its own attribute, or by a disabled fieldset around it (GitHub #931).
 fn isDisabledFormControl(instance: *runtime.Instance) bool {
-    const data = element_data.of(instance) orelse return false;
-    const name = data.localName();
-    const controls = [_][]const u8{ "button", "input", "select", "textarea" };
-    for (controls) |control| {
-        if (std.mem.eql(u8, name, control)) return element_data.hasAttribute(data, "disabled");
-    }
-    return false;
+    const forms = @import("html").form_associated;
+    const is_control = forms.isButton(instance) or forms.isInput(instance) or forms.isSelect(instance) or forms.isTextArea(instance) or forms.isFormAssociatedCustom(instance);
+    return is_control and forms.isDisabled(instance);
 }
 
 /// Operation: showPopover
