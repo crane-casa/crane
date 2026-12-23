@@ -77,7 +77,10 @@ test "a result keeps its nodes, an Attr and a tree that is in no document too, a
         \\    const [one, list, attribute, iterator, first] = kept[i], p = one.singleNodeValue;
         \\    if (p.textContent !== 'p' + i || p.parentNode.childNodes.length !== 2 || list.snapshotItem(0) !== p || first.singleNodeValue !== p) return i + ': the tree';
         \\    if (attribute.singleNodeValue.value !== 't' + i || attribute.singleNodeValue.ownerElement !== p) return i + ': the attribute';
-        \\    if (iterator.iterateNext() !== p) return i + ': the iterator';
+        \\    // One is told of every change after it, of another tree of its document too (Chrome 160): the last alone has had none.
+        \\    const last = i === kept.length - 1;
+        \\    if (iterator.invalidIteratorState === last) return i + ': the iterator';
+        \\    try { if (iterator.iterateNext() !== p || !last) return i + ': its next'; } catch (e) { if (last || e.name !== 'InvalidStateError') return i + ': ' + e; }
         \\  }
         \\  const found = ask('//li', 5);
         \\  if (found.iterateNext() !== u.firstChild || found.invalidIteratorState) return 'before the change';
