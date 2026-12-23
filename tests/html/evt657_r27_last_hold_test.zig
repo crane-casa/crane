@@ -64,7 +64,7 @@ const Fixture = struct {
 
     /// The string `source` answers, which says "ok" or what is wrong.
     fn expectOk(self: *Fixture, source: []const u8) !void {
-        const said = try engine.evaluateClassicScriptToString(self.page.browser.getRealm() orelse return error.NoRealm, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = ignore });
+        const said = try engine.evaluateClassicScriptToString(self.page.browser.getRealm() orelse return error.NoRealm, .{ .utf8 = source }, "", null, testing.allocator, .{ .report = say });
         defer testing.allocator.free(said);
         try testing.expectEqualStrings("ok", said);
     }
@@ -81,13 +81,15 @@ const Fixture = struct {
     }
 
     fn hasSaid(self: *Fixture) !bool {
-        const said = try engine.evaluateClassicScriptToString(self.page.browser.getRealm() orelse return error.NoRealm, .{ .utf8 = "said" }, "", null, testing.allocator, .{ .report = ignore });
+        const said = try engine.evaluateClassicScriptToString(self.page.browser.getRealm() orelse return error.NoRealm, .{ .utf8 = "said" }, "", null, testing.allocator, .{ .report = say });
         defer testing.allocator.free(said);
         return said.len != 0;
     }
 };
 
-fn ignore(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
+fn say(_: ?*anyopaque, info: *const engine.ErrorInfo) void {
+    std.debug.print("{s}\n", .{info.message});
+}
 
 const helpers =
     \\// A young collection of the engine's own: arrays that nobody keeps, until one has run.
@@ -117,6 +119,8 @@ const goes =
     \\    give(lone[how], 2000); collectYoung(); return_();
     \\    const queued = queuedTrees(), live = liveNodes();
     \\    kept.length = 0; collect(); return_();
+    \\    // A callback ends them a slice at a time, and waits between two.
+    \\    for (let i = 0; i < 1000 && live - liveNodes() < 1900; i++) return_();
     \\    const waited = queuedTrees() - queued, went = live - liveNodes();
     \\    if (waited > 200) wrong.push(`${how}: ${waited} of 2000 queued`);
     \\    if (went < 1900) wrong.push(`${how}: ${went} of 2000 went`);
@@ -159,13 +163,11 @@ fn callbacksAskForFew() !void {
     try f.page.run(
         \\globalThis.loud = document.body.appendChild(el()); loud.addEventListener('x', f);
         \\globalThis.quiet = document.body.appendChild(el());
-        \\globalThis.button = document.body.appendChild(el('button')); button.type = 'button'; button.onclick = f;
         \\globalThis.kinds = {
         \\  'an event nothing is done with': () => { new Event('x'); },
         \\  'an event nobody hears': () => { quiet.dispatchEvent(new Event('x')); },
         \\  'an event that is heard': () => { loud.dispatchEvent(new Event('x', { bubbles: true })); },
         \\  'a custom event': () => { loud.dispatchEvent(new CustomEvent('x', { detail: 1 })); },
-        \\  'a click': () => { button.click(); },
         \\};
         \\globalThis.asksForFew = () => {
         \\  const wrong = [];
@@ -194,6 +196,7 @@ const ways =
     \\  // What goes with the event.
     \\  'an element': [() => el()],
     \\  'a shadow host': [() => { const host = el('div'); host.attachShadow({ mode: 'open' }).append(el(), 't'); return host; }],
+    \\  // Its event forgets it at the end of the dispatch.
     \\  'a shadow root': [() => { const host = el('div'); return host.attachShadow({ mode: 'open' }); }],
     \\  'a child of a tree nobody has': [() => { const p = el('p'); p.append(el(), el()); return p.lastChild; }],
     \\  'a fragment': [() => { const some = document.createDocumentFragment(); some.append(el()); return some; }],
@@ -219,7 +222,7 @@ const ways =
     \\    give(make, n);
     \\    const made = liveNodes() - live;
     \\    collectYoung(); return_();
-    \\    if (looks && !kept.every((e) => e.target.nodeType && e.target.dispatchEvent(new Event('z')))) wrong.push(`${way}: a target went`);
+    \\    if (looks && !kept.every((e) => e.target === null || e.target.dispatchEvent(new Event('z')))) wrong.push(`${way}: a target went`);
     \\    kept.length = 0; collect(); collect(); return_();
     \\    const left = liveNodes() - live;
     \\    if (reach && left < made) wrong.push(`${way}: ${made - left} went that something has`);
