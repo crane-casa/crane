@@ -104,7 +104,7 @@ fn isInteractiveContent(node: *runtime.Instance) bool {
 /// The label's activation behaviour, given the click event: nothing for an
 /// event targeted at an interactive content descendant or anything inside
 /// one; otherwise a click at the labeled control.
-fn runActivationBehavior(label: *runtime.Instance, event: *runtime.Instance) void {
+fn runActivationBehavior(label: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
     const target = (interfaces.Event.get_target(event) catch null) orelse label;
     // Between the target and the label, inclusive of the target: interactive
     // content means the click was that content's, not the label's.

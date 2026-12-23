@@ -21,8 +21,9 @@ const runtime = @import("runtime");
 pub const Behavior = struct {
     /// Whether `target` is of this type AND has activation behaviour now.
     has: *const fn (target: *runtime.Instance) bool,
-    /// The activation behaviour, given the event.
-    run: *const fn (target: *runtime.Instance, event: *runtime.Instance) void,
+    /// The activation behaviour, given the event and the node it was dispatched at - which the event's own target is not
+    /// when that node is in a shadow tree: the dispatch leaves the target retargeted, or null.
+    run: *const fn (target: *runtime.Instance, event: *runtime.Instance, dispatched_at: *runtime.Instance) void,
     /// Legacy-pre-activation behaviour, run before the event's listeners.
     legacy_pre_activation: ?*const fn (target: *runtime.Instance) void = null,
     /// Legacy-canceled-activation behaviour, run when the event was cancelled.
@@ -66,7 +67,7 @@ test "a target has the behaviour whose brand check accepts it, installed once" {
         fn has(_: *runtime.Instance) bool {
             return true;
         }
-        fn run(_: *runtime.Instance, _: *runtime.Instance) void {
+        fn run(_: *runtime.Instance, _: *runtime.Instance, _: *runtime.Instance) void {
             runs += 1;
         }
     };
@@ -81,7 +82,7 @@ test "a target has the behaviour whose brand check accepts it, installed once" {
     install(.{ .has = &Test.has, .run = &Test.run });
     try std.testing.expectEqual(@as(usize, 1), behaviors.get().len);
     const behavior = of(&target) orelse return error.TestExpectedBehavior;
-    behavior.run(&target, &target);
+    behavior.run(&target, &target, &target);
     try std.testing.expectEqual(@as(usize, 1), Test.runs);
 }
 
@@ -96,10 +97,10 @@ test "behaviours that share a check stay two, and the first installed answers: a
         fn has(_: *runtime.Instance) bool {
             return true;
         }
-        fn run(_: *runtime.Instance, _: *runtime.Instance) void {
+        fn run(_: *runtime.Instance, _: *runtime.Instance, _: *runtime.Instance) void {
             runs += 1;
         }
-        fn later(_: *runtime.Instance, _: *runtime.Instance) void {
+        fn later(_: *runtime.Instance, _: *runtime.Instance, _: *runtime.Instance) void {
             runs += 10;
         }
     };
@@ -107,6 +108,6 @@ test "behaviours that share a check stay two, and the first installed answers: a
     install(.{ .has = &Test.has, .run = &Test.run });
     install(.{ .has = &Test.has, .run = &Test.later });
     const behavior = of(&target) orelse return error.TestExpectedBehavior;
-    behavior.run(&target, &target);
+    behavior.run(&target, &target, &target);
     try std.testing.expectEqual(@as(usize, 1), Test.runs);
 }

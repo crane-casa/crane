@@ -1965,7 +1965,7 @@ fn dispatchOnPath(dispatch_path: *dom_module.event_dispatch.DispatchPath, target
     // flag is set").
     if (activation_target) |at| {
         if (!state.canceled_flag) {
-            at.behavior.run(at.target, event);
+            at.behavior.run(at.target, event, target);
         } else if (at.behavior.legacy_canceled_activation) |canceled| {
             canceled(at.target);
         }

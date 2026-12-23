@@ -74,7 +74,7 @@ fn hasSummaryActivation(target: *runtime.Instance) bool {
         std.mem.eql(u8, names.namespace orelse "", "http://www.w3.org/1999/xhtml");
 }
 
-fn runSummaryActivation(summary: *runtime.Instance, event: *runtime.Instance) void {
+fn runSummaryActivation(summary: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
     // Step 1: summary-for-its-parent-details steps 1-4. Only the first
     // summary child of a details element can toggle it; other children
     // before that summary do not matter. Chrome/Firefox agree (Safari

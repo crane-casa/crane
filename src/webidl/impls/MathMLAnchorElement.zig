@@ -54,7 +54,7 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
 /// Not modelled for a MathML a: HTML's editable-link check (Blink's
 /// IsLiveLink reads an HTML element's isContentEditable) and an ismap
 /// image's coordinates.
-fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance) void {
+fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
     const data = element_data.of(target) orelse return;
     if (element_data.getAttributeByNamespaceAndLocalName(data, null, "href") == null) return;
     // HTML 4.6.6: following it sends the element's pings, before the
