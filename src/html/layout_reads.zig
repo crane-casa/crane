@@ -162,8 +162,12 @@ fn laidOut(node: *runtime.Instance) ?struct { *platform.BrowserPlatform, *runtim
 /// browsing context is laid out by no renderer). A read about it lays it
 /// out: from here on its mutations are reported to the layout as they
 /// happen (dom.refcount's layout watch; GitHub #547), so the next read lays
-/// out what they reach.
+/// out what they reach. One that was destroyed (HTML 7.4.2: its frame was
+/// removed, or shows another) has no browsing context any more, though its
+/// Window still has it: Blink's Document::Shutdown detaches its layout tree,
+/// and Gecko's presentation shell goes with the frame.
 fn shownDocument(document: *runtime.Instance) ?*platform.BrowserPlatform {
+    if ((dom.document_state.ofBase(dom.node_base.ofState(document.state)) orelse return null).destroyed) return null;
     const browser = platform_state.of(document.ctx) orelse return null;
     const window = dom.global_settings.liveGlobalOf(document.ctx) orelse return null;
     if (window.stateAs(interfaces.Window.State) == null) return null;
