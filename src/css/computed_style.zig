@@ -995,12 +995,13 @@ pub const ComputedStyle = struct {
     /// its longhand first. Q61/probe1026s preserves the wrapper's own spelling
     /// afterward. The text carrier is serialization, never reparsed CSS:
     /// resolved matrices may contain infinity or NaN.
-    pub fn serializeResolvedShorthand(self: *const ComputedStyle, s: properties.Shorthand, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!bool {
+    /// `box`: as `serializeResolvedProperty`'s.
+    pub fn serializeResolvedShorthand(self: *const ComputedStyle, s: properties.Shorthand, box: ?*const used_values.UsedBox, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!bool {
         const longhands = s.longhands();
         if (longhands.len != 1) return false;
         var resolved: std.ArrayList(u8) = .empty;
         defer resolved.deinit(allocator);
-        try self.serializeResolved(longhands[0], &resolved, allocator);
+        try self.serializeResolvedLonghand(longhands[0], box, &resolved, allocator);
         const carrier: Value = if (values.Keyword.parse(resolved.items)) |parsed_keyword|
             Value.kw(parsed_keyword)
         else
@@ -1025,22 +1026,27 @@ pub const ComputedStyle = struct {
     /// (used_values.asksForBox) and it has one.
     pub fn serializeResolvedProperty(self: *const ComputedStyle, property: properties.Property, box: ?*const used_values.UsedBox, out: *std.ArrayList(u8), out_allocator: Allocator, allocator: Allocator) Allocator.Error!void {
         switch (property) {
-            .longhand => |l| {
-                if (box) |b| if (used_values.valueOf(self, l, b)) |used| {
-                    try values.appendNumber(used, out, out_allocator);
-                    return out.appendSlice(out_allocator, "px");
-                };
-                return self.serializeResolved(l, out, out_allocator);
-            },
+            .longhand => |l| return self.serializeResolvedLonghand(l, box, out, out_allocator),
             .shorthand => |s| return self.serializeResolvedLonghands(s, box, out, out_allocator, allocator),
         }
+    }
+
+    fn serializeResolvedLonghand(self: *const ComputedStyle, l: Longhand, box: ?*const used_values.UsedBox, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        if (box) |b| {
+            if (used_values.valueOf(self, l, b)) |used| {
+                try values.appendNumber(used, out, allocator);
+                return out.appendSlice(allocator, "px");
+            }
+            if (try used_values.serializeTransform(self, l, b, out, allocator)) return;
+        }
+        return self.serializeResolved(l, out, allocator);
     }
 
     /// `serializeResolvedProperty` of a shorthand: a function of its own for
     /// the size of its frame, which a longhand's read has no use for.
     noinline fn serializeResolvedLonghands(self: *const ComputedStyle, s: properties.Shorthand, box: ?*const used_values.UsedBox, out: *std.ArrayList(u8), out_allocator: Allocator, allocator: Allocator) Allocator.Error!void {
         if (s == .all) return;
-        if (try self.serializeResolvedShorthand(s, out, out_allocator)) return;
+        if (try self.serializeResolvedShorthand(s, box, out, out_allocator)) return;
         var resolved: [properties.max_non_all_assignments]Value = undefined;
         var assigned: [properties.max_non_all_assignments]properties.Assigned = undefined;
         var initialized: usize = 0;

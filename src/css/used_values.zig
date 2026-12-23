@@ -13,11 +13,15 @@
 //! css/cssom/getComputedStyle-margins-roundtrip.html), where the specification
 //! says the used value whatever it is.
 //!
+//! A transform and the two origins are of the box as well (CSS Transforms 1 3.2,
+//! 4, 5; Transforms 2 10): a percentage in one is of its reference box.
+//!
 //! Spec: https://drafts.csswg.org/cssom-1/#resolved-values
 
 const std = @import("std");
 const properties = @import("properties.zig");
 const values = @import("style_values.zig");
+const transforms = @import("box_transform_values.zig");
 const ComputedStyle = @import("computed_style.zig").ComputedStyle;
 
 const Longhand = properties.Longhand;
@@ -38,7 +42,7 @@ pub const UsedBox = struct {
 };
 
 /// What a physical longhand reads of a box.
-const Part = union(enum) { none, width, height, margin: u2, padding: u2, inset: u2 };
+const Part = union(enum) { none, width, height, margin: u2, padding: u2, inset: u2, transform, transform_origin, perspective_origin };
 
 fn partOf(l: Longhand) Part {
     return switch (l) {
@@ -56,6 +60,9 @@ fn partOf(l: Longhand) Part {
         .right => .{ .inset = 1 },
         .bottom => .{ .inset = 2 },
         .left => .{ .inset = 3 },
+        .transform => .transform,
+        .transform_origin => .transform_origin,
+        .perspective_origin => .perspective_origin,
         else => .none,
     };
 }
@@ -118,6 +125,18 @@ fn asks(style: *const ComputedStyle, l: Longhand) bool {
             // The other side's length, or none, answers.
             break :inset style.relativeAutoInset(l) == null;
         },
+        .transform => of: {
+            const value = style.get(l);
+            break :of value == .transform_list and value.transform_list.needsBox();
+        },
+        .transform_origin => of: {
+            const value = style.get(l);
+            break :of value == .transform_origin and value.transform_origin.needsBox();
+        },
+        .perspective_origin => of: {
+            const value = style.get(l);
+            break :of value == .image_position and transforms.perspectiveNeedsBox(value.image_position);
+        },
     };
 }
 
@@ -130,7 +149,7 @@ fn isLength(value: values.Value) bool {
 pub fn valueOf(style: *const ComputedStyle, l: Longhand, box: *const UsedBox) ?f64 {
     if (!asks(style, l)) return null;
     return switch (partOf(style.physical(l))) {
-        .none => null,
+        .none, .transform, .transform_origin, .perspective_origin => null,
         // Of the box that `box-sizing` names, as all three browsers have it
         // (Blink's UsedBoxSize, Gecko's GetAdjustedValuesForBoxSizing).
         .width => if (box.inline_box) null else box.width + sides(style, box, 1),
@@ -141,9 +160,40 @@ pub fn valueOf(style: *const ComputedStyle, l: Longhand, box: *const UsedBox) ?f
     };
 }
 
+/// The resolved value of a transform or of one of the two origins that asks for
+/// the box, serialized into `out`; false where `l` is none of them, or does not.
+pub fn serializeTransform(style: *const ComputedStyle, l: Longhand, box: *const UsedBox, out: *std.ArrayList(u8), allocator: std.mem.Allocator) std.mem.Allocator.Error!bool {
+    const part = partOf(l);
+    switch (part) {
+        .transform, .transform_origin, .perspective_origin => {},
+        else => return false,
+    }
+    if (!asks(style, l)) return false;
+    // An inline box is not transformable, and has a reference box of no size
+    // (Chrome and Safari; Firefox measures its first fragment). A box in no SVG
+    // has no other than these two (Transforms 1 7: fill-box is the content box,
+    // stroke-box and view-box the border box).
+    const inner = switch (style.keyword(.transform_box)) {
+        .content_box, .fill_box => true,
+        else => false,
+    };
+    const size: [2]f64 = if (box.inline_box) .{ 0, 0 } else if (inner) .{ box.width, box.height } else .{ box.width + around(box, 1), box.height + around(box, 0) };
+    const value = style.get(l);
+    switch (part) {
+        .transform => try value.transform_list.serializeUsed(size, out, allocator),
+        .transform_origin => try value.transform_origin.serializeUsed(size, out, allocator),
+        .perspective_origin => try transforms.serializePerspectiveUsed(value.image_position, size, out, allocator),
+        else => {},
+    }
+    return true;
+}
+
 /// The paddings and borders of the sides `first` and the one opposite, where
 /// they count in the size.
 fn sides(style: *const ComputedStyle, box: *const UsedBox, first: usize) f64 {
-    if (style.keyword(.box_sizing) != .border_box) return 0;
+    return if (style.keyword(.box_sizing) == .border_box) around(box, first) else 0;
+}
+
+fn around(box: *const UsedBox, first: usize) f64 {
     return box.padding[first] + box.padding[first + 2] + box.border[first] + box.border[first + 2];
 }

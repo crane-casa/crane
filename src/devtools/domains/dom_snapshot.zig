@@ -407,13 +407,16 @@ fn propertiesOf(session: *PageSession, arena: Allocator, names: []const []const 
     return out;
 }
 
-/// `property`'s resolved value in `style` (CSSValueFromComputedStyle,
-/// kResolvedValue, then CssText); null where Blink has no value.
-fn resolvedValue(arena: Allocator, style: *const css.computed_style.ComputedStyle, property: css.properties.Property) !?[]const u8 {
+/// `property`'s resolved value for `element`, whose computed style is `style`
+/// (CSSValueFromComputedStyle, kResolvedValue, then CssText); null where Blink
+/// has no value.
+fn resolvedValue(arena: Allocator, element: *runtime.Instance, style: *const css.computed_style.ComputedStyle, property: css.properties.Property) !?[]const u8 {
     var buf: std.ArrayList(u8) = .empty;
+    const used = dom.style.used_values.boxFor(element, null, style, property);
+    const box = if (used) |*b| b else null;
     switch (property) {
-        .longhand => |l| try style.serializeResolved(l, &buf, arena),
-        .shorthand => |s| if (!try style.serializeResolvedShorthand(s, &buf, arena)) return null,
+        .longhand => try style.serializeResolvedProperty(property, box, &buf, arena, arena),
+        .shorthand => |s| if (!try style.serializeResolvedShorthand(s, box, &buf, arena)) return null,
     }
     return buf.items;
 }
@@ -725,7 +728,7 @@ const Capture = struct {
         const held = (try dom.style.engine.computedStyle(element, null)) orelse return out;
         defer held.release();
         for (self.properties, out) |property, *index| {
-            const value = (try resolvedValue(self.arena, held.style, property)) orelse continue;
+            const value = (try resolvedValue(self.arena, element, held.style, property)) orelse continue;
             index.* = try self.addString(value);
         }
         return out;
