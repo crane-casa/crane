@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../">Crane WPT results</a></li><li aria-current="page"><code>long-<wbr>animation-<wbr>frame/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">36</span><code>long-<wbr>animation-<wbr>frame/</code></h1>
 <div class="figures" role="group" aria-label="long-animation-frame/">
-<p class="figures-main"><span class="fg-pass">137</span><span class="fg-of"> / 145</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>7</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>40</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">138</span><span class="fg-of"> / 145</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>6</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>40</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <span class="quiet">none reported</span> WPT subtests passing on the same files, <span class="quiet">none blocking</span>, <span class="quiet">40 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of long-animation-frame/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">40 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="33 clean, 5 with failures, 0 blocking, 0 with no subtests, 0 not run, 2 exempt, of 40 files"><span class="m-clean" style="width:82.500%"></span><span class="m-partial" style="width:12.500%"></span><span class="m-exempt" style="width:5.000%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>33</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>5</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>2</dd></div></dl>
+<div class="meter" role="img" aria-label="34 clean, 4 with failures, 0 blocking, 0 with no subtests, 0 not run, 2 exempt, of 40 files"><span class="m-clean" style="width:85.000%"></span><span class="m-partial" style="width:10.000%"></span><span class="m-exempt" style="width:5.000%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>34</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>4</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>2</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -163,18 +163,15 @@
 </div>
 </div>
 </details>
-<details class="tf" id="loaf-forced-layout-duration.html" data-gate="partial" data-pass="5" data-of="6" data-failed="1"><summary><span class="tf-name"><code>loaf-<wbr>forced-<wbr>layout-<wbr>duration.<wbr>html</code></span><span class="tf-n"><b>5</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
+<details class="tf" id="loaf-forced-layout-duration.html" data-gate="clean" data-pass="6" data-of="6" data-failed="0"><summary><span class="tf-name"><code>loaf-<wbr>forced-<wbr>layout-<wbr>duration.<wbr>html</code></span><span class="tf-n"><b>6</b> / 6<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><span class="quiet">&mdash;</span></span><span class="tf-fail"><span class="quiet">0</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-clean">Clean</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-clean">Clean</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="quiet">no result in the reference run</span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/long-animation-frame/loaf-forced-layout-duration.html"><code>long-<wbr>animation-<wbr>frame/<wbr>loaf-<wbr>forced-<wbr>layout-<wbr>duration.<wbr>html</code></a></dd></div>
 </dl>
 <div class="run">
-<ol class="subtests">
-<li class="sub s-fail" id="s-ec3a0e4e9107"><details><summary><span class="mark">FAIL</span><span class="sub-name">forcedLayoutDuration and forcedStyleAndLayoutDuration are strictly positive after heavy forced layout work</span></summary><pre class="msg">assert_greater_than: forcedLayoutDuration should be &gt; 0 after sustained forced layout work expected a number greater than 0 but got 0</pre></details><a class="self" href="#s-ec3a0e4e9107" aria-label="Link to this subtest">&para;</a></li>
-</ol>
-<details class="passing"><summary>5 passing subtests</summary><ol class="pass-list"><li>forcedLayoutDuration attribute exists and is &lt;= forcedStyleAndLayoutDuration</li><li>forcedLayoutDuration is 0 when no forced layout occurs</li><li>forcedLayoutDuration accumulates multiple forced layout recalculations</li><li>forcedStyleDuration + forcedLayoutDuration ≈ forcedStyleAndLayoutDuration</li><li>forcedLayoutDuration is 0 when only style recalculation is forced (no layout)</li></ol></details>
+<details class="passing"><summary>6 passing subtests</summary><ol class="pass-list"><li>forcedLayoutDuration attribute exists and is &lt;= forcedStyleAndLayoutDuration</li><li>forcedLayoutDuration is 0 when no forced layout occurs</li><li>forcedLayoutDuration accumulates multiple forced layout recalculations</li><li>forcedStyleDuration + forcedLayoutDuration ≈ forcedStyleAndLayoutDuration</li><li>forcedLayoutDuration is 0 when only style recalculation is forced (no layout)</li><li>forcedLayoutDuration and forcedStyleAndLayoutDuration are strictly positive after heavy forced layout work</li></ol></details>
 </div>
 </div>
 </details>
@@ -575,7 +572,7 @@
 <li class="toc-suite"><a href="../cookiestore/"><span class="secno">12</span><span class="toc-name">cookiestore/</span><span class="toc-count" title="55 test files">55</span></a></li>
 <li class="toc-suite"><a href="../core-aam/"><span class="secno">13</span><span class="toc-name">core-aam/</span><span class="toc-count" title="1 test file">1</span></a></li>
 <li class="toc-suite"><a href="../cors/"><span class="secno">14</span><span class="toc-name">cors/</span><span class="toc-count" title="24 test files">24</span></a></li>
-<li class="toc-suite"><a href="../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,574 test files">2,574</span></a></li>
+<li class="toc-suite"><a href="../crane/"><span class="secno">15</span><span class="toc-name">crane/</span><span class="toc-count" title="2,579 test files">2,579</span></a></li>
 <li class="toc-suite"><a href="../css/"><span class="secno">16</span><span class="toc-name">css/</span><span class="toc-count" title="2,414 test files">2,414</span></a></li>
 <li class="toc-suite"><a href="../custom-elements/"><span class="secno">17</span><span class="toc-name">custom-elements/</span><span class="toc-count" title="198 test files">198</span></a></li>
 <li class="toc-suite"><a href="../dom/"><span class="secno">18</span><span class="toc-name">dom/</span><span class="toc-count" title="587 test files">587</span></a></li>
