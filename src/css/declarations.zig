@@ -587,8 +587,16 @@ pub const DeclarationBlock = struct {
     /// 2. "If property is a shorthand property, then follow these substeps":
     /// each longhand's declaration, or ""; one importance, or "". A function of
     /// its own for the size of its frame, which a longhand's read has no use for.
-    noinline fn shorthandValue(self: *const DeclarationBlock, s: properties.Shorthand, out: *std.ArrayList(u8)) Allocator.Error!void {
-        var vs: [properties.max_assignments]Assigned = undefined;
+    fn shorthandValue(self: *const DeclarationBlock, s: properties.Shorthand, out: *std.ArrayList(u8)) Allocator.Error!void {
+        if (s == .all) return self.shorthandValueIn(properties.max_assignments, s, out);
+        return self.shorthandValueIn(properties.max_non_all_assignments, s, out);
+    }
+
+    /// `shorthandValue` with room for `room` longhands. A safe build fills the
+    /// room before anything is put in it, which for `all` is 20 KiB: most of what
+    /// a read of `margin` cost (GitHub #918).
+    noinline fn shorthandValueIn(self: *const DeclarationBlock, comptime room: usize, s: properties.Shorthand, out: *std.ArrayList(u8)) Allocator.Error!void {
+        var vs: [room]Assigned = undefined;
         var important: ?bool = null;
         for (s.longhands(), 0..) |l, i| {
             const d = self.get(l) orelse return;
@@ -738,7 +746,13 @@ pub const DeclarationBlock = struct {
             .shorthand => |s| s.longhands(),
         };
         if (assignments.len != longhands.len or assignments.len > properties.max_assignments) return error.Invalid;
-        var copy: [properties.max_assignments]Assignment = undefined;
+        if (longhands.len > properties.max_non_all_assignments) return self.setValidatedIn(properties.max_assignments, longhands, assignments);
+        return self.setValidatedIn(properties.max_non_all_assignments, longhands, assignments);
+    }
+
+    /// `setValidatedProperty` with room for `room` longhands (`shorthandValueIn`).
+    noinline fn setValidatedIn(self: *DeclarationBlock, comptime room: usize, longhands: []const Longhand, assignments: []const Assignment) (Allocator.Error || error{Invalid})!bool {
+        var copy: [room]Assignment = undefined;
         for (longhands, 0..) |l, i| {
             var found = false;
             for (assignments) |assignment| if (assignment.longhand == l) {
@@ -988,9 +1002,17 @@ pub const DeclarationBlock = struct {
     /// longhand of `s` present and not yet serialized, with one importance
     /// and either all or none CSS-wide keywords; then "shorthand: value".
     fn serializeAsShorthand(self: *const DeclarationBlock, s: Shorthand, done: []bool, out: *std.ArrayList(u8), first: *bool) Allocator.Error!bool {
+        // Most blocks miss a longhand of it, and need none of the room.
+        for (s.longhands()) |l| if (self.indexOf(l) == null) return false;
+        if (s == .all) return self.writeAsShorthand(properties.max_assignments, s, done, out, first);
+        return self.writeAsShorthand(properties.max_non_all_assignments, s, done, out, first);
+    }
+
+    /// `serializeAsShorthand` with room for `room` longhands (`shorthandValueIn`).
+    noinline fn writeAsShorthand(self: *const DeclarationBlock, comptime room: usize, s: Shorthand, done: []bool, out: *std.ArrayList(u8), first: *bool) Allocator.Error!bool {
         const ls = s.longhands();
-        var vs: [properties.max_assignments]Assigned = undefined;
-        var indices: [properties.max_assignments]usize = undefined;
+        var vs: [room]Assigned = undefined;
+        var indices: [room]usize = undefined;
         var important: ?bool = null;
         for (ls, 0..) |l, k| {
             const i = self.indexOf(l) orelse return false;
