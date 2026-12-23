@@ -29,11 +29,15 @@ test "a list by argument of an element or two takes no memory of the heap beside
         try interfaces.Element.set_className(cell, real_nodes.str("cell"));
         try nodes.append(root, cell);
     }
-    // The document's table of them, and the values' numbers.
-    for ([_][]const u8{ "none", "cell", "b" }) |warm| {
-        runtime.gc.onObjectFreed(try interfaces.Element.call_getElementsByClassName(root, real_nodes.str(warm)));
-        runtime.gc.onObjectFreed(try interfaces.Element.call_getElementsByTagName(root, real_nodes.str(warm)));
+    // The document's table of them, with room for some more, and the values' numbers.
+    var warm: [12]*runtime.Instance = undefined;
+    for (&warm, 0..) |*list, i| {
+        var buffer: [8]u8 = undefined;
+        const name = if (i == 0) "cell" else try std.fmt.bufPrint(&buffer, "w{d}", .{i});
+        list.* = try interfaces.Element.call_getElementsByClassName(root, real_nodes.str(name));
+        _ = try interfaces.HTMLCollection.get_length(list.*);
     }
+    for (warm) |list| runtime.gc.onObjectFreed(list);
     for ([_]struct { []const u8, bool, u32 }{ .{ "cell", true, 2 }, .{ "b", false, 2 }, .{ "none", true, 0 }, .{ "none", false, 0 }, .{ "exactly sixteen!", true, 0 } }) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});
         const before = counting.allocations;
@@ -43,6 +47,7 @@ test "a list by argument of an element or two takes no memory of the heap beside
             try interfaces.Element.call_getElementsByTagName(root, real_nodes.str(case[0]));
         try testing.expectEqual(case[2], try interfaces.HTMLCollection.get_length(list));
         // The object and its State.
+        errdefer std.debug.print("{d} allocations\n", .{counting.allocations - before});
         try testing.expect(counting.allocations - before <= 1);
         runtime.gc.onObjectFreed(list);
     }

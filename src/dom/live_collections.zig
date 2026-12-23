@@ -608,7 +608,7 @@ fn newOf(asked: *const kept_lists.Asked) !*runtime.Instance {
     const impl = implementation.get() orelse return error.NotSupported;
     const root = asked.root.instance();
     const collection = try interfaces.HTMLCollection.init(root.ctx.getAllocator(), root.ctx);
-    errdefer interfaces.HTMLCollection.deinit(collection);
+    errdefer runtime.gc.releaseOwned(collection);
     try impl.by_argument(collection, asked);
     return collection;
 }

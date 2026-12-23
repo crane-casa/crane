@@ -1831,7 +1831,7 @@ pub fn get_head(instance: *runtime.Instance) anyerror!?*runtime.Instance {
 fn documentCollection(instance: *runtime.Instance, filter: live_collections.DocumentFilter) !*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const collection = try interfaces.HTMLCollection.init(internal.allocator, instance.ctx);
-    errdefer interfaces.HTMLCollection.deinit(collection);
+    errdefer runtime.gc.releaseOwned(collection);
     try live_collections.documentElements(collection, instance, filter);
     return collection;
 }

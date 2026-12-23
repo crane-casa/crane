@@ -194,9 +194,13 @@ pub const Table = struct {
         self.places.took(place);
     }
 
+    /// A table of no more places is put in order where it is.
+    const small = 256;
+
     /// The table is full: it goes on with the lists that stand, and with three times their number of places or more. It is never less than
     /// half of what it was, since a page that asks for a list of each row of a long table does so again.
     noinline fn makeRoom(self: *Table, allocator: Allocator) void {
+        if (self.places.len != 0 and self.places.len <= small and self.orderHere()) return;
         var stand: u32 = 0;
         for (self.places.items()) |*place| {
             if (place.isFree()) continue;
@@ -210,6 +214,20 @@ pub const Table = struct {
             @memset(self.places.items(), Place.free);
             self.places.count = 0;
         };
+    }
+
+    /// Give the places of the lists that ended back, with no memory asked for. False: more than half of the places are lists' that stand.
+    fn orderHere(self: *Table) bool {
+        var stand: [small]Place = undefined;
+        var count: u32 = 0;
+        for (self.places.items()) |*place| {
+            if (place.isFree() or place.standing() == null) continue;
+            stand[count] = place.*;
+            count += 1;
+        }
+        if (count * 2 > self.places.len) return false;
+        self.places.refill(stand[0..count]);
+        return true;
     }
 
     /// How many lists it has that stand (tests).

@@ -86,7 +86,7 @@ pub fn elementsByNameFor(document: *const NodeBase, name: kept_lists.Name) !*run
     if (keptByName(&asked)) |kept| return kept;
     const interfaces = @import("interfaces");
     const list = try interfaces.NodeList.init(instance.ctx.getAllocator(), instance.ctx);
-    errdefer interfaces.NodeList.deinit(list);
+    errdefer runtime.gc.releaseOwned(list);
     try impl.elements_by_name(list, instance, name);
     tree_ordered_map.keepList(instance, &asked, list);
     return list;

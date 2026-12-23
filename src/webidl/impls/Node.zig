@@ -876,7 +876,7 @@ pub fn get_childNodes(instance: *runtime.Instance) anyerror!*runtime.Instance {
     // Create a live NodeList for this node's children: made through its
     // interface, made live over them by NodeList's step (dom.node_lists).
     const list = try interfaces.NodeList.init(runtime.allocatorOf(instance), instance.ctx);
-    errdefer interfaces.NodeList.deinit(list);
+    errdefer runtime.gc.releaseOwned(list);
     try dom_module.node_lists.childNodes(list, instance);
 
     return list;

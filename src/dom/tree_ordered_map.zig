@@ -1429,7 +1429,7 @@ pub fn namedCollection(document: *runtime.Instance, kind: NamedKind, name: []con
     const interfaces = @import("interfaces");
     const allocator = if (documentMaps(document)) |maps| maps.allocator else document.ctx.allocator;
     const collection = try interfaces.HTMLCollection.init(allocator, document.ctx);
-    errdefer interfaces.HTMLCollection.deinit(collection);
+    errdefer runtime.gc.releaseOwned(collection);
     try live_collections.namedItems(collection, document, kind, name);
     rememberCollection(document, kind, name, collection);
     return collection;

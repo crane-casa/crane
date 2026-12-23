@@ -187,7 +187,7 @@ pub fn get_children(instance: *runtime.Instance) anyerror!*runtime.Instance {
         allocator,
         instance.ctx,
     ) catch return error.OutOfMemory;
-    errdefer interfaces.HTMLCollection.deinit(collection);
+    errdefer runtime.gc.releaseOwned(collection);
 
     // DOM: "an HTMLCollection collection rooted at this matching only element
     // children" - live, so it answers for the tree as it is when read. The
