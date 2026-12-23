@@ -1099,13 +1099,13 @@ pub fn wrapperSlotOf(target: *anyopaque) *engine.NodeWrapperSlot {
 }
 
 /// runtime.lifetime's keeps_values hook: whether the node keeps values for
-/// script that the walk traces from it - its event listener list was made,
-/// or an observer is registered on it (dom.wrapper_tracing.
-/// noteNodeHoldsValues; `traces_held.values`, never cleared). The engine asks
-/// where it wraps the node.
+/// script that the walk comes to by the node's wrapper alone - its event
+/// listener list was made, or an observer is registered on it, and it is or
+/// was below another node (dom.wrapper_tracing.stay; `traces_held.stays`,
+/// never cleared). The engine asks where it wraps the node.
 pub fn wrapperKeepsValues(target: *anyopaque) bool {
     const node: *NodeBase = @ptrCast(@alignCast(target));
-    return node.traces_held.values;
+    return node.traces_held.stays;
 }
 
 /// runtime.lifetime's targetOfSlot hook: the node whose wrapper slot `slot`
@@ -1925,6 +1925,7 @@ pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
         hosted_root.rc_flags = .{ .hosted = true, .creator = false };
         hosted_root.rc = 0;
         hosted_root.subtree_holds = 0;
+        if (hosted_root.traces_held.values) wrapper_tracing.stay(hosted_root);
         const counts = countsOfDocumentNode(host.documentBase() orelse return) orelse return;
         if (counts.version.layout_watch) @import("layout_source.zig").changedNode(host, .tree);
         return;
@@ -1938,6 +1939,7 @@ pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
     const was_foreign = hosted_root.rc_flags.foreign;
     hosted_root.rc_flags.foreign = false;
     hosted_root.rc_flags.hosted = true;
+    if (hosted_root.traces_held.values) wrapper_tracing.stay(hosted_root);
     // The host's word first: from the flag on, the hosted tree's holds climb
     // through the host, and a collection may let one go (`wrapperLeaves`).
     const held = hosted_root.subtree_holds != 0;

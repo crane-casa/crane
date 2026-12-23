@@ -442,7 +442,7 @@ const Listeners = struct {
                 try list.ensureUnusedCapacity(node.satelliteAllocator(), count, numbers);
                 node.setEventListeners(list);
                 // Its first block: the walk traces it from here.
-                if (made) if (node.registeredInstance()) |instance| dom_module.wrapper_tracing.noteNodeHoldsValues(instance, node);
+                if (made) dom_module.wrapper_tracing.noteNodeHoldsValues(node);
             },
         }
     }

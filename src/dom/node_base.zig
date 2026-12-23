@@ -623,9 +623,7 @@ pub const NodeBase = extern struct {
         by_type: bool = false,
         /// The node keeps values for script the walk traces (refcount step
         /// 8): its event listener list, or the observers registered on it
-        /// (dom.wrapper_tracing.noteNodeHoldsValues). Never cleared. Its
-        /// wrapper, now or whenever it gets one, stays through
-        /// young-generation collections (runtime.lifetime's `keeps_values`).
+        /// (dom.wrapper_tracing.noteNodeHoldsValues). Never cleared.
         values: bool = false,
         /// Script read a live list of the node's own children, `childNodes` or
         /// `children`, which its rare data names: the walk names each to the
@@ -650,7 +648,13 @@ pub const NodeBase = extern struct {
         /// wrapper one takes had no object that anything could tell from the
         /// next.
         objects: bool = false,
-        _: u2 = 0,
+        /// The node keeps values and is, or was, below another: its wrapper,
+        /// now or whenever it gets one, stays through young-generation
+        /// collections (runtime.lifetime's `keeps_values`), or the walk would
+        /// not come to it (dom.wrapper_tracing.stay). A tree's root is where
+        /// the walk begins, so one is dropped like any other's. Never cleared.
+        stays: bool = false,
+        _: u1 = 0,
 
         /// Whether the walk asks the node for anything.
         pub inline fn any(self: TracesHeld) bool {
@@ -1040,7 +1044,7 @@ pub const NodeBase = extern struct {
         // The flags are bytes of one word: one read and one comparison.
         const word: u64 = @bitCast(@as(*const [8]u8, @ptrCast(&self.node_type)).*);
         const plainly = word & wraps_plainly.asked == wraps_plainly.answer and self.wrapper.isEmpty();
-        if (comptime builtin.mode == .debug) invariant.assert(plainly == (self.stands() and !self.traces_held.values and
+        if (comptime builtin.mode == .debug) invariant.assert(plainly == (self.stands() and !self.traces_held.stays and
             !self.traces_held.waits and !self.rc_flags.destroying and self.wrapper.isEmpty()), @src());
         return plainly;
     }
@@ -1052,7 +1056,7 @@ pub const NodeBase = extern struct {
         const start = @offsetOf(NodeBase, "node_type");
         answer[@offsetOf(NodeBase, "live") - start] = node_level_live_bit;
         asked[@offsetOf(NodeBase, "live") - start] = node_level_live_bit;
-        asked[@offsetOf(NodeBase, "traces_held") - start] = @bitCast(TracesHeld{ .values = true, .waits = true });
+        asked[@offsetOf(NodeBase, "traces_held") - start] = @bitCast(TracesHeld{ .stays = true, .waits = true });
         // A new node's `creator` is set by default: it is not asked.
         asked[@offsetOf(NodeBase, "rc_flags") - start] = @bitCast(RcFlags{ .destroying = true, .creator = false });
         break :flags .{ .asked = @as(u64, @bitCast(asked)), .answer = @as(u64, @bitCast(answer)) };
@@ -1166,6 +1170,8 @@ pub const NodeBase = extern struct {
     pub fn setParent(self: *NodeBase, parent: ?*NodeBase) void {
         self.parent_node = parent;
         self.rc = (self.rc & ~rc_parent_bit) | @intFromBool(parent != null);
+        // Listened to while it was a tree's root, and that no more.
+        if (self.traces_held.values and parent != null) @import("wrapper_tracing.zig").stay(self);
     }
 
     // ========================================================================

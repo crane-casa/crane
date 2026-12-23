@@ -579,7 +579,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
     // (dom.wrapper_tracing.traceNodeValues) in a full
     // collection, and its wrapper is kept by young ones from its
     // first registration (`wrapper_kept_in_young_collections`).
-    dom_module.wrapper_tracing.noteNodeHoldsValues(target, nodebase);
+    dom_module.wrapper_tracing.noteNodeHoldsValues(nodebase);
     setYoungKeep(instance, observing, true);
 }
 
@@ -694,7 +694,7 @@ fn transientAddedHook(observer: *runtime.Instance, generation: u64, node: *runti
     };
     // The node keeps the observer it lists now (the walk's
     // traceNodeValues).
-    dom_module.wrapper_tracing.noteNodeHoldsValues(node, nodebase);
+    dom_module.wrapper_tracing.noteNodeHoldsValues(nodebase);
     setYoungKeep(observer, observing, true);
 }
 

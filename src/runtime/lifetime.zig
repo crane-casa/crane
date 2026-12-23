@@ -239,10 +239,10 @@ pub fn slotOf(target: *anyopaque) *engine.NodeWrapperSlot {
 }
 
 /// Whether `target`, a counted object about to get a wrapper, keeps values
-/// for script that the walk traces from it (`Hooks.keeps_values`): its
-/// wrapper is then made one that young-generation collections keep
-/// (engine.keepWrapperInYoungCollections says why). False when no owner
-/// of the counts answers.
+/// for script that the walk traces from it, and comes to by its wrapper alone
+/// (`Hooks.keeps_values`): its wrapper is then made one that young-generation
+/// collections keep (engine.keepWrapperInYoungCollections says why). False
+/// when no owner of the counts answers.
 pub fn keepsValues(target: *anyopaque) bool {
     const keeps_values = hooks.read().keeps_values orelse return false;
     return keeps_values(target);

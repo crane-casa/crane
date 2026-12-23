@@ -173,27 +173,44 @@ fn traceHolderNode(node: *NodeBase, tracer: *engine.Tracer) void {
     trace(instance, tracer);
 }
 
-/// `node` keeps values for script from here (refcount step 8): its event
+/// The node whose NodeBase is `base` keeps values for script from here (refcount step 8): its event
 /// listener list was made, or an observer registered on it. The walk visits
-/// it for them from here (`traces_held.values`, never cleared), and its
-/// wrapper stays through young-generation collections from here
-/// (engine.keepWrapperInYoungCollections): the walk enters held subtrees
-/// only, a wrapped node is held by its wrapper, and V8 drops an unmodified
-/// wrapper nothing reaches in a scavenge - the node would then not be
-/// visited, and what it keeps would go with the next full collection while
-/// script could still reach the node through its tree.
+/// it for them from here (`traces_held.values`, never cleared), and once it is
+/// below another node its wrapper stays through young-generation collections
+/// (`stay`).
 ///
-/// A node with no wrapper costs nothing here: the engine's wrap asks the
-/// same question when it makes the wrapper (runtime.lifetime's
-/// `keeps_values` hook, dom.refcount.wrapperKeepsValues) - a node removed
-/// under a subtree MutationObserver gets a transient registered observer
-/// without script ever seeing it. (The first build marked the wrapper with a
+/// A node with no wrapper costs nothing: the engine's wrap asks the same
+/// question when it makes the wrapper (runtime.lifetime's `keeps_values`
+/// hook, dom.refcount.wrapperKeepsValues) - a node removed under a subtree
+/// MutationObserver gets a transient registered observer without script ever
+/// seeing it. (The first build marked the wrapper with a
 /// private property, and an unwrapped node's mark waited in a strong handle:
 /// 32 bytes of the engine's handles, a map entry and a key per removed node.)
-pub fn noteNodeHoldsValues(node: *runtime.Instance, base: *NodeBase) void {
+pub fn noteNodeHoldsValues(base: *NodeBase) void {
     if (base.traces_held.values) return;
     base.traces_held.values = true;
-    engine.keepWrapperInYoungCollections(node, true);
+    if (base.parent_node != null or base.rc_flags.hosted) stay(base);
+}
+
+/// The wrapper of `base`, a node that keeps values, stays through
+/// young-generation collections from here, now or whenever it gets one
+/// (engine.keepWrapperInYoungCollections): the walk enters held subtrees only, a
+/// wrapped node is held by its wrapper, and V8 drops an unmodified wrapper
+/// nothing reaches in a scavenge - the node would then not be visited, and what
+/// it keeps would go with the next full collection while script could still
+/// reach the node through its tree.
+///
+/// Of a tree's root none of that is so: the walk of a tree begins at its root,
+/// whoever brings it there, held or not (`walkTree`). So a root's wrapper is
+/// dropped as any node's is, and the root with it when it is all that holds the
+/// tree: most elements that a page listens to and drops never were in a tree
+/// (GitHub #947). It is called where a node that keeps values gets a parent or a
+/// host (NodeBase.setParent, refcount.hostAttached), and allocates nothing on the
+/// collector's heap, as nothing between a tree's links may.
+pub noinline fn stay(base: *NodeBase) void {
+    if (base.traces_held.stays) return;
+    base.traces_held.stays = true;
+    engine.keepWrapperInYoungCollections(base.registeredInstance() orelse return, true);
 }
 
 /// Something waits for the wrapper of the node whose NodeBase is `base`: the
