@@ -1209,9 +1209,11 @@ test "what the instances behind live non-node wrappers hold is in the figure V8 
     // A wrapper is 16 B of V8's heap and keeps an instance V8 cannot see; V8 schedules collections by what it
     // sees. The adapter keeps what the instances behind its LIVE non-node wrappers hold - each one's slab slot,
     // state block, cache record and internal state block - and tells V8 through its own ExternalMemoryAccounter
-    // once 128 KB wait, at the agent's safe point (v8_wrapper.cpp, "What the instances behind non-node wrappers
-    // hold"). Until lane dm3 this was an account of allocation, forgotten as each full collection began; what it
-    // is now, and when it falls, is tests/v8/dm3_instance_figure_test.zig's subject. This pins the amount.
+    // once a collection has left them alive and 128 KB wait, at the agent's safe point (v8_wrapper.cpp, "What the
+    // instances behind non-node wrappers hold"; node650, GitHub #650: a young collection takes most objects a page
+    // makes, and V8 hears nothing of those). Until lane dm3 this was an account of allocation, forgotten as each
+    // full collection began; what it is now, and when it falls, is tests/v8/dm3_instance_figure_test.zig's subject.
+    // This pins the amount.
     const page = try Page.open();
     defer page.close();
     const n = 6000;
@@ -1224,6 +1226,9 @@ test "what the instances behind live non-node wrappers hold is in the figure V8 
         const full_before = page.fullCollections();
         var source: [160]u8 = undefined;
         try page.run(try std.fmt.bufPrint(&source, "globalThis.keep = []; for (let i = 0; i < {d}; i++) keep.push(new URLSearchParams('a=b')); 0", .{n}));
+        // They outlive a collection, and V8 hears of them at the next safe point: a script's end.
+        try page.minorGC(1);
+        try page.run("0");
         const live = try page.counter("wrapped_instance_bytes_live") - base;
         const reported = try page.counter("wrapped_instance_bytes_reported");
         // A full collection V8 chose to run meanwhile moved what this reads: read again.

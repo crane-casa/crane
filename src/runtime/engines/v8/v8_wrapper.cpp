@@ -5957,6 +5957,10 @@ struct IsolateData {
     /// full collection's weak processing ("What the instances behind non-node
     /// wrappers hold", WHEN V8 is told).
     size_t instance_bytes_dead = 0;
+    /// Of instance_bytes_live, what instances wrapped since the last
+    /// collection put in: V8 hears of what the next one leaves of it
+    /// ("What the instances behind non-node wrappers hold", WHAT V8 IS TOLD).
+    size_t instance_bytes_young = 0;
 #ifndef NDEBUG
     /// Debug: the v8_wrapper.cpp frames holding a NodeAnchor* now
     /// (NODE_ANCHOR_IN_FRAME) - none may be live across a requested
@@ -6408,6 +6412,7 @@ static void gcMinorPrologue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
 }
 
 static void droppedCellsDied(IsolateData* record);
+static void wrappedInstancesSurvived(IsolateData* record);
 
 /// The young-generation collection is over, and no script has run since its
 /// prologue: the nodes whose wrappers it dropped are asked together
@@ -6425,15 +6430,17 @@ static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
         }
         if (record->dropped_cells != 0) droppedCellsDied(record);
     }
-    // Last: they join the queue behind those.
+    // After them: they join the queue behind those.
     if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, false);
+    wrappedInstancesSurvived(record);
 }
 
 /// A full collection is over: the caches look for the records whose weak
 /// handle it emptied, and its pause is recorded.
 static void gcPauseEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
-    if (IsolateData* record = isolateData(isolate); record && record->platform_wrappers_reset) {
-        record->platform_wrappers_reset(record->platform_wrappers, true);
+    if (IsolateData* record = isolateData(isolate)) {
+        if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, true);
+        wrappedInstancesSurvived(record);
     }
     GCPauses* pauses = static_cast<GCPauses*>(data);
     // An epilogue with no prologue of ours: a collection already running
@@ -8393,9 +8400,9 @@ static void droppedWrappersPrologue(Isolate* isolate, GCType, GCCallbackFlags, v
 // (wrapper_cache.zig `instanceHeldBytes`: ONE function of the instance) - for
 // a wrapper of every shape. The map slot, the holds and what V8 keeps joined
 // with node650 (GitHub #650): a MutationObserver held about 420 bytes and V8
-// was told 360. The table entry is told while the wrapper lives and, like all
-// of a record's share, until the full collection that takes the entry back;
-// a node wrapper's has the account above. The record keeps the amount in a
+// was told 360. The table entry is told while the wrapper lives; of a wrapper
+// a short collection dropped, by the account above, as a node wrapper's. The
+// record keeps the amount in a
 // byte of its own (wrapper_cache.zig `Cell.Stamp.held`), so what leaves the
 // figure for it is exactly what entered, and nothing of the instance is read
 // when it leaves. NOT COUNTED - so the figure is a floor: what V8's handle
@@ -8404,7 +8411,7 @@ static void droppedWrappersPrologue(Isolate* isolate, GCType, GCCallbackFlags, v
 // it spills, a Response's body, a stream's queue); a state frees the storage
 // of what it empties (MutationObserver's disconnect()).
 //
-// WHEN it grows: at the wrap (v8_Isolate_NoteWrappedInstance: an add, no V8
+// WHEN it grows: at the wrap (v8_Isolate_NoteWrappedInstance: two adds, no V8
 // call). WHEN it falls: where a collection FINDS THE WRAPPER DEAD
 // (v8_Isolate_NoteWrapperDead, from wrapper_cache.zig `takeHeld`) -
 // - a full collection's weak processing, in its atomic pause
@@ -8419,33 +8426,45 @@ static void droppedWrappersPrologue(Isolate* isolate, GCType, GCCallbackFlags, v
 // (v8_Isolate_NoteInstanceGone: a remove, its realm's end). Never at the
 // instance's free: that is the finalizer's, after the collection.
 //
-// WHAT V8 IS TOLD is the figure PLUS what died since the last full
-// collection (instance_bytes_dead): the share of every record whose wrapper
-// a YOUNG collection found dead stays in V8's count until the next full
-// collection's weak processing, which forgets it. The user's ruling of
-// 2026-11-15, after the first form of this change - the share leaves V8's
-// count at the young drop - was measured: that form is the truer account of
-// Crane's memory (the instance is freed at the next safe point), and it is
-// not what V8 sees of a browser. In Blink a young collection that drops a
-// wrapper only clears the reference to it (BlinkRootsHandler::ResetRoot,
-// third_party/blink/renderer/platform/heap/thread_state.cc:38-66, Chromium
-// 157): the object stays on the C++ heap, counted in V8's global size
-// (cpp-heap.cc ReportBufferedAllocationSizeIfPossible), until a full
-// collection finds it dead - so a loop of short-lived objects asks V8 for
-// full collections at the rate of what it allocates, and each one sweeps
-// what the dropped wrappers left in V8 itself. Told the truer figure, V8 ran
-// 4 full collections on the perf suite's attributes page where it had run
-// 18 to 21, the dropped wrappers' pointer-table entries (8 bytes each, swept
-// only by a full collection: src/heap/mark-compact.cc:3419; "The pointer
-// table's account of dropped wrappers", above) waited for V8's own limit,
-// and four rows settled 11% to 19% higher for 3% to 8% less CPU (chat.local,
-// 2026-11-15: dom.event-ctor 68.4 MB against 61.6, the three rows after it
-// 73.4 against 61.6; lesson architecture-an-account-that-was-wrong-in-the-
-// useful-direction-was-also-doing-another-accounts-work.md). The user chose
-// the browsers' rate.
+// WHAT V8 IS TOLD is the figure, less what is as young as V8's own young
+// objects, and what died since the last full collection.
 //
-// WHEN V8 is told. Growth: at the agent's drain once 128 KB wait (V8's own
-// step, kExternalAllocationLimitForInterrupt) - a report of growth may start
+// The young part (instance_bytes_young, node650, GitHub #837's rule for nodes):
+// the shares of the instances wrapped since the last collection, a short or a
+// full one, wait until the next has said which of them live. Script that makes
+// and drops objects leaves almost none, and they are gone, storage and all, at
+// the safe point after the short collection that took their wrappers. No more
+// than 32 MB wait (runtime.gc.ExternalMemory.untold_most says why so many):
+// past that they are told as they are made, until the next collection.
+//
+// The dead part (instance_bytes_dead): the share of a wrapper that V8 was told
+// of and a short collection then found dead stays in V8's count until the next
+// full collection's weak processing, which forgets it. In Blink a short
+// collection that drops a wrapper only clears the reference to it
+// (BlinkRootsHandler::ResetRoot, third_party/blink/renderer/platform/heap/
+// thread_state.cc:38-66, Chromium 157), and its object stays counted on the C++
+// heap until a full collection finds it dead.
+//
+// Until December 2026 there was no young part: every share was told at the
+// wrap and stayed to the next full collection, whoever died first. That was
+// meant as the browsers' rate (the user's ruling of 2026-11-15, on four rows
+// that settled 11% to 19% higher without it), and the counts say it was not: a
+// page that made and dropped 1.2 million events had 24 full collections, and 2
+// in Chrome 160. Each marks what the page keeps, to free what a short one had
+// freed already. The user decided for this account on 2026-12-23, 12:39 AM ET
+// ([ruling node650-61]): new Event('x') with its end went from 2,663 cycles to
+// 902 (Chrome 1,057), 1.2 million events from 38 MB at the peak to 44 and
+// 600,000 custom events with a detail from 42 to 68, where Chrome's renderer
+// holds 153 and 180 (Linux; lesson architecture-an-account-that-was-wrong-in-
+// the-useful-direction-was-also-doing-another-accounts-work.md).
+//
+// What only a full collection gives back is V8's: a dropped wrapper's entry in
+// its pointer table, eight bytes. It is told of those by themselves ("The
+// pointer table's account of dropped wrappers", above).
+//
+// WHEN V8 is told. Growth, which is what lived through a collection: at the
+// agent's drain once 128 KB wait (V8's own step,
+// kExternalAllocationLimitForInterrupt) - a report of growth may start
 // a collection, so it is made at a safe point. What a FULL collection found
 // dead, and everything that died since the collection before it: with one
 // ExternalMemoryAccounter::Decrease in that collection, at the end of its
@@ -8471,17 +8490,26 @@ static void droppedWrappersPrologue(Isolate* isolate, GCType, GCCallbackFlags, v
 /// What the adapter waits for before it tells V8 (ExternalMemory.report_step).
 static constexpr size_t kWrappedInstanceReportStep = 128 * 1024;
 
-/// What V8 should hold: the figure, and what died since the last full
-/// collection.
+/// The most of instance_bytes_young that waits: runtime.gc.ExternalMemory.
+/// untold_most, the DOM's.
+static constexpr size_t kWrappedInstancesUntoldMost = 32 * 1024 * 1024;
+
+/// What V8 should hold: the figure, less what waits for the next collection,
+/// and what died since the last full one.
 static size_t wrappedInstancesTold(const IsolateData* record) {
-    return record->instance_bytes_live + record->instance_bytes_dead;
+    const size_t young = record->instance_bytes_young;
+    const size_t waits = young < kWrappedInstancesUntoldMost ? young : kWrappedInstancesUntoldMost;
+    return record->instance_bytes_live - waits + record->instance_bytes_dead;
 }
 
 /// The realm's cache took a wrapper whose instance holds `bytes`: they join
-/// the figure, and the report is owed to the agent's next safe point once a
-/// step's worth waits. One add and a compare; no V8 call.
+/// the figure, and its young part. What V8 is told moves only once more than
+/// may wait is young; the report is then owed to the agent's next safe point
+/// when a step's worth of it waits. Two adds and a compare; no V8 call.
 V8_INLINE static void noteWrappedInstance(IsolateData* record, size_t bytes) {
     record->instance_bytes_live += bytes;
+    record->instance_bytes_young += bytes;
+    if (record->instance_bytes_young <= kWrappedInstancesUntoldMost) [[likely]] return;
     if (wrappedInstancesTold(record) >= record->instance_bytes_reported + kWrappedInstanceReportStep) noteNodeWrappersCollected(record);
 }
 extern "C" void v8_Isolate_NoteWrappedInstance(Isolate* isolate, size_t bytes) {
@@ -8500,6 +8528,14 @@ static void settleWrappedInstances(IsolateData* record, Isolate* isolate) {
     record->instance_accounter.Decrease(isolate, fell);
 }
 
+/// A collection is over, a short one or a full one, and what it found dead has
+/// left the figure: the rest of the young part lives, and is owed to V8 like
+/// the rest. In the collection's epilogue callback: no V8 call.
+static void wrappedInstancesSurvived(IsolateData* record) {
+    record->instance_bytes_young = 0;
+    if (wrappedInstancesTold(record) >= record->instance_bytes_reported + kWrappedInstanceReportStep) noteNodeWrappersCollected(record);
+}
+
 /// A full collection's weak processing is done (the caches' sweep took its
 /// dead out of the figure): what died since the collection before it is
 /// forgotten with them, and V8 is told once, before it computes its limits.
@@ -8509,18 +8545,22 @@ static void forgetDeadWrappedInstances(IsolateData* record, Isolate* isolate) {
 }
 
 /// A collection found dead the wrapper of a record that put `bytes` into the
-/// figure (wrapper_cache.zig `takeHeld`): they leave the figure. Found by a
-/// YOUNG collection - no mark-compact is between its prologue and its
-/// epilogue (GCPauses::depth) - they stay in what V8 is told, as dead, until the next full
-/// collection (the user's ruling, above). A subtraction, an add and a
+/// figure (wrapper_cache.zig `takeHeld`): they leave the figure. V8 was never
+/// told of the young ones, and those a collection finds dead are taken for
+/// young as far as there are any: which record's bytes had been told, nothing
+/// says. What a SHORT collection - no mark-compact is between its prologue and
+/// its epilogue (GCPauses::depth) - finds dead beyond them stays in what V8 is
+/// told, as dead, until the next full collection. Subtractions, an add and a
 /// compare, no V8 call: it runs in a collection's weak processing, in a
 /// collection's epilogue callback and in first-pass weak callbacks, where
 /// no V8 API may be called (v8-weak-callback-info.h).
 static inline void noteWrapperDead(IsolateData* record, size_t bytes) {
     const size_t taken = bytes < record->instance_bytes_live ? bytes : record->instance_bytes_live;
     record->instance_bytes_live -= taken;
+    const size_t untold = taken < record->instance_bytes_young ? taken : record->instance_bytes_young;
+    record->instance_bytes_young -= untold;
     if (record->gc_pauses.depth == 0) {
-        record->instance_bytes_dead += taken;
+        record->instance_bytes_dead += taken - untold;
     } else if (record->instance_bytes_reported >= wrappedInstancesTold(record) + kWrappedInstanceReportStep) {
         noteNodeWrappersCollected(record);
     }
@@ -8570,6 +8610,8 @@ extern "C" void v8_Isolate_NoteInstanceGone(Isolate* isolate, size_t bytes) {
     IsolateData* record = isolateData(isolate);
     if (!record) return;
     record->instance_bytes_live -= bytes < record->instance_bytes_live ? bytes : record->instance_bytes_live;
+    // Whether they were young is not known: what is left is no more than lives.
+    if (record->instance_bytes_young > record->instance_bytes_live) record->instance_bytes_young = record->instance_bytes_live;
     if (record->instance_bytes_reported >= wrappedInstancesTold(record) + kWrappedInstanceReportStep) noteNodeWrappersCollected(record);
 }
 
@@ -8600,6 +8642,7 @@ static void endWrappedInstances(IsolateData* record, Isolate* isolate) {
     record->instance_bytes_reported = 0;
     record->instance_bytes_live = 0;
     record->instance_bytes_dead = 0;
+    record->instance_bytes_young = 0;
     if (back) record->instance_accounter.Decrease(isolate, back);
 }
 

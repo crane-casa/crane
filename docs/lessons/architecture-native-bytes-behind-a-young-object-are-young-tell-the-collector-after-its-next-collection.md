@@ -1,6 +1,7 @@
 # Architecture: Native bytes behind a young object are young - tell the collector of them after its next collection
 
 **Date**: 2026-12-22
+**Status** (2026-12-23, the same lane): the rule holds for the instances behind every other wrapper too - events, observers, lists (v8_wrapper.cpp "What the instances behind non-node wrappers hold"). There V8 had been told of each at its wrap and went on being told of the dead: 24 full collections for 1.2 million dropped events, none now, 2 in Chrome 160.
 **Lesson**: An engine plans its full collections by what it is told lives outside its heap. Told of native memory as it is made, it counts garbage that its next young collection would have freed, and a page that makes and drops objects gets full collections only.
 
 **Why**: V8's limit after a full collection is what lives, 8 MB, and the capacity of the young generation: it knows that its own young objects say nothing about what lives, and gives them room. It cannot know that of the bytes behind a wrapper. A page's first limit is 64 MB, so a fresh page never shows it; the second is 10 MB past what lives, and one young round of dropped divs (65,000 wrappers, 2 MB of V8's heap) was told as 9.4 MB of DOM with 2 MB of new wrapper anchors beside it. The limit came first, V8 began to mark, and a young collection that comes while V8 marks is a full one. That one set the same limit again.

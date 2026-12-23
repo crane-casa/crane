@@ -335,8 +335,9 @@ test "what lived through a collection is told to V8, and stays told when a young
         minorGC(page, 1);
         page.safePoint();
         const told_kept = page.told();
-        // Dropped before they are old: the next young collection finds them dead.
-        try page.run("globalThis.keep = null; 0");
+        // Dropped before they are old: the next young collection finds them dead - and no slot of the array that had them,
+        // which may be old itself by now, still names them.
+        try page.run("keep.fill(0); globalThis.keep = null; 0");
         minorGC(page, 1);
         page.safePoint();
         // One of V8's own on the way made some of them old, or told of them all: read again.
