@@ -78,6 +78,8 @@ pub const Bridge = struct {
     /// reissued it). Single-threaded the read answers null and is invisible,
     /// so tests count it (`deadSlotLookups`).
     dead_slot_lookups: std.atomic.Value(usize) = .init(0),
+    /// What the last clone read of its documents, for the next.
+    last_clone: @import("node_copy.zig").Last = .{},
     /// The documents that keep prepared elements, linked by them
     /// (dom.prepared_elements): the window agent's thread's.
     prepared: ?*@import("prepared_elements.zig").PreparedElements = null,

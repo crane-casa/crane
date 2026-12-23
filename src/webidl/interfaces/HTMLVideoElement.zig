@@ -579,6 +579,13 @@ pub const HTMLVideoElement = struct {
         return try HTMLVideoElementImpl.call_requestPictureInPicture(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_width = reflection.directSetter(u32, .{ .name = "width" }, @hasDecl(HTMLVideoElementImpl, "set_width"));
+    pub const direct_set_height = reflection.directSetter(u32, .{ .name = "height" }, @hasDecl(HTMLVideoElementImpl, "set_height"));
+    pub const direct_set_poster = reflection.directSetter(runtime.USVString, .{ .name = "poster", .url = true }, @hasDecl(HTMLVideoElementImpl, "set_poster"));
+    pub const direct_set_playsInline = reflection.directSetter(bool, .{ .name = "playsinline" }, @hasDecl(HTMLVideoElementImpl, "set_playsInline"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onenterpictureinpicture", "set_onleavepictureinpicture" };
 

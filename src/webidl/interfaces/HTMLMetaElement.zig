@@ -469,6 +469,14 @@ pub const HTMLMetaElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "scheme" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLMetaElementImpl, "set_name"));
+    pub const direct_set_httpEquiv = reflection.directSetter(runtime.DOMString, .{ .name = "http-equiv" }, @hasDecl(HTMLMetaElementImpl, "set_httpEquiv"));
+    pub const direct_set_content = reflection.directSetter(runtime.DOMString, .{ .name = "content" }, @hasDecl(HTMLMetaElementImpl, "set_content"));
+    pub const direct_set_media = reflection.directSetter(runtime.DOMString, .{ .name = "media" }, @hasDecl(HTMLMetaElementImpl, "set_media"));
+    pub const direct_set_scheme = reflection.directSetter(runtime.DOMString, .{ .name = "scheme" }, @hasDecl(HTMLMetaElementImpl, "set_scheme"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

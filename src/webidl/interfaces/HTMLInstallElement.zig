@@ -441,6 +441,11 @@ pub const HTMLInstallElement = struct {
         try event_handlers.setValue(EventHandler, instance, "onvalidationstatuschange", value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_manifest = reflection.directSetter(runtime.USVString, .{ .name = "manifest", .url = true }, @hasDecl(HTMLInstallElementImpl, "set_manifest"));
+    pub const direct_set_manifestId = reflection.directSetter(runtime.USVString, .{ .name = "manifestid", .url = true }, @hasDecl(HTMLInstallElementImpl, "set_manifestId"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onvalidationstatuschange"};
 

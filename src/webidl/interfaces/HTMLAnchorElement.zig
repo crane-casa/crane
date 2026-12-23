@@ -754,6 +754,21 @@ pub const HTMLAnchorElement = struct {
     pub const get_target = mixins.HTMLHyperlinkElementUtils.get_target;
     pub const set_target = mixins.HTMLHyperlinkElementUtils.set_target;
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_download = reflection.directSetter(runtime.DOMString, .{ .name = "download" }, @hasDecl(HTMLAnchorElementImpl, "set_download"));
+    pub const direct_set_ping = reflection.directSetter(runtime.USVString, .{ .name = "ping" }, @hasDecl(HTMLAnchorElementImpl, "set_ping"));
+    pub const direct_set_rel = reflection.directSetter(runtime.DOMString, .{ .name = "rel" }, @hasDecl(HTMLAnchorElementImpl, "set_rel"));
+    pub const direct_set_coords = reflection.directSetter(runtime.DOMString, .{ .name = "coords" }, @hasDecl(HTMLAnchorElementImpl, "set_coords"));
+    pub const direct_set_charset = reflection.directSetter(runtime.DOMString, .{ .name = "charset" }, @hasDecl(HTMLAnchorElementImpl, "set_charset"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLAnchorElementImpl, "set_name"));
+    pub const direct_set_rev = reflection.directSetter(runtime.DOMString, .{ .name = "rev" }, @hasDecl(HTMLAnchorElementImpl, "set_rev"));
+    pub const direct_set_shape = reflection.directSetter(runtime.DOMString, .{ .name = "shape" }, @hasDecl(HTMLAnchorElementImpl, "set_shape"));
+    pub const direct_set_hreflang = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_set_hreflang")) mixins.HyperlinkElementUtils.direct_set_hreflang else @import("dom").reflection.directSetter(runtime.DOMString, .{ .name = "hreflang" }, false);
+    pub const direct_set_type = if (@hasDecl(mixins.HyperlinkElementUtils, "direct_set_type")) mixins.HyperlinkElementUtils.direct_set_type else @import("dom").reflection.directSetter(runtime.DOMString, .{ .name = "type" }, false);
+    pub const direct_set_href = if (@hasDecl(mixins.HTMLHyperlinkElementUtils, "direct_set_href")) mixins.HTMLHyperlinkElementUtils.direct_set_href else @import("dom").reflection.directSetter(runtime.USVString, .{ .name = "href" }, false);
+    pub const direct_set_target = if (@hasDecl(mixins.HTMLHyperlinkElementUtils, "direct_set_target")) mixins.HTMLHyperlinkElementUtils.direct_set_target else @import("dom").reflection.directSetter(runtime.DOMString, .{ .name = "target" }, false);
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

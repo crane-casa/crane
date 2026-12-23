@@ -5695,6 +5695,51 @@ fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8,
     }
 }
 
+/// The setter of each attribute that reflects a content attribute (reflect.zig) as a direct member, `direct_set_<member>`: what
+/// it does is HTML's and the same for all of one type, so no entry names it and no impl has it (dom.reflection.directSetter,
+/// which is void where the impl has a setter of its own). An includer has its mixin's.
+fn writeReflectingSetters(
+    allocator: std.mem.Allocator,
+    writer: anytype,
+    impl_name: []const u8,
+    definer: []const u8,
+    own_attributes: []const types.Attribute,
+    list: []const direct_members.Entry,
+) !void {
+    var any = false;
+    for (own_attributes) |attr| {
+        if (attr.readonly or direct_members.setterStepsRefusal(attr) != null or direct_members.hasSetter(list, attr.mixin orelse definer, attr.name)) continue;
+        const r = try reflect.of(allocator, attr) orelse continue;
+        defer r.deinit(allocator);
+        const value_type = switch (r.kind) {
+            .string => "runtime.DOMString",
+            .nullable_string => "?runtime.DOMString",
+            .usv_string => "runtime.USVString",
+            .boolean => "bool",
+            .long => "i32",
+            .unsigned_long => "u32",
+            .double, .token_list => continue,
+        };
+        if (!any) {
+            any = true;
+            try writer.writeAll("    /// The reflecting setters as direct members (codegen writer.zig\n");
+            try writer.writeAll("    /// writeReflectingSetters).\n");
+        }
+        if (attr.mixin) |mixin| {
+            // A mixin that other interfaces than an element's include too - ARIAMixin, ElementInternals' - reflects nothing by
+            // itself: its impl asks what the object is. An includer that is an element's has the element's answer.
+            try writer.print("    pub const direct_set_{s} = if (@hasDecl(mixins.{s}, \"direct_set_{s}\")) mixins.{s}.direct_set_{s} else @import(\"dom\").reflection.directSetter({s}, ", .{ attr.name, mixin, attr.name, mixin, attr.name, value_type });
+            try reflect.writeSpec(writer, r);
+            try writer.writeAll(", false);\n");
+            continue;
+        }
+        try writer.print("    pub const direct_set_{s} = reflection.directSetter({s}, ", .{ attr.name, value_type });
+        try reflect.writeSpec(writer, r);
+        try writer.print(", @hasDecl({s}, \"set_{s}\"));\n", .{ impl_name, attr.name });
+    }
+    if (any) try writer.writeAll("\n");
+}
+
 /// The operations of `interface_name` whose object the engine keeps beside
 /// the platform object it is of (held_results.zig): the table the binding
 /// reads, and each one's `held_call_<operation>`, which it runs in place of
@@ -6686,6 +6731,7 @@ pub fn writeDelegateFunctions(
 
     // The members that only read their node, as functions of the node alone.
     try writeDirectMembers(writer, impl_name, options.definer, own_attributes, own_operations, overload_ops, type_registry, &direct_members.entries);
+    if (options.reflect_on_element) try writeReflectingSetters(allocator, writer, impl_name, options.definer, own_attributes, &direct_members.entries);
 
     // Which string arguments and attribute values null converts to "" for.
     try writeLegacyNullToEmpty(writer, own_attributes, overload_ops);

@@ -449,6 +449,13 @@ pub const HTMLParamElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "valuetype" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLParamElementImpl, "set_name"));
+    pub const direct_set_value = reflection.directSetter(runtime.DOMString, .{ .name = "value" }, @hasDecl(HTMLParamElementImpl, "set_value"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLParamElementImpl, "set_type"));
+    pub const direct_set_valueType = reflection.directSetter(runtime.DOMString, .{ .name = "valuetype" }, @hasDecl(HTMLParamElementImpl, "set_valueType"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

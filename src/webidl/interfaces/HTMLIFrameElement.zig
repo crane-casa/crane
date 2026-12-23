@@ -846,6 +846,21 @@ pub const HTMLIFrameElement = struct {
         return try HTMLIFrameElementImpl.call_getSVGDocument(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_src = reflection.directSetter(runtime.USVString, .{ .name = "src", .url = true }, @hasDecl(HTMLIFrameElementImpl, "set_src"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLIFrameElementImpl, "set_name"));
+    pub const direct_set_allow = reflection.directSetter(runtime.DOMString, .{ .name = "allow" }, @hasDecl(HTMLIFrameElementImpl, "set_allow"));
+    pub const direct_set_allowFullscreen = reflection.directSetter(bool, .{ .name = "allowfullscreen" }, @hasDecl(HTMLIFrameElementImpl, "set_allowFullscreen"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLIFrameElementImpl, "set_width"));
+    pub const direct_set_height = reflection.directSetter(runtime.DOMString, .{ .name = "height" }, @hasDecl(HTMLIFrameElementImpl, "set_height"));
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLIFrameElementImpl, "set_align"));
+    pub const direct_set_scrolling = reflection.directSetter(runtime.DOMString, .{ .name = "scrolling" }, @hasDecl(HTMLIFrameElementImpl, "set_scrolling"));
+    pub const direct_set_frameBorder = reflection.directSetter(runtime.DOMString, .{ .name = "frameborder" }, @hasDecl(HTMLIFrameElementImpl, "set_frameBorder"));
+    pub const direct_set_longDesc = reflection.directSetter(runtime.USVString, .{ .name = "longdesc", .url = true }, @hasDecl(HTMLIFrameElementImpl, "set_longDesc"));
+    pub const direct_set_marginHeight = reflection.directSetter(runtime.DOMString, .{ .name = "marginheight" }, @hasDecl(HTMLIFrameElementImpl, "set_marginHeight"));
+    pub const direct_set_marginWidth = reflection.directSetter(runtime.DOMString, .{ .name = "marginwidth" }, @hasDecl(HTMLIFrameElementImpl, "set_marginWidth"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

@@ -449,6 +449,13 @@ pub const HTMLOListElement = struct {
         try reflection.set(bool, instance, .{ .name = "compact" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_reversed = reflection.directSetter(bool, .{ .name = "reversed" }, @hasDecl(HTMLOListElementImpl, "set_reversed"));
+    pub const direct_set_start = reflection.directSetter(i32, .{ .name = "start", .default = 1 }, @hasDecl(HTMLOListElementImpl, "set_start"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLOListElementImpl, "set_type"));
+    pub const direct_set_compact = reflection.directSetter(bool, .{ .name = "compact" }, @hasDecl(HTMLOListElementImpl, "set_compact"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

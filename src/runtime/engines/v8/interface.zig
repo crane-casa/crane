@@ -9575,6 +9575,8 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// keeps a setter off this path.
                 const direct = blk: {
                     if (!@hasDecl(Interface, direct_members.declarationName(setter_name_param))) break :blk false;
+                    // An attribute that reflects, whose setter has no direct half (dom.reflection.directSetter).
+                    if (@TypeOf(@field(Interface, direct_members.declarationName(setter_name_param))) == void) break :blk false;
                     // [LegacyNullToEmptyString]'s null is no String, which alone the direct path takes.
                     if (is_global_interface or plumbing.checks_receiver or plumbing.lenient_this or plumbing.window_access != null)
                         @compileError(interface_name ++ "." ++ setter_name_param ++ ": a direct member must have no step of the generic callback's");

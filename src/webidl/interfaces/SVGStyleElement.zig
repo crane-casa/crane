@@ -404,6 +404,12 @@ pub const SVGStyleElement = struct {
 
     pub const get_sheet = mixins.LinkStyle.get_sheet;
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(SVGStyleElementImpl, "set_type"));
+    pub const direct_set_media = reflection.directSetter(runtime.DOMString, .{ .name = "media" }, @hasDecl(SVGStyleElementImpl, "set_media"));
+    pub const direct_set_title = reflection.directSetter(runtime.DOMString, .{ .name = "title" }, @hasDecl(SVGStyleElementImpl, "set_title"));
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta

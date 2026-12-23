@@ -409,6 +409,11 @@ pub const HTMLLIElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "type" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_value = reflection.directSetter(i32, .{ .name = "value" }, @hasDecl(HTMLLIElementImpl, "set_value"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLLIElementImpl, "set_type"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

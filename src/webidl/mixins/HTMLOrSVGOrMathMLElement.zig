@@ -86,6 +86,11 @@ pub fn call_blur(instance: *runtime.Instance) anyerror!void {
     return try HTMLOrSVGOrMathMLElementImpl.call_blur(instance);
 }
 
+/// The reflecting setters as direct members (codegen writer.zig
+/// writeReflectingSetters).
+pub const direct_set_autofocus = reflection.directSetter(bool, .{ .name = "autofocus" }, @hasDecl(HTMLOrSVGOrMathMLElementImpl, "set_autofocus"));
+pub const direct_set_tabIndex = reflection.directSetter(i32, .{ .name = "tabindex" }, @hasDecl(HTMLOrSVGOrMathMLElementImpl, "set_tabIndex"));
+
 /// HTML [CEReactions]: the functions that run a custom element reactions
 /// bracket - the binding dispatches each in a catch scope, where
 /// engine.withPendingExceptionSetAside sets aside what the member leaves

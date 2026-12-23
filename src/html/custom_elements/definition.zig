@@ -16,6 +16,9 @@ pub fn Definition(comptime runtime: type, comptime engine: type) type {
         constructor: engine.TracedCallback,
         observed_attributes: []const []const u8,
         lifecycle_callbacks: LifecycleCallbacks,
+        /// The callbacks that are functions a script wrote, whose callback context is the realm each was made in: nothing about
+        /// one can change, so what calls it asks it nothing (engine.CallbackFunction.script_function).
+        script_functions: std.EnumSet(CallbackType) = .empty,
         form_associated: bool,
         disable_internals: bool,
         disable_shadow: bool,
@@ -47,6 +50,17 @@ pub fn Definition(comptime runtime: type, comptime engine: type) type {
             formResetCallback: ?engine.TracedCallback = null,
             formDisabledCallback: ?engine.TracedCallback = null,
             formStateRestoreCallback: ?engine.TracedCallback = null,
+
+            /// The callback name of a field: "connectedCallback" is `connected`.
+            pub fn kindOf(comptime field_name: []const u8) CallbackType {
+                return comptime kind: {
+                    const fields = std.meta.fieldNames(LifecycleCallbacks);
+                    const kinds = [_]CallbackType{ .connected, .disconnected, .adopted, .connected_move, .attribute_changed, .form_associated, .form_reset, .form_disabled, .form_state_restore };
+                    if (fields.len != kinds.len) @compileError("a lifecycle callback has no CallbackType");
+                    for (fields, kinds) |name, kind| if (std.mem.eql(u8, name, field_name)) break :kind kind;
+                    @compileError("no lifecycle callback is named " ++ field_name);
+                };
+            }
 
             pub fn deinit(self: *LifecycleCallbacks, allocator: Allocator) void {
                 _ = allocator;

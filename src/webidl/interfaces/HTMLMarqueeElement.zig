@@ -608,6 +608,19 @@ pub const HTMLMarqueeElement = struct {
         return try HTMLMarqueeElementImpl.call_stop(instance);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_behavior = reflection.directSetter(runtime.DOMString, .{ .name = "behavior" }, @hasDecl(HTMLMarqueeElementImpl, "set_behavior"));
+    pub const direct_set_bgColor = reflection.directSetter(runtime.DOMString, .{ .name = "bgcolor" }, @hasDecl(HTMLMarqueeElementImpl, "set_bgColor"));
+    pub const direct_set_direction = reflection.directSetter(runtime.DOMString, .{ .name = "direction" }, @hasDecl(HTMLMarqueeElementImpl, "set_direction"));
+    pub const direct_set_height = reflection.directSetter(runtime.DOMString, .{ .name = "height" }, @hasDecl(HTMLMarqueeElementImpl, "set_height"));
+    pub const direct_set_hspace = reflection.directSetter(u32, .{ .name = "hspace" }, @hasDecl(HTMLMarqueeElementImpl, "set_hspace"));
+    pub const direct_set_scrollAmount = reflection.directSetter(u32, .{ .name = "scrollamount", .default = 6 }, @hasDecl(HTMLMarqueeElementImpl, "set_scrollAmount"));
+    pub const direct_set_scrollDelay = reflection.directSetter(u32, .{ .name = "scrolldelay", .default = 85 }, @hasDecl(HTMLMarqueeElementImpl, "set_scrollDelay"));
+    pub const direct_set_trueSpeed = reflection.directSetter(bool, .{ .name = "truespeed" }, @hasDecl(HTMLMarqueeElementImpl, "set_trueSpeed"));
+    pub const direct_set_vspace = reflection.directSetter(u32, .{ .name = "vspace" }, @hasDecl(HTMLMarqueeElementImpl, "set_vspace"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLMarqueeElementImpl, "set_width"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

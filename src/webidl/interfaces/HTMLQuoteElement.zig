@@ -389,6 +389,10 @@ pub const HTMLQuoteElement = struct {
         try reflection.set(runtime.USVString, instance, .{ .name = "cite", .url = true }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_cite = reflection.directSetter(runtime.USVString, .{ .name = "cite", .url = true }, @hasDecl(HTMLQuoteElementImpl, "set_cite"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

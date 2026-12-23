@@ -840,11 +840,23 @@ fn abortImageDocument(document: *runtime.Instance) void {
 /// Set the element's checkedness; a radio button that becomes checked
 /// unchecks the others in its group.
 fn setCheckedness(instance: *runtime.Instance, checked: bool) void {
-    const internal = getInternal(instance) orelse return;
+    setCheckednessOf(instance, getInternal(instance) orelse return, checked);
+}
+
+/// `setCheckedness` for a caller that has the element's state.
+inline fn setCheckednessOf(instance: *runtime.Instance, internal: *InternalState, checked: bool) void {
     const changed = internal.checkedness != checked;
     internal.checkedness = checked;
-    if (checked and typeOf(instance) == .radio) uncheckOthersInGroup(instance);
+    if (checked and isRadio(instance)) uncheckOthersInGroup(instance);
     if (changed) dom.style.dynamicStateChanged(instance);
+}
+
+/// Whether the element's type attribute's state is Radio Button (`typeOf`), read by the attribute's number.
+fn isRadio(instance: *const runtime.Instance) bool {
+    const attributes = dom.element_data.ofElement(dom.node_base.ofState(instance.state));
+    const index = attributes.indexOfStatic(comptime dom.attribute_names.comptimeLocalId("type")) orelse return false;
+    const value = attributes.valueAt(index) orelse return false;
+    return value.len == "radio".len and std.ascii.eqlIgnoreCase(value, "radio");
 }
 
 /// The radio button group's name: a name attribute that is not empty.
@@ -2010,6 +2022,15 @@ pub fn set_checked(instance: *runtime.Instance, value: bool) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidState;
     internal.dirty_checkedness = true;
     setCheckedness(instance, value);
+}
+
+/// `set_checked`, a direct member (codegen's direct_members.zig): nothing is told of it but the styles that read the state, and
+/// they run no script.
+pub fn direct_set_checked(element: *dom.NodeBase, value: bool) error{AskGeneric}!void {
+    const instance = element.instance();
+    const internal = getInternal(instance) orelse return error.AskGeneric;
+    internal.dirty_checkedness = true;
+    setCheckednessOf(instance, internal, value);
 }
 
 /// Getter for indeterminate

@@ -529,6 +529,11 @@ pub const NodeBase = extern struct {
             self.* = @bitCast(@as(u64, @bitCast(self.*)) | (@as(u64, @bitCast(old)) & @as(u64, @bitCast(carried_by_adoption))));
         }
 
+        /// Whether `adopt` of `old` would change nothing of `new`.
+        pub inline fn carriedBy(old: DocumentBits, new: DocumentBits) bool {
+            return @as(u64, @bitCast(old)) & @as(u64, @bitCast(carried_by_adoption)) & ~@as(u64, @bitCast(new)) == 0;
+        }
+
         comptime {
             const step_facts = [_][]const u8{ "top_layer_seen", "designations_seen", "use_trees_seen", "style_resources_seen", "element_styles_seen", "expect_links_seen" };
             for (step_facts, 0..) |name, bit| {

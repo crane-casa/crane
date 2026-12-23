@@ -44,12 +44,12 @@ pub fn installHooks() void {
     // HTML "set the url": "whenever those elements have their href content
     // attribute set, changed, or removed" - and when they are created, whose
     // attributes are appended through the same steps.
-    @import("dom").attribute_change_steps.installForAttribute(html_namespace, "href", .{ .change = &hrefChanged, .acts_on_copy = &@import("dom").hyperlink_url_origin.actsOnCopy });
+    @import("dom").attribute_change_steps.installForAttribute(html_namespace, "href", .{ .change = &hrefChanged, .acts_on_copy = &@import("dom").hyperlink_url_origin.actsOnCopy, .quiet = true });
 }
 
 const html_namespace = "http://www.w3.org/1999/xhtml";
 
-/// HTML "set the url", for an a or area element's href (no namespace).
+/// HTML "set the url", for an a or area element's href (no namespace). Quiet: the url is the element's own.
 fn hrefChanged(instance: *runtime.Instance, _: []const u8, _: ?[]const u8, value: ?[]const u8, namespace: ?[]const u8) void {
     if (namespace != null) return;
     if (!ownsOriginExtraction(instance)) return;
@@ -118,12 +118,4 @@ pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
     return @constCast(try @import("url_serializer").serialize(allocator, url, false));
 }
 
-// =============================================================================
-// Setters
-// =============================================================================
-
-/// Setter for href: "set this's href content attribute's value to the given
-/// value."
-pub fn set_href(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
-    try interfaces.Element.call_setAttribute(instance, runtime.DOMString.initInterned("href"), .{ .domstring = runtime.DOMString.initInterned(value) });
-}
+// The setter of href, "set this's href content attribute's value to the given value", is [ReflectSetter]'s (dom.reflection).

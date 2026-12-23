@@ -817,6 +817,21 @@ pub const HTMLLinkElement = struct {
 
     pub const get_sheet = mixins.LinkStyle.get_sheet;
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_href = reflection.directSetter(runtime.USVString, .{ .name = "href", .url = true }, @hasDecl(HTMLLinkElementImpl, "set_href"));
+    pub const direct_set_rel = reflection.directSetter(runtime.DOMString, .{ .name = "rel" }, @hasDecl(HTMLLinkElementImpl, "set_rel"));
+    pub const direct_set_media = reflection.directSetter(runtime.DOMString, .{ .name = "media" }, @hasDecl(HTMLLinkElementImpl, "set_media"));
+    pub const direct_set_integrity = reflection.directSetter(runtime.DOMString, .{ .name = "integrity" }, @hasDecl(HTMLLinkElementImpl, "set_integrity"));
+    pub const direct_set_hreflang = reflection.directSetter(runtime.DOMString, .{ .name = "hreflang" }, @hasDecl(HTMLLinkElementImpl, "set_hreflang"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLLinkElementImpl, "set_type"));
+    pub const direct_set_imageSrcset = reflection.directSetter(runtime.USVString, .{ .name = "imagesrcset" }, @hasDecl(HTMLLinkElementImpl, "set_imageSrcset"));
+    pub const direct_set_imageSizes = reflection.directSetter(runtime.DOMString, .{ .name = "imagesizes" }, @hasDecl(HTMLLinkElementImpl, "set_imageSizes"));
+    pub const direct_set_disabled = reflection.directSetter(bool, .{ .name = "disabled" }, @hasDecl(HTMLLinkElementImpl, "set_disabled"));
+    pub const direct_set_charset = reflection.directSetter(runtime.DOMString, .{ .name = "charset" }, @hasDecl(HTMLLinkElementImpl, "set_charset"));
+    pub const direct_set_rev = reflection.directSetter(runtime.DOMString, .{ .name = "rev" }, @hasDecl(HTMLLinkElementImpl, "set_rev"));
+    pub const direct_set_target = reflection.directSetter(runtime.DOMString, .{ .name = "target" }, @hasDecl(HTMLLinkElementImpl, "set_target"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

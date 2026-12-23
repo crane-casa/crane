@@ -167,10 +167,14 @@ pub const OwnSteps = packed struct(u16) {
     /// the form-associated custom elements the change reaches. The only one
     /// of the three that waits for such an element's definition.
     form_owner: bool = false,
-    _unused: u5 = 0,
+    /// None of Element's, but installed for the name: a step that runs no script, which a direct writer runs too
+    /// (`AttributeSteps.quiet`).
+    installed_quiet: bool = false,
+    _unused: u4 = 0,
 
+    /// Whether one of Element's is among them.
     pub inline fn any(self: OwnSteps) bool {
-        return @as(u16, @bitCast(self)) != 0;
+        return @as(u16, @bitCast(self)) & ~@as(u16, @bitCast(OwnSteps{ .installed_quiet = true })) != 0;
     }
 
     /// The three form steps, which run after the element type's own.
@@ -192,6 +196,7 @@ const own_names = .{
     .form_association = .{"form"},
     .form_past_names = .{ "form", "id" },
     .form_owner = .{ "form", "id", "disabled" },
+    .installed_quiet = .{"href"},
 };
 
 /// The steps of each static name in no namespace, by its id. A name listed
@@ -243,16 +248,20 @@ const own_tells_in: [attribute_names.names.len]u64 = blk: {
     break :blk table;
 };
 
-/// Whether a change of the attribute `name`, in no namespace, of an element can have a step of the name's - Element's
-/// own, or one installed for it (`installForAttribute`) - with anything to do beside the ID map, in a document with the
-/// facts `seen`. One of the questions of a direct writer (Element's `tellsNobody`): a name whose steps are not known to be
-/// idle answers yes.
-pub inline fn mayTell(name: NameId, seen: DocumentBits) bool {
+/// Whether a change of the attribute `name`, in no namespace, of `element` can have a step of the name's - Element's
+/// own, or one installed for it (`installForAttribute`) - with anything to do beside the ID map and the quiet steps, in a
+/// document with the facts `seen`. One of the questions of a direct writer (Element's `tellsNobody`): a name whose steps are
+/// not known to be idle answers yes.
+pub inline fn mayTell(name: NameId, element: *const element_name.ElementName, seen: DocumentBits) bool {
     // A name of a Browser's own table has no step in no namespace (`Key.ofDynamic`).
     if (!name.isStatic()) return false;
     const index: u32 = @backingInt(name);
     if (index >= attribute_names.names.len) return true;
-    return entries.read().tells_in[index] & (factsOf(seen) | any_document) != 0;
+    const tables = entries.read();
+    const facts = factsOf(seen) | any_document;
+    if (tables.tells_in[index] & facts == 0) return false;
+    // Somewhere it does. href's do in SVG, where one loads a script.
+    return element.namespace != .html or tables.tells_in_html[index] & facts != 0;
 }
 
 // ============================================================================
@@ -331,9 +340,15 @@ pub const AttributeSteps = struct {
     /// Whether the change has anything to do for a copy that "clone a node" has just made
     /// (`actsOnCopy`), given the copied attribute's value; null when it may have for any.
     acts_on_copy: ?*const fn (copies: *Copies, value: []const u8) bool = null,
+    /// The step is for an element in a document's tree alone, so it has nothing to do for a copy, whatever its value: a copy
+    /// is in none, and when it comes to one the insertion steps are its.
+    in_document_alone: bool = false,
     /// The facts (NodeBase.DocumentBits) one of which the element's node document must have for the
     /// step to have anything to do: a change in any other document skips it. None: it may in every one.
     only_where: DocumentBits = .{},
+    /// The step runs no script, queues nothing and lets go of nothing that script may hold: what it changes is the element's
+    /// own. A direct writer runs it too (`runQuiet`), so its name is one of `own_names.installed_quiet`.
+    quiet: bool = false,
 
     inline fn onlyWhere(self: *const AttributeSteps) u64 {
         const facts = factsOf(self.only_where);
@@ -389,9 +404,10 @@ const Tables = struct {
     /// For each static name, whether a change of it can act on a copy (`actsOnCopy`). Rebuilt with
     /// `by_name`.
     on_copy: [attribute_names.names.len]OnCopy = own_on_copy,
-    /// For each static name, in which documents one of its steps has anything to do (`mayTell`).
-    /// Rebuilt with `by_name`.
+    /// For each static name, in which documents one of its steps, but the quiet ones, has anything to do (`mayTell`): for an
+    /// element of any namespace, and for an HTML element. Rebuilt with `by_name`.
     tells_in: [attribute_names.names.len]u64 = own_tells_in,
+    tells_in_html: [attribute_names.names.len]u64 = own_tells_in,
     /// Debug: every element type's steps by its local name, for the search
     /// `Audit` makes.
     searched: if (audits) Searched else void = if (audits) .{} else {},
@@ -400,15 +416,28 @@ const Tables = struct {
         self.by_name = @splat(0);
         self.namespaced = 0;
         self.tells_in = own_tells_in;
+        self.tells_in_html = own_tells_in;
         for (self.attributes.slice(), 0..) |entry, i| {
             const bit = @as(EntryMask, 1) << @intCast(i);
             const id = attribute_names.staticLocalId(entry.attribute) orelse
                 std.debug.panic("attribute_change_steps: steps installed for \"{s}\", which attribute_names.names does not have: a change finds its steps by the static id", .{entry.attribute});
             self.by_name[@backingInt(id)] |= bit;
-            self.tells_in[@backingInt(id)] |= entry.steps.onlyWhere();
+            if (entry.steps.quiet) {
+                if (!own_by_name[@backingInt(id)].installed_quiet) std.debug.panic("attribute_change_steps: a quiet step installed for \"{s}\", which own_names.installed_quiet does not have: a direct writer would leave it out", .{entry.attribute});
+            } else {
+                self.tells_in[@backingInt(id)] |= entry.steps.onlyWhere();
+                if (entry.namespace == .html) self.tells_in_html[@backingInt(id)] |= entry.steps.onlyWhere();
+            }
             if (entry.steps.namespaced) self.namespaced |= bit;
         }
-        for (&self.on_copy, own_on_copy, self.by_name) |*acts, own, installed| acts.* = if (own == .no and installed != 0) .asks else own;
+        for (&self.on_copy, own_on_copy, self.by_name) |*acts, own, installed| acts.* = if (own == .no and self.anyForCopies(installed)) .asks else own;
+    }
+
+    /// Whether one of the entries `installed` is for more than an element in a document's tree.
+    fn anyForCopies(self: *const Tables, installed: EntryMask) bool {
+        var bits = installed;
+        while (bits != 0) : (bits &= bits - 1) if (!self.attributes.slice()[@ctz(bits)].steps.in_document_alone) return true;
+        return false;
     }
 
     inline fn entriesOf(self: *const Tables, key: Key) EntryMask {
@@ -475,7 +504,7 @@ fn installedActOnCopy(copies: *Copies, element: *const element_name.ElementName,
     var bits = tables.by_name[index];
     while (bits != 0) : (bits &= bits - 1) {
         const entry = &tables.attributes.slice()[@ctz(bits)];
-        if (!entry.takes(element.namespace, element.namespace_uri)) continue;
+        if (entry.steps.in_document_alone or !entry.takes(element.namespace, element.namespace_uri)) continue;
         const acts = entry.steps.acts_on_copy orelse return true;
         if (acts(copies, value)) return true;
     }
@@ -494,6 +523,7 @@ fn auditCopySkip(copies: *Copies, element: *const element_name.ElementName, name
             .background, .event_handler, .style => false,
             .installed => for (entries.read().attributes.slice()) |entry| {
                 if (@as(*const anyopaque, @ptrCast(entry.steps.change)) != step.run) continue;
+                if (entry.steps.in_document_alone) break true;
                 const acts = entry.steps.acts_on_copy orelse break false;
                 break !acts(copies, value);
             } else false,
@@ -565,6 +595,19 @@ pub inline fn runForAttribute(
     }
 }
 
+/// Run the quiet steps installed for the attribute `key` names, in no namespace, on `element`'s namespace: for a direct
+/// writer's change, where every other step of the name has nothing to do (`mayTell`).
+pub noinline fn runQuiet(element: *runtime.Instance, name: *const element_name.ElementName, key: Key, local_name: []const u8, old_value: ?[]const u8, value: ?[]const u8, audit: *Audit) void {
+    const tables = entries.read();
+    var bits = tables.entriesOf(key);
+    while (bits != 0) : (bits &= bits - 1) {
+        const entry = &tables.attributes.slice()[@ctz(bits)];
+        if (!entry.steps.quiet or !entry.takes(name.namespace, name.namespace_uri)) continue;
+        audit.ran(.installed, @ptrCast(entry.steps.change));
+        entry.steps.change(element, local_name, old_value, value, null);
+    }
+}
+
 /// Debug: account in `audit` for the steps that the search finds for a change that tells nobody and that have nothing
 /// to do there, as `mayTell` and `TypeSteps.takes` answered: those installed for the attribute `key` names on `element`
 /// that need a fact its document has not, those of its type (`type_steps`) when they are for other attributes, and the
@@ -575,7 +618,7 @@ pub inline fn auditIdle(audit: *Audit, own: OwnSteps, element: *const element_na
     var bits = tables.entriesOf(key);
     while (bits != 0) : (bits &= bits - 1) {
         const entry = &tables.attributes.slice()[@ctz(bits)];
-        if (entry.takes(element.namespace, element.namespace_uri) and entry.steps.onlyWhere() != any_document) audit.ran(.installed, @ptrCast(entry.steps.change));
+        if (entry.takes(element.namespace, element.namespace_uri) and !entry.steps.quiet and entry.steps.onlyWhere() != any_document) audit.ran(.installed, @ptrCast(entry.steps.change));
     }
     if (type_steps) |*steps| if (!steps.takes(key)) audit.ran(.element_type, @ptrCast(steps.run));
     if (own.form_past_names) audit.ran(.form_past_names, null);
@@ -772,6 +815,7 @@ test "attribute steps dispatch by attribute then element namespace, with an inde
             return "private slot";
         }
     };
+    Test.calls = 0;
     installForAttribute("urn:a", "nonce", .{ .change = &Test.steps, .read = &Test.read });
     installForAttribute("urn:a", "nonce", .{ .change = &Test.steps, .read = &Test.read });
     try std.testing.expectEqual(@as(usize, 1), entries.get().attributes.len);
@@ -798,22 +842,28 @@ test "a step that needs a fact of the document is skipped where the document has
             calls += 1;
         }
     };
+    Test.calls = 0;
     const id = comptime attribute_names.comptimeLocalId("id");
     const class = comptime attribute_names.comptimeLocalId("class");
     const none: DocumentBits = .{};
     const linked: DocumentBits = .{ .expect_links_seen = true };
     const forms: DocumentBits = .{ .form_owners_seen = true };
     // Element's own: an ID's form steps where an owner is kept, a class's nowhere, a style's everywhere.
-    try std.testing.expect(!mayTell(id, none) and mayTell(id, forms) and !mayTell(class, forms));
+    const html = &element_name.ElementName.initStatic(html_uri, "div");
+    const other = &element_name.unnamed;
+    try std.testing.expect(!mayTell(id, html, none) and mayTell(id, html, forms) and !mayTell(class, html, forms));
     inline for (.{ "style", "slot", "name", "onclick", "aria-labelledby", "background", "form", "headingoffset", "headingreset" }) |name| {
-        try std.testing.expect(mayTell(comptime attribute_names.comptimeLocalId(name), none));
+        try std.testing.expect(mayTell(comptime attribute_names.comptimeLocalId(name), html, none));
     }
-    try std.testing.expect(!mayTell(comptime attribute_names.comptimeLocalId("disabled"), none));
-    // An installed one's: where its fact is, or everywhere.
+    try std.testing.expect(!mayTell(comptime attribute_names.comptimeLocalId("disabled"), html, none));
+    // An installed one's: where its fact is, or everywhere, and for an HTML element where the step is HTML's.
     installForAttribute("urn:a", "id", .{ .change = &Test.steps, .only_where = .{ .expect_links_seen = true } });
-    try std.testing.expect(!mayTell(id, none) and mayTell(id, linked) and mayTell(id, forms));
+    try std.testing.expect(!mayTell(id, other, none) and mayTell(id, other, linked) and mayTell(id, other, forms));
+    try std.testing.expect(!mayTell(id, html, linked) and mayTell(id, html, forms));
     installForAttribute("urn:a", "class", .{ .change = &Test.steps });
-    try std.testing.expect(mayTell(class, none));
+    try std.testing.expect(mayTell(class, other, none) and !mayTell(class, html, none));
+    installForAttribute(html_uri, "class", .{ .change = &Test.steps });
+    try std.testing.expect(mayTell(class, html, none));
     // Never dereferenced: the steps ignore the element.
     var element: runtime.Instance = undefined;
     var audit: Audit = .{};
@@ -823,6 +873,43 @@ test "a step that needs a fact of the document is skipped where the document has
     runForAttribute(&element, element_name.namespaceOf("urn:a"), "urn:a", linked, key, "id", null, "a", null, &audit);
     runForAttribute(&element, element_name.namespaceOf("urn:a"), "urn:a", null, key, "id", null, "a", null, &audit);
     try std.testing.expectEqual(@as(usize, 2), Test.calls);
+}
+
+test "a quiet step is no answer to whether anybody is told, and is a direct writer's to run" {
+    const override = entries.overrideForTest(.{});
+    defer override.restore();
+    const Test = struct {
+        var calls: usize = 0;
+        var last: ?[]const u8 = null;
+        fn quiet(_: *runtime.Instance, _: []const u8, _: ?[]const u8, value: ?[]const u8, _: ?[]const u8) void {
+            calls += 1;
+            last = value;
+        }
+        fn loads(_: *runtime.Instance, _: []const u8, _: ?[]const u8, _: ?[]const u8, _: ?[]const u8) void {
+            unreachable;
+        }
+    };
+    Test.calls = 0;
+    const href = comptime attribute_names.comptimeLocalId("href");
+    const key: Key = .inNoNamespace(href);
+    const html = &element_name.ElementName.initStatic(html_uri, "a");
+    const svg = &element_name.ElementName.initStatic(svg_uri, "a");
+    // The name says that it has one, and no step of Element's.
+    try std.testing.expect(key.own().installed_quiet and !key.own().any());
+    installForAttribute(html_uri, "href", .{ .change = &Test.quiet, .quiet = true });
+    try std.testing.expect(!mayTell(href, html, .{}) and !mayTell(href, svg, .{}));
+    installForAttribute(svg_uri, "href", .{ .change = &Test.loads, .namespaced = true });
+    try std.testing.expect(!mayTell(href, html, .{}) and mayTell(href, svg, .{}));
+    // Never dereferenced: the steps ignore the element.
+    var element: runtime.Instance = undefined;
+    var audit = Audit.begin(html, null, "href");
+    runQuiet(&element, html, key, "href", null, "/x", &audit);
+    if (audits) auditIdle(&audit, key.own(), html, null, key);
+    audit.end();
+    try std.testing.expect(Test.calls == 1 and std.mem.eql(u8, Test.last.?, "/x"));
+    // Whoever tells the others runs it among them, once.
+    runForAttribute(&element, .html, html_uri, .{}, key, "href", "/x", null, null, &audit);
+    try std.testing.expect(Test.calls == 2 and Test.last == null);
 }
 
 test "two owners' steps for one (namespace, attribute) both run in order, each installed once" {
@@ -840,6 +927,7 @@ test "two owners' steps for one (namespace, attribute) both run in order, each i
             len += 1;
         }
     };
+    Test.len = 0;
     installForAttribute("urn:a", "href", .{ .change = &Test.one });
     installForAttribute("urn:a", "nonce", .{ .change = &Test.one });
     installForAttribute("urn:a", "href", .{ .change = &Test.two, .namespaced = true });

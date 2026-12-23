@@ -135,22 +135,22 @@ pub fn direct_remove(node: *dom.NodeBase) error{AskGeneric}!void {
     try mutation.removeDirectly(node, node.parent_node orelse return);
 }
 
-// `before(node)`, `after(node)` and `replaceWith(node)`: the call with one argument, a node, which step 4's "converting nodes
-// into a node" leaves as it is, where nobody is told of the change (dom.mutation asks). Direct members, as `remove` is.
+// `before(...nodes)`, `after(...nodes)` and `replaceWith(...nodes)` where nobody is told of the change (dom.mutation asks): direct
+// members, as `remove` is. What a call is given is as ParentNode's `append` has it.
 
-pub fn direct_before(node: *NodeBase, other: *NodeBase) error{AskGeneric}!void {
+pub fn direct_before(node: *NodeBase, nodes: *const dom.CallNodes) error{AskGeneric}!void {
     const parent = node.parent_node orelse return;
-    try mutation.insertDirectly(other, parent, childAfter(firstSiblingNotIn(.preceding, node, other), parent));
+    try mutation.insertNodesDirectly(nodes, parent, .{ .after = firstSiblingNotIn(.preceding, node, nodes) });
 }
 
-pub fn direct_after(node: *NodeBase, other: *NodeBase) error{AskGeneric}!void {
+pub fn direct_after(node: *NodeBase, nodes: *const dom.CallNodes) error{AskGeneric}!void {
     const parent = node.parent_node orelse return;
-    try mutation.insertDirectly(other, parent, firstSiblingNotIn(.following, node, other));
+    try mutation.insertNodesDirectly(nodes, parent, .{ .child = firstSiblingNotIn(.following, node, nodes) });
 }
 
-/// The sibling that step 3 finds is for a node that step 4 took out of its parent, which one node's conversion never does.
-pub fn direct_replaceWith(node: *NodeBase, other: *NodeBase) error{AskGeneric}!void {
-    try mutation.replaceDirectly(node, other, node.parent_node orelse return);
+pub fn direct_replaceWith(node: *NodeBase, nodes: *const dom.CallNodes) error{AskGeneric}!void {
+    const parent = node.parent_node orelse return;
+    try mutation.replaceWithNodesDirectly(node, nodes, parent, .{ .child = firstSiblingNotIn(.following, node, nodes) });
 }
 
 // =============================================================================
@@ -172,7 +172,7 @@ fn nodeDocument(instance: *runtime.Instance) !*runtime.Instance {
 }
 
 /// `node`'s first preceding or following sibling that is not in `nodes`, the member's arguments - a `[]const NodeOrString`, or
-/// the one node a direct member has - or null.
+/// as a direct member has them - or null.
 fn firstSiblingNotIn(comptime side: enum { preceding, following }, node: *NodeBase, nodes: anytype) ?*NodeBase {
     var at = if (side == .preceding) node.previousSibling() else node.next_sibling;
     while (at) |sibling| : (at = if (side == .preceding) sibling.previousSibling() else sibling.next_sibling) {
@@ -183,7 +183,7 @@ fn firstSiblingNotIn(comptime side: enum { preceding, following }, node: *NodeBa
 
 /// Whether `candidate` is one of the nodes (not strings) in `nodes`.
 fn inNodes(nodes: anytype, candidate: *NodeBase) bool {
-    if (@TypeOf(nodes) == *NodeBase) return nodes == candidate;
+    if (@TypeOf(nodes) == *const dom.CallNodes) return std.mem.indexOfScalar(?*NodeBase, nodes.given(), candidate) != null;
     for (nodes) |item| switch (item) {
         .node => |node| if (node == candidate.registeredInstance()) return true,
         .string => {},

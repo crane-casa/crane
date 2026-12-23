@@ -526,6 +526,14 @@ pub const HTMLTableRowElement = struct {
         return try HTMLTableRowElementImpl.call_deleteCell(instance, index);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLTableRowElementImpl, "set_align"));
+    pub const direct_set_ch = reflection.directSetter(runtime.DOMString, .{ .name = "char" }, @hasDecl(HTMLTableRowElementImpl, "set_ch"));
+    pub const direct_set_chOff = reflection.directSetter(runtime.DOMString, .{ .name = "charoff" }, @hasDecl(HTMLTableRowElementImpl, "set_chOff"));
+    pub const direct_set_vAlign = reflection.directSetter(runtime.DOMString, .{ .name = "valign" }, @hasDecl(HTMLTableRowElementImpl, "set_vAlign"));
+    pub const direct_set_bgColor = reflection.directSetter(runtime.DOMString, .{ .name = "bgcolor" }, @hasDecl(HTMLTableRowElementImpl, "set_bgColor"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

@@ -1971,11 +1971,13 @@ pub const Element = struct {
     pub const direct_getAttribute = ElementImpl.direct_getAttribute;
     pub const direct_setAttribute = ElementImpl.direct_setAttribute;
     pub const direct_removeAttribute = ElementImpl.direct_removeAttribute;
+    pub const direct_toggleAttribute = ElementImpl.direct_toggleAttribute;
     pub const direct_hasAttribute = ElementImpl.direct_hasAttribute;
     pub const direct_closest = ElementImpl.direct_closest;
     pub const direct_matches = ElementImpl.direct_matches;
     pub const direct_getElementsByTagName = ElementImpl.direct_getElementsByTagName;
     pub const direct_getElementsByClassName = ElementImpl.direct_getElementsByClassName;
+    pub const direct_insertAdjacentText = ElementImpl.direct_insertAdjacentText;
     pub const direct_prepend = mixins.ParentNode.direct_prepend;
     pub const direct_append = mixins.ParentNode.direct_append;
     pub const direct_replaceChildren = mixins.ParentNode.direct_replaceChildren;
@@ -1984,6 +1986,54 @@ pub const Element = struct {
     pub const direct_after = mixins.ChildNode.direct_after;
     pub const direct_replaceWith = mixins.ChildNode.direct_replaceWith;
     pub const direct_remove = mixins.ChildNode.direct_remove;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_elementTiming = reflection.directSetter(runtime.DOMString, .{ .name = "elementtiming" }, @hasDecl(ElementImpl, "set_elementTiming"));
+    pub const direct_set_role = if (@hasDecl(mixins.ARIAMixin, "direct_set_role")) mixins.ARIAMixin.direct_set_role else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "role" }, false);
+    pub const direct_set_ariaAtomic = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaAtomic")) mixins.ARIAMixin.direct_set_ariaAtomic else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-atomic" }, false);
+    pub const direct_set_ariaAutoComplete = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaAutoComplete")) mixins.ARIAMixin.direct_set_ariaAutoComplete else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-autocomplete" }, false);
+    pub const direct_set_ariaBrailleLabel = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaBrailleLabel")) mixins.ARIAMixin.direct_set_ariaBrailleLabel else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-braillelabel" }, false);
+    pub const direct_set_ariaBrailleRoleDescription = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaBrailleRoleDescription")) mixins.ARIAMixin.direct_set_ariaBrailleRoleDescription else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-brailleroledescription" }, false);
+    pub const direct_set_ariaBusy = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaBusy")) mixins.ARIAMixin.direct_set_ariaBusy else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-busy" }, false);
+    pub const direct_set_ariaChecked = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaChecked")) mixins.ARIAMixin.direct_set_ariaChecked else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-checked" }, false);
+    pub const direct_set_ariaColCount = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaColCount")) mixins.ARIAMixin.direct_set_ariaColCount else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-colcount" }, false);
+    pub const direct_set_ariaColIndex = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaColIndex")) mixins.ARIAMixin.direct_set_ariaColIndex else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-colindex" }, false);
+    pub const direct_set_ariaColIndexText = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaColIndexText")) mixins.ARIAMixin.direct_set_ariaColIndexText else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-colindextext" }, false);
+    pub const direct_set_ariaColSpan = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaColSpan")) mixins.ARIAMixin.direct_set_ariaColSpan else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-colspan" }, false);
+    pub const direct_set_ariaCurrent = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaCurrent")) mixins.ARIAMixin.direct_set_ariaCurrent else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-current" }, false);
+    pub const direct_set_ariaDescription = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaDescription")) mixins.ARIAMixin.direct_set_ariaDescription else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-description" }, false);
+    pub const direct_set_ariaDisabled = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaDisabled")) mixins.ARIAMixin.direct_set_ariaDisabled else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-disabled" }, false);
+    pub const direct_set_ariaExpanded = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaExpanded")) mixins.ARIAMixin.direct_set_ariaExpanded else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-expanded" }, false);
+    pub const direct_set_ariaHasPopup = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaHasPopup")) mixins.ARIAMixin.direct_set_ariaHasPopup else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-haspopup" }, false);
+    pub const direct_set_ariaHidden = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaHidden")) mixins.ARIAMixin.direct_set_ariaHidden else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-hidden" }, false);
+    pub const direct_set_ariaInvalid = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaInvalid")) mixins.ARIAMixin.direct_set_ariaInvalid else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-invalid" }, false);
+    pub const direct_set_ariaKeyShortcuts = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaKeyShortcuts")) mixins.ARIAMixin.direct_set_ariaKeyShortcuts else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-keyshortcuts" }, false);
+    pub const direct_set_ariaLabel = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaLabel")) mixins.ARIAMixin.direct_set_ariaLabel else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-label" }, false);
+    pub const direct_set_ariaLevel = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaLevel")) mixins.ARIAMixin.direct_set_ariaLevel else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-level" }, false);
+    pub const direct_set_ariaLive = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaLive")) mixins.ARIAMixin.direct_set_ariaLive else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-live" }, false);
+    pub const direct_set_ariaModal = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaModal")) mixins.ARIAMixin.direct_set_ariaModal else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-modal" }, false);
+    pub const direct_set_ariaMultiLine = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaMultiLine")) mixins.ARIAMixin.direct_set_ariaMultiLine else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-multiline" }, false);
+    pub const direct_set_ariaMultiSelectable = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaMultiSelectable")) mixins.ARIAMixin.direct_set_ariaMultiSelectable else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-multiselectable" }, false);
+    pub const direct_set_ariaOrientation = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaOrientation")) mixins.ARIAMixin.direct_set_ariaOrientation else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-orientation" }, false);
+    pub const direct_set_ariaPlaceholder = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaPlaceholder")) mixins.ARIAMixin.direct_set_ariaPlaceholder else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-placeholder" }, false);
+    pub const direct_set_ariaPosInSet = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaPosInSet")) mixins.ARIAMixin.direct_set_ariaPosInSet else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-posinset" }, false);
+    pub const direct_set_ariaPressed = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaPressed")) mixins.ARIAMixin.direct_set_ariaPressed else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-pressed" }, false);
+    pub const direct_set_ariaReadOnly = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaReadOnly")) mixins.ARIAMixin.direct_set_ariaReadOnly else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-readonly" }, false);
+    pub const direct_set_ariaRelevant = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaRelevant")) mixins.ARIAMixin.direct_set_ariaRelevant else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-relevant" }, false);
+    pub const direct_set_ariaRequired = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaRequired")) mixins.ARIAMixin.direct_set_ariaRequired else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-required" }, false);
+    pub const direct_set_ariaRoleDescription = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaRoleDescription")) mixins.ARIAMixin.direct_set_ariaRoleDescription else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-roledescription" }, false);
+    pub const direct_set_ariaRowCount = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaRowCount")) mixins.ARIAMixin.direct_set_ariaRowCount else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-rowcount" }, false);
+    pub const direct_set_ariaRowIndex = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaRowIndex")) mixins.ARIAMixin.direct_set_ariaRowIndex else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-rowindex" }, false);
+    pub const direct_set_ariaRowIndexText = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaRowIndexText")) mixins.ARIAMixin.direct_set_ariaRowIndexText else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-rowindextext" }, false);
+    pub const direct_set_ariaRowSpan = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaRowSpan")) mixins.ARIAMixin.direct_set_ariaRowSpan else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-rowspan" }, false);
+    pub const direct_set_ariaSelected = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaSelected")) mixins.ARIAMixin.direct_set_ariaSelected else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-selected" }, false);
+    pub const direct_set_ariaSetSize = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaSetSize")) mixins.ARIAMixin.direct_set_ariaSetSize else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-setsize" }, false);
+    pub const direct_set_ariaSort = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaSort")) mixins.ARIAMixin.direct_set_ariaSort else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-sort" }, false);
+    pub const direct_set_ariaValueMax = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueMax")) mixins.ARIAMixin.direct_set_ariaValueMax else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuemax" }, false);
+    pub const direct_set_ariaValueMin = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueMin")) mixins.ARIAMixin.direct_set_ariaValueMin else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuemin" }, false);
+    pub const direct_set_ariaValueNow = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueNow")) mixins.ARIAMixin.direct_set_ariaValueNow else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuenow" }, false);
+    pub const direct_set_ariaValueText = if (@hasDecl(mixins.ARIAMixin, "direct_set_ariaValueText")) mixins.ARIAMixin.direct_set_ariaValueText else @import("dom").reflection.directSetter(?runtime.DOMString, .{ .name = "aria-valuetext" }, false);
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).

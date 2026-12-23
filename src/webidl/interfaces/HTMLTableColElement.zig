@@ -489,6 +489,15 @@ pub const HTMLTableColElement = struct {
         try reflection.set(runtime.DOMString, instance, .{ .name = "width" }, value);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_span = reflection.directSetter(u32, .{ .name = "span", .default = 1, .range = .{ 1, 1000 } }, @hasDecl(HTMLTableColElementImpl, "set_span"));
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLTableColElementImpl, "set_align"));
+    pub const direct_set_ch = reflection.directSetter(runtime.DOMString, .{ .name = "char" }, @hasDecl(HTMLTableColElementImpl, "set_ch"));
+    pub const direct_set_chOff = reflection.directSetter(runtime.DOMString, .{ .name = "charoff" }, @hasDecl(HTMLTableColElementImpl, "set_chOff"));
+    pub const direct_set_vAlign = reflection.directSetter(runtime.DOMString, .{ .name = "valign" }, @hasDecl(HTMLTableColElementImpl, "set_vAlign"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLTableColElementImpl, "set_width"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

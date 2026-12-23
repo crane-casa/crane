@@ -490,6 +490,13 @@ pub const HTMLTableSectionElement = struct {
         return try HTMLTableSectionElementImpl.call_deleteRow(instance, index);
     }
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_align = reflection.directSetter(runtime.DOMString, .{ .name = "align" }, @hasDecl(HTMLTableSectionElementImpl, "set_align"));
+    pub const direct_set_ch = reflection.directSetter(runtime.DOMString, .{ .name = "char" }, @hasDecl(HTMLTableSectionElementImpl, "set_ch"));
+    pub const direct_set_chOff = reflection.directSetter(runtime.DOMString, .{ .name = "charoff" }, @hasDecl(HTMLTableSectionElementImpl, "set_chOff"));
+    pub const direct_set_vAlign = reflection.directSetter(runtime.DOMString, .{ .name = "valign" }, @hasDecl(HTMLTableSectionElementImpl, "set_vAlign"));
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

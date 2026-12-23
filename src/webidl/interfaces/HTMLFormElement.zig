@@ -721,6 +721,15 @@ pub const HTMLFormElement = struct {
     pub const direct_getter = HTMLFormElementImpl.direct_getter;
     pub const direct_getter__1 = HTMLFormElementImpl.direct_getter__1;
 
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_acceptCharset = reflection.directSetter(runtime.DOMString, .{ .name = "accept-charset" }, @hasDecl(HTMLFormElementImpl, "set_acceptCharset"));
+    pub const direct_set_action = reflection.directSetter(runtime.USVString, .{ .name = "action" }, @hasDecl(HTMLFormElementImpl, "set_action"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLFormElementImpl, "set_name"));
+    pub const direct_set_noValidate = reflection.directSetter(bool, .{ .name = "novalidate" }, @hasDecl(HTMLFormElementImpl, "set_noValidate"));
+    pub const direct_set_target = reflection.directSetter(runtime.DOMString, .{ .name = "target" }, @hasDecl(HTMLFormElementImpl, "set_target"));
+    pub const direct_set_rel = reflection.directSetter(runtime.DOMString, .{ .name = "rel" }, @hasDecl(HTMLFormElementImpl, "set_rel"));
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,
