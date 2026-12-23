@@ -210,7 +210,10 @@ fn theDeadLeaveTheFigureInsideTheCollection() !void {
     try testing.expect(per_div >= runtime.SlabAllocator.slot_bytes + @sizeOf(dom.NodeBase));
     const all = count * per_div;
     try testing.expect(all > 16 * ExternalMemory.report_step);
-    // A safe point: the engine is told the figure with all of them alive.
+    // A collection and a safe point: the engine is told the figure with all
+    // of them alive (what script made since the last collection waits for the
+    // next one: ExternalMemory.made, GitHub #837).
+    try page.run("TestUtils.gc();");
     try page.run(a_binding_exit);
     try page.run("globalThis.keep = null;");
 

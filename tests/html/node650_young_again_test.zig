@@ -103,12 +103,16 @@ fn keptIsTold() !void {
         \\dispatchEvent(new Event('go'));
     );
     const live = untold.memory.live;
-    try testing.expect(live >= 200_000 * 144);
-    try testing.expect(try number(page, "String(most)") <= ExternalMemory.untold_most + 2 * ExternalMemory.report_step);
+    const most = try number(page, "String(most)");
     // And a collection leaves nothing untold.
     try page.run("TestUtils.gc();");
-    try testing.expect(untold.memory.live >= live - live / 100);
-    try testing.expect(untold.now() <= 4 * ExternalMemory.report_step);
+    const after = untold.memory.live;
+    const waits = untold.now();
+    errdefer std.debug.print("{d} B of elements kept, at most {d} B of them untold on the way; {d} B and {d} B after a collection\n", .{ live, most, after, waits });
+    try testing.expect(live >= 200_000 * 144);
+    try testing.expect(most <= ExternalMemory.untold_most + 2 * ExternalMemory.report_step);
+    try testing.expect(after >= live - live / 100);
+    try testing.expect(waits <= 4 * ExternalMemory.report_step);
 }
 
 test "gh837: what a page keeps is told in time, in one long callback too" {
