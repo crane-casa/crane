@@ -15,10 +15,9 @@ test "evt657 r14: a TreeWalker's currentNode is set by one direct write" {
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk("globalThis.walker = document.createTreeWalker(el); globalThis.apart = document.createElement('i'); globalThis.foreign = document.implementation.createHTMLDocument('').body; 'ok'");
-    // The node it is at already, others of its tree, the document, one of another document's, one of no tree. From two of them
-    // it goes on by the generic callback, for something may end there: from a document, and from a node that nothing but the
-    // walker holds beside script.
-    const nodes = .{ .{ "el", 1 }, .{ "span", 1 }, .{ "text", 1 }, .{ "document", 1 }, .{ "foreign", 0 }, .{ "el", 1 }, .{ "apart", 1 }, .{ "span", 0 }, .{ "el", 1 } };
+    // The node it is at already, others of its tree, the document, one of another document's, one of no tree. From the document
+    // alone it goes on by the generic callback: every holder of one that lets it go is looked at.
+    const nodes = .{ .{ "el", 1 }, .{ "span", 1 }, .{ "text", 1 }, .{ "document", 1 }, .{ "foreign", 0 }, .{ "el", 1 }, .{ "apart", 1 }, .{ "span", 1 } };
     inline for (nodes) |node| {
         errdefer std.debug.print("currentNode = {s}\n", .{node[0]});
         const before = try fixture.counter("direct_writes");
