@@ -98,7 +98,7 @@ const Test = struct {
             \\  let held = [];
             \\  for (let i = 0; i < 6; i++) for (const name in pairs) {{
             \\    let all;
-            \\    try {{ all = pairs[name](); }} catch (e) {{ return name + ': ' + e; }}
+            \\    try {{ all = pairs[name](); }} catch (e) {{ return name + ', number ' + i + ': ' + e + ' ' + e.stack; }}
             \\    held.push({s});
             \\  }}
             \\  collect({}); document.createTextNode('');
@@ -133,7 +133,10 @@ test "an owner and what it made end in any order, each once" {
     try self.begin();
     defer self.end();
     // The first of each kind makes what stands for good: the interfaces, the first copies.
-    for (shapes) |shape| try self.round(shape, false);
+    for (shapes) |shape| {
+        errdefer std.debug.print("the first of each kind, held: {s}\n", .{shape});
+        try self.round(shape, false);
+    }
     const first = self.page.browser.slab.stats().currently_allocated;
     for (0..4) |_| for (shapes) |shape| {
         errdefer std.debug.print("held: {s}, at draw {x}\n", .{ shape, self.seed });
