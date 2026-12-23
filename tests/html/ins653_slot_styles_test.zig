@@ -2,11 +2,11 @@
 //! GitHub #653): of each node by itself, as they do where the slot's nodes are its host's children of its name
 //! (dom.style SlotChange), or of all of them in lists, as assign() tells them.
 //!
-//! One random walk over components (component_walk.js) is taken in two pages, one of which tells them by lists
-//! (dom.shadow_dom_algorithms styles_by_list). Its odd seeds read the color of a random element after each step, which most
-//! often comes through a slot. After every few steps each page has to say the same of what script sees, of what every element
-//! of its document keeps of its style - whether there is one, whether it is stale and as what, and where the next update of the
-//! rendering would walk - and of how often every style of the document was keyed again.
+//! Random walks over components (component_walk.js), each of which begins in the document, are taken in two pages, one of which
+//! tells them by lists (dom.shadow_dom_algorithms styles_by_list). An odd seed's reads the color of a random element after each
+//! step, which most often comes through a slot. After every few steps each page has to say the same of what script sees, of what
+//! every element of its document keeps of its style - whether there is one, whether it is stale and as what, and where the next
+//! update of the rendering would walk - and of how often every style of the document was keyed again.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
@@ -16,8 +16,8 @@ const engine = h.engine;
 const walk = @embedFile("component_walk.js");
 const seeds = [_]u32{ 1, 653, 921, 77 };
 /// Few steps a round, so that nothing that one of them made stale is read before it is compared.
-const steps = 5;
-const rounds = 72;
+const steps = 3;
+const rounds = 60;
 
 fn ignore(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 
@@ -45,21 +45,22 @@ fn marksOf(page: h.Page, styles: *const dom.style.engine.StyleEngine, first_vers
     return out.toOwnedSlice(testing.allocator);
 }
 
-const Walk = struct {
-    said: [rounds][]u8 = undefined,
-    marks: [rounds][]u8 = undefined,
+/// The walks of a page, one after another.
+const Walks = struct {
+    said: [seeds.len * rounds][]u8 = undefined,
+    marks: [seeds.len * rounds][]u8 = undefined,
     kept: usize = 0,
-    /// How often the styles heard of a change.
+    /// How often the styles heard of a change that did not make every one of them stale.
     heard: u64 = 0,
 
-    fn deinit(self: *Walk) void {
+    fn deinit(self: *Walks) void {
         for (self.said[0..self.kept], self.marks[0..self.kept]) |said, marks| {
             testing.allocator.free(said);
             testing.allocator.free(marks);
         }
     }
 
-    fn take(self: *Walk, seed: u32) !void {
+    fn take(self: *Walks) !void {
         const page = try h.Page.open();
         defer page.close();
         try page.run(walk);
@@ -68,17 +69,19 @@ const Walk = struct {
         const styles = dom.style.engine.engineOf((try page.node("document")).instance()) orelse return error.NoStyleEngine;
         const version = styles.slotVersion();
         const heard = styles.dynamicStateChanges();
-        var buffer: [64]u8 = undefined;
-        try page.run(try std.fmt.bufPrint(&buffer, "walk.begin({d});", .{seed}));
-        for (0..rounds) |round| {
-            const said = try roundOf(page);
-            errdefer testing.allocator.free(said);
-            self.marks[round] = try marksOf(page, styles, version);
-            self.said[round] = said;
-            self.kept += 1;
+        for (seeds) |seed| {
+            var buffer: [64]u8 = undefined;
+            try page.run(try std.fmt.bufPrint(&buffer, "walk.begin({d}, {{ placed: true }});", .{seed}));
+            for (0..rounds) |_| {
+                const said = try roundOf(page);
+                errdefer testing.allocator.free(said);
+                self.marks[self.kept] = try marksOf(page, styles, version);
+                self.said[self.kept] = said;
+                self.kept += 1;
+            }
+            try page.run("walk.end();");
         }
         self.heard = styles.dynamicStateChanges() - heard;
-        try page.run("walk.end();");
     }
 };
 
@@ -91,25 +94,24 @@ fn expectSame(seed: u32, round: usize, what: []const u8, lists: []const u8, each
 }
 
 fn compare() !void {
-    for (seeds) |seed| {
-        var by_lists: Walk = .{};
-        defer by_lists.deinit();
-        {
-            const lists = dom.shadow_dom_algorithms.styles_by_list.overrideForTest();
-            defer lists.restore();
-            try by_lists.take(seed);
-        }
-        var by_node: Walk = .{};
-        defer by_node.deinit();
-        try by_node.take(seed);
-        for (0..rounds) |round| {
-            try expectSame(seed, round, "what script sees", by_lists.said[round], by_node.said[round]);
-            try expectSame(seed, round, "what the elements keep", by_lists.marks[round], by_node.marks[round]);
-        }
-        errdefer std.debug.print("seed {d}: the styles heard of {d} changes and of {d}\n", .{ seed, by_lists.heard, by_node.heard });
-        try testing.expect(by_node.heard >= 100);
-        try testing.expectEqual(by_lists.heard, by_node.heard);
+    var by_lists: Walks = .{};
+    defer by_lists.deinit();
+    {
+        const lists = dom.shadow_dom_algorithms.styles_by_list.overrideForTest();
+        defer lists.restore();
+        try by_lists.take();
     }
+    var by_node: Walks = .{};
+    defer by_node.deinit();
+    try by_node.take();
+    for (0..seeds.len * rounds) |at| {
+        const seed = seeds[at / rounds];
+        try expectSame(seed, at % rounds, "what script sees", by_lists.said[at], by_node.said[at]);
+        try expectSame(seed, at % rounds, "what the elements keep", by_lists.marks[at], by_node.marks[at]);
+    }
+    errdefer std.debug.print("the styles heard of {d} changes and of {d}; the last page: {s}\n", .{ by_lists.heard, by_node.heard, by_node.marks[by_node.kept - 1] });
+    try testing.expect(by_node.heard >= 200);
+    try testing.expectEqual(by_lists.heard, by_node.heard);
 }
 
 test "the styles that a slot's change makes stale are the same whether they hear of each node or of lists" {

@@ -536,6 +536,7 @@ fn templateOwnerDocument(document: *runtime.Instance) !*runtime.Instance {
     owner_internal.is_template_owner_document = true;
     try @import("dom").document_internals.setDocumentType(owner, internal.doc_type);
     owner_internal.scripting_enabled = false;
+    (try owner_internal.ensureRareData(owner)).made_for_templates_of = .to(document);
     rare.template_owner_document = owner;
     rare.template_owner_generation = runtime.SlabAllocator.generationOf(owner);
     // The document holds its template contents owner document counted

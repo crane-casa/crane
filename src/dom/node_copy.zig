@@ -244,8 +244,9 @@ pub const Destination = struct {
     plain_cloning_steps: bool,
     /// What the attribute change steps of the copies ask of the document.
     copies: attribute_change_steps.Copies,
-    /// The storage of the document's dead nodes (dom.prepared_elements) of the interface a copy was made of last, for the
-    /// clone under way.
+    /// The document whose dead nodes' storage the copies are written into (dom.prepared_elements.keeperOf), and that storage of
+    /// the interface a copy was made of last, for the clone under way.
+    keeper: *const NodeBase,
     dead_of: ?*const runtime.VTable = null,
     dead: ?*runtime.DeadStorage = null,
     /// Why the last maker failed.
@@ -281,13 +282,14 @@ pub const Destination = struct {
             .sources_have_registry = has_registry,
             .plain_cloning_steps = node_steps.cloningMayActOnPlain(base),
             .copies = .{ .document = document },
+            .keeper = prepared_elements.keeperOf(base),
         };
     }
 
     /// `Birth.deadStorage`.
     inline fn takeDead(self: *Destination, vtable: *const runtime.VTable, comptime State: type) ?*runtime.Instance {
         if (self.dead_of != vtable) {
-            self.dead = prepared_elements.storageForCopies(node_base.ofState(self.copies.document.state), vtable);
+            self.dead = prepared_elements.storageForCopies(self.keeper, vtable);
             self.dead_of = vtable;
         }
         const dead = self.dead orelse return null;

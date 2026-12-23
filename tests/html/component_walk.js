@@ -3,8 +3,9 @@
 // dropped. After each step it says what script sees of a random node that it kept, and after each round the whole of every tree
 // that one of them is in. The same seed says the same, in any page and any browser, whatever a collector does meanwhile.
 //
-//   walk.begin(seed, { collects, chrome })   the walk of a seed. `collects`: TestUtils.gc() at random steps. `chrome`: without
-//                                            what Chrome 160 does otherwise than the standard (below), 'parts' or 'documents'
+//   walk.begin(seed, { collects, chrome, placed })   the walk of a seed. `collects`: TestUtils.gc() at random steps. `chrome`:
+//                                            without what Chrome 160 does otherwise than the standard (below), 'parts' or
+//                                            'documents'. `placed`: each component begins in the document
 //   walk.round(60)                           that many steps, and what they saw, as lines of text
 //   walk.end()                               everything is let go
 //
@@ -27,7 +28,7 @@ globalThis.walk = (() => {
     adoptedCallback() { tell('adopted', this); }
   });
 
-  const begin = (seed, { collects = false, chrome = '' } = {}) => {
+  const begin = (seed, { collects = false, chrome = '', placed = false } = {}) => {
     let state = seed, made = 0;
     const heard = [];
     const draw = (n) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 16) % n; };
@@ -83,6 +84,7 @@ globalThis.walk = (() => {
       if (draw(2)) n.append(element(), 'text' + made++);
       if (draw(12) === 0) s.adoptedStyleSheets = [sheet];
       if (draw(4) === 0) keep(s);
+      if (placed) place.append(n);
       return n;
     };
     // From a node that is kept to one beside it, which is kept in its place.

@@ -320,15 +320,18 @@ inline fn another(comptime State: type, prepared: *const Prepared, elements: *co
 /// The State of most elements a page makes: a div, a span, a p, an li, a section. Theirs is copied in line.
 const MostStates = interfaces.HTMLDivElement.State;
 
-/// Where a Document's prepared elements are from its own NodeBase: both are in its State block (as its counts are:
-/// refcount.countsOfDocumentNode).
-const from_node: usize = @offsetOf(interfaces.Document.State, "_embedded") +
-    @offsetOf(@FieldType(interfaces.Document.State, "_embedded"), "prepared_elements") - node_base.offset_in_state;
+const DocumentState = @FieldType(interfaces.Document.State, "_embedded");
 
-/// The field of `document`, a live Document's node.
-inline fn fieldOf(document: *const NodeBase) *?*PreparedElements {
+/// The state of `document`, a live Document's node: both are in its State block (as its counts are:
+/// refcount.countsOfDocumentNode).
+inline fn stateOf(document: *const NodeBase) *DocumentState {
     if (comptime builtin.mode == .debug) invariant.assert(document.node_type == NodeBase.DOCUMENT_NODE, @src());
-    return @ptrFromInt(@intFromPtr(document) + from_node);
+    return @ptrFromInt(@intFromPtr(document) + comptime (@offsetOf(interfaces.Document.State, "_embedded") - node_base.offset_in_state));
+}
+
+/// Its prepared elements' field.
+inline fn fieldOf(document: *const NodeBase) *?*PreparedElements {
+    return &stateOf(document).prepared_elements;
 }
 
 /// What `document`, a live Document's node, has prepared, or null: it made no element for script since it last let go, or a
@@ -408,16 +411,33 @@ pub fn closeStorage(scope: *runtime.BrowserScope) void {
     bridge.busy_storages.close();
 }
 
+/// The document in whose storage the copies made in `document`, a live Document's node, are written: itself, but for the inert
+/// one of templates' contents (HTML 4.12.3 "appropriate template contents owner document"). A page copies its components' rows
+/// from there, `template.content.cloneNode(true)`, and puts them into itself, where they die: those are of the document that
+/// made it, while that lives.
+pub inline fn keeperOf(document: *const NodeBase) *const NodeBase {
+    const state = stateOf(document);
+    return if (state.is_template_owner_document) madeBy(state) orelse document else document;
+}
+
+fn madeBy(state: *const DocumentState) ?*const NodeBase {
+    const maker = (state.rare orelse return null).made_for_templates_of orelse return null;
+    return if (maker.isLive()) node_base.ofState(maker.instance.state) else null;
+}
+
 /// Where a dead node of `document`, a live Document's node, whose vtable is `vtable` leaves its storage, between `openStorage`
-/// and `closeStorage`; null when the document makes none like it that asks here for its storage.
+/// and `closeStorage`; null when neither the document nor its keeper makes any like it that asks here for its storage.
 pub fn storageIn(document: *const NodeBase, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
-    const elements = fieldOf(document).* orelse return null;
+    if (fieldOf(document).*) |elements| if (elements.storageOf(vtable)) |storage| return storage;
+    const keeper = keeperOf(document);
+    if (keeper == document) return null;
+    const elements = fieldOf(keeper).* orelse return null;
     return elements.storageOf(vtable);
 }
 
-/// The storage of `document`'s dead nodes of the interface whose vtable is `vtable`, for one who makes copies of such nodes in
-/// it (dom.node_copy) and takes from it for each (`runtime.DeadStorage.take`), which is also how it knows how many the document
-/// makes. The first copy makes it; null without memory. Good until script runs, or the event loop turns.
+/// The storage of `document`'s dead nodes of the interface whose vtable is `vtable`, for one who makes such nodes in it, or in
+/// one whose keeper it is (dom.node_copy), and takes from it for each (`runtime.DeadStorage.take`), which is also how it knows
+/// how many the document makes. The first of them makes it; null without memory. Good until script runs, or the event loop turns.
 pub inline fn storageForCopies(document: *const NodeBase, vtable: *const runtime.VTable) ?*runtime.DeadStorage {
     if (fieldOf(document).*) |elements| if (elements.storageOf(vtable)) |storage| return storage;
     return makeStorageIn(document, vtable);

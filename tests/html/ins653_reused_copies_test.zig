@@ -12,6 +12,7 @@
 //! - a copy made in it is the copy that is made without, whatever the dead node was;
 //! - it is free memory, goes to a node of its own interface in its own document alone, and goes back when nobody takes it,
 //!   though not because a collection found a few more; a page that goes on asks the heap for none;
+//! - the inert document of templates' contents is one with the document that made it, while that lives;
 //! - a document that copies nothing keeps none.
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
@@ -81,6 +82,8 @@ const rounds = [_]Round{
     .{ .what = "a row, put nowhere", .make = "row.cloneNode(true).nodeType;", .nodes = 4, .interfaces = 3 },
     .{ .what = "a row, put in the page and taken out", .make = "const n = row.cloneNode(true); place.append(n); n.remove();", .nodes = 4, .interfaces = 3 },
     .{ .what = "a template's contents, put in the page and taken out", .make = "place.append(document.importNode(pattern.content, true)); place.lastChild.remove();", .nodes = 5, .interfaces = 4 },
+    .{ .what = "a template's contents, copied where they are, put in the page and taken out", .make = "place.append(pattern.content.cloneNode(true)); place.lastChild.remove();", .nodes = 5, .interfaces = 4 },
+    .{ .what = "a template's contents, copied where they are and dropped there", .make = "pattern.content.cloneNode(true).nodeType;", .nodes = 5, .interfaces = 4 },
     .{ .what = "a Text that script made", .make = "document.createTextNode('text').nodeType;", .nodes = 1, .interfaces = 1 },
     .{ .what = "the Text of an element's text", .make = "const n = document.createElement('p'); n.textContent = 'text';", .nodes = 2, .interfaces = 2 },
     .{ .what = "the Texts of strings among nodes", .make = "const n = document.createElement('p'); n.append('one', 'two'); n.prepend('three');", .nodes = 4, .interfaces = 2 },
@@ -291,6 +294,36 @@ fn staysInItsDocument() !void {
 
 test "a dead node's storage goes to a copy in its own document alone" {
     try h.onFreshThread(staysInItsDocument);
+}
+
+/// HTML 4.12.3's inert document may outlive the one that it was made for: from there its copies' storage is its own.
+fn itsMakerIsGone() !void {
+    const page = try openPage();
+    defer page.close();
+    const scope = try scopeOf(page);
+    // What script keeps is a copy, which no template is the host of.
+    try page.run(
+        \\globalThis.left = null; globalThis.maker = null;
+        \\(function () {
+        \\  const parsed = new DOMParser().parseFromString('<template><li><a href="#x">Item</a> text</li></template>', 'text/html');
+        \\  maker = new WeakRef(parsed);
+        \\  for (let i = 0; i < 3000; i++) left = parsed.querySelector('template').content.cloneNode(true);
+        \\})();
+    );
+    for (0..3) |_| try page.collect();
+    try page.run("if (maker.deref()) throw new Error('the document of the template stands');");
+    const source = "(function () { for (let i = 0; i < 3000; i++) left.cloneNode(true).nodeType; })();";
+    for (0..3) |round| {
+        const asked = try askedOf(scope, page, source);
+        if (round >= 1) try askedAtMost(4 * newest, asked);
+        try page.run("TestUtils.gc();");
+        try rests(scope, 5 * copies * 9 / 10);
+    }
+    try page.run("const li = left.firstChild; if (li.outerHTML !== '<li><a href=\"#x\">Item</a> text</li>' || li.ownerDocument === document || li.isConnected) throw new Error(li.outerHTML);");
+}
+
+test "the copies of a template's contents go on when the document of the template is gone" {
+    try h.onFreshThread(itsMakerIsGone);
 }
 
 fn isFreeMemory() !void {

@@ -242,6 +242,8 @@ fn staysWithItsHost() !void {
         \\  }
         \\})();
     );
+    // A collection of the young ones takes a wrapper that nothing but its node names; a full one goes from the host to it.
+    for (0..3) |_| try page.run("(function () { for (let i = 0; i < 300000; i++) globalThis.garbage = [i]; })();");
     try settle(page);
     // They died; and what was freed would be another's by now.
     var died: usize = 0;

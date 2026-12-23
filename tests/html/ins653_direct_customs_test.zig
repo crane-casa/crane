@@ -58,7 +58,12 @@ const direct = [_]Case{
     // The last children of a parent, all at once.
     .{ "const p = kept[i], c = a[i], d = b[i]; p.append(c, d); told.length = 0; p.replaceChildren(); if (is('a-falsenone', 'b-falsenone') && !p.firstChild) k++;", 2 },
     .{ "const p = kept[i], c = a[i]; p.append(c); told.length = 0; p.textContent = ''; if (is('a-falsenone') && !p.firstChild) k++;", 2 },
-    .{ "const p = kept[i], c = a[i]; p.append(c); told.length = 0; p.textContent = 'text'; if (is('a-falsenone') && p.firstChild.data === 'text') k++; p.textContent = '';", 3 },
+    // ... with a Text for it, which is the generic member's.
+    .{ "const p = kept[i], c = a[i]; p.append(c); told.length = 0; p.textContent = 'text'; if (is('a-falsenone') && p.firstChild.data === 'text') k++; p.textContent = '';", 2 },
+    // One that comes from elsewhere in their place leaves there when they have gone ("replace all" steps 5 and 6); of several,
+    // which go into a fragment first, each leaves before they do.
+    .{ "const p = kept[i], c = a[i], d = b[i]; p.append(c); el.append(d); told.length = 0; p.replaceChildren(d); if (is('a-falsenone', 'b-true1', 'b+true1') && p.firstChild === d) k++; p.replaceChildren(); told.length = 0;", 4 },
+    .{ "const p = kept[i], c = a[i], d = b[i]; p.append(c); el.append(d); told.length = 0; p.replaceChildren(d, 'text'); if (is('b-true2', 'b+true2', 'a-falsenone') && p.firstChild === d) k++; p.replaceChildren(); told.length = 0;", 4 },
     // Out of a fragment.
     .{ "const f = doc.createDocumentFragment(), c = a[i]; f.append(c, make('i')); el.append(f); const there = is('a+true5'); c.remove(); el.lastChild.remove(); if (there && is('a-falsenone')) k++;", 4 },
     // One that has a style, alone and under another, whose removal has a step of its own: it is told once all the same.

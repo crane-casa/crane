@@ -2757,10 +2757,18 @@ fn severalMovingWith(buffer: *[most_going]Going, given: *const CallNodes, parent
     var around = given_around;
     const nodes = given.given();
     var going: Leaving = .{ .nodes = buffer };
+    // One node alone goes into no DocumentFragment: "replace all" removes the old children (step 5), and takes the node from
+    // the place it has only as it inserts it. One that is under an old child is in another tree by then.
+    const old_first = old == .all and given.count == 1;
+    if (old_first) {
+        if (nodes[0].?.parent_node) |from| if (from != parent and isUnderOneOf(from, &.{parent})) return error.AskGeneric;
+        try going.askChildrenOf(parent, &.{}, &around);
+    }
     var apart = false;
     for (nodes) |argument| {
         const node = argument orelse continue;
         const from = node.parent_node orelse continue;
+        if (old_first and from == parent) break;
         if (from != going.from) {
             // One of the nodes that is above another's parent is so no more when that one goes, and one that is above `parent`
             // is an error by then.
@@ -2775,15 +2783,14 @@ fn severalMovingWith(buffer: *[most_going]Going, given: *const CallNodes, parent
     if (apart and isUnderOneOf(parent, nodes)) return error.AskGeneric;
     // "Insert" step 5, whatever goes from `parent`.
     if (around.seen.live_ranges_seen and RangesOf.of(around.document.?, parent, null, false, null) != .elsewhere) return error.AskGeneric;
-    if (old != .none) {
-        if (going.from != parent) try going.askParentOf(parent, &around);
+    switch (old) {
+        .none => {},
         // `replaceWith` of a node that is among the nodes: it went with them.
-        if (old == .child) {
-            if (std.mem.indexOfScalar(?*NodeBase, nodes, old.child) == null) try going.ask(old.child, &around);
-        } else {
-            var at = parent.firstChild();
-            while (at) |child| : (at = child.next_sibling) if (std.mem.indexOfScalar(?*NodeBase, nodes, child) == null) try going.ask(child, &around);
-        }
+        .child => |child| if (std.mem.indexOfScalar(?*NodeBase, nodes, child) == null) {
+            if (going.from != parent) try going.askParentOf(parent, &around);
+            try going.ask(child, &around);
+        },
+        .all => if (!old_first) try going.askChildrenOf(parent, nodes, &around),
     }
     if (given.texts != 0) try makeTexts(given, parent, parent.is_connected, &around, listed);
 
@@ -2808,6 +2815,13 @@ const Leaving = struct {
     fn askParentOf(self: *Leaving, from: *NodeBase, around: *const Around) error{AskGeneric}!void {
         self.children = askParent(from, .removal, around) catch return error.AskGeneric;
         self.from = from;
+    }
+
+    /// Every child of `parent` goes that is none of `but_for`, in tree order.
+    fn askChildrenOf(self: *Leaving, parent: *NodeBase, but_for: []const ?*NodeBase, around: *const Around) error{AskGeneric}!void {
+        if (self.from != parent) try self.askParentOf(parent, around);
+        var at = parent.firstChild();
+        while (at) |child| : (at = child.next_sibling) if (std.mem.indexOfScalar(?*NodeBase, but_for, child) == null) try self.ask(child, around);
     }
 
     /// `node`, a child of `from`, goes, and no range starts or ends in it or beside it.
@@ -2854,9 +2868,7 @@ fn clearWith(buffer: *[most_going]Going, parent: *NodeBase) error{AskGeneric}!vo
     }
     var around: Around = .of(parent);
     var going: Leaving = .{ .nodes = buffer };
-    try going.askParentOf(parent, &around);
-    at = parent.firstChild();
-    while (at) |child| : (at = child.next_sibling) try going.ask(child, &around);
+    try going.askChildrenOf(parent, &.{}, &around);
     going.do(parent, false, &around);
 }
 
