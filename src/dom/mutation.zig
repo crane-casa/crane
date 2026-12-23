@@ -4858,7 +4858,8 @@ fn runAdoptingSteps(root: *NodeBase, old_document: ?*runtime.Instance, within_co
 /// contents too: so all of them are adopted here, the outer ones first, and templates in one another nest no calls (GitHub
 /// #836). A fragment that is a template's has no parent to be removed from.
 fn adoptContents(template: *NodeBase) DOMException!void {
-    const contents = tree_helpers.templateContentsOf(template) orelse return error.NotSupportedError;
+    // Contents that nobody asked for are made in the document that is the right one by then.
+    const contents = tree_helpers.templateContentsOf(template) orelse return;
     const of_template = template.documentInstance() orelse return error.NotSupportedError;
     const owner = template_contents.ownerDocument(of_template) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.NotSupportedError;
     const document = instance_bridge.getNodeBase(owner) orelse return error.NotSupportedError;

@@ -109,7 +109,6 @@ const element_references = @import("element_references.zig");
 const slot_helpers = @import("slot_helpers.zig");
 const event_listener_list = @import("event_listener_list.zig");
 const origin_record = @import("origin_record.zig");
-const hyperlink_url = @import("hyperlink_url.zig");
 
 /// The fields, one presence bit each, in the order of their use.
 pub const Field = enum(u6) {
@@ -220,12 +219,6 @@ pub const Field = enum(u6) {
     /// teardown (`releaseField`). Only elements whose href named a live blob
     /// URL have it.
     hyperlink_url_origin,
-    /// HyperlinkElementUtils (HTML a and area, SVG and MathML a): the url
-    /// "set the url" makes, parsed, and the href, base URL and encoding it
-    /// was parsed from (dom.hyperlink_url, GitHub #656) - made by the first
-    /// URL getter, freed with the element or when its href changes. A block
-    /// of its own.
-    hyperlink_url,
 
     // The node's own fields (lane nm2: NodeBase's fixed NodeRareData became
     // fields of this block). Any node may have them; an element's teardown
@@ -312,7 +305,6 @@ pub fn Value(comptime field: Field) type {
         .slottable => *slot_helpers.SlottableState,
         .registered_observers => *std.DoublyLinkedList,
         .hyperlink_url_origin => *origin_record.OriginRecord,
-        .hyperlink_url => *hyperlink_url.Kept,
         .node_name => *NodeName,
         .event_listeners => *event_listener_list.Header,
     };
@@ -1009,7 +1001,6 @@ fn releaseField(ctx: Context, holder: *Holder, comptime field: Field) void {
         .is_value, .nonce => value.destroy(ctx.allocator),
         // The element's own reference (dom.hyperlink_url_origin.setTheUrl).
         .hyperlink_url_origin => value.release(),
-        .hyperlink_url => value.destroy(),
         .registered_observers => {
             // The node's teardown released every entry first
             // (dom.observer_registrations.releaseList).
@@ -1130,6 +1121,21 @@ pub fn shadowRootGone(ctx: Context, holder: *Holder) void {
     const b = holder.block().?;
     holder.* = .{};
     freeBlock(ctx, b);
+}
+
+/// What the live lists of a node's children (`childNodes`, `children`) leave in its block: their own places, empty once they
+/// went, and the number of the children with a cursor among them (dom.child_index). None of it owns anything.
+const of_lists: Present = bit(.child_nodes) | bit(.children) | bit(.child_index) | bit(.child_cursor);
+
+/// The block of a node that is about to be freed goes, when lists of its children alone made it and none of them is left. False,
+/// and nothing changed, for any other.
+pub fn dropListsBlock(ctx: Context, holder: *Holder) bool {
+    const b = holder.block() orelse return false;
+    if (b.head.present & ~of_lists != 0 or @as(u16, @bitCast(b.head.flags)) != 0) return false;
+    if (get(holder.*, .child_nodes) != null or get(holder.*, .children) != null) return false;
+    holder.* = .{};
+    freeBlock(ctx, b);
+    return true;
 }
 
 /// What the node-level fields hold of their Browser's DOM memory in blocks

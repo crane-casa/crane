@@ -461,7 +461,7 @@ fn collectShadowRoots(allocator: Allocator, top: *runtime.Instance, roots: *std.
     defer pending.deinit(allocator);
     try pending.append(allocator, top);
     while (pending.pop()) |node| {
-        var child = interfaces.Node.get_lastChild(try @import("dom").template_contents.insertionTarget(node)) catch null;
+        var child = if (@import("dom").template_contents.readTarget(node)) |target| interfaces.Node.get_lastChild(target) catch null else null;
         while (child) |c| : (child = interfaces.Node.get_previousSibling(c) catch null) try pending.append(allocator, c);
         if (!node.implements(interfaces.Element.State)) continue;
         // A host's shadow tree comes before its children.

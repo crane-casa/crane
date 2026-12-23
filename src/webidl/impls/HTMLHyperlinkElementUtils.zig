@@ -110,9 +110,9 @@ pub fn direct_href(element: *const dom.NodeBase) error{AskGeneric}!dom.JoinedTex
 /// 4. Otherwise, if url is null, return this's href content attribute's
 /// value. 5. Return url, serialized."
 ///
-/// Steps 1-2 read the url record "set the url" makes from the href, kept
-/// parsed on the element while the href, the document base URL and the
-/// encoding are unchanged (dom.hyperlink_url, GitHub #656).
+/// Steps 1-2 read the url record "set the url" makes from the href, which
+/// the Browser keeps parsed for the same href, document base URL and
+/// encoding (dom.hyperlink_url, GitHub #656).
 pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
     const allocator = instance.ctx.allocator;
     // 3. If url is null and this has no href content attribute, return the
