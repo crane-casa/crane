@@ -181,7 +181,8 @@ pub fn install(isolate: *ffi.Isolate, queue: ?*DeferredTeardown) void {
 /// The agent's end, its isolate entered, before `queue` can go (a host's is
 /// BORROWED until here; the agent's own is freed after its last
 /// collections): no collection stores into it from here on, and it owes no
-/// finalizers - the agent's last forced collections run what is left.
+/// finalizers - the agent's end runs what is left
+/// (ffi.v8_Isolate_RunLastFinalizers).
 pub fn uninstall(isolate: *ffi.Isolate, queue: ?*DeferredTeardown) void {
     ffi.v8_Isolate_SetFinalizersOwed(isolate, null, 0, 0, 0);
     const q = queue orelse return;

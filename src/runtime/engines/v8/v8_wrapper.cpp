@@ -18413,11 +18413,61 @@ void v8_Isolate_RequestGarbageCollection(Isolate* isolate) {
     runQueuedFinalizers(isolate);
 }
 
-/// One of an agent's last rounds (protocol_agents.endAgent): its heap is
-/// collected, and what the collection found dead is finalized.
+/// Debug builds: `isolate`, whose count of weak records is 0, is collected all
+/// the same, and the collection finds nothing to finalize. What it found would
+/// be armed where the count does not see it, and an optimized build's agent
+/// would end with its finalizer never run: a bug in this file, so it stops
+/// here.
+static void checkNothingToFinalize(Isolate* isolate, IsolateData* record) {
+#if CRANE_CHECK_HANDLE_FLAGS
+    {
+        CollectingScope collecting(isolate);
+        collectRequested(isolate);
+    }
+    if (record->weak_records != 0 || finalizersWait(record)) {
+        fprintf(stderr, "v8_wrapper: isolate %p had no weak record, and its last collection found something to finalize (%zu record(s))\n",
+                static_cast<void*>(isolate), record->weak_records);
+        abort();
+    }
+#else
+    (void)isolate; (void)record;
+#endif
+}
+
+/// One of an agent's last rounds (protocol_agents.endAgent): every finalizer
+/// `isolate` owes runs now, while its engine is whole - and its heap is
+/// collected for that only while one is still armed.
+///
+/// A collection there is for nothing else. What is V8's goes with the isolate,
+/// collected or not: its heap, the stores of its strings and buffers, and its
+/// C++ heap, which runs each object's destructor as it ends (15.7.112.43
+/// src/heap/heap.cc Heap::TearDown; heap/cppgc-js/cpp-heap.cc ~CppHeap:
+/// "Gracefully terminate the C++ heap invoking destructors"). What a finalizer
+/// lets go is Crane's own, and only the collector finds its object dead. So
+/// an agent whose realms' ends released every arm has nothing to collect for,
+/// and a request is two full collections at the least
+/// (Heap::CollectAllAvailableGarbage): of a worker that answered one message
+/// and was terminated the end's four were a third of the instructions
+/// (GitHub #823).
+///
+/// No browser marks a heap that ends to find what to finalize, but Gecko.
+/// Blink's worker disposes the isolate, whose C++ heap's end runs every
+/// finalizer (core/workers/worker_backing_thread.cc ShutdownOnBackingThread);
+/// JavaScriptCore visits each cell that has a destructor, with no marking
+/// (heap/Heap.cpp lastChanceToFinalize: "Run all pending finalizers now
+/// because we won't get another chance"); Gecko collects once
+/// (js/src/vm/Runtime.cpp destroyRuntime, JS::GCOptions::Shutdown). Crane's
+/// finalizers are on weak handles, whose owners may still name what is
+/// finalized while its object lives, so an armed one keeps the collector's
+/// answer.
 void v8_Isolate_RunLastFinalizers(Isolate* isolate) {
     if (!isolate) return;
-    if (IsolateData* record = isolateData(isolate)) record->finalizer_stats.last_collections += 1;
+    if (IsolateData* record = isolateData(isolate)) {
+        // What an earlier collection queued: no collection's to find.
+        runQueuedFinalizers(isolate);
+        if (record->weak_records == 0) return checkNothingToFinalize(isolate, record);
+        record->finalizer_stats.last_collections += 1;
+    }
     v8_Isolate_RequestGarbageCollection(isolate);
 }
 
