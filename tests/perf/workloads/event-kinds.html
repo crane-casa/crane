@@ -46,6 +46,20 @@ function announces(make, teardown) {
 }
 perf.add('events.target-new-event', announces(() => new EventTarget()));
 perf.add('events.window-new-event', announces(() => window, () => { removeEventListener('ping', hear); }));
+// An event that the browser makes: a button pressed by the page, with nobody to hear it and with one listener.
+function clicks(listener) {
+  return {
+    ops: 50000,
+    setup() {
+      this.target = document.body.appendChild(Object.assign(document.createElement('button'), { type: 'button' }));
+      if (listener) this.target.addEventListener('click', listener);
+    },
+    run(n) { const target = this.target; for (let i = 0; i < n; i++) target.click(); },
+    teardown() { this.target.remove(); },
+  };
+}
+perf.add('events.click', clicks());
+perf.add('events.click-heard', clicks(hear));
 perf.add('events.target-add-remove', {
   ops: 100000,
   setup() { this.target = new EventTarget(); },
