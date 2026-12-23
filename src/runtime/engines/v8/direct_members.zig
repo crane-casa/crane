@@ -382,18 +382,18 @@ fn makesNode(comptime Read: type) bool {
 /// `make`.
 ///
 /// Another argument than a node and a boolean is the generic callback's, whatever it is: its conversion can run script. So is a
-/// node of another realm than the function's, one of a realm that has ended or is detached (its table is closed), and a call
-/// with something owed at the agent's safe point. None of that is made any different by `make`, which runs no script and
-/// starts no collection; the wrapper's own allocation may, with the node whole and held.
+/// node of another realm than the function's, and one of a realm that has ended or is detached (its table is closed). None of
+/// that is made any different by `make`, which runs no script and starts no collection; the wrapper's own allocation may, with
+/// the node whole and held. What is owed at the agent's safe point the call pays when its answer is set.
 inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     const isolate = layout.isolateOf(info);
     // A test gives every copy to the generic callback, to compare with what that makes.
     if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
     const receiver = try nodeReceiver(Interface, checked, isolate, info);
     const realm = receiver.instance().ctx;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
-    if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
     const node = try if (comptime @typeInfo(@TypeOf(make)).@"fn".param_types.len == 2)
         make(receiver, try optionalBoolean(isolate, info, 0) orelse false)
     else
@@ -410,6 +410,8 @@ inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, c
     }
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     protocol_agents.countReadPath(isolate, "direct_makes");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    teardown.returnToScript();
 }
 
 /// Answer the call `info` is, of an operation of `Interface` that makes an element from a name, with `make`.
