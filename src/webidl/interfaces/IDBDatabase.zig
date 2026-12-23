@@ -301,6 +301,13 @@ pub const IDBDatabase = struct {
         return try IDBDatabaseImpl.call_transaction(instance, storeNames, mode, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onabort = event_handlers.directSetter("onabort", @hasDecl(IDBDatabaseImpl, "set_onabort"));
+    pub const direct_set_onclose = event_handlers.directSetter("onclose", @hasDecl(IDBDatabaseImpl, "set_onclose"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(IDBDatabaseImpl, "set_onerror"));
+    pub const direct_set_onversionchange = event_handlers.directSetter("onversionchange", @hasDecl(IDBDatabaseImpl, "set_onversionchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onabort", "set_onclose", "set_onerror", "set_onversionchange" };
 

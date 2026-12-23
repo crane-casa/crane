@@ -301,8 +301,8 @@ pub const DeferredTeardown = struct {
     /// What the queue owes the next safe point (see `algorithm_depth`). One
     /// byte, which the agent's adapter also writes (`owedWord`).
     owed: Owed = .{},
-    /// The scope `owed.reactions` is of.
-    reactions: @import("ce_reactions.zig").Scope = .{},
+    /// What `owed.reaction` is of.
+    reactions: Owing = undefined,
     /// THE FINALIZERS' PACING (lane finpace1): binding exits that let the
     /// finalizers owed pass without asking the adapter - a slice ran out of
     /// time and its pacing gap runs (FinalizerSteps.Ran.skip). A collection
@@ -518,11 +518,11 @@ pub const DeferredTeardown = struct {
         /// would have before it returned at depth zero. Never set by the
         /// adapter's collector callback.
         whole: bool = false,
-        /// A direct writer changed an attribute that a custom element's
-        /// definition observes: the [CEReactions] scope its reaction is in,
-        /// `reactions`, is popped at that same writer's exit
-        /// (`takeReactions`). So no other exit ever sees this bit.
-        reactions: bool = false,
+        /// A direct writer changed what a custom element hears of, an
+        /// attribute that its definition observes or its place in the tree:
+        /// what `reactions` has of that is invoked at that same writer's
+        /// exit (`takeReaction`). So no other exit ever sees this bit.
+        reaction: bool = false,
 
         /// `finalizers`, `fresh` and `batch`, as the bits of the queue's
         /// owed word an adapter's collector callback sets.
@@ -920,29 +920,34 @@ pub const DeferredTeardown = struct {
         if (self.owed.any()) self.leaveOwing();
     }
 
-    /// A direct writer owes `scope`'s reactions (HTML [CEReactions] step 3):
-    /// its exit takes them.
-    pub fn oweReactions(self: *DeferredTeardown, scope: @import("ce_reactions.zig").Scope) void {
-        invariant.assert(!self.owed.reactions, @src());
-        self.reactions = scope;
-        self.owed.reactions = true;
+    /// What a direct writer owes the custom elements that it changed.
+    pub const Owing = union(enum) {
+        /// The reaction to the change of one attribute, which the stack of
+        /// these scopes has (dom.custom_elements.OwedChange).
+        change: *@import("infra").ReactionScopes,
+        /// The reactions in the queue of this scope, opened for the first of
+        /// them.
+        scope: @import("ce_reactions.zig").Scope,
+    };
+
+    /// A direct writer owes a reaction (HTML [CEReactions] step 3): its exit
+    /// takes it.
+    pub inline fn oweReaction(self: *DeferredTeardown, owing: Owing) void {
+        invariant.assert(!self.owed.reaction, @src());
+        self.reactions = owing;
+        self.owed.reaction = true;
     }
 
-    /// Whether the call under way opened a scope already (`oweReactions`): what else it owes is that one's.
-    pub fn owesReactions(self: *const DeferredTeardown) bool {
-        return self.owed.reactions;
-    }
-
-    /// What `oweReactions` left, once; null for nothing.
-    pub fn takeReactions(self: *DeferredTeardown) ?@import("ce_reactions.zig").Scope {
-        if (!self.owed.reactions) return null;
-        self.owed.reactions = false;
+    /// What `oweReaction` left, once; null for nothing.
+    pub inline fn takeReaction(self: *DeferredTeardown) ?Owing {
+        if (!self.owed.reaction) return null;
+        self.owed.reaction = false;
         return self.reactions;
     }
 
     /// `returnToScript` with something owed.
     noinline fn leaveOwing(self: *DeferredTeardown) void {
-        invariant.assert(!self.owed.reactions, @src());
+        invariant.assert(!self.owed.reaction, @src());
         if (self.algorithm_depth == 0) {
             self.runOwed();
         } else if (self.algorithm_depth == self.callback.depth) {

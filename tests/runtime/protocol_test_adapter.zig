@@ -842,6 +842,9 @@ pub fn beginNativeFrame(_: *Agent) usize {
     return 0;
 }
 pub fn endNativeFrame(_: *Agent, _: usize) void {}
+pub fn keepInNativeFrame(_: *Instance) bool {
+    return false;
+}
 /// No engine, no collector: nothing to keep.
 /// Nothing to record, so nothing can fail (engine.traceChildChecked).
 pub fn traceChildChecked(_: *Instance, _: *Instance, _: engine.TracedSlot) Error!void {}

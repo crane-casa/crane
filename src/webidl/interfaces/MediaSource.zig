@@ -383,6 +383,12 @@ pub const MediaSource = struct {
         return try MediaSourceImpl.call_addSourceBuffer(instance, @"type");
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onsourceopen = event_handlers.directSetter("onsourceopen", @hasDecl(MediaSourceImpl, "set_onsourceopen"));
+    pub const direct_set_onsourceended = event_handlers.directSetter("onsourceended", @hasDecl(MediaSourceImpl, "set_onsourceended"));
+    pub const direct_set_onsourceclose = event_handlers.directSetter("onsourceclose", @hasDecl(MediaSourceImpl, "set_onsourceclose"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onsourceopen", "set_onsourceended", "set_onsourceclose" };
 

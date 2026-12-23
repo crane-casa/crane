@@ -292,6 +292,10 @@ pub const PaymentResponse = struct {
         return try PaymentResponseImpl.call_retry(instance, errorFields);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onpayerdetailchange = event_handlers.directSetter("onpayerdetailchange", @hasDecl(PaymentResponseImpl, "set_onpayerdetailchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onpayerdetailchange"};
 

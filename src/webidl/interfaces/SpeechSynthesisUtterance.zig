@@ -375,6 +375,16 @@ pub const SpeechSynthesisUtterance = struct {
         try event_handlers.setValue(EventHandler, instance, "onboundary", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onstart = event_handlers.directSetter("onstart", @hasDecl(SpeechSynthesisUtteranceImpl, "set_onstart"));
+    pub const direct_set_onend = event_handlers.directSetter("onend", @hasDecl(SpeechSynthesisUtteranceImpl, "set_onend"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(SpeechSynthesisUtteranceImpl, "set_onerror"));
+    pub const direct_set_onpause = event_handlers.directSetter("onpause", @hasDecl(SpeechSynthesisUtteranceImpl, "set_onpause"));
+    pub const direct_set_onresume = event_handlers.directSetter("onresume", @hasDecl(SpeechSynthesisUtteranceImpl, "set_onresume"));
+    pub const direct_set_onmark = event_handlers.directSetter("onmark", @hasDecl(SpeechSynthesisUtteranceImpl, "set_onmark"));
+    pub const direct_set_onboundary = event_handlers.directSetter("onboundary", @hasDecl(SpeechSynthesisUtteranceImpl, "set_onboundary"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onstart", "set_onend", "set_onerror", "set_onpause", "set_onresume", "set_onmark", "set_onboundary" };
 

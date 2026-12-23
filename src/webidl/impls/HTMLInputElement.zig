@@ -26,7 +26,6 @@ const forms = @import("html").forms;
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
-const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const HTMLInputElement = interfaces.HTMLInputElement;
@@ -978,10 +977,10 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
             // Cancellation has already run legacyCanceledActivation instead.
             setUserValidity(instance, true) catch return;
             // 2. Fire input, bubbling and composed. 3. Fire change, bubbling.
-            fireEvent(instance, "input", .{ .bubbles = true, .composed = true }) catch |err| {
+            _ = dom.fire_event.fire(instance, "input", .{ .bubbles = true, .composed = true }) catch |err| {
                 log.warn("input event not fired: {}", .{err});
             };
-            fireEvent(instance, "change", .{ .bubbles = true }) catch |err| {
+            _ = dom.fire_event.fire(instance, "change", .{ .bubbles = true }) catch |err| {
                 log.warn("change event not fired: {}", .{err});
             };
         },
@@ -1008,20 +1007,6 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
     if (input_type != .button and form_associated.formOwner(instance) != null) return;
     // 4. Run the popover target attribute activation behavior.
     @import("html").popover.targetAttributeActivation(instance, dispatched_at);
-}
-
-/// DOM "fire an event" named `event_type` at the element: a trusted Event
-/// made in its realm, dispatched through dom.fire_event.
-fn fireEvent(instance: *runtime.Instance, comptime event_type: []const u8, init_dict: dictionaries.EventInit) !void {
-    const event = try interfaces.Event.call_constructor(
-        instance.ctx,
-        runtime.DOMString.initInterned(event_type),
-        webidl.Opt(dictionaries.EventInit).passed(init_dict),
-    );
-    // A listener can keep the event; only one nothing wrapped is freed here.
-    const generation = runtime.SlabAllocator.generationOf(event);
-    defer event.releaseIfUnwrapped(generation);
-    _ = try dom.fire_event.dispatchTrusted(instance, event);
 }
 
 /// An event's "user navigation involvement": "activation" when it is

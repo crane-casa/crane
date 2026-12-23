@@ -214,6 +214,10 @@ pub const MIDIAccess = struct {
         return try MIDIAccessImpl.get_sysexEnabled(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onstatechange = event_handlers.directSetter("onstatechange", @hasDecl(MIDIAccessImpl, "set_onstatechange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onstatechange"};
 

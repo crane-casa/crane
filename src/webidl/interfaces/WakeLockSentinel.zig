@@ -214,6 +214,10 @@ pub const WakeLockSentinel = struct {
         return try WakeLockSentinelImpl.call_release(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onrelease = event_handlers.directSetter("onrelease", @hasDecl(WakeLockSentinelImpl, "set_onrelease"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onrelease"};
 

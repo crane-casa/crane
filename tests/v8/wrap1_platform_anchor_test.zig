@@ -249,16 +249,18 @@ const non_node_names = [_][]const u8{ "made", "url", "event", "disguised", "toke
 /// holds the link's value.
 const non_node_wrappers_use_object_wrap = true;
 
-test "a non-node platform object's wrapper has no internal field, and the binding's read finds its instance" {
+test "a non-node platform object's wrapper has no internal field but for an edge, and the binding's read finds its instance" {
     const page = try Page.open();
     defer page.close();
     try page.run(objects);
 
     var wrong: usize = 0;
     for ([_][]const u8{ "doc", "div" } ++ non_node_names, 0..) |name, index| {
-        // A node's wrapper has had no field since the wrapper redesign's P4; every other wrapper since the link.
+        // A node's wrapper has had no field since the wrapper redesign's P4; every other wrapper since the link. An Event's
+        // has one again, for the wrapper of a target that is no node (dom.event_dispatch `target_slot`; GitHub #873).
         const is_node = index < 2;
-        const expected: c_int = if (is_node or non_node_wrappers_use_object_wrap) 0 else 1;
+        const is_event = std.mem.eql(u8, name, "made") or std.mem.eql(u8, name, "event");
+        const expected: c_int = if (is_event) 1 else if (is_node or non_node_wrappers_use_object_wrap) 0 else 1;
         var source: [64]u8 = undefined;
         const got = try page.evalOwned(try std.fmt.bufPrint(&source, "o.{s}", .{name}));
         defer got.release();
@@ -357,26 +359,30 @@ test "a kept holder of nodes costs one cppgc object, as a plain platform object 
     try testing.expectEqual(@as(usize, 0), wrong);
 }
 
-test "a kept non-node wrapper is a 16-byte object on V8's heap" {
-    // 12 B of header and the 4 B CppHeap pointer handle (Blink's wrapper: design 1.1); the internal field is 8
-    // more, 24 B. Kept in an array made at its full length before the first reading, so the difference between
-    // the readings is the wrappers alone.
+test "a kept non-node wrapper is a 16-byte object on V8's heap, and an Event's one of 24" {
+    // 12 B of header and the 4 B CppHeap pointer handle (Blink's wrapper: design 1.1); an internal field is 8
+    // more, which an Event has for its target (above). Kept in an array made at its full length before the first
+    // reading, so the difference between the readings is the wrappers alone.
     const page = try Page.open();
     defer page.close();
     const n = 20000;
-    var source: [200]u8 = undefined;
-    try page.run(try std.fmt.bufPrint(&source, "globalThis.keep = new Array({d}); for (let i = 0; i < 64; i++) void new Event('x'); 0", .{n}));
-    const before = page.heapUsed();
-    try page.run(try std.fmt.bufPrint(&source, "for (let i = 0; i < {d}; i++) keep[i] = new Event('x'); keep.length", .{n}));
-    const after = page.heapUsed();
-    const per = @as(f64, @floatFromInt(after -| before)) / @as(f64, n);
-    std.debug.print("a kept Event: {d:.1} B of V8 heap per wrapper ({d} -> {d})\n", .{ per, before, after });
-    if (non_node_wrappers_use_object_wrap) {
-        try testing.expect(per > 12.0 and per < 20.0);
-    } else {
-        try testing.expect(per > 20.0 and per < 28.0);
+    const kinds = [_]struct { make: []const u8, bytes: f64 }{
+        .{ .make = "new URLSearchParams('a=b')", .bytes = if (non_node_wrappers_use_object_wrap) 16 else 24 },
+        .{ .make = "new Event('x')", .bytes = 24 },
+    };
+    var wrong: usize = 0;
+    for (kinds) |kind| {
+        var source: [200]u8 = undefined;
+        try page.run(try std.fmt.bufPrint(&source, "globalThis.keep = new Array({d}); for (let i = 0; i < 64; i++) void {s}; 0", .{ n, kind.make }));
+        const before = page.heapUsed();
+        try page.run(try std.fmt.bufPrint(&source, "for (let i = 0; i < {d}; i++) keep[i] = {s}; keep.length", .{ n, kind.make }));
+        const after = page.heapUsed();
+        const per = @as(f64, @floatFromInt(after -| before)) / @as(f64, n);
+        std.debug.print("a kept {s}: {d:.1} B of V8 heap per wrapper ({d} -> {d})\n", .{ kind.make, per, before, after });
+        if (@abs(per - kind.bytes) > 4) wrong += 1;
+        try page.run("globalThis.keep = null; 0");
     }
-    try page.run("globalThis.keep = null; 0");
+    try testing.expectEqual(@as(usize, 0), wrong);
 }
 
 test "a wrapper whose realm ended answers a TypeError, through a proxy too" {
