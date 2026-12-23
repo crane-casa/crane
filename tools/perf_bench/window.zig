@@ -292,6 +292,19 @@ pub fn toolchainOf(build_info: []const u8) ?[]const u8 {
     return null;
 }
 
+/// The kind of machine that made the console, BUILD_INFO's
+/// `made_on=<host>:<machine>`: an x86-64 Linux release may be made on an arm64
+/// host of the pool, and then says so. A console that says nothing was made by
+/// the kind of host that it runs on.
+pub fn madeOn(build_info: []const u8) []const u8 {
+    var it = std.mem.tokenizeAny(u8, build_info, " \t\r\n,;");
+    while (it.next()) |tok| if (std.mem.startsWith(u8, tok, "made_on=")) {
+        const colon = std.mem.lastIndexOfScalar(u8, tok, ':') orelse continue;
+        if (!std.mem.eql(u8, tok[colon + 1 ..], "x86_64")) return tok["made_on=".len..];
+    };
+    return "";
+}
+
 /// Whether BUILD_INFO says the console was copied to `host`: a
 /// `copied_to=<host>` token, which `crane-pool.sh copy` appends after the
 /// copy's SHA256SUMS held on that host (the window checks them again).
@@ -675,6 +688,11 @@ pub fn pairProblem(arena: Allocator, tip: Console, base: Console, same_commit: b
     const bt = toolchainOf(base.build_info);
     if (tt != null and bt != null and !std.mem.eql(u8, tt.?, bt.?))
         return try std.fmt.allocPrint(arena, "the tip was built with toolchain {s} (on {s}) and the base with {s} (on {s}): two toolchains are two build environments, never one pair (two layouts)", .{ tt.?, hostOf(tip.build_info) orelse "?", bt.?, hostOf(base.build_info) orelse "?" });
+    // The compiler makes the same program on either kind of machine, and a
+    // pair does not rest on that: both sides come from one kind.
+    const tm, const bm = .{ madeOn(tip.build_info), madeOn(base.build_info) };
+    if ((tm.len == 0) != (bm.len == 0))
+        return try std.fmt.allocPrint(arena, "the tip was made on {s} and the base on {s}: a pair's consoles are made on one kind of machine", .{ if (tm.len == 0) "a host of the kind it runs on" else tm, if (bm.len == 0) "a host of the kind it runs on" else bm });
     if (hostOf(tip.build_info)) |th| if (hostOf(base.build_info)) |bh| if (!sameHost(th, bh) and (tt == null or bt == null))
         return try std.fmt.allocPrint(arena, "the tip was built on {s} and the base on {s}: a pair's consoles are built on one host, never two hosts (two layouts), unless both BUILD_INFOs name one toolchain= (the {s} names none)", .{ th, bh, if (tt == null and bt == null) "two" else if (tt == null) "tip" else "base" });
     // Two builds of one program ([ruling norepl1-1] Q8): the retired console
@@ -3373,6 +3391,30 @@ test "a pair's consoles from two hosts are one build environment when both name 
     var rebuilt = base;
     rebuilt.build_info = "host=chat toolchain=0123456789abcdef v8=15.7.112.43 commit=1111111aa";
     try testing.expectEqual(@as(?[]const u8, null), try pairProblem(a, rebuilt, base, true));
+}
+
+test "a pair's consoles are made on one kind of machine, whichever it is" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const own = "host=linux-1 toolchain=0123456789abcdef v8=15.7.112.43";
+    const named = own ++ " made_on=linux-1:x86_64 snapshot_on=linux-1";
+    const spark = own ++ " made_on=spark-1:aarch64 snapshot_on=linux-1";
+    const other_spark = own ++ " made_on=spark-2:aarch64 snapshot_on=linux-2";
+    const Pair = struct { tip: []const u8, base: []const u8, one_kind: bool };
+    for ([_]Pair{
+        .{ .tip = own, .base = own, .one_kind = true },
+        .{ .tip = named, .base = own, .one_kind = true },
+        .{ .tip = spark, .base = other_spark, .one_kind = true },
+        .{ .tip = spark, .base = own, .one_kind = false },
+        .{ .tip = named, .base = spark, .one_kind = false },
+    }) |pair| {
+        const tip: Console = .{ .dir = "/b/tip", .commit = "2222222bb", .binary_sha256 = "b", .optimize = "", .target_cpu = "", .v8 = "", .build_info = pair.tip };
+        const base: Console = .{ .dir = "/b/base", .commit = "1111111aa", .binary_sha256 = "a", .optimize = "", .target_cpu = "", .v8 = "", .build_info = pair.base };
+        const problem = try pairProblem(a, tip, base, false);
+        try testing.expectEqual(pair.one_kind, problem == null);
+        if (problem) |text| try testing.expect(std.mem.indexOf(u8, text, "made on spark-1:aarch64") != null or std.mem.indexOf(u8, text, "the base on spark-1:aarch64") != null);
+    }
 }
 
 // ---------------------------------------------------------------------------
