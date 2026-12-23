@@ -260,7 +260,7 @@ test "a list asked for again is the one of its kind, its root and its text, and 
         fn of(root: *runtime.Instance, comptime kind: dom.kept_lists.Kind, text: []const u8) ?*runtime.Instance {
             var kept: dom.CallText.Kept(64) = .of(text);
             defer kept = undefined;
-            const asked: dom.kept_lists.Asked = .{ .kind = kind, .root = dom.instance_bridge.getNodeBase(root).?, .name = .ofText(&kept.text) };
+            const asked: dom.kept_lists.Asked = .{ .kind = kind, .root = dom.instance_bridge.getNodeBase(root).?, .instance = root, .name = .ofText(&kept.text) };
             if (kind == .elements_by_name) return dom.node_lists.keptByName(&asked);
             return dom.live_collections.keptBy(dom.live_collections.nodeDocument(root).?, &asked);
         }
