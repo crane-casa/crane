@@ -666,11 +666,12 @@ pub const Pointer = struct {
 // Hit testing without layout
 // ============================================================================
 
-/// The element at the in-view centre point of `element` offset by
-/// (`x`, `y`) CSS pixels - which, with no layout, is `element` itself,
-/// except over an image with an image map: there the point is inside the
-/// image's box, and the first area of the map whose shape contains it is
-/// what the pointer is over (HTML 4.8.14 "image maps" processing model).
+/// The element that a pointer put on `element` is over, at its in-view
+/// centre point offset by (`x`, `y`) CSS pixels: `element` itself, whatever
+/// lies over it, except for a frame, whose page has something at that point,
+/// and for an image with an image map: there the point is inside the image's
+/// box, and the first area of the map whose shape contains it is what the
+/// pointer is over (HTML 4.8.14 "image maps" processing model).
 ///
 /// Stated deviation, for the box's size without layout: the image's
 /// declared size (getBoundingClientRect, which reads the inline style), else
@@ -678,7 +679,8 @@ pub const Pointer = struct {
 pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     // A navigable container's in-view centre is in its content navigable's
     // viewport, so the hit test goes on in that navigable's active document
-    // - where, with no layout, the element at any point is its root element
+    // - where the renderer says what is at the point (GitHub #525), and with
+    // no layout the element at any point is its root element
     // (the user's ruling of 2026-10-27 for the no-layout hit test; WebDriver
     // actions' viewport origin, src/webdriver/input.zig moveTarget). Browsers
     // deliver a click on an iframe inside the frame, which gets the user
@@ -687,6 +689,10 @@ pub fn hitTest(element: *Instance, x: f64, y: f64) *Instance {
     // cross-origin frame enters fullscreen; Firefox 160 does not).
     if (form_associated.isElementNamed(element, "iframe") or form_associated.isElementNamed(element, "frame") or form_associated.isElementNamed(element, "object")) {
         if (focus.contentDocumentOf(element)) |document| {
+            if (pointer_point.centreOf(element)) |centre| {
+                const at = centre.plus(.{ .x = x, .y = y }).minus(pointer_point.viewportOrigin(document));
+                if (pointer_point.elementAt(document, at)) |inner| return inner;
+            }
             if (interfaces.Document.get_documentElement(document) catch null) |root| return root;
         }
         return element;
@@ -1631,6 +1637,8 @@ fn touchMoved(point: *Pointer, modifiers: Modifiers) void {
     if (start == null or hit != start.?) point.not_a_tap = true;
     const target = pointerEventTarget(point, hit, modifiers, true);
     if (!isReachable(target)) return;
+    point.takeMovement();
+    defer point.movement = .{ 0, 0 };
     _ = firePointerEventOnly(target, "pointermove", point, modifiers, -1, 0, null);
 }
 
