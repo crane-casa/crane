@@ -9,8 +9,8 @@
 //! gather/broadcast loop for each document (dom.resize_observations, the
 //! hook this type installs), after the step's style update.
 //!
-//! Sizes come from the platform's layout (`platform.boxSize`: the border box's
-//! and the content box's). A platform that lays out nothing gives no box:
+//! Sizes come from the platform's layout (`platform.contentBox`: the content box
+//! and the border box's size). A platform that lays out nothing gives no box:
 //! every size is 0x0, as for an element that has none (display: none), so an
 //! observation is delivered once, when it starts (its last reported size
 //! begins at -1 x -1).
@@ -681,8 +681,8 @@ fn flatParentOf(node: *runtime.Instance) ?*runtime.Instance {
 
 /// The target's box as its document's renderer lays it out, or null when it
 /// has none.
-fn boxOf(target: *runtime.Instance) ?platform.BoxSize {
-    return @import("html").layout_reads.boxSize(target);
+fn boxOf(target: *runtime.Instance) ?platform.ContentBox {
+    return @import("html").layout_reads.contentBox(target);
 }
 
 /// Whether the target's writing mode is vertical: its inline axis is the
@@ -701,7 +701,7 @@ fn calculateBoxSize(target: *runtime.Instance, observed_box: Box) Size {
 }
 
 /// `calculateBoxSize` of `target`, whose box is `found`.
-fn sizeOf(found: ?platform.BoxSize, target: *runtime.Instance, observed_box: Box) Size {
+fn sizeOf(found: ?platform.ContentBox, target: *runtime.Instance, observed_box: Box) Size {
     const box = found orelse return .{};
     // A non-replaced inline element's sizes are empty (section 3.1; Blink's
     // ComputeZoomAdjustedBox measures only a LayoutBox, not a LayoutInline).
