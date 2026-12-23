@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../css/"><code>css/</code></a></li><li aria-current="page"><code>selectors/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">16.75</span><code>css/<wbr>selectors/</code></h1>
 <div class="figures" role="group" aria-label="css/selectors/">
-<p class="figures-main"><span class="fg-pass">5,877</span><span class="fg-of"> / 5,916</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>22</dd></div><div><dt>Timed out</dt><dd>8</dd></div><div><dt>Not run</dt><dd>9</dd></div><div><dt>Test files</dt><dd>260</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">5,880</span><span class="fg-of"> / 5,916</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>19</dd></div><div><dt>Timed out</dt><dd>8</dd></div><div><dt>Not run</dt><dd>9</dd></div><div><dt>Test files</dt><dd>260</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>4,906</b> / 5,910 WPT subtests passing on the same files, <span class="blk">21 blocking</span>, <span class="quiet">20 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of css/selectors/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">260 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="238 clean, 13 with failures, 0 blocking, 0 with no subtests, 0 not run, 9 exempt, of 260 files"><span class="m-clean" style="width:91.538%"></span><span class="m-partial" style="width:5.000%"></span><span class="m-exempt" style="width:3.462%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>238</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>13</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>9</dd></div></dl>
+<div class="meter" role="img" aria-label="238 clean, 14 with failures, 0 blocking, 0 with no subtests, 0 not run, 8 exempt, of 260 files"><span class="m-clean" style="width:91.538%"></span><span class="m-partial" style="width:5.385%"></span><span class="m-exempt" style="width:3.077%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>238</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>14</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>8</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -1590,10 +1590,10 @@
 </div>
 </div>
 </details>
-<details class="tf" id="user-action-pseudo-top-layer.html" data-gate="exempt" data-pass="0" data-of="4" data-failed="4" data-ref-pass="4" data-ref-of="4"><summary><span class="tf-name"><code>user-<wbr>action-<wbr>pseudo-<wbr>top-<wbr>layer.<wbr>html</code></span><span class="tf-n"><b>0</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>4</b> / 4</span><span class="tf-fail"><span class="fail">4</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="user-action-pseudo-top-layer.html" data-gate="partial" data-pass="3" data-of="4" data-failed="1" data-ref-pass="4" data-ref-of="4"><summary><span class="tf-name"><code>user-<wbr>action-<wbr>pseudo-<wbr>top-<wbr>layer.<wbr>html</code></span><span class="tf-n"><b>3</b> / 4<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>4</b> / 4</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-clean">Clean</span> <b>4</b> / 4 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/css/selectors/user-action-pseudo-top-layer.html"><code>css/<wbr>selectors/<wbr>user-<wbr>action-<wbr>pseudo-<wbr>top-<wbr>layer.<wbr>html</code></a></dd></div>
 </dl>
@@ -1603,11 +1603,9 @@
 </div>
 <div class="run">
 <ol class="subtests">
-<li class="sub s-fail" id="s-e009fa9793f0"><details><summary><span class="mark">FAIL</span><span class="sub-name">User action pseudo-classes on dialog (modal)</span></summary><pre class="msg">assert_true: button has :hover expected true got false</pre></details><a class="self" href="#s-e009fa9793f0" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-2ae30bbb4742"><details><summary><span class="mark">FAIL</span><span class="sub-name">User action pseudo-classes on dialog (non-modal)</span></summary><pre class="msg">assert_true: button has :hover expected true got false</pre></details><a class="self" href="#s-2ae30bbb4742" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-a7d76fad9b69"><details><summary><span class="mark">FAIL</span><span class="sub-name">User action pseudo-classes on popover (popover)</span></summary><pre class="msg">assert_true: button has :hover expected true got false</pre></details><a class="self" href="#s-a7d76fad9b69" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-fail" id="s-4783ec8a9b1e"><details><summary><span class="mark">FAIL</span><span class="sub-name">User action pseudo-classes on customizable-select (open)</span></summary><pre class="msg">assert_true: button has :hover expected true got false</pre></details><a class="self" href="#s-4783ec8a9b1e" aria-label="Link to this subtest">&para;</a></li>
+<li class="sub s-fail" id="s-4783ec8a9b1e"><details><summary><span class="mark">FAIL</span><span class="sub-name">User action pseudo-classes on customizable-select (open)</span></summary><pre class="msg">assert_false: container should not have :hover for top layer elements expected false got true</pre></details><a class="self" href="#s-4783ec8a9b1e" aria-label="Link to this subtest">&para;</a></li>
 </ol>
+<details class="passing"><summary>3 passing subtests</summary><ol class="pass-list"><li>User action pseudo-classes on dialog (modal)</li><li>User action pseudo-classes on dialog (non-modal)</li><li>User action pseudo-classes on popover (popover)</li></ol></details>
 </div>
 </div>
 </details>

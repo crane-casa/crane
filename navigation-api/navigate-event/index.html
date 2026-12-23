@@ -21,8 +21,8 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="../../">Crane WPT results</a></li><li><a href="../../navigation-api/"><code>navigation-<wbr>api/</code></a></li><li aria-current="page"><code>navigate-<wbr>event/</code></li></ol></nav>
 <h1 class="page-title"><span class="secno">40.3</span><code>navigation-<wbr>api/<wbr>navigate-<wbr>event/</code></h1>
 <div class="figures" role="group" aria-label="navigation-api/navigate-event/">
-<p class="figures-main"><span class="fg-pass">150</span><span class="fg-of"> / 154</span> <span class="fg-label">WPT subtests passing</span></p>
-<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>2</dd></div><div><dt>Timed out</dt><dd>2</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>142</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
+<p class="figures-main"><span class="fg-pass">151</span><span class="fg-of"> / 154</span> <span class="fg-label">WPT subtests passing</span></p>
+<dl class="figures-counts"><div class="fail"><dt>Failed</dt><dd>2</dd></div><div><dt>Timed out</dt><dd>1</dd></div><div><dt>Not run</dt><dd>0</dd></div><div><dt>Test files</dt><dd>142</dd></div><div><dt>Blocking files</dt><dd>0</dd></div></dl>
 </div>
 <p class="figures-ref"><span class="ref-name">Chrome</span> <b>145</b> / 153 WPT subtests passing on the same files, <span class="blk">5 blocking</span>, <span class="quiet">3 without a result</span></p>
 </header>
@@ -30,8 +30,8 @@
 <aside class="box conf" aria-label="Conformance of navigation-api/navigate-event/">
 <div class="box-head"><h3 class="box-title">Conformance</h3><span class="box-sub">142 files</span></div>
 <div class="conf-body">
-<div class="meter" role="img" aria-label="139 clean, 0 with failures, 0 blocking, 0 with no subtests, 0 not run, 3 exempt, of 142 files"><span class="m-clean" style="width:97.887%"></span><span class="m-exempt" style="width:2.113%"></span></div>
-<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>139</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>0</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>3</dd></div></dl>
+<div class="meter" role="img" aria-label="139 clean, 1 with failures, 0 blocking, 0 with no subtests, 0 not run, 2 exempt, of 142 files"><span class="m-clean" style="width:97.887%"></span><span class="m-partial" style="width:0.704%"></span><span class="m-exempt" style="width:1.408%"></span></div>
+<dl><div><dt><span class="key key-clean"></span>Clean</dt><dd>139</dd></div><div><dt><span class="key key-partial"></span>With failures</dt><dd>1</dd></div><div><dt><span class="key key-blocking"></span>Blocking</dt><dd>0</dd></div><div><dt><span class="key key-exempt"></span>Exempt</dt><dd>2</dd></div></dl>
 </div>
 </aside>
 <div class="box tests">
@@ -177,10 +177,10 @@
 </div>
 </div>
 </details>
-<details class="tf" id="intercept-cross-origin-focus-without-user-activation.html" data-gate="exempt" data-pass="0" data-of="2" data-failed="1" data-ref-pass="1" data-ref-of="2"><summary><span class="tf-name"><code>intercept-<wbr>cross-<wbr>origin-<wbr>focus-<wbr>without-<wbr>user-<wbr>activation.<wbr>html</code></span><span class="tf-n"><b>0</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-exempt">Exempt</span></span></summary>
+<details class="tf" id="intercept-cross-origin-focus-without-user-activation.html" data-gate="partial" data-pass="1" data-of="2" data-failed="1" data-ref-pass="1" data-ref-of="2"><summary><span class="tf-name"><code>intercept-<wbr>cross-<wbr>origin-<wbr>focus-<wbr>without-<wbr>user-<wbr>activation.<wbr>html</code></span><span class="tf-n"><b>1</b> / 2<span class="tf-lbl"> passing</span></span><span class="tf-ref"><span class="tf-lbl">Chrome </span><b>1</b> / 2</span><span class="tf-fail"><span class="fail">1</span><span class="tf-lbl"> failed</span></span><span class="tf-gate"><span class="gate gate-partial">With failures</span></span></summary>
 <div class="tf-body">
 <dl class="file-meta">
-<div><dt>Standing</dt><dd><span class="gate gate-exempt">Exempt</span> <span class="quiet">runner status <code>TIMEOUT</code></span></dd></div>
+<div><dt>Standing</dt><dd><span class="gate gate-partial">With failures</span> <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Chrome</dt><dd><span class="gate gate-partial">With failures</span> <b>1</b> / 2 WPT subtests passing <span class="quiet">runner status <code>OK</code></span></dd></div>
 <div><dt>Test source</dt><dd><a href="https://github.com/web-platform-tests/wpt/blob/2358bd48357992d5f3f9d6aaa2040aa018aaa093/navigation-api/navigate-event/intercept-cross-origin-focus-without-user-activation.html"><code>navigation-<wbr>api/<wbr>navigate-<wbr>event/<wbr>intercept-<wbr>cross-<wbr>origin-<wbr>focus-<wbr>without-<wbr>user-<wbr>activation.<wbr>html</code></a></dd></div>
 </dl>
@@ -189,11 +189,10 @@
 <dl class="evidence"><div><dt>Crane matches</dt><dd>Chrome, Firefox</dd></div><div><dt>Needs a renderer</dt><dd>Navigation API intercept() focus reset should work if navigation was user-initiated &mdash; test_driver.click(iframe) clicks the frame&#39;s centre, where an absolutely positioned &lt;a href=&quot;#nav&quot;&gt; (inset: 0) covers its viewport; finding it there is a hit test on laid-out content, and with no renderer the click lands on the frame&#39;s document root, so the navigation the subtest waits for never starts</dd></div><div><dt>Chrome</dt><dd>wpt.fyi run 4786307730243584: 1/2 (Chrome 157, 2358bd4835)</dd></div><div><dt>Firefox</dt><dd>wpt.fyi run 4877168468033536: 1/2 (Firefox 160, 2358bd4835)</dd></div><div><dt>Safari</dt><dd>wpt.fyi run 6479119966273536: 1/2 (Safari 27.2, 2358bd4835; passes subtest 1, fails subtest 2)</dd></div><div><dt>Revisit</dt><dd>when Chrome or Firefox changes its result on a newer aligned wpt.fyi run, or a renderer answers hit tests, or Crane&#39;s result moves</dd></div></dl>
 </div>
 <div class="run">
-<h3 class="run-head"><code>/navigation-api/navigate-event/intercept-cross-origin-focus-without-user-activation.html</code> <span class="gate g-block">TIMEOUT</span> <span class="fcount"><b>0</b> / 2</span></h3>
 <ol class="subtests">
 <li class="sub s-fail" id="s-9fefcb092fa3"><details><summary><span class="mark">FAIL</span><span class="sub-name">Navigation API intercept() focus reset shouldn&#39;t bypass focus-without-user-activation permissions policy</span></summary><pre class="msg">assert_equals: Top-level document should not lose focus to the cross-origin iframe without user interaction. expected Element node &lt;input type=&quot;text&quot; id=&quot;input&quot;&gt;&lt;/input&gt; but got Element node &lt;iframe allow=&quot;focus-without-user-activation &#39;none&#39;&quot; src=...</pre></details><a class="self" href="#s-9fefcb092fa3" aria-label="Link to this subtest">&para;</a></li>
-<li class="sub s-timeout" id="s-8c175751b4c4"><details><summary><span class="mark">TIMEOUT</span><span class="sub-name">Navigation API intercept() focus reset should work if navigation was user-initiated</span></summary><pre class="msg">Test timed out</pre></details><a class="self" href="#s-8c175751b4c4" aria-label="Link to this subtest">&para;</a></li>
 </ol>
+<details class="passing"><summary>1 passing subtest</summary><ol class="pass-list"><li>Navigation API intercept() focus reset should work if navigation was user-initiated</li></ol></details>
 </div>
 </div>
 </details>
