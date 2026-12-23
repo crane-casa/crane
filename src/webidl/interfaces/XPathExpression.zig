@@ -109,7 +109,7 @@ pub const XPathExpression = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XPathExpressionImpl, "init") and @hasDecl(XPathExpressionImpl, "initOwn")) @compileError("XPathExpressionImpl defines both init and initOwn");
         if (comptime @hasDecl(XPathExpressionImpl, "init")) return XPathExpressionImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XPathExpressionImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

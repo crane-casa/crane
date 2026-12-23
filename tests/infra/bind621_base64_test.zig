@@ -54,12 +54,14 @@ test "over generated texts the bytes are those of the standard's steps, and so i
     const r = random.random();
     var expected: std.ArrayList(u8) = .empty;
     defer expected.deinit(A);
-    var text: [64]u8 = undefined;
+    var text: [300]u8 = undefined;
     var decoded_texts: usize = 0;
+    var long_ones: usize = 0;
     for (0..60_000) |round| {
-        const length = r.uintAtMost(usize, text.len);
+        // One in four is longer than what is decoded at a time, and most of those have nothing else within.
+        const length = r.uintAtMost(usize, if (round % 4 == 0) text.len else 64);
         // Characters of the alphabet, with now and then whitespace, a "=" or any byte; and one or two "=" at the end of most.
-        for (text[0..length]) |*byte| byte.* = switch (r.uintLessThan(u8, if (round % 3 == 0) 20 else 200)) {
+        for (text[0..length]) |*byte| byte.* = switch (r.uintLessThan(u32, if (round % 4 == 0) 2_000 else if (round % 3 == 0) 20 else 200)) {
             0 => " \t\n\x0c\r"[r.uintLessThan(usize, 5)],
             1 => if (round % 2 == 0) '=' else 'A',
             2 => if (round % 5 == 0) r.int(u8) else '/',
@@ -76,12 +78,13 @@ test "over generated texts the bytes are those of the standard's steps, and so i
             try testing.expect(!fails);
             try testing.expectEqualSlices(u8, expected.items, decoded);
             decoded_texts += 1;
+            long_ones += @intFromBool(decoded.len > 48);
         } else |err| {
             try testing.expectEqual(error.InvalidBase64, err);
             try testing.expect(fails);
         }
     }
-    try testing.expect(decoded_texts > 10_000);
+    try testing.expect(decoded_texts > 10_000 and long_ones > 2_000);
 }
 
 test "bytes of every length are encoded as RFC 4648 has it, and decoded again" {

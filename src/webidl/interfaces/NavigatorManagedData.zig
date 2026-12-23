@@ -236,6 +236,10 @@ pub const NavigatorManagedData = struct {
         return try NavigatorManagedDataImpl.call_getSerialNumber(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onmanagedconfigurationchange = event_handlers.directSetter("onmanagedconfigurationchange", @hasDecl(NavigatorManagedDataImpl, "set_onmanagedconfigurationchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onmanagedconfigurationchange"};
 

@@ -168,7 +168,7 @@ pub const XRWebGLBinding = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRWebGLBindingImpl, "init") and @hasDecl(XRWebGLBindingImpl, "initOwn")) @compileError("XRWebGLBindingImpl defines both init and initOwn");
         if (comptime @hasDecl(XRWebGLBindingImpl, "init")) return XRWebGLBindingImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRWebGLBindingImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -116,7 +116,7 @@ pub const GPUDeviceLostInfo = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUDeviceLostInfoImpl, "init") and @hasDecl(GPUDeviceLostInfoImpl, "initOwn")) @compileError("GPUDeviceLostInfoImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUDeviceLostInfoImpl, "init")) return GPUDeviceLostInfoImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUDeviceLostInfoImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

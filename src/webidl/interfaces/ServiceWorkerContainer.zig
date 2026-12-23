@@ -280,6 +280,12 @@ pub const ServiceWorkerContainer = struct {
         return try ServiceWorkerContainerImpl.call_register(instance, scriptURL, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_oncontrollerchange = event_handlers.directSetter("oncontrollerchange", @hasDecl(ServiceWorkerContainerImpl, "set_oncontrollerchange"));
+    pub const direct_set_onmessage = event_handlers.directSetter("onmessage", @hasDecl(ServiceWorkerContainerImpl, "set_onmessage"));
+    pub const direct_set_onmessageerror = event_handlers.directSetter("onmessageerror", @hasDecl(ServiceWorkerContainerImpl, "set_onmessageerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_oncontrollerchange", "set_onmessage", "set_onmessageerror" };
 

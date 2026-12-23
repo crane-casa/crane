@@ -28,7 +28,9 @@ test "the MCP server's click on a link with a script for its address goes to the
     const from = std.mem.lastIndexOf(u8, r.text[0..line], "uid=").? + "uid=".len;
     const uid = r.text[from..][0..std.mem.indexOfScalar(u8, r.text[from..], ' ').?];
     r = try h.tool("click", try std.fmt.allocPrint(a, "{{\"pageId\":1,\"uid\":\"{s}\"}}", .{uid}));
-    try testing.expectEqualStrings("Successfully clicked on the element", r.text);
+    // It goes on with "Page navigated to ..." when the page came while it waited.
+    try testing.expect(!r.is_error);
+    try testing.expect(std.mem.startsWith(u8, r.text, "Successfully clicked on the element"));
     r = try h.tool("wait_for", "{\"pageId\":1,\"text\":[\"next\"],\"timeout\":5000}");
     r = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => location.pathname\"}");
     try testing.expectEqualStrings("Script ran on page and returned:\n```json\n\"/next\"\n```", r.text);

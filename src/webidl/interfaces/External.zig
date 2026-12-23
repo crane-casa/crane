@@ -110,7 +110,7 @@ pub const External = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ExternalImpl, "init") and @hasDecl(ExternalImpl, "initOwn")) @compileError("ExternalImpl defines both init and initOwn");
         if (comptime @hasDecl(ExternalImpl, "init")) return ExternalImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ExternalImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

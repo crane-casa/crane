@@ -211,6 +211,10 @@ pub const SharedWorker = struct {
     pub const get_onerror = mixins.AbstractWorker.get_onerror;
     pub const set_onerror = mixins.AbstractWorker.set_onerror;
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onerror = mixins.AbstractWorker.direct_set_onerror;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onerror"};
 

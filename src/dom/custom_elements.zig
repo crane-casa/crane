@@ -8,6 +8,9 @@ pub const ValidationState = enum { inapplicable, valid, invalid };
 const core = @import("html_core");
 const node_holds = @import("node_holds.zig");
 const instance_bridge = @import("instance_bridge.zig");
+const attribute_values = @import("attribute_values.zig");
+const NodeBase = @import("node_base.zig").NodeBase;
+const infra = @import("infra");
 const invariant = @import("invariant");
 const Hook = @import("hook.zig").Hook;
 
@@ -70,6 +73,10 @@ pub const Waiting = struct {
     /// Set by `begin`: what only holds an agent's state - html_core's own tests, with no engine - names no tracer.
     root: runtime.gc.StackRoot = undefined,
     queue: ?*runtime.gc.DeferredTeardown = null,
+    /// What a direct writer owes, from its change to its exit, between which nothing collects (`OwedChange`).
+    owed: ?OwedChange = null,
+    /// The changes whose reactions are being invoked, the innermost first, each a stack root of its own.
+    invoking: ?*OwedChange.Kept = null,
 
     /// An agent with no queue (an engine-less test's) has no collector to ask.
     pub fn begin(self: *Waiting, element: *runtime.Instance) void {
@@ -84,6 +91,15 @@ pub const Waiting = struct {
         const queue = self.queue orelse return;
         queue.removeStackRoot(&self.root);
         self.queue = null;
+    }
+
+    /// `realm` ends, and what is of it goes, under a callback of its own that took its page away too (AgentState.clearRealm).
+    pub fn clearRealm(self: *Waiting, realm: runtime.Context) void {
+        var current = self.invoking;
+        while (current) |kept| : (current = kept.outer) {
+            const change = kept.change orelse continue;
+            if (change.node.instance().ctx == realm) kept.change = null;
+        }
     }
 
     /// In a collection's atomic pause: read-only, no allocation, no lock.
@@ -102,6 +118,79 @@ pub const Waiting = struct {
         reaction.definition.trace(tracer);
     }
 };
+
+/// An attribute's change that a direct writer made of a custom element whose definition observes it, and so the reaction it
+/// owes the element: the writer's exit invokes it (`oweReaction`), once nothing of the write is on the stack and before the
+/// call returns to script. It takes no place in the element's reaction queue, which is empty (`owesAtOnce`), and no copy of
+/// the texts. The queue, the copies and what kept both were 2,000 of the 5,600 instructions of a change of an observed
+/// attribute (GitHub #880).
+///
+/// Blink has no copy to make either: the queue of its CustomElementReactionStack holds a CustomElementReaction with three
+/// AtomicStrings (core/html/custom/custom_element_reaction.h), and WebKit's a CustomElementReactionQueueItem with an
+/// AttributeChangedPayload (dom/CustomElementReactionQueue.cpp); both queue it, and invoke the queue when the scope ends.
+pub const OwedChange = struct {
+    node: *NodeBase,
+    /// BORROWED from the element, which has it for as long as it lives.
+    definition: *Definition,
+    /// The definition's own text of the attribute's local name.
+    local_name: []const u8,
+    browser: *runtime.BrowserScope,
+    /// The change's own reference to each, `no_value` for null.
+    old_value: attribute_values.ValueId,
+    new_value: attribute_values.ValueId,
+
+    const no_value = attribute_values.ValueId.none;
+
+    pub fn oldValue(self: *const OwedChange) ?[]const u8 {
+        return self.textOf(self.old_value);
+    }
+
+    pub fn newValue(self: *const OwedChange) ?[]const u8 {
+        return self.textOf(self.new_value);
+    }
+
+    fn textOf(self: *const OwedChange, value: attribute_values.ValueId) ?[]const u8 {
+        return if (value == no_value) null else attribute_values.bytesIn(attribute_values.tableOf(self.browser), value);
+    }
+
+    pub fn release(self: *const OwedChange) void {
+        inline for (.{ self.old_value, self.new_value }) |value| if (value != no_value) attribute_values.release(self.browser, value);
+    }
+
+    /// What a collection keeps while the reaction is invoked, as `Waiting` for one in a queue: the element's wrapper and the
+    /// definition's functions, by a stack root in the frame of the writer's exit, which script may enter again.
+    pub const Kept = struct {
+        root: runtime.gc.StackRoot = .{ .trace = trace },
+        /// Null once the element's realm ended (`Waiting.clearRealm`).
+        change: ?*const OwedChange,
+        outer: ?*Kept = null,
+
+        pub fn begin(self: *Kept, waiting: *Waiting, queue: *runtime.gc.DeferredTeardown) void {
+            self.outer = waiting.invoking;
+            waiting.invoking = self;
+            queue.pushStackRoot(&self.root);
+        }
+
+        pub fn end(self: *Kept, waiting: *Waiting, queue: *runtime.gc.DeferredTeardown) void {
+            queue.removeStackRoot(&self.root);
+            waiting.invoking = self.outer;
+        }
+
+        /// In a collection's atomic pause: read-only, no allocation, no lock.
+        fn trace(root: *runtime.gc.StackRoot, tracer: *engine.Tracer) void {
+            const self: *Kept = @fieldParentPtr("root", root);
+            const change = self.change orelse return;
+            @import("wrapper_tracing.zig").traceHeld(change.node, tracer);
+            change.definition.trace(tracer);
+        }
+    };
+};
+
+/// The state whose stack has the scopes `scopes` (runtime.ContextData.reaction_scopes).
+pub fn stateOfScopes(scopes: *infra.ReactionScopes) *AgentState {
+    const queues: *@FieldType(AgentState, "queues") = @alignCast(@fieldParentPtr("scopes", scopes));
+    return @alignCast(@fieldParentPtr("queues", queues));
+}
 
 /// An element an upgrade constructs, held for script across the construction:
 /// refcount design 2.4's GCReachableRef in shadow mode (lane refcount5, step
@@ -574,13 +663,36 @@ pub fn enqueueCallback(element: *runtime.Instance, kind: CallbackType, args: Cal
     (implementation.read().owner orelse return).enqueue_callback(element, kind, args);
 }
 
-/// `enqueueCallback` for a change that a direct writer made (runtime.gc.DeferredTeardown.oweReactions): the writer runs no
-/// script and opened no [CEReactions] scope, so one is opened for the reaction here, and the writer's exit pops it. One call of
-/// a writer makes one change, so there is no scope of its already.
+/// Whether a change of an attribute that a direct writer is about to make of `element` may owe its reaction (`oweReaction`):
+/// there is a stack for it, and none of the element's own reactions waits, which would be invoked before it.
+pub inline fn owesAtOnce(element: *runtime.Instance) bool {
+    const scopes = element.ctx.reaction_scopes orelse return false;
+    return !scopes.has_records or !stateOfScopes(scopes).waitsFor(element);
+}
+
+/// `enqueueCallback` for a change that a direct writer made of an element that `owesAtOnce`: the writer runs no script and
+/// opened no [CEReactions] scope, and its exit invokes the reaction (runtime.gc.DeferredTeardown.oweReaction). One call of a
+/// writer makes one change.
+pub inline fn oweReaction(change: OwedChange) void {
+    const element = change.node.instance();
+    // Asked for by the writer, before its first store.
+    const queue = @import("refcount_teardown.zig").queueOf(element) orelse invariant.fail(@src(), "a direct writer's agent has its teardown queue");
+    const scopes = element.ctx.reaction_scopes orelse invariant.fail(@src(), "a change that owes its reaction has a stack for it");
+    const waiting = &stateOfScopes(scopes).waiting;
+    invariant.assert(waiting.owed == null, @src());
+    inline for (.{ change.old_value, change.new_value }) |value| if (value != OwedChange.no_value) attribute_values.retain(change.browser, value);
+    waiting.owed = change;
+    queue.oweReaction(.{ .change = scopes });
+}
+
+/// `enqueueCallback` for a change of the tree that a direct writer made: a [CEReactions] scope is opened for its first reaction
+/// here, and the writer's exit pops it (runtime.gc.DeferredTeardown.Owing). What else the call owes goes into the same one:
+/// several elements come or go in one call, and one that leaves its place for another is told of both.
 pub fn oweCallback(element: *runtime.Instance, kind: CallbackType, args: CallbackArgs) void {
     // Asked for by the writer, before its first store.
     const queue = @import("refcount_teardown.zig").queueOf(element) orelse invariant.fail(@src(), "a direct writer's agent has its teardown queue");
+    if (queue.owed.reaction) return enqueueCallback(element, kind, args);
     const scope = runtime.CEReactions.begin(element);
     enqueueCallback(element, kind, args);
-    queue.oweReactions(scope);
+    queue.oweReaction(.{ .scope = scope });
 }

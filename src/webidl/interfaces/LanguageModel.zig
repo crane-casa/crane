@@ -357,6 +357,11 @@ pub const LanguageModel = struct {
         return try LanguageModelImpl.call_measureContextUsage(instance, input, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_oncontextoverflow = event_handlers.directSetter("oncontextoverflow", @hasDecl(LanguageModelImpl, "set_oncontextoverflow"));
+    pub const direct_set_onquotaoverflow = event_handlers.directSetter("onquotaoverflow", @hasDecl(LanguageModelImpl, "set_onquotaoverflow"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_oncontextoverflow", "set_onquotaoverflow" };
 

@@ -675,6 +675,19 @@ pub const XRSession = struct {
         return try XRSessionImpl.call_end(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onend = event_handlers.directSetter("onend", @hasDecl(XRSessionImpl, "set_onend"));
+    pub const direct_set_oninputsourceschange = event_handlers.directSetter("oninputsourceschange", @hasDecl(XRSessionImpl, "set_oninputsourceschange"));
+    pub const direct_set_onselect = event_handlers.directSetter("onselect", @hasDecl(XRSessionImpl, "set_onselect"));
+    pub const direct_set_onselectstart = event_handlers.directSetter("onselectstart", @hasDecl(XRSessionImpl, "set_onselectstart"));
+    pub const direct_set_onselectend = event_handlers.directSetter("onselectend", @hasDecl(XRSessionImpl, "set_onselectend"));
+    pub const direct_set_onsqueeze = event_handlers.directSetter("onsqueeze", @hasDecl(XRSessionImpl, "set_onsqueeze"));
+    pub const direct_set_onsqueezestart = event_handlers.directSetter("onsqueezestart", @hasDecl(XRSessionImpl, "set_onsqueezestart"));
+    pub const direct_set_onsqueezeend = event_handlers.directSetter("onsqueezeend", @hasDecl(XRSessionImpl, "set_onsqueezeend"));
+    pub const direct_set_onvisibilitychange = event_handlers.directSetter("onvisibilitychange", @hasDecl(XRSessionImpl, "set_onvisibilitychange"));
+    pub const direct_set_onframeratechange = event_handlers.directSetter("onframeratechange", @hasDecl(XRSessionImpl, "set_onframeratechange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onend", "set_oninputsourceschange", "set_onselect", "set_onselectstart", "set_onselectend", "set_onsqueeze", "set_onsqueezestart", "set_onsqueezeend", "set_onvisibilitychange", "set_onframeratechange" };
 

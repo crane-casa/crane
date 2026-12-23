@@ -41,8 +41,6 @@ const instance_bridge = @import("instance_bridge.zig");
 const tree_helpers = @import("tree_helpers.zig");
 const refcount = @import("refcount.zig");
 const fire_event = @import("fire_event.zig");
-const webidl = @import("webidl");
-const dictionaries = @import("dictionaries");
 const NodeBase = @import("node_base.zig").NodeBase;
 const csp = @import("csp");
 
@@ -1185,16 +1183,7 @@ pub fn containerLoadEventSteps(container: *runtime.Instance, integration: *IFram
 /// DOM "fire an event" named `event_type` at `target`: an Event made in its
 /// relevant realm, not bubbling, not cancelable, trusted.
 pub fn fireSimpleEvent(target: *runtime.Instance, event_type: []const u8) void {
-    const event = interfaces.Event.call_constructor(
-        target.ctx,
-        runtime.DOMString.initInterned(event_type),
-        webidl.Opt(dictionaries.EventInit).passed(.{ .bubbles = false, .cancelable = false, .composed = false }),
-    ) catch return;
-    // Not `defer deinit`: a listener can keep the event, and its wrapper
-    // then owns it.
-    const generation = runtime.SlabAllocator.generationOf(event);
-    defer event.releaseIfUnwrapped(generation);
-    _ = fire_event.dispatchTrusted(target, event) catch {};
+    _ = fire_event.fire(target, event_type, .{}) catch {};
 }
 
 /// Parse a serialized origin ("http://host:port", "null") into an Origin:

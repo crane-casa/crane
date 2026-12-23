@@ -116,6 +116,9 @@ pub const DocumentRareData = struct {
     /// generation): held counted by the document until its teardown.
     template_owner_document: ?*runtime.Instance = null,
     template_owner_generation: u64 = 0,
+    /// ... and of that inert document, the one that made it: a weak link, for it may be gone first
+    /// (dom.prepared_elements.keeperOf).
+    made_for_templates_of: ?same_object.Link = null,
 
     /// The HTML parser's form element pointer associations that differ from
     /// the tree's (a misnested or foster-parented control), kept until

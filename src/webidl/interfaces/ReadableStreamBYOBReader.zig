@@ -126,7 +126,7 @@ pub const ReadableStreamBYOBReader = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ReadableStreamBYOBReaderImpl, "init") and @hasDecl(ReadableStreamBYOBReaderImpl, "initOwn")) @compileError("ReadableStreamBYOBReaderImpl defines both init and initOwn");
         if (comptime @hasDecl(ReadableStreamBYOBReaderImpl, "init")) return ReadableStreamBYOBReaderImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ReadableStreamBYOBReaderImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

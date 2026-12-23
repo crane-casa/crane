@@ -142,7 +142,7 @@ pub const GeolocationCoordinates = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GeolocationCoordinatesImpl, "init") and @hasDecl(GeolocationCoordinatesImpl, "initOwn")) @compileError("GeolocationCoordinatesImpl defines both init and initOwn");
         if (comptime @hasDecl(GeolocationCoordinatesImpl, "init")) return GeolocationCoordinatesImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GeolocationCoordinatesImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

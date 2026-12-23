@@ -226,6 +226,10 @@ pub const VirtualKeyboard = struct {
         return try VirtualKeyboardImpl.call_hide(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_ongeometrychange = event_handlers.directSetter("ongeometrychange", @hasDecl(VirtualKeyboardImpl, "set_ongeometrychange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_ongeometrychange"};
 

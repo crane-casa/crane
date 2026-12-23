@@ -131,7 +131,7 @@ pub const NDEFRecord = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(NDEFRecordImpl, "init") and @hasDecl(NDEFRecordImpl, "initOwn")) @compileError("NDEFRecordImpl defines both init and initOwn");
         if (comptime @hasDecl(NDEFRecordImpl, "init")) return NDEFRecordImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(NDEFRecordImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -68,8 +68,10 @@ test "an address that the user has given is not lost to a reload that the page a
     defer f.stop();
     try f.navigate("/a");
     // A command would wait for the navigation; what the page asks for once it
-    // has heard of the navigation does not.
-    _ = try f.evaluate("onbeforeunload = () => { setTimeout(() => { location.reload(); history.go(0); navigation.reload().committed.catch(() => {}); fetch('/asked') }) }, ''");
+    // has heard of the navigation does not. The fetch that says so is one that
+    // the navigation leaves alone: it aborts the page's others in a task of its
+    // own (navigate step 24.3), which comes before the timer or after it.
+    _ = try f.evaluate("onbeforeunload = () => { setTimeout(() => { location.reload(); history.go(0); navigation.reload().committed.catch(() => {}); fetch('/asked', { keepalive: true }) }) }, ''");
     _ = try asked(&f);
     f.site.hold("/b");
     const command = try f.rec.send("Page.navigate", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"url\":\"{s}/b\"}}", .{f.origin}), f.session);

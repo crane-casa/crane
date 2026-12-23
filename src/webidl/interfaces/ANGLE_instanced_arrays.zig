@@ -138,7 +138,7 @@ pub const ANGLE_instanced_arrays = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ANGLE_instanced_arraysImpl, "init") and @hasDecl(ANGLE_instanced_arraysImpl, "initOwn")) @compileError("ANGLE_instanced_arraysImpl defines both init and initOwn");
         if (comptime @hasDecl(ANGLE_instanced_arraysImpl, "init")) return ANGLE_instanced_arraysImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ANGLE_instanced_arraysImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

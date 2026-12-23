@@ -114,7 +114,7 @@ pub const XRHitTestResult = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRHitTestResultImpl, "init") and @hasDecl(XRHitTestResultImpl, "initOwn")) @compileError("XRHitTestResultImpl defines both init and initOwn");
         if (comptime @hasDecl(XRHitTestResultImpl, "init")) return XRHitTestResultImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRHitTestResultImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

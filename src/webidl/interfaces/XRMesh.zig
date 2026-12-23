@@ -130,7 +130,7 @@ pub const XRMesh = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRMeshImpl, "init") and @hasDecl(XRMeshImpl, "initOwn")) @compileError("XRMeshImpl defines both init and initOwn");
         if (comptime @hasDecl(XRMeshImpl, "init")) return XRMeshImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRMeshImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

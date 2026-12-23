@@ -447,14 +447,14 @@ const Listeners = struct {
         }
     }
 
-    fn watch(self: Listeners, allocator: std.mem.Allocator) error{OutOfMemory}!void {
+    fn watch(self: Listeners) error{OutOfMemory}!void {
         switch (self.place) {
-            .own => |list| try list.watch(allocator),
+            .own => |list| list.watch(),
             .node => |node| {
                 if (!node.stands()) return error.OutOfMemory;
                 try node.reserveEventListeners();
                 var list = node.eventListeners();
-                try list.watch(node.satelliteAllocator());
+                list.watch();
                 node.setEventListeners(list);
             },
         }
@@ -589,6 +589,7 @@ pub fn installHooks() void {
     dom_module.event_handlers.install(.{
         .get = getHandlerValue,
         .set = setHandlerValue,
+        .set_directly = setHandlerDirectly,
         .set_raw = setRawEventHandler,
         .deactivate_content_attribute = deactivateContentAttributeHandler,
         .erase = eraseAllEventListenersAndHandlers,
@@ -607,7 +608,7 @@ pub fn installHooks() void {
 /// (`listenersChanged`). Its owner calls this from its construction steps.
 fn watchListeners(target: *runtime.Instance) error{OutOfMemory}!void {
     const listeners = ensureListeners(target) catch return error.OutOfMemory;
-    try listeners.watch(runtime.allocatorOf(target));
+    try listeners.watch();
 }
 
 /// After `target`'s event listener list changed - a listener appended, or
@@ -1457,14 +1458,13 @@ fn handlerListenerWorld(listener: Listener) u32 {
 ///
 /// "Activate an event handler":
 /// https://html.spec.whatwg.org/multipage/webappapis.html#activate-an-event-handler
-fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type: []const u8, value: NewHandlerValue, world: HandlerWorld) !void {
+fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, key: EventTypeKey, value: NewHandlerValue, world: HandlerWorld) !void {
     const allocator = runtime.allocatorOf(target);
     // Activate step 3: "If eventHandler's listener is not null, then
     // return": the listener stays where it is - only the value changes,
     // which is how a handler set again keeps its place among the listeners
     // (Gecko's SetEventHandlerInternal, WebKit's setAttributeEventListener
     // and Servo's set_inline_event_listener replace it in place).
-    const key = EventTypeKey.of(event_type);
     if (listeners.indexOfHandlerIn(key, world)) |index| {
         var updated = listeners.at(index);
         value.keepIn(&updated, tracesValues(listeners, target));
@@ -1501,8 +1501,8 @@ fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type
 /// for `event_type`, steps 3-6: its value becomes null and its listener is
 /// removed, so a later non-null value activates a NEW listener, at the end.
 /// https://html.spec.whatwg.org/multipage/webappapis.html#deactivate-an-event-handler
-fn deactivateEventHandler(target: *runtime.Instance, listeners: Listeners, event_type: []const u8, world: HandlerWorld) void {
-    const index = listeners.indexOfHandlerIn(EventTypeKey.of(event_type), world) orelse return;
+fn deactivateEventHandler(target: *runtime.Instance, listeners: Listeners, key: EventTypeKey, world: HandlerWorld) void {
+    const index = listeners.indexOfHandlerIn(key, world) orelse return;
     // Step 3: "Set eventHandler's value to null." Steps 4-6: "Let listener
     // be eventHandler's listener. If listener is not null, then remove an
     // event listener with eventTarget and listener. Set eventHandler's
@@ -1558,13 +1558,13 @@ pub fn setEventHandler(comptime Handler: type, target: *runtime.Instance, event_
     // Step 3: "If the given value is null, then deactivate an event handler
     // given eventTarget and name."
     const handler = value orelse {
-        deactivateEventHandler(target, listeners, event_type, world);
+        deactivateEventHandler(target, listeners, .of(event_type), world);
         return;
     };
     // Step 4: set eventHandler's value to the given value, then activate it.
     // The binding's value is borrowed for the setter: the list keeps a hold
     // of its own, and the getter hands out that hold (lane leaks7).
-    try storeEventHandler(target, listeners, event_type, .{ .given = handler }, world);
+    try storeEventHandler(target, listeners, .of(event_type), .{ .given = handler }, world);
 }
 
 /// The getter's value: the list's own hold, BORROWED.
@@ -1586,7 +1586,7 @@ fn setRawEventHandler(target: *runtime.Instance, event_type: []const u8, source:
     const new_value: NewHandlerValue = .{ .raw = try RawHandler.create(runtime.allocatorOf(target), source) };
     errdefer new_value.release(runtime.allocatorOf(target));
     // A content attribute's handler is the main world's (`mainHandlerWorld`).
-    try storeEventHandler(target, listeners, event_type, new_value, mainHandlerWorld(target));
+    try storeEventHandler(target, listeners, .of(event_type), new_value, mainHandlerWorld(target));
 }
 
 /// dom.event_handlers.deactivateForContentAttribute: the content attribute
@@ -1594,7 +1594,7 @@ fn setRawEventHandler(target: *runtime.Instance, event_type: []const u8, source:
 /// (`mainHandlerWorld`), whatever world's script removed it.
 fn deactivateContentAttributeHandler(target: *runtime.Instance, event_type: []const u8) void {
     const listeners = listenersOf(target) orelse return;
-    deactivateEventHandler(target, listeners, event_type, mainHandlerWorld(target));
+    deactivateEventHandler(target, listeners, .of(event_type), mainHandlerWorld(target));
 }
 
 /// "Getting the current value of the event handler" (HTML 8.1.8.1) given
@@ -1653,7 +1653,7 @@ fn currentHandler(target: *runtime.Instance, event_type: []const u8, world: Hand
                         callback.release();
                         return null;
                     };
-                    storeEventHandler(target, current, event_type, .{ .compiled = callback }, world) catch {
+                    storeEventHandler(target, current, key, .{ .compiled = callback }, world) catch {
                         callback.release();
                         return null;
                     };
@@ -1667,6 +1667,16 @@ fn currentHandler(target: *runtime.Instance, event_type: []const u8, world: Hand
 
 fn setHandlerValue(target: *runtime.Instance, event_type: []const u8, value: dom_module.event_handlers.HandlerValue) anyerror!void {
     try setEventHandler(dom_module.event_handlers.HandlerValue, target, event_type, value);
+}
+
+/// `setHandlerValue` for a direct member (dom.event_handlers.DirectSetter), whose limits are direct_addEventListener's: not of a target
+/// whose list an owner watches, nor where an isolated world has handlers of its own.
+fn setHandlerDirectly(target: *runtime.Instance, key: EventTypeKey, value: dom_module.event_handlers.HandlerValue) error{AskGeneric}!void {
+    if (worldsActive(target)) return error.AskGeneric;
+    const listeners = if (value == null) (listenersOf(target) orelse return) else (ensureListeners(target) catch return error.AskGeneric);
+    if (listeners.watched()) return error.AskGeneric;
+    const handler = value orelse return deactivateEventHandler(target, listeners, key, null);
+    storeEventHandler(target, listeners, key, .{ .given = handler }, null) catch return error.AskGeneric;
 }
 
 /// An event handler's compiled value, BORROWED from its listener: the
@@ -1730,12 +1740,17 @@ fn flattenMore(options: webidl.Opt(typedefs.AddEventListenerOptionsOrBoolean)) F
         // 2-4. once, passive ("if options["passive"] exists": absent leaves
         // the default passive value to decide, which is not `passive:
         // false`) and signal.
-        .add_event_listener_options => |dictionary| .{
-            .capture = dictionary.base.capture orelse false,
-            .once = dictionary.once orelse false,
-            .passive = dictionary.passive,
-            .signal = dictionary.signal,
-        },
+        .add_event_listener_options => |dictionary| flatOf(&dictionary),
+    };
+}
+
+/// "Flatten more" steps 2 to 4, and step 1, for a dictionary.
+fn flatOf(dictionary: *const dictionaries.AddEventListenerOptions) FlatOptions {
+    return .{
+        .capture = dictionary.base.capture orelse false,
+        .once = dictionary.once orelse false,
+        .passive = dictionary.passive,
+        .signal = dictionary.signal,
     };
 }
 
@@ -1787,8 +1802,9 @@ pub fn call_removeEventListener(instance: *runtime.Instance, @"type": runtime.DO
 
 // ----------------------------------------------------------------------------
 // Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
-// #621): a node's listener added or removed by its type, its callback and at
-// most a boolean - no dictionary, so no getter ran and no signal waits. The
+// #621): a target's listener added or removed by its type, its callback and its
+// options: none, a boolean, or a dictionary whose members the binding read of a
+// plain object of the page's, with no getter to run (GitHub #873). The
 // same steps as the operations': they run no script, make no wrapper and free
 // no node, so they need nothing of the binding's bracket. A list whose owner
 // hears of its changes, and a host that hears of a listener that can block
@@ -1796,20 +1812,27 @@ pub fn call_removeEventListener(instance: *runtime.Instance, @"type": runtime.DO
 // listener there.
 // ----------------------------------------------------------------------------
 
-pub fn direct_addEventListener(node: *dom_module.NodeBase, @"type": *dom_module.CallText, callback: runtime.BorrowedCallbackInterface, capture: bool) error{AskGeneric}!void {
-    const instance = node.instance();
-    const listeners: Listeners = .{ .place = .{ .node = node } };
+/// A direct member's target, a node or `dom.WithState(State)`, and where its listeners are: none kept for an object that never
+/// ran EventTarget's init, the generic callback's to make.
+inline fn directTarget(target: anytype) error{AskGeneric}!struct { *runtime.Instance, Listeners } {
+    if (comptime @TypeOf(target) == *dom_module.NodeBase) return .{ target.instance(), .{ .place = .{ .node = target } } };
+    const own = Own.ofState(target.state) orelse return error.AskGeneric;
+    return .{ @constCast(target.instance), .{ .place = .{ .own = @constCast(&own.listeners) } } };
+}
+
+pub fn direct_addEventListener(target: anytype, @"type": *dom_module.CallText, callback: runtime.BorrowedCallbackInterface, options: *const dictionaries.AddEventListenerOptions) error{AskGeneric}!void {
+    const instance, const listeners = try directTarget(target);
     if (listeners.current().watched()) return error.AskGeneric;
     // A host that hears of discouraged API use (DevTools, for as long as its session is open) is told of these alone.
     if (dom_module.performance_monitor.active(instance.ctx) != null and dom_module.performance_monitor.isScrollBlocking(@"type".bytes())) return error.AskGeneric;
     // No memory: nothing was added, and the operation, run from its first step, says so to script.
-    addAnEventListener(listeners, instance, @"type".bytes(), callback, .{ .capture = capture }) catch return error.AskGeneric;
+    addAnEventListener(listeners, instance, @"type".bytes(), callback, flatOf(options)) catch return error.AskGeneric;
 }
 
-pub fn direct_removeEventListener(node: *dom_module.NodeBase, @"type": *dom_module.CallText, callback: runtime.BorrowedCallbackInterface, capture: bool) error{AskGeneric}!void {
-    const listeners: Listeners = .{ .place = .{ .node = node } };
+pub fn direct_removeEventListener(target: anytype, @"type": *dom_module.CallText, callback: runtime.BorrowedCallbackInterface, options: *const dictionaries.EventListenerOptions) error{AskGeneric}!void {
+    const instance, const listeners = try directTarget(target);
     if (listeners.current().watched()) return error.AskGeneric;
-    removeAnEventListener(listeners, node.instance(), @"type".bytes(), callback, capture);
+    removeAnEventListener(listeners, instance, @"type".bytes(), callback, options.capture orelse false);
 }
 
 /// Operation: dispatchEvent
@@ -1820,12 +1843,34 @@ pub fn call_dispatchEvent(instance: *runtime.Instance, event: *runtime.Instance)
 
 /// dispatchEvent(event) of a page's script, whose receiver and argument are
 /// the main-world wrappers of `target` and `event`: both in the calling frame
-/// until the call returns (ActiveDispatch.event_kept). The binding calls it in
-/// place of the generic callback (codegen direct_members.zig), inside the same
-/// bracket. `error.AskGeneric`, with no listener called and the event as it
-/// was, for one that throws: the generic callback says so.
-pub fn direct_dispatchEvent(target: *runtime.Instance, event: *runtime.Instance) error{AskGeneric}!bool {
-    return dispatchEventWithTrust(target, event, false, null, null, dom_module.event_dispatch.DispatchPath.any_world, .yes) catch error.AskGeneric;
+/// until the call returns (ActiveDispatch.event_kept). `own` is the target's
+/// State, null for a node and for the Window. The binding calls it in place of
+/// the generic callback (codegen direct_members.zig); it opens the bracket that
+/// callback runs in, `script`, once somebody may hear the event.
+/// `error.AskGeneric`, with no listener called and the event as it was, for one
+/// that throws: the generic callback says so.
+pub inline fn direct_dispatchEvent(target: *runtime.Instance, own: ?*const State, event: dom_module.WithState(interfaces.Event.State), script: anytype) error{AskGeneric}!bool {
+    if (own) |state| if (dispatchUnheard(target, state, event)) |answer| return answer;
+    const frame = script.enter();
+    defer script.leave(frame);
+    return dispatchEventWithTrust(target, @constCast(event.instance), false, null, null, dom_module.event_dispatch.DispatchPath.any_world, .yes) catch error.AskGeneric;
+}
+
+/// `dispatchEventWithTrust` for script's event at a target that stands alone
+/// (`standsAlone`) and has no listener: what the event is left with, and
+/// nothing that runs script, makes an object or lets a node go - so it needs no
+/// bracket. Null, and nothing done, for any other, and for an event that holds
+/// the node it was sent at before. A page that builds on events sends most of
+/// them to nobody.
+inline fn dispatchUnheard(target: *runtime.Instance, own: *const State, event: dom_module.WithState(interfaces.Event.State)) ?bool {
+    const listeners = Own.ofState(own) orelse return null;
+    if (listeners.listeners.len() != 0) return null;
+    const state = event_dispatch.ofState(event.state) orelse return null;
+    if (state.dispatch_flag or !state.initialized_flag or state.target_hold.hold.node != null or !standsAlone(target, state)) return null;
+    state.is_trusted = false;
+    state.target = target;
+    state.finishDispatch(@constCast(event.instance), false);
+    return !state.canceled_flag;
 }
 
 /// Whether the script that calls dispatchEvent(`event`) keeps the event's
@@ -1895,7 +1940,7 @@ fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance,
     // script in it (loaf-event-listener.html's "pseudo-task records all
     // listeners"); inside one, nothing past the lookup.
     const pseudo_task = if (trusted) dom_module.script_timing.startRecordingTaskTimeIfNeeded(instance.ctx) else null;
-    defer dom_module.script_timing.endPseudoTask(pseudo_task);
+    defer if (pseudo_task != null) dom_module.script_timing.endPseudoTask(pseudo_task);
 
     // The event's dispatch state, taken once: every step below works on it.
     // An event with none never ran Event's constructing steps, so its
@@ -1987,7 +2032,9 @@ fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, st
 /// targets, which are retargeted against it.
 inline fn standsAlone(target: *runtime.Instance, state: *const EventState) bool {
     if (target.vtable.counted != null) return false;
-    return state.related_target == null and state.touch_target_list.toSlice().len == 0 and dom_module.indexeddb.getTheParent(target) == null;
+    if (state.related_target != null or state.touch_target_list.toSlice().len != 0) return false;
+    // No heir's object: what `new EventTarget()` makes, for a class of the page's too.
+    return target.vtable == &interfaces.EventTarget.vtable or dom_module.indexeddb.getTheParent(target) == null;
 }
 
 /// DOM "dispatch" at a target that stands alone (`standsAlone`), whose event
@@ -2378,6 +2425,10 @@ fn innerInvoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.P
     // The dispatch is about to run its first listener: before that no script
     // ran, and nothing made the event a wrapper, since script asked for it.
     if (active.event_kept == .unasked) active.event_kept = if (callerKeepsEvent(current_target, event)) .yes else .no;
+    // An event that the browser made: the engine keeps it for the algorithm
+    // that did, from its first listener on. Said once, every listener's call is
+    // the short one, as for an event script passed.
+    if (active.event_kept == .no and engine.keepInNativeFrame(event)) active.event_kept = .in_frame;
     // Step 8 of "invoke": "Let listeners be a clone of event's currentTarget
     // attribute value's event listener list." The clone copies nothing: it
     // is the listeners in the list now, walked by id, and every step below
@@ -2616,9 +2667,12 @@ noinline fn callListener(comptime kind: listener_list.Kind, active: *const Activ
     // for the walk. Any other target of script's own dispatch is that call's
     // receiver, which the engine keeps in the calling frame as it keeps the
     // event (`callerKeepsEvent`): the path's first item, not the transaction
-    // and the database behind an IndexedDB request.
-    const arguments_rooted = active.event_kept == .yes;
-    const this_rooted = node != null or (arguments_rooted and item == &active.path.constItems()[0]) or windowOfRealm(realm) == current_target;
+    // and the database behind an IndexedDB request. Those, and the target of
+    // an event the browser made, are kept as that event is.
+    const arguments_rooted = active.event_kept != .no;
+    const this_rooted = node != null or windowOfRealm(realm) == current_target or
+        (active.event_kept == .yes and item == &active.path.constItems()[0]) or
+        (arguments_rooted and engine.keepInNativeFrame(current_target));
     if (comptime kind == .handler) return processEventHandler(current_target, event, &.{
         .function = .{ .value = object },
         .context = listener.context,

@@ -112,7 +112,7 @@ pub const SVGAnimatedBoolean = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGAnimatedBooleanImpl, "init") and @hasDecl(SVGAnimatedBooleanImpl, "initOwn")) @compileError("SVGAnimatedBooleanImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGAnimatedBooleanImpl, "init")) return SVGAnimatedBooleanImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGAnimatedBooleanImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

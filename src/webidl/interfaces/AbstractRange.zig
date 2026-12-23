@@ -120,7 +120,7 @@ pub const AbstractRange = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(AbstractRangeImpl, "init") and @hasDecl(AbstractRangeImpl, "initOwn")) @compileError("AbstractRangeImpl defines both init and initOwn");
         if (comptime @hasDecl(AbstractRangeImpl, "init")) return AbstractRangeImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(AbstractRangeImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

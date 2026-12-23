@@ -213,6 +213,23 @@ pub const Instance = struct {
         return instance;
     }
 
+    /// `init` for an object made with the construction arguments `args` (an interface's `initWith`): a node that is made as
+    /// another was, or in one go with others, is written into the storage of a dead one where its maker has some - the
+    /// argument that names the maker says where (`deadStorage`, dom.node_copy.Birth).
+    pub inline fn initFor(allocator: std.mem.Allocator, comptime StateType: type, vtable: *const VTable, ctx: Context, args: anytype) !*Instance {
+        inline for (@typeInfo(@TypeOf(args)).@"struct".field_names) |name| {
+            const Argument = @FieldType(@TypeOf(args), name);
+            // hasdecl: a construction argument is any type an impl on the chain takes; one that names a maker with storage says so
+            if (comptime @typeInfo(Argument) == .@"struct" and @hasDecl(Argument, "deadStorage")) {
+                if (@field(args, name).deadStorage(vtable, StateType)) |instance| {
+                    instance.ctx = ctx;
+                    return instance;
+                }
+            }
+        }
+        return init(allocator, StateType, vtable, ctx);
+    }
+
     /// Clean up instance resources with consolidated lifecycle management
     ///
     /// This function consolidates all instance cleanup logic:

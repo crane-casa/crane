@@ -130,7 +130,7 @@ pub const ResizeObserverEntry = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ResizeObserverEntryImpl, "init") and @hasDecl(ResizeObserverEntryImpl, "initOwn")) @compileError("ResizeObserverEntryImpl defines both init and initOwn");
         if (comptime @hasDecl(ResizeObserverEntryImpl, "init")) return ResizeObserverEntryImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ResizeObserverEntryImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

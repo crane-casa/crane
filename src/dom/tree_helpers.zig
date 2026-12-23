@@ -13,7 +13,7 @@ const Allocator = std.mem.Allocator;
 const infra = @import("infra");
 const runtime = @import("runtime");
 const instance_bridge = @import("instance_bridge.zig");
-const shadow_hosts = @import("shadow_hosts.zig");
+const node_rare_data = @import("node_rare_data.zig");
 const template_contents = @import("template_contents.zig");
 const hook = @import("hook.zig");
 
@@ -739,15 +739,15 @@ fn hostOfShadowRoot(node: *const NodeBase) ?*NodeBase {
     return instance_bridge.getNodeBase(host);
 }
 
-/// Internal shadow edge of an element, including a closed root. The bridge
-/// owns the NodeBase association; no cast between NodeBase and an IDL state
-/// layout or script-facing shadowRoot getter is needed.
+/// Internal shadow edge of an element, including a closed root: the one its
+/// rare data keeps (dom.shadow_hosts.rootForHost), which the element holds for
+/// as long as it lives.
 pub fn shadowRootForHost(node: *const NodeBase) ?*NodeBase {
     if (node.node_type != NodeBase.ELEMENT_NODE) return null;
-    const instance_ptr = instance_bridge.getInstance(@constCast(node)) orelse return null;
-    const instance: *runtime.Instance = @ptrCast(@alignCast(instance_ptr));
-    const shadow = shadow_hosts.rootForHost(instance) orelse return null;
-    return instance_bridge.getNodeBase(shadow);
+    const shadow = node_rare_data.keptGet(node.rare, .shadow_root) orelse return null;
+    // The host's own teardown lets it go before it forgets it.
+    if (runtime.SlabAllocator.generationOf(shadow) == runtime.SlabAllocator.dead_generation) return null;
+    return node_base.ofLiveNode(shadow);
 }
 
 /// The nodes a DescendantSnapshot keeps in its caller's buffer before it allocates: a

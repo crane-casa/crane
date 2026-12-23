@@ -165,6 +165,11 @@ pub fn call_abort(instance: *runtime.Instance, reason: webidl.Opt(runtime.JSValu
         reason.value
     else
         runtime.JSValue.jsUndefined;
+    // An object may reach this controller. The signal's wrapper names the
+    // reason to the collector; for a signal that script has not read the
+    // engine holds it, whatever it reaches (AbortSignal's `reason`). So the
+    // signal is given out first, as a read of it would.
+    if ((reason_value == .handle or reason_value == .instance) and !engine.hasWrapper(internal.signal)) _ = try get_signal(instance);
     @import("dom").abort_algorithms.signalAbort(internal.signal, reason_value) catch |err| {
         return switch (err) {
             error.InvalidState => error.InvalidState,
