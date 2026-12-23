@@ -108,6 +108,27 @@ test "the user's reload ends the navigation that a page has on its way, and the 
     , .{ .methods = &.{ "frame", "loadingFailed" } });
 }
 
+test "a reload past the cache is one, though it ends a navigation that was on its way" {
+    var f: Fixture = .{};
+    try start(&f);
+    defer f.stop();
+    try f.navigate("/a");
+    f.site.hold("/b");
+    _ = try f.evaluate("location.href = '/b', ''");
+    try testing.expect(f.site.awaitHeld());
+    _ = try asked(&f);
+    _ = try f.call("Page.reload", "{\"ignoreCache\":true}");
+    try f.settle();
+    const requests = try f.site.takeAsked(f.arena_state.allocator());
+    try testing.expectEqualStrings("/a pragma: no-cache cache-control: no-cache\n", requests);
+    // One right behind it that asks for nothing of the kind takes its place.
+    _ = try f.rec.send("Page.reload", "{\"ignoreCache\":true}", f.session);
+    _ = try f.call("Page.reload", "{}");
+    try f.settle();
+    const second = try f.site.takeAsked(f.arena_state.allocator());
+    try testing.expect(std.mem.endsWith(u8, second, "/a cache-control: max-age=0\n") or std.mem.endsWith(u8, second, "/a\n"));
+}
+
 test "the MCP server loads a page again that is on its way to one that never answers (GitHub #961)" {
     var h: Harness = .{};
     try h.start();

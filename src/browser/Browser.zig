@@ -1738,7 +1738,7 @@ pub const Browser = struct {
     /// `reloadTraversable`, with `options`.
     pub fn reloadTraversableWith(self: *Browser, id: u64, options: ReloadOptions) !void {
         const window = self.traversableWindow(id) orelse return error.NoSuchTraversable;
-        if (options.ignore_cache) try self.cache_reloads.begin(id);
+        if (options.ignore_cache) try self.cache_reloads.begin(id) else self.cache_reloads.beginPlain(id);
         // The browser's record of the current history step takes the
         // reload transition as the reload begins, its id kept (Chrome's
         // NavigationControllerImpl::Reload: SetTransitionType(RELOAD) on the
