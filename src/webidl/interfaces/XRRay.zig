@@ -130,7 +130,7 @@ pub const XRRay = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRRayImpl, "init") and @hasDecl(XRRayImpl, "initOwn")) @compileError("XRRayImpl defines both init and initOwn");
         if (comptime @hasDecl(XRRayImpl, "init")) return XRRayImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRRayImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

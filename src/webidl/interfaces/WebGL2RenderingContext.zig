@@ -4773,7 +4773,7 @@ pub const WebGL2RenderingContext = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WebGL2RenderingContextImpl, "init") and @hasDecl(WebGL2RenderingContextImpl, "initOwn")) @compileError("WebGL2RenderingContextImpl defines both init and initOwn");
         if (comptime @hasDecl(WebGL2RenderingContextImpl, "init")) return WebGL2RenderingContextImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WebGL2RenderingContextImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

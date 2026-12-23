@@ -115,7 +115,7 @@ pub const Presentation = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PresentationImpl, "init") and @hasDecl(PresentationImpl, "initOwn")) @compileError("PresentationImpl defines both init and initOwn");
         if (comptime @hasDecl(PresentationImpl, "init")) return PresentationImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PresentationImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

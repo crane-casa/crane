@@ -92,7 +92,7 @@ pub const Hooks = struct {
     /// The wrappers of `dead`, which collections took, let their references
     /// go, last first, at the agent's safe point; the answer is how many did
     /// (`releaseDead`; dom.refcount_teardown).
-    release_dead: ?*const fn (dead: []const DeadWrapper, queue: ?*gc.DeferredTeardown) usize = null,
+    release_dead: ?*const fn (dead: []const DeadWrapper, step: *const ReleaseStep) usize = null,
 };
 
 /// A wrapper the engine's collector found dead, whose counted reference the
@@ -106,6 +106,24 @@ pub const DeadWrapper = struct {
     target: *anyopaque,
     instance: *Instance,
     generation: u64,
+};
+
+/// The step of a safe point that lets go of dead wrappers' references (`releaseDead`): what may be freed on the way, and what
+/// it is a part of.
+pub const ReleaseStep = struct {
+    /// The agent's queue, where it frees too: an object that nothing else holds may be freed at once. Null where nothing may.
+    queue: ?*gc.DeferredTeardown,
+    /// A binding returns into a callback's own script, and each of the objects was made inside that callback
+    /// (gc.DeferredTeardown.madeInCallback). What hangs from one may be older.
+    in_callback: bool = false,
+    /// How many dead wrappers waited when the first step of these began: a collection's dead go in several steps when some were
+    /// made inside a callback and some before it. What their objects leave goes with who made them, one time for all of them
+    /// (dom.prepared_elements).
+    of: usize,
+    /// It is not the first of them.
+    goes_on: bool = false,
+    /// Others of them wait for a later one.
+    leaves_some: bool = false,
 };
 
 // process-wide: dom.refcount's two functions, installed once while the process starts (refcount.install, from Document's and Node's installHooks) and the same for every Browser and thread; read-only after
@@ -202,12 +220,11 @@ pub fn wrapperReleased(target: *anyopaque) void {
 /// counts stops before one whose release may run more than counting (a
 /// document's), which the caller lets go by itself. It does each without a
 /// call back here, and an object that nothing else holds it may free at once
-/// where `queue`, the agent's, would free it at this same safe point; a caller
-/// that is at none gives no queue. 0 with no owner installed. Never inside a
-/// collection; on the agent's thread.
-pub fn releaseDead(dead: []const DeadWrapper, queue: ?*gc.DeferredTeardown) usize {
+/// where the agent's queue would free it at this same safe point (`step`). 0
+/// with no owner installed. Never inside a collection; on the agent's thread.
+pub fn releaseDead(dead: []const DeadWrapper, step: *const ReleaseStep) usize {
     const release_dead = hooks.read().release_dead orelse return 0;
-    return release_dead(dead, queue);
+    return release_dead(dead, step);
 }
 
 /// The engine's inline wrapper slot of `target` - a counted object, as

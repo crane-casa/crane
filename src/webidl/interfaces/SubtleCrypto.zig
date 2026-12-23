@@ -205,7 +205,7 @@ pub const SubtleCrypto = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SubtleCryptoImpl, "init") and @hasDecl(SubtleCryptoImpl, "initOwn")) @compileError("SubtleCryptoImpl defines both init and initOwn");
         if (comptime @hasDecl(SubtleCryptoImpl, "init")) return SubtleCryptoImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SubtleCryptoImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

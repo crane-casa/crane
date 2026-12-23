@@ -8743,6 +8743,35 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     engine.moveSlotVersion();
 }
 
+/// `slotAssignmentChanged` for a caller that knows the slot's document, and of each node that it came to the slot or went from
+/// it: the document is asked once, and each node is told by itself (`moved`), with no list made of them. What both forms
+/// invalidate is the same (tests/html/ins653_slot_styles_test.zig).
+pub const SlotChange = struct {
+    engine: *StyleEngine,
+    document: *NodeBase,
+    /// The invalidation cannot make the change: every cached style is keyed again.
+    whole: bool,
+
+    /// `document`: the node document of `slot`. Null where it has no style engine.
+    pub fn begin(slot: *NodeBase, document: *NodeBase) ?SlotChange {
+        const engine = invalidation.engineOfNode(document) orelse return null;
+        if (engine.resourceState()) |resources| resources.invalidate();
+        const auto = element_data.mayHaveNamed(slot, &dir_attribute) and isAutoDirection(instanceOf(slot) orelse return null);
+        return .{ .engine = engine, .document = document, .whole = auto or !invalidation.slotChanged(slot, document) };
+    }
+
+    pub fn moved(self: *SlotChange, node: *NodeBase) void {
+        if (!self.whole and !invalidation.slottedMoved(node, self.document)) self.whole = true;
+    }
+
+    /// Every node is told.
+    pub fn end(self: *const SlotChange) void {
+        if (self.whole) self.engine.moveSlotVersion() else self.engine.stateChangeHandled(self.document.instance());
+    }
+};
+
+const dir_attribute: @import("../attribute_names.zig").NameSet = .of(&.{"dir"});
+
 /// Whether `element`'s dir attribute is in the auto state (HTML 3.2.6.4).
 fn isAutoDirection(element: *runtime.Instance) bool {
     const data = element_data.of(element) orelse return true;

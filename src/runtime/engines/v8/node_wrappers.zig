@@ -292,6 +292,12 @@ pub const Registry = struct {
     /// resets it; anything else that reorders the list resets it to 0 (look
     /// again).
     judged_old: usize = 0,
+    /// How long `released` was when a step last let go of some of it
+    /// (`letGoOf`): longer now, and a collection has found more since.
+    left_by_step: usize = 0,
+    /// What the last look inside a callback found (`judgeFresh`), good for the
+    /// same callback's next return while the list is as its step left it.
+    judged: Judged = .{},
     /// A fresh release is on the stack (`releaseFresh`): a binding's return
     /// beneath it releases nothing.
     releasing_fresh: bool = false,
@@ -398,20 +404,34 @@ pub const Registry = struct {
             .safe_point => if (@import("isolate_templates.zig").getTemplateStorage(self.isolate)) |storage| storage.deferred_teardown else null,
             .walks_end => null,
         };
-        while (self.released.items.len != 0) {
-            // Those that only count, together, by the owner of the counts.
-            const let_go = runtime.lifetime.releaseDead(self.released.items, queue);
-            self.released.shrinkRetainingCapacity(self.released.items.len - let_go);
-            // One by itself, the next taken afresh: its release can run what
-            // wraps and collects, whose weak processing appends here.
-            if (self.released.pop()) |released| releaseOne(released);
-        }
+        while (self.released.items.len != 0) self.letGoOf(0, queue, .safe_point);
         self.judged_old = 0;
         self.shrinkReleased();
         @import("external_memory.zig").collectionOver(self.isolate);
         // Every recorded reference is released: what a collection's end of
         // marking predicted dead has been queued by now, or lived.
         @import("external_memory.zig").releasesDone(self.isolate);
+    }
+
+    /// The releases from `from` on go: those that only count together, by
+    /// the owner of the counts, and then one by itself where it left one. The
+    /// caller takes the list afresh after that one: its release can run what
+    /// wraps and collects, whose weak processing appends here.
+    fn letGoOf(self: *Registry, from: usize, queue: ?*runtime.gc.DeferredTeardown, at: enum { safe_point, callback }) void {
+        const found = self.released.items.len;
+        const let_go = runtime.lifetime.releaseDead(self.released.items[from..], &.{
+            .queue = queue,
+            .in_callback = at == .callback,
+            .of = found,
+            .goes_on = found <= self.left_by_step,
+            .leaves_some = from != 0,
+        });
+        self.released.shrinkRetainingCapacity(found - let_go);
+        self.left_by_step = self.released.items.len;
+        if (self.left_by_step == from) return;
+        const released = self.released.pop().?;
+        self.left_by_step -= 1;
+        releaseOne(released);
     }
 
     /// THE SAFE POINT INSIDE A CALLBACK for the recorded releases (lane
@@ -423,10 +443,12 @@ pub const Registry = struct {
     /// (DeferredTeardown.freshSerialOf) - runs here: the frames below the
     /// invocation were suspended before the node existed, so none holds it,
     /// the argument by which the invocation's fresh finalizers run here too
-    /// (finalizer_safe_point.zig). A release only counts: the tree it
-    /// leaves with no hold is QUEUED (dom.refcount_teardown.settle) and
-    /// freed by the queue's rules - inside a callback, only a tree made
-    /// inside it (DeferredTeardown.runFreshTrees). One made inside an outer
+    /// (finalizer_safe_point.zig). They go together, as at any safe point
+    /// (GitHub #680): a node by itself is freed there and then, and leaves
+    /// its storage to its document's next one; a tree a release leaves with
+    /// no hold is QUEUED (dom.refcount_teardown.settle) and freed by the
+    /// queue's rules - inside a callback, only a tree made inside it
+    /// (DeferredTeardown.runFreshTrees). One made inside an outer
     /// invocation waits for script to be back there (its stamp in
     /// `waiting`); anything older waits for the drain (`judged_old`).
     ///
@@ -443,24 +465,64 @@ pub const Registry = struct {
     /// the stack. Nothing at all once the registry has ended. The caller
     /// has checked the engine's own rules (no finalizer running, no
     /// exception pending: v8_Isolate_RunFreshFinalizers answered done).
-    pub fn releaseFresh(self: *Registry, queue: *const runtime.gc.DeferredTeardown, innermost: u32, outermost: u32) runtime.gc.DeferredTeardown.FinalizerSteps.Fresh {
+    pub fn releaseFresh(self: *Registry, queue: *runtime.gc.DeferredTeardown, innermost: u32, outermost: u32) runtime.gc.DeferredTeardown.FinalizerSteps.Fresh {
         if (self.ended) return .{ .done = true, .waiting = 0 };
         if (self.marking_from != null or self.releasing_fresh) return .{ .done = false, .waiting = 0 };
         if (self.holds) |holds| if (holds.count != 0) return .{ .done = false, .waiting = 0 };
         self.releasing_fresh = true;
         defer self.releasing_fresh = false;
+        if (!self.judged.stands(self, innermost)) self.judgeFresh(queue, innermost, outermost);
+        var room: usize = most_in_callback;
+        while (room != 0 and self.judged.fresh < self.released.items.len) {
+            const before = self.released.items.len;
+            self.letGoOf(before - @min(before - self.judged.fresh, room), queue, .callback);
+            self.fresh_released += before - self.left_by_step;
+            room -= before - self.left_by_step;
+            // One that went by itself collected, and there are others in the list.
+            if (self.released.items.len != self.left_by_step) self.judgeFresh(queue, innermost, outermost);
+        }
+        // What is left of them waits for the next return here, or for the callback around this one if there is none; what of the
+        // collection's still stands is told to the engine after the last.
+        if (self.judged.fresh < self.released.items.len) return .{ .done = true, .waiting = innermost, .more = true };
+        @import("external_memory.zig").collectionOver(self.isolate);
+        return .{ .done = true, .waiting = self.judged.waiting };
+    }
+
+    /// What a return into a callback's script lets go of at most, as the queue of dead trees frees at one (DeferredTeardown.
+    /// small_slice): a callback that dropped a hundred thousand nodes does not stop for all of them in one place.
+    pub const most_in_callback = runtime.gc.DeferredTeardown.small_slice;
+
+    const Judged = struct {
+        /// Where those begin that the callback which was under way made.
+        fresh: usize = 0,
+        /// The newest stamp of what waits for a callback around it; 0 for none.
+        waiting: u32 = 0,
+        /// When that callback began, on the agent's clock; 0 for none.
+        callback: u32 = 0,
+
+        fn stands(self: *const Judged, registry: *const Registry, innermost: u32) bool {
+            const len = registry.released.items.len;
+            return self.callback == innermost and len == registry.left_by_step and self.fresh < len;
+        }
+    };
+
+    /// Puts what the callback under way made last in the list, from `Judged.fresh`
+    /// on, after what waits for a callback around it, and that after the OLD
+    /// (`judged_old`).
+    fn judgeFresh(self: *Registry, queue: *const runtime.gc.DeferredTeardown, innermost: u32, outermost: u32) void {
+        const items = self.released.items;
+        var fresh = items.len;
+        self.judged_old = @min(self.judged_old, fresh);
+        // As a rule that is all a collection found inside a callback: they are asked, and stay where they are.
+        while (fresh != self.judged_old and queue.madeInCallback(items[fresh - 1].instance, items[fresh - 1].generation)) fresh -= 1;
         var waiting: u32 = 0;
-        var at = @min(self.judged_old, self.released.items.len);
-        self.judged_old = at;
-        while (at < self.released.items.len) {
-            const released = self.released.items[at];
+        var at = self.judged_old;
+        while (at < fresh) {
+            const released = items[at];
             const stamp = queue.freshSerialOf(runtime.SlabAllocator.ownerOf(released.instance), released.generation);
             if (stamp != 0 and stamp >= innermost) {
-                // Off the list before it runs: a release can run what wraps
-                // and collects, whose weak processing appends here.
-                _ = self.released.swapRemove(at);
-                self.fresh_released += 1;
-                releaseOne(released);
+                fresh -= 1;
+                std.mem.swap(Released, &items[at], &items[fresh]);
                 continue;
             }
             if (stamp != 0 and stamp >= outermost) {
@@ -468,13 +530,12 @@ pub const Registry = struct {
             } else {
                 // OLD: into the judged prefix. What it trades places with
                 // was judged waiting in this pass (the entries between are).
-                std.mem.swap(Released, &self.released.items[at], &self.released.items[self.judged_old]);
+                std.mem.swap(Released, &items[at], &items[self.judged_old]);
                 self.judged_old += 1;
             }
             at += 1;
         }
-        @import("external_memory.zig").collectionOver(self.isolate);
-        return .{ .done = true, .waiting = waiting };
+        self.judged = .{ .fresh = fresh, .waiting = waiting, .callback = innermost };
     }
 
     /// The list a drain emptied keeps a small capacity, not its high water.
@@ -909,8 +970,10 @@ pub fn nodeDestroyed(instance: *runtime.Instance) void {
 pub fn releaseRealm(realm: runtime.Context) void {
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return;
     const registry = registryOf(isolate) orelse return;
-    // Its removals reorder the list: the next callback's look judges afresh.
+    // Its removals reorder the list: the next callback's look judges afresh,
+    // and the next step counts what waits afresh.
     registry.judged_old = 0;
+    registry.left_by_step = 0;
     var at: usize = 0;
     while (at < registry.released.items.len) {
         const released = registry.released.items[at];

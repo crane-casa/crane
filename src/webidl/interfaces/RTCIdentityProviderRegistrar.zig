@@ -108,7 +108,7 @@ pub const RTCIdentityProviderRegistrar = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RTCIdentityProviderRegistrarImpl, "init") and @hasDecl(RTCIdentityProviderRegistrarImpl, "initOwn")) @compileError("RTCIdentityProviderRegistrarImpl defines both init and initOwn");
         if (comptime @hasDecl(RTCIdentityProviderRegistrarImpl, "init")) return RTCIdentityProviderRegistrarImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RTCIdentityProviderRegistrarImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

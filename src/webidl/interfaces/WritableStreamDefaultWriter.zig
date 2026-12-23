@@ -129,7 +129,7 @@ pub const WritableStreamDefaultWriter = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WritableStreamDefaultWriterImpl, "init") and @hasDecl(WritableStreamDefaultWriterImpl, "initOwn")) @compileError("WritableStreamDefaultWriterImpl defines both init and initOwn");
         if (comptime @hasDecl(WritableStreamDefaultWriterImpl, "init")) return WritableStreamDefaultWriterImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WritableStreamDefaultWriterImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

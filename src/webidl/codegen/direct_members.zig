@@ -63,6 +63,9 @@
 //!     fn (node: *NodeBase, other: *NodeBase, child: *NodeBase) error{AskGeneric}!*NodeBase         ... and a `Node`
 //!     fn (node: *NodeBase, nodes: *const dom.CallNodes) error{AskGeneric}!void    any number of `(Node or DOMString)`s, of
 //!                                                                                 which the call has eight at most, or none
+//!     fn (node: *NodeBase, options: *const Options) error{AskGeneric}!*NodeBase   an options object, whose members are all
+//!                                                                                 data, of `made_with_options`: the answer is
+//!                                                                                 a node made for the object, which has it
 //!
 //! and, for an interface whose objects are no nodes, `state: *State` first, its generated State:
 //!
@@ -179,6 +182,9 @@ pub const entries = [_]Entry{
     .{ .definer = "Element", .member = "id", .setter = true },
     .{ .definer = "Element", .member = "className" },
     .{ .definer = "Element", .member = "className", .setter = true },
+    .{ .definer = "Element", .member = "slot" },
+    .{ .definer = "Element", .member = "slot", .setter = true },
+    .{ .definer = "Element", .member = "attachShadow" },
     .{ .definer = "Element", .member = "localName" },
     .{ .definer = "Element", .member = "tagName" },
     .{ .definer = "Element", .member = "namespaceURI" },
@@ -211,6 +217,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "head" },
     .{ .definer = "Document", .member = "body" },
     .{ .definer = "Document", .member = "createElement", .makes = true },
+    .{ .definer = "Document", .member = "createElementNS", .makes = true },
     .{ .definer = "Document", .member = "importNode", .makes = true },
     .{ .definer = "Document", .member = "createTextNode", .makes = true },
     .{ .definer = "Document", .member = "createComment", .makes = true },
@@ -235,6 +242,7 @@ pub const entries = [_]Entry{
     .{ .definer = "DOMStringMap", .member = "getter" },
     .{ .definer = "DOMStringMap", .member = "setter" },
     .{ .definer = "DOMTokenList", .member = "length" },
+    .{ .definer = "DOMTokenList", .member = "value" },
     .{ .definer = "DOMTokenList", .member = "contains" },
     .{ .definer = "DOMTokenList", .member = "add" },
     .{ .definer = "DOMTokenList", .member = "remove" },
@@ -283,6 +291,8 @@ pub const entries = [_]Entry{
     // What a page reads of a form's controls.
     of("HTMLButtonElement", &.{ "form", "type" }) ++
     of("HTMLFieldSetElement", &.{"form"}) ++
+    of("HTMLFormElement", &.{"action"}) ++
+    of("Slottable", &.{"assignedSlot"}) ++
     of("HTMLInputElement", &.{ "form", "selectionStart", "selectionEnd" }) ++
     of("HTMLObjectElement", &.{"form"}) ++
     of("HTMLOptionElement", &.{ "form", "label", "selected", "value", "text", "index" }) ++
@@ -464,6 +474,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (overloads != 1) return "it is overloaded";
     // [NewObject] says of an array of bytes what the binding does with a `dom.NewBytes`.
     if (refusedAttribute(op.extAttrs)) |name| if (!std.mem.eql(u8, name, "NewObject") or !std.mem.eql(u8, op.idlType.type, "Uint8Array")) return "its extended attribute asks for a step the direct path does not run";
+    if (madeWithOptions(op)) return null;
     // A second one, optional, after a string: the member's is the call that leaves it out.
     const one_more = op.arguments.len == 2 and op.arguments[1].optional and !op.arguments[1].variadic;
     if (dispatches(op)) return null;
@@ -498,6 +509,15 @@ fn dispatches(op: types.Operation) bool {
     const event = op.arguments[0];
     return !event.optional and !event.variadic and !event.idlType.nullable and std.mem.eql(u8, event.idlType.type, "Event") and
         std.mem.eql(u8, op.idlType.type, "boolean");
+}
+
+/// The dictionaries a writer is given as its one argument, each with the interface of the node the call makes with it.
+const made_with_options = [_][2][]const u8{.{ "ShadowRootInit", "ShadowRoot" }};
+
+fn madeWithOptions(op: types.Operation) bool {
+    if (op.arguments.len != 1 or op.arguments[0].optional or op.arguments[0].variadic or op.idlType.nullable) return false;
+    for (made_with_options) |pair| if (takesPlain(op.arguments[0], pair[0]) and std.mem.eql(u8, op.idlType.type, pair[1])) return true;
+    return false;
 }
 
 /// Whether a string type, whose argument a direct member is given where it is a String: a USVString's and a ByteString's where it is ASCII
@@ -562,8 +582,8 @@ const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
-/// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - after a node, its
-/// object or its one required argument, with an optional `boolean` last.
+/// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - for a namespace and a name,
+/// its two required arguments, or after a node, its object or its one required argument, with an optional `boolean` last.
 pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
@@ -590,6 +610,12 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
         return null;
     }
     if (!node) return "its first argument is no required `DOMString`";
+    if (first.idlType.nullable and std.mem.eql(u8, first.idlType.type, "DOMString") and op.arguments.len > 1 and takesPlain(op.arguments[1], "DOMString")) {
+        // `createElementNS(DOMString? namespace, DOMString qualifiedName, ...)`.
+        for (op.arguments[0..2]) |argument| if (argument.optional or argument.variadic or argument.extAttrs.len != 0) return "its namespace and its name are not both required";
+        for (op.arguments[2..]) |argument| if (!argument.optional) return "it takes more than two required arguments";
+        return null;
+    }
     const flag = switch (op.arguments.len) {
         1 => first,
         2 => if (takesNode(first) and !first.idlType.nullable and !first.optional) op.arguments[1] else return "its first argument is no required `DOMString` or `Node`",
@@ -763,6 +789,18 @@ test "an operation can be a direct member with no argument, a `Node`, a string o
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "TreeWalker" } }, 1) != null);
 }
 
+test "an operation that makes a node with an options object can be a direct member where the pair of them is listed" {
+    var init = [_]types.Argument{.{ .name = "init", .idlType = .{ .type = "ShadowRootInit" } }};
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "attachShadow", .idlType = .{ .type = "ShadowRoot" }, .arguments = &init }, 1));
+    // Another result, and options that a call can leave out.
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Element" }, .arguments = &init }, 1) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "ShadowRoot", .nullable = true }, .arguments = &init }, 1) != null);
+    init[0].optional = true;
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "ShadowRoot" }, .arguments = &init }, 1) != null);
+    var other = [_]types.Argument{.{ .name = "init", .idlType = .{ .type = "ScrollToOptions" } }};
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "ShadowRoot" }, .arguments = &other }, 1) != null);
+}
+
 test "any number of texts, or of nodes and texts, can be a direct member's argument: it is given a list" {
     var members = [_]types.IDLType{ .{ .type = "Node" }, .{ .type = "DOMString" } };
     var others = [_]types.IDLType{ .{ .type = "Node" }, .{ .type = "long" } };
@@ -798,6 +836,16 @@ test "an operation that makes a node can be a direct member when it takes an opt
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .arguments = &flag }, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &flag, .static = true }, 1) != null);
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Range" }, .extAttrs = &made, .arguments = &flag }, 1) != null);
+    // A namespace and a name, with options that a call leaves out: createElementNS. The namespace alone can be null.
+    var named = [_]types.Argument{ .{ .name = "namespace", .idlType = .{ .type = "DOMString", .nullable = true } }, .{ .name = "qualifiedName", .idlType = .{ .type = "DOMString" } }, .{ .name = "options", .idlType = .{ .type = "DOMStringOrElementCreationOptions" }, .optional = true } };
+    const element: types.IDLType = .{ .type = "Element" };
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &named }, 1));
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = named[0..2] }, 1));
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = named[0..1] }, 1) != null);
+    named[2].optional = false;
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &named }, 1) != null);
+    named[1].idlType.nullable = true;
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = named[0..2] }, 1) != null);
     // An entry that does not say that it makes one is a reader's, or a writer's.
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = node, .extAttrs = &made, .arguments = &flag }, 1) != null);
 }

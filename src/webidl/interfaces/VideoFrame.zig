@@ -172,7 +172,7 @@ pub const VideoFrame = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(VideoFrameImpl, "init") and @hasDecl(VideoFrameImpl, "initOwn")) @compileError("VideoFrameImpl defines both init and initOwn");
         if (comptime @hasDecl(VideoFrameImpl, "init")) return VideoFrameImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(VideoFrameImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

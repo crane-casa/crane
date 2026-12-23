@@ -682,5 +682,17 @@ pub inline fn oweReaction(change: OwedChange) void {
     invariant.assert(waiting.owed == null, @src());
     inline for (.{ change.old_value, change.new_value }) |value| if (value != OwedChange.no_value) attribute_values.retain(change.browser, value);
     waiting.owed = change;
-    queue.oweReaction(scopes);
+    queue.oweReaction(.{ .change = scopes });
+}
+
+/// `enqueueCallback` for a change of the tree that a direct writer made: a [CEReactions] scope is opened for its first reaction
+/// here, and the writer's exit pops it (runtime.gc.DeferredTeardown.Owing). What else the call owes goes into the same one:
+/// several elements come or go in one call, and one that leaves its place for another is told of both.
+pub fn oweCallback(element: *runtime.Instance, kind: CallbackType, args: CallbackArgs) void {
+    // Asked for by the writer, before its first store.
+    const queue = @import("refcount_teardown.zig").queueOf(element) orelse invariant.fail(@src(), "a direct writer's agent has its teardown queue");
+    if (queue.owed.reaction) return enqueueCallback(element, kind, args);
+    const scope = runtime.CEReactions.begin(element);
+    enqueueCallback(element, kind, args);
+    queue.oweReaction(.{ .scope = scope });
 }

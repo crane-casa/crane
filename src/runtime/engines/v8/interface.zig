@@ -1233,7 +1233,9 @@ pub fn convertArgAt(
 /// lives until the operation's result is converted - reaches the impl as a
 /// DOMString or a USVString over `buffer` with no heap copy, and the caller
 /// frees it by `freeBorrowing` (conv.borrowedArgument: Gecko's
-/// FakeString); anything else converts as `convertArgAt` converts it. Lane
+/// FakeString), and so does the text that ToString makes of a value that is no
+/// String (conv.textOfArgument); anything else converts as `convertArgAt`
+/// converts it. Lane
 /// qperf1 (GitHub #551): the copy was an agentAlloc, a memcpy and an
 /// agentFree on every call with a string argument, 11% of
 /// `document.getElementById(id)`.
@@ -1263,6 +1265,7 @@ pub fn convertArgAtBorrowing(
         string_caches.readArgument(info, index, &read, buffer);
         if (conv.borrowedArgument(T, &read, buffer)) |borrowed| break :converted borrowed;
         if (try conv.fromArgumentRead(T, mode.interface, mode.integer, null_to_empty, allocator, info, index, &read, buffer)) |fast| break :converted fast;
+        if (comptime conv.isText(T)) if (try conv.textOfArgument(T, allocator, info, index, &read, buffer)) |text| break :converted text;
         const raw = info.get(index);
         const arg = if (null_to_empty) nullToEmptyString(isolate, raw) else raw;
         const context = frame.currentContext() orelse {
@@ -3111,6 +3114,7 @@ pub fn V8Interface(comptime Interface: type) type {
             context: *v8.Context,
             global_name: []const u8,
         ) void {
+            // realm-global: the realm is being made: its WindowProxy is its own
             const global = v8.v8_Context_Global(context) orelse return;
             defer v8.v8_Object_Dispose(global);
             registerGlobalFast(isolate, context, global, global_name);
@@ -4896,12 +4900,16 @@ pub fn V8Interface(comptime Interface: type) type {
                     binding_plumbing.operation(info, &plumbing);
                 }
 
-                const operation_name = if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else zig_name;
+                /// The operation is a `stringifier attribute`'s toString(), whose steps are the attribute's getter.
+                const is_attributes = std.mem.startsWith(u8, zig_name, "get_");
 
-                /// The operation is a direct member (codegen's direct_members.zig).
+                /// Its name, or that attribute's.
+                const operation_name = if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else if (is_attributes) zig_name["get_".len..] else zig_name;
+
+                /// The operation is a direct member (codegen's direct_members.zig), or its attribute is.
                 const direct = blk: {
                     if (!direct_members.declares(Interface, operation_name)) break :blk false;
-                    if (!plain_but_for_a_list and !of_global) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
+                    if (!plain_but_for_a_list and !of_global) if (is_attributes) break :blk false else @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
                     // One parameter for each argument: an optional one the member does not take is `dom.Omitted`, and
                     // the call that passes it is not the member's. (A list of texts it writes is its result, a maker of elements is
                     // given the tag its name is, and dispatchEvent its target's State and a bracket beside.)
@@ -9077,6 +9085,10 @@ pub fn V8Interface(comptime Interface: type) type {
                             if (read.kind != .missing) {
                                 const fast = conv.fromArgumentRead(ValueType, value_interface, setter_integer, comptime legacyNullToEmptyMask(Interface, setter_name_param) != 0, allocator, info, 0, &read, &buffer) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
                                 if (fast) |done| break :converted @as(conv.ConversionError!ValueType, done);
+                                if (comptime borrows and conv.isText(ValueType)) {
+                                    const text = conv.textOfArgument(ValueType, allocator, info, 0, &read, &buffer) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
+                                    if (text) |done| break :converted @as(conv.ConversionError!ValueType, done);
+                                }
                             }
                         }
                         const context = frame.currentContext() orelse break :converted @as(conv.ConversionError!ValueType, conv.ConversionError.TypeError);

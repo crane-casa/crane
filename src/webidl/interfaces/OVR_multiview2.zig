@@ -152,7 +152,7 @@ pub const OVR_multiview2 = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(OVR_multiview2Impl, "init") and @hasDecl(OVR_multiview2Impl, "initOwn")) @compileError("OVR_multiview2Impl defines both init and initOwn");
         if (comptime @hasDecl(OVR_multiview2Impl, "init")) return OVR_multiview2Impl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(OVR_multiview2Impl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

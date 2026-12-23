@@ -121,7 +121,7 @@ pub const SVGPathSegment = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGPathSegmentImpl, "init") and @hasDecl(SVGPathSegmentImpl, "initOwn")) @compileError("SVGPathSegmentImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGPathSegmentImpl, "init")) return SVGPathSegmentImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGPathSegmentImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

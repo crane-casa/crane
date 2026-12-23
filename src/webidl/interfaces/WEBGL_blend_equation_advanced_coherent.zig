@@ -220,7 +220,7 @@ pub const WEBGL_blend_equation_advanced_coherent = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_blend_equation_advanced_coherentImpl, "init") and @hasDecl(WEBGL_blend_equation_advanced_coherentImpl, "initOwn")) @compileError("WEBGL_blend_equation_advanced_coherentImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_blend_equation_advanced_coherentImpl, "init")) return WEBGL_blend_equation_advanced_coherentImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_blend_equation_advanced_coherentImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

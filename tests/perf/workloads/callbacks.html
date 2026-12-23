@@ -1,0 +1,66 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Nodes made and dropped inside a callback</title>
+<!-- A callback - a listener, a timer - that makes so many nodes that a collection comes in the middle of it: a large list drawn
+     and dropped in one task. What it dropped itself was let go of another way than anybody else's garbage: an element made and
+     dropped was 1,268 instructions of Crane's outside a callback and 3,530 inside one that made 200,000 of them (GitHub #680),
+     and no row said so, because every other row runs its loop outside, in the harness's own async function. So each loop here
+     stands beside itself: the row's name alone is the loop outside, `-in-timer` and `-in-listener` are the same loop in a timer's
+     callback and in the listener of a message, with nothing else on the stack. An engine that treats all alike reads the same
+     in each group. The loops are long on purpose: with 20,000 nodes to a callback the collections come between two of them,
+     and nothing differs. One op is one node. -->
+<script src="../harness.js"></script>
+<script>
+// `work` in the listener of a message, a task of its own.
+const channel = new MessageChannel();
+let atMessage = null;
+channel.port1.onmessage = () => { const work = atMessage; atMessage = null; work(); };
+function inListener(work) {
+  return new Promise((resolve) => {
+    atMessage = () => { work(); resolve(); };
+    channel.port2.postMessage(0);
+  });
+}
+// ... and in a timer's callback. Set from the listener, so that no timer is set by a timer: from the fifth of those on, each
+// waits four milliseconds more (HTML, "timer initialization steps").
+function inTimer(work) {
+  return new Promise((resolve) => {
+    inListener(() => { setTimeout(() => { work(); resolve(); }, 0); });
+  });
+}
+
+// ... and as the rest of the suite runs its loops.
+const outside = (work) => { work(); };
+const row = (ops, loop) => (where) => ({ ops, run(n) { return where(() => { this.sum = loop(n); }); } });
+
+const element = row(200000, (n) => {
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += document.createElement('div').nodeType;
+  return sum;
+});
+perf.add('dom.element-drop', element(outside));
+perf.add('dom.element-drop-in-timer', element(inTimer));
+perf.add('dom.element-drop-in-listener', element(inListener));
+
+const text = row(200000, (n) => {
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += document.createTextNode('some text').nodeType;
+  return sum;
+});
+perf.add('dom.text-drop', text(outside));
+perf.add('dom.text-drop-in-listener', text(inListener));
+
+// With one listener of its own, as a row of a list or a button has.
+const listened = row(100000, (n) => {
+  const listener = () => {};
+  let sum = 0;
+  for (let i = 0; i < n; i++) {
+    const node = document.createElement('div');
+    node.addEventListener('click', listener);
+    sum += node.nodeType;
+  }
+  return sum;
+});
+perf.add('dom.listened-drop', listened(outside));
+perf.add('dom.listened-drop-in-listener', listened(inListener));
+</script>

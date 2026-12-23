@@ -219,7 +219,7 @@ pub const SVGPreserveAspectRatio = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGPreserveAspectRatioImpl, "init") and @hasDecl(SVGPreserveAspectRatioImpl, "initOwn")) @compileError("SVGPreserveAspectRatioImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGPreserveAspectRatioImpl, "init")) return SVGPreserveAspectRatioImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGPreserveAspectRatioImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

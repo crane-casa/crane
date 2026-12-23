@@ -150,7 +150,7 @@ pub const EXT_disjoint_timer_query_webgl2 = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_disjoint_timer_query_webgl2Impl, "init") and @hasDecl(EXT_disjoint_timer_query_webgl2Impl, "initOwn")) @compileError("EXT_disjoint_timer_query_webgl2Impl defines both init and initOwn");
         if (comptime @hasDecl(EXT_disjoint_timer_query_webgl2Impl, "init")) return EXT_disjoint_timer_query_webgl2Impl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_disjoint_timer_query_webgl2Impl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

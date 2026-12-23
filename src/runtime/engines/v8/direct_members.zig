@@ -60,6 +60,7 @@
 //! true)`; lane ins653, GitHub #758) is direct too, by its type:
 //!
 //!     fn (node: *const NodeBase, tag: dom.CallText.HtmlTag) AskGeneric!*NodeBase
+//!     fn (node: *const NodeBase, name: dom.CallText.ElementPlace) AskGeneric!*NodeBase   of a namespace and a name
 //!     fn (node: *const NodeBase, subtree: bool) AskGeneric!*NodeBase                             with an optional `boolean`
 //!     fn (document: *const NodeBase, node: *const NodeBase, subtree: bool) AskGeneric!*NodeBase  ... after a required `Node`
 //!
@@ -380,10 +381,10 @@ inline fn tryAnswerNew(comptime Interface: type, comptime checked: Receiver, com
     teardown.returnToScript();
 }
 
-/// Whether a direct member makes the node it answers: it is given a tag.
+/// Whether a direct member makes the node it answers: it is given a tag, or the place of a name in its namespace.
 pub fn makesElement(comptime Read: type) bool {
     const function = @typeInfo(Read).@"fn";
-    return function.param_types.len == 2 and function.param_types[1].? == dom.CallText.HtmlTag;
+    return function.param_types.len == 2 and (function.param_types[1].? == dom.CallText.HtmlTag or function.param_types[1].? == dom.CallText.ElementPlace);
 }
 
 /// Whether a direct member makes the node it answers after another: one that `makes`, given a boolean last, whether what is
@@ -397,18 +398,18 @@ fn makesNode(comptime Read: type) bool {
 /// `make`.
 ///
 /// Another argument than a node and a boolean is the generic callback's, whatever it is: its conversion can run script. So is a
-/// node of another realm than the function's, one of a realm that has ended or is detached (its table is closed), and a call
-/// with something owed at the agent's safe point. None of that is made any different by `make`, which runs no script and
-/// starts no collection; the wrapper's own allocation may, with the node whole and held.
+/// node of another realm than the function's, and one of a realm that has ended or is detached (its table is closed). None of
+/// that is made any different by `make`, which runs no script and starts no collection; the wrapper's own allocation may, with
+/// the node whole and held. What is owed at the agent's safe point the call pays when its answer is set.
 inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     const isolate = layout.isolateOf(info);
     // A test gives every copy to the generic callback, to compare with what that makes.
     if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
     const receiver = try nodeReceiver(Interface, checked, isolate, info);
     const realm = receiver.instance().ctx;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
-    if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
     const node = try if (comptime @typeInfo(@TypeOf(make)).@"fn".param_types.len == 2)
         make(receiver, try optionalBoolean(isolate, info, 0) orelse false)
     else
@@ -425,6 +426,8 @@ inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, c
     }
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     protocol_agents.countReadPath(isolate, "direct_makes");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    teardown.returnToScript();
 }
 
 /// Answer the call `info` is, of an operation of `Interface` that makes an element from a name, with `make`.
@@ -440,8 +443,13 @@ inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, c
 /// instructions.
 inline fn tryAnswerMade(comptime Interface: type, comptime checked: Receiver, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     comptime std.debug.assert(std.mem.eql(u8, Interface.Meta.name, "Document"));
+    const Name = @typeInfo(@TypeOf(make)).@"fn".param_types[1].?;
     const isolate = layout.isolateOf(info);
-    if (layout.argumentCount(info) != 1) return error.AskGeneric;
+    const given = layout.argumentCount(info);
+    if (comptime Name == dom.CallText.HtmlTag) {
+        if (given != 1) return error.AskGeneric;
+        // The options that are not there are often passed: `createElementNS(space, name, is ? { is } : undefined)`.
+    } else if (given != 2 and (given != 3 or layout.nullishArgument(isolate, info, 2) != .undefined)) return error.AskGeneric;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return error.AskGeneric;
     const teardown = storage.deferred_teardown orelse return error.AskGeneric;
     const last = storage.last_call orelse firstCall(isolate, storage) orelse return error.AskGeneric;
@@ -449,13 +457,17 @@ inline fn tryAnswerMade(comptime Interface: type, comptime checked: Receiver, co
     if (made.receiver != layout.receiverAddress(info) or made.context != layout.contextAddress(info)) {
         if (!learnMaker(Interface, checked, isolate, info, made)) return error.AskGeneric;
     } else if (comptime checks) auditMaker(Interface, checked, isolate, info, made);
-    if (made.name != layout.argumentAddress(info, 0)) {
-        if (!learnTag(isolate, info, made)) return error.AskGeneric;
-    } else if (comptime checks) invariant.assert(made.tag == @backingInt(dom.prepared_elements.tagOf(string_caches.textArgument(isolate, info, 0).?).?), @src());
+    if (comptime Name == dom.CallText.HtmlTag) {
+        if (made.name != layout.argumentAddress(info, 0)) {
+            if (!learnTag(isolate, info, made)) return error.AskGeneric;
+        } else if (comptime checks) invariant.assert(made.tag == @backingInt(dom.prepared_elements.tagOf(string_caches.textArgument(isolate, info, 0).?).?), @src());
+    } else if (last.named.name != layout.argumentAddress(info, 1) or last.named.space != layout.argumentAddress(info, 0)) {
+        if (!learnPlace(isolate, info, last)) return error.AskGeneric;
+    } else if (comptime checks) invariant.assert(last.named.place == @backingInt(placeOfArguments(isolate, info).?), @src());
     const receiver = makerOf(made);
     // [ruling lean1-5], as `nodeOfSlot` asks it.
     if (!receiver.ownerIsAddress()) return error.AskGeneric;
-    const node = try make(receiver, @fromBackingInt(@as(u8, @truncate(made.tag))));
+    const node = try if (comptime Name == dom.CallText.HtmlTag) make(receiver, @fromBackingInt(@as(u8, @truncate(made.tag)))) else make(receiver, @fromBackingInt(@as(u16, @truncate(last.named.place))));
     // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
     if (plain_node_wrap.wrapIn(tableOf(made), isolate, node, node.instanceOfNew(), .in_a_callback) != null) {
         invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
@@ -505,18 +517,40 @@ noinline fn learnMaker(comptime Interface: type, comptime checked: Receiver, iso
 noinline fn learnTag(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, made: *Made) bool {
     protocol_agents.countReadPath(isolate, "maker_lookups");
     const receiver = made.*;
-    made.name = 0;
+    made.name = ffi.LastCall.no_object;
     const text = string_caches.textArgument(isolate, info, 0) orelse return false;
     const tag = dom.prepared_elements.tagOf(text) orelse return false;
-    if (made.receiver == 0) {
-        made.node = receiver.node;
-        made.table = receiver.table;
-        made.context = layout.contextAddress(info);
-        made.receiver = layout.receiverAddress(info);
-    }
+    sayAgain(info, made, receiver);
     made.tag = @backingInt(tag);
     made.name = layout.argumentAddress(info, 0);
     return true;
+}
+
+/// What `made` said of the call's receiver and context before a String of it was read, `before`, if that made it forget.
+inline fn sayAgain(info: *const ffi.FunctionCallbackInfo, made: *Made, before: Made) void {
+    if (made.receiver != 0) return;
+    made.node = before.node;
+    made.table = before.table;
+    made.context = layout.contextAddress(info);
+    made.receiver = layout.receiverAddress(info);
+}
+
+/// `last` says from here which name the namespace and the name the call `info` passes are, as `learnTag`; false for one that is none.
+noinline fn learnPlace(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, last: *ffi.LastCall) bool {
+    protocol_agents.countReadPath(isolate, "maker_lookups");
+    const before = last.made;
+    last.named = .{};
+    const place = placeOfArguments(isolate, info) orelse return false;
+    sayAgain(info, &last.made, before);
+    last.named = .{ .space = layout.argumentAddress(info, 0), .name = layout.argumentAddress(info, 1), .place = @backingInt(place) };
+    return true;
+}
+
+fn placeOfArguments(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) ?dom.prepared_elements.Place {
+    const space = string_caches.textArgument(isolate, info, 0) orelse return null;
+    // Two texts that are read, and not found, would stand in one place: the namespace's is copied by what it is.
+    const namespace = dom.prepared_elements.namespaceOf(space) orelse return null;
+    return dom.prepared_elements.placeOf(namespace, string_caches.textArgument(isolate, info, 1) orelse return null);
 }
 
 /// Debug builds: what `made` says of the call `info` is what asking says.
@@ -623,8 +657,48 @@ pub const Arguments = enum {
 /// Make the change the call `info` asks for with `change`, `Interface`'s direct member and a writer. False with nothing done
 /// when it cannot, as in an isolated world.
 pub inline fn write(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) bool {
-    tryWrite(Interface, checked, change, arguments, info) catch return false;
+    (if (comptime OptionsOf(@TypeOf(change)) != null) tryWriteWith(Interface, checked, change, info) else tryWrite(Interface, checked, change, arguments, info)) catch return false;
     return true;
+}
+
+/// The dictionary a writer is given its one argument as, for one that takes an options object; null for any other.
+fn OptionsOf(comptime Change: type) ?type {
+    const takes = @typeInfo(Change).@"fn".param_types;
+    if (takes.len != 2) return null;
+    const given = @typeInfo(takes[1].?);
+    if (given != .pointer or given.pointer.size != .one) return null;
+    return if (@import("interface.zig").isDictionaryType(given.pointer.child)) given.pointer.child else null;
+}
+
+/// `tryWrite` with an options object: one whose members are known, all data, and convert for certain with nothing of the page's
+/// run (conversions.plainDictionaryArgument). The answer is a node the member made for its object, which has it from then on
+/// (`attachShadow`), so everything that can say no is asked before the member is.
+inline fn tryWriteWith(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
+    const object = @constCast(try nodeReceiver(Interface, checked, isolate, info));
+    const realm = object.instance().ctx;
+    if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
+    const Options = OptionsOf(@TypeOf(change)).?;
+    // What `options` lends is here. The read may collect, and so it comes before anything the collector may move or end.
+    var reads: conversions.PlainReads(Options) = undefined;
+    const options = conversions.plainDictionaryArgument(Options, info, 0, &reads) orelse return error.AskGeneric;
+    const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
+    const node = try change(object, &options);
+    if (comptime checks) invariant.assert(node.instance().ctx == realm, @src());
+    // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
+    if (plain_node_wrap.wrapIn(table, isolate, node, node.instance(), .in_a_callback) != null) {
+        dom.instance_bridge.youngFromHere(node.instance());
+        invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
+    } else if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
+        // The change is made: with no memory for the wrapper the call throws, as the generic callback's does.
+        conversions.throwError(isolate, "OutOfMemory");
+    }
+    if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+    protocol_agents.countReadPath(isolate, "direct_writes");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    teardown.returnToScript();
 }
 
 inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
@@ -679,8 +753,9 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
         break :two change(object, first, second);
     };
     const value = try result;
-    // An object that is no node changed no tree. Asked before the answer is made: its wrapper's allocation may collect, and the
-    // collection queues the trees of what it finds dead (GitHub #923).
+    // An object that is no node changed no tree. Asked before the answer is made: one that has no wrapper yet gets it in a
+    // bracket of its own when something is owed (binding_plumbing.returnNewWrapper), and that bracket's end is a return to
+    // script, which queues the trees of what a collection found dead before (GitHub #923).
     if (comptime checks and takes[0].? != *NodeBase) invariant.assert(teardown.queued_total == queued, @src());
     if (comptime @TypeOf(value) == *NodeBase) {
         // The node an argument is, by the value that was passed.
@@ -710,14 +785,17 @@ pub inline fn leaveWriter(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredT
     if (teardown.owed.any()) leaveOwing(isolate, teardown);
 }
 
-/// The exit of a direct write with something owed. A change of an attribute that a custom element observes owes the
-/// element's reaction ([CEReactions] step 3, "pop the queue, and invoke"), whatever else is owed and however deep in script
-/// the call is: it runs in the bracket the generic callback would have run it in, whose exit pays the rest.
+/// The exit of a direct write with something owed. A change of an attribute that a custom element observes, or of its place in
+/// the tree, owes the element's reaction ([CEReactions] step 3, "pop the queue, and invoke"), whatever else is owed and however
+/// deep in script the call is: it runs in the bracket the generic callback would have run it in, whose exit pays the rest.
 noinline fn leaveOwing(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown) void {
-    const stack = teardown.takeReaction() orelse return teardown.returnToScript();
+    const owing = teardown.takeReaction() orelse return teardown.returnToScript();
     const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
-    runtime.CEReactions.settle(stack);
+    switch (owing) {
+        .change => |stack| runtime.CEReactions.settle(stack),
+        .scope => |scope| runtime.CEReactions.end(scope),
+    }
 }
 
 /// The agent's teardown queue; null for an isolate that is no agent's.

@@ -109,7 +109,7 @@ pub const XMLSerializer = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XMLSerializerImpl, "init") and @hasDecl(XMLSerializerImpl, "initOwn")) @compileError("XMLSerializerImpl defines both init and initOwn");
         if (comptime @hasDecl(XMLSerializerImpl, "init")) return XMLSerializerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XMLSerializerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

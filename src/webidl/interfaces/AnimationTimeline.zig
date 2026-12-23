@@ -125,7 +125,7 @@ pub const AnimationTimeline = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(AnimationTimelineImpl, "init") and @hasDecl(AnimationTimelineImpl, "initOwn")) @compileError("AnimationTimelineImpl defines both init and initOwn");
         if (comptime @hasDecl(AnimationTimelineImpl, "init")) return AnimationTimelineImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(AnimationTimelineImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

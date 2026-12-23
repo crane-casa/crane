@@ -105,7 +105,7 @@ pub const MediaSourceHandle = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MediaSourceHandleImpl, "init") and @hasDecl(MediaSourceHandleImpl, "initOwn")) @compileError("MediaSourceHandleImpl defines both init and initOwn");
         if (comptime @hasDecl(MediaSourceHandleImpl, "init")) return MediaSourceHandleImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MediaSourceHandleImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

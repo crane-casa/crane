@@ -103,7 +103,7 @@ pub const EventListener = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EventListenerImpl, "init") and @hasDecl(EventListenerImpl, "initOwn")) @compileError("EventListenerImpl defines both init and initOwn");
         if (comptime @hasDecl(EventListenerImpl, "init")) return EventListenerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EventListenerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -152,7 +152,7 @@ pub const ReadableStream = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ReadableStreamImpl, "init") and @hasDecl(ReadableStreamImpl, "initOwn")) @compileError("ReadableStreamImpl defines both init and initOwn");
         if (comptime @hasDecl(ReadableStreamImpl, "init")) return ReadableStreamImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ReadableStreamImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

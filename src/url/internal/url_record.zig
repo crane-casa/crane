@@ -110,6 +110,43 @@ pub const Rest = struct {
     encodes_fragment: bool = false,
 };
 
+/// A url whose text is there already, in up to three pieces, each byte as the serializer writes it: `head`, what another url's text begins with;
+/// the `mark` that `tail` stands behind, a "/", a "?" or a "#", if there is one; `tail`; and `end`, what that other url's text ends with.
+pub const Written = struct {
+    head: []const u8 = "",
+    mark: ?u8 = null,
+    tail: []const u8,
+    end: []const u8 = "",
+    at: Places,
+    /// Of a domain or an opaque host the kind alone: its name is the text's.
+    host: ?Host,
+    port: ?u16,
+    /// Opaque, or the segments that are stretches of `head`, and then those of `tail`.
+    path: union(enum) { opaque_path, segments: struct { before: []const []const u8 = &.{}, after: []const []const u8 } },
+    has_query: bool,
+    has_fragment: bool,
+
+    inline fn length(self: *const Written) usize {
+        return self.head.len + @intFromBool(self.mark != null) + self.tail.len + self.end.len;
+    }
+
+    inline fn write(self: *const Written, to: []u8) void {
+        @memcpy(to[0..self.head.len], self.head);
+        if (self.mark) |mark| to[self.head.len] = mark;
+        const at = self.head.len + @intFromBool(self.mark != null);
+        @memcpy(to[at..][0..self.tail.len], self.tail);
+        @memcpy(to[at + self.tail.len ..], self.end);
+    }
+
+    /// Its text alone: OWNED by `allocator`.
+    pub inline fn text(self: Written, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        // Every byte is written here: no fill of `alloc`'s before.
+        const memory = allocator.rawAlloc(self.length(), .@"1", @returnAddress()) orelse return error.OutOfMemory;
+        self.write(memory[0..self.length()]);
+        return memory[0..self.length()];
+    }
+};
+
 /// URL Record - In-memory representation of a parsed URL
 ///
 /// Spec: https://url.spec.whatwg.org/#url-representation
@@ -234,9 +271,9 @@ pub const URLRecord = struct {
         };
     }
 
-    /// The record of a special url that has a host: `beginning`, up to its path, and `rest`, each byte of which that `encodes` names is
-    /// written as "%" and its two hexadecimal digits. The steps are `make`'s.
-    pub fn join(allocator: std.mem.Allocator, beginning: union(enum) { authority: Authority, url: *const URLRecord }, rest: Rest, comptime encodes: fn (comptime Place, u8) bool) error{OutOfMemory}!URLRecord {
+    /// The record of a special url that has a host, to `out`: `beginning`, up to its path, and `rest`, each byte of which that `encodes`
+    /// names is written as "%" and its two hexadecimal digits. The steps are `make`'s.
+    pub fn join(out: *URLRecord, allocator: std.mem.Allocator, beginning: union(enum) { authority: Authority, url: *const URLRecord }, rest: Rest, comptime encodes: fn (comptime Place, u8) bool) error{OutOfMemory}!void {
         var digits: [5]u8 = undefined;
         const port_text = switch (beginning) {
             .authority => |authority| if (authority.port) |port| decimal(&digits, port) else "",
@@ -262,51 +299,51 @@ pub const URLRecord = struct {
         const memory = try allocator.alignedAlloc(u8, .fromByteUnits(alignment), list + length);
         const text = memory[list..];
         const placed: []Segment = @as([*]Segment, @ptrCast(memory.ptr))[0..count];
-        var out: Writer = .{ .text = text };
+        var to: Writer = .{ .text = text };
         var at: Places = undefined;
         switch (beginning) {
             .authority => |authority| {
-                out.put(authority.scheme);
-                out.put(":");
-                at.after_scheme = out.at;
-                out.put("//");
-                at.authority = out.at;
-                at.username_end = out.at;
-                at.host = out.at;
-                out.put(authority.domain);
-                at.hostname_end = out.at;
+                to.put(authority.scheme);
+                to.put(":");
+                at.after_scheme = to.at;
+                to.put("//");
+                at.authority = to.at;
+                at.username_end = to.at;
+                at.host = to.at;
+                to.put(authority.domain);
+                at.hostname_end = to.at;
                 if (port_text.len != 0) {
-                    out.put(":");
-                    out.put(port_text);
+                    to.put(":");
+                    to.put(port_text);
                 }
-                at.host_end = out.at;
+                at.host_end = to.at;
             },
             .url => |url| {
-                out.put(url.text[0..url.at.host_end]);
+                to.put(url.text[0..url.at.host_end]);
                 at = url.at;
             },
         }
-        at.path = out.at;
-        out.putSegments(rest.before, placed[0..rest.before.len]);
+        at.path = to.at;
+        to.putSegments(rest.before, placed[0..rest.before.len]);
         for (rest.after, placed[rest.before.len..], 0..) |segment, *place, i| {
-            out.put("/");
-            const from = out.at;
-            if (isEncoded(rest.encoded, i)) out.putEncoded(.segment, segment, encodes) else out.put(segment);
-            place.* = text[from..out.at];
+            to.put("/");
+            const from = to.at;
+            if (isEncoded(rest.encoded, i)) to.putEncoded(.segment, segment, encodes) else to.put(segment);
+            place.* = text[from..to.at];
         }
-        at.query = out.at;
+        at.query = to.at;
         if (rest.query) |given| {
-            out.put("?");
-            if (rest.encodes_query) out.putEncoded(.query, given, encodes) else out.put(given);
+            to.put("?");
+            if (rest.encodes_query) to.putEncoded(.query, given, encodes) else to.put(given);
         }
-        at.fragment = out.at;
+        at.fragment = to.at;
         if (rest.fragment) |given| {
-            out.put("#");
-            if (rest.encodes_fragment) out.putEncoded(.fragment, given, encodes) else out.put(given);
+            to.put("#");
+            if (rest.encodes_fragment) to.putEncoded(.fragment, given, encodes) else to.put(given);
         }
-        invariant.assert(out.at == length, @src());
+        invariant.assert(to.at == length, @src());
         const name = text[at.host..at.hostname_end];
-        return .{
+        out.* = .{
             .memory = memory,
             .text = text,
             .at = at,
@@ -323,6 +360,56 @@ pub const URLRecord = struct {
             .has_fragment = rest.fragment != null,
             .allocator = allocator,
         };
+    }
+
+    /// The record of a url that is written already, to `out`: a copy of it, one block.
+    pub fn copy(out: *URLRecord, allocator: std.mem.Allocator, of: Written) error{OutOfMemory}!void {
+        const length = of.length();
+        if (length > longest_text) return error.OutOfMemory;
+        const count = switch (of.path) {
+            .opaque_path => 0,
+            .segments => |segments| segments.before.len + segments.after.len,
+        };
+        const list = count * @sizeOf(Segment);
+        // Every byte is written here: no fill of `alloc`'s before.
+        const block = allocator.rawAlloc(list + length, .fromByteUnits(alignment), @returnAddress()) orelse return error.OutOfMemory;
+        const memory: []align(alignment) u8 = @alignCast(block[0 .. list + length]);
+        const text = memory[list..];
+        of.write(text);
+        const placed: []Segment = @as([*]Segment, @ptrCast(memory.ptr))[0..count];
+        // A segment is where it was in its piece.
+        if (of.path == .segments) {
+            const segments = of.path.segments;
+            for (segments.before, placed[0..segments.before.len]) |segment, *place| place.* = text[placeIn(of.head, segment)..][0..segment.len];
+            const tail = text[length - of.end.len - of.tail.len ..];
+            for (segments.after, placed[segments.before.len..]) |segment, *place| place.* = tail[placeIn(of.tail, segment)..][0..segment.len];
+        }
+        out.set(of, memory, text, placed, allocator);
+    }
+
+    /// The record of a url that is written already, to `out`, with nothing copied: its text is `of.tail` and its segments are the list that is
+    /// given, BORROWED. It is not deinited, and there is no other piece.
+    pub fn borrow(out: *URLRecord, of: Written) void {
+        out.set(of, &.{}, of.tail, if (of.path == .segments) of.path.segments.after else &.{}, undefined);
+    }
+
+    inline fn set(out: *URLRecord, of: Written, memory: []align(alignment) const u8, text: []const u8, segments: []const Segment, allocator: std.mem.Allocator) void {
+        out.* = .{
+            .memory = memory,
+            .text = text,
+            .at = of.at,
+            .host = hostIn(of.host, text[of.at.host..of.at.hostname_end]),
+            .port = of.port,
+            .path = if (of.path == .segments) .{ .segments = .{ .items = segments } } else .{ .opaque_path = text[of.at.path..of.at.query] },
+            .has_query = of.has_query,
+            .has_fragment = of.has_fragment,
+            .allocator = allocator,
+        };
+    }
+
+    /// Where `part`, a stretch of `whole`, begins in it.
+    inline fn placeIn(whole: []const u8, part: []const u8) usize {
+        return @intFromPtr(part.ptr) - @intFromPtr(whole.ptr);
     }
 
     inline fn isEncoded(encoded: u32, i: usize) bool {

@@ -122,7 +122,7 @@ pub const XRInputSourceArray = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRInputSourceArrayImpl, "init") and @hasDecl(XRInputSourceArrayImpl, "initOwn")) @compileError("XRInputSourceArrayImpl defines both init and initOwn");
         if (comptime @hasDecl(XRInputSourceArrayImpl, "init")) return XRInputSourceArrayImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRInputSourceArrayImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

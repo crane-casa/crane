@@ -69,6 +69,7 @@ pub fn clearInstance(context: *ffi.Context, instance: ?*runtime.Instance) void {
     if (instance) |window| if (std.mem.eql(u8, window.vtable.name, "Window")) {
         _ = setCachedWindowAttribute(context, window_document_cache_key, null);
     };
+    // realm-global: its field 0 is cleared only while it names this realm's instance
     if (ffi.v8_Context_Global(context)) |proxy| {
         defer ffi.v8_Object_Dispose(proxy);
         if (ffi.v8_Object_InternalFieldCount(proxy) >= 1) {
@@ -276,6 +277,7 @@ pub fn globalOfReceiver(isolate: *ffi.Isolate, receiver: *ffi.Object, callback: 
 
 /// Whether `object` is `context`'s global proxy.
 fn isGlobalOf(context: *ffi.Context, object: *ffi.Object) bool {
+    // realm-global: compared, not read
     const global = ffi.v8_Context_Global(context) orelse return false;
     defer ffi.v8_Object_Dispose(global);
     return ffi.v8_Value_StrictEquals(@ptrCast(object), @ptrCast(global));

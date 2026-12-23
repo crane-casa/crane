@@ -137,7 +137,7 @@ pub const MediaStreamTrackAudioStats = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MediaStreamTrackAudioStatsImpl, "init") and @hasDecl(MediaStreamTrackAudioStatsImpl, "initOwn")) @compileError("MediaStreamTrackAudioStatsImpl defines both init and initOwn");
         if (comptime @hasDecl(MediaStreamTrackAudioStatsImpl, "init")) return MediaStreamTrackAudioStatsImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MediaStreamTrackAudioStatsImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

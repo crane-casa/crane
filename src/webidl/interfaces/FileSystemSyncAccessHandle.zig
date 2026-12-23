@@ -125,7 +125,7 @@ pub const FileSystemSyncAccessHandle = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(FileSystemSyncAccessHandleImpl, "init") and @hasDecl(FileSystemSyncAccessHandleImpl, "initOwn")) @compileError("FileSystemSyncAccessHandleImpl defines both init and initOwn");
         if (comptime @hasDecl(FileSystemSyncAccessHandleImpl, "init")) return FileSystemSyncAccessHandleImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(FileSystemSyncAccessHandleImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

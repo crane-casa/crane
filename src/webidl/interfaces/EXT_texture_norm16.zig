@@ -171,7 +171,7 @@ pub const EXT_texture_norm16 = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_texture_norm16Impl, "init") and @hasDecl(EXT_texture_norm16Impl, "initOwn")) @compileError("EXT_texture_norm16Impl defines both init and initOwn");
         if (comptime @hasDecl(EXT_texture_norm16Impl, "init")) return EXT_texture_norm16Impl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_texture_norm16Impl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

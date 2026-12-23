@@ -29,6 +29,9 @@ pub const InternalState = struct {
         .children_changed_in_clone = .once,
         .children_changed_reads_text = true,
     };
+
+    /// Nothing to end (dom.plain_teardown).
+    pub const plain_teardown: dom_module.plain_teardown.Level = .nothing;
 };
 
 const dom_module = @import("dom");

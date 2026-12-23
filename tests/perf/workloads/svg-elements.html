@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>SVG elements: a chart's marks</title>
+<!-- What a chart library does for each point, and what some frameworks do for every element of a page: createElementNS() of a namespace and a
+     name (lane bind621, GitHub #926). attributes.html has createElement(). -->
+<script src="../harness.js"></script>
+<script>
+const SVG = 'http://www.w3.org/2000/svg';
+const marks = ['g', 'path', 'circle', 'text', 'rect', 'path', 'line', 'path'];
+perf.add('dom.create-element-ns', {
+  ops: 20000,
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += document.createElementNS(SVG, marks[i & 7]).nodeType; this.sink = k; },
+});
+</script>

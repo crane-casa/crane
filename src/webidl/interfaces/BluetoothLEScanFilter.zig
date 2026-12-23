@@ -131,7 +131,7 @@ pub const BluetoothLEScanFilter = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(BluetoothLEScanFilterImpl, "init") and @hasDecl(BluetoothLEScanFilterImpl, "initOwn")) @compileError("BluetoothLEScanFilterImpl defines both init and initOwn");
         if (comptime @hasDecl(BluetoothLEScanFilterImpl, "init")) return BluetoothLEScanFilterImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(BluetoothLEScanFilterImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
