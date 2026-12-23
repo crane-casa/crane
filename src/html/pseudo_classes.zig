@@ -198,16 +198,14 @@ fn indeterminate(element: *Instance) bool {
     var name = interfaces.HTMLInputElement.get_name(element) catch return true;
     defer name.deinit(element.ctx.allocator);
     if (name.isEmpty()) return true;
-    const owner = interfaces.HTMLInputElement.get_form(element) catch null;
-    const root = forms.rootOf(element);
-    var node: ?*Instance = root;
-    while (node) |other| : (node = forms.nextInTree(other, root, false)) {
+    var owned = forms.ownedAs(element);
+    while (owned.next()) |other| {
         if (other == element or !forms.isInput(other)) continue;
         if (!std.mem.eql(u8, inputType(other, &buffer), "radio")) continue;
         if (!(interfaces.HTMLInputElement.get_checked(other) catch false)) continue;
         var other_name = interfaces.HTMLInputElement.get_name(other) catch continue;
         defer other_name.deinit(other.ctx.allocator);
-        if (std.mem.eql(u8, name.asSlice(), other_name.asSlice()) and (interfaces.HTMLInputElement.get_form(other) catch null) == owner) return false;
+        if (std.mem.eql(u8, name.asSlice(), other_name.asSlice())) return false;
     }
     return true;
 }
@@ -219,12 +217,8 @@ fn default(element: *Instance) bool {
         if (isOneOf(inputType(element, &buffer), .{ "checkbox", "radio" })) return has(element, "checked");
     }
     if (!forms.isSubmitButton(element)) return false;
-    const owner = forms.formOwner(element) orelse return false;
-    const root = forms.rootOf(element);
-    var node: ?*Instance = root;
-    while (node) |candidate| : (node = forms.nextInTree(candidate, root, false)) {
-        if (forms.isSubmitButton(candidate) and forms.formOwner(candidate) == owner) return candidate == element;
-    }
+    var held = forms.heldBy(forms.formOwner(element) orelse return false);
+    while (held.next()) |candidate| if (forms.isSubmitButton(candidate)) return candidate == element;
     return false;
 }
 

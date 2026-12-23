@@ -298,51 +298,44 @@ fn refillSelectOptions(collection: *runtime.Instance, select: *runtime.Instance)
 
 fn refillFormControls(collection: *runtime.Instance, owner: *runtime.Instance) bool {
     const internal = getInternal(collection) orelse return false;
-    var controls: Controls = undefined;
-    controls.find(owner, internal.fieldset_controls, &internal.elements);
-    if (controls.by_id) if (live_collections.nodeDocument(owner)) |document| {
-        _ = live_collections.watchForms(document, dom.instance_bridge.getNodeBase(@ptrCast(owner)), true);
-    };
-    return controls.taken.end(collection);
+    var taken: Taken = .{ .elements = &internal.elements };
+    const ids = takeControls(&taken, internal, owner, false);
+    if (live_collections.nodeDocument(owner)) |document| {
+        _ = live_collections.watchForms(document, dom.instance_bridge.getNodeBase(@ptrCast(owner)), ids);
+    }
+    return taken.end(collection);
 }
 
-/// The walk that finds the controls of a form or of a fieldset. Of most elements it reads a word, the address of their name.
-const Controls = struct {
+/// Take the controls of `owner`, a form, or a fieldset if `internal` says so: a form's listed elements, but for image buttons
+/// "for historical reasons" (HTML 4.10.3 `elements`), and the listed elements below a fieldset, whoever owns them (4.10.15). The
+/// IDs they name their forms by (html.forms.held_elements). `asking`: a Debug build's comparison, each element asked.
+fn takeControls(taken: *Taken, internal: *const InternalState, owner: *runtime.Instance, asking: bool) u32 {
     const forms = @import("html").form_associated;
+    if (internal.fieldset_controls) {
+        var listed: BelowFieldset = .{ .taken = taken, .reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(owner)) orelse return 0 };
+        dom.descendant_elements.forEach(dom.node_base.ofState(owner.state), &listed);
+        // Whoever owns them: a control's form is not asked for.
+        return 0;
+    }
+    var held = if (asking) forms.heldByAsking(owner) else forms.heldBy(owner);
+    while (held.next()) |element| {
+        if (element.stateAs(interfaces.HTMLImageElement.State) != null or forms.isImageButton(element)) continue;
+        if (!taken.take(dom.node_base.ofState(element.state))) break;
+    }
+    return held.ids;
+}
 
+/// The walk that finds the listed elements below a fieldset. Of most elements it reads a word, the address of their name.
+const BelowFieldset = struct {
     reader: dom.element_data.NodeReader,
-    /// The form whose controls they are; null for the listed elements below a fieldset, whoever owns them.
-    form: ?*runtime.Instance,
-    taken: Taken,
-    /// Some control has a form attribute: its owner is found by an ID.
-    by_id: bool = false,
+    taken: *Taken,
 
     pub inline fn visit(self: *@This(), node: *dom.NodeBase) bool {
         return if (dom.form_watch.nameMatters(self.reader.viewOf(node).name)) self.take(node) else true;
     }
 
     noinline fn take(self: *@This(), node: *dom.NodeBase) bool {
-        const element = node.instance();
-        if (!forms.isListed(element)) return true;
-        if (self.form) |form| {
-            if (dom.element_data.hasAttribute(self.reader.viewOf(node), "form")) self.by_id = true;
-            if (forms.formOwner(element) != form) return true;
-            if (forms.isInput(element)) {
-                var buffer: [16]u8 = undefined;
-                if (std.mem.eql(u8, forms.inputType(element, &buffer), "image")) return true;
-            }
-        }
-        return self.taken.take(node);
-    }
-
-    fn find(self: *Controls, owner: *runtime.Instance, of_fieldset: bool, elements: *infra.List(live_collections.Link)) void {
-        self.* = .{ .reader = undefined, .form = if (of_fieldset) null else owner, .taken = .{ .elements = elements } };
-        // No Element installed its data: there is no element.
-        self.reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(owner)) orelse return;
-        // The root of the form's tree is no control of it: its owner would be an ancestor, or a form named by its ID in a
-        // document.
-        const root = if (of_fieldset) owner else forms.rootOf(owner);
-        dom.descendant_elements.forEach(dom.instance_bridge.getNodeBase(@ptrCast(root)) orelse return, self);
+        return if (@import("html").form_associated.isListed(node.instance())) self.taken.take(node) else true;
     }
 };
 
@@ -350,14 +343,15 @@ const Controls = struct {
 /// (HTMLFormElement's `checkNamed`).
 fn checkControls(internal: *InternalState) void {
     const owner = internal.root_hold.get() orelse return;
-    const version = live_collections.treeVersion(live_collections.nodeDocument(owner) orelse return) orelse return;
-    if (internal.checked_at == version) return;
+    const document = live_collections.nodeDocument(owner) orelse return;
+    const version = live_collections.treeVersion(document) orelse return;
+    if (internal.checked_at == version or !dom.refcount.comparesForms(document)) return;
     internal.checked_at = version;
     var elements = infra.List(live_collections.Link).init(internal.allocator);
     defer elements.deinit();
-    var controls: Controls = undefined;
-    controls.find(owner, internal.fieldset_controls, &elements);
-    if (controls.taken.failed or !controls.taken.flush()) return;
+    var taken: Taken = .{ .elements = &elements };
+    _ = takeControls(&taken, internal, owner, true);
+    if (taken.failed or !taken.flush()) return;
     const now = elements.toSlice();
     const kept = internal.elements.toSlice();
     invariant.assert(now.len == kept.len, @src());
@@ -659,7 +653,7 @@ fn refresh(instance: *runtime.Instance, internal: *InternalState) bool {
     if (internal.cacheable) {
         const document = live_collections.nodeDocument(root);
         // A form's controls stand until a change that can touch them: the refill below reads under the number watched from now.
-        const version = if (document) |doc| (if (isControls(internal)) live_collections.watchForms(doc, root_base, false) else live_collections.treeVersion(doc)) else null;
+        const version = if (document) |doc| (if (isControls(internal)) live_collections.watchForms(doc, root_base, 0) else live_collections.treeVersion(doc)) else null;
         const valid = internal.cache.begin(link, document, version);
         if (root_base) |base| internal.cache.keyDocument(base);
         if (valid) return true;

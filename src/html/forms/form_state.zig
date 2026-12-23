@@ -69,8 +69,13 @@ const Control = struct {
 /// The document's inputs, selects and textareas, in tree order (Blink
 /// DocumentState::GetControlList: not into shadow trees).
 fn collectControls(allocator: Allocator, document: *Instance, out: *std.ArrayList(Control)) Allocator.Error!void {
-    var node = interfaces.Node.get_firstChild(document) catch null;
-    while (node) |current| : (node = associated.nextInTree(current, document, false)) {
+    const root = dom.instance_bridge.getNodeBase(document) orelse return;
+    const reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(document)) orelse return;
+    var at = dom.descendant_elements.elementAfter(root, root);
+    while (at) |node| : (at = dom.descendant_elements.elementAfter(node, root)) {
+        // Of most elements a word is read, the address of their name.
+        if (!dom.form_watch.nameMatters(reader.viewOf(node).name)) continue;
+        const current = node.instance();
         const kind: Control.Kind = if (associated.isInput(current))
             .input
         else if (associated.isSelect(current))
