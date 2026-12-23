@@ -220,6 +220,21 @@ test "node650: an event's storage nobody took goes at the next safe point, on an
     try h.onFreshThread(goes);
 }
 
+fn goesWhateverDied() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    const objects = try objectsOf(page);
+    try twice(page, event);
+    try testing.expect(objects.resting() >= round_size - 100);
+    // The page makes no event more. An observer dies: what the events left was not taken by the safe point that ends it.
+    try page.run("new MutationObserver(() => {}); TestUtils.gc();");
+    try testing.expectEqual(@as(usize, 0), objects.resting());
+}
+
+test "node650: an event's storage nobody took goes at the next safe point that ends an object of any of the interfaces" {
+    try h.onFreshThread(goesWhateverDied);
+}
+
 fn goesWithTheRealm() !void {
     const page = try h.Page.open();
     defer page.close();
