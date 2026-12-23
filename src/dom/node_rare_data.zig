@@ -957,6 +957,26 @@ pub inline fn isSpent(holder: Holder) bool {
     return (engine.TracedHold{ .handle = get(holder, .style_object) }).isEmpty();
 }
 
+/// The block of an element that has a shadow root and nothing else beside it.
+const host_alone: u64 = @bitCast(Block.Head{ .present = bit(.shadow_root) | bit(.shadow_root_generation) });
+
+/// Whether `holder` is a shadow host's whose shadow root is all it holds.
+pub inline fn holdsShadowRootAlone(holder: Holder) bool {
+    const b = holder.block orelse return false;
+    return @as(u64, @bitCast(b.head)) == host_alone;
+}
+
+/// The shadow root of a host went before the host (dom.plain_teardown Slice.freeShadowRoot): its place reads as never set,
+/// and the block goes when it held nothing else, which leaves the host an element like another.
+pub fn shadowRootGone(ctx: Context, holder: *Holder) void {
+    const alone = holdsShadowRootAlone(holder.*);
+    keptClear(holder, .shadow_root);
+    if (!alone) return;
+    const b = holder.block.?;
+    holder.block = null;
+    freeBlock(ctx, b);
+}
+
 /// `destroy` of a block that `isSpent`, its hold ended (`releaseKeptObjects`):
 /// its memory goes back.
 pub fn freeSpent(ctx: Context, holder: *Holder) void {

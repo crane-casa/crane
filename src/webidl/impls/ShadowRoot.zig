@@ -33,6 +33,16 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
+    /// How one that goes with its host, its tree gone before it, is freed (dom.plain_teardown Slice.freeShadowRoot): the memory
+    /// of its slots' index goes, and `deinitOwn` has the more to do, the more of the other fields say that they hold something.
+    pub const plain_teardown: @import("dom").plain_teardown.Level = .{ .shadow_root = .{
+        .maps = @offsetOf(InternalState, "tree_index"),
+        .slots = @offsetOf(InternalState, "slots"),
+        .adopted = @offsetOf(InternalState, "adopted_style_sheets"),
+        .registry = @offsetOf(InternalState, "registry_edge"),
+        .sheets = @offsetOf(InternalState, "style_sheets_kept"),
+    } };
+
     // No allocator copy (lane perf2 batch 7): its one reader makes the
     // StyleSheetList with the root's Browser's allocator
     // (runtime.allocatorOf), the allocator the root was made with (asserted
@@ -301,6 +311,22 @@ fn keepsRegistryNull(instance: *runtime.Instance) bool {
 // Factory function for creating ShadowRoots
 // ============================================================================
 
+/// What a shadow root is made with: the element it is for, in whose document's storage of dead shadow roots it is written
+/// (dom.prepared_elements; runtime.Instance.initFor). A page that drops a component makes another.
+const Attached = struct {
+    host: *runtime.Instance,
+
+    pub inline fn deadStorage(self: Attached, vtable: *const runtime.VTable, comptime StateType: type) ?*runtime.Instance {
+        const dom = @import("dom");
+        const document = (dom.node_base.ofLiveNode(self.host) orelse return null).documentBase() orelse return null;
+        const storage = dom.prepared_elements.storageForCopies(document, vtable) orelse return null;
+        return storage.take(StateType);
+    }
+};
+
+/// The construction arguments this level takes (`Attached`).
+pub const construction_args = .{"attached"};
+
 /// Create a new ShadowRoot attached to a host element
 /// Called by Element.attachShadow()
 pub fn create(
@@ -313,7 +339,7 @@ pub fn create(
     clonable: bool,
     serializable: bool,
 ) !*runtime.Instance {
-    const instance = try ShadowRoot.init(allocator, ctx);
+    const instance = try ShadowRoot.initWith(allocator, ctx, .{ .attached = Attached{ .host = host } });
     errdefer ShadowRoot.deinit(instance);
 
     // DOM attach-a-shadow-root step 5: create with the host's node document.

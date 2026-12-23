@@ -86,6 +86,8 @@ const ElementStyle = @import("style/root.zig").ElementStyle;
 const instance_bridge = @import("instance_bridge.zig");
 const refcount = @import("refcount.zig");
 const refcount_audit = @import("refcount_audit.zig");
+const tree_helpers = @import("tree_helpers.zig");
+const tree_ordered_map = @import("tree_ordered_map.zig");
 
 const SlabAllocator = runtime.SlabAllocator;
 
@@ -111,6 +113,9 @@ pub const Level = union(enum) {
     /// DocumentFragment's: nothing. A template's contents are not freed so while their template has them: their flags say
     /// that they are hosted.
     fragment,
+    /// ShadowRoot's: its slots' index goes, and nothing else while it holds nothing else (`ShadowFields`). Its flags say that
+    /// it is hosted, so it is freed so with its host alone (`Slice.freeShadowRoot`).
+    shadow_root: ShadowFields,
 
     pub const Composed = Plain;
 
@@ -138,6 +143,7 @@ pub const Level = union(enum) {
                     .text => content = .text,
                     .element => |fields| content = .{ .element = fields },
                     .fragment => content = .fragment,
+                    .shadow_root => |fields| content = .{ .shadow_root = fields.from((shape.states[i] orelse return null) - node_base.offset_in_state) },
                 }
                 const above = i - (node_level orelse continue);
                 if (shape.kept[i] and level != .nothing_until_made) live |= @as(u8, 1) << @intCast(above);
@@ -169,6 +175,37 @@ pub const ElementFields = struct {
     release_kept: *const fn (holder: *rare_data.Holder) void,
 };
 
+/// Where a shadow root keeps what its own teardown ends: in bytes from its level's state, as its impl declares them, and from its
+/// NodeBase in a `Plain`.
+pub const ShadowFields = struct {
+    /// Its tree scope's maps (tree_ordered_map.Maps), which end before its tree goes: they name elements by their addresses.
+    maps: usize,
+    /// The first slots of its tree (slot_helpers.RootSlots): memory, which goes with it.
+    slots: usize,
+    /// The three that are for its destruction chain to end once they hold something: its adopted style sheets, the edge to a
+    /// custom element registry that its document does not keep, and its StyleSheetList.
+    adopted: usize,
+    registry: usize,
+    sheets: usize,
+
+    fn from(comptime self: ShadowFields, comptime state: usize) ShadowFields {
+        var fields = self;
+        for (@typeInfo(ShadowFields).@"struct".field_names) |name| @field(fields, name) += state;
+        return fields;
+    }
+
+    inline fn at(self: *const ShadowFields, node: *const NodeBase, comptime T: type, comptime name: []const u8) *T {
+        return @ptrFromInt(@intFromPtr(node) + @field(self, name));
+    }
+
+    /// Whether `shadow` holds none of the three.
+    fn holdNothing(self: *const ShadowFields, shadow: *const NodeBase) bool {
+        return self.at(shadow, @import("style/adopted.zig").AdoptedSheets, "adopted").records.capacity == 0 and
+            !self.at(shadow, custom_elements.RegistryAssociation, "registry").traced and
+            self.at(shadow, @import("same_object.zig").KeptChild, "sheets").link == null;
+    }
+};
+
 /// A node type's plain teardown (VTable.plain_teardown).
 pub const Plain = struct {
     content: Content,
@@ -182,7 +219,7 @@ pub const Plain = struct {
     /// What the node's flag bytes read, under `flags_mask`.
     flags: u64,
 
-    pub const Content = union(enum) { text, element: ElementFields, fragment };
+    pub const Content = union(enum) { text, element: ElementFields, fragment, shadow_root: ShadowFields };
 
     /// `instance`'s type's, or null.
     pub inline fn of(instance: *const runtime.Instance) ?*const Plain {
@@ -250,6 +287,12 @@ const flags_mask: u64 = @bitCast(Flags{
 /// The mark a detached tree's root carries (its document counts it): its own to lose.
 const foreign_root: u64 = @bitCast(Flags{ .rc_flags = @bitCast(NodeBase.RcFlags{ .foreign = true, .creator = false }) });
 const root_mask: u64 = flags_mask & ~foreign_root;
+
+/// The mark of a shadow root that has its host: the host's to end.
+const hosted_root: u64 = @bitCast(Flags{ .rc_flags = @bitCast(NodeBase.RcFlags{ .hosted = true, .creator = false }) });
+
+/// The mark of a shadow host, which goes when its shadow root goes before it.
+const a_host: u64 = @bitCast(Flags{ .is_shadow_host = 1 });
 
 comptime {
     // The one bit of `registry_place` left out of the mask is node_document's alone.
@@ -327,6 +370,14 @@ inline fn plainOf(node: *const NodeBase, instance: *const runtime.Instance, comp
     return plain;
 }
 
+/// Whether `host`, a shadow host and the root of a tree nobody holds, is freed the plain way once its shadow root has gone
+/// (`Slice.freeShadowRoot`): nothing else hangs from it. Asked before the first of its tree goes.
+fn isPlainHost(host: *const NodeBase, instance: *const runtime.Instance) bool {
+    const plain = Plain.of(instance) orelse return false;
+    return flagsOf(host) & root_mask == plain.flags | a_host and !plain.keepsObject(host) and rare_data.holdsShadowRootAlone(host.rare) and
+        countsOf(host) & counts_mask == 0 and nothingBound(SlabAllocator.lifecycleBitsOf(instance));
+}
+
 /// Whether `node` is an element as its type's construction and "create an element" leave it: the root of a detached tree
 /// its creator alone holds, with no child, no attribute and no style, and nothing of it anywhere but in its State. A copy
 /// of that State is another one like it (dom.prepared_elements).
@@ -335,7 +386,7 @@ pub fn isAsMade(node: *const NodeBase) bool {
     const plain = Plain.of(instance) orelse return false;
     const fields = switch (plain.content) {
         .element => |fields| fields,
-        .text, .fragment => return false,
+        .text, .fragment, .shadow_root => return false,
     };
     const made: NodeBase.RcFlags = .{ .creator = true, .foreign = true };
     const flags = flagsOf(node);
@@ -468,6 +519,30 @@ pub const Slice = struct {
         return true;
     }
 
+    /// Free the shadow root of `host`, whose light children and whose shadow tree have gone, the plain way: the last of what goes
+    /// before the host, which is an element like another from here on (`free`, `freeRoot`), unless more hangs from it. False, and
+    /// nothing changed, when the shadow root has to go through its chain, or lives on: something holds it (`goes`:
+    /// refcount.goesWithItsHost), which the caller of `freeTree` knows of its whole tree.
+    pub noinline fn freeShadowRoot(self: *Slice, host: *NodeBase, goes: enum { ask, all_of_the_tree }) bool {
+        if (!self.allowed) return false;
+        const shadow = tree_helpers.shadowRootForHost(host) orelse return false;
+        const instance = shadow.registeredInstance() orelse return false;
+        if (goes == .ask and !refcount.goesWithItsHost(shadow)) return false;
+        const plain = plainOf(shadow, instance, comptime flags_mask & ~hosted_root) orelse return false;
+        switch (plain.content) {
+            .shadow_root => |*fields| if (!fields.holdNothing(shadow)) return false,
+            else => return false,
+        }
+        if (builtin.mode == .debug) invariant.assert(shadow.firstChild() == null and shadow.parent_node == null and shadow.rc_flags.hosted and shadow.subtree_holds == 0 and shadow.wrapper.isEmpty(), @src());
+        // Its host's no more, and nobody's: `refcount.hostTornDown`'s answer for one that goes with its host.
+        refcount.hostedGoes(shadow);
+        rare_data.shadowRootGone(rare_data.contextOfScope(self.scope, &self.scope.dom_memory), &host.rare);
+        host.is_shadow_host = false;
+        self.owe(shadow, plain.storage_bytes + releaseContent(shadow, plain, self.scope));
+        if (!self.whole_trees or !self.leaveStorage(instance)) self.freeNode(instance);
+        return true;
+    }
+
     /// The storage of a node whose content is released is where its document's next one of the type is written; false when
     /// it has to go back to the heap. Of a lone node, or one of a tree beside them (`whole_trees`).
     inline fn leaveStorage(self: *Slice, instance: *runtime.Instance) bool {
@@ -483,24 +558,45 @@ pub const Slice = struct {
     /// (refcount.wrapperReleaseHere), where `freeLone` frees a lone node: leaves first, as the queue's slices would. A copy of
     /// a template's row that script put nowhere or took out again, or a list it made and dropped, with a wrapper for each row.
     ///
+    /// So is a component: a host, what is in it, and its shadow tree, which goes before it.
+    ///
     /// False when there is more of it than goes in one go, or a node that takes its chain: the nodes freed by then have left
     /// the tree, and the rest, `root` among it, is the caller's to queue.
     pub noinline fn freeTree(self: *Slice, root: *NodeBase) bool {
         if (!self.allowed) return false;
         const instance = root.registeredInstance() orelse return false;
-        const plain = plainOf(root, instance, root_mask) orelse return false;
+        if (if (root.is_shadow_host) !isPlainHost(root, instance) else plainOf(root, instance, root_mask) == null) return false;
         var left: usize = @min(most_of_a_tree, self.below);
         var at = root;
         while (true) {
             while (at.lastChild()) |child| at = child;
+            if (at.is_shadow_host) {
+                const shadow = tree_helpers.shadowRootForHost(at) orelse return false;
+                if (shadow.lastChild()) |child| {
+                    // The tree scope that it is ends here.
+                    tree_ordered_map.scopeEnds(shadow);
+                    at = child;
+                    continue;
+                }
+                if (left == 0 or !self.freeShadowRoot(at, .all_of_the_tree)) return false;
+                left -= 1;
+                self.below -= 1;
+                continue;
+            }
             if (at == root) break;
-            const parent = at.parent_node orelse return false;
+            const parent = at.parent_node orelse {
+                // A shadow root whose tree has gone: its host is next.
+                at = refcount.hostIncludingParent(at) orelse return false;
+                continue;
+            };
             const of_node = at.registeredInstance() orelse return false;
             if (left == 0) return false;
             at = self.free(parent, at, of_node) orelse return false;
             left -= 1;
             self.below -= 1;
         }
+        // Asked again: a host is none any more.
+        const plain = plainOf(root, instance, root_mask) orelse return false;
         if (builtin.mode == .debug) invariant.assert(root.wrapper.isEmpty() and root.parent_node == null and refusedBy(root).count() == 0, @src());
         self.owe(root, plain.storage_bytes + releaseContent(root, plain, self.scope));
         self.trees += 1;
@@ -553,7 +649,7 @@ pub const Slice = struct {
         fn of(plain: *const Plain, state_bytes: usize) ?Places {
             const fields = switch (plain.content) {
                 .element => |fields| fields,
-                .text, .fragment => return null,
+                .text, .fragment, .shadow_root => return null,
             };
             return .{
                 .state_bytes = state_bytes,
@@ -623,7 +719,7 @@ pub const Slice = struct {
     inline fn holdsNothing(self: *Slice, node: *const NodeBase, plain: *const Plain) bool {
         const fields = switch (plain.content) {
             .element => |fields| fields,
-            .text, .fragment => return false,
+            .text, .fragment, .shadow_root => return false,
         };
         const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
         const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
@@ -742,6 +838,7 @@ inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.B
             if (audits) text.reset();
         },
         .fragment => {},
+        .shadow_root => |fields| fields.at(node, @import("slot_helpers.zig").RootSlots, "slots").deinit(),
         .element => |fields| {
             const style: *?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
             if (style.*) |state| {
