@@ -202,6 +202,8 @@ pub fn parseDeclarationList(allocator: Allocator, text: []const u8) Allocator.Er
 /// its order; Debug compares them (declarations.zig `fromPlain`).
 pub const PlainDeclarations = struct {
     text: []const u8,
+    /// How many declarations are in it, at most: the pieces between its `;`s.
+    most: u32,
     at: usize = 0,
     /// The name of the last one that was written with an upper case letter.
     lowered: [64]u8 = undefined,
@@ -211,8 +213,15 @@ pub const PlainDeclarations = struct {
 
     /// Null for a text that is not plain.
     pub fn of(text: []const u8) ?PlainDeclarations {
-        for (text) |c| if (!plain_bytes[c]) return null;
-        return .{ .text = text };
+        var most: u32 = 1;
+        for (text) |c| {
+            if (!plain_bytes[c]) return null;
+            most += @intFromBool(c == ';');
+        }
+        // A `;` behind the last one, as most rules have it.
+        const written = std.mem.trimEnd(u8, text, white_space);
+        if (written.len == 0 or written[written.len - 1] == ';') most -= 1;
+        return .{ .text = text, .most = most };
     }
 
     pub fn next(self: *PlainDeclarations) ?Item {
@@ -271,42 +280,6 @@ pub const PlainDeclarations = struct {
         for (white_space ++ ".,#%+/!:;") |c| out[c] = true;
         break :blk out;
     };
-};
-
-/// One style rule whose selector and declarations are plain text: `.a { color: red }`, as a script gives most rules to insertRule(). The
-/// selector is names and the marks `.#:,>+~*` with single spaces, so that the token stream writes it back as it stands; it holds no number,
-/// for a name begins as an identifier does, and no bracket, string, escape or comment; the body is `PlainDeclarations`'. Whatever the text, the
-/// rule is `parseRule`'s; Debug compares them (dom style/rules.zig `buildPlain`).
-pub const PlainRule = struct {
-    /// Borrowed from the text.
-    prelude: []const u8,
-    body: PlainDeclarations,
-
-    /// Null for a text that is no such rule: it is the token stream's.
-    pub fn of(text: []const u8) ?PlainRule {
-        const rule = std.mem.trim(u8, text, PlainDeclarations.white_space);
-        if (rule.len == 0 or rule[rule.len - 1] != '}') return null;
-        // (Every step ends before the last byte, which is none of a selector's.)
-        var at: usize = 0;
-        while (rule[at] != '{') switch (rule[at]) {
-            '.', '#', ':', ',', '>', '+', '~', '*' => at += 1,
-            ' ' => {
-                at += 1;
-                if (rule[at] == ' ') return null;
-            },
-            else => {
-                const start = at;
-                while (PlainDeclarations.isNameByte(rule[at])) at += 1;
-                const name = rule[start..at];
-                // A `-->`, or a lone `-`, is no name.
-                if (name.len == 0 or !tokenizer.startsPlainIdent(name) or std.mem.allEqual(u8, name, '-')) return null;
-            },
-        };
-        const prelude = std.mem.trimEnd(u8, rule[0..at], " ");
-        // `--x:hover { }` is a declaration that went wrong (`customPropertyPrelude`).
-        if (prelude.len == 0 or std.mem.startsWith(u8, prelude, "--")) return null;
-        return .{ .prelude = prelude, .body = PlainDeclarations.of(rule[at + 1 .. rule.len - 1]) orelse return null };
-    }
 };
 
 pub fn freeDeclarationList(allocator: Allocator, declarations: []Declaration) void {

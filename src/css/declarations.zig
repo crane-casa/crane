@@ -134,7 +134,7 @@ pub const DeclarationBlock = struct {
         /// entry point, including later CSSOM mutation. Ordinary blocks keep
         /// their existing property and unsupported-descriptor behavior.
         context: Context = .style,
-        /// `entries` is the one place that the block's owner has beside it
+        /// `entries` is the room that the block's owner has beside it
         /// (`initIn`), no memory of `allocator`.
         in_place: bool = false,
         /// Some entry since the block was empty last animates (`Entry.animates`):
@@ -200,11 +200,12 @@ pub const DeclarationBlock = struct {
         return .{ .allocator = allocator };
     }
 
-    /// `init` for a block whose owner has a place for its first declaration
+    /// `init` for a block whose owner has places for its first declarations
     /// beside it, `room`, good for as long as the block: a script that sets one
     /// property of a new element's style takes no memory for a list of one
-    /// (GitHub #766). With the second declaration the list has memory of its own.
-    pub fn initIn(allocator: Allocator, room: *[1]Entry) DeclarationBlock {
+    /// (GitHub #766), nor does a rule that a script inserts (GitHub #1011). With
+    /// one declaration more the list has memory of its own.
+    pub fn initIn(allocator: Allocator, room: []Entry) DeclarationBlock {
         return .{ .allocator = allocator, .kind = .{ .in_place = true }, .entries = .initBuffer(room) };
     }
 
@@ -314,11 +315,11 @@ pub const DeclarationBlock = struct {
         return true;
     }
 
-    /// The block of a style rule whose body is `plain` (rules.PlainRule): what
-    /// `fromDeclarations` makes of its tokens. Null for one whose text is the
-    /// token stream's to write (`declarePlain`).
-    pub fn ofPlain(options: properties.ParseOptions, plain: rules.PlainDeclarations) Allocator.Error!?DeclarationBlock {
-        var block = DeclarationBlock.init(options.allocator);
+    /// The block of a style rule whose body is `plain`, its first declarations in
+    /// `room` (`initIn`): what `fromDeclarations` makes of its tokens. Null for
+    /// one whose text is the token stream's to write (`declarePlain`).
+    pub fn ofPlain(options: properties.ParseOptions, plain: rules.PlainDeclarations, room: []Entry) Allocator.Error!?DeclarationBlock {
+        var block = DeclarationBlock.initIn(options.allocator, room);
         errdefer block.deinit();
         if (try block.declarePlain(options, plain)) return block;
         block.deinit();

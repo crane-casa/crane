@@ -55,6 +55,7 @@ fn sheetOf(of: RulesOf) ?*SheetRecord {
 pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, index: u32, options: InsertOptions) !u32 {
     const allocator = object.ctx.allocator;
     const list = try listOf(of, object);
+    if (of == .sheet) if (try insertPlain(of.sheet, list, text, index)) return index;
     const record = sheetOf(of);
     const nested = of == .rule;
     // CSSGroupingRule: "insert a CSS rule" step 2 before its parse.
@@ -163,6 +164,22 @@ pub fn insertRule(object: *runtime.Instance, of: RulesOf, text: []const u8, inde
     return index;
 }
 
+/// `insertRule` of a plain style rule (rules.zig `buildPlain`) in a sheet's own list, `list`: the steps with nothing asked that such a rule cannot
+/// have - a url() to resolve, a rule around it - nor its sheet, a namespace. False, and nothing done, for any other (GitHub #1011).
+fn insertPlain(record: *SheetRecord, list: *std.ArrayList(*Rule), text: []const u8, index: u32) !bool {
+    if (rules_mod.declaresNamespace(list.items)) return false;
+    const rule = try rules_mod.buildPlain(.{ .parse = .{ .allocator = record.allocator, .quirks = record.mode.quirks } }, text) orelse return false;
+    errdefer rule.unref();
+    // "Insert a CSS rule" 1-2 and 6.
+    if (index > list.items.len) return error.IndexSizeError;
+    try checkPosition(list.items, index, .style, false);
+    // 8.
+    try list.insert(record.allocator, index, rule);
+    rule.parent_sheet = record;
+    record.changed();
+    return true;
+}
+
 /// CSS Cascade 5 "fetch an @import" for `rule`, an @import rule CSSOM just
 /// inserted into `record` (a sheet's top level: CSS allows no nested
 /// @import). CSSOM does not say when an inserted rule's sheet is fetched;
@@ -219,10 +236,12 @@ fn checkPosition(items: []const *Rule, index: usize, kind: rules_mod.Kind, neste
         .layer_statement => {
             for (items[index..]) |r| if (r.kind() == .namespace) return error.HierarchyRequestError;
         },
+        // They stand before all others, but for @layer statements.
         else => {
             for (items[index..]) |r| switch (r.kind()) {
                 .import, .namespace => return error.HierarchyRequestError,
-                else => {},
+                .layer_statement => {},
+                else => break,
             };
         },
     }
@@ -253,7 +272,9 @@ pub fn removeRule(object: *runtime.Instance, of: RulesOf, index: u32) !void {
     // anything. OOM preserves the old list, selectors and compiled index.
     var plan = rules_mod.ResolutionPlan{ .allocator = old.allocator };
     defer plan.deinit();
-    try plan.prepare(old, null, null);
+    // (A style rule with no `&` in it and no rule: nothing of it refers to a parent.)
+    const flat = old.data == .style and old.data.style.resolved == null and old.data.style.children.items.len == 0;
+    if (!flat) try plan.prepare(old, null, null);
     _ = list.orderedRemove(index);
     objects.ruleRemoved(old);
     plan.apply();

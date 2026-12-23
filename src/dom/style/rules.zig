@@ -258,6 +258,8 @@ pub const Data = union(Kind) {
 pub const Rule = struct {
     allocator: Allocator,
     refs: u32 = 1,
+    /// How many bytes behind this one, in the same block of the heap, are its selectors and its first declarations (`buildPlain`).
+    behind: u32 = 0,
     /// A style rule's selector text, or an at-rule's prelude, its component
     /// values serialized (css.rules). A style rule's parsed selectors
     /// borrow it: it lives as long as they do.
@@ -377,7 +379,8 @@ pub const Rule = struct {
             .starting_style => |*s| releaseChildren(a, &s.children),
         }
         a.free(self.prelude);
-        a.destroy(self);
+        const bytes: [*]align(@alignOf(Rule)) u8 = @ptrCast(self);
+        a.free(bytes[0 .. @sizeOf(Rule) + self.behind]);
     }
 
     /// A group rule's child CSS rules; null for every other kind.
@@ -1087,35 +1090,84 @@ pub const SourceSink = struct {
     joined: *const fn (context: *anyopaque, rule: *Rule, parsed: *const css.rules.Rule) Allocator.Error!void,
 };
 
-/// `build` of the one style rule in `text`, read where it stands: nothing is made of the text but the rule (GitHub #1011). Null for one that is
-/// written in any other way, or that CSS drops: css.rules.parseRule says which.
+/// `build` of the one style rule in `text`, read where it stands (GitHub #1011): its selector is names and marks (selector/plain.zig), its
+/// declarations are plain (css.rules.PlainDeclarations), and both stand in the rule's own block, which no other of the heap's is asked for but
+/// its selector's text. A rule was six blocks, and three more for each part of a selector; what they were read from, tokens and texts of tokens,
+/// some twenty. Null for a rule that is written in any other way, or that CSS drops: css.rules.parseRule says which.
+///
+/// Blink's StyleRule has its selectors behind it in its block (core/css/style_rule.h, AdditionalBytesForSelectors), and its declarations in one of
+/// their own (CSSPropertyValueSet), which other rules of the same text share.
 pub fn buildPlain(options: BuildOptions, text: []const u8) Allocator.Error!?*Rule {
-    const plain = css.rules.PlainRule.of(text) orelse return null;
-    if (comptime builtin.mode == .debug) checkPlain(options.parse.allocator, text, plain);
+    // A UA sheet's own words, a namespace that every selector is in, `&` as @scope takes it: the parser's.
+    if (options.parse.user_agent or options.in_function) return null;
+    if (options.parse.namespaces) |map| if (map.default != null) return null;
+    const nested = if (options.nesting) |around| nested: {
+        if (around.kind != .style) return null;
+        break :nested true;
+    } else false;
+    const written = std.mem.trimEnd(u8, text, " \t\n\r\x0c");
+    if (written.len == 0 or written[written.len - 1] != '}') return null;
+    const counts = selector.plain.Counts.of(written, nested) orelse return null;
+    // (No list ends at the `}`, which is none of a selector's.)
+    const body = css.rules.PlainDeclarations.of(written[counts.end + 1 .. written.len - 1]) orelse return null;
     const a = options.parse.allocator;
-    const parsed_selector = parseSheetSelector(a, try a.dupe(u8, plain.prelude), options.parse.namespaces, if (options.nesting) |n| n.kind else null, options.parse.user_agent) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return null,
-    };
-    const declarations = DeclarationBlock.ofPlain(options.parse, plain.body) catch |err| {
-        freeSelector(a, parsed_selector);
-        return err;
-    } orelse {
-        freeSelector(a, parsed_selector);
+    if (comptime builtin.mode == .debug) checkPlain(a, written, body);
+
+    const behind: Behind = .of(counts, body.most);
+    const bytes = try a.alignedAlloc(u8, .of(Rule), behind.end);
+    errdefer a.free(bytes);
+    const prelude = try a.alloc(u8, counts.text);
+    errdefer a.free(prelude);
+    const selectors = selector.plain.write(written[0..counts.end], nested, .{
+        .text = prelude,
+        .complexes = @as([*]selector.ComplexSelector, @ptrCast(@alignCast(bytes.ptr + behind.complexes)))[0..counts.complexes],
+        .pairs = @as([*]selector.parser.CombinatorPair, @ptrCast(@alignCast(bytes.ptr + behind.pairs)))[0..counts.pairs],
+        .simples = @as([*]selector.SimpleSelector, @ptrCast(@alignCast(bytes.ptr + behind.simples)))[0..counts.simples],
+    }) orelse {
+        a.free(prelude);
+        a.free(bytes);
         return null;
     };
-    return try styleRule(options, parsed_selector, declarations, false);
+    if (comptime builtin.mode == .debug) selector.plain.check(a, written[0..counts.end], nested, &selectors, prelude);
+    const entries = @as([*]css.declarations.Entry, @ptrCast(@alignCast(bytes.ptr + behind.entries)))[0..body.most];
+    var block = try DeclarationBlock.ofPlain(options.parse, body, entries) orelse {
+        a.free(prelude);
+        a.free(bytes);
+        return null;
+    };
+    errdefer block.deinit();
+    const resolved = if (nested) try resolveIfNeeded(a, &selectors, options.nesting, false) else null;
+    const rule: *Rule = @ptrCast(bytes.ptr);
+    rule.* = .{ .allocator = a, .behind = @intCast(behind.end - @sizeOf(Rule)), .prelude = prelude, .data = .{ .style = .{ .selectors = selectors, .block = block, .resolved = resolved } } };
+    return rule;
 }
 
-/// Debug: `plain` is the rule that the token stream reads in `text`. In memory of its own where that is enough, so that a page's rules cost the
-/// heap the same in every build.
-fn checkPlain(general: Allocator, text: []const u8, plain: css.rules.PlainRule) void {
+/// Where a plain rule's selectors and declarations stand in its block, in bytes from its start.
+const Behind = struct {
+    complexes: usize,
+    pairs: usize,
+    simples: usize,
+    entries: usize,
+    end: usize,
+
+    fn of(counts: selector.plain.Counts, entries: usize) Behind {
+        const complexes = comptime std.mem.alignForward(usize, @sizeOf(Rule), @alignOf(selector.ComplexSelector));
+        const pairs = std.mem.alignForward(usize, complexes + @sizeOf(selector.ComplexSelector) * counts.complexes, @alignOf(selector.parser.CombinatorPair));
+        const simples = std.mem.alignForward(usize, pairs + @sizeOf(selector.parser.CombinatorPair) * counts.pairs, @alignOf(selector.SimpleSelector));
+        const declared = std.mem.alignForward(usize, simples + @sizeOf(selector.SimpleSelector) * counts.simples, @alignOf(css.declarations.Entry));
+        return .{ .complexes = complexes, .pairs = pairs, .simples = simples, .entries = declared, .end = declared + @sizeOf(css.declarations.Entry) * entries };
+    }
+};
+
+/// Debug: `text` is one rule to the token stream too, and `body` its declarations. In memory of its own where that is enough, so that a page's rules
+/// cost the heap the same in every build. (Its selector: selector.plain.check.)
+fn checkPlain(general: Allocator, text: []const u8, body: css.rules.PlainDeclarations) void {
     var room: [16 * 1024]u8 = undefined;
     var room_first: std.heap.BufferFirstAllocator = .init(&room, general);
     const a = room_first.allocator();
     var read = css.rules.parseRule(a, text) catch return;
     defer if (read) |*parsed| parsed.deinitOwned(a);
-    const same = if (read) |*parsed| parsed.kind == .qualified and parsed.children.len == 0 and std.mem.eql(u8, parsed.prelude, plain.prelude) and DeclarationBlock.declaresAll(plain.body, parsed.declarations) else false;
+    const same = if (read) |*parsed| parsed.kind == .qualified and parsed.children.len == 0 and DeclarationBlock.declaresAll(body, parsed.declarations) else false;
     if (!same) std.debug.panic("a plain rule is not what its tokens are: {s}", .{text});
 }
 
@@ -1856,6 +1908,16 @@ fn buildSheet(options: BuildOptions, parsed: *const css.rules.Rules, out: *std.A
         };
         if (options.source_sink) |sink| try sink.kept(sink.context, rule, item);
     }
+}
+
+/// Whether a sheet's top-level `rules` begin with an @namespace, which only @import and @layer statements may stand before (`namespaceMap`).
+pub fn declaresNamespace(rules: []const *Rule) bool {
+    for (rules) |rule| switch (rule.kind()) {
+        .namespace => return true,
+        .import, .layer_statement => {},
+        else => return false,
+    };
+    return false;
 }
 
 /// CSS Namespaces 3 §2: a snapshot of the accepted namespace preamble.
