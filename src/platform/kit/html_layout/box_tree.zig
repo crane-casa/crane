@@ -350,6 +350,12 @@ pub const Tree = struct {
     /// boxes, as `offsets`: few boxes are lower than what is in them. Each
     /// layout of the box sets it or drops it (`setContentEnd`).
     content_ends: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
+    /// How far left each box's contents reach, by box, from its border box's
+    /// origin (fragments.leftReach), while `Flags.overflow_valid`: what a
+    /// right-to-left box is scrolled to. Kept from the first such box on
+    /// (`has_rtl`), and empty in a tree with none, which most are.
+    lefts: std.ArrayList(f64) = .empty,
+    has_rtl: bool = false,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
     /// Each node's box.
@@ -391,6 +397,7 @@ pub const Tree = struct {
         self.naturals.deinit(allocator);
         self.offsets.deinit(allocator);
         self.content_ends.deinit(allocator);
+        self.lefts.deinit(allocator);
         self.boxes.deinit(allocator);
         self.free.deinit(allocator);
         self.fragments.deinit(allocator);
@@ -412,6 +419,8 @@ pub const Tree = struct {
         self.naturals.clearRetainingCapacity();
         self.offsets.clearRetainingCapacity();
         self.content_ends.clearRetainingCapacity();
+        self.lefts.clearRetainingCapacity();
+        self.has_rtl = false;
         self.boxes.clearRetainingCapacity();
         self.free.clearRetainingCapacity();
         self.fragments.clearRetainingCapacity();
@@ -477,8 +486,18 @@ pub const Tree = struct {
         // Room on the free list for every slot there is: freeing a box then
         // never allocates.
         try self.free.ensureTotalCapacity(allocator, self.boxes.items.len + 1);
+        if (self.has_rtl) try self.lefts.resize(allocator, self.boxes.items.len + 1);
         try self.boxes.append(allocator, box);
         return index;
+    }
+
+    /// The tree has a right-to-left box from now on: how far left its boxes
+    /// reach is kept too (`lefts`), and no extent read so far knows it.
+    pub noinline fn keepLefts(self: *Tree, allocator: Allocator) Allocator.Error!void {
+        if (self.has_rtl) return;
+        try self.lefts.resize(allocator, self.boxes.items.len);
+        self.has_rtl = true;
+        for (self.boxes.items) |*box| box.flags.overflow_valid = false;
     }
 
     pub fn invalidatePaintOrder(self: *Tree, allocator: Allocator) void {

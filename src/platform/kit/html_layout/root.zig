@@ -621,8 +621,9 @@ fn readFrame(doc: *DocumentLayout) fragments.Frame {
 }
 
 /// `point` clamped to `doc`'s viewport scrolling area (CSSOM View 1 "scroll
-/// an element" steps 2-3, rightward and downward overflow): x within 0 and
-/// the scrolling area's width less the viewport's, y the same for heights.
+/// an element" steps 2-3): x within 0 and the scrolling area's width less the
+/// viewport's - to the left where the page is right-to-left - y the same for
+/// heights.
 /// The scrolling area is the root element box's scrollable overflow, at
 /// least the viewport (fragments.metrics' scroll_width and scroll_height,
 /// what documentElement.scrollWidth and scrollHeight read); a document with
@@ -632,7 +633,9 @@ fn clampScroll(doc: *DocumentLayout, point: platform.Point) platform.Point {
     const scroll_width, const scroll_height = fragments.viewportScrollingArea(&doc.tree, doc.frame);
     const max_x = @max(0, scroll_width - doc.frame.viewport.width);
     const max_y = @max(0, scroll_height - doc.frame.viewport.height);
-    return .{ .x = std.math.clamp(point.x, 0, max_x), .y = std.math.clamp(point.y, 0, max_y) };
+    // A right-to-left page's run from 0 to the left (CSSOM View 1).
+    const min_x = if (fragments.scrollsToTheLeft(&doc.tree, doc.tree.root)) 0 - max_x else 0;
+    return .{ .x = std.math.clamp(point.x, min_x, min_x + max_x), .y = std.math.clamp(point.y, 0, max_y) };
 }
 
 /// Build `doc`'s box tree from the source and lay it all out. `allocator`

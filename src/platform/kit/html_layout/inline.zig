@@ -381,15 +381,14 @@ fn atomicBaseline(a: *const Box) f64 {
 /// next one's top is known.
 ///
 /// A float met in the content is placed at the top of the line it is met on
-/// when it fits beside what stands on the line before it (CSS 2 9.5.1 rule 8,
-/// "as high as possible"), and the line is built again beside it. One that does
-/// not fit "must be shifted downward" (9.5.1's rule 7): it waits for the line's
-/// end and is placed below it, and so are the floats after it, which may be no
-/// higher (rule 5). Blink does so in LineBreaker::HandleFloat and
-/// InlineLayoutAlgorithm::PlaceFloatingObjects, Gecko in
-/// BlockReflowState::AddFloat (mBelowCurrentLineFloats), WebKit in
-/// InlineFormattingContext's LineBuilder::tryPlacingFloatBox (read for the
-/// design; no code taken).
+/// when it fits beside what stands on the line before it, the spaces that end it
+/// not counted, and the line is built again beside it. "If there is not enough
+/// horizontal room for the float, it is shifted downward" (CSS 2 9.5): then it
+/// waits for the line's end and is placed below the line, and so are the floats
+/// after it, which may be no higher (9.5.1 rule 5). Blink does so in
+/// LineBreaker::ShouldPushFloatAfterLine, Gecko in BlockReflowState::AddFloat
+/// (mBelowCurrentLineFloats), WebKit in LineBuilder::tryPlacingFloatBox (read
+/// for the design; no code taken).
 const Breaker = struct {
     ctx: *block.Context,
     /// The formatting context's scratch arena: the lines.
@@ -642,14 +641,14 @@ const Breaker = struct {
         return x;
     }
 
-    /// CSS Text 3 4.1.2, a line's end: "If there remains any sequence of white
-    /// space ... at the end of a line" and it is preserved and wraps, it hangs -
-    /// before a forced break as far as it has no room - "It may also visually
+    /// CSS Text 3 4.1.2, of the spaces that end a line under `pre-wrap`: "the UA
+    /// must (unconditionally) hang this sequence ... It may also visually
     /// collapse the character advance widths of any that would otherwise
-    /// overflow." So the spaces that end the line give up `over`, from the last
-    /// one back, as Gecko's do: they are in no text rectangle, and nothing
-    /// scrolls to them. (Blink and WebKit leave their width in the rectangles
-    /// and out of the scroll size.) Whether any gave.
+    /// overflow." So they give up `over`, from the last one back, as Gecko's do:
+    /// they are in no text rectangle, and nothing scrolls to them. (Blink and
+    /// WebKit leave their width in the rectangles and out of the scroll size.)
+    /// Those that the line has room for are measured with it, as in all three,
+    /// which set such a line to the right with its spaces. Whether any gave.
     fn hang(on_line: []Piece, over: f64) bool {
         var rest = over;
         var i = on_line.len;
@@ -734,7 +733,9 @@ fn place(ctx: *block.Context, index: Index, pieces: []Piece, line: *const Line) 
     const tree = ctx.tree;
     const container = tree.get(index);
     const slack = line.room - (line.width - line.left);
-    const shift: f64 = switch (container.style.text_align) {
+    // Contents too long for the line "are start-aligned: any content that
+    // doesn't fit overflows the line box's end edge" (CSS Text 3 6.1).
+    const shift: f64 = if (slack < 0) (if (container.style.direction == .rtl) slack else 0) else switch (container.style.text_align) {
         .right => slack,
         .center => slack / 2,
         .end => if (container.style.direction == .ltr) slack else 0,
@@ -742,7 +743,7 @@ fn place(ctx: *block.Context, index: Index, pieces: []Piece, line: *const Line) 
         .left => 0,
     };
     for (pieces[line.start..line.end]) |*p| {
-        p.x += @max(0, shift);
+        p.x += shift;
         switch (p.kind) {
             .atomic => {
                 const a = tree.get(p.box);

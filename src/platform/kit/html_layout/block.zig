@@ -487,6 +487,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     tree.fragment_garbage += box.fragment_count;
     box.fragment_count = 0;
     const style = box.style;
+    if (style.direction == .rtl and !tree.has_rtl) try tree.keepLefts(ctx.allocator);
     const cb_width = available.width;
     const border = box.border();
     box.padding = style_mod.paddings(style, cb_width);
