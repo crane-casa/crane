@@ -21,6 +21,9 @@ pub const Counts = struct {
     /// Clones that nobody is told of and that read their documents, and had not what they need from the last one (node_copy.zig
     /// Last).
     clone_documents: u64 = 0,
+    /// Fragments, texts and comments that script asked for and that the construction steps of their interface built (node_copy.zig
+    /// newIn).
+    built_by_steps: u64 = 0,
     /// Nodes that the axes of an XPath expression's steps came to (xpath/evaluation.zig).
     xpath_nodes: u64 = 0,
     /// XPath expressions compiled from their text (xpath/parser.zig).
