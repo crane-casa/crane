@@ -9,6 +9,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const clock = @import("clock");
 const fetch = @import("fetch");
 const network = fetch.network;
@@ -79,8 +80,8 @@ const Server = struct {
         self.listener.stop();
         if (self.accept_thread) |t| t.join();
         self.listener.close();
-        var waited: usize = 0;
-        while (self.live.load(.acquire) != 0 and waited < 20_000) : (waited += 1) clock.sleep(std.time.ns_per_ms / 2);
+        const waiting: give_up.Deadline = .default();
+        while (self.live.load(.acquire) != 0 and waiting.on("self.live to be 0")) clock.sleep(std.time.ns_per_ms / 2);
     }
 
     fn url(self: *Server, buf: []u8, path: []const u8) ![]const u8 {
