@@ -197,7 +197,8 @@ pub fn releasesDone(isolate: *ffi.Isolate) void {
 
 /// The agent's safe point after a collection, a young or a full one (v8_wrapper.cpp gcMinorPrologue, gcPausePrologue owe it):
 /// the references of the node wrappers it found dead are released, as far as they go here. What script made before that
-/// collection and still stands is told like any other from now on (ExternalMemory.collected). Once a collection.
+/// collection and still stands is told like any other from now on (ExternalMemory.collected), and storage of dead nodes that
+/// nobody used since the collection before waits no longer (runtime.DeadStorage). Once a collection.
 pub fn collectionOver(isolate: *ffi.Isolate) void {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
     const memory = storage.external_memory orelse return;
@@ -205,6 +206,7 @@ pub fn collectionOver(isolate: *ffi.Isolate) void {
     if (collection == storage.external_collection) return;
     storage.external_collection = collection;
     memory.collected();
+    if (storage.deferred_teardown) |queue| if (queue.dead_nodes) |storages| storages.collectionOver();
 }
 
 /// What V8 was last told of `isolate`'s figure (tests).
