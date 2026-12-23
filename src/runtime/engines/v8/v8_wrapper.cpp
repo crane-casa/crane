@@ -856,6 +856,17 @@ class FinalizerList {
         std::swap(newest_, other.newest_);
     }
 
+    /// Those of the newest collection wait in another order, which `seed` draws (v8_test_ShuffleFinalizers): xorshift64.
+    void shuffleNewest(uint64_t seed) {
+        const size_t from = items_.size() - newest_.count;
+        for (size_t n = newest_.count; n > 1; n--) {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            std::swap(items_[from + n - 1], items_[from + seed % n]);
+        }
+    }
+
  private:
     struct Run {
         uint32_t epoch = 0;
@@ -7649,6 +7660,13 @@ extern "C" void v8_test_SetFinalizerSlicing(Isolate* isolate, const FinalizerSli
     IsolateData* record = isolateData(isolate);
     if (!record || !slicing) return;
     record->finalizer_slicing = *slicing;
+}
+
+/// Tests only: what the last collection of `isolate` found dead ends in another order, which `seed` - not 0 - draws. A
+/// collection finds an object and what it made in the order of their places in the heap, which no test can choose, and
+/// either may be the first to end.
+extern "C" void v8_test_ShuffleFinalizers(Isolate* isolate, uint64_t seed) {
+    if (IsolateData* record = isolateData(isolate)) record->unjudged_finalizers.shuffleNewest(seed);
 }
 
 /// What v8_Debug_NodeAnchorStats reads (ffi.zig's NodeAnchorStats mirrors

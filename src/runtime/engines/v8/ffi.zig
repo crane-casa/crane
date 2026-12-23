@@ -4022,6 +4022,10 @@ pub const FinalizerSlicing = extern struct {
 /// defaults again with `.{}`). On the isolate's thread.
 pub extern fn v8_test_SetFinalizerSlicing(isolate: *Isolate, slicing: *const FinalizerSlicing) void;
 
+/// What the last collection of `isolate` found dead ends in another order,
+/// which `seed`, not 0, draws (tests only). On the isolate's thread.
+pub extern fn v8_test_ShuffleFinalizers(isolate: *Isolate, seed: u64) void;
+
 /// How `isolate`'s queued finalizers have run, in slices (tests,
 /// diagnostics; v8_wrapper.cpp CraneFinalizerSliceStats mirrors it).
 pub const FinalizerSliceStats = extern struct {
