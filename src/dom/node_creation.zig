@@ -25,6 +25,7 @@
 const Hook = @import("hook.zig").Hook;
 
 const runtime = @import("runtime");
+const refcount = @import("refcount.zig");
 const NodeBase = @import("node_base.zig").NodeBase;
 
 pub const Error = error{ InvalidStateError, OutOfMemory };
@@ -166,7 +167,10 @@ pub fn destroyUnlessInserted(node: *runtime.Instance, generation: u64) void {
 /// scratch DocumentFragment (a selectedcontent's clone, the options length
 /// setter's batch, execCommand's extraction, "converting nodes into a
 /// node") - goes now if nothing wrapped it, its born reference with it
-/// (`destroyUninserted`); a wrapped one is its wrapper's. `generation` is its
+/// (`destroyUninserted`); a wrapped one is its wrapper's, and one that
+/// something else holds goes with its last holder. A live range that was in a
+/// node that came out of the fragment is in the fragment from then on (DOM
+/// "remove" step 4), and script asks the range for it. `generation` is its
 /// slab generation when it was made. Refcount step 7's prerequisite (a),
 /// lane refcount8: `runtime.Instance.releaseIfUnwrapped` freed such a node
 /// without ending its creator's reference, and the converted fragments were
@@ -177,6 +181,8 @@ pub fn releaseIfUnwrapped(node: *runtime.Instance, generation: u64) void {
     // known about who else holds it - leave it (as the runtime's does).
     if (!node.ctx.hasEngine()) return;
     if (@import("engine").hasWrapper(node)) return;
+    const base = @import("node_base.zig").ofLiveNode(node) orelse return;
+    if (refcount.isHeldByAnother(base)) return refcount.releaseCreatorReference(base);
     destroyUninserted(node);
 }
 

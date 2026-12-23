@@ -6,7 +6,8 @@
 //! the Instance's address, which a freed and reissued slot reuses.
 //!
 //! RED before dom.layout_source (main c850e01ad): there is no
-//! `dom.layout_source`; image_sources.layoutNode answers the address.
+//! `dom.layout_source`; image_sources.layoutNode, gone since, answered the
+//! address.
 const std = @import("std");
 const testing = std.testing;
 const dom = @import("dom");
@@ -44,8 +45,6 @@ test "an id resolves to its node, its pseudo-elements' ids to the node and their
     // The document is a node too; none is no node.
     try testing.expectEqual(doc, (layout_source.resolve(doc, layout_source.nodeId(doc)) orelse return error.Unresolved).node);
     try testing.expectEqual(@as(@TypeOf(layout_source.resolve(doc, .none)), null), layout_source.resolve(doc, .none));
-    // image_sources' geometry reads pass the same id.
-    try testing.expectEqual(id.id, dom.image_sources.layoutNode(div).id);
 }
 
 test "an id kept past its node's end resolves to nothing, even once the slot holds another node" {
