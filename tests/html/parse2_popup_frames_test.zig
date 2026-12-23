@@ -15,7 +15,8 @@ const page_markup =
     \\again();
     \\const popup = window.open('about:blank');
     \\var done = false;
-    \\// Of the popup's realm. 60 ms are a long frame, by 10.
+    \\// Of the popup's realm.
+    \\// wall-clock: lower bound: a frame is reported when it took 50 ms (Long Animation Frames 3.2.1), so this one takes them.
     \\const busy = new popup.Function("const t = performance.now(); while (performance.now() - t < 60); opener.done = true;");
     \\const show = () => popup.performance.getEntriesByType('long-animation-frame').map((f) => f.scripts.map((s) => s.invokerType).join('+')).join();
     \\</script>
