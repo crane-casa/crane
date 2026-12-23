@@ -49,6 +49,8 @@ const access_keys = @import("access_keys.zig");
 const pointer_capture = dom.pointer_capture;
 const drag_and_drop = @import("drag_and_drop.zig");
 const pointer_point = @import("pointer_point.zig");
+const user_scroll = @import("user_scroll.zig");
+const range_control = @import("forms/range_control.zig");
 
 const Instance = runtime.Instance;
 const log = std.log.scoped(.user_input);
@@ -536,6 +538,10 @@ pub const Pointer = struct {
     /// The option of a native list box this device last picked without
     /// Shift: a Shift+click's range starts there (select_picker.mouseDown).
     listbox_anchor: ?Weak = null,
+    /// The slider that the primary button is down on (forms/range_control.zig):
+    /// the pointer's events are its own until the release, as Blink's slider
+    /// thumb takes them (LocalFrame's SetPointerCapture).
+    slider: ?range_control.Hold = null,
     /// Where the embedder last put the pointer, and where the primary
     /// button went down (`Position`).
     position: ?Position = null,
@@ -1036,7 +1042,9 @@ fn pointerMoveSteps(pointer: *Pointer, hit: *Instance, modifiers: Modifiers, com
     pointer.takeMovement();
     defer pointer.movement = .{ 0, 0 };
     _ = firePointerEvent(current, "pointermove", pointer, modifiers, -1, 0, null);
-    if (!pointer.compatibility_suppressed) _ = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
+    if (pointer.compatibility_suppressed) return;
+    const goes_on = fireMouseEvent(current, "mousemove", modifiers, 0, pointer, 0, null);
+    if (goes_on) if (pointer.slider) |held| held.move(pointer.point);
 }
 
 /// The first click-focusable inclusive ancestor of `target`, or null.
@@ -1139,7 +1147,7 @@ fn pointerDownSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     mousedownDefaults(pointer, down_target, button, modifiers, pointer);
     // HTML 6.11.5: a primary press neither pointerdown nor mousedown
     // canceled may begin a drag of what it went down on.
-    if (button == 0 and pointer.pointer_type != .touch) drag_and_drop.pressed(pointer, drag_candidate);
+    if (button == 0 and pointer.pointer_type != .touch and pointer.slider == null) drag_and_drop.pressed(pointer, drag_candidate);
 }
 
 /// The element a mouse event of `pointer` goes to now: its capture target,
@@ -1160,6 +1168,11 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // focus trigger set to click"; pressing anything else moves the focus to
     // the viewport, as in every browser.
     const focus_target = mouseTargetNow(pointer, target) orelse return;
+    // A slider goes where it is pressed, before it has the focus; a tap lets go
+    // of it at once.
+    if (button == 0) if (range_control.pressed(focus_target, device.point)) |held| {
+        if (pointer) |p| p.slider = held else held.end();
+    };
     if (clickFocusableAncestor(focus_target)) |area| {
         focus.focusingSteps(area, null, .click);
     } else if (nodeDocument(focus_target)) |document| {
@@ -1285,6 +1298,8 @@ pub fn pointerUp(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
 fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     const bit = buttonBit(button);
     if (pointer.buttons & bit == 0) return;
+    // Whatever becomes of the release, the slider is not held after it.
+    defer if (button == 0) letGoOfSlider(pointer);
     if (pointer.currentTarget()) |over| noteDiscreteInput(over);
     if (pointer.drag != null) {
         // HTML 6.11.5: the release ends the drag - the drop, or its
@@ -1333,6 +1348,9 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     if (!suppressed and isReachable(up_target) and fireMouseEvent(up_target, "mouseup", modifiers, @intCast(button), pointer, detail, null)) {
         if (mouseTargetNow(if (captured) null else pointer, up_target)) |current| @import("forms/select_picker.zig").mouseUp(current, button);
     }
+    // The user is done with the slider that he held: its change comes before the
+    // click.
+    if (button == 0) letGoOfSlider(pointer);
     // 3.3.12.3 step 3: "If ... userEvent was dispatched while the
     // corresponding pointer was captured, then let target be the target of
     // userEvent", even though lostpointercapture has fired since.
@@ -1380,6 +1398,12 @@ fn pointerUpSteps(pointer: *Pointer, button: u3, modifiers: Modifiers) void {
     }
 }
 
+fn letGoOfSlider(pointer: *Pointer) void {
+    const held = pointer.slider orelse return;
+    pointer.slider = null;
+    held.end();
+}
+
 // ============================================================================
 // Wheels (Pointer Events 4 section 12)
 // ============================================================================
@@ -1406,7 +1430,7 @@ pub const WheelDelta = struct {
 /// protocol/input_handler.cc: DispatchType::kBlocking for CDP's mouseWheel)
 /// - with the modifiers and the pressed buttons, relatedTarget null.
 /// Whether it was not canceled: then its default action scrolls the page
-/// (wheel_scroll.zig; with no layout, nothing scrolls either way). Nothing
+/// (user_scroll.zig; with no layout, nothing scrolls either way). Nothing
 /// fires into a document that has gone (`inFullyActiveDocument`), and a wheel
 /// is no activation-triggering input event (HTML 6.4.2).
 pub fn wheel(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modifiers: Modifiers) bool {
@@ -1417,7 +1441,7 @@ pub fn wheel(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modi
     const document = nodeDocument(target) orelse return true;
     const weak = Weak.of(document);
     if (!wheelSteps(pointer, target, delta, modifiers)) return false;
-    if (weak.get()) |live| if (isFullyActive(live)) @import("wheel_scroll.zig").scroll(live, delta.x, delta.y, delta.mode);
+    if (weak.get()) |live| if (isFullyActive(live)) user_scroll.wheel(live, delta.x, delta.y, delta.mode);
     return true;
 }
 
@@ -1522,6 +1546,7 @@ fn captureNode(ref: ?pointer_capture.Ref) ?*Instance {
 /// `pointer`'s capture target override, if it is set (and still names an
 /// object); `near` finds its traversable.
 fn capturedTarget(pointer: *const Pointer, near: *Instance) ?*Instance {
+    if (pointer.slider) |held| if (held.slider.get()) |slider| if (isReachable(slider)) return slider;
     const entry = pointerEntry(pointer, near) orelse return null;
     return captureNode(entry.override);
 }
@@ -1565,6 +1590,7 @@ pub fn pointerGone(pointer: *Pointer) void {
     // A drag in progress ends with its device, without events.
     drag_and_drop.abandon(pointer);
     pointer.drag_press = null;
+    pointer.slider = null;
     const near = liveTarget(pointer.touch_start) orelse liveTarget(pointer.touch_hit) orelse liveTarget(pointer.hit) orelse return;
     const pointers = activePointersOf(near) orelse return;
     if (pointer.pointer_type == .mouse) {
@@ -2538,9 +2564,11 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         if (isKey(key, "ArrowDown") or isKey(key, "ArrowRight")) return moveInRadioGroup(target, .forward, modifiers);
         if (isKey(key, "ArrowUp") or isKey(key, "ArrowLeft")) return moveInRadioGroup(target, .backward, modifiers);
     }
+    // A slider (forms/range_control.zig).
+    if (range_control.keyDown(target, key.key)) return;
     // Buttons, checkboxes and radio buttons: Space arms keyboard activation
     // for its keyup; Enter activates a button now.
-    if (isKeyboardActivatable(target)) {
+    if (isKeyboardActivatable(target) and (isKey(key, " ") or isKey(key, "Enter"))) {
         if (isKey(key, " ")) {
             keyboard.space_armed = Weak.of(target);
             // HTML 4.16.3: a button held by Space is "in a formal activation
@@ -2567,7 +2595,14 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
     // A drop-down select: the arrow keys change its selection.
     if (form_associated.isSelect(target)) {
         if (isKey(key, "ArrowDown")) moveSelection(target, .forward) else if (isKey(key, "ArrowUp")) moveSelection(target, .backward);
+        return;
     }
+    // Nothing took it: the page scrolls. The keys of an editing host, and of a
+    // date or a time, are theirs, those too that move nothing yet.
+    if (form_associated.isInput(target) and !isKeyboardActivatable(target)) return;
+    if (@import("execcommand/root.zig").isEditableTarget(target)) return;
+    const document = nodeDocument(target) orelse return;
+    user_scroll.byKey(document, key.key, modifiers.ctrl, modifiers.alt, modifiers.shift, modifiers.meta);
 }
 
 fn isCheckable(element: *Instance) bool {
