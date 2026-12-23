@@ -1232,7 +1232,9 @@ pub fn convertArgAt(
 /// lives until the operation's result is converted - reaches the impl as a
 /// DOMString or a USVString over `buffer` with no heap copy, and the caller
 /// frees it by `freeBorrowing` (conv.borrowedArgument: Gecko's
-/// FakeString); anything else converts as `convertArgAt` converts it. Lane
+/// FakeString), and so does the text that ToString makes of a value that is no
+/// String (conv.textOfArgument); anything else converts as `convertArgAt`
+/// converts it. Lane
 /// qperf1 (GitHub #551): the copy was an agentAlloc, a memcpy and an
 /// agentFree on every call with a string argument, 11% of
 /// `document.getElementById(id)`.
@@ -1262,6 +1264,7 @@ pub fn convertArgAtBorrowing(
         string_caches.readArgument(info, index, &read, buffer);
         if (conv.borrowedArgument(T, &read, buffer)) |borrowed| break :converted borrowed;
         if (try conv.fromArgumentRead(T, mode.interface, mode.integer, null_to_empty, allocator, info, index, &read, buffer)) |fast| break :converted fast;
+        if (comptime conv.isText(T)) if (try conv.textOfArgument(T, allocator, info, index, &read, buffer)) |text| break :converted text;
         const raw = info.get(index);
         const arg = if (null_to_empty) nullToEmptyString(isolate, raw) else raw;
         const context = frame.currentContext() orelse {
@@ -8971,6 +8974,10 @@ pub fn V8Interface(comptime Interface: type) type {
                             if (read.kind != .missing) {
                                 const fast = conv.fromArgumentRead(ValueType, value_interface, setter_integer, comptime legacyNullToEmptyMask(Interface, setter_name_param) != 0, allocator, info, 0, &read, &buffer) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
                                 if (fast) |done| break :converted @as(conv.ConversionError!ValueType, done);
+                                if (comptime borrows and conv.isText(ValueType)) {
+                                    const text = conv.textOfArgument(ValueType, allocator, info, 0, &read, &buffer) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
+                                    if (text) |done| break :converted @as(conv.ConversionError!ValueType, done);
+                                }
                             }
                         }
                         const context = frame.currentContext() orelse break :converted @as(conv.ConversionError!ValueType, conv.ConversionError.TypeError);

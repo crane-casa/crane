@@ -16841,6 +16841,25 @@ static bool readOneByteArgument(Isolate* isolate, Local<String> str, int chars, 
     return true;
 }
 
+/// A String read into `out` and `buffer`, as v8_FunctionCallbackInfo_ReadArgument
+/// reads an argument.
+static void readString(Isolate* isolate, Local<String> str, ArgumentRead* out, char* buffer, int capacity) {
+    out->kind = 5;
+    const int chars = str->Length();
+    // ToBoolean of a String: whether it is not empty (ECMA-262 7.1.2).
+    out->boolean = chars != 0;
+    if (readOneByteArgument(isolate, str, chars, out, buffer, capacity)) return;
+    if (IsolateData* record = isolateData(isolate)) record->argument_utf8_writes++;
+    size_t written_chars = 0;
+    const size_t written = capacity > 0 ? str->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &written_chars) : 0;
+    if (written_chars == static_cast<size_t>(chars)) {
+        out->fits = true;
+        out->length = static_cast<int>(written);
+    } else {
+        out->length = static_cast<int>(str->Utf8Length(isolate));
+    }
+}
+
 /// Argument `index` of the call, read with no handle: its kind; ToBoolean of it
 /// (which runs no script); a Number's value; a String's WTF-8 into `buffer` (the
 /// bytes v8_String_WriteUtf8 gives: no REPLACE_INVALID_UTF8, so a lone surrogate
@@ -16859,24 +16878,7 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     if (index < 0 || index >= info->Length()) return;
     Isolate* isolate = info->GetIsolate();
     Local<Value> value = (*info)[index];
-    if (value->IsString()) {
-        out->kind = 5;
-        Local<String> str = value.As<String>();
-        const int chars = str->Length();
-        // ToBoolean of a String: whether it is not empty (ECMA-262 7.1.2).
-        out->boolean = chars != 0;
-        if (readOneByteArgument(isolate, str, chars, out, buffer, capacity)) return;
-        if (IsolateData* record = isolateData(isolate)) record->argument_utf8_writes++;
-        size_t written_chars = 0;
-        const size_t written = capacity > 0 ? str->WriteUtf8(isolate, buffer, static_cast<size_t>(capacity), String::WriteFlags::kNone, &written_chars) : 0;
-        if (written_chars == static_cast<size_t>(chars)) {
-            out->fits = true;
-            out->length = static_cast<int>(written);
-        } else {
-            out->length = static_cast<int>(str->Utf8Length(isolate));
-        }
-        return;
-    }
+    if (value->IsString()) return readString(isolate, value.As<String>(), out, buffer, capacity);
     out->boolean = value->BooleanValue(isolate);
     if (value->IsUndefined()) {
         out->kind = 1;
@@ -16895,6 +16897,21 @@ void v8_FunctionCallbackInfo_ReadArgument(const FunctionCallbackInfo<Value>* inf
     } else {
         out->kind = 7;
     }
+}
+
+/// Argument `index`, which is no String, as "the result of ToString(V)" (WebIDL
+/// 3.2.10 step 2), read as v8_FunctionCallbackInfo_ReadArgument reads a String
+/// (GitHub #829). ToString may run script, so it is done once: null where the
+/// String fit `buffer`, else the String, for the caller to read and dispose.
+/// Null with `out->kind` 0 where it threw, and the exception is pending.
+Global<String>* v8_FunctionCallbackInfo_ReadArgumentToString(const FunctionCallbackInfo<Value>* info, int index, ArgumentRead* out, char* buffer, int capacity) {
+    *out = ArgumentRead{};
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<String> str;
+    if (!(*info)[index]->ToString(isolate->GetCurrentContext()).ToLocal(&str)) return nullptr;
+    readString(isolate, str, out, buffer, capacity);
+    return out->fits ? nullptr : trackHandle(new Global<String>(isolate, str));
 }
 
 /// Argument `index`'s length in code units when it is a String, else -1.

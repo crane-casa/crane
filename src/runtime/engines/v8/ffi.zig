@@ -426,6 +426,13 @@ pub const FunctionCallbackInfo = opaque {
     /// WTF-8 into `buffer` when it fits.
     pub extern fn v8_FunctionCallbackInfo_ReadArgument(self: *const FunctionCallbackInfo, index: c_int, out: *ArgumentRead, buffer: [*]u8, capacity: c_int) void;
 
+    /// Argument `index`, which is no String, converted to one by ToString,
+    /// which may run script, and read as `ReadArgument` reads a String. Null
+    /// where it fit `buffer`; else the String, OWNED by the caller
+    /// (v8_String_Dispose), whose length `out` says. Null with `out.kind`
+    /// `.missing` where ToString threw: the exception is pending.
+    pub extern fn v8_FunctionCallbackInfo_ReadArgumentToString(self: *const FunctionCallbackInfo, index: c_int, out: *ArgumentRead, buffer: [*]u8, capacity: c_int) ?*String;
+
     /// Argument `index`'s length in code units when it is a String, else -1.
     pub extern fn v8_FunctionCallbackInfo_ArgumentStringLength(self: *const FunctionCallbackInfo, index: c_int) c_int;
 
