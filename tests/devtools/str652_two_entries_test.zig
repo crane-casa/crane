@@ -43,6 +43,7 @@ fn goTo(f: *Fixture, entry: i64) !i64 {
     return f.rec.send("Page.navigateToHistoryEntry", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"entryId\":{d}}}", .{entry}), f.session);
 }
 
+/// The requests since the last call, a reload's with the cache header that it has.
 fn asked(f: *Fixture) ![]const u8 {
     const all = try f.site.takeAsked(f.arena_state.allocator());
     std.mem.replaceScalar(u8, all, '\n', ' ');
@@ -125,7 +126,7 @@ test "an entry of the history takes the place of what is on its way: another ent
             \\frameStoppedLoading F1
             ,
             .history = "/1 1, /2 2, */3 3, /4 4",
-            .asked = "/4 /3",
+            .asked = "/4 cache-control: max-age=0 /3",
         },
         .{
             .first = "/5",

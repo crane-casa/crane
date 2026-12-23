@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const cdp = @import("cdp_client.zig");
 const Harness = @import("mcp1_harness.zig").Harness;
 const events = @import("page_events.zig");
 const Fixture = events.Fixture;
@@ -17,6 +18,8 @@ const pages = [_]events.Page{
     .{ "/b", markup("b", ""), "" },
     .{ "/c", markup("c", ""), "" },
     .{ "/two", markup("two", "<iframe src=/f1></iframe>"), "" },
+    .{ "/pair", markup("pair", "<iframe src=/f1></iframe><iframe src=/g1></iframe>"), "" },
+    .{ "/g1", "<!doctype html><title>g1</title>g1", "" },
     .{ "/f1", "<!doctype html><title>f1</title>f1", "" },
     .{ "/f2", "<!doctype html><title>f2</title>f2", "" },
 };
@@ -41,24 +44,48 @@ fn asked(f: *Fixture) ![]const u8 {
     return out.items;
 }
 
-test "an address that the user gives while the page's own reload waits for its turn: the reload is not run" {
+test "an address that the user gives while a frame's own reload waits for its turn: the reload is not run" {
+    var f: Fixture = .{};
+    try start(&f);
+    defer f.stop();
+    try f.navigate("/pair");
+    try f.run("frames[0].location.href = '/f2'");
+    _ = try asked(&f);
+    // The first frame's Back waits for its page, and the other's reload for the
+    // Back.
+    f.site.hold("/f1");
+    _ = try f.evaluate("frames[0].history.back(), ''");
+    try testing.expect(f.site.awaitHeld());
+    _ = try f.evaluate("frames[1].location.reload(), ''");
+    const tree = try f.call("Page.getFrameTree", "{}");
+    const frame = cdp.at(tree, "frameTree.childFrames").?.array.items[1].object.get("frame").?.object.get("id").?.string;
+    const answer = try f.call("Page.navigate", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"url\":\"{s}/c\",\"frameId\":\"{s}\"}}", .{ f.origin, frame }));
+    try testing.expect(answer.object.get("loaderId") != null);
+    f.site.letGo();
+    try f.settle();
+    try testing.expectEqualStrings("/f1 /c", try f.evaluate("frames[0].location.pathname + ' ' + frames[1].location.pathname"));
+    try testing.expectEqualStrings("/pair pair, */pair pair", try f.history());
+    try testing.expectEqualStrings("/f1 /c", try asked(&f));
+}
+
+test "an address that the user gives while a frame's Back waits for its page: the Back goes with the page, as in Chrome" {
     var f: Fixture = .{};
     try start(&f);
     defer f.stop();
     try f.navigate("/two");
     try f.run("frames[0].location.href = '/f2'");
     _ = try asked(&f);
-    // The frame's Back waits for its page, and the tab's reload for the Back.
     f.site.hold("/f1");
     _ = try f.evaluate("frames[0].history.back(), ''");
     try testing.expect(f.site.awaitHeld());
-    _ = try f.evaluate("location.reload(), ''");
-    const arena = f.arena_state.allocator();
-    const answer = try f.call("Page.navigate", try std.fmt.allocPrint(arena, "{{\"url\":\"{s}/c\"}}", .{f.origin}));
+    const answer = try f.call("Page.navigate", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"url\":\"{s}/c\"}}", .{f.origin}));
     try testing.expect(answer.object.get("loaderId") != null);
+    // It does not wait for the page that is held.
+    try f.settle();
+    try testing.expectEqualStrings("/two two, /two two, */c c", try f.history());
     f.site.letGo();
     try f.settle();
-    try testing.expectEqualStrings("/two two, */c c", try f.history());
+    try testing.expectEqualStrings("/two two, /two two, */c c", try f.history());
     try testing.expectEqualStrings("/f1 /c", try asked(&f));
 }
 
