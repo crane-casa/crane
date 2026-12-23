@@ -969,6 +969,10 @@ pub fn main(init: std.process.Init) !void {
         },
     );
 
+    var slowest: report.Slowest = .{};
+    for (run.records, 0..) |*rec, t| slowest.add(@intCast(t), rec.ns);
+    try slowest.write(out, md.names);
+
     // What the launcher could not run fails the run; say what, once.
     try report.writeLauncherErrors(out, gpa, name, md.names, run.records);
     // And what never ran (exitStatus fails it too), once.

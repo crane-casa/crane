@@ -26,7 +26,7 @@ const helpers =
 
 /// `source`, the steps of an async function, on a page of its own: it ends with no error.
 fn run(comptime source: []const u8) !void {
-    try deep_page.on(struct {
+    try deep_page.onMainStack(struct {
         fn exercise(page: deep_page.Page) anyerror!void {
             try page.run(comptime helpers ++ "steps(async () => {\n" ++ source ++ "\n});");
             try page.settle();
@@ -55,8 +55,7 @@ test "put(), add() and a cursor's update() serialize their value once" {
         \\equal(await done(store(db, 'generated').get(5)), { name: 'n4', id: 5 });
         \\equal(await done(store(db, 'indexed').index('by').get('n3')), { name: 'n3' });
     );
-    // Sixteen a page, and `on` makes two.
-    try testing.expectEqual(32, made.values_serialized);
+    try testing.expectEqual(16, made.values_serialized);
 }
 
 test "a value of 2,600 arrays in one another is stored and read, whichever way it comes to the store" {
@@ -174,7 +173,7 @@ test "a file in a value is stored with its bytes, and the value is serialized on
     var made: dom.work_counts.Counts = .{};
     const counting = dom.work_counts.overrideForTest(&made);
     defer counting.restore();
-    try deep_page.on(struct {
+    try deep_page.onMainStack(struct {
         fn exercise(page: deep_page.Page) anyerror!void {
             var first: Chosen = .{ .bytes = "the first file's" };
             var second: Chosen = .{ .bytes = "" };
@@ -213,12 +212,11 @@ test "a file in a value is stored with its bytes, and the value is serialized on
             try page.run("equal(answer, 'ok');");
         }
     }.exercise);
-    // Three a page, and `on` makes two.
-    try testing.expectEqual(6, made.values_serialized);
+    try testing.expectEqual(3, made.values_serialized);
 }
 
 test "a request that fails for a reason of Crane's own says UnknownError" {
-    try deep_page.on(struct {
+    try deep_page.onMainStack(struct {
         fn exercise(page: deep_page.Page) anyerror!void {
             for ([_]dom.blob_bytes.FileReadError{ error.NotFoundError, error.NotReadableError, error.OutOfMemory }) |failure| {
                 var chosen: Chosen = .{ .bytes = "a file's" };

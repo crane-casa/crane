@@ -469,13 +469,13 @@ test "an inserted element with no content attribute calls no generic insertion s
     // A shadow host has rare data, and no nonce in it (lane ins653 D25: one step until then).
     const host = try page.element("div");
     _ = try interfaces.Element.call_attachShadow(host, .{ .mode = ._open_ });
-    try testing.expect(base(host).?.rare.block != null);
+    try testing.expect(base(host).?.rare.block() != null);
     try testing.expectEqual(@as(usize, 0), node_steps.genericSteps(.insertion, base(host).?, true, true));
     // A nonce lives in the element's rare data: hidden at insertion for an SVG or MathML element,
     // whose step waits for that.
     const guarded = try page.element("div");
     try interfaces.Element.call_setAttribute(guarded, str("nonce"), .{ .domstring = str("abc") });
-    try testing.expect(base(guarded).?.rare.block != null);
+    try testing.expect(base(guarded).?.rare.block() != null);
     try testing.expectEqual(@as(usize, 1), node_steps.genericSteps(.insertion, base(guarded).?, true, true));
 }
 

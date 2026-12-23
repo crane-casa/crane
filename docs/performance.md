@@ -178,6 +178,7 @@ has to end right before the samples.)
 | `dom.event-ctor-dict` | `new Event('x', {bubbles, cancelable})` (a dictionary argument) | dict-loop |
 | `dom.set-get-attribute` | `setAttribute` then `getAttribute` | |
 | `dom.class-list` | `classList.toggle` | |
+| `dom.dataset` | `el.dataset.state = ...`, then two reads by name, over 16 elements in turn (GitHub #563) | |
 | `dom.create-element-used` | `dom.create-element` in a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, and dropped objects wait for their end all the time (GitHub #650; workloads/used-page-nodes.html) | |
 | `dom.create-element-kinds-used` | the same with forty kinds of elements in turn | |
 | `dom.parse-walk-used` | an `innerHTML` of 1,000 elements and script's first look at each by `nextSibling`, in that page | |
@@ -216,6 +217,9 @@ has to end right before the samples.)
 | `dom.attribute-number` | `setAttribute` of two numbers, a chart's `x` and `y` | |
 | `dom.attribute-toggle` | `toggleAttribute` of a `data-` attribute | |
 | `dom.append-node-used`, `dom.before-replace-used`, `dom.replace-children-used`, `dom.reorder-used`, `dom.small-tree-used`, `dom.fragment-used`, `dom.template-mount-used`, `dom.class-on-off-used`, `dom.attribute-on-off-used`, `dom.append-several-used`, `dom.attribute-number-used`, `dom.attribute-toggle-used` | the twelve rows above in a page somebody has used (`dom.insert-remove-used`): the bar is the clean rows' | |
+| `dom.spread-list` | `[...list]` of a 1,000-item NodeList, which is what `Array.from(list)` and `f(...list)` are to the engine (this and the two below: `workloads/list-arrays.html`, GitHub #864) | |
+| `dom.list-for-of` | `for (const item of list)` over the same list | |
+| `dom.list-index-of` | `Array.prototype.indexOf.call(list.childNodes, item)`, for items all over 1,000 | |
 | `dom.query-selector` | `querySelector('#n-i .leaf')` in a 3,000-element document | |
 | `dom.query-selector-all` | `querySelectorAll` of a four-step selector | |
 | `dom.matches` | `Element.matches` of a descendant/child selector | |
@@ -266,6 +270,13 @@ has to end right before the samples.)
 | `query.agent-by-test-id-small` | `querySelector('[data-testid=...]')` of a card's test id, in turn, on a document of about 3,000 elements | |
 | `query.agent-aria-scan-small` | every element with an ARIA attribute or a role (`querySelectorAll` of seven attribute selectors), its `role` and `aria-label` read, on a document of about 3,000 elements | |
 | `query.agent-interactive-small` | the elements an agent can act on (links, enabled buttons and inputs, tabbable and editable elements), each tested for a hidden ancestor with `closest`, on a document of about 3,000 elements | |
+| `query.xpath-name` | `document.evaluate('//em', ...)`, a snapshot of every element of one name (this and the six below: `workloads/xpath.html`, a document of about 3,000 elements, GitHub #883) | |
+| `query.xpath-attribute` | `//button[@aria-expanded="false"]` | |
+| `query.xpath-position` | `//li[2]`: each list's second item | |
+| `query.xpath-class` | `//article[contains(concat(" ", normalize-space(@class), " "), " pinned ")]`, a class as XPath 1.0 has to write it | |
+| `query.xpath-text` | `//button[contains(., "Go 3")]`, the text of 400 buttons looked through | |
+| `query.xpath-id` | `//*[@id="f-<i>"]`, the first node: what recorders write | |
+| `query.xpath-cell` | `header/h3` asked at each of 100 cards in turn: a table's row and its cell | |
 | `query.get-element-by-id-hit-large` | `getElementById` of an id the document has, 1,700 or 100 in turn, on a document of about 53,000 elements | |
 | `query.get-element-by-id-miss-large` | `getElementById` of an id it has not, on a document of about 53,000 elements | |
 | `query.get-element-by-id-renamed-large` | an element's id changed, looked up under the new id (hit) and the old (miss), then changed back: the lookup table's update, on a document of about 53,000 elements | |
@@ -350,6 +361,25 @@ has to end right before the samples.)
 | `events.dispatch` | `dispatchEvent` to a target 10 deep, a capture and a bubble listener per level | |
 | `events.add-remove-listener` | `addEventListener` + `removeEventListener` | |
 | `events.custom-event` | `new CustomEvent` with a detail, dispatched to one listener | |
+| `events.unheard` | one event, used again, dispatched at an element ten deep in a page where nobody listens (GitHub #873; this row to `events.add-remove-once`: workloads/event-kinds.html) | |
+| `events.listener` | the same event at an element in no document, with one listener | |
+| `events.listener-object` | the same, the listener an object with a `handleEvent` | |
+| `events.target-unheard` | the event at a `new EventTarget()` that has no listener | |
+| `events.target-listener` | at one with one listener | |
+| `events.target-listener-object` | at one whose listener is an object | |
+| `events.window-listener` | at the window, with one listener | |
+| `events.signal-handler` | `abort` at an AbortSignal with an `onabort`, dispatched by script | |
+| `events.listener-once` | a listener added with `{ once: true }`, and one dispatch that calls it | |
+| `events.add-remove-once` | the same listener added and removed | |
+| `events.target-many-types` | an event at an EventTarget with a thousand listeners, each of a type of its own (GitHub #891) | |
+| `events.add-remove-many` | a listener added to an EventTarget that has a thousand of its type, and the oldest removed | |
+| `dom.tree-walker-next` | a TreeWalker's `nextNode()` over 1,000 elements that script holds, round and round (GitHub #785; this row to `dom.node-iterator-next`: workloads/traversal.html) | |
+| `dom.tree-walker-filter-function` | the same with a filter function that accepts (GitHub #881) | |
+| `dom.tree-walker-filter-object` | the same with a filter object, whose `acceptNode` is read at each call | |
+| `dom.tree-walker-set-current` | `walker.currentNode = node` | |
+| `dom.node-iterator-next` | a NodeIterator's `nextNode()` | |
+| `dom.attribute-observed` | `setAttribute()` of an attribute that the custom element observes, with its `attributeChangedCallback` (GitHub #880; workloads/reactions.html) | |
+| `dom.attribute-unobserved` | `setAttribute()` of one that it does not | |
 | `dom.dialog-modal` | `showModal()` then `close()` of one `<dialog>`: the top layer, inertness and `:modal` (from crane/dl1-modal-cost.html, lane perfmove1, 2026-12-03) | |
 | `dom.slot-assignment` | 1,000 shadow hosts built from a template with a named and a default slot, filled, a child moved between slots by renaming, a slot removed and re-inserted, the hosts removed; time per host (from crane/sl-shadow-heavy-1000-hosts.html) | |
 | `observers.mutation-construct` | `new MutationObserver(fn)`, `observe` and `disconnect`: a callback converted and kept per op (from lane bind1, 2026-11-23) | |
@@ -370,6 +400,13 @@ has to end right before the samples.)
 | `xhr.loopback-small` | 1 KB from loopback through an asynchronous `XMLHttpRequest`, one after another: the XHR side of `fetch.loopback-small` (from crane/xw1-xhr-async-cost.html) | |
 | `url.anchor-href-set` | `a.href =` a URL: the URL parser through a reflected URL attribute (from crane/subtest-cost.html and throw-cost.html) | |
 | `url.anchor-search-get` | `a.search` over 16 anchors in turn (from crane/subtest-cost.html) | |
+| `url.construct` | `new URL(reference, base)` over eight references in turn, one with a space and an accent, and its `href` read (GitHub #829) | |
+| `url.search-params` | `new URL(url).searchParams.get(name)`: the query object made and its list read (GitHub #829) | |
+| `fetch.request-construct` | `new Request('/api/orders?page=' + n)` and its `url` read, as every `fetch()` makes one (GitHub #920) | |
+| `encoding.decode-view` | `decoder.decode(memory.subarray(from, to))` of eight short strings in turn, out of a WebAssembly memory (GitHub #906) | |
+| `encoding.encode-text` | `encoder.encode(text)` of eight short strings in turn (GitHub #906) | |
+| `encoding.base64-decode` | `atob(text)` of 60,000 bytes, as a page carries a font or a WebAssembly program | |
+| `encoding.base64-encode` | `btoa(text)` of the same 60,000 characters | |
 | `storage.local-set-get` | `localStorage.setItem` then `getItem` of one key, each value new (from crane/partition1-storage-blob-cost.html) | |
 | `storage.cookie-set-get` | `document.cookie =` a pair, then read back; the service worker container reached first, so the jar tells its manager of each change (from crane/sw1b9-cookie-cost.https.html) | |
 | `storage.local-set-listened` | `localStorage.setItem` with a same-origin srcdoc frame listening: a sample ends when the frame has its last `storage` event (from crane/bc2-storage-loop-cost.html) | |
@@ -384,6 +421,7 @@ has to end right before the samples.)
 | `timers.promise-chain` | a chain of 300,000 `then` (100,000 until GitHub #692: 1.9-2.0 ms a sample); the rows' figures before and after the change are different workloads - the series bridges them | |
 | `timers.queue-microtask` | 100,000 `queueMicrotask` one after another | |
 | `timers.message-channel` | 20,000 `MessageChannel` round trips, on a page of its own (`timers-message-channel.html`; 2,000 on the shared `timers.html` until lane mc688: "One timed row per page where rows steer one another") | |
+| `timers.message-channel-new` | a new MessageChannel, both its ports read, and dropped (GitHub #892; workloads/message-channel-new.html) | |
 | `timers.post-message-self` | 5,000 `window.postMessage` to this window, heard here (from crane/bfa-cost-tasks.html) | |
 | `timers.post-message-frame` | the same to an about:blank frame's window: each task's document checked fully active, its ancestors' too (from crane/bfa-cost-tasks.html) | |
 | `timers.timeout-and-message` | a `setTimeout(0)` and a `postMessage` queued alternately, 5,000 of each (from crane/bfa-cost-timers.html) | |

@@ -102,15 +102,22 @@ pub fn releaseWeakHold(hold: engine.WeakHold) void {
 }
 
 /// engine.identityHash on V8: Object::GetIdentityHash, which V8 keeps on the
-/// object for its life (moved or not by a collection).
+/// object for its life (moved or not by a collection). It is the agent's, and
+/// no realm's: for a handle none is entered while the thread is in the agent,
+/// and one whose realm has ended has its object's hash still (an event listener
+/// is found by it: EventTarget's CallbackNumbers).
 pub fn identityHash(realm: Context, value: JSValue) Error!u32 {
+    var hash: u32 = 0;
     switch (value) {
-        .handle, .instance => {},
+        .handle => if (realm.engine_ctx == null or support.inItsAgent(realm)) if (ffi.v8_Isolate_GetCurrent()) |isolate| {
+            if (!ffi.v8_Object_IdentityHash(isolate, support.handleOf(value).?, &hash)) return error.TypeError;
+            return hash;
+        },
+        .instance => {},
         else => return error.TypeError,
     }
     const entered = try support.enter(realm);
     defer entered.leave();
-    var hash: u32 = 0;
     if (support.handleOf(value)) |handle| {
         if (!ffi.v8_Object_IdentityHash(entered.isolate, handle, &hash)) return error.TypeError;
         return hash;

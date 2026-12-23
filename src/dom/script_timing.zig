@@ -651,6 +651,22 @@ pub fn beginForcedStyleRecalculation(document: *Instance) ?StyleWork {
     return beginStyleOrLayoutWork(document, .style);
 }
 
+/// §3.2.3 "end style recalculation" of what `style` began, if a style was, and
+/// "begin layout" given `document`, whose pass goes from the one to the other:
+/// at one moment, so with one read of the clock. Null when `document` has no
+/// relevant frame timing info: nothing to end.
+pub fn beginLayoutAfterStyle(document: *Instance, style: ?StyleWork) ?StyleWork {
+    const found = (if (style) |work| frame_timing.currentFrameTimingInfoOf(work.root) else frame_timing.relevantFrameTimingInfo(document)) orelse return null;
+    const info = found.info();
+    accumulateStyleAndLayoutTime(found.state.allocator, found.root, info, found.state.nowNs());
+    if (style != null) {
+        const popped = info.style_and_layout_stack.pop();
+        invariant.assert(popped != null and popped.? == .style, @src());
+    }
+    info.style_and_layout_stack.append(found.state.allocator, .layout) catch return null;
+    return .{ .root = same_object.Link.to(found.root), .kind = .layout };
+}
+
 /// §3.2.3 "end style recalculation" / "end layout" of what `work` began:
 /// end style or layout work. The relevant frame timing info is the one the
 /// begin found (the spec's note: a frame timing info is made or ended only

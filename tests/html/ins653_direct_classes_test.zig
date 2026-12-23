@@ -112,13 +112,15 @@ const generic_documents = [_]Generic{
         .what = "an observer of attributes",
         .setup = "globalThis.watch = new MutationObserver(() => {}); watch.observe(el, { attributes: true, attributeOldValue: true });",
         .change = "list.add('on'); list.add('on'); list.toggle('on'); list.toggle('on', false); const r = watch.takeRecords(); if (r.length === 3 && r.map((m) => m.oldValue).join() === 'x,x on,x on') k++;",
-        // The last asks for nothing, so nobody is to be told.
-        .direct = 1,
+        // Each is told by a record in the observer's queue; the last asks for nothing.
+        .direct = 4,
     },
     .{
         .what = "a custom element that hears of its class",
         .setup = "globalThis.heard = []; customElements.define('x-c', class extends HTMLElement { static observedAttributes = ['class']; attributeChangedCallback(n, a, b) { heard.push(n, a, b); } }); globalThis.custom = doc.createElement('x-c');",
         .change = "heard.length = 0; custom.classList.add('on'); custom.classList.remove('on'); custom.removeAttribute('class'); if (heard.join() === 'class,,on,class,on,,class,,') k++;",
+        // Each is told to the element alone, at the write's exit.
+        .direct = 3,
     },
     .{
         .what = "the class attribute's node, which script has",

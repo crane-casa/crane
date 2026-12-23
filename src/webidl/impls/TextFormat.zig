@@ -1,73 +1,57 @@
 //! Implementation for TextFormat interface
+//!
+//! https://w3c.github.io/edit-context/#textformat
 
 const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
+const enums = @import("enums");
 const webidl = @import("webidl");
-const TextFormat = interfaces.TextFormat;
+const TextFormat = @import("interfaces").TextFormat;
 
 pub const State = TextFormat.State;
-
-pub const ImplError = error{
-    NotImplemented,
+pub const InternalState = struct {
+    pub const embedded_in_state = true;
+    rangeStart: u32 = 0,
+    rangeEnd: u32 = 0,
+    underlineStyle: enums.UnderlineStyle = ._none_,
+    underlineThickness: enums.UnderlineThickness = ._none_,
 };
+const Own = runtime.OwnState(State, InternalState);
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, _: anytype) !void {
+    Own.createFor(Made, instance).* = .{};
 }
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    Own.remove(instance);
 }
 
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// Each attribute is initialized to the member of its name, or to that member's default.
 pub fn call_constructor(instance: *runtime.Instance, options: webidl.Opt(dictionaries.TextFormatInit)) !void {
-    _ = instance;
-    _ = options;
-    // TODO: Implement constructor logic with parameters
+    if (!options.was_passed) return;
+    const own = try ownOf(instance);
+    inline for (.{ "rangeStart", "rangeEnd", "underlineStyle", "underlineThickness" }) |name| {
+        if (@field(options.value, name)) |given| @field(own, name) = given;
+    }
 }
 
-/// Getter for rangeStart
+fn ownOf(instance: *runtime.Instance) error{InvalidStateError}!*InternalState {
+    return Own.get(instance) orelse error.InvalidStateError;
+}
+
 pub fn get_rangeStart(instance: *runtime.Instance) anyerror!u32 {
-    _ = instance;
-    return error.NotImplemented;
+    return (try ownOf(instance)).rangeStart;
 }
 
-/// Getter for rangeEnd
 pub fn get_rangeEnd(instance: *runtime.Instance) anyerror!u32 {
-    _ = instance;
-    return error.NotImplemented;
+    return (try ownOf(instance)).rangeEnd;
 }
 
-/// Getter for underlineStyle
 pub fn get_underlineStyle(instance: *runtime.Instance) anyerror!enums.UnderlineStyle {
-    _ = instance;
-    return error.NotImplemented;
+    return (try ownOf(instance)).underlineStyle;
 }
 
-/// Getter for underlineThickness
 pub fn get_underlineThickness(instance: *runtime.Instance) anyerror!enums.UnderlineThickness {
-    _ = instance;
-    return error.NotImplemented;
+    return (try ownOf(instance)).underlineThickness;
 }

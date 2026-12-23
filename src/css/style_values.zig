@@ -720,22 +720,26 @@ pub const Display = struct {
     /// The shortest serialization (Display 4: "the precomposed and shorter
     /// legacy forms are preferred"), as getComputedStyle reads it.
     pub fn serialize(self: Display, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
+        return out.appendSlice(allocator, self.text());
+    }
+
+    /// `serialize`'s text: one of the program's own.
+    pub fn text(self: Display) []const u8 {
         switch (self.box) {
-            .none => return out.appendSlice(allocator, "none"),
-            .contents => return out.appendSlice(allocator, "contents"),
-            .internal => return out.appendSlice(allocator, self.internal.name()),
+            .none => return "none",
+            .contents => return "contents",
+            .internal => return self.internal.name(),
             .normal => {},
         }
         // Overflow 4 §5.3 keeps legacy boxes distinct until clamp adjustment.
-        if (self.legacy_webkit_box) return out.appendSlice(allocator, if (self.outer == .inline_) "-webkit-inline-box" else "-webkit-box");
-        if (self.list_item) {
-            // <display-listitem> = <display-outside>? && [flow | flow-root]? && list-item
-            if (self.outer == .inline_) try out.appendSlice(allocator, "inline ");
-            if (self.outer == .run_in) try out.appendSlice(allocator, "run-in ");
-            if (self.inner == .flow_root) try out.appendSlice(allocator, "flow-root ");
-            return out.appendSlice(allocator, "list-item");
-        }
-        const text: []const u8 = switch (self.outer) {
+        if (self.legacy_webkit_box) return if (self.outer == .inline_) "-webkit-inline-box" else "-webkit-box";
+        // <display-listitem> = <display-outside>? && [flow | flow-root]? && list-item
+        if (self.list_item) return switch (self.outer) {
+            .block => if (self.inner == .flow_root) "flow-root list-item" else "list-item",
+            .inline_ => if (self.inner == .flow_root) "inline flow-root list-item" else "inline list-item",
+            .run_in => if (self.inner == .flow_root) "run-in flow-root list-item" else "run-in list-item",
+        };
+        return switch (self.outer) {
             .block => switch (self.inner) {
                 .flow => "block",
                 .flow_root => "flow-root",
@@ -764,7 +768,6 @@ pub const Display = struct {
                 .math => "run-in math",
             },
         };
-        try out.appendSlice(allocator, text);
     }
 };
 

@@ -510,6 +510,11 @@ pub const WorkerGlobalScope = struct {
         } },
     };
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_btoa = mixins.WindowOrWorkerGlobalScope.direct_btoa;
+    pub const direct_atob = mixins.WindowOrWorkerGlobalScope.direct_atob;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onerror", "set_onlanguagechange", "set_onoffline", "set_ononline", "set_onrejectionhandled", "set_onunhandledrejection" };
 

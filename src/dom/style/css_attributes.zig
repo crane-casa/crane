@@ -3,10 +3,9 @@
 //! attribute (a -webkit- property's), and its dashed attribute (a property
 //! with a "-" in its name) - as one comptime table: each attribute's name and
 //! the CSS property its getter and setter pass to getPropertyValue() and
-//! setProperty(). The binding defines one accessor per entry on
-//! CSSStyleProperties.prototype (Gecko generates CSS2Properties.webidl from
-//! its property list; WebKit generates CSSStyleProperties+PropertyNames.idl),
-//! reaching an entry by its index.
+//! setProperty(). The binding defines one accessor per entry (Gecko generates
+//! CSS2Properties.webidl from its property list; WebKit generates
+//! CSSStyleProperties+PropertyNames.idl), reaching an entry by its index.
 //!
 //! The supported CSS properties are the style declaration's
 //! (CSSStyleDeclaration's supported property names): the longhands, the
@@ -66,14 +65,19 @@ fn supportedProperties() []const Supported {
     }
 }
 
-/// Every CSS property attribute, in the order of the supported properties:
-/// each property's camel-cased, webkit-cased and dashed attribute. The three
-/// forms never collide (a camel-cased name has no "-", a dashed one does, and
-/// only a -webkit- property's lowercase-first name starts "webkit"), and each
+/// Every CSS property attribute: each supported property's camel-cased and
+/// webkit-cased one, in the properties' order, and then the dashed ones, as
+/// CSSOM 6.6.1 has them in three partial interfaces. The three forms never
+/// collide (a camel-cased name has no "-", a dashed one does, and only a
+/// -webkit- property's lowercase-first name starts "webkit"), and each
 /// supported property is listed once, so no name repeats (the test checks).
+/// That the dashed ones are together is the binding's: an engine may have no
+/// room for all of them on one object (engines/v8/interface.zig, "CSS property
+/// attributes").
 pub const attributes: []const Attribute = blk: {
     @setEvalBranchQuota(10_000_000);
     var list: []const Attribute = &.{};
+    var dashed: []const Attribute = &.{};
     for (supportedProperties()) |supported| {
         const property = supported.name;
         list = list ++ .{Attribute{ .name = idlAttribute(property, false), .property = property, .is = supported.is }};
@@ -81,10 +85,10 @@ pub const attributes: []const Attribute = blk: {
             list = list ++ .{Attribute{ .name = idlAttribute(property, true), .property = property, .is = supported.is }};
         }
         if (std.mem.indexOfScalar(u8, property, '-') != null) {
-            list = list ++ .{Attribute{ .name = (property ++ "\x00")[0..property.len :0], .property = property, .is = supported.is }};
+            dashed = dashed ++ .{Attribute{ .name = (property ++ "\x00")[0..property.len :0], .property = property, .is = supported.is }};
         }
     }
-    break :blk list;
+    break :blk list ++ dashed;
 };
 
 test "camel-cased, webkit-cased and dashed attributes" {
@@ -109,6 +113,13 @@ test "camel-cased, webkit-cased and dashed attributes" {
     try std.testing.expect(webkit);
     // Each stands for the property its name is looked up as.
     for (attributes) |a| try std.testing.expectEqual(properties.lookup(a.property).?, a.is);
+    // The dashed ones are the last.
+    var seen_dash = false;
+    for (attributes) |a| {
+        const has_dash = std.mem.indexOfScalar(u8, a.name, '-') != null;
+        try std.testing.expect(has_dash or !seen_dash);
+        seen_dash = has_dash;
+    }
     // No property without a dash has a dashed attribute of its own name twice.
     for (attributes, 0..) |a, i| for (attributes[i + 1 ..]) |b| try std.testing.expect(!std.mem.eql(u8, a.name, b.name));
 }

@@ -130,7 +130,7 @@ const Page = struct {
 /// `node`'s rare block, or null while it has none.
 fn nodeRareOf(node: *runtime.Instance) ?*dom.node_rare_data.Block {
     const base = dom.instance_bridge.getNodeBase(node) orelse return null;
-    return base.rare.block;
+    return base.rare.block();
 }
 
 fn assignedSlotOf(node: *runtime.Instance) ?*runtime.Instance {

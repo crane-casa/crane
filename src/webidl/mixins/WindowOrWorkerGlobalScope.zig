@@ -202,6 +202,11 @@ pub const overloads = .{
     } },
 };
 
+/// Direct members (codegen direct_members.zig): each is a function of its
+/// object alone, which the binding answers a call with.
+pub const direct_btoa = WindowOrWorkerGlobalScopeImpl.direct_btoa;
+pub const direct_atob = WindowOrWorkerGlobalScopeImpl.direct_atob;
+
 /// WebIDL ByteString results: each byte becomes the code unit of its value.
 pub const byte_string_returns = .{
     "call_atob",

@@ -19,6 +19,7 @@
 //! lint-impls: hook for CharacterData, ProcessingInstruction
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const infra = @import("infra");
 const runtime = @import("runtime");
@@ -216,7 +217,7 @@ pub const Data = struct {
     /// source's two words, with a block of the copy's own where the bytes are in one.
     pub inline fn copyFrom(self: Data, allocator: std.mem.Allocator, source: Data) error{OutOfMemory}!void {
         var word = source.word.*;
-        if (source.storage() == .heap) word = .{ .ptr = (try allocator.dupe(u8, source.getData())).ptr };
+        if (source.storage() == .heap) word = .{ .ptr = try newBlock(allocator, source.getData()) };
         self.word.* = word;
         self.head.* = source.head.*;
     }
@@ -226,6 +227,28 @@ pub const Data = struct {
     pub fn deinit(self: Data, allocator: std.mem.Allocator) void {
         self.stored().free(allocator);
         self.reset();
+    }
+
+    /// `deinit` for a node whose storage goes next, so nobody reads its words again (dom.plain_teardown). Answers what the
+    /// data held of the DOM memory (`countedBytes`), the caller's to take off.
+    pub inline fn release(self: Data, allocator: std.mem.Allocator) usize {
+        const held = self.countedBytes();
+        if (held != 0) self.stored().free(allocator);
+        return held;
+    }
+
+    /// A block with a copy of `data`, and its free: std's `dupe` and `free` fill a text's bytes in a safe build before they are
+    /// written, and before the heap clears them (runtime.browser_heap). A Debug build keeps the second: a test's allocator
+    /// clears nothing, and the fill is what a reader of a freed text finds.
+    inline fn newBlock(allocator: std.mem.Allocator, data: []const u8) error{OutOfMemory}![*]const u8 {
+        const block = allocator.rawAlloc(data.len, .@"1", @returnAddress()) orelse return error.OutOfMemory;
+        @memcpy(block[0..data.len], data);
+        return block;
+    }
+
+    inline fn freeBlock(allocator: std.mem.Allocator, block: []const u8) void {
+        if (builtin.mode == .debug) return allocator.free(block);
+        allocator.rawFree(@constCast(block), .@"1", @returnAddress());
     }
 
     /// Where the bytes are.
@@ -273,7 +296,7 @@ pub const Data = struct {
         fn free(self: Stored, allocator: std.mem.Allocator) void {
             switch (self.storage()) {
                 .in_word, .shared => {},
-                .heap => allocator.free(self.word.ptr[0..self.size.bytes]),
+                .heap => freeBlock(allocator, self.word.ptr[0..self.size.bytes]),
             }
         }
     };
@@ -326,8 +349,7 @@ pub const Data = struct {
             self.word.* = .{ .ptr = shared };
             self.head.size = .{ .bytes = @intCast(data.len), .shared = true };
         } else {
-            const block = try allocator.dupe(u8, data);
-            self.word.* = .{ .ptr = block.ptr };
+            self.word.* = .{ .ptr = try newBlock(allocator, data) };
             self.head.size = .{ .bytes = @intCast(data.len), .shared = false };
         }
         self.head.units = units;

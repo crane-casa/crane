@@ -203,7 +203,7 @@ pub const BackgroundFetchEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_registration = false, // BackgroundFetchEventImpl.get_registration is a NotImplemented stub
+        .get_registration = @hasDecl(BackgroundFetchEventImpl, "get_registration"),
         .call_constructor = @hasDecl(BackgroundFetchEventImpl, "call_constructor"),
     };
 };

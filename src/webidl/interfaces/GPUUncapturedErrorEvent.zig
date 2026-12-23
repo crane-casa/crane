@@ -227,7 +227,7 @@ pub const GPUUncapturedErrorEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_error = false, // GPUUncapturedErrorEventImpl.get_error is a NotImplemented stub
+        .get_error = @hasDecl(GPUUncapturedErrorEventImpl, "get_error"),
         .call_constructor = @hasDecl(GPUUncapturedErrorEventImpl, "call_constructor"),
     };
 };

@@ -883,7 +883,7 @@ const StepTimer = struct {
     /// it and calls nothing.
     ended: bool = false,
 
-    fn list(realm: runtime.Context) *std.ArrayListUnmanaged(*anyopaque) {
+    fn list(realm: runtime.Context) *const std.ArrayListUnmanaged(*anyopaque) {
         return engine.mainRealmOf(realm).objects(.timeout_steps);
     }
 
@@ -1066,7 +1066,7 @@ fn clearStepTimers(realm: runtime.Context) void {
     const list = main.objects(.timeout_steps);
     while (list.items.len > 0) {
         const record: *StepTimer = @ptrCast(@alignCast(list.items[list.items.len - 1]));
-        _ = list.pop();
+        main.forgetObject(.timeout_steps, record);
         const keep_record = switch (record.state) {
             .held => false,
             .armed => if (main.timer) |timer| !timer.clearTimeout(record.native) else true,
@@ -1078,7 +1078,6 @@ fn clearStepTimers(realm: runtime.Context) void {
         }
         if (!keep_record) record.destroy();
     }
-    list.clearAndFree(main.allocator);
 }
 
 /// Schedule `wrapper`'s first run and enter it in the map of active timers

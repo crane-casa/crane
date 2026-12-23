@@ -1,55 +1,30 @@
 //! Implementation for AutofillEvent interface
+//!
+//! https://wicg.github.io/autofill-event/#autofillevent
 
-const std = @import("std");
 const runtime = @import("runtime");
-const webidl = @import("webidl");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
-const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
-const mixins = @import("mixins");
-const AutofillEvent = interfaces.AutofillEvent;
+const dictionaries = @import("dictionaries");
+const webidl = @import("webidl");
+const dictionary_event = @import("dom").dictionary_event;
+const AutofillEvent = @import("interfaces").AutofillEvent;
 
 pub const State = AutofillEvent.State;
+/// What the event keeps, its construction, its teardown and its trace: its dictionary's members (dom.dictionary_event).
+pub const InternalState = dictionary_event.DictionaryEvent(AutofillEvent, dictionaries.AutofillEventInit);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-// Construction and destruction: the generated interface's chain runs the
-// parent interface's steps. For state of this interface's own, define
-//
-//   pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void
-//   pub fn deinitOwn(instance: *runtime.Instance) void
-//
-// (run after and before the parent's), and list what it is given at
-// construction in `pub const construction_args = .{"name"};`.
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
-/// Note: Use ctx.allocator for all allocations to ensure consistency with deinit
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.AutofillEventInit)) !void {
-    // Create the instance through the generated construction chain.
-    _ = instance;
-    _ = @"type";
-    _ = eventInitDict;
-    // TODO: Implement constructor logic with parameters
+    try InternalState.construct(instance, @"type", eventInitDict);
 }
 
-/// Getter for autofillValues
 pub fn get_autofillValues(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .autofillValues);
 }
 
-/// Getter for refill
+/// 3.1: null when "the user agent determines that refilling is not appropriate for this autofill operation". Crane fills no
+/// form by itself, so there is no operation to ask for again, whatever allowRefill says.
 pub fn get_refill(instance: *runtime.Instance) anyerror!?callbacks.RefillCallback {
     _ = instance;
     return null;

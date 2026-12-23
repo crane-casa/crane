@@ -153,6 +153,8 @@ pub const process_start = @import("process_start.zig");
 pub const hook = @import("hook.zig");
 pub const Hook = hook.Hook;
 pub const event_construction = @import("event_construction.zig");
+/// An event whose attributes are the members of its init dictionary.
+pub const dictionary_event = @import("dictionary_event.zig");
 pub const navigables = @import("navigables.zig");
 pub const navigation_api = @import("navigation_api.zig");
 pub const navigation_objects = @import("navigation_objects.zig");
@@ -260,6 +262,9 @@ pub const call_lists = @import("call_lists.zig");
 pub const CallNodes = call_lists.CallNodes;
 pub const CallTexts = call_lists.CallTexts;
 pub const Omitted = @import("call_text.zig").Omitted;
+pub const CallCharacters = @import("call_text.zig").CallCharacters;
+pub const CallBytes = @import("call_text.zig").CallBytes;
+pub const NewBytes = @import("call_text.zig").NewBytes;
 pub const WithState = @import("call_text.zig").WithState;
 pub const TextList = @import("call_text.zig").TextList;
 pub const name_answers = @import("name_answers.zig");
@@ -434,13 +439,22 @@ pub const InstanceStateMap = @import("instance_state_map.zig").InstanceStateMap;
 // Opaque handle types for breaking circular imports
 pub const handles = @import("handles.zig");
 
-// XPath 1.0: the grammar's types. Parsing and evaluation over platform nodes
-// are the XPathExpression interface's impl (its own parser and evaluator).
-// The old evaluator here, over NodeBase and the WithBase types, had no
-// caller and went with those types (lane wb1); the tokenizer and parser
-// that fed it had none either and went after it (lane mp1).
+/// XPath 1.0: the grammar, and its evaluation over the tree's own nodes. A page comes to it through html.xpath (XPathExpression,
+/// document.evaluate()).
 pub const xpath = struct {
-    pub const ast = @import("xpath/ast.zig");
+    const grammar = @import("xpath/parser.zig");
+    const evaluation = @import("xpath/evaluation.zig");
+    pub const Compiled = grammar.Compiled;
+    pub const Resolver = grammar.Resolver;
+    pub const Item = evaluation.Item;
+    pub const Memory = evaluation.Memory;
+    pub const evaluate = evaluation.evaluate;
+
+    test {
+        _ = @import("xpath/expression.zig");
+        _ = grammar;
+        _ = evaluation;
+    }
 };
 
 pub const boundary_points = @import("boundary_points.zig");
@@ -487,6 +501,7 @@ pub const image_sources = @import("image_sources.zig");
 /// the flat tree and computed values a renderer reads, and node ids that
 /// cannot outlive their node.
 pub const layout_source = @import("layout_source.zig");
+pub const details_contents = @import("details_contents.zig");
 /// A Browser's image decodes: the pixel decodes of its image resources and
 /// the thread that runs them ([ruling imgdecode1-1]).
 pub const image_decodes = @import("image_decodes.zig");

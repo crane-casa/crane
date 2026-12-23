@@ -66,7 +66,7 @@ inline fn askFor(block: [*]const u8, comptime bytes: usize) void {
     @prefetch(block + bytes - 1, .{ .rw = .write });
 }
 
-/// A node that waits: where its one block begins (heap.node_head_bytes).
+/// A node that waits: the place of its one block, its Instance's, which says where its State lies too (heap.NodeParts).
 const NodeBlock = struct {
     const Stored = *align(16) Instance;
     const nodes = true;
@@ -80,11 +80,12 @@ const NodeBlock = struct {
     }
 
     inline fn ask(one: Stored, comptime StateType: type) void {
-        askFor(@ptrCast(one), heap.node_head_bytes + @sizeOf(StateType));
+        @prefetch(one, .{ .rw = .write });
+        askFor(heap.nodeStateAt(StateType, one), @sizeOf(StateType));
     }
 
-    inline fn issue(one: Stored, slab: *SlabAllocator, vtable: *const VTable, comptime StateType: type) *Instance {
-        slab.issueAgain(one, vtable, StateType);
+    inline fn issue(one: Stored, slab: *SlabAllocator, vtable: *const VTable, comptime StateType: type, reads_zero: bool) *Instance {
+        slab.issueAgain(one, vtable, StateType, reads_zero);
         return one;
     }
 
@@ -117,7 +118,7 @@ const ObjectBlocks = struct {
         askFor(one.block, comptime SlabAllocator.headFor(StateType) + @sizeOf(StateType));
     }
 
-    inline fn issue(one: Stored, slab: *SlabAllocator, vtable: *const VTable, comptime StateType: type) *Instance {
+    inline fn issue(one: Stored, slab: *SlabAllocator, vtable: *const VTable, comptime StateType: type, _: bool) *Instance {
         slab.issueObjectAgain(one.instance, vtable, StateType, one.block);
         return one.instance;
     }
@@ -161,8 +162,11 @@ fn StorageOf(comptime Kind: type) type {
         /// How many more the slice under way may leave here, and those after it.
         room: u32 = 0,
         room_after: u32 = 0,
-        /// How many objects the maker made since the last one.
+        /// How many objects the maker made since the last one, or as many as the runs begun since then have: they are counted by
+        /// the run.
         made: u32 = 0,
+        /// What waits reads zero (heap.Engine.freesToZero), which its heap was asked when it began to wait.
+        reads_zero: bool = false,
         /// How many safe points since one put them in order, and whether the one under way may.
         since_ordered: u8 = order_every,
         may_order: bool = false,
@@ -261,20 +265,24 @@ fn StorageOf(comptime Kind: type) type {
         /// Storage an object of the type is made in: `allocWithState`'s answer, its State zero, under a new generation. Null
         /// when there is none: the heap's is the caller's to ask for.
         pub inline fn take(self: *Self, comptime StateType: type) ?*Instance {
-            self.made +|= 1;
             if (self.left == 0 and !self.startNext()) return null;
-            self.left -= 1;
+            // There is one: `startNext` begins a whole run.
+            self.left -%= 1;
             const one = self.now[self.left];
             // The lines of the one issued a run from now.
             Kind.ask(self.next[self.left], StateType);
-            return Kind.issue(one, self.slab, self.vtable, StateType);
+            return Kind.issue(one, self.slab, self.vtable, StateType, self.reads_zero);
         }
 
         /// The run drawn before is the one under way, and another is drawn to follow it. False when there is none. The first
         /// object since it left the list of the busy ones asks here: nothing waits in one that did.
         noinline fn startNext(self: *Self) bool {
             if (!self.is_busy) if (self.busy) |busy| busy.join(self);
-            if (!self.next_is_drawn) return false;
+            if (!self.next_is_drawn) {
+                self.made +|= 1;
+                return false;
+            }
+            self.made +|= run_length;
             self.now = self.next;
             self.left = run_length;
             self.drawNext();
@@ -307,6 +315,7 @@ fn StorageOf(comptime Kind: type) type {
             self.dead.ensureTotalCapacity(self.allocator, room) catch return;
             self.room = room;
             self.room_after = 0;
+            self.reads_zero = self.slab.standingHeap().freesToZero();
         }
 
         /// Another slice of the safe point `open` began is about to free objects its collection found dead: they join the
@@ -327,7 +336,10 @@ fn StorageOf(comptime Kind: type) type {
         /// `keep`, for one after another with nothing else done to the storage meanwhile: what does not change is held by the
         /// caller, until `kept` is told.
         pub const Keeper = struct {
+            /// Where the first one goes, and the next: how many there are is what lies between.
+            first: [*]Stored,
             next: [*]Stored,
+            /// For how many there is room, all of them: no turn counts it down.
             room: u32,
             vtable: *const VTable,
             engine: *heap.Engine,
@@ -337,9 +349,9 @@ fn StorageOf(comptime Kind: type) type {
                 self.put(Kind.rest(inst, self.engine, self.vtable));
             }
 
-            /// `keep` of a node whose State's size is known when Crane is compiled, in a heap that `freesToZero`.
-            pub inline fn keepOf(self: *Keeper, comptime state_size: usize, node: *align(16) Instance) void {
-                SlabAllocator.restZero(node, self.engine, state_size);
+            /// `keep` of a node whose State's size is known when Crane is compiled, in a heap that `freesToZero`. `state`: it.
+            pub inline fn keepOf(self: *Keeper, comptime state_size: usize, node: *align(16) Instance, state: *align(8) [state_size]u8) void {
+                SlabAllocator.restZero(node, self.engine, state_size, state);
                 self.put(node);
             }
 
@@ -347,13 +359,14 @@ fn StorageOf(comptime Kind: type) type {
             inline fn put(self: *Keeper, one: Stored) void {
                 self.next[0] = one;
                 self.next += 1;
-                self.room -%= 1;
             }
         };
 
         pub fn keeper(self: *Self) Keeper {
+            const next = self.dead.items.ptr + self.dead.items.len;
             return .{
-                .next = self.dead.items.ptr + self.dead.items.len,
+                .first = next,
+                .next = next,
                 .room = self.room,
                 .vtable = self.vtable,
                 .engine = self.slab.standingHeap(),
@@ -361,8 +374,9 @@ fn StorageOf(comptime Kind: type) type {
         }
 
         pub fn kept(self: *Self, by: Keeper) void {
-            self.dead.items.len += self.room - by.room;
-            self.room = by.room;
+            const count = by.next - by.first;
+            self.dead.items.len += count;
+            self.room -= @intCast(count);
         }
 
         /// The slice's objects are freed: all but the newest may be issued from here.

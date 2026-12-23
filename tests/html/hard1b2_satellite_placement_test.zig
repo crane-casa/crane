@@ -64,7 +64,7 @@ fn rareAndListenerPlacement() !void {
     const node = dom.instance_bridge.getNodeBase(el) orelse return error.NoNodeBase;
 
     // Row 6-7: rare block is in the cage.
-    const rare_block = node.rare.block orelse return error.NoRareBlock;
+    const rare_block = node.rare.block() orelse return error.NoRareBlock;
     try testing.expectEqual(Range.cage, rangeOf(heap, rare_block));
 
     // Row 8: rare Bytes (nonce) is page bytes -> bytes range.
@@ -210,8 +210,8 @@ fn noCrossPartitionReuseB2() !void {
         var holder: dom.node_rare_data.Holder = .{};
         const ctx = node.rareContext();
         try dom.node_rare_data.put(ctx, &holder, .class_list, el);
-        const rptr = @intFromPtr(holder.block.?);
-        try testing.expectEqual(Range.cage, rangeOf(heap, holder.block.?));
+        const rptr = @intFromPtr(holder.block().?);
+        try testing.expectEqual(Range.cage, rangeOf(heap, holder.block().?));
         try testing.expect(!seen_value_addrs.contains(rptr));
         dom.node_rare_data.destroy(ctx, &holder);
     }
@@ -240,7 +240,7 @@ fn satelliteLeakCountedB4() !void {
         const node = dom.instance_bridge.getNodeBase(el) orelse return error.NoNodeBase;
         var leaked_holder: dom.node_rare_data.Holder = .{};
         try dom.node_rare_data.put(node.rareContext(), &leaked_holder, .class_list, el);
-        const block = leaked_holder.block orelse return error.NoRareBlock;
+        const block = leaked_holder.block() orelse return error.NoRareBlock;
         if (rangeOf(heap, block) != .cage) {
             // Today: block is on testing.allocator; free it so only this assertion fails.
             dom.node_rare_data.destroy(node.rareContext(), &leaked_holder);

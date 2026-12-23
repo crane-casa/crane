@@ -1013,6 +1013,60 @@ pub const ComputedStyle = struct {
         return true;
     }
 
+    /// What a computed declaration's getPropertyValue (CSSOM 6.6.1) answers
+    /// for `property`, serialized into `out`: a longhand's resolved value; a
+    /// shorthand's serialization from its longhands' (step 2; every longhand of
+    /// a supported shorthand is supported, so it always serializes unless the
+    /// shorthand cannot represent them). `out` grows through `out_allocator`,
+    /// which the serializers' temporaries also take (each freed before they
+    /// return); the resolved values a shorthand keeps until it is serialized are
+    /// `allocator`'s.
+    pub fn serializeResolvedProperty(self: *const ComputedStyle, property: properties.Property, out: *std.ArrayList(u8), out_allocator: Allocator, allocator: Allocator) Allocator.Error!void {
+        return switch (property) {
+            .longhand => |l| self.serializeResolved(l, out, out_allocator),
+            .shorthand => |s| self.serializeResolvedLonghands(s, out, out_allocator, allocator),
+        };
+    }
+
+    /// `serializeResolvedProperty` of a shorthand: a function of its own for
+    /// the size of its frame, which a longhand's read has no use for.
+    noinline fn serializeResolvedLonghands(self: *const ComputedStyle, s: properties.Shorthand, out: *std.ArrayList(u8), out_allocator: Allocator, allocator: Allocator) Allocator.Error!void {
+        if (s == .all) return;
+        if (try self.serializeResolvedShorthand(s, out, out_allocator)) return;
+        var resolved: [properties.max_non_all_assignments]Value = undefined;
+        var assigned: [properties.max_non_all_assignments]properties.Assigned = undefined;
+        var initialized: usize = 0;
+        defer for (resolved[0..initialized]) |value| value.release();
+        for (s.longhands(), 0..) |l, i| {
+            const value = self.get(l);
+            // Blink's TextDecoration::CSSValueFromComputedStyleInternal
+            // (shorthands_custom.cc, IsCurrentColor) omits symbolic
+            // currentcolor from this shorthand, unlike an explicit color.
+            if (value == .color and !(s == .text_decoration and l == .text_decoration_color and value.color == .current)) {
+                resolved[i] = .{ .color = try self.resolvedColor(l, allocator) };
+            } else if (value == .gap_list) {
+                // Gaps 1 §4: a gap decoration list's colors, as the
+                // single-value arm above resolves one.
+                resolved[i] = try self.resolvedGapList(l, allocator);
+            } else if (value == .image or value == .layers or value == .content) {
+                resolved[i] = try self.resolvedImageValue(l, allocator);
+            } else if (self.undrawnBorderWidth(l)) {
+                // Backgrounds 3 §3.3: an undrawn side's resolved width.
+                resolved[i] = Value.px(0);
+            } else if (self.relativeAutoInset(l)) |inset| {
+                // CSSOM §9: shorthand and longhand use the same resolved inset.
+                resolved[i] = Value.px(inset);
+            } else {
+                value.retain();
+                resolved[i] = value;
+            }
+            initialized += 1;
+            assigned[i] = .{ .value = resolved[i] };
+        }
+        const start = out.items.len;
+        if (!try properties.serializeShorthand(s, assigned[0..s.longhands().len], .computed, out, out_allocator)) out.shrinkRetainingCapacity(start);
+    }
+
     /// CSSOM §9 and Positioned Layout 3 §3.3: only an auto inset of an
     /// applicable relatively positioned box can be resolved without geometry.
     /// Its opposite's computed px length is already absolute; percentages and

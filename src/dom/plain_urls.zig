@@ -37,12 +37,17 @@ pub const JoinedText = struct {
 /// is a URL as the serializer writes it. Null for every other.
 pub fn resolve(base: []const u8, reference: []const u8) ?JoinedText {
     if (authorityOf(reference)) |start| return absolute(reference, start, reference);
+    // No text, and a fragment alone, leave the base what it is up to its own fragment, whatever kind of URL it is: "no scheme state", the
+    // relative state and the file state. But no text is a failure against an opaque path.
+    if (reference.len == 0 or reference[0] == '#') {
+        const colon = std.mem.indexOfScalar(u8, base, ':') orelse return null;
+        if (reference.len == 0 and !std.mem.startsWith(u8, base[colon + 1 ..], "/")) return null;
+        const kept = base[0 .. std.mem.indexOfScalar(u8, base, '#') orelse base.len];
+        return if (reference.len == 0 or tailIsPlain(reference, .fragment)) .{ .first = kept, .second = reference } else null;
+    }
     // Only a URL with a host and a list of segments has a reference that is a part of one; `file:` has rules of its own.
     const parts = partsOf(base) orelse return null;
-    const upto_fragment = base[0..parts.fragment];
-    if (reference.len == 0) return .{ .first = upto_fragment };
     switch (reference[0]) {
-        '#' => return if (tailIsPlain(reference, .fragment)) .{ .first = upto_fragment, .second = reference } else null,
         '?' => return if (tailIsPlain(reference, .query)) .{ .first = base[0..parts.query], .second = reference } else null,
         '/' => {
             // `//host/path`: the base's scheme with it.
@@ -204,6 +209,22 @@ test "a reference written as its result is, is read off its text and the base's"
     try expectResolved("http://user:pass@h.test/x", "http://user:pass@h.test/a", "/x");
 }
 
+test "no text and a fragment leave a base of any kind what it is" {
+    for ([_][3][]const u8{
+        .{ "file:///home/a/page.html?q#top", "", "file:///home/a/page.html?q" }, .{ "file:///home/a/page.html", "#end", "file:///home/a/page.html#end" },
+        .{ "foo:/a/b", "", "foo:/a/b" },                                         .{ "about:blank", "#end", "about:blank#end" },
+        .{ "data:text/html,a?b#c", "#d", "data:text/html,a?b#d" },
+    }) |case| {
+        errdefer std.debug.print("{s} of {s}\n", .{ case[1], case[0] });
+        const made = resolve(case[0], case[1]) orelse return error.TestUnexpectedResult;
+        var buffer: [128]u8 = undefined;
+        try std.testing.expectEqualStrings(case[2], made.copy(&buffer));
+    }
+    // Against an opaque path no text is a failure, which the parser says.
+    try std.testing.expectEqual(null, resolve("about:blank", ""));
+    try std.testing.expectEqual(null, resolve("data:", ""));
+}
+
 test "any other reference is the parser's" {
     const base = "https://example.com/a/b.html";
     for ([_][]const u8{
@@ -224,9 +245,9 @@ test "any other reference is the parser's" {
                         "mailto:a@b.test",          "javascript:void(0)",     "data:,x",
         "a:b",                   "ftp://h.test/",        "blob:https://h.test/x",    "//cdn.example.org",      "//cdn.example.org:443/x",
     }) |reference| try expectResolved(null, base, reference);
-    // A base with no list of segments, and one whose references have rules of their own.
+    // A base with no list of segments, and one whose references have rules of their own: any but no text and a fragment (above).
     for ([_][]const u8{ "about:blank", "data:text/html,x", "file:///home/x/a.html", "blob:https://h.test/x" }) |other| {
-        for ([_][]const u8{ "", "#x", "?x", "/x", "x", "//h.test/x" }) |reference| try expectResolved(null, other, reference);
+        for ([_][]const u8{ "?x", "/x", "x", "//h.test/x" }) |reference| try expectResolved(null, other, reference);
         try expectResolved("https://h.test/x", other, "https://h.test/x");
     }
 }

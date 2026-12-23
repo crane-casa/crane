@@ -615,6 +615,9 @@ pub fn borrowBufferSourceBytes(_: Context, _: JSValue) ?[]const u8 {
 pub fn convertToSequence(_: Context, _: JSValue, _: Allocator) Error![]Owned {
     return error.NotSupported;
 }
+pub fn convertToBigInt(_: Context, _: JSValue) Error!Owned {
+    return error.NotSupported;
+}
 pub fn convertToSequenceOfStringPairs(_: Context, _: JSValue, _: engine.StringConversion, _: Allocator) Error!?[]engine.StringRecordEntry {
     return error.NotSupported;
 }

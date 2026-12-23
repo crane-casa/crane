@@ -158,7 +158,7 @@ fn parseDescriptor(allocator: Allocator, descriptor: Descriptor, text: []const u
         if (descriptor == .override_colors and index > 0)
             try out.appendSlice(allocator, if (index % 2 == 0) ", " else " ");
         switch (value) {
-            .font_family => |families| try out.appendSlice(allocator, families.text.bytes),
+            .font_family => |families| try out.appendSlice(allocator, families.text),
             .keyword => |keyword| try out.appendSlice(allocator, keyword.name()),
             .integer => |integer| try out.print(allocator, "{d}", .{integer}),
             .calculation => |expression| try expression.serialize(&out, allocator),

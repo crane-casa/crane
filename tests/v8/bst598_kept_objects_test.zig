@@ -191,11 +191,11 @@ test "bst598 kept: an element's style is one object with no instance, whatever f
         try page.expect(try std.fmt.bufPrint(&buffer, "{0s}.style === {0s}.style && {0s}.style instanceof CSSStyleProperties && Object.getPrototypeOf({0s}.style) === CSSStyleProperties.prototype", .{name}));
         try page.expect(try std.fmt.bufPrint(&buffer, "{0s}.style.color = 'red', {0s}.getAttribute('style') === 'color: red;' && {0s}.style.color === 'red' && {0s}.style.length === 1 && {0s}.style[0] === 'color'", .{name}));
         try testing.expectEqual(before + 1, page.holds());
-        // An element's rare block has one word for it, and nothing else of its.
+        // The element's own word holds it, and its rare block has nothing of it.
         try testing.expect(dom.node_rare_data.keptGet(dom.instance_bridge.getNodeBase(element).?.rare, .style) == null);
         try testing.expect(dom.node_rare_data.keptGet(dom.instance_bridge.getNodeBase(element).?.rare, .inline_style) == null);
     }
-    try testing.expectEqual(@as(usize, 16), dom.node_rare_data.of(try page.node("html")).blockBytes());
+    try testing.expectEqual(@as(usize, 0), dom.node_rare_data.of(try page.node("html")).blockBytes());
     // Two elements' are two objects.
     try page.expect("html.style !== svg.style && html.style !== doc.createElement('div').style");
 }

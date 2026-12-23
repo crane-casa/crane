@@ -118,9 +118,9 @@ test "the id of the last block of the largest heap names that node and no other"
     defer nodes.close();
     const doc = try nodes.document();
     const div = try nodes.element(doc, "div");
-    // The last place a node's block can start: the smallest block, ending where the guard at the
-    // cage's top begins. Nobody fills 16 GiB of nodes to have it, so the div's own head is written
-    // there, its generation with it: two nodes that differ in their place alone.
+    // Past the last place a node can have: the last that the smallest block could start at, ending
+    // where the guard at the cage's top begins. Nobody fills 16 GiB of nodes to have one there, so the
+    // div's own head is written to it, its generation with it: two nodes that differ in their place alone.
     const heap = nodes.scope.heap.?;
     const guard: usize = @intCast(Heap.layout.cage_top_guard.offset);
     const span = @max(runtime.heap.span_bytes, std.heap.pageSize());

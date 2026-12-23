@@ -268,12 +268,7 @@ pub fn redactUrlForLogging(arena: Allocator, value: []const u8) Allocator.Error!
         // 2: "//", (no credentials: url.username = url.password = ''), the
         // host serialized, and ":" and the port when there is one.
         try out.appendSlice(arena, "//");
-        const serialized = url.host_serializer.serializeHost(arena, host) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            // A host the serializer cannot write: fail closed, as for a URL
-            // that does not parse.
-            else => return "[REDACTED]",
-        };
+        const serialized = try url.host_serializer.serializeHost(arena, host);
         try out.appendSlice(arena, serialized);
         if (record.port) |port| try out.print(arena, ":{d}", .{port});
     }

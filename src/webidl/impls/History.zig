@@ -67,13 +67,14 @@ pub const InternalState = struct {
 
     /// history.state for the entry it was deserialized from: HTML "restore
     /// the history object state" keeps one value per entry, so reading it
-    /// twice gives the same object. Kept by an edge from the History's
-    /// wrapper (`state_slot`, engine.traceValue), never a root; false: the
-    /// next read deserializes the entry's state. (Every state ever
-    /// deserialized used to be held, as roots, until the History went: an
-    /// event or script that still holds an earlier one keeps it itself.)
+    /// twice gives the same object. A traced hold (`traceHeldNodes`), never
+    /// a root; `has_state` false: the next read deserializes the entry's
+    /// state. (Every state ever deserialized used to be held, as roots, until
+    /// the History went: an event or script that still holds an earlier one
+    /// keeps it itself.)
     state_entry: u64 = 0,
     has_state: bool = false,
+    state_value: engine.TracedValueHold = .null,
 
     /// How deeply this History's pushState()/replaceState() calls are
     /// nested: a navigate event handler that calls them fires another
@@ -82,13 +83,22 @@ pub const InternalState = struct {
     /// History on the thread let one page's nesting refuse another's calls.
     push_replace_depth: u32 = 0,
 
-    pub fn deinit(self: *InternalState) void {
-        _ = self;
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the collector keeps the state while the History is reached.
+    pub fn traceHeldNodes(history: *runtime.Instance, tracer: *engine.Tracer) void {
+        if (getInternal(history)) |internal| internal.state_value.trace(tracer);
+    }
+
+    /// Let the state go.
+    fn releaseState(self: *InternalState, history: *runtime.Instance) void {
+        self.has_state = false;
+        const held = self.state_value;
+        self.state_value = .null;
+        if (held != .traced) return;
+        // A History freed before script saw it is on its realm's list of owners without a wrapper.
+        engine.forgetUnwrappedTracedOwner(history);
+        held.release();
     }
 };
-
-/// Where a History keeps its state value.
-const state_slot: engine.TracedSlot = .{ .name = "state" };
 
 /// Get internal state from instance using shared accessor
 const Accessor = InternalStateAccessor(InternalState, State, *runtime.Instance);
@@ -156,10 +166,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
-        // A History freed before script saw it lets its state go.
-        if (internal.has_state) engine.forgetTracedChild(instance, state_slot);
-        internal.has_state = false;
-        internal.deinit();
+        internal.releaseState(instance);
         internal.allocator.destroy(internal);
         state.own._internal = null;
     }
@@ -252,16 +259,25 @@ pub fn get_state(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return (try stateValue(instance, internal, entry)).take();
 }
 
+/// `state`, a direct member (codegen direct_members.zig), of an entry whose state was read before: the History's own hold of it.
+pub fn direct_state(state: *const State) error{AskGeneric}!runtime.JSValue {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    if (!internal.has_state) return error.AskGeneric;
+    const navigable = activeNavigable(internal) orelse return error.AskGeneric;
+    const history = navigable.knownHistory() orelse return error.AskGeneric;
+    const entry = history.currentEntry(navigable.id) orelse return error.AskGeneric;
+    return if (entry.id == internal.state_entry) internal.state_value.value() else error.AskGeneric;
+}
+
 /// The deserialized state of `entry`, kept by `history` for as long as it is
 /// the entry: a hold of the caller's own.
 fn stateValue(history: *runtime.Instance, internal: *InternalState, entry: *joint_history.Entry) !engine.Owned {
-    if (internal.has_state and internal.state_entry == entry.id) {
-        if (engine.tracedValue(history, state_slot)) |value| return value;
-    }
+    if (internal.has_state and internal.state_entry == entry.id) return engine.retainValue(history.ctx, internal.state_value.value());
     // Restored in the History's relevant realm - its window's.
     const owned = try navigation_entries.deserialize(internal.window.?.ctx, entry.state);
     errdefer owned.release();
-    try engine.traceValueChecked(history, owned.value, state_slot);
+    internal.releaseState(history);
+    internal.state_value = try engine.keepValueTracedFor(history, history.ctx, owned.value);
     internal.state_entry = entry.id;
     internal.has_state = true;
     return owned;

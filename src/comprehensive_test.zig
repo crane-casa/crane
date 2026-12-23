@@ -59,8 +59,6 @@ comptime {
     _ = url.ipv4_parser;
     _ = url.ipv6_parser;
     _ = url.host_parser;
-    _ = url.ipv4_serializer;
-    _ = url.ipv6_serializer;
     _ = url.host_serializer;
     _ = url.punycode;
     _ = url.equivalence;

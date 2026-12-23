@@ -3701,7 +3701,8 @@ pub inline fn sameObject(a: JSValue, b: JSValue) bool {
 /// with `sameValue` or `weakHoldIs`. error.TypeError for a value that is not
 /// an object. Lane rejprom1 (ruling rejprom1-2): the outstanding rejected
 /// promises weak set, keyed by promise as WebKit's JSC::WeakGCMap and Gecko's
-/// promise-ID table are.
+/// promise-ID table are. The hash is no realm's: `realm` says whose agent, and
+/// one that has ended will do for a handle while that agent is the thread's.
 pub inline fn identityHash(realm: Context, value: JSValue) Error!u32 {
     return impl.identityHash(realm, value);
 }
@@ -4042,6 +4043,13 @@ pub inline fn borrowBufferSourceBytes(realm: Context, value: JSValue) ?[]const u
 /// WebIDL sequence<any>. OWNED slice of OWNED values.
 pub inline fn convertToSequence(realm: Context, value: JSValue, allocator: std.mem.Allocator) Error![]Owned {
     return impl.convertToSequence(realm, value, allocator);
+}
+
+/// WebIDL bigint: ToBigInt - a number is a TypeError, a boolean 0n or 1n, an
+/// object what its primitive value converts to. What script threw is left
+/// pending (ExceptionPending). OWNED.
+pub inline fn convertToBigInt(realm: Context, value: JSValue) Error!Owned {
+    return impl.convertToBigInt(realm, value);
 }
 
 /// A sequence of string pairs, each of exactly two (URLSearchParams, Headers

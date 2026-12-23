@@ -618,7 +618,7 @@ test "node650: a plain options object is read from the call with its enumeration
     defer test_agent.close();
     _ = try env();
     try install("takesPlain", takesPlain);
-    const Plain = @TypeOf(plain);
+    const Plain = std.meta.Child(@TypeOf(plain));
     inline for (.{
         .{ "({ mode: 'open' })", Plain{ .closed = false, .manual = null, .focus = null, .clonable = null } },
         .{ "({ mode: 'closed', delegatesFocus: 1 })", Plain{ .closed = true, .manual = null, .focus = true, .clonable = null } },
@@ -647,7 +647,7 @@ test "node650: a plain options object is read from the call with its enumeration
     }) |case| {
         // A type of so few members learns an object's shape at its second sight.
         ffi.v8_Value_Dispose(try eval("(() => { const make = () => (" ++ case[0] ++ "); for (let i = 0; i < 4; i++) takesPlain(make()); })()"));
-        testing.expectEqual(@as(Plain, case[1]), plain) catch |err| {
+        testing.expectEqual(@as(?Plain, case[1]), plain) catch |err| {
             std.debug.print("{s}\n", .{case[0]});
             return err;
         };

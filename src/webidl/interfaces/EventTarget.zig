@@ -219,6 +219,7 @@ pub const EventTarget = struct {
     /// object alone, which the binding answers a call with.
     pub const direct_addEventListener = EventTargetImpl.direct_addEventListener;
     pub const direct_removeEventListener = EventTargetImpl.direct_removeEventListener;
+    pub const direct_dispatchEvent = EventTargetImpl.direct_dispatchEvent;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

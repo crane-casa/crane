@@ -1,10 +1,11 @@
-//! A node is one block of the heap: its Instance, the Instance's stamp, then its
+//! A node is one block of the heap: its Instance, the Instance's stamp and its
 //! State (lane parse2, GitHub #680, part C; heap.node_head_bytes says why and
-//! what keeps a stale pointer safe). Any other object is a slot and a block of
-//! its own.
+//! what keeps a stale pointer safe, heap.NodeParts where the two parts lie, and
+//! parse2_node_parts_test.zig holds that). Any other object is a slot and a block
+//! of its own.
 //!
 //! - C1: a node is one allocation and one free of the node partition, its State
-//!   right after its Instance, issued zeroed;
+//!   where its Instance's place says, issued zeroed;
 //! - C2: a stale pointer to a freed node reads dead, whoever has the block next,
 //!   and after its span went back to the OS;
 //! - C3: so it does in the bug-finding heap, which makes the span inaccessible;
@@ -65,7 +66,7 @@ fn started(scope: *BrowserScope, config: heap.Config) !*heap.Engine {
     return engine;
 }
 
-test "C1: a node is one block of the node partition, its State after its Instance; any other object is two of the objects partition" {
+test "C1: a node is one block of the node partition, its State where its place says; any other object is two of the objects partition" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try started(&scope, heap.Config.production);
@@ -74,7 +75,11 @@ test "C1: a node is one block of the node partition, its State after its Instanc
         const before = engine.stats();
         const instance = try State.make(&scope);
         const made = engine.stats();
-        try testing.expectEqual(node, @intFromPtr(instance.state) == @intFromPtr(instance) + heap.node_head_bytes);
+        if (node) {
+            const place: *align(16) runtime.Instance = @alignCast(instance);
+            try testing.expectEqual(@intFromPtr(instance.state), @intFromPtr(heap.nodeStateAt(State, place)));
+        }
+        try testing.expectEqual(if (node) @intFromPtr(instance) else null, if (engine.placeOfState(instance.state)) |place| @intFromPtr(place) else null);
         try testing.expectEqual(if (node) heap.PartitionId.node else .objects, engine.partitionOf(instance).?);
         try testing.expectEqual(before.node.total_allocations + @intFromBool(node), made.node.total_allocations);
         try testing.expectEqual(before.objects.total_allocations + @as(usize, if (node) 0 else 2), made.objects.total_allocations);
@@ -161,21 +166,27 @@ test "C4: a freed node reads as the heap fills it, its stamp dead, and a write i
         const engine = try started(&scope, config);
         const fill: u8 = if (config.fill == .zero) 0 else heap.poison_byte;
         // Nowhere, in the Instance, at the State's start and at its end.
-        for ([_]?usize{ null, 8, heap.node_head_bytes, heap.node_head_bytes + @sizeOf(Element) - 1 }) |written| {
+        const Written = union(enum) { nothing, instance: usize, state: usize };
+        for ([_]Written{ .nothing, .{ .instance = 8 }, .{ .state = 0 }, .{ .state = @sizeOf(Element) - 1 } }) |written| {
             const instance = try Element.make(&scope);
             _ = runtime.instance_lifecycle.markCleanupStarted(instance);
             @memset(std.mem.asBytes(Element.stateOf(instance)), 0x5a);
             const bytes: [*]u8 = @ptrCast(instance);
+            const state = std.mem.asBytes(Element.stateOf(instance));
             Element.free(instance);
             try testing.expect(std.mem.allEqual(u8, bytes[0..heap.instance_fill_bytes], fill));
-            try testing.expect(std.mem.allEqual(u8, bytes[heap.node_head_bytes..][0..@sizeOf(Element)], fill));
+            try testing.expect(std.mem.allEqual(u8, state, fill));
             // Its flags are what they were: a holder may still ask for them.
             try testing.expect(runtime.instance_lifecycle.isCleanupStarted(instance));
-            if (written) |at| bytes[at] = 0x77;
+            switch (written) {
+                .nothing => {},
+                .instance => |at| bytes[at] = 0x77,
+                .state => |at| state[at] = 0x77,
+            }
             engine.returnClaims();
             const again = try Element.make(&scope);
             try testing.expectEqual(instance, again);
-            try testing.expectEqual(if (written == null) none else .write_after_free, engine.takeViolation());
+            try testing.expectEqual(if (written == .nothing) none else .write_after_free, engine.takeViolation());
             try testing.expectEqual(@as(u8, 0), SlabAllocator.lifecycleBitsOf(again));
             try testing.expect(std.mem.allEqual(u8, std.mem.asBytes(Element.stateOf(again)), 0));
             Element.free(again);
@@ -192,6 +203,7 @@ test "C5: a node freed twice is named by every call, and a free of what is no no
         if (in_task) engine.beginTask();
         defer if (in_task) engine.endTask();
         const twice = try Element.make(&scope);
+        const its_state = twice.state;
         const live = try Element.make(&scope);
         defer Element.free(live);
         Element.free(twice);
@@ -203,7 +215,7 @@ test "C5: a node freed twice is named by every call, and a free of what is no no
         try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
         SlabAllocator.freeTornDown(&.{});
         // Its State alone, which has no block of its own.
-        engine.free(@ptrFromInt(@intFromPtr(twice) + heap.node_head_bytes), @sizeOf(Element), @alignOf(Element));
+        engine.free(@ptrCast(its_state), @sizeOf(Element), @alignOf(Element));
         try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
         // Inside a block, and under another class.
         engine.free(@ptrFromInt(@intFromPtr(live.state) + 16), @sizeOf(Element), @alignOf(Element));

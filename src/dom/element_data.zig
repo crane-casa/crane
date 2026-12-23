@@ -227,12 +227,19 @@ fn namesLocal(tables: Tables, id: NameId, comptime static: NameId) bool {
 /// tokens (Blink core/dom/element_data.h `id_for_style_resolution_`,
 /// `class_names_`, a SpaceSplitString; WebKit Source/WebCore/dom/
 /// ElementData.h), not positions: here a class match still splits the
-/// value (appendix-nd2.md F6, F12). One byte each: 0..253 is the attribute's
+/// value (appendix-nd2.md F6, F12). One byte each: 0..252 is the attribute's
 /// position, `no_index` none, and `saturated_index` "at a position past
-/// 253: scan from there" - an element has no cap on its attributes, and its
+/// 252: scan from there" - an element has no cap on its attributes, and its
 /// length stays 32 bits. The list's own changes keep them (`append`,
 /// `take`); a change of value or prefix ("change", "replace") moves no
 /// attribute. 8 bytes, as before.
+///
+/// `animated_index`, of the class alone: the class that selectors match is one
+/// that an SVG animation gives, and is no attribute's (`View.classId`; GitHub
+/// #140). Blink and WebKit give their `class_names_` the animated value
+/// (SVGElement::SvgAttributeChanged, SVGElement::svgAttributeChanged), and
+/// Gecko asks for it at each read (Element::DoGetClasses). Here a value past
+/// the positions says it, so what reads a class pays nothing for it.
 ///
 /// SHARED blocks (lane nd2 batch 4, plan-v2 A3): elements whose attribute
 /// sets are equal - names and values, in order - share ONE block, made by
@@ -248,7 +255,11 @@ fn namesLocal(tables: Tables, id: NameId, comptime static: NameId) bool {
 /// header's spare one, and a block at `max_holders` takes no more - the next
 /// sharer gets a new block, which the cache (`SharingCache.share`) or the
 /// clone's source (`ElementData.shareFrom`) holds from then on in its place.
-pub const AttributeList = struct {
+///
+/// ONE shared block is no Browser's and counts no holder: `styled`, the list
+/// of every element whose only attribute is a style that CSSOM set and nobody
+/// has read. It is a constant of the program; nothing may write it.
+pub const AttributeList = extern struct {
     len: u32,
     /// The capacity: 1 to 128 is that many entries (exact, as parse and
     /// clone reserve), k > 128 is 128 << (k - 128).
@@ -263,13 +274,32 @@ pub const AttributeList = struct {
 
     /// No such attribute.
     pub const no_index: u8 = 0xFF;
+    /// `class_index`: selectors match the class that an SVG animation gives
+    /// (attribute_values.Table.animated_classes). The attribute, if there is
+    /// one, is found by a scan. Never in a shared block.
+    pub const animated_index: u8 = 0xFE;
     /// The attribute is at position `saturated_index` or later: found by a
     /// scan from there.
-    pub const saturated_index: u8 = 0xFE;
+    pub const saturated_index: u8 = 0xFD;
     /// The most holders a shared block counts; it never wraps.
     pub const max_holders: u8 = std.math.maxInt(u8);
 
     const exact_classes = 128;
+
+    /// The list of an element whose one attribute is a style that CSSOM set
+    /// and nobody has read yet (`ValueId.unwritten`): a script that styles the
+    /// elements it makes takes no block for that, whose bytes would be the same
+    /// for each (GitHub #766). The first reader of the value, and every writer,
+    /// gives its element a list of its own (`ElementData.unshare`). Blink and
+    /// WebKit put no style attribute in the list until somebody asks, and say
+    /// so by a flag (ElementData::style_attribute_is_dirty_); here a reader of
+    /// names alone finds it where any attribute is.
+    pub const styled: *const AttributeList = &styled_block.list;
+
+    const styled_block: extern struct { list: AttributeList, entry: Entry } align(@alignOf(usize)) = .{
+        .list = .{ .len = 1, .cap_class = 1, .holders = max_holders },
+        .entry = .{ .name = attribute_names.comptimeLocalId("style"), .value = .unwritten },
+    };
 
     comptime {
         std.debug.assert(@sizeOf(AttributeList) == 8);
@@ -374,14 +404,16 @@ pub const AttributeList = struct {
     /// Let go of one holder's `list` - a shared block's holder, or an
     /// element's own list: the last holder releases the entries' references
     /// and frees the block.
-    fn drop(list: *const AttributeList, scope: *runtime.BrowserScope) void {
-        const mutable = @constCast(list);
-        if (list.holders > 1) {
-            mutable.holders -= 1;
-            return;
-        }
+    inline fn drop(list: *const AttributeList, scope: *runtime.BrowserScope) void {
+        if (list.holders <= 1) return list.dropLast(scope);
+        // Every Browser's, and it counts none of its holders.
+        if (list == styled) return;
+        @constCast(list).holders -= 1;
+    }
+
+    noinline fn dropLast(list: *const AttributeList, scope: *runtime.BrowserScope) void {
         for (list.items()) |entry| ElementData.releaseEntry(scope, entry);
-        mutable.destroy(scope);
+        @constCast(list).destroy(scope);
     }
 
     /// An empty list of class `class`, its header written. A block of
@@ -439,8 +471,8 @@ pub const AttributeList = struct {
     /// `static` (or a record of its namespace and local name), or null.
     fn find(self: *const AttributeList, tables: Tables, index: u8, comptime static: NameId) ?usize {
         if (index == no_index) return null;
-        if (index != saturated_index) return index;
-        const from = @min(@as(usize, saturated_index), self.len);
+        if (index < saturated_index) return index;
+        const from = if (index == animated_index) 0 else @min(@as(usize, saturated_index), self.len);
         for (self.items()[from..], from..) |entry, position| {
             if (namesLocal(tables, entry.name, static)) return position;
         }
@@ -455,10 +487,17 @@ pub const AttributeList = struct {
     }
 
     /// The value id of the attribute `index` finds, or .empty: no table read
-    /// at all, the names' only past a saturated index.
+    /// at all, but past the positions (`valueIdPast`).
     inline fn valueIdAt(self: *const AttributeList, view: View, index: u8, comptime static: NameId) ValueId {
         if (index == no_index) return .empty;
-        if (index != saturated_index) return self.items()[index].value;
+        if (index < saturated_index) return self.items()[index].value;
+        return self.valueIdPast(view, index, static);
+    }
+
+    /// ... the value of an attribute that a scan finds, or the class that an
+    /// animation gives.
+    noinline fn valueIdPast(self: *const AttributeList, view: View, index: u8, comptime static: NameId) ValueId {
+        if (index == animated_index) return view.valuesTable().?.animatedClass(@intFromPtr(view.data));
         const position = self.find(view.tables(), index, static) orelse return .empty;
         return self.items()[position].value;
     }
@@ -476,14 +515,15 @@ pub const AttributeList = struct {
     /// found again (it may be exact now).
     fn taken(self: *AttributeList, tables: Tables, position: usize, name: NameId) void {
         self.id_index = self.indexAfterTake(tables, self.id_index, position, name, id_name);
-        self.class_index = self.indexAfterTake(tables, self.class_index, position, name, class_name);
+        if (self.class_index != animated_index) self.class_index = self.indexAfterTake(tables, self.class_index, position, name, class_name);
     }
 
     fn indexAfterTake(self: *AttributeList, tables: Tables, index: u8, position: usize, name: NameId, comptime static: NameId) u8 {
         if (index == no_index) return no_index;
         if (namesLocal(tables, name, static)) return no_index;
         if (index == saturated_index) {
-            // It was at 254 or later, so it is at 253 or later now.
+            // It was at `saturated_index` or later, so it is at the position
+            // before that, or later, now.
             const from = @min(@as(usize, saturated_index - 1), self.len);
             for (self.items()[from..], from..) |entry, at| {
                 if (namesLocal(tables, entry.name, static)) return indexFor(at);
@@ -601,9 +641,16 @@ pub const ElementData = struct {
     pub fn deinit(self: *ElementData, scope: *runtime.BrowserScope) void {
         self.rename(scope, &element_name.unnamed);
         if (self.attrs) |list| {
+            if (list.class_index == AttributeList.animated_index) attribute_values.stopAnimatingClass(scope, @intFromPtr(self));
             self.attrs = null;
             list.drop(scope);
         }
+    }
+
+    /// `deinit` of an element whose storage goes next, so nobody reads this again (dom.plain_teardown).
+    pub inline fn release(self: *const ElementData, scope: *runtime.BrowserScope) void {
+        element_name.release(scope, self.name);
+        if (self.attrs) |list| list.drop(scope);
     }
 
     /// Take a reference on each of an entry's records: its name's and its
@@ -651,10 +698,14 @@ pub const ElementData = struct {
     /// (nsAttrValue::ToString of an eCSSDeclaration).
     ///
     /// The entry changes in place, in a list this element alone has, so a slice
-    /// of `stored` a caller holds stays good. Without memory for the text the
-    /// reader is given "", and the next one asks again.
+    /// of `stored` a caller holds stays good. The list that all elements with
+    /// nothing but such an attribute have (`AttributeList.styled`) stays as it
+    /// is, and this one has its own from here: a slice of that list says for
+    /// good that the value is not written. Without memory for the text, or for
+    /// the list, the reader is given "", and the next one asks again.
     noinline fn writeOut(self: *const ElementData, scope: *runtime.BrowserScope, index: usize) Entry {
         @branchHint(.cold);
+        if (self.attrs.? == AttributeList.styled) _ = @constCast(self).unshare(scope, AttributeList.styled, 0) catch return .{ .name = self.stored()[index].name, .value = .empty };
         const entry = &@constCast(self.attrs.?).mutableItems()[index];
         invariant.assert(entry.value == .unwritten and !self.attrs.?.isShared(), @src());
         const value = @import("style/inline_style.zig").serializedValue(self.nodeOf().instance(), scope) catch return .{ .name = entry.name, .value = .empty };
@@ -727,7 +778,7 @@ pub const ElementData = struct {
         copy.id_index = list.id_index;
         copy.class_index = list.class_index;
         for (entries) |entry| retainEntry(scope, entry);
-        mutable.holders -= 1;
+        if (list != AttributeList.styled) mutable.holders -= 1;
         self.attrs = copy;
         return copy;
     }
@@ -767,7 +818,10 @@ pub const ElementData = struct {
     /// It gave every further copy a list of its own before (#759).
     pub fn shareFrom(self: *ElementData, scope: *runtime.BrowserScope, source: *ElementData) error{OutOfMemory}!void {
         invariant.assert(self.attrs == null, @src());
+        // The source has its own list, and its value a record, before they share.
+        if (source.attrs == AttributeList.styled) _ = try source.view(scope).writtenAt(0);
         const list = source.attrs orelse return;
+        if (list.class_index == AttributeList.animated_index) return self.copyFrom(scope, list);
         if (!list.isShared()) {
             // A shared block's values are records: each of its elements reads
             // them, and one's declaration block is not another's.
@@ -781,6 +835,41 @@ pub const ElementData = struct {
         self.attrs = source.attrs;
     }
 
+    /// `shareFrom` for a source whose class is animated: the copy has the
+    /// source's attributes, and no animation.
+    noinline fn copyFrom(self: *ElementData, scope: *runtime.BrowserScope, list: *const AttributeList) error{OutOfMemory}!void {
+        try self.adoptEntries(scope, list.items(), null);
+        for (list.items()) |entry| retainEntry(scope, entry);
+    }
+
+    /// Selectors match the class `value` from now on, which an SVG animation
+    /// gives, whatever the class attribute is; null: the attribute's again
+    /// (GitHub #140). `value` is the caller's: a reference is taken.
+    pub fn animateClass(self: *ElementData, scope: *runtime.BrowserScope, value: ?ValueId) error{OutOfMemory}!void {
+        const address = @intFromPtr(self);
+        const animated = value orelse {
+            const list = @constCast(self.attrs orelse return);
+            if (list.class_index != AttributeList.animated_index) return;
+            attribute_values.stopAnimatingClass(scope, address);
+            if (list.len == 0) {
+                list.destroy(scope);
+                self.attrs = null;
+                return;
+            }
+            list.class_index = if (list.find(Tables.of(scope), AttributeList.animated_index, class_name)) |position| AttributeList.indexFor(position) else AttributeList.no_index;
+            return;
+        };
+        const made = self.attrs == null;
+        const list = if (made) try AttributeList.create(scope, 1) else try self.writable(scope, 0);
+        // The animation's own attributes made the table.
+        attribute_values.classTable(scope).?.animateClass(address, animated) catch |err| {
+            if (made) list.destroy(scope);
+            return err;
+        };
+        list.class_index = AttributeList.animated_index;
+        self.attrs = list;
+    }
+
     /// Append an attribute to the list, which takes the entry's references
     /// - on success only. Element's "append an attribute" step 1. The list
     /// may MOVE (script's appends grow it 1 -> 4 -> x2).
@@ -791,6 +880,17 @@ pub const ElementData = struct {
         list.slots()[position] = entry;
         list.len += 1;
         list.appended(Tables.of(scope), position, entry.name);
+    }
+
+    /// `appendAttribute` of a style attribute that CSSOM set, whose value waits
+    /// for its first reader: an element that had no attribute has the list of
+    /// all such elements.
+    pub fn appendStyle(self: *ElementData, scope: *runtime.BrowserScope) error{OutOfMemory}!void {
+        if (self.attrs == null) {
+            self.attrs = AttributeList.styled;
+            return;
+        }
+        return self.appendAttribute(scope, AttributeList.styled_block.entry);
     }
 
     /// Remove the attribute at `index` and hand its entry - its references
@@ -812,7 +912,7 @@ pub const ElementData = struct {
         const entry = items[index];
         std.mem.copyForwards(Entry, items[index .. items.len - 1], items[index + 1 ..]);
         list.len -= 1;
-        if (list.len == 0) {
+        if (list.len == 0 and list.class_index != AttributeList.animated_index) {
             list.destroy(scope);
             self.attrs = null;
             return entry;
@@ -844,6 +944,85 @@ pub const ElementData = struct {
     }
 };
 
+/// The shared blocks a document's parsers met more than once, by the text they were written in: a list's rows repeat
+/// their attributes word for word, and so does the same markup set again. A block found here is an element's whole list:
+/// no name and no value is looked up, and no set searched for (GitHub #651).
+///
+/// The key is a start tag's source from its name's end to its last attribute's, and the tag: a parser makes the same names
+/// and values of it each time, and `asks` says the same for each element of the tag. It is compared in full. A set met
+/// once - many of a page's have an id or an address in them - is not kept (`SharingCache.found`).
+///
+/// Blink, WebKit and Gecko find a parsed element's shared data by the hash of its attributes' names and values
+/// (ElementDataCache, DocumentSharedObjectPool; Gecko's AttrArray shares by mapped style alone), which are atoms by then:
+/// each was looked up for it.
+///
+/// LIFETIME: its SharingCache's, whose blocks it names and counts no holder of: the cache forgets all of them here before it
+/// lets go of one.
+pub const SourceMemo = struct {
+    entries: [entry_count]Kept,
+
+    /// 16 KiB, of a document whose markup repeats itself, and until its cache goes: a list of a hundred rows set again has
+    /// two hundred of its own.
+    const entry_count = 256;
+    /// The longest source kept: an entry is one cache line.
+    const max_source = 52;
+
+    pub const Kept = struct {
+        /// Null: nothing is kept here, and the rest says nothing.
+        list: ?*const AttributeList,
+        tag: u16,
+        len: u8,
+        /// A name of the list has a step that may act on an element just made, or the tag's elements have one: they are
+        /// asked each time.
+        asks: bool,
+        source: [max_source]u8,
+
+        comptime {
+            std.debug.assert(@sizeOf(Kept) == 64);
+        }
+    };
+
+    /// The list `source` makes on a `tag`, one holder of it taken for the caller; null for one not kept.
+    inline fn take(self: *SourceMemo, tag: u16, source: []const u8) ?*const Kept {
+        if (source.len > max_source) return null;
+        const kept = &self.entries[indexOf(tag, source)];
+        const list = kept.list orelse return null;
+        if (kept.tag != tag or kept.len != source.len or !std.mem.eql(u8, kept.source[0..source.len], source)) return null;
+        return if (list.hold()) kept else null;
+    }
+
+    /// `list` is what `source` makes on a `tag`: the next one takes it from here.
+    fn keep(self: *SourceMemo, tag: u16, source: []const u8, list: *const AttributeList, asks: bool) void {
+        const kept = &self.entries[indexOf(tag, source)];
+        kept.list = list;
+        kept.tag = tag;
+        kept.len = @intCast(source.len);
+        kept.asks = asks;
+        @memcpy(kept.source[0..source.len], source);
+    }
+
+    fn forget(self: *SourceMemo) void {
+        for (&self.entries) |*kept| kept.list = null;
+    }
+
+    /// The hash picks the entry only.
+    inline fn indexOf(tag: u16, source: []const u8) usize {
+        const odd = 0x9E3779B97F4A7C15;
+        var hash: u64 = (@as(u64, tag) << 8 ^ source.len) *% odd;
+        var at: usize = 0;
+        while (at + 8 <= source.len) : (at += 8) {
+            hash = (hash ^ std.mem.readInt(u64, source[at..][0..8], .little)) *% odd;
+            hash ^= hash >> 29;
+        }
+        if (source.len >= 8) {
+            hash = (hash ^ std.mem.readInt(u64, source[source.len - 8 ..][0..8], .little)) *% odd;
+        } else for (source) |byte| {
+            hash = (hash ^ byte) *% odd;
+        }
+        return @intCast(hash >> comptime (64 - @as(comptime_int, std.math.log2_int(usize, entry_count))));
+    }
+};
+
 /// Shared attribute blocks by content: one per distinct attribute set -
 /// names and values, in order - that its parsers have made (plan-v2 A3). A
 /// parser hands an element's entries to `share` and gets the block every
@@ -871,6 +1050,12 @@ pub const SharingCache = struct {
     scope: ?*runtime.BrowserScope = null,
     /// How many blocks the table holds.
     count: usize = 0,
+    /// Whether the last block given was here already: its set was met before.
+    found: bool = false,
+    /// The blocks met before, by the text they were written in; made with the first of them.
+    texts: ?*SourceMemo = null,
+    /// A test's count of the blocks taken by their text.
+    texts_taken: if (builtin.is_test) usize else void = if (builtin.is_test) 0 else {},
     /// The table past `inline_len * 3 / 4` distinct sets: open addressing,
     /// linear probing, a power of two long. Empty while the table is the
     /// inline one.
@@ -900,6 +1085,7 @@ pub const SharingCache = struct {
     pub fn deinit(self: *SharingCache) void {
         const scope = self.scope orelse return;
         const sat = scope.satelliteAllocator();
+        if (self.texts) |texts| sat.destroy(texts);
         for (self.slots()) |slot| if (slot) |list| list.drop(scope);
         sat.free(self.heap_slots);
         sat.free(self.heap_hashes);
@@ -939,14 +1125,17 @@ pub const SharingCache = struct {
         const hash = hashOf(entries);
         const mask = table.len - 1;
         var at: usize = hash & mask;
+        self.found = false;
         while (table[at]) |list| : (at = (at + 1) & mask) {
             if (table_hashes[at] != hash or !sameEntries(list, entries)) continue;
+            self.found = true;
             if (list.hold()) {
                 for (entries) |entry| ElementData.releaseEntry(scope, entry);
                 return list;
             }
             const fresh = try AttributeList.createShared(scope, entries, 2);
             table[at] = fresh;
+            self.forgetTexts();
             list.drop(scope);
             return fresh;
         }
@@ -955,6 +1144,35 @@ pub const SharingCache = struct {
         table_hashes[at] = hash;
         self.count += 1;
         return fresh;
+    }
+
+    /// The block of a start tag whose attributes are `source` on a `tag`, one holder of it taken for the caller; null for one
+    /// that was not kept.
+    pub inline fn byText(self: *SharingCache, tag: u16, source: []const u8) ?*const SourceMemo.Kept {
+        const kept = (self.texts orelse return null).take(tag, source) orelse return null;
+        if (builtin.is_test) self.texts_taken += 1;
+        return kept;
+    }
+
+    /// Whether the block just given is one to keep by the text it was written in (`keepText`): its set was met before.
+    pub inline fn keepsText(self: *const SharingCache, source: []const u8) bool {
+        return self.found and source.len <= SourceMemo.max_source;
+    }
+
+    /// `list`, the block just given, is what `source` makes on a `tag`. Without memory it is not kept.
+    pub noinline fn keepText(self: *SharingCache, tag: u16, source: []const u8, list: *const AttributeList, asks: bool) void {
+        const memo = self.texts orelse made: {
+            const memo = self.scope.?.satelliteAllocator().create(SourceMemo) catch return;
+            memo.forget();
+            self.texts = memo;
+            break :made memo;
+        };
+        memo.keep(tag, source, list, asks);
+    }
+
+    /// Before the cache lets go of a block: none is found by its text any more.
+    fn forgetTexts(self: *SharingCache) void {
+        if (self.texts) |texts| texts.forget();
     }
 
     /// Room for one more block. FIRST the blocks no element holds any more
@@ -976,6 +1194,7 @@ pub const SharingCache = struct {
             const list = slot orelse continue;
             if (list.holders > 1) held += 1;
         }
+        if (held != self.count) self.forgetTexts();
         var len: usize = inline_len;
         while ((held + 1) * 2 > len) len *= 4;
 
@@ -1103,7 +1322,8 @@ pub const View = struct {
     pub fn equals(self: View, other: View) bool {
         if (self.name != other.name and !(std.mem.eql(u8, self.name.local_name, other.name.local_name) and
             attribute_names.optionalEql(self.name.namespace_uri, other.name.namespace_uri) and attribute_names.optionalEql(self.name.prefix, other.name.prefix))) return false;
-        if (self.data.attrs == other.data.attrs) return true;
+        // One list has one set of values, but for the list of the elements whose style nobody has read.
+        if (self.data.attrs == other.data.attrs and self.data.attrs != AttributeList.styled) return true;
         const count = self.getAttributeCount();
         if (count != other.getAttributeCount()) return false;
         for (0..count) |at| {
@@ -1134,15 +1354,16 @@ pub const View = struct {
         return list.valueAt(self, self.valuesTable(), list.id_index, id_name);
     }
 
-    /// `idValue` and `classValue` in line, for a direct member (engines/v8 direct_members.zig): the call, with this view handed
+    /// `idValue` and `classAttributeValue` in line, for a direct member (engines/v8 direct_members.zig): the call, with this view handed
     /// over in memory, was a third of `el.id`'s own steps (lane bind621, GitHub #621).
     pub inline fn idValueHere(self: View) []const u8 {
         const list = self.data.attrs orelse return "";
         return @call(.always_inline, AttributeList.valueAt, .{ list, self, self.valuesTable(), list.id_index, id_name });
     }
 
-    pub inline fn classValueHere(self: View) []const u8 {
+    pub inline fn classAttributeValueHere(self: View) []const u8 {
         const list = self.data.attrs orelse return "";
+        if (list.class_index >= AttributeList.saturated_index) return self.classAttributeValue();
         return @call(.always_inline, AttributeList.valueAt, .{ list, self, self.valuesTable(), list.class_index, class_name });
     }
 
@@ -1153,8 +1374,9 @@ pub const View = struct {
         return list.valueAt(self, values orelse self.valuesTable(), list.id_index, id_name);
     }
 
-    /// The class attribute's value in no namespace, or "": what the class
-    /// selector, classList and getElementsByClassName read. Borrowed, like
+    /// The element's classes as text: what the class selector and
+    /// getElementsByClassName read. The class attribute's value in no
+    /// namespace, or what an SVG animation of it gives, or "". Borrowed, like
     /// `idValue`.
     pub inline fn classValue(self: View) []const u8 {
         const list = self.data.attrs orelse return "";
@@ -1174,13 +1396,33 @@ pub const View = struct {
         return list.valueIdAt(self, list.id_index, id_name);
     }
 
-    /// The class attribute's value in no namespace as its record's id, or
-    /// .empty: what a class read takes the value's token list from
-    /// (attribute_values.Table.hasToken / classNames; lane nd2 batch 3). No
-    /// table load - the id itself says whether the value is one token.
+    /// `classValue` as its record's id, or .empty: what a class read takes the
+    /// value's token list from (attribute_values.Table.hasToken / classNames;
+    /// lane nd2 batch 3). No table load - the id itself says whether the value
+    /// is one token.
     pub inline fn classId(self: View) ValueId {
         const list = self.data.attrs orelse return .empty;
         return list.valueIdAt(self, list.class_index, class_name);
+    }
+
+    /// Whether an SVG animation gives the element its classes: `classId` is
+    /// then no attribute's value.
+    pub inline fn hasAnimatedClass(self: View) bool {
+        const list = self.data.attrs orelse return false;
+        return list.class_index == AttributeList.animated_index;
+    }
+
+    /// The class ATTRIBUTE's value in no namespace as its record's id, or
+    /// .empty: what classList and className read.
+    pub inline fn classAttributeId(self: View) ValueId {
+        if (!self.hasAnimatedClass()) return self.classId();
+        const index = self.indexOfStatic(class_name) orelse return .empty;
+        return self.data.stored()[index].value;
+    }
+
+    /// `classAttributeId`'s text, or "". Borrowed, like `idValue`.
+    pub inline fn classAttributeValue(self: View) []const u8 {
+        return attribute_values.bytesIn(self.valuesTable(), self.classAttributeId());
     }
 
     /// The value of the attribute whose namespace is `namespace_uri` and
@@ -1267,10 +1509,26 @@ pub const View = struct {
 
     /// The VALUE of the attribute at `index`, or null past the end: one
     /// table read, no name decoded (getAttribute's step 3).
+    ///
+    /// Every selector that compares a value, and getAttribute(), read it here.
+    /// Whether the value is written is not a question of its own: a value with
+    /// no record is empty or waits for its text, and `bytesIn` asks for the
+    /// record anyway. The text is made in the last step, so that a read which
+    /// makes none keeps nothing for the call: as a call in the middle it was
+    /// 15 instructions an element of `[data-x="y"]` (query.qs-attr).
     pub fn valueAt(self: View, index: usize) ?[]const u8 {
-        if (index >= self.getAttributeCount()) return null;
-        const entry = self.entryAt(index);
-        return attribute_values.bytesIn(self.valuesTable(), entry.value);
+        const entries = self.data.stored();
+        if (index >= entries.len) return null;
+        const id = entries[index].value;
+        if (!id.hasRecord()) return if (id == .empty) "" else self.unwrittenAt(index);
+        return attribute_values.bytesIn(self.valuesTable(), id);
+    }
+
+    noinline fn unwrittenAt(self: View, index: usize) ?[]const u8 {
+        @branchHint(.cold);
+        // Written first: a Browser's table may be made for its first value.
+        const written = self.entryAt(index).value;
+        return attribute_values.bytesIn(self.valuesTable(), written);
     }
 
     /// The value of the attribute whose namespace is `namespace_uri` and
@@ -1337,6 +1595,14 @@ pub const View = struct {
         return self.entryAt(index).value;
     }
 
+    /// `valueIdAt` for a selector, which knows the attribute's name: any but the
+    /// style attribute's, the one whose value may wait for its text (`entryAt`).
+    pub inline fn recordedValueIdAt(self: View, index: usize) attribute_values.ValueId {
+        const id = self.data.stored()[index].value;
+        if (debug_checks) invariant.assert(id != .unwritten, @src());
+        return id;
+    }
+
     /// Index of the FIRST attribute whose qualified name is `qualified_name`.
     /// Two attributes in different namespaces can share one.
     pub fn indexOfQualifiedName(self: View, qualified_name: []const u8) ?usize {
@@ -1401,6 +1667,27 @@ pub fn getAttributeValue(data: View, local_name: []const u8, namespace: ?[]const
 /// - a boolean content attribute's state (HTML 2.3.2).
 pub fn hasAttribute(data: View, local_name: []const u8) bool {
     return data.indexOfAttribute(null, local_name) != null;
+}
+
+/// Whether the element is the source anchor of a hyperlink, which :any-link
+/// and :link match (Selectors 4 8.1):
+/// - HTML's a and area with an href (HTML 4.16.3 names these two alone);
+/// - MathML's a with one (MathML Core 3.6): Firefox 160 and Safari 27.2 match
+///   it, and Chrome 157 links no MathML a (wpt.fyi stable 24ddf405a0,
+///   2026-11-11: mathml/relations/html5-tree/anchor-visited-privacy.html
+///   F 1/1, S 1/1, C 0/1);
+/// - SVG's a with an href or, as legacy, an xlink:href (SVG 2 16.2): Blink's
+///   SVGAElement::SvgAttributeChanged and WebKit's svgAttributeChanged set the
+///   element's link state from either, and Gecko's SVGAElement asks for both
+///   (GitHub #403). Elsewhere an xlink:href is an attribute like any other.
+pub inline fn isHyperlink(data: View) bool {
+    const links = data.name.styling.links;
+    return links != .nothing and hasLink(data, links);
+}
+
+noinline fn hasLink(data: View, links: @import("element_name.zig").Styling.Links) bool {
+    if (hasAttribute(data, "href")) return true;
+    return links == .href_or_xlink and data.indexOfAttribute("http://www.w3.org/1999/xlink", "href") != null;
 }
 
 /// The classes getElementsByClassName looks for - DOM 4.2.6 "the list of
@@ -2247,7 +2534,7 @@ test "views survive the block's growth: a growth moves ids, never bytes" {
     try std.testing.expectEqualStrings("main", data.view(&scope).idValue());
 }
 
-test "the header's indices follow appends and removals, saturate past 253 and stay exact below it" {
+test "the header's indices follow appends and removals, saturate past 252 and stay exact below it" {
     var scope = runtime.BrowserScope.init(std.testing.allocator);
     defer scope.deinit();
     var data = ElementData.init();
@@ -2258,30 +2545,133 @@ test "the header's indices follow appends and removals, saturate past 253 and st
     try testAppend(&scope, &data, "urn:x", "p", "id", "ns");
     try std.testing.expectEqual(AttributeList.no_index, data.attrs.?.id_index);
     var i: usize = 0;
-    while (i < 252) : (i += 1) {
+    while (i < 251) : (i += 1) {
         var buffer: [16]u8 = undefined;
         const name = try std.fmt.bufPrint(&buffer, "a{d}", .{i});
         try testAppend(&scope, &data, null, null, name, "");
     }
-    // Position 253: the last exact index. Position 254: saturated.
+    // Position 252: the last exact index. Position 253: saturated.
     try testAppend(&scope, &data, null, null, "id", "i");
     try testAppend(&scope, &data, null, null, "class", "c");
-    try std.testing.expectEqual(@as(u8, 253), data.attrs.?.id_index);
+    try std.testing.expectEqual(@as(u8, 252), data.attrs.?.id_index);
     try std.testing.expectEqual(AttributeList.saturated_index, data.attrs.?.class_index);
     try std.testing.expectEqualStrings("i", data.view(&scope).idValue());
     try std.testing.expectEqualStrings("c", data.view(&scope).classValue());
-    // A removal before both: the class comes down to an exact 253.
+    // A removal before both: the class comes down to an exact 252.
     testRemoveAt(&scope, &data, 0);
-    try std.testing.expectEqual(@as(u8, 252), data.attrs.?.id_index);
-    try std.testing.expectEqual(@as(u8, 253), data.attrs.?.class_index);
+    try std.testing.expectEqual(@as(u8, 251), data.attrs.?.id_index);
+    try std.testing.expectEqual(@as(u8, 252), data.attrs.?.class_index);
     try std.testing.expectEqualStrings("c", data.view(&scope).classValue());
     // The id goes; the class moves down.
-    testRemoveAt(&scope, &data, 252);
+    testRemoveAt(&scope, &data, 251);
     try std.testing.expectEqual(AttributeList.no_index, data.attrs.?.id_index);
-    try std.testing.expectEqual(@as(u8, 252), data.attrs.?.class_index);
+    try std.testing.expectEqual(@as(u8, 251), data.attrs.?.class_index);
     try std.testing.expectEqualStrings("", data.view(&scope).idValue());
     // Script's growth: 1, 4, 8, ... 256.
     try std.testing.expectEqual(@as(usize, 256), data.attrs.?.capacity());
+}
+
+/// What `data`'s element says of its classes: the class that selectors match, and the class attribute's value (null: it has
+/// none).
+fn expectClasses(scope: *runtime.BrowserScope, data: *const ElementData, animated: bool, matched: []const u8, attribute: ?[]const u8) !void {
+    const view = data.view(scope);
+    try std.testing.expectEqual(animated, view.hasAnimatedClass());
+    try std.testing.expectEqualStrings(matched, view.classValue());
+    try std.testing.expectEqualStrings(matched, attribute_values.bytesIn(attribute_values.tableOf(scope), view.classId()));
+    try std.testing.expectEqualStrings(attribute orelse "", view.classAttributeValue());
+    const found = view.findAttribute(null, "class");
+    try std.testing.expectEqual(attribute == null, found == null);
+    if (found) |entry| try std.testing.expectEqualStrings(attribute.?, entry.value);
+    try std.testing.expectEqual(attribute == null, view.indexOfStatic(class_name) == null);
+}
+
+test "an animated class is what the classes read, and the class attribute comes, goes and moves beside it" {
+    var scope = runtime.BrowserScope.init(std.testing.allocator);
+    defer scope.deinit();
+    const animated = try attribute_values.intern(&scope, "an animated class");
+    const other = try attribute_values.intern(&scope, "another");
+    var data = ElementData.init();
+    defer data.deinit(&scope);
+
+    // An element with no attribute has its class nowhere else.
+    try data.animateClass(&scope, null);
+    try std.testing.expect(data.attrs == null);
+    try data.animateClass(&scope, animated);
+    try expectClasses(&scope, &data, true, "an animated class", null);
+    try data.animateClass(&scope, .empty);
+    try expectClasses(&scope, &data, true, "", null);
+    try data.animateClass(&scope, other);
+    try data.animateClass(&scope, other);
+    try std.testing.expectEqual(@as(u32, 2), testValueReferences(&scope, "another"));
+    try std.testing.expectEqual(@as(u32, 1), testValueReferences(&scope, "an animated class"));
+
+    // The attribute comes, among others, and its position is another each time.
+    for (0..260) |i| {
+        var buffer: [16]u8 = undefined;
+        try testAppend(&scope, &data, null, null, try std.fmt.bufPrint(&buffer, "a{d}", .{i}), "");
+    }
+    try testAppend(&scope, &data, null, null, "class", "own");
+    try testAppend(&scope, &data, null, null, "id", "i");
+    try expectClasses(&scope, &data, true, "another", "own");
+    // A copy has the attributes, and no animation.
+    {
+        var copy = ElementData.init();
+        defer copy.deinit(&scope);
+        try copy.shareFrom(&scope, &data);
+        try expectClasses(&scope, &copy, false, "own", "own");
+        try std.testing.expectEqualStrings("i", copy.view(&scope).idValue());
+        try std.testing.expect(!data.attrs.?.isShared());
+    }
+    for (0..10) |_| testRemoveAt(&scope, &data, 0);
+    try expectClasses(&scope, &data, true, "another", "own");
+    try std.testing.expectEqualStrings("i", data.view(&scope).idValue());
+    // The animation ends: the attribute's position is known again, exact now.
+    try data.animateClass(&scope, null);
+    try expectClasses(&scope, &data, false, "own", "own");
+    try std.testing.expectEqual(@as(u8, 250), data.attrs.?.class_index);
+    try std.testing.expectEqual(@as(u32, 1), testValueReferences(&scope, "another"));
+
+    // The list stays while the animation does, and goes with it.
+    try data.animateClass(&scope, animated);
+    while (data.getAttributeCount() != 0) testRemoveAt(&scope, &data, 0);
+    try expectClasses(&scope, &data, true, "an animated class", null);
+    try testAppend(&scope, &data, null, null, "class", "again");
+    try expectClasses(&scope, &data, true, "an animated class", "again");
+    testRemoveAt(&scope, &data, 0);
+    try data.animateClass(&scope, null);
+    try std.testing.expect(data.attrs == null);
+
+    // An element that shares its list gets one of its own; one that goes takes its class with it.
+    var cache: SharingCache = .{};
+    defer cache.deinit();
+    var first = try testParsed(&scope, &cache, &.{"class"}, &.{"row"});
+    var second = try testParsed(&scope, &cache, &.{"class"}, &.{"row"});
+    defer second.deinit(&scope);
+    try first.animateClass(&scope, animated);
+    try expectClasses(&scope, &first, true, "an animated class", "row");
+    try expectClasses(&scope, &second, false, "row", "row");
+    first.deinit(&scope);
+    try std.testing.expectEqual(@as(u32, 1), testValueReferences(&scope, "an animated class"));
+    attribute_values.release(&scope, animated);
+    attribute_values.release(&scope, other);
+}
+
+fn testAnimatedClassUnderFailure(allocator: std.mem.Allocator) !void {
+    var scope = runtime.BrowserScope.init(allocator);
+    defer scope.deinit();
+    const animated = try attribute_values.intern(&scope, "animated");
+    defer attribute_values.release(&scope, animated);
+    var data = ElementData.init();
+    defer data.deinit(&scope);
+    try data.animateClass(&scope, animated);
+    var copy = ElementData.init();
+    defer copy.deinit(&scope);
+    try testAppend(&scope, &data, null, null, "class", "own");
+    try copy.shareFrom(&scope, &data);
+}
+
+test "an animated class that gets no memory leaves nothing behind" {
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, testAnimatedClassUnderFailure, .{});
 }
 
 test "without an installed implementation no node has element data or rare data" {
@@ -2292,5 +2682,5 @@ test "without an installed implementation no node has element data or rare data"
     try std.testing.expect(of(&element) == null);
     try std.testing.expect(rareHolderOf(&element) == null);
     try std.testing.expect(node_rare_data.access(&element) == null);
-    try std.testing.expect(node_rare_data.of(&element).block == null);
+    try std.testing.expect(node_rare_data.of(&element).isEmpty());
 }

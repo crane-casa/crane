@@ -62,6 +62,14 @@ pub fn Member(comptime Interface: type, comptime checked: direct_members.Receive
                 try direct_members.answerTexts(read, receiver, info);
                 return protocol_agents.countReadPath(isolate, "direct_member_calls");
             }
+            if (comptime direct_members.takesBytes(read)) {
+                try direct_members.answerBytes(read, receiver, isolate, info);
+                return protocol_agents.countReadPath(isolate, "direct_member_calls");
+            }
+            if (comptime direct_members.takesCharacters(read)) {
+                try direct_members.answerCharacters(read, receiver, isolate, info);
+                return protocol_agents.countReadPath(isolate, "direct_member_calls");
+            }
             const result: direct_members.Answered(read) = if (comptime function.param_types.len == 2 and function.param_types[1].? == ?*const NodeBase)
                 read(receiver, try nodeArgument(isolate, info))
             else
@@ -117,6 +125,19 @@ pub noinline fn indexed(comptime Interface: type, comptime Definer: type, compti
     return .answered;
 }
 
+/// `list_arrays.Nodes.wrappers` for a holder that is an isolated world's wrapper: where that world's wrappers of the items are.
+pub noinline fn wrappersOf(comptime Interface: type, comptime Definer: type, comptime read: anytype, info: *const ffi.PropertyCallbackInfo, from: u32, places: []*const anyopaque) u32 {
+    const link = layout.holderPlatformLink(layout.isolateOfProperty(info), info);
+    const list = stateOfHolder(Interface, link) catch return 0;
+    for (places, from..) |*place, index| {
+        const item = (direct_members.askIndexed(.auto, Definer, read, list, @intCast(index)) catch null) orelse return @intCast(index - from);
+        const wrapper = wrapperBeside(link, instanceOf(item)) orelse return @intCast(index - from);
+        if (!layout.hasWrapper(wrapper)) return @intCast(index - from);
+        place.* = wrapper;
+    }
+    return @intCast(places.len);
+}
+
 /// `named_members.answer` for a holder that is an isolated world's wrapper, of a name whose value is an object.
 pub noinline fn named(comptime Interface: type, comptime Definer: type, comptime read: anytype, comptime whole: named_members.Whole, name: *const ffi.Name, info: *const ffi.PropertyCallbackInfo) named_members.Named {
     const isolate = layout.isolateOfProperty(info);
@@ -127,10 +148,7 @@ pub noinline fn named(comptime Interface: type, comptime Definer: type, comptime
         protocol_agents.countReadPath(isolate, "direct_named_misses");
         return .no_such_name;
     };
-    if (comptime whole == .when_no) return .ask_generic;
-    if (comptime whole == .unless_own) if (dom.node_base.ofState(state).child_facts.own_names) {
-        if (ffi.v8_PropertyCallbackInfo_HolderHasOwn(info, name)) return .no_such_name;
-    };
+    if (named_members.isHidden(whole, state, name, info)) return .no_such_name;
     if (!layout.returnPropertyWrapper(info, wrapperBeside(link, instanceOf(value)) orelse return .ask_generic)) return .ask_generic;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return .answered;

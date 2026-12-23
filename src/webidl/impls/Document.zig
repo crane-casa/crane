@@ -1907,6 +1907,12 @@ pub fn get_defaultView(instance: *runtime.Instance) anyerror!?typedefs.WindowPro
     return @ptrCast(window);
 }
 
+/// `document.defaultView`: the Window, whose wrapper is its WindowProxy.
+pub fn direct_defaultView(document: *const NodeBase) error{AskGeneric}!?*const runtime.Instance {
+    const internal = @import("dom").document_state.ofBase(document) orelse return error.AskGeneric;
+    return if (internal.destroyed) null else internal.default_view;
+}
+
 /// Set the default view (window) associated with this document.
 /// Called when the document is associated with a window (e.g., during iframe setup).
 /// This establishes the bidirectional Document <-> Window relationship.
@@ -4355,6 +4361,14 @@ pub fn call_getSelection(instance: *runtime.Instance) anyerror!?*runtime.Instanc
     try internal.selection_kept.handOut(instance, selection, .{ .name = "selection" });
     @import("dom").selection.bindDocument(selection, instance);
     return selection;
+}
+
+/// `document.getSelection()` once the document has handed its Selection out: it was tied to the document then, by the document's edge
+/// to it and by the Selection's name for its document (`bindDocument`).
+pub fn direct_getSelection(document: *const NodeBase) error{AskGeneric}!?*const runtime.Instance {
+    const internal = @import("dom").document_state.ofBase(document) orelse return error.AskGeneric;
+    if (internal.destroyed or internal.default_view == null) return null;
+    return if (internal.selection_kept.traced) internal.selection_kept.get() orelse error.AskGeneric else error.AskGeneric;
 }
 
 /// Operation: close

@@ -42,6 +42,61 @@ pub fn writeLine(w: *std.Io.Writer, name: []const u8, index: u32, rec: *const sc
     });
 }
 
+/// The slowest tests of a run, of those that took more than ten seconds each,
+/// so that such a test is seen when it is written (GitHub #878). It costs far
+/// more than its one run: `zig build test-verify` runs a new test ten times in
+/// one process and five times alone, on each system, before it may land.
+///
+/// The time is the clock's, so a busy host names a test that is not slow. It
+/// is told, and fails nothing.
+pub const Slowest = struct {
+    const Taken = struct { test_index: u32, ns: u64 };
+    const slow_ns = 10 * std.time.ns_per_s;
+
+    named: [10]Taken = undefined,
+    len: usize = 0,
+    /// How many took that long, named or not.
+    count: usize = 0,
+
+    pub fn add(s: *Slowest, test_index: u32, ns: u64) void {
+        if (ns <= slow_ns) return;
+        s.count += 1;
+        var at = s.len;
+        while (at > 0 and s.named[at - 1].ns < ns) at -= 1;
+        if (at == s.named.len) return;
+        s.len = @min(s.len + 1, s.named.len);
+        std.mem.copyBackwards(Taken, s.named[at + 1 .. s.len], s.named[at .. s.len - 1]);
+        s.named[at] = .{ .test_index = test_index, .ns = ns };
+    }
+
+    pub fn write(s: *const Slowest, w: *std.Io.Writer, names: []const []const u8) std.Io.Writer.Error!void {
+        for (s.named[0..s.len]) |one| try w.print("  slow: {d:.1} s: {s}\n", .{ @as(f64, @floatFromInt(one.ns)) / std.time.ns_per_s, names[one.test_index] });
+        if (s.count > s.len) try w.print("  slow: and {d} more\n", .{s.count - s.len});
+    }
+};
+
+test "the ten slowest tests are named, the slowest first, and how many more there are" {
+    const names = try testing.allocator.alloc([]const u8, 14);
+    defer testing.allocator.free(names);
+    @memset(names, "a.test.it");
+    names[3] = "a.test.the slowest";
+    names[7] = "a.test.the next";
+    var slowest: Slowest = .{};
+    for (0..names.len) |i| slowest.add(@intCast(i), switch (i) {
+        3 => 100,
+        7 => 99,
+        // Ten seconds are not more than ten.
+        0 => 10,
+        else => 20 + i,
+    } * std.time.ns_per_s);
+    var aw: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer aw.deinit();
+    try slowest.write(&aw.writer, names);
+    try testing.expect(std.mem.startsWith(u8, aw.written(), "  slow: 100.0 s: a.test.the slowest\n  slow: 99.0 s: a.test.the next\n  slow: 33.0 s: a.test.it\n"));
+    try testing.expect(std.mem.endsWith(u8, aw.written(), "  slow: 25.0 s: a.test.it\n  slow: and 3 more\n"));
+    try testing.expectEqual(11, std.mem.count(u8, aw.written(), "\n"));
+}
+
 /// A test that did not pass, for a person: its verdict, name, how its first
 /// run ended, where it ran (batch, position, seed), its alone runs and its
 /// prefix replay, then the end of its output.

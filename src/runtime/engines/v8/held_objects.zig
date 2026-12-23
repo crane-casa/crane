@@ -342,7 +342,7 @@ noinline fn keep(comptime attribute: KeptAttribute, isolate: *ffi.Isolate, info:
     if (rare_data.keptGet(node.rare, attribute.own)) |own| if (@import("wrapper_cache.zig").mainRecordOf(own) != null) return false;
     const before = rare_data.get(node.rare, attribute.field);
     // The word first, so nothing can fail once the hold is made.
-    if (before == null) rare_data.reserve(rare_data.contextOf(instance), &node.rare, attribute.field) catch return false;
+    if (before == null) rare_data.reserveIn(instance, &node.rare, attribute.field) catch return false;
     const hold = ffi.v8_FunctionCallbackInfo_ReturnKept(info, prepared, before) orelse return false;
     if (before == null) {
         rare_data.putReserved(&node.rare, attribute.field, hold);
