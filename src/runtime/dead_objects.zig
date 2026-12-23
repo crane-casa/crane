@@ -8,11 +8,14 @@
 //! the newest, never as an object of another interface or another realm.
 //!
 //! WHICH INTERFACES. The ones `interfaces` names; `VTable.keeps_storage` is the place there. One whose objects may have
-//! something to end does not compile (`placeOf`). None of a list, a walker, an iterator, a range or an XPathResult is there, though each
-//! could be (GitHub #973): the storage saved a walker 250 of its 2,650 instructions and cost it six misses of the second-level cache
-//! more, 8.8 for 2.9, and cycles rose from 628 to 730, an iterator's from 717 to 1,140. A collection's dead are ended in a third of the
-//! time their births took, so most of what comes next is written where nothing was touched for tens of thousands of objects; the
-//! heap hands out what was freed just now, block after block of a span. An interface joins when its own row gains in both.
+//! something to end does not compile (`placeOf`). An interface is there when an object of it that is made and dropped takes fewer
+//! instructions AND fewer cycles for it, counted in one program that can give the heap everything too (in a timer's callback, where most
+//! of a page's script runs; Linux, a shared host): an event 2,580 and 889 where the heap's way took 2,900 and 979, a tree walker 2,113
+//! and 602 for 2,401 and 607, a node iterator 2,264 and 557 for 2,569 and 678, a range 2,264 and 591 for 2,570 and 675, the list of a
+//! small search 2,733 and 804 for 3,035 and 906, an XPathResult 4,862 and 1,425 for 5,177 and 1,624, a collection of a new element
+//! 4,359 and 1,528 for 4,703 and 1,634 (GitHub #939, #945, #973). Both have to be counted: before the storage went one run after
+//! another (dead_storage.zig "ONE AFTER ANOTHER") a walker had 250 instructions fewer than with the heap and took 730 cycles for 628,
+//! an iterator 1,140 for 717.
 //!
 //! WHEN. An agent's safe point that ends what a collection found dead leaves with a realm as many of an interface as the realm
 //! made since the last such safe point (`Agent.storageFor`, `Agent.close`); what of them the realm has not taken by the next
@@ -31,7 +34,7 @@ const Instance = @import("instance.zig").Instance;
 const VTable = @import("instance.zig").VTable;
 
 /// The interfaces whose dead objects leave their storage with their realm.
-pub const interfaces = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver", "URL" };
+pub const interfaces = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver", "URL", "NodeList", "HTMLCollection", "TreeWalker", "NodeIterator", "Range", "XPathResult" };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0
 /// for one that is not there.
