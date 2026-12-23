@@ -2365,8 +2365,8 @@ const Change = enum {
 
 /// What the steps of `node` and of each node under it come to when it comes to `parent`, or goes from it, asked of every node
 /// in one read that writes nothing. `.telling` too where that takes the count of nodes `read` over `most_direct_nodes`, and for
-/// a node that somebody is told of on another account: a custom element, a shadow host, a template, a slot of a shadow tree,
-/// a named property of the document.
+/// a node that somebody is told of on another account: a custom element, a shadow host, a template, a slot that goes from a
+/// shadow tree, a named property of the document.
 noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around, read: *Read) node_steps.Telling {
     var answer: node_steps.Telling = .none;
     var has_slot = false;
@@ -2417,10 +2417,12 @@ noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *No
     if (!around.seen.shadow_trees_seen) return answer;
     // The slot of a host's child, where HTML's assign() gives it one: those steps can fail (`leafTellsNobody`).
     if (parent.is_shadow_host and shadow_dom_algorithms.slotStepsWrite(node, parent)) return .telling;
+    // A slot that comes to a shadow tree takes the host's children of its name, and may signal ("insert" step 7.6, which
+    // `insertionSlotSteps` runs); one that goes from it, or a tree that assign() fills, is the generic member's.
     if (has_slot) {
         var root = parent;
         while (root.parent_node) |above| root = above;
-        if (root.rc_flags.hosted) return .telling;
+        if (root.rc_flags.hosted and (change == .removal or !shadow_dom_algorithms.isNamedShadowRoot(root))) return .telling;
     }
     return answer;
 }
@@ -2595,8 +2597,12 @@ pub fn putString(parent: *NodeBase, place: *const TextPlace, string: []const u8)
 inline fn parentTellsNobody(parent: *NodeBase, comptime change: Change, around: *const Around) bool {
     switch (parent.node_type) {
         ELEMENT_NODE => {},
-        // Not a shadow root nor a template's contents, which a host's tree goes on through.
-        DOCUMENT_FRAGMENT_NODE => if (parent.rc_flags.hosted or parent.fragmentBits().holds_unnotified_children) return false,
+        // Not a template's contents, which a host's tree goes on through. A shadow root takes what comes - every web component
+        // puts a copy of its template into one - and what goes from it is the generic member's.
+        DOCUMENT_FRAGMENT_NODE => {
+            if (parent.fragmentBits().holds_unnotified_children) return false;
+            if (parent.rc_flags.hosted and (change != .insertion or !shadow_dom_algorithms.isNamedShadowRoot(parent))) return false;
+        },
         // A document's own children have rules of their own.
         else => return false,
     }

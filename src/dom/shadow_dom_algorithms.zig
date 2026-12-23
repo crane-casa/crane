@@ -869,6 +869,12 @@ pub fn slotStepsWrite(node: *NodeBase, parent: *NodeBase) bool {
     return isShadowRoot(root) and isManual(root);
 }
 
+/// Whether `node` is a shadow root whose slot assignment is "named": the slot steps of a node that comes to its tree find
+/// what they change by name and take no memory (`slotsCame`).
+pub fn isNamedShadowRoot(node: *NodeBase) bool {
+    return isShadowRoot(node) and !isManual(node);
+}
+
 /// DOM insert steps 7.4-7.6 (and move steps 21-23, which are the same) for
 /// `node`, just inserted into `parent`.
 ///
