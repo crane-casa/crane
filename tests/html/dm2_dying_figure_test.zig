@@ -593,6 +593,31 @@ test "small dead trees whose nodes take their whole destruction chains wait for 
     }.exercise);
 }
 
+/// Rows whose style a script read once. The collector let go of each one's wrapper and of its style object, and a row has the
+/// place of that object left (dom.node_rare_data.isSpent), which is nothing to end.
+fn aRowWhoseStyleWasReadGoesAtAReturn(page: h.Page) !void {
+    const queue = queueOf(page);
+    const rows = 2800;
+    try page.run(std.fmt.comptimePrint("globalThis.box = document.body.appendChild(document.createElement('div')); box.innerHTML = '<p>x</p>'.repeat({d}); (() => {{ for (const row of box.children) row.style; }})();", .{rows}));
+    try page.collect();
+    try turnUntilFreed(page);
+    const queued_before = queue.queued_total;
+    try page.run("box.textContent = '';");
+    _ = try untilLetGo(page, queued_before, rows, 2);
+    for (0..8) |_| try page.run(a_binding_exit);
+    if (queue.pendingNodes() >= rows / 4) std.debug.print("{d} nodes of {d} dead rows wait for the event loop\n", .{ queue.pendingNodes(), rows });
+    try testing.expect(queue.pendingNodes() < rows / 4);
+    try testing.expect(queue.small_waiting <= DeferredTeardown.small_floor);
+}
+
+test "dead rows whose style a script read once go at a return to script, as rows that no script had do" {
+    try h.onFreshThread(struct {
+        fn exercise() !void {
+            try onChurnPage("rows whose style was read", aRowWhoseStyleWasReadGoesAtAReturn);
+        }
+    }.exercise);
+}
+
 /// 3,000 shadow hosts of 41 nodes that the queue counts, more than its bound, die in one task that never lets the event loop
 /// turn.
 fn costlyTreesAreBounded(page: h.Page) !void {
