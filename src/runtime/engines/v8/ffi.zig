@@ -157,7 +157,6 @@ pub extern fn v8_Object_NewHeld(isolate: *Isolate, prepared: *Object, wrapper: *
 /// The instance of the node that `object`, a held object, is of; null for any other object.
 pub extern fn v8_Object_HeldInstance(isolate: *Isolate, object: *Object) ?*anyopaque;
 pub extern fn v8_PropertyCallbackInfo_HolderHeldInstance(info: *const PropertyCallbackInfo) ?*anyopaque;
-pub extern fn v8_Debug_PlatformOwner(isolate: *Isolate, address: usize) usize;
 
 /// string_caches.zig: the Strings an agent passes to DOM members and is given
 /// back (v8_wrapper.cpp, "string_caches.zig").
@@ -231,6 +230,7 @@ pub extern fn v8_FunctionCallbackInfo_DebugIsInContext(info: *const FunctionCall
 pub extern fn v8_Context_RealmEntry(isolate: *Isolate, context: *Context) ?*anyopaque;
 pub extern fn v8_Isolate_CurrentRealmEntry(isolate: *Isolate) ?*anyopaque;
 pub extern fn v8_Isolate_IncumbentRealmEntry(isolate: *Isolate) ?*anyopaque;
+pub extern fn v8_Isolate_EnteredRealmEntry(isolate: *Isolate) ?*anyopaque;
 /// The key the realm of the context script runs in now has (v8_Context_GetRawAddress); 0 for no context.
 pub extern fn v8_Isolate_CurrentRealmKey(isolate: *Isolate) usize;
 pub extern fn v8_Value_ScriptFunctionRealmEntry(isolate: *Isolate, value: *Value) ?*anyopaque;
@@ -1907,6 +1907,34 @@ pub extern fn v8_Object_NewWithNullPrototype(context: *Context) ?*Object;
 /// the result object must have other's Object.prototype, not the caller's.
 pub extern fn v8_Object_NewInContext(context: *Context) ?*Object;
 
+/// One value of a list made for script (v8_wrapper.cpp ListItem): a handle, borrowed, or a text a String is made of.
+pub const ListItem = extern struct {
+    data: ?*const anyopaque,
+    length: u32 = 0,
+    kind: Kind,
+
+    /// `latin1` is a text of one byte a character, as ASCII is.
+    pub const Kind = enum(u32) { handle = 0, latin1 = 1, utf8 = 2 };
+
+    pub fn ofHandle(value: *const Value) ListItem {
+        return .{ .data = value, .kind = .handle };
+    }
+
+    /// `ascii`: whether every byte of `bytes` is ASCII; else they are well-formed UTF-8.
+    pub fn ofText(bytes: []const u8, ascii: bool) ListItem {
+        return .{ .data = bytes.ptr, .length = @intCast(bytes.len), .kind = if (ascii) .latin1 else .utf8 };
+    }
+
+    /// A ByteString's: a character for each byte (WebIDL 3.2.11).
+    pub fn ofBytes(bytes: []const u8) ListItem {
+        return ofText(bytes, true);
+    }
+};
+/// A new Array of `context`'s realm that holds `items`: owned. Null when a text is longer than a String can be.
+pub extern fn v8_Array_FromItems(context: *Context, items: [*]const ListItem, count: usize) ?*Array;
+/// The same of the call's realm, as its result; false, and nothing set, for none.
+pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
+
 /// Create an array [] in a specific context (for cross-realm support).
 /// The array's prototype will be the target context's Array.prototype.
 pub extern fn v8_Array_NewInContext(context: *Context, length: c_int) ?*Array;
@@ -2281,6 +2309,44 @@ pub const MemberFunction = extern struct {
         }.member;
     }
 };
+/// The iterator objects of one interface's iterable, setlike or maplike
+/// declaration: the C++ side's IteratorInterface, field for field. Its address,
+/// constant for the process, names them (iterator_objects.zig).
+pub const IteratorInterface = extern struct {
+    next: FunctionCallback,
+    /// "<Interface> Iterator", the class string.
+    tag: [*]const u8,
+    tag_length: i32,
+    /// What its iterator prototype object inherits from.
+    parent: Parent,
+
+    pub const Parent = enum(u32) { iterator = 0, set_iterator = 1, map_iterator = 2 };
+};
+/// A new iterator object of `interface` over `target` (BORROWED; `this` for
+/// null) at `place`, as the call's result; false, and nothing set, for none.
+pub extern fn v8_FunctionCallbackInfo_SetReturnIterator(info: *const FunctionCallbackInfo, interface: *const IteratorInterface, target: ?*const Value, place: f64) bool;
+/// `this`, an iterator object: its place, and the instance its target wraps,
+/// null for one that is gone and for an iterator that ended
+/// (`v8_FunctionCallbackInfo_EndIterator`).
+pub extern fn v8_FunctionCallbackInfo_ReadIterator(info: *const FunctionCallbackInfo, place: *f64) ?*anyopaque;
+/// `this`, an iterator object, lets go of its target.
+pub extern fn v8_FunctionCallbackInfo_EndIterator(info: *const FunctionCallbackInfo) void;
+/// `{ value, done }` as the call's result, a step of `this`: `key`, `value`, or
+/// an Array of both - one value twice when they are one item - and `this` is at
+/// `place` from here on; for neither, the end. False, and nothing set, for a
+/// text V8 makes no String of.
+pub extern fn v8_FunctionCallbackInfo_SetReturnStep(info: *const FunctionCallbackInfo, key: ?*const ListItem, value: ?*const ListItem, place: f64) bool;
+/// The call's first argument, a callable, called with « `value`, `key`, this »
+/// and the second argument for its `this`. False when it threw, which is the
+/// call's exception from there on, or - `made` false - when V8 made no String
+/// of a text.
+pub extern fn v8_FunctionCallbackInfo_CallForPair(info: *const FunctionCallbackInfo, value: *const ListItem, key: *const ListItem, made: *bool) bool;
+/// `v8_FunctionCallbackInfo_CallForPair` for each pair of `pairs`, an Array of
+/// keys each followed by its value, until one throws.
+pub extern fn v8_FunctionCallbackInfo_ForEachTaken(info: *const FunctionCallbackInfo, pairs: *Array) void;
+/// `next` of an iterator whose target is such an Array.
+pub extern fn v8_Iterator_NextOfTaken(info: *const FunctionCallbackInfo) callconv(.c) void;
+
 /// `context`'s function for `member`: one a context. OWNED; null on failure.
 pub extern fn v8_Context_MemberFunction(context: *Context, member: *const MemberFunction) ?*Function;
 /// Define operation `member` on `object`: a data property holding `context`'s
@@ -2312,9 +2378,6 @@ pub extern fn v8_Context_ErrorPrototype(context: *Context) ?*Object;
 /// %AsyncIteratorPrototype% of `context` - the realm's intrinsic, by V8's own
 /// name for it (no script is evaluated), kept per context. Caller owns it.
 pub extern fn v8_Context_AsyncIteratorPrototype(isolate: *Isolate, context: *Context) ?*Value;
-/// `context`'s %Iterator.prototype%, whatever script did to Array. OWNED;
-/// null on failure.
-pub extern fn v8_Context_IteratorPrototype(isolate: *Isolate, context: *Context) ?*Value;
 /// Whether two module handles name the same module.
 pub extern fn v8_Module_Equals(a: *Module, b: *Module) bool;
 
@@ -3099,10 +3162,25 @@ pub extern fn v8_Integer_New(isolate: *Isolate, value: i32) *Number;
 
 // FunctionTemplate (for namespace and interface bindings)
 pub extern fn v8_FunctionTemplate_New(isolate: *Isolate, callback: ?FunctionCallback, data: ?*Value) ?*FunctionTemplate;
-/// Create FunctionTemplate with Signature (receiver type checking)
-/// The signature ensures the callback is only called when 'this' is an instance
-/// of the receiver template (or a subclass via inheritance).
-pub extern fn v8_FunctionTemplate_NewWithSignature(isolate: *Isolate, callback: ?FunctionCallback, data: ?*Value, receiver: *FunctionTemplate) ?*FunctionTemplate;
+/// What a member's fast call answers with (v8_wrapper.cpp fastCallOf).
+pub const FastAnswer = enum(u8) { boolean = 0, int32 = 1, uint32 = 2, number = 3 };
+
+/// One function of a member's - an attribute's getter or setter, an operation - as its template is made (v8_wrapper.cpp
+/// TemplateFunction).
+pub const TemplateFunction = extern struct {
+    callback: FunctionCallback,
+    /// FunctionTemplate::SetAcceptAnyReceiver: false runs WebIDL's security check.
+    accepts_any_receiver: bool = true,
+    fast_answer: FastAnswer = .boolean,
+    /// The template V8 checks `this` against before it calls, the function's v8::Signature (signatureOf): it refuses an object
+    /// made from neither it nor a template that inherits from it with a TypeError. Null for none.
+    receiver: ?*FunctionTemplate = null,
+    /// What V8's optimized code calls in place of `callback` (fastCallOf): `fn (receiver: usize, options: usize) callconv(.c)`
+    /// the answer. Null for none.
+    fast: ?*const anyopaque = null,
+};
+/// The template of a member's `function`. OWNED (v8_FunctionTemplate_Dispose).
+pub extern fn v8_FunctionTemplate_NewMember(isolate: *Isolate, function: *const TemplateFunction) ?*FunctionTemplate;
 pub extern fn v8_FunctionTemplate_GetFunction(function_template: *FunctionTemplate, context: *Context) ?*Function;
 pub extern fn v8_FunctionTemplate_Dispose(tpl: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetClassName(tpl: *FunctionTemplate, name: *String) void;
@@ -5557,20 +5635,14 @@ pub extern fn v8_ObjectTemplate_SetCrossOriginAccessCheck(tpl: *ObjectTemplate, 
 /// The current function realm's security check for its unwrapped receiver.
 /// Local handles only; call after identifying it as a Window or Location.
 pub extern fn v8_FunctionCallbackInfo_ReceiverIsAccessible(info: *const FunctionCallbackInfo) bool;
+/// The link of the Location `this` is the proxy of (v8_layout_reads.zig PlatformLink), when its own realm's script asks; else 0.
+pub extern fn v8_FunctionCallbackInfo_OwnLocationLink(info: *const FunctionCallbackInfo) usize;
 /// The isolate's failed-access-check callback: a SecurityError.
 pub extern fn v8_Isolate_SetCrossOriginFailedAccessCheck(isolate: *Isolate) void;
 /// FunctionTemplate::SetAcceptAnyReceiver: false runs WebIDL's security check.
 pub extern fn v8_FunctionTemplate_SetAcceptAnyReceiver(tpl: *FunctionTemplate, value: bool) void;
-/// v8_ObjectTemplate_SetAccessorProperty with each function's receiver check.
-pub extern fn v8_ObjectTemplate_SetAccessorPropertyChecked(
-    self: *ObjectTemplate,
-    name: *String,
-    getter: ?FunctionCallback,
-    setter: ?FunctionCallback,
-    getter_accepts_any_receiver: bool,
-    setter_accepts_any_receiver: bool,
-    attributes: c_int,
-) void;
+/// v8_ObjectTemplate_SetAccessorProperty with what else each function is; null for an attribute with no setter.
+pub extern fn v8_ObjectTemplate_SetMemberAccessor(self: *ObjectTemplate, name: *String, getter: *const TemplateFunction, setter: ?*const TemplateFunction, attributes: c_int) void;
 /// HTML "Location object setup" steps 3-4: own valueOf (%Object.prototype.valueOf%)
 /// and %Symbol.toPrimitive% (undefined), read-only, non-enumerable, non-configurable.
 /// Borrow target, return the owned HTML Location exotic object identity.

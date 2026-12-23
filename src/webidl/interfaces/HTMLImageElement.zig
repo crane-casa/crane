@@ -484,6 +484,8 @@ pub const HTMLImageElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "alt" });
     }
 
+    pub const direct_alt = if (@hasDecl(HTMLImageElementImpl, "direct_alt")) HTMLImageElementImpl.direct_alt else if (@hasDecl(HTMLImageElementImpl, "get_alt")) {} else reflection.Direct(runtime.DOMString, .{ .name = "alt" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_alt(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -499,6 +501,8 @@ pub const HTMLImageElement = struct {
         if (comptime @hasDecl(HTMLImageElementImpl, "get_src")) return try HTMLImageElementImpl.get_src(instance);
         return try reflection.get(runtime.USVString, instance, .{ .name = "src", .url = true });
     }
+
+    pub const direct_src = if (@hasDecl(HTMLImageElementImpl, "direct_src")) HTMLImageElementImpl.direct_src else if (@hasDecl(HTMLImageElementImpl, "get_src")) {} else reflection.Direct(runtime.USVString, .{ .name = "src", .url = true }).read;
 
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_src(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -516,6 +520,8 @@ pub const HTMLImageElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "srcset" });
     }
 
+    pub const direct_srcset = if (@hasDecl(HTMLImageElementImpl, "direct_srcset")) HTMLImageElementImpl.direct_srcset else if (@hasDecl(HTMLImageElementImpl, "get_srcset")) {} else reflection.Direct(runtime.USVString, .{ .name = "srcset" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_srcset(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -531,6 +537,8 @@ pub const HTMLImageElement = struct {
         if (comptime @hasDecl(HTMLImageElementImpl, "get_sizes")) return try HTMLImageElementImpl.get_sizes(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "sizes" });
     }
+
+    pub const direct_sizes = if (@hasDecl(HTMLImageElementImpl, "direct_sizes")) HTMLImageElementImpl.direct_sizes else if (@hasDecl(HTMLImageElementImpl, "get_sizes")) {} else reflection.Direct(runtime.DOMString, .{ .name = "sizes" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_sizes(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -564,6 +572,8 @@ pub const HTMLImageElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "usemap" });
     }
 
+    pub const direct_useMap = if (@hasDecl(HTMLImageElementImpl, "direct_useMap")) HTMLImageElementImpl.direct_useMap else if (@hasDecl(HTMLImageElementImpl, "get_useMap")) {} else reflection.Direct(runtime.DOMString, .{ .name = "usemap" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_useMap(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -580,6 +590,8 @@ pub const HTMLImageElement = struct {
         return try reflection.get(bool, instance, .{ .name = "ismap" });
     }
 
+    pub const direct_isMap = if (@hasDecl(HTMLImageElementImpl, "direct_isMap")) HTMLImageElementImpl.direct_isMap else if (@hasDecl(HTMLImageElementImpl, "get_isMap")) {} else reflection.Direct(bool, .{ .name = "ismap" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_isMap(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -595,6 +607,8 @@ pub const HTMLImageElement = struct {
         if (comptime @hasDecl(HTMLImageElementImpl, "get_controls")) return try HTMLImageElementImpl.get_controls(instance);
         return try reflection.get(bool, instance, .{ .name = "controls" });
     }
+
+    pub const direct_controls = if (@hasDecl(HTMLImageElementImpl, "direct_controls")) HTMLImageElementImpl.direct_controls else if (@hasDecl(HTMLImageElementImpl, "get_controls")) {} else reflection.Direct(bool, .{ .name = "controls" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_controls(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -649,13 +663,11 @@ pub const HTMLImageElement = struct {
     }
 
     pub fn get_complete(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_complete) @compileError("HTMLImageElementImpl declares no get_complete: HTMLImageElement.complete is not implemented");
-        return try HTMLImageElementImpl.get_complete(instance);
+        return if (comptime @hasDecl(HTMLImageElementImpl, "get_complete")) try HTMLImageElementImpl.get_complete(instance) else try @import("dom").direct_getter.value(bool, instance, direct_complete);
     }
 
     pub fn get_currentSrc(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_currentSrc) @compileError("HTMLImageElementImpl declares no get_currentSrc: HTMLImageElement.currentSrc is not implemented");
-        return try HTMLImageElementImpl.get_currentSrc(instance);
+        return if (comptime @hasDecl(HTMLImageElementImpl, "get_currentSrc")) try HTMLImageElementImpl.get_currentSrc(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_currentSrc);
     }
 
     /// Extended attributes: [CEReactions]
@@ -738,6 +750,8 @@ pub const HTMLImageElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLImageElementImpl, "direct_name")) HTMLImageElementImpl.direct_name else if (@hasDecl(HTMLImageElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -753,6 +767,8 @@ pub const HTMLImageElement = struct {
         if (comptime @hasDecl(HTMLImageElementImpl, "get_lowsrc")) return try HTMLImageElementImpl.get_lowsrc(instance);
         return try reflection.get(runtime.USVString, instance, .{ .name = "lowsrc", .url = true });
     }
+
+    pub const direct_lowsrc = if (@hasDecl(HTMLImageElementImpl, "direct_lowsrc")) HTMLImageElementImpl.direct_lowsrc else if (@hasDecl(HTMLImageElementImpl, "get_lowsrc")) {} else reflection.Direct(runtime.USVString, .{ .name = "lowsrc", .url = true }).read;
 
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_lowsrc(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -770,6 +786,8 @@ pub const HTMLImageElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "align" });
     }
 
+    pub const direct_align = if (@hasDecl(HTMLImageElementImpl, "direct_align")) HTMLImageElementImpl.direct_align else if (@hasDecl(HTMLImageElementImpl, "get_align")) {} else reflection.Direct(runtime.DOMString, .{ .name = "align" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_align(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -785,6 +803,8 @@ pub const HTMLImageElement = struct {
         if (comptime @hasDecl(HTMLImageElementImpl, "get_hspace")) return try HTMLImageElementImpl.get_hspace(instance);
         return try reflection.get(u32, instance, .{ .name = "hspace" });
     }
+
+    pub const direct_hspace = if (@hasDecl(HTMLImageElementImpl, "direct_hspace")) HTMLImageElementImpl.direct_hspace else if (@hasDecl(HTMLImageElementImpl, "get_hspace")) {} else reflection.Direct(u32, .{ .name = "hspace" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_hspace(instance: *runtime.Instance, value: u32) anyerror!void {
@@ -802,6 +822,8 @@ pub const HTMLImageElement = struct {
         return try reflection.get(u32, instance, .{ .name = "vspace" });
     }
 
+    pub const direct_vspace = if (@hasDecl(HTMLImageElementImpl, "direct_vspace")) HTMLImageElementImpl.direct_vspace else if (@hasDecl(HTMLImageElementImpl, "get_vspace")) {} else reflection.Direct(u32, .{ .name = "vspace" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_vspace(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -817,6 +839,8 @@ pub const HTMLImageElement = struct {
         if (comptime @hasDecl(HTMLImageElementImpl, "get_longDesc")) return try HTMLImageElementImpl.get_longDesc(instance);
         return try reflection.get(runtime.USVString, instance, .{ .name = "longdesc", .url = true });
     }
+
+    pub const direct_longDesc = if (@hasDecl(HTMLImageElementImpl, "direct_longDesc")) HTMLImageElementImpl.direct_longDesc else if (@hasDecl(HTMLImageElementImpl, "get_longDesc")) {} else reflection.Direct(runtime.USVString, .{ .name = "longdesc", .url = true }).read;
 
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_longDesc(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -834,6 +858,8 @@ pub const HTMLImageElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "border" });
     }
 
+    pub const direct_border = if (@hasDecl(HTMLImageElementImpl, "direct_border")) HTMLImageElementImpl.direct_border else if (@hasDecl(HTMLImageElementImpl, "get_border")) {} else reflection.Direct(runtime.DOMString, .{ .name = "border" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [LegacyNullToEmptyString]
     pub fn set_border(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -848,6 +874,11 @@ pub const HTMLImageElement = struct {
         if (comptime !implemented.call_decode) @compileError("HTMLImageElementImpl declares no call_decode: HTMLImageElement.decode is not implemented");
         return try HTMLImageElementImpl.call_decode(instance);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_complete = HTMLImageElementImpl.direct_complete;
+    pub const direct_currentSrc = HTMLImageElementImpl.direct_currentSrc;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
@@ -935,8 +966,8 @@ pub const HTMLImageElement = struct {
         .set_height = true,
         .get_naturalWidth = @hasDecl(HTMLImageElementImpl, "get_naturalWidth"),
         .get_naturalHeight = @hasDecl(HTMLImageElementImpl, "get_naturalHeight"),
-        .get_complete = @hasDecl(HTMLImageElementImpl, "get_complete"),
-        .get_currentSrc = @hasDecl(HTMLImageElementImpl, "get_currentSrc"),
+        .get_complete = true,
+        .get_currentSrc = true,
         .get_referrerPolicy = @hasDecl(HTMLImageElementImpl, "get_referrerPolicy"),
         .set_referrerPolicy = @hasDecl(HTMLImageElementImpl, "set_referrerPolicy"),
         .get_decoding = @hasDecl(HTMLImageElementImpl, "get_decoding"),

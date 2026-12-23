@@ -342,27 +342,28 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
 // changed since its items were counted. The other live lists walk or allocate: the generic callback's. `inline`: "an
 // item, no item, or ask the generic callback" is three answers, which a function returns through memory.
 
-/// `get_length`, a direct member.
+/// `get_length`, a direct member: a static list's and childNodes', and in its second function getElementsByName's.
 pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
     const internal = state.own._internal orelse return error.AskGeneric;
     if (!internal.is_live) return @intCast(internal.held.holds.len);
-    if (internal.live_type == .children) return dom.child_index.length(internal.root_hold.liveBase() orelse return 0);
-    const counted = countedItems(internal) orelse return error.AskGeneric;
+    if (internal.live_type == .children) return dom.child_index.lengthHere(internal.root_hold.liveBase() orelse return 0);
+    return error.AskGeneric;
+}
+
+pub fn direct_length__rarely(state: *const State) error{AskGeneric}!u32 {
+    const counted = countedItems(state.own._internal orelse return error.AskGeneric) orelse return error.AskGeneric;
     return @intCast(counted.items.items.len);
 }
 
 /// `call_item`, a direct member.
-pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const dom.NodeBase {
     const internal = state.own._internal orelse return error.AskGeneric;
-    if (!internal.is_live) return internal.held.get(index);
-    if (internal.live_type == .children) {
-        const parent = internal.root_hold.liveBase() orelse return null;
-        return (dom.child_index.item(parent, index) orelse return null).registeredInstance();
-    }
+    if (!internal.is_live) return internal.held.baseAt(index);
+    if (internal.live_type == .children) return dom.child_index.itemHere(internal.root_hold.liveBase() orelse return null, index);
     const counted = countedItems(internal) orelse return error.AskGeneric;
     const items = counted.items.items;
     if (index >= items.len) return null;
-    if (items[index].get()) |item| return item;
+    if (items[index].get()) |item| return dom.node_base.ofState(item.state);
     return error.AskGeneric;
 }
 

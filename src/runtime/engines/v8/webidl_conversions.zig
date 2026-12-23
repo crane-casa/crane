@@ -28,6 +28,7 @@ const ffi = @import("ffi.zig");
 const engine = @import("engine.zig");
 const conversions = @import("conversions.zig");
 const value_operations = @import("value_operations.zig");
+const binding_plumbing = @import("binding_plumbing.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 
 const ownHandle = value_operations.ownHandle;
@@ -587,19 +588,47 @@ pub fn getCopyOfAllowSharedBufferSourceBytes(realm: runtime.Context, value: runt
     return allocator.dupe(u8, bytes[0..length]) catch EngineError.OutOfMemory;
 }
 
-/// Engine table `createSequenceOfValues`: an Array of `realm` holding
-/// `values` (borrowed). OWNED.
-pub fn createSequenceOfValues(realm: runtime.Context, values: []const runtime.JSValue) EngineError!runtime.JSValue {
-    const entered = try engine.enterRealm(realm);
-    defer entered.leaveAgent();
-    defer entered.leaveScope();
-    const context = entered.scope.context;
-    const array = ffi.v8_Array_NewInContext(context, @intCast(values.len)) orelse return EngineError.OperationFailed;
-    errdefer ffi.v8_Array_Dispose(array);
-    for (values, 0..) |value, i| {
-        const item = try ownHandle(entered.isolate, context, value);
-        defer ffi.v8_Global_Dispose(item);
-        if (!ffi.v8_Array_Set(array, context, @intCast(i), item)) return EngineError.OperationFailed;
+/// Engine table `createSequenceOfValues`: an Array of `context`'s realm, which is entered, holding `values` (borrowed). OWNED.
+/// The texts and the handles go to V8 as they are, in one piece (v8_Array_FromItems); a handle is made of any other value.
+pub fn createSequenceOfValues(isolate: *ffi.Isolate, context: *ffi.Context, values: []const runtime.JSValue) EngineError!runtime.JSValue {
+    if (values.len <= few_values) return sequenceOfFew(isolate, context, values);
+    const allocator = @import("protocol_agents.zig").allocatorOf(isolate);
+    const items = allocator.alloc(ffi.ListItem, values.len) catch return EngineError.OutOfMemory;
+    defer allocator.free(items);
+    return sequenceIn(items, isolate, context, values);
+}
+
+/// The longest list whose items are on the stack.
+const few_values = 16;
+
+noinline fn sequenceOfFew(isolate: *ffi.Isolate, context: *ffi.Context, values: []const runtime.JSValue) EngineError!runtime.JSValue {
+    // The buffer, with ReleaseSafe's 0xAA fill off for its declaration only (interface.zig `keyBufferNote`).
+    @setRuntimeSafety(false);
+    var items: [few_values]ffi.ListItem = undefined;
+    return sequenceIn(items[0..values.len], isolate, context, values);
+}
+
+fn sequenceIn(items: []ffi.ListItem, isolate: *ffi.Isolate, context: *ffi.Context, values: []const runtime.JSValue) EngineError!runtime.JSValue {
+    var given: usize = 0;
+    // A handle of the caller's is borrowed, and one made here is the list's own.
+    defer for (items[0..given], values[0..given]) |item, value| {
+        if (item.kind == .handle and value != .handle) ffi.v8_Global_Dispose(@ptrCast(@alignCast(@constCast(item.data.?))));
+    };
+    for (values, items) |value, *item| {
+        item.* = switch (value) {
+            .string => |text| if (textItem(text.data)) |made| made else .ofHandle(try ownHandle(isolate, context, value)),
+            .handle => .ofHandle(value_operations.handleOf(value).?),
+            else => .ofHandle(try ownHandle(isolate, context, value)),
+        };
+        given += 1;
     }
+    const array = ffi.v8_Array_FromItems(context, items.ptr, items.len) orelse return EngineError.OperationFailed;
     return .{ .handle = .{ .ptr = @ptrCast(array) } };
+}
+
+/// The text `bytes`, WTF-8, as an item of a list; null for one with a lone surrogate, which only its UTF-16 keeps
+/// (value_operations.stringFromWtf8).
+pub fn textItem(bytes: []const u8) ?ffi.ListItem {
+    if (binding_plumbing.allAscii(bytes)) return .ofText(bytes, true);
+    return if (value_operations.hasSurrogateCodePoint(bytes)) null else .ofText(bytes, false);
 }

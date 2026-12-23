@@ -394,6 +394,16 @@ pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return runtime.DOMString.initInterned(type_str);
 }
 
+// Direct members (codegen direct_members.zig): of the blob's own data, the text BORROWED from it.
+
+pub fn direct_size(blob: *const State) error{AskGeneric}!f64 {
+    return @floatFromInt((blob.own._internal orelse return error.AskGeneric).blob_data.size());
+}
+
+pub fn direct_type(blob: *const State) error{AskGeneric}![]const u8 {
+    return (blob.own._internal orelse return error.AskGeneric).blob_data.getType();
+}
+
 /// Operation: slice
 ///
 /// Spec: https://www.w3.org/TR/FileAPI/#slice-method-algo

@@ -379,6 +379,8 @@ pub const HTMLDataElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "value" });
     }
 
+    pub const direct_value = if (@hasDecl(HTMLDataElementImpl, "direct_value")) HTMLDataElementImpl.direct_value else if (@hasDecl(HTMLDataElementImpl, "get_value")) {} else reflection.Direct(runtime.DOMString, .{ .name = "value" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks

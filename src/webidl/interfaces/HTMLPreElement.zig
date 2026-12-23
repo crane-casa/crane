@@ -379,6 +379,8 @@ pub const HTMLPreElement = struct {
         return try reflection.get(i32, instance, .{ .name = "width" });
     }
 
+    pub const direct_width = if (@hasDecl(HTMLPreElementImpl, "direct_width")) HTMLPreElementImpl.direct_width else if (@hasDecl(HTMLPreElementImpl, "get_width")) {} else reflection.Direct(i32, .{ .name = "width" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_width(instance: *runtime.Instance, value: i32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks

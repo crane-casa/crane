@@ -127,8 +127,3 @@ pub fn get_state(instance: *runtime.Instance) anyerror!runtime.JSValue {
         else => kept,
     };
 }
-
-/// Getter for hasUAVisualTransition
-pub fn get_hasUAVisualTransition(instance: *runtime.Instance) anyerror!bool {
-    return instance.getState(State).own.hasUAVisualTransition;
-}

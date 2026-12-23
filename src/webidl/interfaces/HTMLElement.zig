@@ -995,6 +995,8 @@ pub const HTMLElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "title" });
     }
 
+    pub const direct_title = if (@hasDecl(HTMLElementImpl, "direct_title")) HTMLElementImpl.direct_title else if (@hasDecl(HTMLElementImpl, "get_title")) {} else reflection.Direct(runtime.DOMString, .{ .name = "title" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_title(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -1010,6 +1012,8 @@ pub const HTMLElement = struct {
         if (comptime @hasDecl(HTMLElementImpl, "get_lang")) return try HTMLElementImpl.get_lang(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "lang" });
     }
+
+    pub const direct_lang = if (@hasDecl(HTMLElementImpl, "direct_lang")) HTMLElementImpl.direct_lang else if (@hasDecl(HTMLElementImpl, "get_lang")) {} else reflection.Direct(runtime.DOMString, .{ .name = "lang" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_lang(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -1039,8 +1043,7 @@ pub const HTMLElement = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_dir(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_dir) @compileError("HTMLElementImpl declares no get_dir: HTMLElement.dir is not implemented");
-        return try HTMLElementImpl.get_dir(instance);
+        return if (comptime @hasDecl(HTMLElementImpl, "get_dir")) try HTMLElementImpl.get_dir(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_dir);
     }
 
     /// Extended attributes: [CEReactions]
@@ -1055,8 +1058,7 @@ pub const HTMLElement = struct {
 
     /// Extended attributes: [CEReactions]
     pub fn get_hidden(instance: *runtime.Instance) anyerror!?BooleanOrUnrestrictedDoubleOrDOMString {
-        if (comptime !implemented.get_hidden) @compileError("HTMLElementImpl declares no get_hidden: HTMLElement.hidden is not implemented");
-        return try HTMLElementImpl.get_hidden(instance);
+        return if (comptime @hasDecl(HTMLElementImpl, "get_hidden")) try HTMLElementImpl.get_hidden(instance) else try @import("dom").direct_getter.value(?BooleanOrUnrestrictedDoubleOrDOMString, instance, direct_hidden);
     }
 
     /// Extended attributes: [CEReactions]
@@ -1075,6 +1077,8 @@ pub const HTMLElement = struct {
         return try reflection.get(bool, instance, .{ .name = "inert" });
     }
 
+    pub const direct_inert = if (@hasDecl(HTMLElementImpl, "direct_inert")) HTMLElementImpl.direct_inert else if (@hasDecl(HTMLElementImpl, "get_inert")) {} else reflection.Direct(bool, .{ .name = "inert" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_inert(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -1090,6 +1094,8 @@ pub const HTMLElement = struct {
         if (comptime @hasDecl(HTMLElementImpl, "get_accessKey")) return try HTMLElementImpl.get_accessKey(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "accesskey" });
     }
+
+    pub const direct_accessKey = if (@hasDecl(HTMLElementImpl, "direct_accessKey")) HTMLElementImpl.direct_accessKey else if (@hasDecl(HTMLElementImpl, "get_accessKey")) {} else reflection.Direct(runtime.DOMString, .{ .name = "accesskey" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_accessKey(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -1240,6 +1246,8 @@ pub const HTMLElement = struct {
         return try reflection.get(u32, instance, .{ .name = "headingoffset", .range = .{ 0, 8 } });
     }
 
+    pub const direct_headingOffset = if (@hasDecl(HTMLElementImpl, "direct_headingOffset")) HTMLElementImpl.direct_headingOffset else if (@hasDecl(HTMLElementImpl, "get_headingOffset")) {} else reflection.Direct(u32, .{ .name = "headingoffset", .range = .{ 0, 8 } }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [ReflectRange=(0,8)]
     pub fn set_headingOffset(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -1255,6 +1263,8 @@ pub const HTMLElement = struct {
         if (comptime @hasDecl(HTMLElementImpl, "get_headingReset")) return try HTMLElementImpl.get_headingReset(instance);
         return try reflection.get(bool, instance, .{ .name = "headingreset" });
     }
+
+    pub const direct_headingReset = if (@hasDecl(HTMLElementImpl, "direct_headingReset")) HTMLElementImpl.direct_headingReset else if (@hasDecl(HTMLElementImpl, "get_headingReset")) {} else reflection.Direct(bool, .{ .name = "headingreset" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_headingReset(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -1272,6 +1282,8 @@ pub const HTMLElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "containertiming" });
     }
 
+    pub const direct_containerTiming = if (@hasDecl(HTMLElementImpl, "direct_containerTiming")) HTMLElementImpl.direct_containerTiming else if (@hasDecl(HTMLElementImpl, "get_containerTiming")) {} else reflection.Direct(runtime.DOMString, .{ .name = "containertiming" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_containerTiming(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -1287,6 +1299,8 @@ pub const HTMLElement = struct {
         if (comptime @hasDecl(HTMLElementImpl, "get_containerTimingIgnore")) return try HTMLElementImpl.get_containerTimingIgnore(instance);
         return try reflection.get(bool, instance, .{ .name = "containertimingignore" });
     }
+
+    pub const direct_containerTimingIgnore = if (@hasDecl(HTMLElementImpl, "direct_containerTimingIgnore")) HTMLElementImpl.direct_containerTimingIgnore else if (@hasDecl(HTMLElementImpl, "get_containerTimingIgnore")) {} else reflection.Direct(bool, .{ .name = "containertimingignore" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_containerTimingIgnore(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -1719,6 +1733,7 @@ pub const HTMLElement = struct {
     /// Extended attributes: [CEReactions], [Reflect]
     pub const get_autofocus = mixins.HTMLOrSVGOrMathMLElement.get_autofocus;
     pub const set_autofocus = mixins.HTMLOrSVGOrMathMLElement.set_autofocus;
+    pub const direct_autofocus = if (@hasDecl(mixins.HTMLOrSVGOrMathMLElement, "direct_autofocus")) mixins.HTMLOrSVGOrMathMLElement.direct_autofocus else {};
 
     /// Extended attributes: [CEReactions], [ReflectSetter]
     pub const get_tabIndex = mixins.HTMLOrSVGOrMathMLElement.get_tabIndex;
@@ -1758,7 +1773,10 @@ pub const HTMLElement = struct {
     /// Direct members (codegen direct_members.zig): each is a function of its
     /// object alone, which the binding answers a call with.
     pub const direct_set_title = HTMLElementImpl.direct_set_title;
+    pub const direct_dir = HTMLElementImpl.direct_dir;
+    pub const direct_hidden = HTMLElementImpl.direct_hidden;
     pub const direct_set_hidden = HTMLElementImpl.direct_set_hidden;
+    pub const direct_tabIndex = mixins.HTMLOrSVGOrMathMLElement.direct_tabIndex;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
@@ -1835,9 +1853,9 @@ pub const HTMLElement = struct {
         .set_lang = true,
         .get_translate = @hasDecl(HTMLElementImpl, "get_translate"),
         .set_translate = @hasDecl(HTMLElementImpl, "set_translate"),
-        .get_dir = @hasDecl(HTMLElementImpl, "get_dir"),
+        .get_dir = true,
         .set_dir = @hasDecl(HTMLElementImpl, "set_dir"),
-        .get_hidden = @hasDecl(HTMLElementImpl, "get_hidden"),
+        .get_hidden = true,
         .set_hidden = @hasDecl(HTMLElementImpl, "set_hidden"),
         .get_inert = true,
         .set_inert = true,

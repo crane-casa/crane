@@ -286,33 +286,27 @@ pub const Event = struct {
     }
 
     pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_type) @compileError("EventImpl declares no get_type: Event.type is not implemented");
-        return try EventImpl.get_type(instance);
+        return if (comptime @hasDecl(EventImpl, "get_type")) try EventImpl.get_type(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_type);
     }
 
     pub fn get_target(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_target) @compileError("EventImpl declares no get_target: Event.target is not implemented");
-        return try EventImpl.get_target(instance);
+        return if (comptime @hasDecl(EventImpl, "get_target")) try EventImpl.get_target(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_target);
     }
 
     pub fn get_srcElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_srcElement) @compileError("EventImpl declares no get_srcElement: Event.srcElement is not implemented");
-        return try EventImpl.get_srcElement(instance);
+        return if (comptime @hasDecl(EventImpl, "get_srcElement")) try EventImpl.get_srcElement(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_srcElement);
     }
 
     pub fn get_currentTarget(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_currentTarget) @compileError("EventImpl declares no get_currentTarget: Event.currentTarget is not implemented");
-        return try EventImpl.get_currentTarget(instance);
+        return if (comptime @hasDecl(EventImpl, "get_currentTarget")) try EventImpl.get_currentTarget(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_currentTarget);
     }
 
     pub fn get_eventPhase(instance: *runtime.Instance) anyerror!u16 {
-        if (comptime !implemented.get_eventPhase) @compileError("EventImpl declares no get_eventPhase: Event.eventPhase is not implemented");
-        return try EventImpl.get_eventPhase(instance);
+        return if (comptime @hasDecl(EventImpl, "get_eventPhase")) try EventImpl.get_eventPhase(instance) else try @import("dom").direct_getter.value(u16, instance, direct_eventPhase);
     }
 
     pub fn get_cancelBubble(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_cancelBubble) @compileError("EventImpl declares no get_cancelBubble: Event.cancelBubble is not implemented");
-        return try EventImpl.get_cancelBubble(instance);
+        return if (comptime @hasDecl(EventImpl, "get_cancelBubble")) try EventImpl.get_cancelBubble(instance) else try @import("dom").direct_getter.value(bool, instance, direct_cancelBubble);
     }
 
     pub fn set_cancelBubble(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -321,18 +315,23 @@ pub const Event = struct {
     }
 
     pub fn get_bubbles(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_bubbles) @compileError("EventImpl declares no get_bubbles: Event.bubbles is not implemented");
-        return try EventImpl.get_bubbles(instance);
+        return instance.getState(State).own.bubbles;
+    }
+
+    pub inline fn direct_bubbles(state: *const State) bool {
+        return state.own.bubbles;
     }
 
     pub fn get_cancelable(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_cancelable) @compileError("EventImpl declares no get_cancelable: Event.cancelable is not implemented");
-        return try EventImpl.get_cancelable(instance);
+        return instance.getState(State).own.cancelable;
+    }
+
+    pub inline fn direct_cancelable(state: *const State) bool {
+        return state.own.cancelable;
     }
 
     pub fn get_returnValue(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_returnValue) @compileError("EventImpl declares no get_returnValue: Event.returnValue is not implemented");
-        return try EventImpl.get_returnValue(instance);
+        return if (comptime @hasDecl(EventImpl, "get_returnValue")) try EventImpl.get_returnValue(instance) else try @import("dom").direct_getter.value(bool, instance, direct_returnValue);
     }
 
     pub fn set_returnValue(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -341,24 +340,24 @@ pub const Event = struct {
     }
 
     pub fn get_defaultPrevented(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_defaultPrevented) @compileError("EventImpl declares no get_defaultPrevented: Event.defaultPrevented is not implemented");
-        return try EventImpl.get_defaultPrevented(instance);
+        return if (comptime @hasDecl(EventImpl, "get_defaultPrevented")) try EventImpl.get_defaultPrevented(instance) else try @import("dom").direct_getter.value(bool, instance, direct_defaultPrevented);
     }
 
     pub fn get_composed(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_composed) @compileError("EventImpl declares no get_composed: Event.composed is not implemented");
-        return try EventImpl.get_composed(instance);
+        return instance.getState(State).own.composed;
+    }
+
+    pub inline fn direct_composed(state: *const State) bool {
+        return state.own.composed;
     }
 
     /// Extended attributes: [LegacyUnforgeable]
     pub fn get_isTrusted(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_isTrusted) @compileError("EventImpl declares no get_isTrusted: Event.isTrusted is not implemented");
-        return try EventImpl.get_isTrusted(instance);
+        return if (comptime @hasDecl(EventImpl, "get_isTrusted")) try EventImpl.get_isTrusted(instance) else try @import("dom").direct_getter.value(bool, instance, direct_isTrusted);
     }
 
     pub fn get_timeStamp(instance: *runtime.Instance) anyerror!DOMHighResTimeStamp {
-        if (comptime !implemented.get_timeStamp) @compileError("EventImpl declares no get_timeStamp: Event.timeStamp is not implemented");
-        return try EventImpl.get_timeStamp(instance);
+        return if (comptime @hasDecl(EventImpl, "get_timeStamp")) try EventImpl.get_timeStamp(instance) else try @import("dom").direct_getter.value(DOMHighResTimeStamp, instance, direct_timeStamp);
     }
 
     pub fn call_initEvent(instance: *runtime.Instance, @"type": runtime.DOMString, bubbles: webidl.Opt(bool), cancelable: webidl.Opt(bool)) anyerror!void {
@@ -395,32 +394,34 @@ pub const Event = struct {
     pub const direct_currentTarget = EventImpl.direct_currentTarget;
     pub const direct_eventPhase = EventImpl.direct_eventPhase;
     pub const direct_cancelBubble = EventImpl.direct_cancelBubble;
-    pub const direct_bubbles = EventImpl.direct_bubbles;
-    pub const direct_cancelable = EventImpl.direct_cancelable;
     pub const direct_returnValue = EventImpl.direct_returnValue;
     pub const direct_defaultPrevented = EventImpl.direct_defaultPrevented;
-    pub const direct_composed = EventImpl.direct_composed;
+    pub const direct_isTrusted = EventImpl.direct_isTrusted;
+    pub const direct_timeStamp = EventImpl.direct_timeStamp;
+    pub const direct_stopPropagation = EventImpl.direct_stopPropagation;
+    pub const direct_stopImmediatePropagation = EventImpl.direct_stopImmediatePropagation;
+    pub const direct_preventDefault = EventImpl.direct_preventDefault;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_type = @hasDecl(EventImpl, "get_type"),
-        .get_target = @hasDecl(EventImpl, "get_target"),
-        .get_srcElement = @hasDecl(EventImpl, "get_srcElement"),
-        .get_currentTarget = @hasDecl(EventImpl, "get_currentTarget"),
-        .get_eventPhase = @hasDecl(EventImpl, "get_eventPhase"),
-        .get_cancelBubble = @hasDecl(EventImpl, "get_cancelBubble"),
+        .get_type = true,
+        .get_target = true,
+        .get_srcElement = true,
+        .get_currentTarget = true,
+        .get_eventPhase = true,
+        .get_cancelBubble = true,
         .set_cancelBubble = @hasDecl(EventImpl, "set_cancelBubble"),
-        .get_bubbles = @hasDecl(EventImpl, "get_bubbles"),
-        .get_cancelable = @hasDecl(EventImpl, "get_cancelable"),
-        .get_returnValue = @hasDecl(EventImpl, "get_returnValue"),
+        .get_bubbles = true,
+        .get_cancelable = true,
+        .get_returnValue = true,
         .set_returnValue = @hasDecl(EventImpl, "set_returnValue"),
-        .get_defaultPrevented = @hasDecl(EventImpl, "get_defaultPrevented"),
-        .get_composed = @hasDecl(EventImpl, "get_composed"),
-        .get_isTrusted = @hasDecl(EventImpl, "get_isTrusted"),
-        .get_timeStamp = @hasDecl(EventImpl, "get_timeStamp"),
+        .get_defaultPrevented = true,
+        .get_composed = true,
+        .get_isTrusted = true,
+        .get_timeStamp = true,
         .call_initEvent = @hasDecl(EventImpl, "call_initEvent"),
         .call_composedPath = @hasDecl(EventImpl, "call_composedPath"),
         .call_stopPropagation = @hasDecl(EventImpl, "call_stopPropagation"),

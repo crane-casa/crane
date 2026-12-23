@@ -2,16 +2,15 @@
 //!
 //! WebIDL 3.7.10: each realm has one "%<Interface> Iterator Prototype%" per
 //! iterable interface. The V8 adapter makes it from a FunctionTemplate per
-//! isolate (`iteratorPrototypeTemplate` in interface.zig), kept in the
-//! isolate's template storage under "<Interface> Iterator". A worker realm
-//! ends its template storage with the realm (worker_realm.zig,
-//! destroyWorkerRealmIn -> isolate_templates.cleanupTemplateStorage), and
-//! the storage disposed only the templates the registry held: every iterator
-//! prototype template was left behind - one 16-byte Global<FunctionTemplate>
-//! per iterable interface iterated, per worker realm. lane sw1-b2's
-//! leaks --atExit over the cache-storage worker variants named it
-//! (`v8_FunctionTemplate_New` from `V8Interface(Headers).returnNewIterator`
-//! on worker threads, 21 roots).
+//! isolate, kept in the isolate's record (v8_wrapper.cpp iteratorTemplate). It
+//! was kept in the isolate's template storage, which a worker realm ends with
+//! the realm (worker_realm.zig, destroyWorkerRealmIn ->
+//! isolate_templates.cleanupTemplateStorage) and which disposed only the
+//! templates the registry held: every iterator prototype template was left
+//! behind - one 16-byte Global<FunctionTemplate> per iterable interface
+//! iterated, per worker realm. lane sw1-b2's leaks --atExit over the
+//! cache-storage worker variants named it (`v8_FunctionTemplate_New` on worker
+//! threads, 21 roots).
 //!
 //! Measured as V8 counts handles (global handle bytes, every live Global's
 //! slot) across worker realm rounds in one agent, for each kind of worker

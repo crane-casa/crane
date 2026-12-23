@@ -51,6 +51,8 @@ const Model = struct {
 
     fn expectItem(self: *Model, index: u32) !void {
         const wanted: ?*NodeBase = if (index < self.children.items.len) self.children.items[index] else null;
+        // `itemHere` first: it keeps nothing `item` would find.
+        try testing.expectEqual(wanted, child_index.itemHere(self.parent, index));
         try testing.expectEqual(wanted, child_index.item(self.parent, index));
     }
 
@@ -94,7 +96,7 @@ test "a seeded sequence of changes and reads: the kept count and every index agr
                 else => random.uintLessThan(usize, len),
             })),
             5 => {
-                try testing.expectEqual(@as(u32, @intCast(len)), child_index.length(model.parent));
+                try testing.expectEqual(@as(u32, @intCast(len)), if (random.boolean()) child_index.lengthHere(model.parent) else child_index.length(model.parent));
                 if (len > child_index.keep_above) counted = true;
             },
             else => try model.expectItem(random.uintLessThan(u32, 70)),
@@ -192,6 +194,28 @@ test "a parent of a few children is walked, and its block holds nothing for it" 
     model.insert(3, try nodes.bare(.text));
     try testing.expectEqual(@as(u32, child_index.keep_above + 1), child_index.length(model.parent));
     try testing.expectEqual(@as(?u32, child_index.keep_above + 1), child_index.keptLength(model.parent));
+}
+
+test "a list's length and items are answered where the call stands, as length and item answer them" {
+    // From no child to more than a block keeps nothing for, and back; before anything is kept, and after.
+    var nodes: real_nodes.Nodes = undefined;
+    try nodes.open(testing.allocator);
+    defer nodes.close();
+    var buffer: [20]*NodeBase = undefined;
+    var model = try Model.open(&nodes, &buffer, 0);
+    defer model.close();
+    for (0..16) |count| {
+        try testing.expectEqual(@as(u32, @intCast(count)), child_index.lengthHere(model.parent));
+        for (0..count + 2) |i| try model.expectItem(@intCast(i));
+        try testing.expectEqual(@as(u32, @intCast(count)), child_index.lengthHere(model.parent));
+        model.insert(count / 2, try nodes.bare(.text));
+    }
+    while (model.children.items.len > 0) {
+        _ = model.remove(model.children.items.len / 2);
+        const count = model.children.items.len;
+        try testing.expectEqual(@as(u32, @intCast(count)), child_index.lengthHere(model.parent));
+        for (0..count + 2) |i| try model.expectItem(@intCast(i));
+    }
 }
 
 test "a read past the end counts the children it walked" {

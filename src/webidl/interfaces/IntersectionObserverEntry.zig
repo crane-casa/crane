@@ -209,8 +209,11 @@ pub const IntersectionObserverEntry = struct {
     }
 
     pub fn get_time(instance: *runtime.Instance) anyerror!DOMHighResTimeStamp {
-        if (comptime !implemented.get_time) @compileError("IntersectionObserverEntryImpl declares no get_time: IntersectionObserverEntry.time is not implemented");
-        return try IntersectionObserverEntryImpl.get_time(instance);
+        return instance.getState(State).own.time;
+    }
+
+    pub inline fn direct_time(state: *const State) DOMHighResTimeStamp {
+        return state.own.time;
     }
 
     pub fn get_rootBounds(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -229,18 +232,27 @@ pub const IntersectionObserverEntry = struct {
     }
 
     pub fn get_isIntersecting(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_isIntersecting) @compileError("IntersectionObserverEntryImpl declares no get_isIntersecting: IntersectionObserverEntry.isIntersecting is not implemented");
-        return try IntersectionObserverEntryImpl.get_isIntersecting(instance);
+        return instance.getState(State).own.isIntersecting;
+    }
+
+    pub inline fn direct_isIntersecting(state: *const State) bool {
+        return state.own.isIntersecting;
     }
 
     pub fn get_isVisible(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_isVisible) @compileError("IntersectionObserverEntryImpl declares no get_isVisible: IntersectionObserverEntry.isVisible is not implemented");
-        return try IntersectionObserverEntryImpl.get_isVisible(instance);
+        return instance.getState(State).own.isVisible;
+    }
+
+    pub inline fn direct_isVisible(state: *const State) bool {
+        return state.own.isVisible;
     }
 
     pub fn get_intersectionRatio(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_intersectionRatio) @compileError("IntersectionObserverEntryImpl declares no get_intersectionRatio: IntersectionObserverEntry.intersectionRatio is not implemented");
-        return try IntersectionObserverEntryImpl.get_intersectionRatio(instance);
+        return instance.getState(State).own.intersectionRatio;
+    }
+
+    pub inline fn direct_intersectionRatio(state: *const State) f64 {
+        return state.own.intersectionRatio;
     }
 
     pub fn get_target(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -253,13 +265,13 @@ pub const IntersectionObserverEntry = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_time = @hasDecl(IntersectionObserverEntryImpl, "get_time"),
+        .get_time = true,
         .get_rootBounds = @hasDecl(IntersectionObserverEntryImpl, "get_rootBounds"),
         .get_boundingClientRect = @hasDecl(IntersectionObserverEntryImpl, "get_boundingClientRect"),
         .get_intersectionRect = @hasDecl(IntersectionObserverEntryImpl, "get_intersectionRect"),
-        .get_isIntersecting = @hasDecl(IntersectionObserverEntryImpl, "get_isIntersecting"),
-        .get_isVisible = @hasDecl(IntersectionObserverEntryImpl, "get_isVisible"),
-        .get_intersectionRatio = @hasDecl(IntersectionObserverEntryImpl, "get_intersectionRatio"),
+        .get_isIntersecting = true,
+        .get_isVisible = true,
+        .get_intersectionRatio = true,
         .get_target = @hasDecl(IntersectionObserverEntryImpl, "get_target"),
         .call_constructor = @hasDecl(IntersectionObserverEntryImpl, "call_constructor"),
     };

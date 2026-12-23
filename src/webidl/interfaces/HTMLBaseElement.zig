@@ -399,6 +399,8 @@ pub const HTMLBaseElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "target" });
     }
 
+    pub const direct_target = if (@hasDecl(HTMLBaseElementImpl, "direct_target")) HTMLBaseElementImpl.direct_target else if (@hasDecl(HTMLBaseElementImpl, "get_target")) {} else reflection.Direct(runtime.DOMString, .{ .name = "target" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_target(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks

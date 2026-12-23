@@ -53,9 +53,7 @@ pub const InternalState = struct {
     past_names: PastNames = .{},
     /// Where script's names were found among the past names' entries (`direct_getter__1`).
     answers: name_answers.NameAnswers = .{},
-    elements: ?*runtime.Instance = null,
-    elements_generation: u64 = 0,
-    elements_traced: bool = false,
+    elements: dom.same_object_cache.KeptCollection = .{},
     /// HTML § 4.10.22.3 "planned navigation": the token of the form's last
     /// planned navigation, or 0 for null, and the navigable it is aimed at
     /// (its html_core BrowsingContext's id) - which keeps the plan
@@ -250,10 +248,7 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
 pub fn deinitOwn(instance: *runtime.Instance) void {
     // Clean up from registry
     if (Registry.get(instance)) |internal| {
-        if (internal.elements_traced) engine.forgetTracedChild(instance, .{ .name = "elements" });
-        // Its destructor now; its storage now when no wrapper reaches it, else
-        // at its wrapper's end - a native read's collection has a weak one.
-        if (!internal.elements_traced) if (liveChild(internal.elements, internal.elements_generation)) |collection| runtime.gc.releaseOwned(collection);
+        internal.elements.end(instance, "elements");
         internal.deinit();
     }
     instance.getState(State).own._internal = null;
@@ -364,33 +359,12 @@ pub fn get_method(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// Spec: https://html.spec.whatwg.org/multipage/forms.html#dom-form-elements
 pub fn get_elements(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = Registry.get(instance) orelse return error.InvalidState;
-    // Kept as WebKit keeps a collection (dom.same_object_cache.keepCollection;
-    // lane keptchild1, GitHub #83): an edge once script has the owner, its
-    // own weak wrapper before - an edge from an owner no script wrapped held
-    // the collection strongly, and the collection's hold on its owner kept
-    // the owner's teardown, which ends that hold, from ever coming.
-    if (liveChild(internal.elements, internal.elements_generation)) |collection| {
-        if (!internal.elements_traced) internal.elements_traced = try @import("dom").same_object_cache.keepCollection(instance, collection, .{ .name = "elements" });
-        return collection;
-    }
+    if (try internal.elements.get(instance, "elements")) |collection| return collection;
     const collection = try interfaces.HTMLFormControlsCollection.init(instance.ctx.allocator, instance.ctx);
     errdefer runtime.Instance.deinit(collection);
-    try @import("dom").live_collections.formControls(collection, instance, false);
-    internal.elements_traced = try @import("dom").same_object_cache.keepCollection(instance, collection, .{ .name = "elements" });
-    internal.elements = collection;
-    internal.elements_generation = runtime.SlabAllocator.generationOf(collection);
+    try dom.live_collections.formControls(collection, instance, false);
+    try internal.elements.keep(instance, collection, "elements");
     return collection;
-}
-
-/// A [SameObject] child kept beside the owner's traced edge to it: the
-/// child while it is still the one made - its slot not freed or reissued,
-/// not torn down. The edge is what keeps it; a child whose edge was lost
-/// reads as gone and is made again, never a freed or reissued object
-/// (PR-N1, the 2026-10-03 lesson).
-fn liveChild(child: ?*runtime.Instance, generation: u64) ?*runtime.Instance {
-    const value = child orelse return null;
-    if (runtime.SlabAllocator.generationOf(value) != generation or runtime.instance_lifecycle.isCleanedUp(value)) return null;
-    return value;
 }
 
 // ----------------------------------------------------------------------------
@@ -399,19 +373,25 @@ fn liveChild(child: ?*runtime.Instance, generation: u64) ?*runtime.Instance {
 // found last. Another's are found by the generic callback.
 // ----------------------------------------------------------------------------
 
+/// `elements`, while the collection made lives (engines/v8 direct_members.zig answerKept).
+pub inline fn kept_elements(state: *const State) ?*runtime.Instance {
+    const internal = state.own._internal orelse return null;
+    return internal.elements.live();
+}
+
 /// The state of form.elements, while the collection made is still there.
 inline fn elementsState(state: *const State) error{AskGeneric}!*const interfaces.HTMLCollection.State {
     const internal = state.own._internal orelse return error.AskGeneric;
-    const collection = liveChild(internal.elements, internal.elements_generation) orelse return error.AskGeneric;
+    const collection = internal.elements.live() orelse return error.AskGeneric;
     return collection.stateAs(interfaces.HTMLCollection.State) orelse error.AskGeneric;
 }
 
-pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
-    return interfaces.HTMLCollection.direct_length(try elementsState(state));
+pub inline fn direct_length(form: *const NodeBase) error{AskGeneric}!u32 {
+    return interfaces.HTMLCollection.direct_length(try elementsState(form.instance().stateAs(State) orelse return error.AskGeneric));
 }
 
 /// `form[index]`.
-pub inline fn direct_getter(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_getter(state: *const State, index: u32) error{AskGeneric}!?*const NodeBase {
     return interfaces.HTMLCollection.direct_item(try elementsState(state), index);
 }
 
@@ -421,7 +401,7 @@ pub inline fn direct_getter(state: *const State, index: u32) error{AskGeneric}!?
 ///
 /// What is kept is the place of the name's entry in the past names map, where step 5 wrote the element: the entry is made, or
 /// found, by the search, and stands for as long as the answer does.
-pub inline fn direct_getter__1(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_getter__1(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const NodeBase {
     const internal = state.own._internal orelse return error.AskGeneric;
     const form = dom.node_base.ofState(state);
     if (internal.named.arena == null or !internal.named.key.freshForms(form)) return error.AskGeneric;
@@ -429,7 +409,7 @@ pub inline fn direct_getter__1(state: *const State, name: *dom.CallText) error{A
     const place = if (internal.answers.has(name)) name_answers.NameAnswers.placeOf(name) else try findPlace(form, internal, name);
     const entries = internal.past_names.entries.items;
     if (comptime debug_checks) checkPlace(internal, name, place);
-    if (place < entries.len) return entries[place].element.getWeak() orelse return error.AskGeneric;
+    if (place < entries.len) return dom.node_base.ofState((entries[place].element.getWeak() orelse return error.AskGeneric).state);
     if (place == name_answers.several) return error.AskGeneric;
     return null;
 }

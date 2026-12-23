@@ -327,8 +327,7 @@ pub const ShadowRoot = struct {
     }
 
     pub fn get_mode(instance: *runtime.Instance) anyerror!ShadowRootMode {
-        if (comptime !implemented.get_mode) @compileError("ShadowRootImpl declares no get_mode: ShadowRoot.mode is not implemented");
-        return try ShadowRootImpl.get_mode(instance);
+        return if (comptime @hasDecl(ShadowRootImpl, "get_mode")) try ShadowRootImpl.get_mode(instance) else try @import("dom").direct_getter.value(ShadowRootMode, instance, direct_mode);
     }
 
     pub fn get_delegatesFocus(instance: *runtime.Instance) anyerror!bool {
@@ -352,8 +351,7 @@ pub const ShadowRoot = struct {
     }
 
     pub fn get_host(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_host) @compileError("ShadowRootImpl declares no get_host: ShadowRoot.host is not implemented");
-        return try ShadowRootImpl.get_host(instance);
+        return if (comptime @hasDecl(ShadowRootImpl, "get_host")) try ShadowRootImpl.get_host(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_host);
     }
 
     const event_handlers = @import("dom").event_handlers;
@@ -564,6 +562,12 @@ pub const ShadowRoot = struct {
         return try ShadowRootImpl.call_prependHTML(instance, html, options);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_mode = ShadowRootImpl.direct_mode;
+    pub const direct_host = ShadowRootImpl.direct_host;
+    pub const direct_activeElement = mixins.DocumentOrShadowRoot.direct_activeElement;
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{
@@ -613,12 +617,12 @@ pub const ShadowRoot = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_mode = @hasDecl(ShadowRootImpl, "get_mode"),
+        .get_mode = true,
         .get_delegatesFocus = @hasDecl(ShadowRootImpl, "get_delegatesFocus"),
         .get_serializable = @hasDecl(ShadowRootImpl, "get_serializable"),
         .get_slotAssignment = @hasDecl(ShadowRootImpl, "get_slotAssignment"),
         .get_clonable = @hasDecl(ShadowRootImpl, "get_clonable"),
-        .get_host = @hasDecl(ShadowRootImpl, "get_host"),
+        .get_host = true,
         .get_onslotchange = true,
         .set_onslotchange = true,
         .get_innerHTML = @hasDecl(ShadowRootImpl, "get_innerHTML"),

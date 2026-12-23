@@ -405,6 +405,8 @@ pub const HTMLEmbedElement = struct {
         return try reflection.get(runtime.USVString, instance, .{ .name = "src", .url = true });
     }
 
+    pub const direct_src = if (@hasDecl(HTMLEmbedElementImpl, "direct_src")) HTMLEmbedElementImpl.direct_src else if (@hasDecl(HTMLEmbedElementImpl, "get_src")) {} else reflection.Direct(runtime.USVString, .{ .name = "src", .url = true }).read;
+
     /// Extended attributes: [CEReactions], [ReflectURL]
     pub fn set_src(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -420,6 +422,8 @@ pub const HTMLEmbedElement = struct {
         if (comptime @hasDecl(HTMLEmbedElementImpl, "get_type")) return try HTMLEmbedElementImpl.get_type(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
+
+    pub const direct_type = if (@hasDecl(HTMLEmbedElementImpl, "direct_type")) HTMLEmbedElementImpl.direct_type else if (@hasDecl(HTMLEmbedElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -437,6 +441,8 @@ pub const HTMLEmbedElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "width" });
     }
 
+    pub const direct_width = if (@hasDecl(HTMLEmbedElementImpl, "direct_width")) HTMLEmbedElementImpl.direct_width else if (@hasDecl(HTMLEmbedElementImpl, "get_width")) {} else reflection.Direct(runtime.DOMString, .{ .name = "width" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_width(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -452,6 +458,8 @@ pub const HTMLEmbedElement = struct {
         if (comptime @hasDecl(HTMLEmbedElementImpl, "get_height")) return try HTMLEmbedElementImpl.get_height(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "height" });
     }
+
+    pub const direct_height = if (@hasDecl(HTMLEmbedElementImpl, "direct_height")) HTMLEmbedElementImpl.direct_height else if (@hasDecl(HTMLEmbedElementImpl, "get_height")) {} else reflection.Direct(runtime.DOMString, .{ .name = "height" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_height(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -469,6 +477,8 @@ pub const HTMLEmbedElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "align" });
     }
 
+    pub const direct_align = if (@hasDecl(HTMLEmbedElementImpl, "direct_align")) HTMLEmbedElementImpl.direct_align else if (@hasDecl(HTMLEmbedElementImpl, "get_align")) {} else reflection.Direct(runtime.DOMString, .{ .name = "align" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_align(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -484,6 +494,8 @@ pub const HTMLEmbedElement = struct {
         if (comptime @hasDecl(HTMLEmbedElementImpl, "get_name")) return try HTMLEmbedElementImpl.get_name(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
+
+    pub const direct_name = if (@hasDecl(HTMLEmbedElementImpl, "direct_name")) HTMLEmbedElementImpl.direct_name else if (@hasDecl(HTMLEmbedElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {

@@ -882,20 +882,20 @@ pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
     return @intCast((try unchangedElements(state)).len);
 }
 
-pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const dom.NodeBase {
     const elements = try unchangedElements(state);
     if (index >= elements.len) return null;
-    return elements[index].get() orelse error.AskGeneric;
+    return dom.node_base.ofState((elements[index].get() orelse return error.AskGeneric).state);
 }
 
 /// `namedItem(name)`, and `collection[name]`. Of the controls of a form more than one may have the name, and then
 /// HTMLFormControlsCollection's answer is a list of them and HTMLCollection's the first: the generic callback's.
-pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {
     const elements = try unchangedElements(state);
     const internal = state.own._internal.?;
     const place = if (internal.answers.has(name) and namesKnown(internal)) name_answers.NameAnswers.placeOf(name) else try findPlace(internal, name);
     if (comptime debug_checks) checkPlace(internal, name, place);
-    if (place < elements.len) return elements[place].get() orelse return error.AskGeneric;
+    if (place < elements.len) return dom.node_base.ofState((elements[place].get() orelse return error.AskGeneric).state);
     if (place == name_answers.several) return error.AskGeneric;
     return null;
 }
@@ -925,7 +925,7 @@ noinline fn findPlace(internal: *InternalState, name: *dom.CallText) error{AskGe
     }
     // The name as an attribute value's number: with none, no attribute of the Browser has the value.
     const values = dom.attribute_values.tableOf(scope) orelse return name_answers.nobody;
-    const wanted = values.recall(name.bytes(), &name.value);
+    const wanted = values.recallText(name);
     const place = if (wanted == .empty) name_answers.nobody else try placeOf(internal, scope, wanted);
     if (kept) internal.answers.keep(stamps, name, place);
     return place;

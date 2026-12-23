@@ -13,6 +13,7 @@ const special_operations = @import("special_operations.zig");
 const fresh_results = @import("fresh_results.zig");
 const direct_members = @import("direct_members.zig");
 const held_results = @import("held_results.zig");
+const field_attributes = @import("field_attributes.zig");
 const same_object_children = @import("same_object_children.zig");
 const stubs_mod = @import("stubs.zig");
 
@@ -1997,7 +1998,9 @@ const element_rare_caches = [_]struct { definer: []const u8, attribute: []const 
 /// second time. Element's NamedNodeMap (rare data's `named_node_map`, traced
 /// by its getter) and HTMLElement's inline style object (`style`, traced on
 /// hand-out and freed whole with the element), and the live collections an
-/// element's impl keeps in its own state.
+/// element's impl keeps in its own state (dom.same_object_cache.KeptCollection).
+/// The impl says where, `kept_<attribute>`, as codegen does for its own caches:
+/// the binding answers a read with the child it finds there (lane bind621).
 const impl_kept_same_object = [_]struct { interface: []const u8, attribute: []const u8 }{
     .{ .interface = "Element", .attribute = "attributes" },
     .{ .interface = "HTMLElement", .attribute = "style" },
@@ -5610,20 +5613,25 @@ pub fn writeFrozenArrayAttributes(writer: anytype, own_attributes: []const types
     try writer.writeAll("        };\n");
 }
 
+/// What a list of attributes is checked with (`check(..., types_of)`): each getter's Zig type, or for an enumeration's that it is
+/// one, whatever its name.
+const GetterReturnTypes = struct {
+    registry: ?*const @import("ir.zig").TypeRegistry,
+
+    pub fn returnType(self: @This(), attr: types.Attribute) []const u8 {
+        const kind = if (self.registry) |registry| registry.lookup(attr.idlType.type) else null;
+        if (kind != null and kind.? == .enum_type) return direct_members.enumeration;
+        return getterReturnType(attr, self.registry);
+    }
+};
+
 /// The entries of codegen's same_object_children.zig that `definer` (an
 /// interface or a mixin) declares, checked against its own attributes: an
 /// entry a spec update leaves naming no [SameObject] platform-object
 /// attribute of it fails the generation (same_object_children.check).
 pub fn checkSameObjectChildren(definer: []const u8, own_attributes: []const types.Attribute, type_registry: ?*const @import("ir.zig").TypeRegistry) !void {
-    const ReturnTypes = struct {
-        registry: ?*const @import("ir.zig").TypeRegistry,
-
-        pub fn returnType(self: @This(), attr: types.Attribute) []const u8 {
-            return getterReturnType(attr, self.registry);
-        }
-    };
-    try same_object_children.check(definer, own_attributes, &same_object_children.entries, ReturnTypes{ .registry = type_registry });
-    try same_object_children.checkHeldNodes(definer, own_attributes, &same_object_children.held_nodes, ReturnTypes{ .registry = type_registry });
+    try same_object_children.check(definer, own_attributes, &same_object_children.entries, GetterReturnTypes{ .registry = type_registry });
+    try same_object_children.checkHeldNodes(definer, own_attributes, &same_object_children.held_nodes, GetterReturnTypes{ .registry = type_registry });
 }
 
 /// What a [SameObject] getter's child is to its owner when its keep fails
@@ -5660,34 +5668,30 @@ pub fn writeDirectMembers(
     type_registry: ?*const @import("ir.zig").TypeRegistry,
     list: []const direct_members.Entry,
 ) !void {
-    const ReturnTypes = struct {
-        registry: ?*const @import("ir.zig").TypeRegistry,
-
-        pub fn returnType(self: @This(), attr: types.Attribute) []const u8 {
-            return getterReturnType(attr, self.registry);
-        }
-    };
-    try direct_members.check(definer, own_attributes, overload_ops, list, ReturnTypes{ .registry = type_registry });
+    try direct_members.check(definer, own_attributes, overload_ops, list, GetterReturnTypes{ .registry = type_registry });
     var any = false;
     for (own_attributes) |attr| {
-        if (direct_members.has(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, "", attr.name, &any);
-        if (direct_members.hasSetter(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, "set_", attr.name, &any);
+        if (direct_members.find(list, attr.mixin orelse definer, attr.name)) |entry| {
+            try writeDirectMember(writer, impl_name, attr.mixin, "", attr.name, "", &any);
+            if (entry.rarely) try writeDirectMember(writer, impl_name, attr.mixin, "", attr.name, "__rarely", &any);
+        }
+        if (direct_members.hasSetter(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, "set_", attr.name, "", &any);
     }
     var buffer: [32]u8 = undefined;
     for (own_operations, 0..) |op, at| {
         const name = direct_members.memberName(own_operations, at, &buffer) orelse continue;
-        if (direct_members.has(list, op.mixin orelse definer, name)) try writeDirectMember(writer, impl_name, op.mixin, "", name, &any);
+        if (direct_members.has(list, op.mixin orelse definer, name)) try writeDirectMember(writer, impl_name, op.mixin, "", name, "", &any);
     }
     if (any) try writer.writeAll("\n");
 }
 
-fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8, comptime prefix: []const u8, member: []const u8, any: *bool) !void {
+fn writeDirectMember(writer: anytype, impl_name: []const u8, mixin: ?[]const u8, comptime prefix: []const u8, member: []const u8, comptime which: []const u8, any: *bool) !void {
     if (!any.*) {
         any.* = true;
         try writer.writeAll("    /// Direct members (codegen direct_members.zig): each is a function of its\n");
         try writer.writeAll("    /// object alone, which the binding answers a call with.\n");
     }
-    const declared = "direct_" ++ prefix ++ "{s}";
+    const declared = "direct_" ++ prefix ++ "{s}" ++ which;
     if (mixin) |name| {
         try writer.print("    pub const " ++ declared ++ " = mixins.{s}." ++ declared ++ ";\n", .{ member, name, member });
     } else {
@@ -5909,14 +5913,7 @@ pub fn writeFreshResultAttributes(
     type_registry: ?*const @import("ir.zig").TypeRegistry,
     list: []const fresh_results.Entry,
 ) !void {
-    const ReturnTypes = struct {
-        registry: ?*const @import("ir.zig").TypeRegistry,
-
-        pub fn returnType(self: @This(), attr: types.Attribute) []const u8 {
-            return getterReturnType(attr, self.registry);
-        }
-    };
-    try fresh_results.check(interface_name, own_attributes, list, ReturnTypes{ .registry = type_registry });
+    try fresh_results.check(interface_name, own_attributes, list, GetterReturnTypes{ .registry = type_registry });
     var any = false;
     for (list) |entry| {
         if (std.mem.eql(u8, entry.interface, interface_name)) any = true;
@@ -6342,6 +6339,13 @@ pub fn writeDelegateFunctions(
                 // The mixin module's setter runs the bracket.
                 if (setterRunsCEReactions(attr)) try ce_functions.add("{s}{s}", .{ set_prefix, sanitized_name });
             }
+            // A reflecting getter that makes nothing: a direct member where
+            // the mixin's own module has it as one.
+            if (try reflect.of(allocator, attr)) |r| {
+                defer r.deinit(allocator);
+                if (r.onlyReads() and !direct_members.has(&direct_members.entries, mixin, attr.name))
+                    try writer.print("    pub const direct_{s} = if (@hasDecl(mixins.{s}, \"direct_{s}\")) mixins.{s}.direct_{s} else {{}};\n", .{ attr.name, mixin, attr.name, mixin, attr.name });
+            }
             try writer.writeAll("\n");
             continue;
         };
@@ -6359,7 +6363,11 @@ pub fn writeDelegateFunctions(
         // reflection or event handler steps), when an included mixin's module
         // has them, or when the impl declares the function. Only the last
         // can be absent here, so only it is gated.
-        const getter_steps: ImplementedTable.Steps = if (reflect_getter or event_handler)
+        const state_field: ?field_attributes.Entry = if (inherited == null) field_attributes.find(&field_attributes.entries, options.definer, attr.name) else null;
+        // An attribute with a direct member: its getter is the same read
+        // where the impl declares none of its own (dom.direct_getter).
+        const reads_directly = inherited == null and !caches and state_field == null and direct_members.has(&direct_members.entries, options.definer, attr.name);
+        const getter_steps: ImplementedTable.Steps = if (reflect_getter or event_handler or state_field != null or reads_directly)
             .written
         else if (inherited) |mixin|
             .{ .mixin = mixin }
@@ -6395,6 +6403,8 @@ pub fn writeDelegateFunctions(
         // getter reads it alone.
         const collection = if (same_object_children.lookup(attr.mixin orelse options.owner.interface_name, attr.name)) |entry| entry.collection else false;
         const keeps = caches and !is_nullable and std.mem.eql(u8, return_type, "*runtime.Instance");
+        // One its impl keeps itself: the impl says where, or a read of it is the getter's whole.
+        if (place == .impl) try writer.print("    pub const kept_{s} = if (@hasDecl({s}, \"kept_{s}\")) {s}.kept_{s} else {{}};\n\n", .{ sanitized_name, member_impl, sanitized_name, member_impl, sanitized_name });
         if (keeps) {
             if (rare_field) |field| {
                 try writer.print("    pub inline fn kept_{s}(node: *const @import(\"dom\").NodeBase) ?*runtime.Instance {{\n", .{sanitized_name});
@@ -6503,6 +6513,16 @@ pub fn writeDelegateFunctions(
                 try writer.print("        state.own.cached_{s}_generation = {s};\n", .{ sanitized_name, child });
             }
             try writer.writeAll("        return value;\n");
+        } else if (state_field) |entry| {
+            // The State's field (field_attributes.zig), its parent's for an
+            // `inherit attribute`.
+            if (entry.of) |parent| {
+                try writer.print("        return try {s}.get_{s}(instance);\n", .{ parent, attr.name });
+            } else {
+                try writer.print("        return instance.getState(State).own.{s};\n", .{attr.name});
+            }
+        } else if (reads_directly) {
+            try writer.print("        return if (comptime @hasDecl({s}, \"{s}{s}\")) try {s}.{s}{s}(instance) else try @import(\"dom\").direct_getter.value({s}, instance, direct_{s});\n", .{ member_impl, get_prefix, sanitized_name, member_impl, get_prefix, sanitized_name, value_type, attr.name });
         } else if (reflect_getter) {
             if (!getter_steps_over_stub) try writer.print("        if (comptime @hasDecl({s}, \"{s}{s}\")) return try {s}.{s}{s}(instance);\n", .{ member_impl, get_prefix, sanitized_name, member_impl, get_prefix, sanitized_name });
             try writer.print("        return try reflection.get({s}, instance, ", .{value_type});
@@ -6517,6 +6537,29 @@ pub fn writeDelegateFunctions(
         }
 
         try writer.writeAll("    }\n\n");
+
+        // A field attribute is a direct member, of the State.
+        if (state_field) |entry| {
+            try writer.print("    pub inline fn direct_{s}(state: *const State) {s} {{\n", .{ attr.name, return_type });
+            if (entry.of) |parent| {
+                try writer.print("        return {s}.direct_{s}(&state.base);\n", .{ parent, attr.name });
+            } else {
+                try writer.print("        return state.own.{s};\n", .{attr.name});
+            }
+            try writer.writeAll("    }\n\n");
+        }
+
+        // A reflecting getter that makes nothing is a direct member with no
+        // entry in direct_members.zig: `direct_<attribute>`, of the element
+        // alone, unless the impl has a getter of its own - and that one's
+        // direct member, where the impl declares it.
+        if (reflection) |r| if (r.onlyReads() and !direct_members.has(&direct_members.entries, options.definer, attr.name)) {
+            try writer.print("    pub const direct_{s} = if (@hasDecl({s}, \"direct_{s}\")) {s}.direct_{s} else ", .{ attr.name, impl_name, attr.name, impl_name, attr.name });
+            if (!getter_steps_over_stub) try writer.print("if (@hasDecl({s}, \"{s}{s}\")) {{}} else ", .{ impl_name, get_prefix, sanitized_name });
+            try writer.print("reflection.Direct({s}, ", .{value_type});
+            try reflect.writeSpec(writer, r);
+            try writer.writeAll(").read;\n\n");
+        };
 
         // Check for [PutForwards], [Replaceable], and [LegacyLenientSetter] extended attributes
         // Per WebIDL §4.3.10: [PutForwards=X] creates a setter that forwards to property X
@@ -6730,6 +6773,7 @@ pub fn writeDelegateFunctions(
     try writeOverloadDelegates(writer, impl_name, type_registry, overload_ops, options, &ce_functions);
 
     // The members that only read their node, as functions of the node alone.
+    try field_attributes.check(options.definer, own_attributes, &field_attributes.entries, GetterReturnTypes{ .registry = type_registry });
     try writeDirectMembers(writer, impl_name, options.definer, own_attributes, own_operations, overload_ops, type_registry, &direct_members.entries);
     if (options.reflect_on_element) try writeReflectingSetters(allocator, writer, impl_name, options.definer, own_attributes, &direct_members.entries);
 
@@ -6791,18 +6835,8 @@ pub fn writeDelegateFunctions(
     try implemented.write(writer);
 }
 
-/// Write the getEntriesForIterable function for pair iterable interfaces
-///
-/// This function is used by V8Interface to get entries for iteration.
-/// It delegates to the Impl's getEntriesInternal function.
-///
-/// Example output:
-/// ```zig
-/// /// Get entries for pair iterable support (used by V8 for iteration)
-/// pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const @import("fetch").internal.header_list.Header {
-///     return HeadersImpl.getEntriesInternal(instance);
-/// }
-/// ```
+/// A pair iterable's value pairs, as its impl keeps them: one by its index,
+/// which a step of an iterator asks for, and all of them, for other code.
 pub fn writeIterableSupport(
     writer: anytype,
     impl_name: []const u8,
@@ -6814,11 +6848,17 @@ pub fn writeIterableSupport(
         return;
     }
 
-    // For pair iterables, generate getEntriesForIterable that delegates to Impl.getEntriesInternal
-    try writer.writeAll("    /// Get entries for pair iterable support (used by V8 for iteration)\n");
-    try writer.writeAll("    /// Returns slice of entries with .name and .value fields\n");
+    try writer.writeAll("    /// The value pairs to iterate over, each with .name and .value: BORROWED\n");
+    try writer.writeAll("    /// until the object changes or is asked again; null for none.\n");
     try writer.print("    pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const {s}.IterableEntry {{\n", .{impl_name});
     try writer.print("        return {s}.getEntriesInternal(instance);\n", .{impl_name});
+    try writer.writeAll("    }\n\n");
+    try writer.writeAll("    /// The one at `index`, or null past the last: what a step of an iterator\n");
+    try writer.writeAll("    /// reads. An impl whose list is not at hand declares `getEntryInternal`.\n");
+    try writer.print("    pub fn getEntryForIterable(instance: *runtime.Instance, index: usize) ?{s}.IterableEntry {{\n", .{impl_name});
+    try writer.print("        if (comptime @hasDecl({s}, \"getEntryInternal\")) return {s}.getEntryInternal(instance, index);\n", .{ impl_name, impl_name });
+    try writer.print("        const entries = {s}.getEntriesInternal(instance) orelse return null;\n", .{impl_name});
+    try writer.writeAll("        return if (index < entries.len) entries[index] else null;\n");
     try writer.writeAll("    }\n\n");
     // An impl whose value pairs are made when asked (CSS Typed OM's
     // StylePropertyMapReadOnly reifies each declaration) takes them once,
@@ -7302,6 +7342,7 @@ test "writeIterableSupport publishes a pair iterable's live entries and its impl
     try writeIterableSupport(&buffer.writer, "MapImpl", .{ .keyType = .{ .type = "USVString" }, .valueType = .{ .type = "sequence" } });
     const output = buffer.written();
     try testing.expect(std.mem.indexOf(u8, output, "pub fn getEntriesForIterable(instance: *runtime.Instance) ?[]const MapImpl.IterableEntry {") != null);
+    try testing.expect(std.mem.indexOf(u8, output, "pub fn getEntryForIterable(instance: *runtime.Instance, index: usize) ?MapImpl.IterableEntry {") != null);
     try testing.expect(std.mem.indexOf(u8, output, "pub const iterable_snapshot = if (@hasDecl(MapImpl, \"iterableSnapshot\")) MapImpl.iterableSnapshot else null;") != null);
 
     // A value iterable has neither.
@@ -7421,7 +7462,7 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
         .{ .idlType = .{ .type = "Element" }, .special = .getter, .arguments = &index },
     };
     const list = [_]direct_members.Entry{
-        .{ .definer = "Box", .member = "nodeType" },
+        .{ .definer = "Box", .member = "nodeType", .rarely = true },
         .{ .definer = "Box", .member = "contains" },
         .{ .definer = "Box", .member = "getter" },
         .{ .definer = "Box", .member = "getter__1" },
@@ -7433,6 +7474,9 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
     try writeDirectMembers(&buffer.writer, "BoxImpl", "Box", &attributes, &ops, &ops, null, &list);
     const output = buffer.written();
     try testing.expect(std.mem.indexOf(u8, output, "pub const direct_nodeType = BoxImpl.direct_nodeType;") != null);
+    // Its second function, for what the first leaves.
+    try testing.expect(std.mem.indexOf(u8, output, "pub const direct_nodeType__rarely = BoxImpl.direct_nodeType__rarely;") != null);
+    try testing.expectEqual(1, std.mem.count(u8, output, "__rarely ="));
     try testing.expect(std.mem.indexOf(u8, output, "pub const direct_contains = BoxImpl.direct_contains;") != null);
     try testing.expect(std.mem.indexOf(u8, output, "pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;") != null);
     // A setter's entry is the setter's alone.

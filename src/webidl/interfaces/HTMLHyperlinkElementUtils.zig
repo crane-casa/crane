@@ -77,8 +77,7 @@ pub const HTMLHyperlinkElementUtils = struct {
 
     /// Extended attributes: [CEReactions], [ReflectSetter], [Stringifier]
     pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_href) @compileError("HTMLHyperlinkElementUtilsImpl declares no get_href: HTMLHyperlinkElementUtils.href is not implemented");
-        return try HTMLHyperlinkElementUtilsImpl.get_href(instance);
+        return if (comptime @hasDecl(HTMLHyperlinkElementUtilsImpl, "get_href")) try HTMLHyperlinkElementUtilsImpl.get_href(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_href);
     }
 
     /// Extended attributes: [CEReactions], [ReflectSetter], [Stringifier]
@@ -97,6 +96,8 @@ pub const HTMLHyperlinkElementUtils = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "target" });
     }
 
+    pub const direct_target = if (@hasDecl(HTMLHyperlinkElementUtilsImpl, "direct_target")) HTMLHyperlinkElementUtilsImpl.direct_target else if (@hasDecl(HTMLHyperlinkElementUtilsImpl, "get_target")) {} else reflection.Direct(runtime.DOMString, .{ .name = "target" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_target(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -106,6 +107,10 @@ pub const HTMLHyperlinkElementUtils = struct {
         if (comptime @hasDecl(HTMLHyperlinkElementUtilsImpl, "set_target")) return try HTMLHyperlinkElementUtilsImpl.set_target(instance, value);
         try reflection.set(runtime.DOMString, instance, .{ .name = "target" }, value);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_href = HTMLHyperlinkElementUtilsImpl.direct_href;
 
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
@@ -126,7 +131,7 @@ pub const HTMLHyperlinkElementUtils = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_href = @hasDecl(HTMLHyperlinkElementUtilsImpl, "get_href"),
+        .get_href = true,
         .set_href = true,
         .get_target = true,
         .set_target = true,

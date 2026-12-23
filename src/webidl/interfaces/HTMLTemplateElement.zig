@@ -412,6 +412,8 @@ pub const HTMLTemplateElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "for" });
     }
 
+    pub const direct_htmlFor = if (@hasDecl(HTMLTemplateElementImpl, "direct_htmlFor")) HTMLTemplateElementImpl.direct_htmlFor else if (@hasDecl(HTMLTemplateElementImpl, "get_htmlFor")) {} else reflection.Direct(runtime.DOMString, .{ .name = "for" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect="for"]
     pub fn set_htmlFor(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -444,6 +446,8 @@ pub const HTMLTemplateElement = struct {
         return try reflection.get(bool, instance, .{ .name = "shadowrootdelegatesfocus" });
     }
 
+    pub const direct_shadowRootDelegatesFocus = if (@hasDecl(HTMLTemplateElementImpl, "direct_shadowRootDelegatesFocus")) HTMLTemplateElementImpl.direct_shadowRootDelegatesFocus else if (@hasDecl(HTMLTemplateElementImpl, "get_shadowRootDelegatesFocus")) {} else reflection.Direct(bool, .{ .name = "shadowrootdelegatesfocus" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_shadowRootDelegatesFocus(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -459,6 +463,8 @@ pub const HTMLTemplateElement = struct {
         if (comptime @hasDecl(HTMLTemplateElementImpl, "get_shadowRootSerializable")) return try HTMLTemplateElementImpl.get_shadowRootSerializable(instance);
         return try reflection.get(bool, instance, .{ .name = "shadowrootserializable" });
     }
+
+    pub const direct_shadowRootSerializable = if (@hasDecl(HTMLTemplateElementImpl, "direct_shadowRootSerializable")) HTMLTemplateElementImpl.direct_shadowRootSerializable else if (@hasDecl(HTMLTemplateElementImpl, "get_shadowRootSerializable")) {} else reflection.Direct(bool, .{ .name = "shadowrootserializable" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_shadowRootSerializable(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -492,6 +498,8 @@ pub const HTMLTemplateElement = struct {
         return try reflection.get(bool, instance, .{ .name = "shadowrootclonable" });
     }
 
+    pub const direct_shadowRootClonable = if (@hasDecl(HTMLTemplateElementImpl, "direct_shadowRootClonable")) HTMLTemplateElementImpl.direct_shadowRootClonable else if (@hasDecl(HTMLTemplateElementImpl, "get_shadowRootClonable")) {} else reflection.Direct(bool, .{ .name = "shadowrootclonable" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_shadowRootClonable(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -507,6 +515,8 @@ pub const HTMLTemplateElement = struct {
         if (comptime @hasDecl(HTMLTemplateElementImpl, "get_shadowRootCustomElementRegistry")) return try HTMLTemplateElementImpl.get_shadowRootCustomElementRegistry(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "shadowrootcustomelementregistry" });
     }
+
+    pub const direct_shadowRootCustomElementRegistry = if (@hasDecl(HTMLTemplateElementImpl, "direct_shadowRootCustomElementRegistry")) HTMLTemplateElementImpl.direct_shadowRootCustomElementRegistry else if (@hasDecl(HTMLTemplateElementImpl, "get_shadowRootCustomElementRegistry")) {} else reflection.Direct(runtime.DOMString, .{ .name = "shadowrootcustomelementregistry" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_shadowRootCustomElementRegistry(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {

@@ -209,29 +209,24 @@ pub const Attr = struct {
     }
 
     pub fn get_namespaceURI(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-        if (comptime !implemented.get_namespaceURI) @compileError("AttrImpl declares no get_namespaceURI: Attr.namespaceURI is not implemented");
-        return try AttrImpl.get_namespaceURI(instance);
+        return if (comptime @hasDecl(AttrImpl, "get_namespaceURI")) try AttrImpl.get_namespaceURI(instance) else try @import("dom").direct_getter.value(?runtime.DOMString, instance, direct_namespaceURI);
     }
 
     pub fn get_prefix(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-        if (comptime !implemented.get_prefix) @compileError("AttrImpl declares no get_prefix: Attr.prefix is not implemented");
-        return try AttrImpl.get_prefix(instance);
+        return if (comptime @hasDecl(AttrImpl, "get_prefix")) try AttrImpl.get_prefix(instance) else try @import("dom").direct_getter.value(?runtime.DOMString, instance, direct_prefix);
     }
 
     pub fn get_localName(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_localName) @compileError("AttrImpl declares no get_localName: Attr.localName is not implemented");
-        return try AttrImpl.get_localName(instance);
+        return if (comptime @hasDecl(AttrImpl, "get_localName")) try AttrImpl.get_localName(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_localName);
     }
 
     pub fn get_name(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_name) @compileError("AttrImpl declares no get_name: Attr.name is not implemented");
-        return try AttrImpl.get_name(instance);
+        return if (comptime @hasDecl(AttrImpl, "get_name")) try AttrImpl.get_name(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_name);
     }
 
     /// Extended attributes: [CEReactions]
     pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_value) @compileError("AttrImpl declares no get_value: Attr.value is not implemented");
-        return try AttrImpl.get_value(instance);
+        return if (comptime @hasDecl(AttrImpl, "get_value")) try AttrImpl.get_value(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_value);
     }
 
     /// Extended attributes: [CEReactions]
@@ -245,14 +240,22 @@ pub const Attr = struct {
     }
 
     pub fn get_ownerElement(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_ownerElement) @compileError("AttrImpl declares no get_ownerElement: Attr.ownerElement is not implemented");
-        return try AttrImpl.get_ownerElement(instance);
+        return if (comptime @hasDecl(AttrImpl, "get_ownerElement")) try AttrImpl.get_ownerElement(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_ownerElement);
     }
 
     pub fn get_specified(instance: *runtime.Instance) anyerror!bool {
         if (comptime !implemented.get_specified) @compileError("AttrImpl declares no get_specified: Attr.specified is not implemented");
         return try AttrImpl.get_specified(instance);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_namespaceURI = AttrImpl.direct_namespaceURI;
+    pub const direct_prefix = AttrImpl.direct_prefix;
+    pub const direct_localName = AttrImpl.direct_localName;
+    pub const direct_name = AttrImpl.direct_name;
+    pub const direct_value = AttrImpl.direct_value;
+    pub const direct_ownerElement = AttrImpl.direct_ownerElement;
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
@@ -267,13 +270,13 @@ pub const Attr = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_namespaceURI = @hasDecl(AttrImpl, "get_namespaceURI"),
-        .get_prefix = @hasDecl(AttrImpl, "get_prefix"),
-        .get_localName = @hasDecl(AttrImpl, "get_localName"),
-        .get_name = @hasDecl(AttrImpl, "get_name"),
-        .get_value = @hasDecl(AttrImpl, "get_value"),
+        .get_namespaceURI = true,
+        .get_prefix = true,
+        .get_localName = true,
+        .get_name = true,
+        .get_value = true,
         .set_value = @hasDecl(AttrImpl, "set_value"),
-        .get_ownerElement = @hasDecl(AttrImpl, "get_ownerElement"),
+        .get_ownerElement = true,
         .get_specified = @hasDecl(AttrImpl, "get_specified"),
     };
 };

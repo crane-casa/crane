@@ -73,8 +73,3 @@ pub fn get_media(instance: *runtime.Instance) anyerror!typedefs.CSSOMString {
     // The event outlives the call.
     return runtime.DOMString.initInterned(instance.getState(State).own.media.asSlice());
 }
-
-/// Getter for matches.
-pub fn get_matches(instance: *runtime.Instance) anyerror!bool {
-    return instance.getState(State).own.matches;
-}

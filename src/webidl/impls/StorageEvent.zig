@@ -156,36 +156,27 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     );
 }
 
-/// A copy: the binding frees what a string getter returns.
-fn copyOf(instance: *runtime.Instance, value: ?[]const u8) !?runtime.DOMString {
-    const v = value orelse return null;
-    return try runtime.DOMString.initDupe(instance.ctx.allocator, v);
+// The attributes: "must return the value it was initialized to" (HTML 12.2.4), each a direct member (codegen
+// direct_members.zig) and nothing more.
+
+pub fn direct_key(state: *const State) ?[]const u8 {
+    return if (state.own._internal) |internal| internal.key else null;
 }
 
-pub fn get_key(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-    const internal = getInternal(instance) orelse return null;
-    return copyOf(instance, internal.key);
+pub fn direct_oldValue(state: *const State) ?[]const u8 {
+    return if (state.own._internal) |internal| internal.old_value else null;
 }
 
-pub fn get_oldValue(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-    const internal = getInternal(instance) orelse return null;
-    return copyOf(instance, internal.old_value);
+pub fn direct_newValue(state: *const State) ?[]const u8 {
+    return if (state.own._internal) |internal| internal.new_value else null;
 }
 
-pub fn get_newValue(instance: *runtime.Instance) anyerror!?runtime.DOMString {
-    const internal = getInternal(instance) orelse return null;
-    return copyOf(instance, internal.new_value);
+pub fn direct_url(state: *const State) []const u8 {
+    return if (state.own._internal) |internal| internal.url else "";
 }
 
-/// A USVString getter's result is freed by the binding: a copy.
-pub fn get_url(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const internal = getInternal(instance) orelse return instance.ctx.allocator.dupe(u8, "");
-    return instance.ctx.allocator.dupe(u8, internal.url);
-}
-
-pub fn get_storageArea(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    const internal = getInternal(instance) orelse return null;
-    return internal.storage_area;
+pub fn direct_storageArea(state: *const State) ?*const runtime.Instance {
+    return if (state.own._internal) |internal| internal.storage_area else null;
 }
 
 /// Operation: initStorageEvent (legacy): "must initialize the event in a

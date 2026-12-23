@@ -28,7 +28,7 @@ const engine = h.engine;
 /// A binding call and its return to script, the safe point that tells the engine the figure - of a member with a DOM
 /// algorithm: `document.body` and the other direct members (engines/v8 direct_members.zig) read the node alone, end no
 /// algorithm and tell nothing.
-const a_binding_exit = "void document.hasFocus();";
+const a_binding_exit = "document.normalize();";
 
 const DeferredTeardown = runtime.gc.DeferredTeardown;
 const ExternalMemory = runtime.gc.ExternalMemory;

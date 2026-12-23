@@ -425,6 +425,8 @@ pub const HTMLFieldSetElement = struct {
         return try reflection.get(bool, instance, .{ .name = "disabled" });
     }
 
+    pub const direct_disabled = if (@hasDecl(HTMLFieldSetElementImpl, "direct_disabled")) HTMLFieldSetElementImpl.direct_disabled else if (@hasDecl(HTMLFieldSetElementImpl, "get_disabled")) {} else reflection.Direct(bool, .{ .name = "disabled" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -436,8 +438,7 @@ pub const HTMLFieldSetElement = struct {
     }
 
     pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_form) @compileError("HTMLFieldSetElementImpl declares no get_form: HTMLFieldSetElement.form is not implemented");
-        return try HTMLFieldSetElementImpl.get_form(instance);
+        return if (comptime @hasDecl(HTMLFieldSetElementImpl, "get_form")) try HTMLFieldSetElementImpl.get_form(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_form);
     }
 
     /// Extended attributes: [CEReactions], [Reflect]
@@ -445,6 +446,8 @@ pub const HTMLFieldSetElement = struct {
         if (comptime @hasDecl(HTMLFieldSetElementImpl, "get_name")) return try HTMLFieldSetElementImpl.get_name(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
+
+    pub const direct_name = if (@hasDecl(HTMLFieldSetElementImpl, "direct_name")) HTMLFieldSetElementImpl.direct_name else if (@hasDecl(HTMLFieldSetElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -462,6 +465,8 @@ pub const HTMLFieldSetElement = struct {
     }
 
     /// Extended attributes: [SameObject]
+    pub const kept_elements = if (@hasDecl(HTMLFieldSetElementImpl, "kept_elements")) HTMLFieldSetElementImpl.kept_elements else {};
+
     pub fn get_elements(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_elements) @compileError("HTMLFieldSetElementImpl declares no get_elements: HTMLFieldSetElement.elements is not implemented");
         return try HTMLFieldSetElementImpl.get_elements(instance);
@@ -511,6 +516,10 @@ pub const HTMLFieldSetElement = struct {
         return try HTMLFieldSetElementImpl.call_checkValidity(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_form = HTMLFieldSetElementImpl.direct_form;
+
     /// The reflecting setters as direct members (codegen writer.zig
     /// writeReflectingSetters).
     pub const direct_set_disabled = reflection.directSetter(bool, .{ .name = "disabled" }, @hasDecl(HTMLFieldSetElementImpl, "set_disabled"));
@@ -532,7 +541,7 @@ pub const HTMLFieldSetElement = struct {
     pub const implemented = .{
         .get_disabled = true,
         .set_disabled = true,
-        .get_form = @hasDecl(HTMLFieldSetElementImpl, "get_form"),
+        .get_form = true,
         .get_name = true,
         .set_name = true,
         .get_type = @hasDecl(HTMLFieldSetElementImpl, "get_type"),

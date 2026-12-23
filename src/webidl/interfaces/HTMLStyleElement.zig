@@ -423,6 +423,8 @@ pub const HTMLStyleElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "media" });
     }
 
+    pub const direct_media = if (@hasDecl(HTMLStyleElementImpl, "direct_media")) HTMLStyleElementImpl.direct_media else if (@hasDecl(HTMLStyleElementImpl, "get_media")) {} else reflection.Direct(runtime.DOMString, .{ .name = "media" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_media(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -466,6 +468,8 @@ pub const HTMLStyleElement = struct {
         if (comptime @hasDecl(HTMLStyleElementImpl, "get_type")) return try HTMLStyleElementImpl.get_type(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
+
+    pub const direct_type = if (@hasDecl(HTMLStyleElementImpl, "direct_type")) HTMLStyleElementImpl.direct_type else if (@hasDecl(HTMLStyleElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {

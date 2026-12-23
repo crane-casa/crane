@@ -708,6 +708,20 @@ pub fn get_nodeName(instance: *runtime.Instance) anyerror!runtime.DOMString {
     };
 }
 
+/// `nodeName`, a direct member (codegen/direct_members.zig). An Attr's, a DocumentType's and a processing instruction's are the
+/// getter's.
+pub fn direct_nodeName(node: *const NodeBase) error{AskGeneric}![]const u8 {
+    return switch (node.node_type) {
+        NodeType.ELEMENT_NODE => interfaces.Element.direct_tagName(node),
+        NodeType.TEXT_NODE => "#text",
+        NodeType.CDATA_SECTION_NODE => "#cdata-section",
+        NodeType.COMMENT_NODE => "#comment",
+        NodeType.DOCUMENT_NODE => "#document",
+        NodeType.DOCUMENT_FRAGMENT_NODE => "#document-fragment",
+        else => error.AskGeneric,
+    };
+}
+
 /// Getter for baseURI
 /// Spec: https://dom.spec.whatwg.org/#dom-node-baseuri - "this's node
 /// document's document base URL, serialized".
@@ -721,12 +735,17 @@ pub fn get_nodeName(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// The binding frees the returned string.
 pub fn get_baseURI(instance: *runtime.Instance) anyerror!runtime.USVString {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const document = if (internal.base.node_type == NodeType.DOCUMENT_NODE)
-        instance
-    else
-        internal.base.documentInstance() orelse return error.InvalidStateError;
-    const base = @import("dom").document_internals.documentBaseURL(document) orelse return error.InvalidStateError;
-    return instance.ctx.allocator.dupe(u8, base);
+    return instance.ctx.allocator.dupe(u8, baseOf(&internal.base) orelse return error.InvalidStateError);
+}
+
+/// `baseURI`, a direct member: BORROWED, the document's text.
+pub fn direct_baseURI(node: *const NodeBase) error{AskGeneric}![]const u8 {
+    return baseOf(node) orelse error.AskGeneric;
+}
+
+fn baseOf(node: *const NodeBase) ?[]const u8 {
+    const document = if (node.node_type == NodeType.DOCUMENT_NODE) node.instance() else node.documentInstance() orelse return null;
+    return dom_module.document_internals.documentBaseURL(document);
 }
 
 /// Getter for isConnected
@@ -1119,16 +1138,12 @@ pub fn call_hasChildNodes(instance: *runtime.Instance) anyerror!bool {
 /// https://dom.spec.whatwg.org/#dom-node-getrootnode
 pub fn call_getRootNode(instance: *runtime.Instance, options: webidl.Opt(dictionaries.GetRootNodeOptions)) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const node_base = &internal.base;
 
     // Walk up the tree to find the root using NodeBase
-    var current_base = node_base;
-    while (current_base.parent_node) |parent_base| {
-        current_base = parent_base;
-    }
+    const current_base = direct_getRootNode(&internal.base, .omitted).?;
 
     // Convert root NodeBase back to Instance
-    const root_opaque = instance_bridge.getInstance(current_base) orelse return instance;
+    const root_opaque = instance_bridge.getInstance(@constCast(current_base)) orelse return instance;
     var root: *runtime.Instance = @ptrCast(@alignCast(root_opaque));
     // DOM: the shadow-including root is a shadow root's host's
     // shadow-including root, otherwise the ordinary root. Slot assignment
@@ -1139,6 +1154,13 @@ pub fn call_getRootNode(instance: *runtime.Instance, options: webidl.Opt(diction
             root = try call_getRootNode(host, .notPassed());
         }
     }
+    return root;
+}
+
+/// `getRootNode()`, a direct member: the root, with no `composed` asked for.
+pub fn direct_getRootNode(node: *const NodeBase, _: dom_module.Omitted) ?*const NodeBase {
+    var root = node;
+    while (root.parent_node) |parent| root = parent;
     return root;
 }
 
@@ -1244,20 +1266,25 @@ pub fn call_isSameNode(instance: *runtime.Instance, otherNode: ?*runtime.Instanc
 /// https://dom.spec.whatwg.org/#dom-node-isequalnode
 /// Returns true if nodes are equal (same type, attributes, children)
 pub fn call_isEqualNode(instance: *runtime.Instance, otherNode: ?*runtime.Instance) anyerror!bool {
-    const other_node = otherNode orelse return false;
-    // DOM 4.4 "A node A equals a node B": A's and B's own data are equal
-    // (`equalsShallow`), they have the same number of children, and each
-    // child of A equals the child of B at the same index. That definition
-    // recurses once per tree level, and so did this (lane crash1 b2: a
-    // 30,000-deep tree overflowed the stack); both trees are walked here in
-    // one lockstep pre-order over their links instead - no recursion, no
-    // allocation - comparing each pair as it is reached, so the answer and the
-    // order of the comparisons are the recursion's.
-    if (!try equalsShallow(instance, other_node)) return false;
-    const self_root = &(getInternal(instance) orelse return false).base;
-    const other_root = &(getInternal(other_node) orelse return false).base;
-    var a: *NodeBase = self_root;
-    var b: *NodeBase = other_root;
+    const node = &(getInternal(instance) orelse return false).base;
+    const other = &(getInternal(otherNode orelse return false) orelse return false).base;
+    return equalTrees(node, other, anyerror, equalOwnData);
+}
+
+/// `isEqualNode`, a direct member (codegen direct_members.zig): what a library that patches a page asks of every element it comes to
+/// (morphdom, Phoenix LiveView). A doctype's, an attribute's and a processing instruction's own data are their impls'.
+pub fn direct_isEqualNode(node: *const NodeBase, other: ?*const NodeBase) error{AskGeneric}!bool {
+    return equalTrees(node, other orelse return false, error{AskGeneric}, equalNodeData);
+}
+
+/// DOM 4.4 "A node A equals a node B": A's and B's own data are equal (`same`), they have the same number of children, and each child of A
+/// equals the child of B at the same index. That definition recurses once per tree level, and so did this (lane crash1 b2: a 30,000-deep
+/// tree overflowed the stack); both trees are walked here in one lockstep pre-order over their links instead - no recursion, no allocation
+/// - comparing each pair as it is reached, so the answer and the order of the comparisons are the recursion's.
+fn equalTrees(self_root: *const NodeBase, other_root: *const NodeBase, comptime Failure: type, comptime same: fn (*const NodeBase, *const NodeBase) Failure!bool) Failure!bool {
+    if (!try same(self_root, other_root)) return false;
+    var a = self_root;
+    var b = other_root;
     while (true) {
         if (a.firstChild()) |a_child| {
             // Both have children: compare the first ones next.
@@ -1280,72 +1307,46 @@ pub fn call_isEqualNode(instance: *runtime.Instance, otherNode: ?*runtime.Instan
                 b = b.parent_node orelse return false;
             }
         }
-        const a_instance: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(a) orelse return false));
-        const b_instance: *runtime.Instance = @ptrCast(@alignCast(instance_bridge.getInstance(b) orelse return false));
-        if (!try equalsShallow(a_instance, b_instance)) return false;
+        if (!try same(a, b)) return false;
     }
 }
 
-/// DOM 4.4 "equals" for `instance` and `other_node` themselves - their
-/// type and the type's own fields - without their children.
-fn equalsShallow(instance: *runtime.Instance, other_node: *runtime.Instance) !bool {
-    const self_internal = getInternal(instance) orelse return false;
-    const other_internal = getInternal(other_node) orelse return false;
+/// DOM 4.4 "equals" of two nodes themselves, without their children: their interface, and what it lists of their own.
+fn equalOwnData(a: *const NodeBase, b: *const NodeBase) anyerror!bool {
+    return equalNodeData(a, b) catch equalImplData(a.instance(), b.instance(), a.node_type);
+}
 
-    // Must be same node type
-    if (self_internal.base.node_type != other_internal.base.node_type) return false;
+/// `equalOwnData` where the nodes have the data: an element's names and attributes, and a text's.
+fn equalNodeData(a: *const NodeBase, b: *const NodeBase) error{AskGeneric}!bool {
+    if (a.node_type != b.node_type) return false;
+    return switch (a.node_type) {
+        NodeType.ELEMENT_NODE => dom_module.element_data.ofElement(a).equals(dom_module.element_data.ofElement(b)),
+        NodeType.TEXT_NODE, NodeType.CDATA_SECTION_NODE, NodeType.COMMENT_NODE => std.mem.eql(u8, dom_module.character_data.Data.ofLeaf(a).getData(), dom_module.character_data.Data.ofLeaf(b).getData()),
+        NodeType.DOCUMENT_TYPE_NODE, NodeType.ATTRIBUTE_NODE, NodeType.PROCESSING_INSTRUCTION_NODE => error.AskGeneric,
+        // A document and a fragment have nothing of their own to compare.
+        else => true,
+    };
+}
 
-    // DOM "equals": compare the interface's own fields, not Node's legacy
-    // copies. Like WebKit Node::isEqualNode, compare attributes independent
-    // of their list order (and without their namespace prefixes).
-    switch (self_internal.base.node_type) {
-        NodeType.DOCUMENT_TYPE_NODE => {
-            if (!try equalStringMember(interfaces.DocumentType.get_name, instance, other_node) or
-                !try equalStringMember(interfaces.DocumentType.get_publicId, instance, other_node) or
-                !try equalStringMember(interfaces.DocumentType.get_systemId, instance, other_node)) return false;
-        },
-        NodeType.ELEMENT_NODE => {
-            const a = dom_module.node_creation.elementNames(instance) orelse return false;
-            const b = dom_module.node_creation.elementNames(other_node) orelse return false;
-            if (!equalOptionalBytes(a.namespace, b.namespace) or !equalOptionalBytes(a.prefix, b.prefix) or
-                !std.mem.eql(u8, a.local_name, b.local_name)) return false;
-            if (dom_module.element_attributes.count(instance) != dom_module.element_attributes.count(other_node)) return false;
-            var i: usize = 0;
-            while (dom_module.element_attributes.at(instance, i)) |attribute| : (i += 1) {
-                var j: usize = 0;
-                var found = false;
-                while (dom_module.element_attributes.at(other_node, j)) |other| : (j += 1) {
-                    if (equalOptionalBytes(attribute.namespace, other.namespace) and
-                        std.mem.eql(u8, attribute.local_name, other.local_name) and
-                        std.mem.eql(u8, attribute.value, other.value))
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found) return false;
-            }
-        },
+/// `equalOwnData` of two nodes of the one type `node_type` whose impl has the data.
+fn equalImplData(instance: *runtime.Instance, other_node: *runtime.Instance, node_type: u16) !bool {
+    switch (node_type) {
+        NodeType.DOCUMENT_TYPE_NODE => return try equalStringMember(interfaces.DocumentType.get_name, instance, other_node) and
+            try equalStringMember(interfaces.DocumentType.get_publicId, instance, other_node) and
+            try equalStringMember(interfaces.DocumentType.get_systemId, instance, other_node),
         NodeType.ATTRIBUTE_NODE => {
             var a = try interfaces.Attr.get_namespaceURI(instance);
             defer if (a) |*value| value.deinit(instance.ctx.allocator);
             var b = try interfaces.Attr.get_namespaceURI(other_node);
             defer if (b) |*value| value.deinit(other_node.ctx.allocator);
             if (!equalOptionalBytes(if (a) |value| value.asSlice() else null, if (b) |value| value.asSlice() else null)) return false;
-            if (!try equalStringMember(interfaces.Attr.get_localName, instance, other_node) or
-                !try equalStringMember(interfaces.Attr.get_value, instance, other_node)) return false;
+            return try equalStringMember(interfaces.Attr.get_localName, instance, other_node) and
+                try equalStringMember(interfaces.Attr.get_value, instance, other_node);
         },
-        NodeType.PROCESSING_INSTRUCTION_NODE => {
-            if (!try equalStringMember(interfaces.ProcessingInstruction.get_target, instance, other_node)) return false;
-            if (!std.mem.eql(u8, dom_module.character_data.dataOf(instance) orelse "", dom_module.character_data.dataOf(other_node) orelse "")) return false;
-        },
-        NodeType.TEXT_NODE, NodeType.CDATA_SECTION_NODE, NodeType.COMMENT_NODE => {
-            if (!std.mem.eql(u8, dom_module.character_data.dataOf(instance) orelse "", dom_module.character_data.dataOf(other_node) orelse "")) return false;
-        },
-        else => {},
+        NodeType.PROCESSING_INSTRUCTION_NODE => return try equalStringMember(interfaces.ProcessingInstruction.get_target, instance, other_node) and
+            std.mem.eql(u8, dom_module.character_data.dataOf(instance) orelse "", dom_module.character_data.dataOf(other_node) orelse ""),
+        else => invariant.fail(@src(), "a node has the data of any other type"),
     }
-
-    return true;
 }
 
 /// IDL getters transfer their strings to the caller, including native callers.

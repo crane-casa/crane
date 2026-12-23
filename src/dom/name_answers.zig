@@ -44,10 +44,21 @@ pub const NameAnswers = struct {
     /// No text has it: a text's first is 0.
     pub const none: u64 = std.math.maxInt(u64);
 
+    /// A value's number is a place in a table, given out one after another: one multiplication spreads it, where a general hash of
+    /// four bytes takes twenty instructions of the fifty a look-up is.
+    const NumberContext = struct {
+        pub fn hash(_: NumberContext, value: ValueId) u64 {
+            return @as(u64, @backingInt(value)) *% 0x9E3779B97F4A7C15;
+        }
+        pub fn eql(_: NumberContext, a: ValueId, b: ValueId) bool {
+            return a == b;
+        }
+    };
+
     pub const Table = struct {
         /// The number the object had when the table was made: it is the list's for as long as the object keeps it.
         stamp: u64 = none,
-        places: std.AutoHashMapUnmanaged(ValueId, Place) = .empty,
+        places: std.HashMapUnmanaged(ValueId, Place, NumberContext, std.hash_map.default_max_load_percentage) = .empty,
 
         /// `value` names the element at `place`: the first of them counts, or, when `unique` says so, that there are several.
         pub fn add(self: *Table, allocator: std.mem.Allocator, value: ValueId, place: Place, unique: bool) error{OutOfMemory}!void {

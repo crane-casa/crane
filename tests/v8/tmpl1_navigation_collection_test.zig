@@ -107,7 +107,7 @@ const Tab = struct {
     /// algorithm: nodeType and the other direct members end none.
     fn callBinding(self: Tab) !void {
         var reports: Reports = .{};
-        const held = try protocol.evaluateClassicScript(self.realm, .{ .utf8 = "void (globalThis.doc ??= new Document()).isEqualNode(null);" }, "", null, reports.reporter());
+        const held = try protocol.evaluateClassicScript(self.realm, .{ .utf8 = "(globalThis.doc ??= new Document()).normalize();" }, "", null, reports.reporter());
         held.release();
         try testing.expectEqual(@as(usize, 0), reports.count);
     }

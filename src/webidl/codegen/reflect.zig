@@ -77,6 +77,16 @@ pub const Reflection = struct {
     pub fn reflectsGetter(self: Reflection) bool {
         return !self.setter_only;
     }
+
+    /// Whether the getter's steps can read the element and make nothing: the attribute is a direct member then (writer.zig,
+    /// dom.reflection.Direct). A double's text is parsed, a token list made.
+    pub fn onlyReads(self: Reflection) bool {
+        if (self.setter_only) return false;
+        return switch (self.kind) {
+            .string, .nullable_string, .usv_string, .boolean, .long, .unsigned_long => true,
+            .double, .token_list => false,
+        };
+    }
 };
 
 /// The primary reflection extended attributes (HTML 2.6.2: "only one of

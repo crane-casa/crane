@@ -104,9 +104,9 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for form
-pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return form_associated.formOwner(instance);
+/// form: the element's form owner. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_form(element: *const @import("dom").NodeBase) ?*const @import("dom").NodeBase {
+    return form_associated.formOwnerOf(element);
 }
 
 /// Getter for type

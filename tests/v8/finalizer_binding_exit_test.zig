@@ -104,7 +104,7 @@ const Page = struct {
     /// A script that calls one binding - an attribute getter of an Event the
     /// page keeps - and returns: one binding exit into script.
     fn callBinding(self: Page) !void {
-        try self.run("void (globalThis.kept ??= new Event('kept')).timeStamp;");
+        try self.run("(globalThis.kept ??= new Event('kept')).cancelBubble = false;");
     }
 
     fn queued(self: Page) usize {
@@ -346,7 +346,7 @@ test "queued finalizers run at the next binding exit into script, in the order V
     const self = try queueFinalizers(page, 3);
     // Each finalizer runs a script of the page that writes a new property of
     // its global and calls a binding.
-    self.script = "globalThis.finalized = (globalThis.finalized || 0) + 1; void kept.timeStamp;";
+    self.script = "globalThis.finalized = (globalThis.finalized || 0) + 1; kept.cancelBubble = false;";
 
     // The script keeps calling bindings: the first exit back into it is the
     // safe point.
@@ -411,7 +411,7 @@ test "a finalizer that enters and leaves a binding does not run the queue beneat
     const baseline = ffi.v8_Debug_LiveWeakCallbackData();
     const self = try queueFinalizers(page, 3);
     self.collects_under_first = true;
-    self.script = "void kept.timeStamp; kept.composedPath();";
+    self.script = "kept.cancelBubble = false; kept.composedPath();";
 
     try page.callBinding();
     try testing.expect(!self.failed);
@@ -603,7 +603,7 @@ var collect_function: runtime.BuiltinFunction = .{ .steps = Watch.collectSteps, 
 const callback_prelude =
     \\globalThis.kept = new Event('kept');
     \\function make(k) { watch(k, new Event('made')); }
-    \\function exit() { void kept.timeStamp; }
+    \\function exit() { kept.cancelBubble = false; }
 ;
 
 /// A page whose scripts can watch, collect and mark.

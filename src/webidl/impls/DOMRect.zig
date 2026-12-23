@@ -83,21 +83,11 @@ pub fn call_constructor(instance: *runtime.Instance, x: webidl.Opt(f64), y: webi
     });
 }
 
-/// Getter for x: the x coordinate.
-pub fn get_x(instance: *runtime.Instance) anyerror!f64 {
-    return interfaces.DOMRectReadOnly.get_x(instance);
-}
-
 /// Setter for x: sets the x coordinate.
 pub fn set_x(instance: *runtime.Instance, value: f64) anyerror!void {
     var rect = try rectOf(instance);
     rect.x = value;
     try geometry_storage.setRect(instance, rect);
-}
-
-/// Getter for y: the y coordinate.
-pub fn get_y(instance: *runtime.Instance) anyerror!f64 {
-    return interfaces.DOMRectReadOnly.get_y(instance);
 }
 
 /// Setter for y: sets the y coordinate.
@@ -107,21 +97,11 @@ pub fn set_y(instance: *runtime.Instance, value: f64) anyerror!void {
     try geometry_storage.setRect(instance, rect);
 }
 
-/// Getter for width: the width dimension.
-pub fn get_width(instance: *runtime.Instance) anyerror!f64 {
-    return interfaces.DOMRectReadOnly.get_width(instance);
-}
-
 /// Setter for width: sets the width dimension.
 pub fn set_width(instance: *runtime.Instance, value: f64) anyerror!void {
     var rect = try rectOf(instance);
     rect.width = value;
     try geometry_storage.setRect(instance, rect);
-}
-
-/// Getter for height: the height dimension.
-pub fn get_height(instance: *runtime.Instance) anyerror!f64 {
-    return interfaces.DOMRectReadOnly.get_height(instance);
 }
 
 /// Setter for height: sets the height dimension.

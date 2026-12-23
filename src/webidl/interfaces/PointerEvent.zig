@@ -263,53 +263,83 @@ pub const PointerEvent = struct {
     }
 
     pub fn get_pointerId(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_pointerId) @compileError("PointerEventImpl declares no get_pointerId: PointerEvent.pointerId is not implemented");
-        return try PointerEventImpl.get_pointerId(instance);
+        return instance.getState(State).own.pointerId;
+    }
+
+    pub inline fn direct_pointerId(state: *const State) i32 {
+        return state.own.pointerId;
     }
 
     pub fn get_width(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_width) @compileError("PointerEventImpl declares no get_width: PointerEvent.width is not implemented");
-        return try PointerEventImpl.get_width(instance);
+        return instance.getState(State).own.width;
+    }
+
+    pub inline fn direct_width(state: *const State) f64 {
+        return state.own.width;
     }
 
     pub fn get_height(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_height) @compileError("PointerEventImpl declares no get_height: PointerEvent.height is not implemented");
-        return try PointerEventImpl.get_height(instance);
+        return instance.getState(State).own.height;
+    }
+
+    pub inline fn direct_height(state: *const State) f64 {
+        return state.own.height;
     }
 
     pub fn get_pressure(instance: *runtime.Instance) anyerror!f32 {
-        if (comptime !implemented.get_pressure) @compileError("PointerEventImpl declares no get_pressure: PointerEvent.pressure is not implemented");
-        return try PointerEventImpl.get_pressure(instance);
+        return instance.getState(State).own.pressure;
+    }
+
+    pub inline fn direct_pressure(state: *const State) f32 {
+        return state.own.pressure;
     }
 
     pub fn get_tangentialPressure(instance: *runtime.Instance) anyerror!f32 {
-        if (comptime !implemented.get_tangentialPressure) @compileError("PointerEventImpl declares no get_tangentialPressure: PointerEvent.tangentialPressure is not implemented");
-        return try PointerEventImpl.get_tangentialPressure(instance);
+        return instance.getState(State).own.tangentialPressure;
+    }
+
+    pub inline fn direct_tangentialPressure(state: *const State) f32 {
+        return state.own.tangentialPressure;
     }
 
     pub fn get_tiltX(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_tiltX) @compileError("PointerEventImpl declares no get_tiltX: PointerEvent.tiltX is not implemented");
-        return try PointerEventImpl.get_tiltX(instance);
+        return instance.getState(State).own.tiltX;
+    }
+
+    pub inline fn direct_tiltX(state: *const State) i32 {
+        return state.own.tiltX;
     }
 
     pub fn get_tiltY(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_tiltY) @compileError("PointerEventImpl declares no get_tiltY: PointerEvent.tiltY is not implemented");
-        return try PointerEventImpl.get_tiltY(instance);
+        return instance.getState(State).own.tiltY;
+    }
+
+    pub inline fn direct_tiltY(state: *const State) i32 {
+        return state.own.tiltY;
     }
 
     pub fn get_twist(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_twist) @compileError("PointerEventImpl declares no get_twist: PointerEvent.twist is not implemented");
-        return try PointerEventImpl.get_twist(instance);
+        return instance.getState(State).own.twist;
+    }
+
+    pub inline fn direct_twist(state: *const State) i32 {
+        return state.own.twist;
     }
 
     pub fn get_altitudeAngle(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_altitudeAngle) @compileError("PointerEventImpl declares no get_altitudeAngle: PointerEvent.altitudeAngle is not implemented");
-        return try PointerEventImpl.get_altitudeAngle(instance);
+        return instance.getState(State).own.altitudeAngle;
+    }
+
+    pub inline fn direct_altitudeAngle(state: *const State) f64 {
+        return state.own.altitudeAngle;
     }
 
     pub fn get_azimuthAngle(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_azimuthAngle) @compileError("PointerEventImpl declares no get_azimuthAngle: PointerEvent.azimuthAngle is not implemented");
-        return try PointerEventImpl.get_azimuthAngle(instance);
+        return instance.getState(State).own.azimuthAngle;
+    }
+
+    pub inline fn direct_azimuthAngle(state: *const State) f64 {
+        return state.own.azimuthAngle;
     }
 
     pub fn get_pointerType(instance: *runtime.Instance) anyerror!runtime.DOMString {
@@ -318,13 +348,19 @@ pub const PointerEvent = struct {
     }
 
     pub fn get_isPrimary(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_isPrimary) @compileError("PointerEventImpl declares no get_isPrimary: PointerEvent.isPrimary is not implemented");
-        return try PointerEventImpl.get_isPrimary(instance);
+        return instance.getState(State).own.isPrimary;
+    }
+
+    pub inline fn direct_isPrimary(state: *const State) bool {
+        return state.own.isPrimary;
     }
 
     pub fn get_persistentDeviceId(instance: *runtime.Instance) anyerror!i32 {
-        if (comptime !implemented.get_persistentDeviceId) @compileError("PointerEventImpl declares no get_persistentDeviceId: PointerEvent.persistentDeviceId is not implemented");
-        return try PointerEventImpl.get_persistentDeviceId(instance);
+        return instance.getState(State).own.persistentDeviceId;
+    }
+
+    pub inline fn direct_persistentDeviceId(state: *const State) i32 {
+        return state.own.persistentDeviceId;
     }
 
     /// Extended attributes: [SecureContext]
@@ -343,19 +379,19 @@ pub const PointerEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_pointerId = @hasDecl(PointerEventImpl, "get_pointerId"),
-        .get_width = @hasDecl(PointerEventImpl, "get_width"),
-        .get_height = @hasDecl(PointerEventImpl, "get_height"),
-        .get_pressure = @hasDecl(PointerEventImpl, "get_pressure"),
-        .get_tangentialPressure = @hasDecl(PointerEventImpl, "get_tangentialPressure"),
-        .get_tiltX = @hasDecl(PointerEventImpl, "get_tiltX"),
-        .get_tiltY = @hasDecl(PointerEventImpl, "get_tiltY"),
-        .get_twist = @hasDecl(PointerEventImpl, "get_twist"),
-        .get_altitudeAngle = @hasDecl(PointerEventImpl, "get_altitudeAngle"),
-        .get_azimuthAngle = @hasDecl(PointerEventImpl, "get_azimuthAngle"),
+        .get_pointerId = true,
+        .get_width = true,
+        .get_height = true,
+        .get_pressure = true,
+        .get_tangentialPressure = true,
+        .get_tiltX = true,
+        .get_tiltY = true,
+        .get_twist = true,
+        .get_altitudeAngle = true,
+        .get_azimuthAngle = true,
         .get_pointerType = @hasDecl(PointerEventImpl, "get_pointerType"),
-        .get_isPrimary = @hasDecl(PointerEventImpl, "get_isPrimary"),
-        .get_persistentDeviceId = @hasDecl(PointerEventImpl, "get_persistentDeviceId"),
+        .get_isPrimary = true,
+        .get_persistentDeviceId = true,
         .call_getCoalescedEvents = @hasDecl(PointerEventImpl, "call_getCoalescedEvents"),
         .call_getPredictedEvents = @hasDecl(PointerEventImpl, "call_getPredictedEvents"),
         .call_constructor = @hasDecl(PointerEventImpl, "call_constructor"),

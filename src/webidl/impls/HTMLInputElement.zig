@@ -142,6 +142,16 @@ pub fn typeOf(instance: *runtime.Instance) InputType {
     return InputType.fromAttribute(borrowedAttribute(instance, "type"));
 }
 
+/// `type`, a direct member (codegen/direct_members.zig).
+pub fn direct_type(element: *const dom.NodeBase) []const u8 {
+    return typeIn(element).keyword();
+}
+
+fn typeIn(element: *const dom.NodeBase) InputType {
+    const data = dom.element_data.ofElement(element);
+    return InputType.fromAttribute(data.valueAt(data.indexOfLocal("type") orelse return .text).?);
+}
+
 /// Borrow only across synchronous parsing, never across a mutation/callback.
 fn borrowedAttribute(instance: *runtime.Instance, comptime name: []const u8) ?[]const u8 {
     const data = dom.element_data.of(instance) orelse return null;
@@ -1171,6 +1181,26 @@ pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return runtime.DOMString.initOwned(text);
 }
 
+/// `value`, a direct member, where the value is a text that is kept: the control's own once it has one, else the attribute's. What
+/// the sanitization changes of the attribute, a value put together and a very long one are the getter's.
+pub fn direct_value(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    const input_type = typeIn(element);
+    const mode = input_type.valueMode();
+    if (mode == .filename) return error.AskGeneric;
+    const own: ?[]const u8 = if (mode == .value) (getInternal(element.instance()) orelse return error.AskGeneric).value else null;
+    const text = own orelse attribute: {
+        const data = dom.element_data.ofElement(element);
+        const index = data.indexOfLocal("value");
+        // Of the sanitizations, these four's alone take newlines out and do nothing else.
+        if (mode == .value) switch (input_type) {
+            .text, .search, .tel, .password => if (index != null and std.mem.indexOfAny(u8, data.valueAt(index.?).?, "\r\n") != null) return error.AskGeneric,
+            else => return error.AskGeneric,
+        };
+        break :attribute data.valueAt(index orelse return if (mode == .default_on) "on" else "").?;
+    };
+    return if (text.len > 1 << 16) error.AskGeneric else text;
+}
+
 /// Setter for value, by mode.
 pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidState;
@@ -2016,6 +2046,15 @@ pub fn get_checked(instance: *runtime.Instance) anyerror!bool {
     return internal.checkedness;
 }
 
+/// `checked` and `indeterminate`, direct members.
+pub fn direct_checked(element: *const dom.NodeBase) bool {
+    return (getInternal(element.instance()) orelse return false).checkedness;
+}
+
+pub fn direct_indeterminate(element: *const dom.NodeBase) bool {
+    return (getInternal(element.instance()) orelse return false).indeterminate;
+}
+
 /// Setter for checked: "set the element's checkedness to the new value and
 /// set the element's dirty checkedness flag to true".
 pub fn set_checked(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -2056,9 +2095,9 @@ pub fn get_colorSpace(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return runtime.DOMString.initInterned(if (std.ascii.eqlIgnoreCase(value, "display-p3")) "display-p3" else "limited-srgb");
 }
 
-/// Getter for form: the element's form owner.
-pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return form_associated.formOwner(instance);
+/// form: the element's form owner. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_form(element: *const dom.NodeBase) ?*const dom.NodeBase {
+    return form_associated.formOwnerOf(element);
 }
 
 /// Getter for files
@@ -2175,10 +2214,12 @@ pub fn get_list(instance: *runtime.Instance) anyerror!?*runtime.Instance {
     return if (source.stateAs(interfaces.HTMLDataListElement.State) != null) source else null;
 }
 
-/// Getter for size
+/// Getter for size: its default and its limit are prose, which the IDL's [Reflect] does not say.
 pub fn get_size(instance: *runtime.Instance) anyerror!u32 {
     return reflection.get(u32, instance, size_reflection);
 }
+
+pub const direct_size = reflection.Direct(u32, size_reflection).read;
 
 /// Setter for size
 pub fn set_size(instance: *runtime.Instance, value: u32) anyerror!void {
@@ -2476,6 +2517,22 @@ fn setEditorSelection(instance: *runtime.Instance, selection: dom.form_controls.
 fn currentSelection(instance: *runtime.Instance) form_associated.TextSelection {
     const internal = getInternal(instance) orelse return .{};
     return internal.selection.clamped(relevantValueLength(instance));
+}
+
+/// `currentSelection` for a direct member (codegen direct_members.zig): of a control whose text it can read in place (`direct_value`) and
+/// whose type has a selection.
+fn selectionOf(element: *const dom.NodeBase) error{AskGeneric}!form_associated.TextSelection {
+    if (!typeIn(element).selectionApplies()) return error.AskGeneric;
+    const internal = getInternal(element.instance()) orelse return error.AskGeneric;
+    return internal.selection.clamped(form_associated.utf16Length(internal.editor_text orelse try direct_value(element)));
+}
+
+pub fn direct_selectionStart(element: *const dom.NodeBase) error{AskGeneric}!u32 {
+    return (try selectionOf(element)).start;
+}
+
+pub fn direct_selectionEnd(element: *const dom.NodeBase) error{AskGeneric}!u32 {
+    return (try selectionOf(element)).end;
 }
 
 /// Getter for selectionStart: null where it does not apply.
