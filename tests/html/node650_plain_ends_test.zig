@@ -50,6 +50,9 @@ const holds_nothing = [_][]const u8{
     "new TextDecoder()",
     "new FileReader()",
     "new PerformanceObserver(() => {})",
+    // A style sheet that nobody asked for a rule: its words go with it.
+    "new CSSStyleSheet()",
+    "new CSSStyleSheet({ disabled: true, media: 'print and (min-width: ' + i + 'px)', baseURL: 'https://other.example/' + i })",
     // Events above Event.
     "new UIEvent('x', { detail: i })",
     "new FocusEvent('x')",
