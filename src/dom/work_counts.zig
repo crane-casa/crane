@@ -12,6 +12,8 @@ pub const Counts = struct {
     ranges: u64 = 0,
     /// Runs of a parent's children changed steps by a direct writer, or for a Text that stays and has new data (mutation.zig).
     children_steps: u64 = 0,
+    /// Clones that nobody is told of and that read their documents.
+    clone_documents: u64 = 0,
 };
 
 const test_build = if (builtin.is_test) struct {

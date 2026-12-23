@@ -50,6 +50,7 @@ const interfaces = @import("interfaces");
 const node_base = @import("node_base.zig");
 const node_steps = @import("node_steps.zig");
 const refcount = @import("refcount.zig");
+const work_counts = @import("work_counts.zig");
 const NodeBase = node_base.NodeBase;
 const RegistryPlace = custom_elements.RegistryPlace;
 
@@ -177,6 +178,7 @@ pub const Destination = struct {
     /// `of` for the copies that "clone a node" makes in `document` of `source` and of the nodes under
     /// it, which are in one document, this one or another. `fallback_registry` is the clone's.
     pub fn forClone(document: *runtime.Instance, source: *const NodeBase, fallback_registry: ?*runtime.Instance) ?Destination {
+        work_counts.add(.clone_documents);
         if (source.node_type == NodeBase.DOCUMENT_NODE) return null;
         var destination = of(document) orelse return null;
         if (fallback_registry) |registry| destination.fallback_place = if (custom_elements.isScoped(registry)) null else destination.ownPlace();
