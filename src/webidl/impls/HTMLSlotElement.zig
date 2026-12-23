@@ -28,8 +28,12 @@ pub const ImplError = error{
 /// The slot's DOM state: its name, assigned nodes and manually assigned
 /// nodes.
 pub const InternalState = struct {
-    /// The slot's own steps, dispatched by kind (dom.node_steps).
-    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .of(Stepped, attributeChangeSteps) };
+    /// The slot's own steps, dispatched by kind (dom.node_steps). A copy has its source's name from its birth (`initOwn`).
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .of(Stepped, attributeChangeSteps), .copies_are_born_changed = true };
+
+    /// Nothing before one of its lists has memory (dom.plain_teardown). A slot whose slotchange is still pending, which
+    /// `deinitOwn` takes out of the signal slots, is held by them (mutation_observer_algorithms.SignalSlot).
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .nothing_until_marked = @offsetOf(InternalState, "slot") + dom.slot_helpers.SlotState.owns_at };
 
     /// Kept by value in this interface's own State (runtime.OwnState, the
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
@@ -90,12 +94,15 @@ fn attributeChangeSteps(element: *runtime.Instance, _: Stepped, _: ?[]const u8, 
 
 /// HTMLSlotElement's own construction steps: the generated chain runs
 /// HTMLElement's first. "Clone a node" makes a slot's copy from it too
-/// (dom.node_copy): with a state of its own, whose name comes with the `name`
-/// attribute's change steps.
+/// (dom.node_copy): with a state of its own, and the source's name, whose text
+/// the attribute they share holds.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = allocator;
-    _ = args;
-    Registry.createFor(StateType, instance).* = .init(runtime.satelliteAllocatorOf(instance));
+    const internal = Registry.createFor(StateType, instance);
+    internal.* = .init(runtime.satelliteAllocatorOf(instance));
+    if (comptime @hasField(@TypeOf(args), "copied")) if (getInternal(args.copied.source.instance())) |source| {
+        internal.slot.name = source.slot.name;
+    };
 }
 
 /// HTMLSlotElement's own teardown: the generated chain runs HTMLElement's after

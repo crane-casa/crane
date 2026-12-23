@@ -99,6 +99,9 @@ pub const Level = union(enum) {
     /// table's `rows`), so that its live bit is clear on every other node, or in a block of its own
     /// (a button's validity), so that its pointer to one is null.
     nothing_until_made,
+    /// Nothing while a word of its state is 0, which stands this many bytes from the state's start: a level whose state is
+    /// made with the node, and which owns nothing before something writes that word (a slot's lists).
+    nothing_until_marked: usize,
     /// Node's: what `Slice` and the node's words cover.
     node,
     /// CharacterData's: the text in the leaf word goes.
@@ -127,6 +130,7 @@ pub const Level = union(enum) {
                 }
                 switch (level) {
                     .nothing, .nothing_until_made => {},
+                    .nothing_until_marked => |word| asked = asked ++ [_]usize{(shape.states[i] orelse return null) + word},
                     .node => node_level = i,
                     .text => content = .text,
                     .element => |fields| content = .{ .element = fields },
@@ -168,8 +172,8 @@ pub const Plain = struct {
     /// (instance_bridge.storageBytes).
     storage_bytes: usize,
     /// Where the type keeps the object its [SameObject] attribute answers, or the pointer to a
-    /// level's state made on first use in a block of its own, in bytes from the NodeBase; 0 for a
-    /// type that keeps neither.
+    /// level's state made on first use in a block of its own, or the word a level says by that it
+    /// owns something, in bytes from the NodeBase; 0 for a type that keeps none of them.
     object: usize,
     /// What the node's flag bytes read, under `flags_mask`.
     flags: u64,
@@ -182,7 +186,7 @@ pub const Plain = struct {
     }
 
     /// Whether `node`, of the type, keeps the object of its [SameObject] attribute, or has made the state that is made on
-    /// first use: a pointer to either is no longer null.
+    /// first use, or owns something: a pointer to either, or that word, is no longer 0.
     inline fn keepsObject(self: *const Plain, node: *const NodeBase) bool {
         if (self.object == 0) return false;
         return @as(*const ?*anyopaque, @ptrFromInt(@intFromPtr(node) + self.object)).* != null;

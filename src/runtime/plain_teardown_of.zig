@@ -30,6 +30,8 @@ pub const Shape = struct {
     /// state is a block of its own (`own._internal`); null for any other. Once there is such a
     /// block its level's teardown frees it.
     blocks: []const ?usize,
+    /// Per level, as `kept`: where in the State block the level's state is, for one kept there; null for any other.
+    states: []const ?usize,
 };
 
 /// The VTable's `plain_teardown` for an interface whose generated State is `State`: its levels'
@@ -43,6 +45,7 @@ pub fn plainTeardownOf(comptime State: type) ?*const anyopaque {
         var values: [levels.len]T = undefined;
         var kept: [levels.len]bool = undefined;
         var blocks: [levels.len]?usize = undefined;
+        var states: [levels.len]?usize = undefined;
         // `levels` is most derived first: the composition runs base first.
         var objects: []const usize = &.{};
         for (levels, 0..) |level, i| {
@@ -50,18 +53,21 @@ pub fn plainTeardownOf(comptime State: type) ?*const anyopaque {
             values[levels.len - 1 - i] = level.internal.plain_teardown;
             kept[levels.len - 1 - i] = level.kept;
             blocks[levels.len - 1 - i] = level.block;
+            states[levels.len - 1 - i] = level.state;
             objects = objects ++ level.objects;
         }
         const final_values = values;
         const final_kept = kept;
         const final_objects = objects[0..objects.len].*;
         const final_blocks = blocks;
+        const final_states = states;
         const composed = T.compose(&final_values, .{
             .size = @sizeOf(State),
             .alignment = @alignOf(State),
             .kept = &final_kept,
             .objects = &final_objects,
             .blocks = &final_blocks,
+            .states = &final_states,
         }) orelse return null;
         const Holder = struct {
             const plain = composed;
@@ -89,6 +95,7 @@ const Level = struct {
     kept: bool,
     objects: []const usize,
     block: ?usize,
+    state: ?usize,
 };
 
 fn levelsOf(comptime State: type) ?[]const Level {
@@ -116,7 +123,8 @@ fn levelsOf(comptime State: type) ?[]const Level {
             // the level's own do but the objects of its [SameObject] attributes.
             if (@sizeOf(@FieldType(Cur, "mixins")) != 0) return null;
             const objects = objectsOf(Own, own_at) orelse return null;
-            found = found ++ [_]Level{.{ .internal = Internal, .kept = !absent and Cur.internal_kind == .embedded, .objects = objects, .block = block }};
+            const kept = !absent and Cur.internal_kind == .embedded;
+            found = found ++ [_]Level{.{ .internal = Internal, .kept = kept, .objects = objects, .block = block, .state = if (kept) at + @offsetOf(Cur, "_embedded") else null }};
             const Base = @FieldType(Cur, "base");
             if (Base != void) {
                 at += @offsetOf(Cur, "base");

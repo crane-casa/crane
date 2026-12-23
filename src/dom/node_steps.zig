@@ -123,6 +123,9 @@ pub const Steps = struct {
     child_moving: ?ChildMoving = null,
     /// One level of a chain declares it, at most: `Composed` has no case for two.
     attribute_changed: ?AttributeChanged = null,
+    /// `attribute_changed` finds nothing to do for a copy that is made from its source (dom.node_copy): its state is born with
+    /// what those steps would write, for its attributes are the source's. Said by the level that declares them.
+    copies_are_born_changed: bool = false,
 
     /// The steps of a State chain whose levels declare `levels`, base first: each field a function
     /// that runs every level's in that order (and acted if any did), or the one level's own, or
@@ -142,8 +145,12 @@ pub const Steps = struct {
             out.children_changed_reads_text = for (levels) |level| {
                 if (level.children_changed != null and !level.children_changed_reads_text) break false;
             } else true;
+            for (levels) |level| if (level.copies_are_born_changed) {
+                if (level.attribute_changed == null) @compileError("node_steps: a kind whose copies are born with what its attribute change steps would write has such steps (copies_are_born_changed)");
+                out.copies_are_born_changed = true;
+            };
             for (@typeInfo(Steps).@"struct".field_names) |name| {
-                if (std.mem.eql(u8, name, "children_changed_in_clone") or std.mem.eql(u8, name, "children_changed_reads_text")) continue;
+                if (std.mem.eql(u8, name, "children_changed_in_clone") or std.mem.eql(u8, name, "children_changed_reads_text") or std.mem.eql(u8, name, "copies_are_born_changed")) continue;
                 var list: []const @typeInfo(@FieldType(Steps, name)).optional.child = &.{};
                 for (levels) |level| {
                     if (@field(level, name)) |f| list = list ++ .{f};
@@ -191,7 +198,7 @@ pub const CopyTraits = packed struct(u8) {
     child_insertion: bool = false,
     /// It has children changed steps that a clone runs once (`InClone.once`).
     children_changed: bool = false,
-    /// It has attribute change steps.
+    /// It has attribute change steps that a copy's attributes may have something for.
     attribute_changed: bool = false,
     _: u3 = 0,
 
@@ -202,7 +209,7 @@ pub const CopyTraits = packed struct(u8) {
             .insertion = own.insertion != null,
             .child_insertion = own.child_insertion != null or own.children_changed_in_clone == .each_insertion,
             .children_changed = own.children_changed_in_clone == .once,
-            .attribute_changed = own.attribute_changed != null,
+            .attribute_changed = own.attribute_changed != null and !own.copies_are_born_changed,
         };
     }
 };

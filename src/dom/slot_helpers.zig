@@ -55,6 +55,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const invariant = @import("invariant");
 const process_start = @import("process_start.zig");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -124,7 +125,9 @@ pub const SlotState = struct {
     /// What the assigned/manually-assigned node lists are allocated from
     /// (the cage's `.satellite` partition in a Browser).
     satellite: std.mem.Allocator,
+    /// Its memory is the first a slot has, whichever list it is for (`owns_at`).
     assigned_nodes: std.ArrayListUnmanaged(NodeRef) = .empty,
+    /// Room for more: `reserveManual`.
     manually_assigned_nodes: std.ArrayListUnmanaged(NodeRef) = .empty,
     /// In a shadow tree whose slot assignment is "named", of a slot that is
     /// the first of its name (`first`): the next one in its bucket of the
@@ -156,9 +159,21 @@ pub const SlotState = struct {
         return .{ .satellite = satellite };
     }
 
+    /// The word that is 0 while the slot owns nothing, in bytes from the state's start: the room of `assigned_nodes`. Most
+    /// slots of a page are never asked for their nodes, and go as any element does (dom.plain_teardown).
+    pub const owns_at = @offsetOf(SlotState, "assigned_nodes") + @offsetOf(std.ArrayListUnmanaged(NodeRef), "capacity");
+
     pub fn deinit(self: *SlotState) void {
+        if (self.assigned_nodes.capacity == 0) return invariant.assert(self.manually_assigned_nodes.capacity == 0, @src());
         self.assigned_nodes.deinit(self.satellite);
         self.manually_assigned_nodes.deinit(self.satellite);
+    }
+
+    /// Room for `count` manually assigned nodes in all.
+    pub fn reserveManual(self: *SlotState, count: usize) error{OutOfMemory}!void {
+        if (count == 0) return;
+        try self.assigned_nodes.ensureTotalCapacity(self.satellite, 1);
+        try self.manually_assigned_nodes.ensureTotalCapacity(self.satellite, count);
     }
 
     /// Whether the assigned nodes are empty, counting only live entries.
