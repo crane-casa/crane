@@ -358,6 +358,7 @@ noinline fn walkedLength(list: *const runtime.Instance, internal: *InternalState
 
 /// `call_item`, a direct member.
 pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const dom.NodeBase {
+    dom.work_counts.add(.list_items);
     const internal = state.own._internal orelse return error.AskGeneric;
     if (!internal.is_live) return internal.held.baseAt(index);
     if (internal.live_type == .children) return dom.child_index.itemHere(internal.root_hold.liveBase() orelse return null, index);

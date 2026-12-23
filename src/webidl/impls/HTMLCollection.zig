@@ -891,6 +891,7 @@ noinline fn refreshedLength(collection: *const runtime.Instance) u32 {
 }
 
 pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const dom.NodeBase {
+    dom.work_counts.add(.list_items);
     const elements = try unchangedElements(state);
     if (index >= elements.len) return null;
     return dom.node_base.ofState((elements[index].get() orelse return error.AskGeneric).state);
