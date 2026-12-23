@@ -302,6 +302,9 @@ pub const ReadPathCounts = struct {
     /// object arguments as the wrappers they have too (engine.
     /// CallbackInterface.arguments_rooted).
     callback_arguments_lent: DebugCount = debug_zero,
+    /// Lane evt657 rounds 9 and 10: callbacks invoked by the short call
+    /// (protocol_callbacks.callKnownFunction).
+    callback_known_calls: DebugCount = debug_zero,
     /// Lane evt657 round 5: the functions queueMicrotask() queued in the
     /// record of the microtask itself (enqueueFunctionMicrotask).
     function_microtasks: DebugCount = debug_zero,
@@ -1575,8 +1578,12 @@ pub fn endAgent(agent: *Agent) void {
         memory_limit.uninstall(isolate, &r.memory_limit, memoryLimitAgentOf);
     }
     removeAgent(isolate);
+    // What the agent still owes its embedder, twice, as a microtask may arm
+    // another: its last finalizers - the heap collected for them only while
+    // one is armed (v8_Isolate_RunLastFinalizers; GitHub #823) - and its last
+    // microtasks.
     for (0..2) |_| {
-        ffi.v8_Isolate_RequestGarbageCollection(isolate);
+        ffi.v8_Isolate_RunLastFinalizers(isolate);
         ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
         // Each window agent's queue, unless a termination is in force (V8
         // would delete it unrun - and does nothing else here).

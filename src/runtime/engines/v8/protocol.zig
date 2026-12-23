@@ -1920,6 +1920,8 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         // Lane evt657 round 5: the callbacks called by one call into V8
         // (protocol_callbacks.invokeDirect) and the native microtasks queued.
         .{ .name = "callback_one_call_invokes", .value = @intCast(protocol_agents.readPathCountsOfCurrent().callback_one_call_invokes) },
+        // Rounds 9 and 10: those of them the caller knew (callKnownFunction).
+        .{ .name = "callback_known_calls", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().callback_known_calls) },
         .{ .name = "native_microtasks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().native_microtasks) },
         // Round 6: the host's microtasks of every kind, and those V8 was given.
         .{ .name = "host_microtasks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().host_microtasks) },

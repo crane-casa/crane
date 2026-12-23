@@ -293,6 +293,27 @@ pub const CallbackFunction = struct {
     /// not look at what the function returns, so the engine may keep nothing
     /// of it and answer undefined.
     return_unread: bool = false,
+    /// For one call of a callback whose return type is `any`: the caller looks
+    /// at what the function returns only to see whether it is exactly true or
+    /// exactly false - an event handler's is (HTML "the event handler
+    /// processing algorithm" step 5) - so the engine may keep nothing of any
+    /// other value and answer undefined for it. The look is at the value's
+    /// identity: it converts nothing and runs no script. A callback of any
+    /// other return type - onbeforeunload's returns text - is converted to it
+    /// whatever this says.
+    return_boolean: bool = false,
+    /// For one call, with `realm`: CallbackInterface.script_function - the
+    /// function is a script's own, made in `realm`. Not a hint. An engine that
+    /// makes nothing of it calls the function as it calls any.
+    script_function: bool = false,
+    /// For one call: CallbackInterface.this_rooted - the caller keeps the
+    /// wrapper of a platform object `this`, which an observer's callback is
+    /// handed as its last argument too. An engine that makes nothing of it
+    /// keeps the wrapper itself, as for any.
+    this_rooted: bool = false,
+    /// `this_rooted`, for every platform object among the call's arguments
+    /// (CallbackInterface.arguments_rooted).
+    arguments_rooted: bool = false,
 
     pub fn release(self: CallbackFunction) void {
         self.function.release();

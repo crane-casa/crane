@@ -888,10 +888,12 @@ extern "C" int64_t v8_Debug_LiveWeakCallbackData() {
     return g_live_weak_callback_data.load(std::memory_order_relaxed);
 }
 
-static void freeWeakData(WeakCallbackData* data) {
-    delete data;
-    g_live_weak_callback_data.fetch_sub(1, std::memory_order_relaxed);
-}
+/// `data` lives from here on: in the process's count, and in its isolate's
+/// (IsolateData::weak_records).
+static void countWeakData(const WeakCallbackData* data);
+
+/// The end of `data`, taken out of both counts.
+static void freeWeakData(WeakCallbackData* data);
 
 /// What happens to the `Global` once its arm is released.
 ///
@@ -1032,7 +1034,7 @@ static void releaseWeakArmRaw(void* handle) {
 /// strands the first record where nothing can reach it.
 static void armWeakData(void* handle, WeakCallbackData* data) {
     releaseWeakArm(reinterpret_cast<Global<Value>*>(handle));
-    g_live_weak_callback_data.fetch_add(1, std::memory_order_relaxed);
+    countWeakData(data);
     std::lock_guard<std::mutex> guard(weakDataLock());
     armedWeakData()[handle] = data;
     // With the entry, under the lock: an entry always has its flag.
@@ -5135,8 +5137,13 @@ struct CraneFinalizerSliceStats {
     /// because the agent had passed a depth-zero safe point since their
     /// collection (`IsolateData::cleared_epoch`; lane finpile1).
     uint64_t cleared_in_callback;
+    /// Weak records alive now (IsolateData::weak_records).
+    uint64_t weak_records;
+    /// The agent's last rounds that collected the heap, a finalizer still
+    /// armed (v8_Isolate_RunLastFinalizers).
+    uint64_t last_collections;
 };
-static_assert(sizeof(CraneFinalizerSliceStats) == 11 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
+static_assert(sizeof(CraneFinalizerSliceStats) == 13 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
 
 /// The private keys of one [SameObject] attribute's edges (v8_Object_LinkSameObject),
 /// made once per isolate (GitHub #673; [ruling sop673-1]): "crane:SameObject:<attribute>",
@@ -5297,6 +5304,11 @@ struct IsolateData {
     /// (WebIDL, whatwg/webidl#1421). Set by the adapter's agent setup
     /// (v8_Isolate_SetNativeErrorInstancePredicate); null: none has.
     bool (*native_error_instance)(void* instance) = nullptr;
+    /// This isolate's weak records (WeakCallbackData) alive: armed on a
+    /// handle, or queued with their finalizer still to run. What an agent's
+    /// end collects for (v8_Isolate_RunLastFinalizers). On the isolate's
+    /// thread only, as every arm and release is.
+    size_t weak_records = 0;
     /// engine.WeakHold cells of this agent not yet disposed (v8_WeakHold_New,
     /// v8_WeakHold_Dispose; lane rejprom1): on the isolate's thread only, read
     /// by the tests (v8_Debug_LiveWeakHolds).
@@ -5788,6 +5800,25 @@ static void adoptCppHeap(IsolateData* record) {
 /// snapshot creator's).
 static IsolateData* isolateData(Isolate* isolate) {
     return isolate ? static_cast<IsolateData*>(isolate->GetData(kIsolateDataSlot)) : nullptr;
+}
+
+static void countWeakData(const WeakCallbackData* data) {
+    g_live_weak_callback_data.fetch_add(1, std::memory_order_relaxed);
+    if (IsolateData* record = isolateData(data->isolate)) record->weak_records += 1;
+}
+
+static void freeWeakData(WeakCallbackData* data) {
+    if (IsolateData* record = isolateData(data->isolate)) {
+#if CRANE_CHECK_HANDLE_FLAGS
+        if (record->weak_records == 0) {
+            fprintf(stderr, "v8_wrapper: weak record %p ends, and its isolate's count of them did not know it\n", static_cast<void*>(data));
+            abort();
+        }
+#endif
+        record->weak_records -= 1;
+    }
+    delete data;
+    g_live_weak_callback_data.fetch_sub(1, std::memory_order_relaxed);
 }
 
 /// V8's CounterLookupCallback: where the current isolate counts its global
@@ -6646,7 +6677,8 @@ static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceB
 ///     notifyMemoryPressure) - as a browser's test-only gc() finalizes
 ///     before it returns, and as V8 runs its own second pass synchronously
 ///     after a forced collection (src/handles/global-handles.cc:879-889);
-///     the agent's end is its last forced collections;
+///   * v8_Isolate_RunLastFinalizers: the agent's end, which collects only
+///     for a finalizer still armed;
 ///   * v8_Isolate_RunEveryQueuedFinalizer: the outermost binding exit after
 ///     a collection asked for inside a DOM algorithm, which collected and
 ///     ran nothing there (the Owing variants of the two above;
@@ -7039,6 +7071,7 @@ extern "C" void v8_Debug_FinalizerSlices(Isolate* isolate, CraneFinalizerSliceSt
     IsolateData* record = isolateData(isolate);
     if (!record) return;
     *out = record->finalizer_stats;
+    out->weak_records = record->weak_records;
     const uint32_t newest = record->latest_queue_epoch;
     out->latest_batch = record->queued_finalizers.countOf(newest) + record->unjudged_finalizers.countOf(newest);
     out->older_waiting = finalizersBefore(record, newest);
@@ -8671,7 +8704,7 @@ extern "C" bool v8_Isolate_QueueFinalizer(Isolate* isolate, ZigWeakCallbackFn fi
     IsolateData* record = isolateData(isolate);
     if (!record || !finalize) return false;
     WeakCallbackData* data = new WeakCallbackData{nullptr, user_data, nullptr, isolate, finalize};
-    g_live_weak_callback_data.fetch_add(1, std::memory_order_relaxed);
+    countWeakData(data);
     queueFinalizer(isolate, data);
     return true;
 }
@@ -10122,8 +10155,8 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             endHoldSlab(record);
             // Finalizers still queued run no more: the isolate is not
             // entered here and its realms are gone, so nothing of Zig's is
-            // called. An agent's end drained the queue in its last forced
-            // collections (protocol_agents.endAgent); what a test's own
+            // called. An agent's end drained the queue
+            // (v8_Isolate_RunLastFinalizers); what a test's own
             // isolate leaves is its owners' - each ends what it still holds
             // before this (WrapperCache.deinit, the registries). Only the
             // list goes: the records are freed below, the cancelled ones with
@@ -10213,6 +10246,8 @@ void v8_Isolate_Dispose(Isolate* isolate) {
                 WeakCallbackData* data = it->second;
                 if (data->isolate == isolate) {
                     it = pending.erase(it);
+                    // The isolate is gone, and its count with it.
+                    data->isolate = nullptr;
                     freeWeakData(data);
                 } else {
                     ++it;
@@ -19030,6 +19065,64 @@ void v8_Isolate_RequestGarbageCollection(Isolate* isolate) {
     runQueuedFinalizers(isolate);
 }
 
+/// Debug builds: `isolate`, whose count of weak records is 0, is collected all
+/// the same, and the collection finds nothing to finalize. What it found would
+/// be armed where the count does not see it, and an optimized build's agent
+/// would end with its finalizer never run: a bug in this file, so it stops
+/// here.
+static void checkNothingToFinalize(Isolate* isolate, IsolateData* record) {
+#if CRANE_CHECK_HANDLE_FLAGS
+    {
+        CollectingScope collecting(isolate);
+        collectRequested(isolate);
+    }
+    if (record->weak_records != 0 || finalizersWait(record)) {
+        fprintf(stderr, "v8_wrapper: isolate %p had no weak record, and its last collection found something to finalize (%zu record(s))\n",
+                static_cast<void*>(isolate), record->weak_records);
+        abort();
+    }
+#else
+    (void)isolate; (void)record;
+#endif
+}
+
+/// One of an agent's last rounds (protocol_agents.endAgent): every finalizer
+/// `isolate` owes runs now, while its engine is whole - and its heap is
+/// collected for that only while one is still armed.
+///
+/// A collection there is for nothing else. What is V8's goes with the isolate,
+/// collected or not: its heap, the stores of its strings and buffers, and its
+/// C++ heap, which runs each object's destructor as it ends (15.7.112.43
+/// src/heap/heap.cc Heap::TearDown; heap/cppgc-js/cpp-heap.cc ~CppHeap:
+/// "Gracefully terminate the C++ heap invoking destructors"). What a finalizer
+/// lets go is Crane's own, and only the collector finds its object dead. So
+/// an agent whose realms' ends released every arm has nothing to collect for,
+/// and a request is two full collections at the least
+/// (Heap::CollectAllAvailableGarbage): of a worker that answered one message
+/// and was terminated the end's four were a third of the instructions
+/// (GitHub #823).
+///
+/// No browser marks a heap that ends to find what to finalize, but Gecko.
+/// Blink's worker disposes the isolate, whose C++ heap's end runs every
+/// finalizer (core/workers/worker_backing_thread.cc ShutdownOnBackingThread);
+/// JavaScriptCore visits each cell that has a destructor, with no marking
+/// (heap/Heap.cpp lastChanceToFinalize: "Run all pending finalizers now
+/// because we won't get another chance"); Gecko collects once
+/// (js/src/vm/Runtime.cpp destroyRuntime, JS::GCOptions::Shutdown). Crane's
+/// finalizers are on weak handles, whose owners may still name what is
+/// finalized while its object lives, so an armed one keeps the collector's
+/// answer.
+void v8_Isolate_RunLastFinalizers(Isolate* isolate) {
+    if (!isolate) return;
+    if (IsolateData* record = isolateData(isolate)) {
+        // What an earlier collection queued: no collection's to find.
+        runQueuedFinalizers(isolate);
+        if (record->weak_records == 0) return checkNothingToFinalize(isolate, record);
+        record->finalizer_stats.last_collections += 1;
+    }
+    v8_Isolate_RequestGarbageCollection(isolate);
+}
+
 /// The same collection, asked for while a DOM algorithm is on the agent's
 /// stack (engine.requestGarbageCollection: TestUtils.gc() is itself a
 /// binding entry, and a getter a binding's conversion ran may call it): NO
@@ -21774,13 +21867,28 @@ struct HostObjectSteps {
 };
 // ---- end lane: serializable ----
 
-/// What a structured serialization needs to know beyond the value - HTML's
-/// forStorage, and the current realm's agent cluster (the host's
-/// engine.HostHooks.agentClusterOf; 0 when the host keeps none).
-struct StructuredSerializeOptions {
-    bool for_storage;
+/// What a realm says of its memory's sharing: its agent cluster (the host's
+/// engine.HostHooks.agentClusterOf; 0 when the host keeps none), and whether
+/// its settings object has the cross-origin isolated capability.
+struct RealmSharing {
     uint64_t agent_cluster;
     bool cross_origin_isolated;
+};
+
+/// Who answers it, when a value of the message is a SharedArrayBuffer or a
+/// WebAssembly.Module: nothing else of a message asks, and the host works its
+/// answer out from the realm's origin (GitHub #851). `ask` runs no script -
+/// V8 reads a message with script disallowed. A null one: nothing is known.
+struct RealmSharingAsk {
+    void (*ask)(const void* data, RealmSharing* sharing);
+    const void* data;
+};
+
+/// What a structured serialization needs to know beyond the value: HTML's
+/// forStorage, and what the current realm shares.
+struct StructuredSerializeOptions {
+    bool for_storage;
+    RealmSharingAsk sharing;
 };
 
 } // extern "C"
@@ -21854,6 +21962,25 @@ struct CraneSharedMemory {
     uint64_t agent_cluster;
     std::vector<std::shared_ptr<BackingStore>> stores;
     explicit CraneSharedMemory(uint64_t cluster) : agent_cluster(cluster) {}
+};
+
+/// A RealmSharingAsk's answer, asked for by the first value that needs it and
+/// kept for the rest of the message's.
+class AskedSharing {
+ public:
+    explicit AskedSharing(const RealmSharingAsk* ask) : ask_(ask && ask->ask ? *ask : RealmSharingAsk{nullptr, nullptr}) {}
+
+    const RealmSharing& get() {
+        if (ask_.ask) {
+            ask_.ask(ask_.data, &sharing_);
+            ask_.ask = nullptr;
+        }
+        return sharing_;
+    }
+
+ private:
+    RealmSharingAsk ask_;
+    RealmSharing sharing_{0, false};
 };
 
 /// What travels in the envelope.
@@ -21959,13 +22086,8 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
  public:
     explicit DataCloneErrorDelegate(Isolate* isolate, const HostObjectSteps* host = nullptr,
                                     const StructuredSerializeOptions* options = nullptr, bool carries_shared_memory = false)
-        : isolate_(isolate), host_(host) {
-        if (options) {
-            for_storage_ = options->for_storage;
-            attachments_.agent_cluster = options->agent_cluster;
-            shared_allowed_ = carries_shared_memory && options->cross_origin_isolated;
-        }
-    }
+        : isolate_(isolate), host_(host), for_storage_(options && options->for_storage),
+          carries_shared_memory_(carries_shared_memory), sharing_(options ? &options->sharing : nullptr) {}
 
     /// What the serialization put in its envelope: its modules' bytes.
     const SerializationAttachments& attachments() const { return attachments_; }
@@ -22044,11 +22166,11 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
         // HTML StructuredSerializeInternal: reject storage and non-isolated
         // settings before retaining any shared memory. An unknown cluster is
         // not sufficient authority to send it to another agent.
-        if (for_storage_ || !shared_allowed_ || attachments_.agent_cluster == 0) {
+        if (for_storage_ || !carries_shared_memory_ || !sharing_.get().cross_origin_isolated || sharing_.get().agent_cluster == 0) {
             ThrowDataCloneError(String::NewFromUtf8Literal(isolate, "A SharedArrayBuffer could not be cloned."));
             return Nothing<uint32_t>();
         }
-        if (!shared_memory_) shared_memory_ = std::make_unique<CraneSharedMemory>(attachments_.agent_cluster);
+        if (!shared_memory_) shared_memory_ = std::make_unique<CraneSharedMemory>(sharing_.get().agent_cluster);
         const uint32_t id = static_cast<uint32_t>(shared_memory_->stores.size());
         shared_memory_->stores.push_back(shared_array_buffer->GetBackingStore());
         return Just(id);
@@ -22062,7 +22184,8 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
     ///   2. serialized.[[Bytes]]: the sub-serialization of value.[[Bytes]] -
     ///      its wire bytes, in the envelope.
     ///   3. serialized.[[AgentCluster]]: the current realm's agent cluster -
-    ///      the envelope's, one for the whole serialization.
+    ///      the envelope's, one for the whole serialization. (An envelope with
+    ///      no module names none: only a module's reader looks at it.)
     /// V8 writes the module as this transfer id, the bytes' index.
     Maybe<uint32_t> GetWasmModuleTransferId(Isolate* isolate, Local<WasmModuleObject> module) override {
         // 1.
@@ -22073,6 +22196,7 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
         // 2.
         std::span<const uint8_t> bytes = module->GetCompiledModule().GetWireBytesRef();
         attachments_.wasm_modules.emplace_back(bytes.data(), bytes.data() + bytes.size());
+        attachments_.agent_cluster = sharing_.get().agent_cluster;
         return Just(static_cast<uint32_t>(attachments_.wasm_modules.size() - 1));
     }
 
@@ -22080,8 +22204,9 @@ class DataCloneErrorDelegate final : public ValueSerializer::Delegate {
     Isolate* isolate_;
     const HostObjectSteps* host_;
     ValueSerializer* serializer_ = nullptr;
-    bool for_storage_ = false;
-    bool shared_allowed_ = false;
+    bool for_storage_;
+    bool carries_shared_memory_;
+    AskedSharing sharing_;
     std::unique_ptr<CraneSharedMemory> shared_memory_;
     SerializationAttachments attachments_;
 };
@@ -22128,10 +22253,8 @@ static void throwDeserializationError(Isolate* isolate, Local<String> message) {
 class HostObjectDeserializerDelegate final : public ValueDeserializer::Delegate {
  public:
     explicit HostObjectDeserializerDelegate(const HostObjectSteps* host, const SerializationAttachments* attachments = nullptr,
-                                            uint64_t agent_cluster = 0, const CraneSharedMemory* shared_memory = nullptr,
-                                            bool cross_origin_isolated = false)
-        : host_(host), attachments_(attachments), agent_cluster_(agent_cluster),
-          shared_memory_(shared_memory), cross_origin_isolated_(cross_origin_isolated) {}
+                                            const RealmSharingAsk* sharing = nullptr, const CraneSharedMemory* shared_memory = nullptr)
+        : host_(host), attachments_(attachments), sharing_(sharing), shared_memory_(shared_memory) {}
     void SetDeserializer(ValueDeserializer* deserializer) { deserializer_ = deserializer; }
 
     /// WebAssembly Web API section 3, a Module's deserialization steps, in
@@ -22153,7 +22276,8 @@ class HostObjectDeserializerDelegate final : public ValueDeserializer::Delegate 
             return MaybeLocal<WasmModuleObject>();
         }
         // 3.
-        if (attachments_->agent_cluster != 0 && agent_cluster_ != 0 && attachments_->agent_cluster != agent_cluster_) {
+        const uint64_t agent_cluster = attachments_->agent_cluster != 0 ? sharing_.get().agent_cluster : 0;
+        if (agent_cluster != 0 && attachments_->agent_cluster != agent_cluster) {
             throwDeserializationError(isolate, String::NewFromUtf8Literal(isolate, "DataCloneError: a WebAssembly.Module cannot be received in another agent cluster."));
             return MaybeLocal<WasmModuleObject>();
         }
@@ -22170,8 +22294,8 @@ class HostObjectDeserializerDelegate final : public ValueDeserializer::Delegate 
     MaybeLocal<SharedArrayBuffer> GetSharedArrayBufferFromId(Isolate* isolate, uint32_t id) override {
         // HTML StructuredDeserialize: target settings must permit sharing and
         // [[AgentCluster]] must match, before creating a receiver-side object.
-        if (!cross_origin_isolated_ || !shared_memory_ ||
-            shared_memory_->agent_cluster != agent_cluster_ || id >= shared_memory_->stores.size()) {
+        if (!shared_memory_ || !sharing_.get().cross_origin_isolated ||
+            shared_memory_->agent_cluster != sharing_.get().agent_cluster || id >= shared_memory_->stores.size()) {
             throwDeserializationError(isolate, String::NewFromUtf8Literal(isolate, "DataCloneError: shared memory is not available in this agent cluster."));
             return {};
         }
@@ -22204,9 +22328,8 @@ class HostObjectDeserializerDelegate final : public ValueDeserializer::Delegate 
  private:
     const HostObjectSteps* host_;
     const SerializationAttachments* attachments_;
-    uint64_t agent_cluster_;
+    AskedSharing sharing_;
     const CraneSharedMemory* shared_memory_;
-    bool cross_origin_isolated_;
     ValueDeserializer* deserializer_ = nullptr;
 };
 
@@ -22459,7 +22582,8 @@ uint8_t* v8_Value_SerializeWithTransfer_CrossIsolate(
 /// none, every platform object throws DataCloneError.
 ///
 /// `options`: forStorage (a WebAssembly.Module then throws DataCloneError),
-/// and the current realm's agent cluster, which a module's record keeps.
+/// and who says the current realm's agent cluster, which a module's record
+/// keeps.
 uint8_t* v8_Value_StructuredSerializeWithTransfer(
     Global<Value>* value,
     Global<Value>** transfer_list,
@@ -22513,8 +22637,10 @@ size_t v8_test_SharedMemory_RefCount(const CraneSharedMemory* memory) {
 /// @param host - nullable: how a platform object is deserialized (its
 ///               interface's deserialization steps, through the host's
 ///               `read`); with none, a serialized platform object fails
-/// @param agent_cluster - the target realm's agent cluster (0: none known),
-///               which a WebAssembly.Module's record must name
+/// @param sharing - nullable: who says the target realm's agent cluster,
+///               which a WebAssembly.Module's record and a shared buffer's
+///               must name, and whether the realm may share memory; asked
+///               when the message holds one
 /// @return Global<Value>* to the deserialized value in current isolate
 static Global<Value>* deserializeWithSharedMemory(
     const uint8_t* serialized_data,
@@ -22523,9 +22649,8 @@ static Global<Value>* deserializeWithSharedMemory(
     size_t arraybuffer_count,
     int* error_code,
     const HostObjectSteps* host,
-    uint64_t agent_cluster,
-    const CraneSharedMemory* shared_memory,
-    bool cross_origin_isolated
+    const RealmSharingAsk* sharing,
+    const CraneSharedMemory* shared_memory
 ) {
     if (error_code) *error_code = 0;
 
@@ -22559,7 +22684,7 @@ static Global<Value>* deserializeWithSharedMemory(
     }
 
     // Create ValueDeserializer
-    HostObjectDeserializerDelegate delegate(host, &attachments, agent_cluster, shared_memory, cross_origin_isolated);
+    HostObjectDeserializerDelegate delegate(host, &attachments, sharing, shared_memory);
     ValueDeserializer deserializer(isolate, payload, payload_size, &delegate);
     delegate.SetDeserializer(&deserializer);
 
@@ -22613,16 +22738,15 @@ static Global<Value>* deserializeWithSharedMemory(
 
 Global<Value>* v8_Value_DeserializeWithTransfer_CrossIsolate(
     const uint8_t* bytes, size_t size, const ArrayBufferTransferData* buffers,
-    size_t count, int* error_code, const HostObjectSteps* host, uint64_t cluster) {
-    return deserializeWithSharedMemory(bytes, size, buffers, count, error_code, host, cluster, nullptr, false);
+    size_t count, int* error_code, const HostObjectSteps* host) {
+    return deserializeWithSharedMemory(bytes, size, buffers, count, error_code, host, nullptr, nullptr);
 }
 
 Global<Value>* v8_Value_DeserializeWithSharedMemory(
     const uint8_t* bytes, size_t size, const ArrayBufferTransferData* buffers,
-    size_t count, int* error_code, const HostObjectSteps* host, uint64_t cluster,
-    const CraneSharedMemory* shared_memory, bool cross_origin_isolated) {
-    return deserializeWithSharedMemory(bytes, size, buffers, count, error_code, host, cluster,
-                                       shared_memory, cross_origin_isolated);
+    size_t count, int* error_code, const HostObjectSteps* host, const RealmSharingAsk* sharing,
+    const CraneSharedMemory* shared_memory) {
+    return deserializeWithSharedMemory(bytes, size, buffers, count, error_code, host, sharing, shared_memory);
 }
 
 // ---- lane: serializable ----
@@ -24272,7 +24396,8 @@ struct CraneCallbackCall {
     /// never an operation): `value` is a promise of the callback's realm,
     /// resolved with an object the call returned or rejected with what it
     /// threw, and null for a result that is no object (promiseOfCompletion);
-    /// status 0 for all three.
+    /// status 0 for all three. 3: nothing there, and `returned` says whether
+    /// the result is exactly true or false (exactBoolean).
     int32_t want_result;
     /// 0 a normal return (`value` as want_result says), 1 thrown
     /// (`value` and `site`, which may be null), 2 ended by the host's abort,
@@ -24303,7 +24428,16 @@ struct CraneCallbackCall {
     int32_t sequence_at;
     int32_t sequence_len;
     Global<Value>* const* sequence;
+    /// Out, for a normal return with want_result 3.
+    int32_t returned;
 };
+
+/// What an event handler's caller looks at of its return value (HTML "the
+/// event handler processing algorithm" step 5): 1 for true, 2 for false, 0 for
+/// any other value.
+static inline int32_t exactBoolean(Local<Value> value) {
+    return value->IsTrue() ? 1 : value->IsFalse() ? 2 : 0;
+}
 
 /// Enter `context` unless `skip` - it is the entered and the current context
 /// already - and leave it at the end of the scope (v8_Callback_Call).
@@ -24484,6 +24618,7 @@ static void callbackCallIn(CraneCallbackCall* call, Local<Context> context, Loca
             call->status = 0;
             completion = result.ToLocalChecked();
             if (call->want_result == 1 && !completion->IsUndefined()) call->value = trackHandle(new Global<Value>(isolate, completion));
+            if (call->want_result == 3) call->returned = exactBoolean(completion);
         }
     }
     // HTML "clean up after running script", in the callback's realm with the
@@ -24565,6 +24700,7 @@ static void scriptFunctionCallIn(CraneCallbackCall* call, Local<Context> context
             call->status = 0;
             completion = result.ToLocalChecked();
             if (call->want_result == 1 && !completion->IsUndefined()) call->value = trackHandle(new Global<Value>(isolate, completion));
+            if (call->want_result == 3) call->returned = exactBoolean(completion);
         } else if (try_catch.HasCaught() && try_catch.CanContinue() && call->want_result == 2) {
             call->status = 0;
             completion = try_catch.Exception();
@@ -24612,10 +24748,10 @@ void v8_Callback_CallScriptFunction(CraneCallbackCall* call) {
 }
 
 /// v8_Callback_CallKnownFunction's call: a script function, `this` and the one
-/// argument, each a handle the caller keeps, and the function's realm. What a
-/// CraneCallbackCall says beside these says nothing there: twenty-two fields,
-/// written and read for every listener of a dispatch, where seven are enough
-/// (lane evt657 round 9, GitHub #657).
+/// argument (null: none), each a handle the caller keeps, and the function's
+/// realm. What a CraneCallbackCall says beside these says nothing there:
+/// twenty-two fields, written and read for every listener of a dispatch, where
+/// seven are enough (lane evt657 round 9, GitHub #657).
 struct CraneKnownCall {
     Isolate* isolate;
     Global<Value>* function;
@@ -24628,42 +24764,105 @@ struct CraneKnownCall {
     V8ErrorInfo* site;
     /// Out: 1 when `context` was the entered and the current one already.
     int32_t context_was_entered;
+    /// Out, written for status 0 by v8_Callback_CallKnownHandler alone: what
+    /// the function returned (exactBoolean).
+    int32_t returned;
 };
+
+/// An observer's known call (v8_Callback_CallKnownObserver): `call`, and before
+/// its argument a sequence of platform objects, whose Array the call makes once
+/// the function's realm is entered. Kept apart from CraneKnownCall, which a
+/// listener's call writes and reads for every listener of a dispatch.
+struct CraneKnownObserverCall {
+    CraneKnownCall call;
+    int32_t sequence_len;
+    /// The wrapper of the sequence's object at `index`, BORROWED until the
+    /// next thing that allocates; null ends the call.
+    Global<Value>* (*wrap)(void* data, int32_t index);
+    /// Long Animation Frames 4.1, once nothing can fail before the call; null
+    /// when the host records nothing.
+    void (*record)(void* data);
+    void* data;
+};
+
+/// The known call's sequence argument, its function's realm entered: WebIDL
+/// 3.2.27, "a new Array object created as if by the expression []" with each
+/// value an element of its own, made of them at once (sequenceArgument). Each
+/// wrapper is this scope's local before the next one is made, which may
+/// collect. Empty when one could not be made.
+static MaybeLocal<Value> knownSequence(CraneKnownObserverCall* call) {
+    Isolate* isolate = call->call.isolate;
+    EscapableHandleScope scope(isolate);
+    const int32_t count = call->sequence_len;
+    constexpr int32_t few = 4;
+    Local<Value> in_place[few];
+    std::vector<Local<Value>> many;
+    Local<Value>* elements = in_place;
+    if (count > few) {
+        many.resize(static_cast<size_t>(count));
+        elements = many.data();
+    }
+    for (int32_t i = 0; i < count; i++) {
+        Global<Value>* wrapper = call->wrap(call->data, i);
+        if (!wrapper || wrapper->IsEmpty()) return MaybeLocal<Value>();
+        elements[i] = wrapper->Get(isolate);
+    }
+    return scope.Escape(Array::New(isolate, elements, static_cast<size_t>(count)).As<Value>());
+}
 
 /// v8_Callback_CallScriptFunction for the call most listeners get: made below
 /// other script, so with no clean up after it and no backup incumbent anyone
 /// could see (protocol_callbacks.callKnownFunction), for a callback that
-/// returns nothing. Its steps are that function's, in its order. The answer is
+/// returns nothing, or an event handler (`handler`, a constant: what it
+/// returned is looked at). Its steps are that function's, in its order. The answer is
 /// its status: 0 a normal return, 1 thrown, 2 ended by the host's abort, -1
 /// nothing ran (a handle a collection emptied).
-int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) {
+///
+/// `observer` is `call`'s, for a call with a sequence argument, and a constant
+/// null for one without, in which nothing is left of it.
+__attribute__((always_inline)) static inline int32_t callKnown(CraneKnownCall* call, CraneKnownObserverCall* observer, bool handler) {
     Isolate* isolate = call->isolate;
     if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
     HandleScope handle_scope(isolate);
     // Every handle read before anything runs.
     Local<Function> function = call->function->Get(isolate).As<Function>();
     Local<Value> receiver = call->receiver->Get(isolate);
-    Local<Value> argument = call->argument->Get(isolate);
+    Local<Value> argv[2];
+    int argc = observer ? 1 : 0;
+    if (call->argument) argv[argc++] = call->argument->Get(isolate);
     Local<Context> context = call->context->Get(isolate);
     const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
     call->context_was_entered = already ? 1 : 0;
     MaybeContextScope context_scope(context, already);
+    if (observer) {
+        if (!knownSequence(observer).ToLocal(&argv[0])) return -1;
+        if (observer->record) observer->record(observer->data);
+    }
     TryCatch try_catch(isolate);
     MaybeLocal<Value> result;
     const IsolateData* record = isolateData(isolate);
     if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
         // As scriptFunctionCallIn: a scope is open further out on this stack.
-        result = function->Call(isolate, context, receiver, 1, &argument);
+        result = function->Call(isolate, context, receiver, argc, argv);
     } else {
         SuppressHostMicrotasks hold_call_depth(isolate);
-        result = function->Call(isolate, context, receiver, 1, &argument);
+        result = function->Call(isolate, context, receiver, argc, argv);
     }
-    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) return 0;
+    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) {
+        if (handler) call->returned = exactBoolean(result.ToLocalChecked());
+        return 0;
+    }
     if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
     call->thrown = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
     call->site = errorInfoAtThrowSite(isolate, context, try_catch);
     return 1;
 }
+
+int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) { return callKnown(call, nullptr, false); }
+
+int32_t v8_Callback_CallKnownHandler(CraneKnownCall* call) { return callKnown(call, nullptr, true); }
+
+int32_t v8_Callback_CallKnownObserver(CraneKnownObserverCall* observer) { return callKnown(&observer->call, observer, false); }
 
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site
 /// (`errorInfoAtThrowSite`). Returns true iff `body` threw a catchable

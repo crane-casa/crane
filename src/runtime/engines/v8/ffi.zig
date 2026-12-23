@@ -1415,6 +1415,12 @@ pub extern fn v8_Isolate_RequestGarbageCollection(isolate: *Isolate) void;
 /// oweRequestedCollection; `v8_Isolate_RunEveryQueuedFinalizer`). On the
 /// isolate's thread.
 pub extern fn v8_Isolate_RequestGarbageCollectionOwing(isolate: *Isolate) void;
+/// An agent's last finalizers: those queued run now, and the heap is collected
+/// - as v8_Isolate_RequestGarbageCollection collects it - only while one is
+/// still armed. A Debug build collects with none armed too, and stops the
+/// process where that finds a finalizer. For the agent's end
+/// (protocol_agents.endAgent), on the isolate's thread, the isolate entered.
+pub extern fn v8_Isolate_RunLastFinalizers(isolate: *Isolate) void;
 
 // Context management
 pub extern fn v8_Context_New(isolate: *Isolate) ?*Context;
@@ -1651,7 +1657,8 @@ pub extern fn v8_Value_SerializeWithTransfer_CrossIsolate(
 /// object throws DataCloneError.
 ///
 /// `options`: forStorage (a WebAssembly.Module then throws DataCloneError),
-/// and the current realm's agent cluster, which a module's record keeps.
+/// and who says the current realm's agent cluster, which a module's record
+/// keeps.
 pub extern fn v8_Value_StructuredSerializeWithTransfer(
     value: *Value,
     transfer_list: [*]*Value,
@@ -1663,13 +1670,28 @@ pub extern fn v8_Value_StructuredSerializeWithTransfer(
     options: *const StructuredSerializeOptions,
 ) ?[*]u8;
 
+/// What a realm says of its memory's sharing: its agent cluster (the host's
+/// HostHooks.agentClusterOf; 0 when the host keeps none), and whether its
+/// settings object has the cross-origin isolated capability.
+pub const RealmSharing = extern struct {
+    agent_cluster: u64,
+    cross_origin_isolated: bool,
+};
+
+/// Who answers it, called when a value of the message is a SharedArrayBuffer
+/// or a WebAssembly.Module - once a message at the most, and not at all for
+/// any other (GitHub #851). `ask` runs no script. `data` is BORROWED for the
+/// call the options are given to. None: nothing is known.
+pub const RealmSharingAsk = extern struct {
+    ask: ?*const fn (data: ?*const anyopaque, sharing: *RealmSharing) callconv(.c) void = null,
+    data: ?*const anyopaque = null,
+};
+
 /// What a structured serialization needs beyond the value: HTML's
-/// forStorage, and the current realm's agent cluster (the host's
-/// HostHooks.agentClusterOf; 0 when the host keeps none).
+/// forStorage, and what the current realm shares.
 pub const StructuredSerializeOptions = extern struct {
     for_storage: bool,
-    agent_cluster: u64,
-    cross_origin_isolated: bool = false,
+    sharing: RealmSharingAsk = .{},
 };
 
 /// Adapter-owned shared_ptr<BackingStore> sidecar. Never a V8 handle.
@@ -1693,7 +1715,8 @@ pub extern fn v8_Value_StructuredSerializeWithSharedMemory(
 ) ?[*]u8;
 
 /// The sidecar is BORROWED for deserialization; the resulting objects take
-/// their own backing-store references. Target isolation and cluster are checked.
+/// their own backing-store references. Target isolation and cluster are
+/// checked, as `sharing` says them.
 pub extern fn v8_Value_DeserializeWithSharedMemory(
     serialized_data: [*]const u8,
     serialized_size: usize,
@@ -1701,9 +1724,8 @@ pub extern fn v8_Value_DeserializeWithSharedMemory(
     arraybuffer_count: usize,
     error_code: *c_int,
     host: ?*const HostObjectSteps,
-    agent_cluster: u64,
+    sharing: *const RealmSharingAsk,
     shared_memory: ?*const SharedMemory,
-    cross_origin_isolated: bool,
 ) ?*Value;
 
 /// Deserialize V8 structured clone data with ArrayBuffer transfer.
@@ -1717,8 +1739,8 @@ pub extern fn v8_Value_DeserializeWithSharedMemory(
 ///   host: nullable - how a platform object is deserialized (its interface's
 ///         deserialization steps, HostObjectSteps.read); with none, a
 ///         serialized platform object fails
-///   agent_cluster: the target realm's agent cluster (0: none known), which a
-///         WebAssembly.Module's record must name
+/// Nothing is asked of the target realm's agent cluster: a stored record holds
+/// no module and no shared memory.
 /// Returns: Global<Value>* to the deserialized value in current isolate
 pub extern fn v8_Value_DeserializeWithTransfer_CrossIsolate(
     serialized_data: [*]const u8,
@@ -1727,7 +1749,6 @@ pub extern fn v8_Value_DeserializeWithTransfer_CrossIsolate(
     arraybuffer_count: usize,
     error_code: *c_int,
     host: ?*const HostObjectSteps,
-    agent_cluster: u64,
 ) ?*Value;
 
 /// Free serialized buffer from v8_Value_SerializeWithTransfer_CrossIsolate
@@ -3698,7 +3719,7 @@ pub extern fn v8_Global_SetWeak(
 /// DOM-algorithm depth zero (`v8_Isolate_RunQueuedFinalizers`) - where it
 /// may do any engine work, in the order V8's first pass found the objects
 /// dead. Disposing the handle before then cancels `finalize`; an agent's end
-/// runs what is queued in its last forced collections, and v8_Isolate_Dispose
+/// runs what is queued or armed (v8_Isolate_RunLastFinalizers), and v8_Isolate_Dispose
 /// drops the rest uncalled (v8_wrapper.cpp `runQueuedFinalizers`, "Why the
 /// first pass queues").
 pub extern fn v8_Global_SetWeakFinalizer(
@@ -3783,10 +3804,16 @@ pub const FinalizerSliceStats = extern struct {
     /// collection (v8_wrapper.cpp `IsolateData::cleared_epoch`; lane
     /// finpile1).
     cleared_in_callback: u64,
+    /// Weak records alive now: armed on a handle, or queued with their
+    /// finalizer still to run (v8_wrapper.cpp `IsolateData::weak_records`).
+    weak_records: u64,
+    /// The agent's last rounds that collected its heap, a finalizer still
+    /// armed (`v8_Isolate_RunLastFinalizers`).
+    last_collections: u64,
 };
 
 comptime {
-    std.debug.assert(@sizeOf(FinalizerSliceStats) == 11 * @sizeOf(u64));
+    std.debug.assert(@sizeOf(FinalizerSliceStats) == 13 * @sizeOf(u64));
 }
 
 /// `isolate`'s FinalizerSliceStats now; all 0 for an isolate with no record.
@@ -5051,6 +5078,8 @@ pub extern fn v8_Callback_RealmId(isolate: *Isolate, value: *Value, is_function:
 /// for a revoked proxy on the way. `isolate` must be current.
 pub extern fn v8_Value_FunctionRealmId(isolate: *Isolate, value: *Value, revoked_proxy: *bool) usize;
 pub extern fn v8_Value_IsScriptFunction(isolate: *Isolate, value: *Value) bool;
+/// Whether a value is exactly true, or exactly false.
+pub const ExactBoolean = enum(i32) { other = 0, true = 1, false = 2 };
 /// v8_wrapper.cpp's CraneCallbackCall: the same fields, in its order.
 pub const CallbackCall = extern struct {
     isolate: *Isolate,
@@ -5067,7 +5096,8 @@ pub const CallbackCall = extern struct {
     /// 0: a normal return leaves nothing in `value`; 1: its Global; 2: a
     /// promise of the callback's realm, resolved with an object result or
     /// rejected with what was thrown, and null for a result that is no object
-    /// (status 0 for each).
+    /// (status 0 for each); 3: nothing there, and `returned` says whether it
+    /// is exactly true or false.
     want_result: i32 = 0,
     status: i32 = -1,
     value: ?*Value = null,
@@ -5093,6 +5123,7 @@ pub const CallbackCall = extern struct {
     sequence_at: i32 = -1,
     sequence_len: i32 = 0,
     sequence: ?[*]const *Value = null,
+    returned: ExactBoolean = .other,
 };
 /// WebIDL 3.11 / 3.12 steps 7-12 in one call (v8_wrapper.cpp): the callback's
 /// realm entered (unless it is the entered and current one already),
@@ -5113,16 +5144,34 @@ pub const KnownCall = extern struct {
     function: *Value,
     context: *Context,
     receiver: *Value,
-    argument: *Value,
+    /// Null for a call with none.
+    argument: ?*Value,
     /// Written for status 1 alone: OWNED, and where it was thrown.
     thrown: ?*Value = null,
     site: ?*V8ErrorInfo = null,
     context_was_entered: i32 = 0,
+    /// Written for status 0 by `v8_Callback_CallKnownHandler` alone: what the
+    /// function returned.
+    returned: ExactBoolean = .other,
 };
-/// `v8_Callback_CallScriptFunction` below other script, with one argument and
-/// a callback that returns nothing: 0 a normal return, 1 thrown, 2 ended by
-/// the host's abort, -1 nothing ran.
+/// `v8_Callback_CallKnownObserver`'s call: a sequence argument before
+/// `call`'s. `wrap(data, i)` answers the wrapper of its value at `i`, BORROWED
+/// until the next thing that allocates on V8's heap, and null ends the call
+/// with -1; then `record(data)` runs, if given. Both with the context entered.
+pub const KnownObserverCall = extern struct {
+    call: KnownCall,
+    sequence_len: i32,
+    wrap: *const fn (data: ?*anyopaque, index: i32) callconv(.c) ?*Value,
+    record: ?*const fn (data: ?*anyopaque) callconv(.c) void,
+    data: ?*anyopaque,
+};
+/// `v8_Callback_CallScriptFunction` below other script or in a microtask
+/// checkpoint, with these arguments and a callback that returns nothing: 0 a
+/// normal return, 1 thrown, 2 ended by the host's abort, -1 nothing ran.
 pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
+/// The same for an event handler: `returned` says what its caller looks at.
+pub extern fn v8_Callback_CallKnownHandler(call: *KnownCall) i32;
+pub extern fn v8_Callback_CallKnownObserver(call: *KnownObserverCall) i32;
 
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,

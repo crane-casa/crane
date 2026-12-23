@@ -440,6 +440,12 @@ fn postMessageSteps(source: *runtime.Instance, message: runtime.JSValue, transfe
     // else this realm's own, as before.
     const allocator = if (end) |e| e.channel.allocator else source.ctx.allocator;
 
+    // A primitive with nothing to transfer: its serialization is itself, and
+    // cannot fail (PortMessage.Primitive). Then steps 6 and 7.
+    if (transfer.len == 0) if (try PortMessage.ofPrimitive(allocator, message)) |posted| {
+        return if (has_target) end.?.post(posted) else posted.destroy();
+    };
+
     // Steps 2 and 5: StructuredSerializeWithTransfer(message, transfer) -
     // which throws a DataCloneError when transfer contains sourcePort
     // (`transferableFrom`) - and, step 5.5, the transfer steps of every
@@ -593,6 +599,13 @@ fn deliver(port: *runtime.Instance, message: *PortMessage) void {
     // error the stream' - Chrome, Firefox and Safari pass it).
     if (workerClosing(port)) return;
 
+    // A primitive's record is its value (StructuredDeserialize step 3),
+    // whichever realm reads it.
+    if (message.primitiveValue()) |value| {
+        if (native) |receiver| return receiver.message(receiver.ctx, value);
+        return fire(port, "message", value, &.{});
+    }
+
     // 7.3-7.4: StructuredDeserializeWithTransfer(serializeWithTransferResult,
     // targetRealm). The transferred objects first (their transfer-receiving
     // steps, step 3): made in targetRealm from their data holders - a port
@@ -606,7 +619,7 @@ fn deliver(port: *runtime.Instance, message: *PortMessage) void {
     var received = dom.transferables.receiveAll(ctx, holders, allocator) catch {
         if (workerClosing(port)) return;
         if (native) |receiver| return receiver.message_error(receiver.ctx);
-        fire(port, "messageerror", runtime.JSValue.jsUndefined, &.{});
+        fire(port, "messageerror", runtime.JSValue.jsNull, &.{});
         return;
     };
     defer received.deinit();
@@ -615,7 +628,7 @@ fn deliver(port: *runtime.Instance, message: *PortMessage) void {
         // aborted, and the deserialization with it.
         if (workerClosing(port)) return;
         if (native) |receiver| return receiver.message_error(receiver.ctx);
-        fire(port, "messageerror", runtime.JSValue.jsUndefined, &.{});
+        fire(port, "messageerror", runtime.JSValue.jsNull, &.{});
         return;
     };
     defer clone.release();
@@ -630,17 +643,16 @@ fn deliver(port: *runtime.Instance, message: *PortMessage) void {
 
 /// Fire a MessageEvent named `event_type` at `port`. `data` is borrowed: the
 /// event keeps its own.
+///
+/// The event is made as the user agent makes one, its attributes initialized
+/// to what is given here. Its constructor converts a dictionary, in which an
+/// undefined `data` is the member's default, null; a posted undefined stays
+/// undefined (step 7.7; Window.fireMessageEvent).
 fn fire(port: *runtime.Instance, event_type: []const u8, data: runtime.JSValue, ports: []const *runtime.Instance) void {
-    const init_dict = dictionaries.MessageEventInit{
-        .base = .{},
-        .data = data,
-        .ports = ports,
-    };
-    const event = interfaces.MessageEvent.call_constructor(
-        port.ctx,
-        runtime.DOMString.initInterned(event_type),
-        webidl.Opt(dictionaries.MessageEventInit).passed(init_dict),
-    ) catch return;
+    const event = interfaces.MessageEvent.initWith(port.ctx.allocator, port.ctx, .{
+        .message_type = runtime.DOMString.initInterned(event_type),
+        .message_init = dictionaries.MessageEventInit{ .base = .{}, .data = data, .ports = ports },
+    }) catch return;
     const generation = runtime.SlabAllocator.generationOf(event);
     // Fired by the user agent: trusted (DOM 2.10).
     _ = dom.fire_event.dispatchTrusted(port, event) catch {};
