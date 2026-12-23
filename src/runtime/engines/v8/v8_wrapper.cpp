@@ -9336,6 +9336,14 @@ extern "C" uint64_t v8_test_NodeWrappers_TryResetRootCalls(Isolate* isolate) {
     return record && record->roots_handler ? record->roots_handler->tryResetRootCalls() : 0;
 }
 
+/// tests/v8: what the handler answers V8 when it is asked from a thread of
+/// V8's whether a dropped wrapper may go there (TryResetRoot). From any thread.
+extern "C" bool v8_test_NodeWrappers_TryResetRoot(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    // It reads nothing of the handle, so one that names nothing asks the same.
+    return record && record->roots_handler && record->roots_handler->TryResetRoot(TracedReference<Value>());
+}
+
 /// tests/v8: what every dropped wrapper asks before it touches a node: whether
 /// the caller runs on `isolate`'s own thread. Asked from any thread; it reads
 /// what was written when the isolate was made, and nothing else.

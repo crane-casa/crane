@@ -4020,8 +4020,12 @@ pub extern fn v8_test_NodeWrappers_Dropped(isolate: *Isolate) u64;
 
 /// tests/v8: how many times V8 called `isolate`'s roots handler's
 /// TryResetRoot - from any thread - so far. It answers false and touches no
-/// node (v8_wrapper.cpp NodeWrapperRootsHandler); the linked V8 never calls it.
+/// node (v8_wrapper.cpp NodeWrapperRootsHandler).
 pub extern fn v8_test_NodeWrappers_TryResetRootCalls(isolate: *Isolate) u64;
+
+/// tests/v8: what the handler's TryResetRoot answers, asked from the calling
+/// thread, whichever it is.
+pub extern fn v8_test_NodeWrappers_TryResetRoot(isolate: *Isolate) bool;
 
 /// tests/v8: what the roots handler asks at every dropped wrapper, and stops
 /// the process on: whether the caller runs on `isolate`'s own thread. From any
