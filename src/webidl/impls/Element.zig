@@ -50,6 +50,8 @@ pub const CustomElementState = dom.custom_elements.State;
 /// a known name (dom.attribute_names) - which a View decodes.
 const QualifiedName = dom.element_data.QualifiedName;
 const ElementData = dom.element_data.ElementData;
+const Writer = dom.element_attributes.Writer;
+const Records = dom.mutation_observer_algorithms.Records;
 const AttributeTables = dom.element_data.Tables;
 const AttributeEntryIds = dom.element_data.Entry;
 /// The fields few elements use (lane perf3 D2), in one sparse block made on
@@ -310,6 +312,7 @@ pub fn installHooks() void {
         .set = &setAttributeHook,
         .set_directly = &setDirectly,
         .set_value_directly = &setValueDirectly,
+        .set_class_directly = &setClassDirectly,
         .set_named_directly = &direct_setAttribute,
         .remove = &removeAttributeHook,
         .remove_directly = &removeDirectly,
@@ -854,12 +857,10 @@ const style_attribute = dom.attribute_names.comptimeLocalId("style");
 ///
 /// The arguments' own questions are their callers': a String at all, of a length the binding keeps (the engine's
 /// adapter), a name that is an attribute's and has nothing to lowercase (`direct_setAttribute`).
-inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data.View, document: *const dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName) bool {
+inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data.View, document: *const dom.NodeBase, name: dom.element_data.NameId) bool {
     const seen = document.documentBitsConst();
-    // "Handle attribute changes" step 1, the mutation record: an observer wants it.
-    if (seen.mutation_observers_seen and dom.mutation_observer_algorithms.isObserved(@constCast(element), .attributes, record.local_name, null)) return false;
-    // Step 2, attributeChangedCallback.
-    if (element.element.customElementState() == .custom) return false;
+    // Two of "handle attribute changes" have a hearer that no script of runs before the change is made, and are the direct
+    // writers' own (`changedDirectly`): step 1, a MutationObserver's record, and step 2, attributeChangedCallback.
     // Step 3, the attribute change steps of the name: Element's own but the ID map's, a form owner that is kept, those
     // installed for every element of a namespace. (heading_offsets' fact of the document with them.) The style attribute's
     // is the direct writer's too (`declarationsChanged`), where no policy has a say in it.
@@ -871,6 +872,15 @@ inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data
     if (name == id_attribute and dom.tree_ordered_map.mayNameDocument(attributes)) return false;
     // An Attr node script was handed: it is told when its attribute goes.
     return rare_data.get(element.rare, .attr_nodes) == null;
+}
+
+/// "Handle attribute changes" step 2: whether a change of `record`'s attribute enqueues a reaction of `element`'s, a custom
+/// element whose definition observes the name. The one hearer a direct writer has: nobody but the element is told, and by
+/// script that runs once the write is done.
+inline fn observes(element: *const dom.NodeBase, record: *const dom.attribute_names.QualifiedName) bool {
+    if (element.element.customElementState() != .custom) return false;
+    const definition = rare_data.get(element.rare, .custom_element_definition) orelse return false;
+    return definition.observes(record.local_name);
 }
 
 pub fn direct_set_id(element: *dom.NodeBase, value: *dom.CallText) error{AskGeneric}!void {
@@ -889,12 +899,21 @@ fn setDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: *do
 }
 
 /// `dom.element_attributes.setValueDirectly`: `setDirectly` for a value that has a number.
-fn setValueDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: dom.attribute_values.ValueId) error{AskGeneric}!void {
+fn setValueDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
+    return setNumberedDirectly(element, name, value, writer);
+}
+
+/// `dom.element_attributes.setClassDirectly`: for a direct member of DOMTokenList alone.
+fn setClassDirectly(element: *dom.NodeBase, value: dom.attribute_values.ValueId) error{AskGeneric}!void {
+    return setNumberedDirectly(element, comptime dom.attribute_names.comptimeLocalId("class"), value, .member);
+}
+
+inline fn setNumberedDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
     const attributes = dom.element_data.ofElement(element);
     const document = element.documentBase() orelse return error.AskGeneric;
     const record = dom.attribute_names.staticRecord(name);
-    if (!tellsNobody(element, attributes, document, name, record)) return error.AskGeneric;
-    return storeDirectly(element, attributes, attributes.indexOfStatic(name), document, name, record, value);
+    if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
+    return storeDirectly(element, attributes, attributes.indexOfStatic(name), document, name, record, value, writer);
 }
 
 /// DOM 4.9 setAttribute(qualifiedName, value).
@@ -928,31 +947,48 @@ pub fn direct_setAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText,
 /// caller has.
 inline fn writeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, value: *dom.CallText) error{AskGeneric}!void {
     const document = element.documentBase() orelse return error.AskGeneric;
-    if (!tellsNobody(element, attributes, document, name, record)) return error.AskGeneric;
+    if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
     // Every byte the write needs, before its first store: the value's record, then the list's room (`storeDirectly`).
     const new_value = dom.attribute_values.internText(attributes.scope, value) catch return error.AskGeneric;
-    storeDirectly(element, attributes, index, document, name, record, new_value) catch |err| {
+    storeDirectly(element, attributes, index, document, name, record, new_value, .member) catch |err| {
         dom.attribute_values.release(attributes.scope, new_value);
         return err;
     };
 }
 
-/// `writeDirectly` once all its questions are asked and the value has its record, whose reference the list takes: each of the
-/// two list writes allocates before it changes anything. A style attribute's value that CSSOM left for its first reader
-/// (`styleSetHook`) is left to the generic call, which makes the text that the steps are given.
-inline fn storeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId) error{AskGeneric}!void {
+/// `writeDirectly` once all its questions are asked and the value has its record, whose reference the list takes. A style
+/// attribute's value that CSSOM left for its first reader (`styleSetHook`) is left to the generic call, which makes the text
+/// that the steps are given.
+inline fn storeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
+    if (index) |at| if (name == style_attribute and attributes.data.storedAt(at).?.value == .unwritten) return error.AskGeneric;
+    if (document.documentBitsConst().mutation_observers_seen) return storeObserved(element, attributes, index, document, name, record, new_value, writer);
+    return storeNow(element, attributes, index, document, name, record, new_value, writer, null);
+}
+
+/// `storeDirectly` in a document that a MutationObserver observes a node of: "handle attribute changes" step 1 is a record for
+/// each observer that wants one of this change. No script runs for it, the observers hear of it in a microtask; the records,
+/// their room and that microtask are there before the first store.
+noinline fn storeObserved(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer) error{AskGeneric}!void {
+    var records: Records = .{};
+    defer records.deinit();
+    const old_value = if (index) |at| attributes.data.storedAt(at).?.value else null;
+    records.prepare(element, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
+    return storeNow(element, attributes, index, document, name, record, new_value, writer, &records);
+}
+
+/// Each of the two list writes allocates before it changes anything.
+inline fn storeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId, writer: Writer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
     if (index) |at| {
-        if (name == style_attribute and data.storedAt(at).?.value == .unwritten) return error.AskGeneric;
         const old_value = data.setValueAt(scope, at, new_value) catch return error.AskGeneric;
-        changedDirectly(element, data, scope, document, name, record, old_value, new_value);
+        changedDirectly(element, data, scope, document, name, record, old_value, new_value, writer, records);
         // The value that went: the steps have read it. The new one needs no hold: no script ran that could end it.
         dom.attribute_values.release(scope, old_value);
         return;
     }
     data.appendAttribute(scope, .{ .name = name, .value = new_value }) catch return error.AskGeneric;
-    changedDirectly(element, data, scope, document, name, record, no_value, new_value);
+    changedDirectly(element, data, scope, document, name, record, no_value, new_value, writer, records);
 }
 
 /// DOM 4.9 removeAttribute(qualifiedName).
@@ -964,15 +1000,15 @@ pub fn direct_removeAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallTe
     const name = attributes.data.storedAt(index).?.name;
     const record = dom.attribute_names.record(dom.attribute_names.tableOf(attributes.scope), name);
     if (record.namespace_uri != null) return error.AskGeneric;
-    return takeDirectly(element, attributes, index, name, record);
+    return takeDirectly(element, attributes, index, name, record, .member);
 }
 
 /// DOM "remove an attribute by namespace and local name" of the static name `name` in no namespace, for a direct writer:
 /// `dom.element_attributes`' `remove_directly`.
-fn removeDirectly(element: *dom.NodeBase, name: dom.element_data.NameId) error{AskGeneric}!void {
+fn removeDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, writer: Writer) error{AskGeneric}!void {
     const attributes = dom.element_data.ofElement(element);
     const index = attributes.indexOfStatic(name) orelse return;
-    return takeDirectly(element, attributes, index, name, dom.attribute_names.staticRecord(name));
+    return takeDirectly(element, attributes, index, name, dom.attribute_names.staticRecord(name), writer);
 }
 
 /// DOM 4.9 toggleAttribute(qualifiedName, force).
@@ -993,15 +1029,29 @@ pub fn direct_toggleAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallTe
 }
 
 /// DOM "remove an attribute", the one at `index` of `element`'s list: `name`, in no namespace, whose record is `record`.
-inline fn takeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName) error{AskGeneric}!void {
+inline fn takeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer) error{AskGeneric}!void {
     const document = element.documentBase() orelse return error.AskGeneric;
-    if (!tellsNobody(element, attributes, document, name, record)) return error.AskGeneric;
+    if (!tellsNobody(element, attributes, document, name)) return error.AskGeneric;
+    if (name == style_attribute and attributes.data.storedAt(index).?.value == .unwritten) return error.AskGeneric;
+    if (document.documentBitsConst().mutation_observers_seen) return takeObserved(element, attributes, index, document, name, record, writer);
+    return takeNow(element, attributes, index, document, name, record, writer, null);
+}
+
+/// `takeDirectly` in a document that a MutationObserver observes a node of (`storeObserved`).
+noinline fn takeObserved(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer) error{AskGeneric}!void {
+    var records: Records = .{};
+    defer records.deinit();
+    const old_value = attributes.data.storedAt(index).?.value;
+    records.prepare(element, &dom.mutation_observer_algorithms.attributeMutation(name, old_value), record) catch return error.AskGeneric;
+    return takeNow(element, attributes, index, document, name, record, writer, &records);
+}
+
+inline fn takeNow(element: *dom.NodeBase, attributes: dom.element_data.View, index: usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, writer: Writer, records: ?*Records) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
-    if (name == style_attribute and data.storedAt(index).?.value == .unwritten) return error.AskGeneric;
     // A shared list is copied first, or nothing is removed.
     const entry = data.takeAttributeAt(scope, index) catch return error.AskGeneric;
-    changedDirectly(element, data, scope, document, name, record, entry.value, no_value);
+    changedDirectly(element, data, scope, document, name, record, entry.value, no_value, writer, records);
     ElementData.releaseEntry(scope, entry);
 }
 
@@ -1016,12 +1066,27 @@ inline fn changedDirectly(
     record: *const dom.attribute_names.QualifiedName,
     old_value: dom.attribute_values.ValueId,
     new_value: dom.attribute_values.ValueId,
+    writer: Writer,
+    records: ?*Records,
 ) void {
     const instance = element.instance();
     const internal: *InternalState = @alignCast(@fieldParentPtr("data", data));
     const before: Told = .now(instance, internal);
-    attributeChanges(.nobody, instance, internal, element, document, name, record, Numbered{ .values = dom.attribute_values.tableOf(scope), .old = old_value, .new = new_value });
+    const change: Numbered = .{ .values = dom.attribute_values.tableOf(scope), .old = old_value, .new = new_value };
+    attributeChanges(.nobody, instance, internal, element, document, name, record, change);
     before.expectNow(instance, internal);
+    // Step 1, for the observers whose records are ready.
+    if (records) |told| told.queue();
+    // Step 2, for the element itself: last, as its script runs after every step. The reaction copies the texts.
+    if (observes(element, record)) {
+        const told: dom.custom_elements.CallbackArgs = .{
+            .attribute_changed = .{ .local_name = record.local_name, .old_value = change.oldValue(), .new_value = change.newValue(), .namespace = null },
+        };
+        switch (writer) {
+            .member => dom.custom_elements.oweCallback(instance, .attribute_changed, told),
+            .algorithm => dom.custom_elements.enqueueCallback(instance, .attribute_changed, told),
+        }
+    }
 }
 
 /// Debug: what a change that tells nobody leaves as it was: the agent's queue of trees to tear down, its mutation

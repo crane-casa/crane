@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A traversal's steps</title>
+<!-- TreeWalker and NodeIterator, a step an op, over a thousand elements that script holds: what a template library or an editor
+     does for each node (GitHub #785, #881). The walkers go round: a step that finds no more node sets the walker back. -->
+<script src="../harness.js"></script>
+<body>
+<script>
+const steps = 100000;
+function tree() {
+  const root = document.createElement('div');
+  root.innerHTML = '<p></p>'.repeat(1000);
+  return { root, kept: Array.from(root.childNodes) };
+}
+function walks(filter) {
+  return {
+    ops: steps,
+    setup() { Object.assign(this, tree()); this.walker = document.createTreeWalker(this.root, NodeFilter.SHOW_ELEMENT, filter); },
+    run(n) { const { root, walker } = this; for (let i = 0; i < n; i++) if (walker.nextNode() === null) walker.currentNode = root; },
+  };
+}
+perf.add('dom.tree-walker-next', walks(null));
+perf.add('dom.tree-walker-filter-function', walks(() => NodeFilter.FILTER_ACCEPT));
+perf.add('dom.tree-walker-filter-object', walks({ acceptNode() { return NodeFilter.FILTER_ACCEPT; } }));
+perf.add('dom.tree-walker-set-current', {
+  ops: steps,
+  setup() { Object.assign(this, tree()); this.walker = document.createTreeWalker(this.root); },
+  run(n) { const { kept, walker } = this; for (let i = 0; i < n; i++) walker.currentNode = kept[i & 511]; },
+});
+perf.add('dom.node-iterator-next', {
+  ops: steps,
+  setup() { Object.assign(this, tree()); this.iterator = document.createNodeIterator(this.root); },
+  run(n) { const { root } = this; for (let i = 0; i < n; i++) if (this.iterator.nextNode() === null) this.iterator = document.createNodeIterator(root); },
+});
+</script>

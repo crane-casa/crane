@@ -452,7 +452,7 @@ pub const ContextData = struct {
     /// (`objects`), holding objects of this realm only, on its thread. Their
     /// storage is `allocator`'s, given back when a list empties and at the
     /// realm's end. They were one list per THREAD, filtered by realm.
-    object_lists: [object_kind_count]std.ArrayListUnmanaged(*anyopaque) = @splat(.empty),
+    object_lists: [object_kind_count]ObjectList = @splat(.{}),
 
     /// The text a member of one of this realm's objects makes for its answer
     /// (`memberText`): its storage stays for the next.
@@ -480,29 +480,62 @@ pub const ContextData = struct {
     /// The kinds of a realm's own object lists (`object_lists`).
     pub const ObjectKind = RealmObjectKind;
 
-    /// The realm's own list of objects of `kind`, OWNED by the realm: append
-    /// with `allocator` (`addObject`), and take out with `forgetObject`.
-    pub fn objects(self: *Self, kind: ObjectKind) *std.ArrayListUnmanaged(*anyopaque) {
-        return &self.object_lists[@backingInt(kind)];
+    /// The realm's own list of objects of `kind`, OWNED by the realm: one
+    /// comes with `addObject` and goes with `forgetObject`.
+    pub fn objects(self: *Self, kind: ObjectKind) *const std.ArrayListUnmanaged(*anyopaque) {
+        return &self.object_lists[@backingInt(kind)].items;
     }
 
-    /// Add `object` to the realm's list of `kind`.
+    /// Add `object`, which is not on it, to the realm's list of `kind`.
     pub fn addObject(self: *Self, kind: ObjectKind, object: *anyopaque) std.mem.Allocator.Error!void {
-        try self.objects(kind).append(self.allocator, object);
+        try self.object_lists[@backingInt(kind)].add(self.allocator, object);
     }
 
     /// Take `object` out of the realm's list of `kind`, if it is there - the
     /// list's order is not kept. The list's storage goes with its last
     /// object, so a realm that ended holds none.
     pub fn forgetObject(self: *Self, kind: ObjectKind, object: *anyopaque) void {
-        const list = self.objects(kind);
-        for (list.items, 0..) |item, i| {
-            if (item != object) continue;
-            _ = list.swapRemove(i);
-            break;
-        }
-        if (list.items.len == 0) list.clearAndFree(self.allocator);
+        self.object_lists[@backingInt(kind)].forget(self.allocator, object);
     }
+
+    /// Every object leaves the realm's list of `kind`.
+    pub fn forgetObjects(self: *Self, kind: ObjectKind) void {
+        self.object_lists[@backingInt(kind)].deinit(self.allocator);
+    }
+
+    /// Objects in no order, of which one goes in as many steps however many
+    /// there are (GitHub #892): a page's ports go when the collector takes
+    /// them, or all at its end, and each was searched for among the others.
+    const ObjectList = struct {
+        items: std.ArrayListUnmanaged(*anyopaque) = .empty,
+        /// Where each of many is.
+        places: ?*infra.AddressPlaces = null,
+
+        fn add(self: *ObjectList, allocator: std.mem.Allocator, object: *anyopaque) std.mem.Allocator.Error!void {
+            try self.items.append(allocator, object);
+            infra.AddressPlaces.added(&self.places, allocator, *anyopaque, self.items.items, 0, addressOf);
+        }
+
+        fn forget(self: *ObjectList, allocator: std.mem.Allocator, object: *anyopaque) void {
+            const place = if (self.places) |places|
+                places.take(addressOf(object)) orelse return
+            else
+                std.mem.indexOfScalar(*anyopaque, self.items.items, object) orelse return;
+            _ = self.items.swapRemove(place);
+            if (self.items.items.len == 0) return self.deinit(allocator);
+            if (place == self.items.items.len) return;
+            if (self.places) |places| places.moved(addressOf(self.items.items[place]), place);
+        }
+
+        fn deinit(self: *ObjectList, allocator: std.mem.Allocator) void {
+            infra.AddressPlaces.forget(&self.places, allocator);
+            self.items.clearAndFree(allocator);
+        }
+
+        fn addressOf(object: *anyopaque) usize {
+            return @intFromPtr(object);
+        }
+    };
 
     /// Context initialization options
     pub const Options = struct {

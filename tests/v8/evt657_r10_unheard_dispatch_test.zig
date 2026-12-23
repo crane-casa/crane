@@ -8,8 +8,10 @@
 //! event on an element with no listener took, for nobody.
 //!
 //! The first test counts the questions (DispatchCounts.keeper_questions,
-//! Debug builds). The second pins what the answer depends on: it is the one
-//! that held when script made the call, whatever the first listener does.
+//! Debug builds): none for a call the binding answers directly, which has the
+//! wrapper before it (round 14). The second pins what the answer depends on: it
+//! is the one that held when script made the call, whatever the first listener
+//! does.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -40,14 +42,20 @@ test "evt657 r10: a dispatch asks who keeps the event before its first listener,
         \\outer.onclick = () => { n++; };
         \\'ok'
     );
-    // Nobody listens: no path item, one with listeners of other types only.
-    try expectQuestions(&page, "document.createElement('div').dispatchEvent(new Event('ping'))", "0", 0);
-    try expectQuestions(&page, "inner.dispatchEvent(new Event('other', { bubbles: true }))", "0", 0);
-    // Four listeners on two targets, and an event handler.
-    try expectQuestions(&page, "inner.dispatchEvent(new Event('ping', { bubbles: true }))", "4", 1);
-    try expectQuestions(&page, "inner.dispatchEvent(new Event('click', { bubbles: true }))", "1", 1);
-    // A dispatch inside a dispatch asks for its own event.
-    try expectQuestions(&page, "outer.addEventListener('nest', () => inner.dispatchEvent(new Event('ping', { bubbles: true })), { once: true }); outer.dispatchEvent(new Event('nest'))", "4", 2);
+    for ([_]u64{ 1, 0 }) |asks| {
+        const how = dom.node_steps.overrideDirectForTest(asks == 0);
+        defer how.restore();
+        // Nobody listens: no path item, one with listeners of other types only.
+        try expectQuestions(&page, "document.createElement('div').dispatchEvent(new Event('ping'))", "0", 0);
+        try expectQuestions(&page, "inner.dispatchEvent(new Event('other', { bubbles: true }))", "0", 0);
+        // Four listeners on two targets, and an event handler.
+        try expectQuestions(&page, "inner.dispatchEvent(new Event('ping', { bubbles: true }))", "4", asks);
+        try expectQuestions(&page, "inner.dispatchEvent(new Event('click', { bubbles: true }))", "1", asks);
+        // A dispatch inside a dispatch asks for its own event.
+        try expectQuestions(&page, "outer.addEventListener('nest', () => inner.dispatchEvent(new Event('ping', { bubbles: true })), { once: true }); outer.dispatchEvent(new Event('nest'))", "4", 2 * asks);
+        // One that no script passed, click()'s own, is asked about either way.
+        try expectQuestions(&page, "inner.click()", "1", 1);
+    }
 }
 
 test "evt657 r10: an event keeps its own properties and its identity for every listener of a dispatch" {
