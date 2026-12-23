@@ -17548,7 +17548,7 @@ test "mg944: a verify at the earlier tree in which a program did not compile sta
     }
 }
 
-test "mg944: a test that failed at the earlier tree, though its file is the same, is answered by its own run at the train's tree" {
+test "mg944: a test that failed at the earlier tree, though its file is the same, is answered by a later run of its file" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const ar = arena.allocator();
@@ -17572,16 +17572,21 @@ test "mg944: a test that failed at the earlier tree, though its file is the same
     }.of;
     const own: EvidenceFile = .{ .path = "train-earlier/verify-mac.log", .text = verifyOnly(sha_t, "macos", mg825_tests) };
     const r = try gate(ar, g.git(), &.{ failed, own });
-    if (!reportHas(&r, "OK test-verify (plain) on macos: train-earlier/verify-all.log", "c_test.test.z failed there, of tests/css/c_test.zig, which passes its own run at the train's tree (train-earlier/verify-mac.log)")) {
+    const answered = "c_test.test.z failed there, of tests/css/c_test.zig, which passes a later run (train-earlier/verify-mac.log)";
+    if (!reportHas(&r, "OK test-verify (plain) on macos: train-earlier/verify-all.log", answered)) {
         reportPrint(&r);
         return error.TestUnexpectedResult;
     }
-    // The run it failed in never answers for its own file, not even when it ended later.
+    // A later run at an earlier tree of the train says as much, when the file is the same since.
+    const nearer: EvidenceFile = .{ .path = "train-earlier/verify-mac.log", .text = verifyOnly(sha_e, "macos", mg825_tests) };
+    const r3 = try gate(ar, g.git(), &.{ failed, nearer });
+    if (!reportHas(&r3, "OK test-verify (plain) on macos: train-earlier/verify-all.log", answered)) {
+        reportPrint(&r3);
+        return error.TestUnexpectedResult;
+    }
+    // Without that run, with one of another kind or another OS, with one that fails, or one that is older than the
+    // failure, the run in which it failed says nothing.
     const late: EvidenceFile = .{ .path = "train-earlier/verify-all.log", .text = remoteLogAt("20261222T230000", "tree " ++ sha_e ++ " clean", "macos", command, out, "1") };
-    const r2 = try gate(ar, g.git(), &.{ late, own });
-    try testing.expect(reportHas(&r2, "OK test-verify (plain) on macos: train-earlier/verify-mac.log", "for tests/css/c_test.zig"));
-    try testing.expect(reportHas(&r2, "OK test-verify (plain) on macos: train-earlier/verify-all.log", "for tests/css/d_test.zig"));
-    // Without that run, with one of another kind or another OS, or with one that fails, the earlier run says nothing.
     const tsan = remoteLogAt("20261222T220000", "tree " ++ sha_t ++ " clean", "macos", "zig build test-verify -Dverify-files=" ++ mg825_tests ++ " -Dsanitize-thread --summary line", "test_launcher: tests-css: verify: 4 of 4 tests PASS, 0 FAIL; 1 processes\nBuild Summary: 60/60 steps succeeded\n", "0");
     const fails = remoteLogAt("20261222T220000", "tree " ++ sha_t ++ " clean", "macos", "zig build test-verify -Dverify-files=" ++ mg825_tests ++ " --summary line", "VERIFY FAIL c_test.test.z: batched 3/10 in one process, alone 5/5\ntest_launcher: tests-css: verify: 3 of 4 tests PASS, 1 FAIL; 21 processes\nBuild Summary: 59/60 steps succeeded (1 failed)\n", "1");
     for ([_][]const EvidenceFile{
@@ -17589,6 +17594,7 @@ test "mg944: a test that failed at the earlier tree, though its file is the same
         &.{ failed, .{ .path = "train-earlier/verify-mac.log", .text = tsan } },
         &.{ failed, .{ .path = "train-earlier/verify-linux.log", .text = verifyOnly(sha_t, "linux", mg825_tests) } },
         &.{ failed, .{ .path = "train-earlier/verify-mac.log", .text = fails } },
+        &.{ late, own },
     }, 0..) |files, i| {
         const red = try gate(ar, g.git(), files);
         if (!reportHas(&red, "MISSING test-verify (plain) on macos", "")) {
