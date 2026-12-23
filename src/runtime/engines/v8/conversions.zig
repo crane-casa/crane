@@ -1864,6 +1864,7 @@ pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []c
 /// `buffer` when it fit, else read again straight into one of its length.
 fn argumentStringBytes(allocator: std.mem.Allocator, info: *const v8.FunctionCallbackInfo, index: c_int, read: *const ArgumentRead, buffer: []const u8) ConversionError![]u8 {
     if (read.length <= 0) return @constCast(&[_]u8{});
+    @import("protocol_agents.zig").countReadPath(@import("v8_layout.zig").isolateOf(info), "argument_text_copies");
     const length: usize = @intCast(read.length);
     if (read.fits) return try allocator.dupe(u8, buffer[0..length]);
     const bytes = try allocator.alloc(u8, length);
