@@ -3052,6 +3052,61 @@ noinline fn adoptPlainTree(root: *NodeBase, old: *NodeBase, around: *const Aroun
     style_engine.nodeDocumentChanged(root, old.registeredInstance(), document);
 }
 
+/// The shadow-including inclusive descendants of `root` in shadow-including tree order, while nothing of the tree changes: the
+/// shadow tree of a host just after it, before its children. tree_helpers.ShadowIncludingWalk is for steps that may change
+/// more than the node they are given, and reads ahead; here a node that is no host, in a tree with none, costs what it does in
+/// a walk that knows of no shadow tree.
+const SteadyWalk = struct {
+    root: *NodeBase,
+    at: ?*NodeBase,
+    /// How many shadow trees below `root` the node is in: its tree scope is that one's, whatever tree `root` is in.
+    shadows: u32 = 0,
+
+    inline fn init(root: *NodeBase) SteadyWalk {
+        return .{ .root = root, .at = root };
+    }
+
+    /// From `node`, where the walk is, to the one after it.
+    inline fn go(self: *SteadyWalk, node: *NodeBase) void {
+        if (node.is_shadow_host) {
+            @branchHint(.unlikely);
+            if (tree_helpers.shadowRootForHost(node)) |shadow| {
+                self.shadows += 1;
+                self.at = shadow;
+                return;
+            }
+        }
+        if (node.firstChild()) |child| {
+            self.at = child;
+            return;
+        }
+        var at = node;
+        self.at = while (at != self.root) {
+            if (at.next_sibling) |next| break next;
+            at = at.parent_node orelse {
+                @branchHint(.unlikely);
+                // A shadow root that the walk entered from its host, whose children follow.
+                const host = refcount.hostIncludingParent(at) orelse break null;
+                self.shadows -= 1;
+                if (host.firstChild()) |child| break child;
+                at = host;
+                continue;
+            };
+        } else null;
+    }
+
+    /// Whether it has no more than `most` nodes left, the one it is at among them.
+    noinline fn endsWithin(from: SteadyWalk, most: usize) bool {
+        var walk = from;
+        var left = most;
+        while (walk.at) |node| : (walk.go(node)) {
+            if (left == 0) return false;
+            left -= 1;
+        }
+        return true;
+    }
+};
+
 const Change = enum {
     insertion,
     removal,
@@ -3071,18 +3126,18 @@ noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *No
     // What the nodes share is read once, and nearly every node has no step (node_steps.Due).
     var due: node_steps.Due(if (change == .removal) .removing else .insertion) = .init(node, connected, false, if (change == .removal) null else parent, around.seen);
     const names = if (connected) element_data.NodeReader.of(runtime.BrowserScope.ofInstance(parent.instance())) else null;
-    var walk: tree_helpers.ShadowIncludingWalk = .init(node);
-    while (walk.next()) |each| {
+    var walk: SteadyWalk = .init(node);
+    while (walk.at) |each| : (walk.go(each)) {
         read.nodes += 1;
         if (each.child_facts.range_point) read.range_point = true;
-        if (read.nodes == asked_at_once and !endsWithin(walk, most_direct_nodes - asked_at_once)) return .telling;
+        if (read.nodes == asked_at_once and !walk.endsWithin(most_direct_nodes - asked_at_once + 1)) return .telling;
         if (read.nodes > most_direct_nodes) return .telling;
         const instance = each.registeredInstance() orelse return .telling;
         switch (each.node_type) {
             ELEMENT_NODE => {
                 if (instance.vtable == &interfaces.HTMLTemplateElement.vtable) return .telling;
                 // One in the shadow tree of a host that comes or goes stays in the tree it is in.
-                if (instance.vtable == &interfaces.HTMLSlotElement.vtable and !walk.in_shadow) has_slot = around.seen.shadow_trees_seen;
+                if (instance.vtable == &interfaces.HTMLSlotElement.vtable and walk.shadows == 0) has_slot = around.seen.shadow_trees_seen;
                 if (change != .removal and connected and customElementStepsDueConnected(each)) return .telling;
             },
             TEXT_NODE, COMMENT_NODE => {},
@@ -3093,7 +3148,7 @@ noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *No
         // Out of a fragment too: the form owner of a control that is a custom element.
         if (change != .insertion and isCustom(each)) return .telling;
         const attributes: element_data.Attributes = .of(each);
-        if (connected and !walk.in_shadow and attributes != .none and tree_ordered_map.mayNameDocument(if (names) |reader| reader.viewOf(each) else element_data.ofElement(each))) return .telling;
+        if (connected and attributes != .none and walk.shadows == 0 and tree_ordered_map.mayNameDocument(if (names) |reader| reader.viewOf(each) else element_data.ofElement(each))) return .telling;
         designated = designated or each.child_facts.designated;
         // The root's removing steps are asked for last: some look for a node in the whole of what goes.
         if (change == .removal and each == node) continue;
@@ -3141,43 +3196,32 @@ noinline fn remembersDocument(shadow: *runtime.Instance) bool {
     return custom_elements.isScoped(registry);
 }
 
-/// Whether `walk` has no more than `most` nodes left.
-fn endsWithin(from: tree_helpers.ShadowIncludingWalk, most: usize) bool {
-    var walk = from;
-    var left = most;
-    while (walk.next()) |_| {
-        if (left == 0) return false;
-        left -= 1;
-    }
-    return true;
-}
-
 /// `leafJoins` for a node with others under it, in its tree or in the shadow tree of a host there, whose own tree scope is no
 /// other for that.
 noinline fn subtreeJoins(node: *NodeBase, parent: *NodeBase, connected: bool) void {
     var maps: tree_ordered_map.Subtree = .of(parent);
-    var walk: tree_helpers.ShadowIncludingWalk = .init(node);
-    while (walk.next()) |each| {
+    var walk: SteadyWalk = .init(node);
+    while (walk.at) |each| : (walk.go(each)) {
         if (connected) each.is_connected = true;
-        if (!walk.in_shadow) maps.joins(each, .of(each));
+        if (walk.shadows == 0) maps.joins(each, .of(each));
     }
 }
 
 /// `leafLeaves` for a node with others under it, as `subtreeJoins`.
 noinline fn subtreeLeaves(node: *NodeBase, parent: *NodeBase) void {
     var maps: tree_ordered_map.Subtree = .of(parent);
-    var walk: tree_helpers.ShadowIncludingWalk = .init(node);
-    while (walk.next()) |each| {
+    var walk: SteadyWalk = .init(node);
+    while (walk.at) |each| : (walk.go(each)) {
         each.is_connected = false;
-        if (!walk.in_shadow) maps.leaves(each, .of(each));
+        if (walk.shadows == 0) maps.leaves(each, .of(each));
     }
 }
 
 /// The quiet insertion steps of `node` and of each node under it, in shadow-including tree order. Whether one acted.
 noinline fn runInsertionStepsOf(node: *NodeBase, around: *const Around) bool {
     var acted = false;
-    var walk: tree_helpers.ShadowIncludingWalk = .init(node);
-    while (walk.next()) |each| {
+    var walk: SteadyWalk = .init(node);
+    while (walk.at) |each| : (walk.go(each)) {
         if (node_steps.runInsertionFor(each, .of(each), if (acted) null else around.seen)) acted = true;
     }
     return acted;
@@ -3187,8 +3231,8 @@ noinline fn runInsertionStepsOf(node: *NodeBase, around: *const Around) bool {
 /// Whether one acted.
 noinline fn runRemovingStepsOf(node: *NodeBase, parent: *NodeBase, parent_connected: bool, around: *const Around) bool {
     var acted = false;
-    var walk: tree_helpers.ShadowIncludingWalk = .init(node);
-    while (walk.next()) |each| {
+    var walk: SteadyWalk = .init(node);
+    while (walk.at) |each| : (walk.go(each)) {
         if (runRemovingStepsFor(each, .of(each), parent, parent_connected, if (acted) null else around.seen)) acted = true;
     }
     return acted;
