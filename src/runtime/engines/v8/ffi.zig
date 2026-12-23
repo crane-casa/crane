@@ -2006,6 +2006,8 @@ pub extern fn v8_FunctionCallbackInfo_ArgumentBytes(info: *const FunctionCallbac
 pub extern fn v8_FunctionCallbackInfo_ArgumentCharacters(info: *const FunctionCallbackInfo, index: c_int, length: *usize) ?[*]const u8;
 pub extern fn v8_FunctionCallbackInfo_SetReturnUint8Array(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: usize) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
+/// The same of an interceptor's enumerator: the keys it answers with.
+pub extern fn v8_PropertyCallbackInfo_SetReturnList(info: *const PropertyCallbackInfo, items: [*]const ListItem, count: usize) bool;
 /// A new Array of `count` objects as the call's result, of the function's realm: `wrap(data, i)` gives the wrapper of each in turn,
 /// BORROWED until the next is asked for. False, with nothing set, where one is null: the wrappers it was given are kept for the rest of
 /// the callback, by handles of the callback's own scope.

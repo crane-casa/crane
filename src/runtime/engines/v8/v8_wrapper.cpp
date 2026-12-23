@@ -13683,6 +13683,16 @@ bool v8_FunctionCallbackInfo_SetReturnList(const FunctionCallbackInfo<Value>* in
     return true;
 }
 
+/// The same for an interceptor's enumerator: V8 takes the keys out of the Array, which script never sees.
+bool v8_PropertyCallbackInfo_SetReturnList(const PropertyCallbackInfo<Array>* info, const ListItem* items, size_t count) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<Array> list = newList(isolate, items, count);
+    if (list.IsEmpty()) return false;
+    info->GetReturnValue().Set(list);
+    return true;
+}
+
 /// ffi.v8_FunctionCallbackInfo_SetReturnObjects. No scope of its own: the wrappers stay the call's when no list could be made.
 bool v8_FunctionCallbackInfo_SetReturnObjects(const FunctionCallbackInfo<Value>* info, int32_t count, WrapObject wrap, void* data) {
     Local<Array> list;
