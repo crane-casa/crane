@@ -143,9 +143,12 @@
 //! when each changed test file has its own run at the train's tree on that OS,
 //! a plain test-verify that passes. A Zig source whose tokens outside its
 //! top-level `test` blocks are the same is a changed test file too
-//! (`sameButTests`, GitHub #846). A FLAKY there of a test whose file was
-//! corrected since is answered by that same run. A test file the train no
-//! longer holds has no run of its own, so everything runs again.
+//! (`sameButTests`, GitHub #846). A file of the product voids them all, but
+//! where main's `evidence-stands` ruling names that file, the EARLIER tree
+//! and the run's kind (GitHub #849): a repair in a tool that no page runs.
+//! A FLAKY there of a test whose file was corrected since is answered by that
+//! same run. A test file the train no longer holds has no run of its own, so
+//! everything runs again.
 //!
 //! A file the lane changes that differs between E and T (a later lane
 //! commit, or main's hunk in it brought by a merge of main) voids every kind
@@ -4660,6 +4663,10 @@ pub const Near = struct {
     tests: []const []const u8,
     /// The gate's lists (`gate_data_files`).
     data: []const []const u8,
+    /// Files of the product, each one that an `evidence-stands` ruling names
+    /// for this tree: what the ruling's kinds do not cover does not stand
+    /// (GitHub #849).
+    product: []const []const u8 = &.{},
 
     /// Whether the test file `path` is another one in the train's tree.
     fn changed(n: *const Near, path: []const u8) bool {
@@ -4766,19 +4773,53 @@ pub const Context = struct {
             const diff = c.git.names(c.arena, tree, t.tree, null) catch |err| if (err == error.GitDiffFailed) continue else return err;
             var tests: std.ArrayList([]const u8) = .empty;
             var data: std.ArrayList([]const u8) = .empty;
+            var product: std.ArrayList([]const u8) = .empty;
             for (diff) |p| {
                 if (isDocsPath(p)) continue;
-                if (isTestFilePath(p) or try c.testsAlone(p, tree, t.tree)) try tests.append(c.arena, p) else if (gateData(p) != null) try data.append(c.arena, p) else continue :next;
+                if (isTestFilePath(p) or try c.testsAlone(p, tree, t.tree)) try tests.append(c.arena, p) else if (gateData(p) != null) try data.append(c.arena, p) else if (try c.ruledFile(p, tree)) try product.append(c.arena, p) else continue :next;
             }
             if (tests.items.len > 0) {
                 const gone = c.git.names(c.arena, tree, t.tree, "D") catch |err| if (err == error.GitDiffFailed) continue else return err;
                 for (gone) |p| if (isTestFilePath(p)) continue :next;
             }
             const n = try c.arena.create(Near);
-            n.* = .{ .train = t, .tests = tests.items, .data = data.items };
+            n.* = .{ .train = t, .tests = tests.items, .data = data.items, .product = product.items };
             return n;
         }
         return null;
+    }
+
+    /// Whether an `evidence-stands` ruling names `path` at `tree`, whatever
+    /// its kinds (`nearProduct` asks for those).
+    fn ruledFile(c: *Context, path: []const u8, tree: []const u8) !bool {
+        for (c.rulings) |*r| {
+            if (r.kind != .@"evidence-stands") continue;
+            const key = EvidenceStands.parse(r.key) orelse continue;
+            if (!mem.eql(u8, key.path, path)) continue;
+            if (mem.eql(u8, (try c.git.resolve(c.arena, key.tree)) orelse continue, tree)) return true;
+        }
+        return false;
+    }
+
+    /// The product's files that differ between a train's earlier tree and the
+    /// train: each stands for a run there only by main's `evidence-stands`
+    /// ruling for that file, that tree and every kind of evidence the run is
+    /// (GitHub #849). `how` names the rulings.
+    fn nearProduct(c: *Context, n: *const Near, tree: []const u8, kinds: EvidenceKinds) !Standing {
+        const from = tree[0..@min(10, tree.len)];
+        const to = n.train.tree[0..@min(10, n.train.tree.len)];
+        var how: std.ArrayList(u8) = .empty;
+        var by_rulings: std.ArrayList(*Ruling) = .empty;
+        for (n.product) |p| switch (try c.evidenceStands(p, tree, kinds)) {
+            .stands => |by| {
+                try how.print(c.arena, "; {s} stands by [ruling {s}] for {s}: {s}", .{ p, by.ruling.id, try kindsText(c.arena, by.key.kinds), by.key.reason });
+                try by_rulings.append(c.arena, by.ruling);
+            },
+            .none => unreachable,
+            .refused => |why| return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, which differs from it in {s}: {s}", .{ from, to, p, why }), .how = "" },
+        };
+        for (by_rulings.items) |r| r.stood.set.setUnion(kinds.set);
+        return .{ .problem = null, .how = how.items };
     }
 
     /// Whether the Zig source `path` holds the same code at both commits and
@@ -4804,6 +4845,8 @@ pub const Context = struct {
         const reach: Reach = if (it.kind == .wpt_runner) .build else reachOf(it.kind);
         for (n.data) |p| if (!classAllowed(.gate_data, p, reach))
             return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, which differs from it in {s}, a gate data file a test suite opens at run time (build.zig addSuiteRuntimeInputs): it needs its own run", .{ from, to, p }), .how = "" };
+        const product = try c.nearProduct(n, (try c.git.resolve(c.arena, it.tree)).?, nativeEvidenceKinds(it.kind, it.os));
+        if (product.problem != null) return product;
         var own: std.ArrayList(u8) = .empty;
         switch (it.kind) {
             .smoke, .cross_links, .wpt_runner => {},
@@ -4815,7 +4858,7 @@ pub const Context = struct {
         }
         return .{
             .problem = null,
-            .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train, which differs from it only in {d} test file(s), {d} gate data file(s) and docs{s}", .{ n.train.how, from, n.tests.len, n.data.len, own.items }),
+            .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train, which differs from it only in {d} test file(s), {d} gate data file(s), {d} ruled file(s) and docs{s}{s}", .{ n.train.how, from, n.tests.len, n.data.len, n.product.len, own.items, product.how }),
             .near = n,
         };
     }
@@ -4868,6 +4911,8 @@ pub const Context = struct {
             const to = n.train.tree[0..@min(10, n.train.tree.len)];
             for (n.data) |p| if (!classAllowed(.gate_data, p, .suites))
                 return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, which differs from it in {s} (a gate data file a test suite opens)", .{ from, to, p }), .how = "" };
+            const product = try c.nearProduct(n, (try c.git.resolve(c.arena, tree)).?, .native(os));
+            if (product.problem != null) return product;
             for (try testFiles(c.arena, name, n.tests)) |p|
                 return .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, and {s}, the test's file, changed since", .{ from, to, p }), .how = "" };
             return .{ .problem = null, .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train that holds the test's file as it is now", .{ n.train.how, from }), .near = n };
@@ -4898,7 +4943,9 @@ pub const Context = struct {
         } else if (try c.trainNear(tree)) |n| {
             // The runners hold no test file; they read the gate's lists.
             for (n.data) |p| return .{ .st = .{ .problem = try std.fmt.allocPrint(c.arena, "at {s}, an earlier tree of the train {s}, which differs from it in {s} (a gate data file the WPT runners read: it needs a new run)", .{ tree[0..10], n.train.tree[0..@min(10, n.train.tree.len)], p }), .how = "" } };
-            return .{ .st = .{ .problem = null, .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train, which differs from it only in {d} test file(s) and docs, which no runner holds", .{ n.train.how, tree[0..10], n.tests.len }), .near = n }, .train = n.train };
+            const product = try c.nearProduct(n, tree, .initOne(.ab));
+            if (product.problem != null) return .{ .st = product };
+            return .{ .st = .{ .problem = null, .how = try std.fmt.allocPrint(c.arena, "{s}; run at {s}, an earlier tree of the train, which differs from it only in {d} test file(s) and docs, which no runner holds{s}", .{ n.train.how, tree[0..10], n.tests.len, product.how }), .near = n }, .train = n.train };
         };
         return .{ .st = try c.standing(tip_text, .runner, .initOne(.ab)) };
     }
@@ -16537,7 +16584,7 @@ test "mg849: a product file that a member repaired after the train's runs stands
     const both = file ++ "\x00" ++ mg825_tests ++ "\x00";
     const ruling = struct {
         fn line(a: Allocator, id: []const u8, tree: []const u8, kinds: []const u8) !EvidenceFile {
-            return .{ .path = "rulings.txt", .text = try std.fmt.allocPrint(a, "{s}\tevidence-stands\t{s}\t{s}\t{s}\t{s}\n", .{ id, file, tree, why, kinds }) };
+            return .{ .path = "rulings.txt", .text = try std.fmt.allocPrint(a, "{s}{s}\tevidence-stands\t{s}\t{s}\t{s}\t{s}\n", .{ rulings_text, id, file, tree, why, kinds }) };
         }
     }.line;
     var g: FakeGit = .{};
@@ -16578,6 +16625,7 @@ test "mg849: a product file that a member repaired after the train's runs stands
     // A second file that no ruling names.
     var g2: FakeGit = .{};
     try earlierRepo(ar, &g2, both ++ "src/dom/a.zig\x00", "");
+    try g2.put(ar, "diff --name-only --no-renames -z " ++ sha_e ++ " " ++ sha_b, "src/css/c.zig\x00src/dom/a.zig\x00tests/css/c_test.zig\x00");
     const two = try run(ar, g2.git(), train_opts, &own, held, &.{try ruling(ar, "lane1-6", sha_e[0..10], "ab,native,smoke")});
     for ([_][]const u8{ "MISSING zig build test on linux", "MISSING release smoke on macos", "MISSING A/B" }) |l| try testing.expect(reportHas(&two, l, ""));
 }
