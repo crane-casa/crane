@@ -86,7 +86,7 @@ A release note names an issue by its number only (docs/releasing.md).
 
 One kind label: `crash`, `leak`, `flake` (with `flake:checks-time` or `flake:product`), `conformance`, `perf`, `refactor`, `tooling`, `docs`. A plain Bug or Feature needs none.
 
-Area labels, at least one: `dom`, `html`, `css`, `geometry`, `fetch`, `network`, `heap`, `runtime`, `devtools`, `editing`, `media`, `storage`, `workers`, `platform`, `build`, `wpt-runner`.
+Area labels, at least one (an issue about the project's own `tooling` or `docs` needs none): `dom`, `html`, `css`, `geometry`, `fetch`, `network`, `heap`, `runtime`, `devtools`, `editing`, `media`, `storage`, `workers`, `platform`, `build`, `wpt-runner`.
 
 `os:macos`, `os:linux`, `os:windows`: the problem or its fix belongs to that system. One that was only seen on it does not get the label.
 
