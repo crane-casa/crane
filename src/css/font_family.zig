@@ -56,42 +56,64 @@ pub const FamilyRef = union(enum) {
     }
 };
 
+/// The families of a font-family, in one block of memory: this, the families
+/// behind it, and behind those the value's text and each name (GitHub #918).
 pub const Families = struct {
     refs: std.atomic.Value(u32) = .init(1),
+    /// The bytes of the text and the names.
+    bytes: u32,
     allocator: Allocator,
     items: []const FamilyRef,
-    text: *values.SharedText,
+    /// What CSSOM serializes.
+    text: []const u8,
+
+    comptime {
+        std.debug.assert(@alignOf(FamilyRef) <= @alignOf(Families) and @sizeOf(Families) % @alignOf(FamilyRef) == 0);
+    }
+
+    fn bytesFor(count: usize, bytes: usize) usize {
+        return @sizeOf(Families) + count * @sizeOf(FamilyRef) + bytes;
+    }
 
     /// Copies every borrowed name. The caller's input is never consumed.
     pub fn create(allocator: Allocator, items: []const FamilyRef) Allocator.Error!*Families {
         invariant.assert(items.len > 0, @src());
-        const owned = try allocator.alloc(FamilyRef, items.len);
-        errdefer allocator.free(owned);
-        var count: usize = 0;
-        errdefer for (owned[0..count]) |item| if (item == .named) allocator.free(item.named.name);
+        var room: [256]u8 = undefined;
+        var room_first: std.heap.BufferFirstAllocator = .init(&room, allocator);
+        const scratch = room_first.allocator();
         var out: std.ArrayList(u8) = .empty;
-        defer out.deinit(allocator);
-        while (count < items.len) {
-            const item = items[count];
-            owned[count] = switch (item) {
-                .generic => item,
-                .named => |n| .{ .named = .{ .name = try allocator.dupe(u8, n.name), .scope = n.scope } },
-            };
-            count += 1;
-            if (count > 1) try out.appendSlice(allocator, ", ");
+        defer out.deinit(scratch);
+        var names: usize = 0;
+        for (items, 0..) |item, i| {
+            if (i != 0) try out.appendSlice(scratch, ", ");
             switch (item) {
-                .generic => |g| try out.appendSlice(allocator, g.name()),
-                .named => |n| if (canUnquote(n.name))
-                    try out.appendSlice(allocator, n.name)
-                else
-                    try values.appendString(n.name, &out, allocator),
+                .generic => |g| try out.appendSlice(scratch, g.name()),
+                .named => |n| {
+                    names += n.name.len;
+                    if (canUnquote(n.name)) try out.appendSlice(scratch, n.name) else try values.appendString(n.name, &out, scratch);
+                },
             }
         }
-        const text = try values.SharedText.create(allocator, out.items);
-        errdefer text.unref();
-        const result = try allocator.create(Families);
-        result.* = .{ .allocator = allocator, .items = owned, .text = text };
-        return result;
+        const bytes = std.math.cast(u32, out.items.len + names) orelse return error.OutOfMemory;
+        // std's `alloc` fills what it gives, in every safe build.
+        const memory = allocator.rawAlloc(bytesFor(items.len, bytes), .of(Families), @returnAddress()) orelse return error.OutOfMemory;
+        const own: []FamilyRef = @as([*]FamilyRef, @ptrCast(@alignCast(memory + @sizeOf(Families))))[0..items.len];
+        var left = (memory + bytesFor(items.len, 0))[0..bytes];
+        const text = left[0..out.items.len];
+        @memcpy(text, out.items);
+        left = left[text.len..];
+        for (own, items) |*family, item| family.* = switch (item) {
+            .generic => item,
+            .named => |n| named: {
+                const name = left[0..n.name.len];
+                @memcpy(name, n.name);
+                left = left[name.len..];
+                break :named .{ .named = .{ .name = name, .scope = n.scope } };
+            },
+        };
+        const self: *Families = @ptrCast(@alignCast(memory));
+        self.* = .{ .bytes = bytes, .allocator = allocator, .items = own, .text = text };
+        return self;
     }
 
     pub fn ref(self: *Families) void {
@@ -100,10 +122,8 @@ pub const Families = struct {
 
     pub fn unref(self: *Families) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        for (self.items) |item| if (item == .named) self.allocator.free(item.named.name);
-        self.allocator.free(self.items);
-        self.text.unref();
-        self.allocator.destroy(self);
+        const memory: [*]u8 = @ptrCast(self);
+        self.allocator.rawFree(memory[0..bytesFor(self.items.len, self.bytes)], .of(Families), @returnAddress());
     }
 
     pub fn eql(self: *const Families, other: *const Families) bool {
@@ -154,6 +174,52 @@ fn canUnquote(name: []const u8) bool {
         for (word) |byte| if (!(byte >= 0x80 or std.ascii.isAlphanumeric(byte) or byte == '-' or byte == '_')) return false;
     }
     return !first;
+}
+
+/// The families `text` names, when each is written as nearly every one is: words of
+/// ASCII letters, digits, `-` and `_` with one space between them, or a string of
+/// ASCII with no escape. Null for any other text, and for one that names none,
+/// which `parse` reads (GitHub #918).
+pub fn readPlain(allocator: Allocator, text: []const u8) Allocator.Error!?*Families {
+    var items: [12]FamilyRef = undefined;
+    var count: usize = 0;
+    var at: usize = 0;
+    while (true) : (at += 1) {
+        while (at < text.len and text[at] == ' ') at += 1;
+        if (at == text.len or count == items.len) return null;
+        const start = at;
+        if (text[at] == '"' or text[at] == '\'') {
+            at += 1;
+            while (at < text.len and text[at] != text[start]) : (at += 1) if (text[at] < ' ' or text[at] > '~' or text[at] == '\\') return null;
+            if (at == text.len) return null;
+            items[count] = .{ .named = .{ .name = text[start + 1 .. at] } };
+            at += 1;
+        } else {
+            var words: usize = 0;
+            var end = start;
+            var generic: ?Generic = null;
+            while (true) {
+                const word = at;
+                while (at < text.len and (std.ascii.isAlphanumeric(text[at]) or text[at] == '-' or text[at] == '_')) at += 1;
+                if (at == word or !tokenizer.startsPlainIdent(text[word..at])) return null;
+                // A generic's name with another word behind it is no family.
+                if (generic != null) return null;
+                if (words == 0) generic = Generic.parse(text[word..at]);
+                words += 1;
+                end = at;
+                // The next word is one space away.
+                if (at + 1 >= text.len or text[at] != ' ' or text[at + 1] == ' ' or text[at + 1] == ',') break;
+                at += 1;
+            }
+            const name = text[start..end];
+            if (words == 1 and generic == null and reserved(name)) return null;
+            items[count] = if (generic) |g| .{ .generic = g } else .{ .named = .{ .name = name } };
+        }
+        count += 1;
+        while (at < text.len and text[at] == ' ') at += 1;
+        if (at == text.len) return try Families.create(allocator, items[0..count]);
+        if (text[at] != ',') return null;
+    }
 }
 
 pub fn parse(options: properties.ParseOptions, stream: *properties.Stream) Allocator.Error!?Value {

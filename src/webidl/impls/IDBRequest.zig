@@ -6,6 +6,7 @@ const dom = @import("dom");
 const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
+const storage = @import("storage");
 
 pub const State = interfaces.IDBRequest.State;
 pub const ImplError = error{InvalidStateError};
@@ -13,14 +14,15 @@ pub const InternalState = struct {
     allocator: std.mem.Allocator,
     done: bool = false,
     result: runtime.JSValue = .jsUndefined,
-    serialized_result: ?[]u8 = null,
+    /// What the request retrieved, until script reads it.
+    retrieved: ?storage.indexeddb.Retrieved = null,
     exception: ?*runtime.Instance = null,
     transaction: ?*runtime.Instance = null,
     transaction_realm: ?runtime.Context = null,
 };
 
 pub fn installHooks() void {
-    dom.indexeddb.installRequests(.{ .set_pending = setPending, .set_source = setSource, .complete_serialized = completeSerialized, .get_the_parent = getParent, .complete = completeRequest, .set_transaction = setTransaction });
+    dom.indexeddb.installRequests(.{ .set_pending = setPending, .set_source = setSource, .complete_retrieved = completeRetrieved, .get_the_parent = getParent, .complete = completeRequest, .set_transaction = setTransaction });
 }
 
 pub fn init(allocator: std.mem.Allocator, comptime StateType: type, vtable: *const runtime.VTable, ctx: runtime.Context) !*runtime.Instance {
@@ -37,7 +39,7 @@ pub fn init(allocator: std.mem.Allocator, comptime StateType: type, vtable: *con
 pub fn deinit(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
-        if (internal.serialized_result) |bytes| internal.allocator.free(bytes);
+        forgetRetrieved(internal);
         engine.forgetTracedChild(instance, .{ .name = "idb.result" });
         engine.forgetTracedChild(instance, .{ .name = "idb.error" });
         engine.forgetTracedChild(instance, .{ .name = "idb.transaction" });
@@ -50,8 +52,7 @@ pub fn deinit(instance: *runtime.Instance) void {
 
 fn completeRequest(instance: *runtime.Instance, result: runtime.JSValue, exception: ?*runtime.Instance) !void {
     const internal = instance.getState(State).own._internal orelse return error.InvalidStateError;
-    if (internal.serialized_result) |bytes| internal.allocator.free(bytes);
-    internal.serialized_result = null;
+    forgetRetrieved(internal);
     engine.forgetTracedChild(instance, .{ .name = "idb.result" });
     // 5.6.5.6: keep the operation's result itself, including arrays containing
     // IDBRecords. Serializing it again would discard identity or reject records.
@@ -125,13 +126,22 @@ fn liveTransaction(internal: *const InternalState) ?*runtime.Instance {
 
 /// 4.1 result getter: repeated reads return the same value, with a traced edge
 /// so a result that refers to this request does not become a rooted cycle.
+///
+/// What was retrieved becomes a value at the first read, in the realm of the
+/// getter that reads (`dom.indexeddb.retrievedValue`), as in Chrome (IDBRequest::
+/// result, with the getter's ScriptState) and Safari (JSIDBRequest::result, with
+/// the getter's global object); Firefox makes it in the request's realm when the
+/// request succeeds. The text makes it in the realm of the method that made the
+/// request, which nobody does (IDBTransaction.enqueueRequest), and its editors
+/// propose this (w3c/IndexedDB#391).
 fn readResult(instance: *runtime.Instance, internal: *InternalState) !runtime.JSValue {
     if (!instance.ctx.hasEngine()) return error.InvalidStateError;
     if (engine.tracedValue(instance, .{ .name = "idb.result" })) |value| return value.take();
-    if (internal.serialized_result) |bytes| {
-        const value = try dom.indexeddb_values.read(instance.ctx, bytes);
+    if (internal.retrieved) |*retrieved| {
+        const value = try dom.indexeddb.retrievedValue(engine.currentRealm() orelse instance.ctx, retrieved);
         errdefer value.release();
         try engine.traceValueChecked(instance, value.value, .{ .name = "idb.result" });
+        forgetRetrieved(internal);
         return value.take();
     }
     return (try engine.retainValue(instance.ctx, internal.result)).take();
@@ -146,10 +156,13 @@ fn setSource(instance: *runtime.Instance, source: ?*runtime.Instance) void {
     // traced-edges: leak-shape: the source is read back only through the edge (tracedValue), never by a native pointer, so a lost edge reads as no source
     if (source) |child| engine.traceValue(instance, .{ .instance = child }, .{ .name = "idb.source" });
 }
-fn completeSerialized(instance: *runtime.Instance, bytes: []const u8) !void {
-    const internal = instance.getState(State).own._internal orelse return error.InvalidStateError;
-    const copy = try internal.allocator.dupe(u8, bytes);
-    errdefer internal.allocator.free(copy);
+fn completeRetrieved(instance: *runtime.Instance, retrieved: storage.indexeddb.Retrieved) !void {
+    const state = instance.stateAs(State) orelse return error.InvalidStateError;
+    const internal = state.own._internal orelse return error.InvalidStateError;
     try completeRequest(instance, .jsUndefined, null);
-    internal.serialized_result = copy;
+    internal.retrieved = retrieved;
+}
+fn forgetRetrieved(internal: *InternalState) void {
+    if (internal.retrieved) |*retrieved| retrieved.deinit(internal.allocator);
+    internal.retrieved = null;
 }

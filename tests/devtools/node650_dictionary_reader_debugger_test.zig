@@ -46,13 +46,19 @@ test "#843: stepping into a constructor that has a reader stays in the page's sc
     try h.run(often);
     try testing.expectEqual(@as(i64, 1), try counter(&h, "dictionary_readers_made"));
     _ = try h.call("Debugger.enable", "{}");
+    // A page left paused would be ended under the command that waits in the pause: this lets it go on.
+    errdefer _ = h.call("Debugger.disable", "{}") catch {};
     var from = h.seen.items.len;
-    const run = try h.sendOn(0, "Runtime.evaluate", "{\"expression\":\"debugger;\\nnew MouseEvent('x', { button: 1 });\\nglobalThis.after = 1;\\n//# sourceURL=stepped.js\"}");
+    const run = try h.sendOn(0, "Runtime.evaluate", "{\"expression\":\"debugger;\\nnew MouseEvent('x', { button: 1 });\\nglobalThis.after = 1;\"}");
+    // The script the page paused in by its own statement; where a frame is says so by its script's id (V8 fills in no `url`).
+    var page_script: []const u8 = "";
     for (0..3) |line| {
         const at = try h.waitEvent("Debugger.paused", from);
         const frame = h.seen.items[at].value.object.get("params").?.object.get("callFrames").?.array.items[0].object;
-        try testing.expectEqualStrings("stepped.js", frame.get("url").?.string);
-        try testing.expectEqual(@as(i64, @intCast(line)), frame.get("location").?.object.get("lineNumber").?.integer);
+        const location = frame.get("location").?.object;
+        if (line == 0) page_script = location.get("scriptId").?.string;
+        try testing.expectEqualStrings(page_script, location.get("scriptId").?.string);
+        try testing.expectEqual(@as(i64, @intCast(line)), location.get("lineNumber").?.integer);
         from = at + 1;
         _ = try h.sendOn(0, if (line < 2) "Debugger.stepInto" else "Debugger.resume", "{}");
     }

@@ -35,6 +35,8 @@ pub const ReactionScopes = @import("reaction_scopes.zig").ReactionScopes;
 /// each table with a seed of its own (AddressHashMap), so that a teardown
 /// walking one table cannot line up the next table's keys.
 pub const address_map = @import("address_map.zig");
+/// Not Infra's: where each entry of a long list is, by its address.
+pub const AddressPlaces = @import("address_places.zig").AddressPlaces;
 /// Not Infra's: a list whose first entry is stored in the list itself, for
 /// the many that almost always have one (an observer's targets).
 pub const first_in_place_list = @import("first_in_place_list.zig");

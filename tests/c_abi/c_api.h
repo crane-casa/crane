@@ -223,8 +223,9 @@ size_t crane_c_server_requests(crane_c_server *server);
  * headers; false past the last. */
 bool crane_c_server_request(crane_c_server *server, size_t index, char *line, size_t line_len, char *host,
                             size_t host_len, char *user_agent, size_t ua_len);
-/* A loopback port nothing listens on (bound, then closed). */
-uint16_t crane_c_closed_port(void);
+/* A loopback port that refuses connections until the case ends: that of one end of a live connection, which no other test's
+ * server can be given (tests/support/loopback_listener.zig's RefusingPort). 0: none could be had. */
+uint16_t crane_c_refusing_port(crane_c_test *t);
 
 /* An HTTP request to 127.0.0.1:port; the whole response into `out`. */
 bool crane_c_http(uint16_t port, const char *request, char *out, size_t out_len);

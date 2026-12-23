@@ -125,6 +125,7 @@ pub const math_values = @import("math_values.zig");
 pub const typed_om = @import("typed_om/root.zig");
 pub const properties = @import("properties.zig");
 pub const plain_values = @import("plain_values.zig");
+pub const value_text = @import("value_text.zig");
 pub const declarations = @import("declarations.zig");
 pub const media_queries = @import("media_queries.zig");
 pub const container_values = @import("container_values.zig");

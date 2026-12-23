@@ -1,14 +1,13 @@
 //! Lane crash420 B3 (GH #420; [rulings crash420-7, -8]): a traversable's
-//! top-level session history saved past its documents
-//! (JointHistory.saveTopLevel) and restored into a new traversable in place
-//! of its initial entry (JointHistory.restore) - what Chrome's
-//! NavigationController keeps of a tab whose renderer crashed and gives the
-//! tab that revives it (tests/devtools/crash420_reload_after_crash_test.zig
-//! has the Chrome 157 probes): every entry under its id, step, record and
-//! navigation API key, its classic state, with no document; a child
-//! navigable's entries are not saved (the file comment of joint_history:
-//! they go with their parent's document here; 0.2 with the bfcache work);
-//! the current entry restored afresh for the reload that revives the tab
+//! session history saved past its documents (JointHistory.save) and restored
+//! into a new traversable in place of its initial entry (JointHistory
+//! .restore) - what Chrome's NavigationController keeps of a tab whose
+//! renderer crashed and gives the tab that revives it (tests/devtools/
+//! crash420_reload_after_crash_test.zig has the Chrome 157 probes): every
+//! entry under its id, step, record and navigation API key, its classic
+//! state, with no document, and its frames' with it (GitHub #449;
+//! str652_nested_histories_test.zig has who takes those up); the current
+//! entry restored afresh for the reload that revives the tab
 //! (result2-chrome-keys.txt), or in full.
 
 const std = @import("std");
@@ -34,7 +33,7 @@ fn crashedHistory() !joint.JointHistory {
     try h.commitDocument(top, "http://a.test/three.html", null, "http://a.test", .push);
     h.recordNavigationEntry(h.currentEntry(top).?.id, .typed, "http://a.test/three.html");
     h.recordTitle("three");
-    try h.addChildInitialEntry(frame, top, "about:blank", null, "http://a.test");
+    try h.addChildInitialEntry(frame, top, "about:blank", null, "http://a.test", .{});
     try h.commitDocument(frame, "http://a.test/frame.html", null, "http://a.test", .push);
     h.setCurrentStep(two_step);
     return h;
@@ -45,7 +44,7 @@ fn keyOf(h: *joint.JointHistory, url: []const u8) [36]u8 {
     return @splat(0);
 }
 
-test "a saved history restored in full: the traversable's own entries under their ids, steps, records, keys and states, no documents, the child's left out, the current step kept, and new ids past the saved ones" {
+test "a saved history restored in full: the traversable's entries under their ids, steps, records, keys and states, no documents, its frame's steps among them, the current step kept, and new ids past the saved ones" {
     var crashed = try crashedHistory();
     defer crashed.deinit();
     var listed: std.ArrayList(joint.NavigationEntry) = .empty;
@@ -53,13 +52,17 @@ test "a saved history restored in full: the traversable's own entries under thei
     _ = try crashed.navigationEntries(testing.allocator, &listed);
     // The child's push added a step of its own.
     try testing.expectEqual(@as(usize, 4), listed.items.len);
-    const ids = [3]u64{ listed.items[0].id, listed.items[1].id, listed.items[2].id };
-    const transitions = [3]joint.NavigationEntryRecord.Transition{ listed.items[0].transition, listed.items[1].transition, listed.items[2].transition };
+    var ids: [4]u64 = undefined;
+    var transitions: [4]joint.NavigationEntryRecord.Transition = undefined;
+    for (listed.items, &ids, &transitions) |e, *id, *transition| {
+        id.* = e.id;
+        transition.* = e.transition;
+    }
 
-    var saved = try crashed.saveTopLevel(testing.allocator);
+    var saved = try crashed.save(testing.allocator);
     defer saved.deinit(testing.allocator);
-    try testing.expectEqual(@as(usize, 3), saved.entries.len);
-    for (saved.entries) |entry| try testing.expect(entry.document == null and entry.navigable == top);
+    try testing.expectEqual(@as(usize, 5), saved.entries.len);
+    for (saved.entries) |entry| try testing.expect(entry.document == null and (entry.navigable == top or entry.navigable == frame));
 
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
@@ -70,8 +73,8 @@ test "a saved history restored in full: the traversable's own entries under thei
     defer restored.deinit(testing.allocator);
     const current = try h.navigationEntries(testing.allocator, &restored);
     try testing.expectEqual(@as(usize, 1), current);
-    try testing.expectEqual(@as(usize, 3), restored.items.len);
-    for (restored.items, ids, transitions, [_][]const u8{ "one", "two", "three" }) |e, id, transition, title| {
+    try testing.expectEqual(@as(usize, 4), restored.items.len);
+    for (restored.items, ids, transitions, [_][]const u8{ "one", "two", "three", "three" }) |e, id, transition, title| {
         try testing.expectEqual(id, e.id);
         try testing.expectEqual(transition, e.transition);
         try testing.expectEqualStrings(title, e.title);
@@ -83,7 +86,7 @@ test "a saved history restored in full: the traversable's own entries under thei
     try testing.expectEqualStrings("kept", two.state.string);
     try testing.expectEqualSlices(u8, &keyOf(&crashed, "http://a.test/two.html"), &two.api_key);
     try testing.expectEqualSlices(u8, &keyOf(&crashed, "http://a.test/one.html"), &keyOf(&h, "http://a.test/one.html"));
-    try testing.expectEqual(@as(u32, 3), h.lengthAndIndex().length);
+    try testing.expectEqual(@as(u32, 4), h.lengthAndIndex().length);
     // A new entry's id is past every saved one.
     try h.commitDocument(revived, "http://a.test/four.html", null, "http://a.test", .push);
     const four = h.currentEntry(revived).?.id;
@@ -93,7 +96,7 @@ test "a saved history restored in full: the traversable's own entries under thei
 test "restored afresh, the current entry has no classic state and a new navigation API key and ID; the other entries keep theirs (Chrome's reload of a crashed tab: result2-chrome-keys.txt)" {
     var crashed = try crashedHistory();
     defer crashed.deinit();
-    var saved = try crashed.saveTopLevel(testing.allocator);
+    var saved = try crashed.save(testing.allocator);
     defer saved.deinit(testing.allocator);
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
@@ -116,7 +119,7 @@ test "restored afresh, the current entry has no classic state and a new navigati
 test "a saved history pruned to its current entry (Page.resetNavigationHistory on a crashed tab) restores as one entry; a traversable with more than its initial entry takes none" {
     var crashed = try crashedHistory();
     defer crashed.deinit();
-    var saved = try crashed.saveTopLevel(testing.allocator);
+    var saved = try crashed.save(testing.allocator);
     defer saved.deinit(testing.allocator);
     saved.pruneToCurrent(testing.allocator);
     try testing.expectEqual(@as(usize, 1), saved.entries.len);

@@ -31,109 +31,77 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
-/// Internal state for MessageChannel implementation
-///
-/// Stores ownership of the internal MessagePort pair.
-/// The WebIDL MessagePort instances (port1, port2) are stored in State.
+/// A channel's own state, kept by value in its State (runtime.OwnState), whose
+/// `port1` and `port2` are the ports.
 pub const InternalState = struct {
-    /// Allocator used for this state
-    allocator: std.mem.Allocator,
+    pub const embedded_in_state = true;
 
-    /// Flag indicating if ports have been created
-    initialized: bool,
+    /// The two ports' edges have a place each in the channel's wrapper
+    /// (engine.TracedSlot.field).
+    pub const traced_fields: u8 = 2;
 
-    /// Flag indicating if port1 has been exposed to JavaScript (wrapped in V8)
-    /// If true, GC owns the port's lifetime. If false, MessageChannel owns it.
-    port1_exposed: bool = false,
+    /// Whether the constructor made the two ports.
+    made: bool = false,
 
-    /// Flag indicating if port2 has been exposed to JavaScript (wrapped in V8)
-    /// If true, GC owns the port's lifetime. If false, MessageChannel owns it.
-    port2_exposed: bool = false,
-
-    /// The exposed ports, kept by the channel's wrapper: `port1` and `port2`
-    /// are [SameObject], and the channel's state points at them where V8
-    /// cannot see - so a port script reached only through its channel
+    /// Which of the two script was handed. The collector owns such a port,
+    /// and the channel's wrapper keeps it: `port1` and `port2` are
+    /// [SameObject], and the channel's state points at them where V8 cannot
+    /// see - so a port script reached only through its channel
     /// (`channel.port2.postMessage(...)` with nothing else holding port2) was
     /// collected while the channel lived, and the next `channel.port2` handed
     /// out a freed slot. Blink traces both from MessageChannel::Trace; so does
     /// this (same_object.Traced: an edge, not a root).
-    port1_edge: same_object.Traced = .{ .slot = .{ .name = "port1" } },
-    port2_edge: same_object.Traced = .{ .slot = .{ .name = "port2" } },
+    exposed: [2]bool = .{ false, false },
 };
 
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    errdefer runtime.Instance.deinit(instance);
+const Own = runtime.OwnState(State, InternalState);
 
-    // Create internal state
-    const internal_state = try allocator.create(InternalState);
-    internal_state.* = .{
-        .allocator = allocator,
-        .initialized = false,
-    };
-
-    // Store internal state in instance
-    var state = instance.getState(State);
-    state.own._internal = internal_state;
-
-    return instance;
+/// The edge that keeps an exposed port.
+fn edgeTo(side: u1, drawn: bool) same_object.Traced {
+    return .{ .slot = switch (side) {
+        0 => .{ .name = "port1", .field = 0 },
+        1 => .{ .name = "port2", .field = 1 },
+    }, .drawn = drawn };
 }
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    const state = instance.getState(State);
+/// A channel's own construction steps: its constructor makes the ports.
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime StateType: type, _: anytype) !void {
+    Own.createFor(StateType, instance).* = .{};
+}
 
-    // Handle port cleanup based on whether they were exposed to JavaScript
-    //
-    // OWNERSHIP MODEL:
-    // - When get_port1/get_port2 is called, the port gets wrapped in a V8 object
-    //   and cached in the wrapper_cache. At that point, GC owns the port's lifetime.
-    // - If a port was NEVER accessed (never exposed to JS), MessageChannel still
-    //   owns it and must clean it up to avoid memory leaks.
-    //
-    // This follows Chromium/Blink's pattern where MessageChannel uses Member<MessagePort>
-    // (GC-traced pointers), but we must handle the case where ports are never accessed.
-    if (state.own._internal) |internal| {
-        if (internal.initialized) {
-            // A port never exposed to JavaScript is this channel's alone, and
-            // goes WHOLE with it (runtime.gc.releaseOwned): its destructor and
-            // its storage. Only the destructor ran here before - the
-            // interface's deinit, which leaves the slab slot and state block
-            // - so every port script never read stayed until its Browser
-            // ended (lane pageretention1). WebKit's MessageChannel holds a
-            // Ref<MessagePort> per port and Blink traces Member<MessagePort>:
-            // a full owning reference.
-            //
-            // Nothing else reaches the port's slot once its destructor ran.
-            // Its peer never points at it: the two ports share a
-            // dom.port_channels Channel, and what reaches THIS port is its own
-            // end's owner record (receiver + slab generation), which the
-            // destructor's End.discard clears under the channel's mutex,
-            // moving the end's epoch on - so a task already in flight, on any
-            // thread, finds no owner (Notify.run reads the owner under the
-            // lock, by epoch) - and every hook checks the generation besides
-            // (MessagePort.liveReceiver). Its pending-activity keep, its entry
-            // in its thread's list of ports and its event handlers go with the
-            // destructor too (MessagePort.deinit).
-            if (!internal.port1_exposed) {
-                runtime.gc.releaseOwned(state.own.port1);
-            }
-            if (!internal.port2_exposed) {
-                runtime.gc.releaseOwned(state.own.port2);
-            }
+/// A channel's own teardown.
+///
+/// A port script was handed is wrapped, and is the collector's: only the edge
+/// goes, if the collector did not take it with the channel. One never handed
+/// out is this channel's alone, and goes WHOLE with it (runtime.gc.
+/// releaseOwned): its destructor and its storage. Only the destructor ran here
+/// before - the interface's deinit, which leaves the slab slot and state block
+/// - so every port script never read stayed until its Browser ended (lane
+/// pageretention1). WebKit's MessageChannel holds a Ref<MessagePort> per port
+/// and Blink traces Member<MessagePort>: a full owning reference.
+///
+/// Nothing else reaches the port's slot once its destructor ran. Its peer never
+/// points at it: the two ports share a dom.port_channels Channel, and what
+/// reaches THIS port is its own end's owner record (receiver + slab
+/// generation), which the destructor's End.discard clears under the channel's
+/// mutex, moving the end's epoch on - so a task already in flight, on any
+/// thread, finds no owner (Notify.run reads the owner under the lock, by
+/// epoch) - and every hook checks the generation besides (MessagePort.
+/// liveReceiver). Its pending-activity keep, its entry in its realm's list of
+/// ports and its event handlers go with the destructor too (MessagePort's
+/// teardown).
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    const internal = Own.get(instance) orelse return;
+    if (internal.made) {
+        const state = instance.getState(State);
+        for ([_]*runtime.Instance{ state.own.port1, state.own.port2 }, internal.exposed, 0..) |port, exposed, side| {
+            if (exposed) {
+                var edge = edgeTo(@intCast(side), true);
+                edge.release(instance);
+            } else runtime.gc.releaseOwned(port);
         }
-        internal.port1_edge.release(instance);
-        internal.port2_edge.release(instance);
-        internal.allocator.destroy(internal);
     }
-
-    // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
+    Own.remove(instance);
 }
 
 /// Constructor implementation
@@ -164,33 +132,31 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     state.own.port1 = port1_instance;
     state.own.port2 = port2_instance;
 
-    if (state.own._internal) |internal| {
-        internal.initialized = true;
-    }
+    Own.get(instance).?.made = true;
 }
 
 /// Getter for port1
 /// Spec: The port1 getter steps are to return this's port 1.
 pub fn get_port1(instance: *runtime.Instance) anyerror!*runtime.Instance {
-    const state = instance.getState(State);
-    // Mark port1 as exposed to JavaScript - GC now owns its lifetime
-    if (state.own._internal) |internal| {
-        // Exposed only once the edge is drawn (lane traceerr1).
-        if (!internal.port1_edge.drawn) try internal.port1_edge.hold(instance, state.own.port1);
-        internal.port1_exposed = true;
-    }
-    return state.own.port1;
+    return expose(instance, 0);
 }
 
 /// Getter for port2
 /// Spec: The port2 getter steps are to return this's port 2.
 pub fn get_port2(instance: *runtime.Instance) anyerror!*runtime.Instance {
+    return expose(instance, 1);
+}
+
+/// The port of `side`, for script: the collector's from now on.
+fn expose(instance: *runtime.Instance, comptime side: u1) anyerror!*runtime.Instance {
     const state = instance.getState(State);
-    // Mark port2 as exposed to JavaScript - GC now owns its lifetime
-    if (state.own._internal) |internal| {
+    const port = if (side == 0) state.own.port1 else state.own.port2;
+    const internal = Own.get(instance).?;
+    if (!internal.exposed[side]) {
         // Exposed only once the edge is drawn (lane traceerr1).
-        if (!internal.port2_edge.drawn) try internal.port2_edge.hold(instance, state.own.port2);
-        internal.port2_exposed = true;
+        var edge = edgeTo(side, false);
+        try edge.hold(instance, port);
+        internal.exposed[side] = true;
     }
-    return state.own.port2;
+    return port;
 }

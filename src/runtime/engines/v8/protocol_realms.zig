@@ -1607,6 +1607,17 @@ pub fn isScriptFunction(value: JSValue) bool {
     return ffi.v8_Value_IsScriptFunction(isolate, handle);
 }
 
+/// Whether `value` is an ordinary object of a script's that is not callable
+/// (engine protocol: isScriptObject).
+pub fn isScriptObject(value: JSValue) bool {
+    const handle: *ffi.Value = switch (value) {
+        .handle => |h| @ptrCast(@alignCast(h.ptr)),
+        else => return false,
+    };
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse return false;
+    return ffi.v8_Value_IsScriptObject(isolate, handle);
+}
+
 // ============================================================================
 // A global object's built-in functions
 // ============================================================================

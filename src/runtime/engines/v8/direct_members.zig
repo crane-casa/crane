@@ -16,6 +16,8 @@
 //!                                                               which the member writes; T is nothing
 //!     fn (node: *NodeBase, type: *dom.CallText, callback: runtime.BorrowedCallbackInterface, capture: bool) T
 //!                                                               addEventListener, removeEventListener (`answerListener`)
+//!     fn (target: *runtime.Instance, event: *runtime.Instance) AskGeneric!bool
+//!                                                               dispatchEvent, the one that runs script (`answerDispatch`)
 //!
 //! or, for an interface whose objects are not nodes - a list, a signal, an event - of its generated State:
 //!
@@ -401,6 +403,8 @@ inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, c
     if (comptime checks) invariant.assert(node.instance().ctx == realm, @src());
     // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
     if (plain_node_wrap.wrapIn(table, isolate, node, node.instance(), .in_a_callback) != null) {
+        // A copy is counted when it is made as one that may live long; this one is as young as its wrapper (GitHub #837, plain_node_wrap.wrap).
+        dom.instance_bridge.youngFromHere(node.instance());
         invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
     } else if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
         dom.node_creation.destroyUninserted(node.instance());
@@ -652,8 +656,23 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
     if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
     // A walker or an iterator that moved changed no tree.
     if (comptime takes.len != 1 or takes[0].? == *NodeBase) protocol_agents.countReadPath(isolate, "direct_writes");
-    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
-    teardown.returnToScript();
+    leaveWriter(isolate, teardown);
+}
+
+/// A direct write returns to script, with its result set and nothing of the call in use: the exit of any binding
+/// (dom_algorithm.leaveToScript).
+pub inline fn leaveWriter(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown) void {
+    if (teardown.owed.any()) leaveOwing(isolate, teardown);
+}
+
+/// The exit of a direct write with something owed. A change of an attribute that a custom element observes owes the
+/// element's reaction ([CEReactions] step 3, "pop the queue, and invoke"), whatever else is owed and however deep in script
+/// the call is: it runs in the bracket the generic callback would have run it in, whose exit pays the rest.
+noinline fn leaveOwing(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown) void {
+    const scope = teardown.takeReactions() orelse return teardown.returnToScript();
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    runtime.CEReactions.end(scope);
 }
 
 /// The agent's teardown queue; null for an isolate that is no agent's.
@@ -805,6 +824,51 @@ pub inline fn answerListener(comptime change: anytype, info: *const ffi.Function
     protocol_agents.countReadPath(isolate, "callback_frame_reads");
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return true;
+}
+
+/// Answer the call `info` is, of dispatchEvent, with `dispatch` (EventTarget.direct_dispatchEvent). The one member here that
+/// runs script, so it runs in the bracket the generic callback would have run it in (dom_algorithm.zig). What it saves is what
+/// comes before that - its target and its event are the instances two wrappers name - and the questions these two answer: script
+/// passed the event's main-world wrapper, on the target's, so both are in the calling frame until it returns.
+///
+/// False, with no listener called, for a receiver that is no such wrapper nor the global object of the realm the call runs in,
+/// for an argument that is no Event's, and for an event that cannot be dispatched now: the generic callback throws.
+pub inline fn answerDispatch(comptime Target: type, comptime Event: type, comptime dispatch: anytype, info: *const ffi.FunctionCallbackInfo) bool {
+    tryDispatch(Target, Event, dispatch, info) catch return false;
+    return true;
+}
+
+inline fn tryDispatch(comptime Target: type, comptime Event: type, comptime dispatch: anytype, info: *const ffi.FunctionCallbackInfo) AskGeneric!void {
+    // A test gives every dispatch to the generic callback, to compare with what that does.
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    if (layout.argumentCount(info) == 0) return error.AskGeneric;
+    const event = switch (layout.wrappedArgument(isolate, info, 0)) {
+        .object => |link| try mainWorldsInstance(Event, link),
+        .node, .none => return error.AskGeneric,
+    };
+    const target = switch (layout.receiverWrapped(isolate, info)) {
+        .node => |slot| @constCast((try nodeOfSlot(slot orelse return error.AskGeneric)).instance()),
+        .object => |link| try mainWorldsInstance(Target, link),
+        // A WindowProxy wraps nothing: its Window is the current realm's, or the generic callback's to find.
+        .none => context_manager.currentGlobalObject(info) orelse return error.AskGeneric,
+    };
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    layout.returnBool(isolate, info, try dispatch(target, event));
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+}
+
+/// The instance whose main-world wrapper `link` is of, one that implements `Interface`.
+inline fn mainWorldsInstance(comptime Interface: type, link: layout.PlatformLink) AskGeneric!*runtime.Instance {
+    const object = try stateOfLink(Interface, link);
+    return if (isMainWorlds(link, object.instance)) @constCast(object.instance) else error.AskGeneric;
+}
+
+/// Whether `direct`, a direct member, dispatches an event (`answerDispatch`): it is given two instances.
+pub fn dispatches(comptime direct: anytype) bool {
+    const takes = @typeInfo(@TypeOf(direct)).@"fn".param_types;
+    return takes.len == 2 and takes[0].? == *runtime.Instance and takes[1].? == *runtime.Instance;
 }
 
 /// Whether `direct`, a direct member, changes a node's listeners (`answerListener`).

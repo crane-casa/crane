@@ -3026,10 +3026,12 @@ pub fn V8Interface(comptime Interface: type) type {
             if (has_setlike) registerSetlikeExternalReferences();
             // And the maplike members' (3.7.11).
             if (has_maplike) registerMaplikeExternalReferences();
-            // And the CSS property attributes' two.
+            // And the CSS property attributes' two, and the dashed ones' two.
             if (has_css_property_attributes) {
                 ext_refs.registerCallbackRuntime(cssPropertyAttributeGetter);
                 ext_refs.registerCallbackRuntime(cssPropertyAttributeSetter);
+                ext_refs.registerCallbackRuntime(cssDashedAttributeGetter);
+                ext_refs.registerCallbackRuntime(cssDashedAttributeSetter);
             }
 
             // Register async iterator callbacks if interface is async iterable
@@ -4002,8 +4004,10 @@ pub fn V8Interface(comptime Interface: type) type {
 
             registerInheritedUnforgeables(isolate, template, instance_tmpl);
             registerEagerProperties(isolate, template, instance_tmpl, proto_tmpl, false);
-            // CSSOM 6.6.2: the CSS property attributes, on the prototype.
+            // CSSOM 6.6.2: the CSS property attributes, on the prototype, and
+            // the dashed ones on its parent's ("CSS property attributes").
             if (comptime has_css_property_attributes) registerCssPropertyAttributes(proto_tmpl);
+            if (comptime std.mem.eql(u8, interface_name, "CSSStyleDeclaration")) V8Interface(@import("interfaces").CSSStyleProperties).registerDashedCssPropertyAttributes(proto_tmpl);
 
             // Register constants on prototype template
             // This allows instance.CONSTANT to work (e.g., xhr.UNSENT)
@@ -4844,6 +4848,8 @@ pub fn V8Interface(comptime Interface: type) type {
                         const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
                         if (comptime direct_members.changesListeners(member)) {
                             if (direct_members.answerListener(member, info)) return;
+                        } else if (comptime direct_members.dispatches(member)) {
+                            if (direct_members.answerDispatch(Interface, argumentInterface(Interface, zig_name, 0).?, member, info)) return;
                         } else if (comptime direct_members.isWriter(Interface, member)) {
                             if (direct_members.write(Interface, checked, member, if (has_variadic_param) .any_number else .declared, info)) return;
                         } else return direct_members.answer(Interface, checked, direct_members.ofResult(direct_members.ofArgument(member, FirstArgument), returnsByteString(Interface, zig_name)), info, indirect);
@@ -8469,7 +8475,7 @@ pub fn V8Interface(comptime Interface: type) type {
         // ====================================================================
         //
         // CSSStyleProperties' camel-cased, webkit-cased and dashed attributes
-        // - about a thousand - are accessors on the interface prototype
+        // - about twelve hundred - are accessors on an interface prototype
         // object, as every attribute is (WebIDL 3.7.6), not named properties
         // of the object: Firefox (CSS2Properties, generated from its
         // property list) and Safari (CSSStyleProperties, generated likewise)
@@ -8477,6 +8483,29 @@ pub fn V8Interface(comptime Interface: type) type {
         // share one getter and one setter callback, each function's data
         // being the attribute's index into the generated
         // `css_property_attributes`.
+        //
+        // ON TWO PROTOTYPES, a departure from CSSOM 6.6.1 (docs/deviations.md;
+        // GitHub #872). V8 keeps an object in its fast form, a map with a
+        // descriptor for each property, up to 1,020 of them, and a prototype
+        // with more stays a dictionary (src/objects/js-objects.cc
+        // JSObject::MigrateSlowToFast). No inline cache takes an accessor from
+        // such a one (src/ic/ic.cc, "accessor on slow map"), and no compiler
+        // inlines it: each `el.style.left`, read or written, went through the
+        // runtime, 1,050 instructions of the 2,300 and 2,600 they were. So the
+        // dashed attributes (`margin-left`), nearly half of all, are accessors
+        // of the parent interface's prototype, one step further on the same
+        // chain. `el.style['margin-left']`, `in` and for-in find them as
+        // before. The style objects of other rules (`@font-face`'s,
+        // `@page`'s) have the same parent and no such attribute: called on
+        // one, the accessor gives what a name that is nowhere gives
+        // (`isAnotherStyle`).
+        //
+        // The other ways: Blink's interceptor on each style object makes every
+        // name the object's own property, which css/cssom/
+        // cssstyledeclaration-properties.html refuses, and V8 inlines no
+        // access to an object with one; and to an interceptor on the prototype
+        // V8 does not say whose property is asked for (PropertyCallbackInfo
+        // has a holder and no receiver).
 
         const css_attribute_count = if (has_css_property_attributes) Interface.css_property_attributes.len else 0;
         const css_attribute_name_ptrs: [css_attribute_count][*]const u8 = if (has_css_property_attributes) blk: {
@@ -8492,8 +8521,33 @@ pub fn V8Interface(comptime Interface: type) type {
             break :blk out;
         } else .{};
 
+        /// How many come before the first dashed one: those of this
+        /// interface's own prototype.
+        const css_own_count = if (has_css_property_attributes) blk: {
+            @setEvalBranchQuota(1_000_000);
+            const names = Interface.css_property_attributes;
+            var own: usize = names.len;
+            for (names, 0..) |attribute, i| {
+                const dashed = std.mem.indexOfScalar(u8, attribute, '-') != null;
+                if (dashed and own == names.len) own = i;
+                if (!dashed and own != names.len) @compileError("the CSS property attribute " ++ attribute ++ " has no dash and follows a dashed one");
+            }
+            // One too many is no error anywhere, only slow again: V8's limit is
+            // 1,020, each prototype has a dozen members beside these, and a page
+            // may add its own.
+            const most = 960;
+            if (own > most or names.len - own > most) @compileError(std.fmt.comptimePrint("CSS property attributes: {d} without a dash and {d} with one, where a prototype has room for {d} in V8's fast form", .{ own, names.len - own, most }));
+            break :blk own;
+        } else 0;
+
         fn registerCssPropertyAttributes(proto_tmpl: *v8.ObjectTemplate) void {
-            v8.v8_ObjectTemplate_SetIndexedAccessorProperties(proto_tmpl, &css_attribute_name_ptrs, &css_attribute_name_lens, css_attribute_count, cssPropertyAttributeGetter, cssPropertyAttributeSetter);
+            v8.v8_ObjectTemplate_SetIndexedAccessorProperties(proto_tmpl, &css_attribute_name_ptrs, &css_attribute_name_lens, 0, css_own_count, cssPropertyAttributeGetter, cssPropertyAttributeSetter);
+        }
+
+        /// The dashed ones, on the prototype of the parent interface, whose
+        /// template is `parent_proto_tmpl`'s.
+        fn registerDashedCssPropertyAttributes(parent_proto_tmpl: *v8.ObjectTemplate) void {
+            v8.v8_ObjectTemplate_SetIndexedAccessorProperties(parent_proto_tmpl, css_attribute_name_ptrs[css_own_count..].ptr, css_attribute_name_lens[css_own_count..].ptr, css_own_count, css_attribute_count - css_own_count, cssDashedAttributeGetter, cssDashedAttributeSetter);
         }
 
         /// The attribute's index: its function's data (an unsigned
@@ -8554,16 +8608,47 @@ pub fn V8Interface(comptime Interface: type) type {
             binding_plumbing.attributeSetter(info, &css_setter_plumbing);
         }
 
+        /// `cssPropertyAttributeGetter` of a dashed attribute, which the style
+        /// objects of other rules meet on their prototype chain too: they have
+        /// none, and the answer is undefined.
+        fn cssDashedAttributeGetter(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (isAnotherStyle(info)) return;
+            cssPropertyAttributeGetter(info);
+        }
+
+        /// ... and an assignment makes a property of the object, as one to any
+        /// name that nothing on the chain has.
+        fn cssDashedAttributeSetter(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (isAnotherStyle(info)) {
+                const attribute = Interface.css_property_attributes[cssAttributeIndex(info) orelse return];
+                return v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_CreateOnReceiver(info, attribute.ptr, attribute.len);
+            }
+            cssPropertyAttributeSetter(info);
+        }
+
+        /// Whether the receiver is an object of the parent interface and not of
+        /// this one. One that is of neither is the accessor's own to refuse
+        /// (WebIDL 3.7.6), as is one with no native half to say (`held_objects`),
+        /// which is this one's.
+        fn isAnotherStyle(info: *const v8.FunctionCallbackInfo) bool {
+            if (comptime has_held_view) if (held_objects.receiver(info) != null) return false;
+            const receiver = binding_plumbing.receiverOf(info, v8.v8_layout.isolateOf(info));
+            const instance: *runtime.Instance = @ptrCast(@alignCast(receiver.instance orelse return false));
+            return !receiver.is_node and !implementsInterface(instance) and conv.implements(instance, Meta.ParentInterface);
+        }
+
         /// The setter of a kept object's attribute - `element.style.left = '4px'` - with the value a String the argument table
-        /// has or takes (string_caches.zig): converted already, with no handle and no script. `heldSetter` and `cssWrite` are
-        /// the steps of every other value, and these are theirs without what such a value has no use for. It needs no
+        /// has or takes (string_caches.zig), or a Number, `opacity = 0.5`, whose text runs no script either: converted
+        /// already, with no handle. `heldSetter` and `cssWrite` are the steps of every other value, and these are theirs
+        /// without what such a value has no use for. It needs no
         /// binding catch scope (catch_scope.zig): the setter's steps run no script and throw nothing into V8, so nothing can
         /// be pending when the bracket of `Interface.setCssPropertyAttribute` runs an element's reactions. The text is
         /// BORROWED until then, and nothing after reads it (GitHub #766).
         fn keptCssPropertySetter(info: *const v8.FunctionCallbackInfo, of: *runtime.Instance) void {
             const isolate = v8.v8_layout.isolateOf(info);
             const index = cssAttributeIndex(info) orelse return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
-            const text = string_caches.textArgument(isolate, info, 0) orelse return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
+            const text = string_caches.textArgument(isolate, info, 0) orelse string_caches.primitiveArgument(isolate, info, 0, 0) orelse
+                return binding_plumbing.heldSetter(info, &css_setter_plumbing, of);
             const algorithm = dom_algorithm.enter(isolate);
             defer dom_algorithm.leaveToScript(algorithm);
             Interface.setCssPropertyAttribute(of, index, runtime.DOMString.initInterned(text.bytes())) catch |err| return setterFailed(info, isolate, err);

@@ -217,7 +217,7 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
 /// hyperlink (dom.navigables), auditing it (hyperlink_auditing: the ping
 /// attribute). Downloading (the download attribute) and the image map
 /// coordinates of an ismap image are not modelled.
-fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance) void {
+fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
     const data = element_data.of(target) orelse return;
     if (element_data.getAttributeByNamespaceAndLocalName(data, null, "href") == null) return;
     const navigables = @import("dom").navigables;

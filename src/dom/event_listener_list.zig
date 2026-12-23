@@ -36,6 +36,11 @@
 //! second block for the one list. A type is an 8-byte `EventType`: an id for
 //! the types the platform fires, an owned copy for any other.
 //!
+//! A LONG list, one of more than 32, is also a hash table (`Index`; GitHub #891): what is asked of it - whether it has this
+//! listener, which of its listeners an event of this type calls - takes the same steps whatever it holds. The three browsers go
+//! over a type's listeners one by one, and over the types, so that the page that adds thousands to one target pays by the square of
+//! their number; Blink's crash reports carry a target's count to look for such pages (event_listener_map.cc, crbug.com/1420890).
+//!
 //! Dispatch's "clone" (DOM 2.9 "invoke" step 8) copies nothing: see `Cursor`.
 //!
 //! The list knows nothing of the engine: a listener's callback is an opaque
@@ -190,11 +195,11 @@ const static_ids = struct {
         return @intCast(mixed >> (64 - slot_bits));
     }
 
-    /// The listed type `bytes` is, whose first word is `first`; null for any
+    /// The listed type `bytes` is, whose first and last word are `first` and
+    /// `last` and whose look-up starts at `start` (`slotOf`); null for any
     /// other string.
-    inline fn get(bytes: []const u8, first: u64) ?u16 {
-        const last = lastWord(bytes);
-        var at = slotOf(bytes.len, first, last);
+    inline fn get(bytes: []const u8, first: u64, last: u64, start: usize) ?u16 {
+        var at = start;
         while (true) : (at = (at + 1) % slot_count) {
             const slot = table.slots[at];
             if (slot == 0) return null;
@@ -287,15 +292,6 @@ pub const EventType = struct {
         return std.mem.eql(u8, owned.bytes()[@sizeOf(u64)..], key.bytes[@sizeOf(u64)..]);
     }
 
-    /// Whether `matches` tells this from `key` by length or first word
-    /// alone: an owned type and a key the table does not list. Debug
-    /// counting (DispatchCounts.type_word_rejects).
-    pub fn rejectedByWord(self: EventType, key: Key) bool {
-        if (key.static_bits != 0) return false;
-        const owned = self.ownedCopy() orelse return false;
-        return owned.len != key.bytes.len or owned.word != key.word;
-    }
-
     /// Whether two kept types are the same string.
     pub fn eql(self: EventType, other: EventType) bool {
         if (self.bits == other.bits) return true;
@@ -303,7 +299,27 @@ pub const EventType = struct {
         const b = other.ownedCopy() orelse return false;
         return std.mem.eql(u8, a.bytes(), b.bytes());
     }
+
+    /// The hash an index has of the type: its string's (`Key.hash`).
+    fn hash(self: EventType) u32 {
+        return typeHash(self.bits, if (self.ownedCopy()) |owned| owned.bytes() else null);
+    }
+
+    /// No type: what a listener that left a long list has at its place there (`List.removeAt`). It has no string, is no key's
+    /// and owns nothing.
+    const none: EventType = .{ .bits = std.math.maxInt(usize) };
 };
+
+/// The hash of a listed type, by its bits, or of a copy's bytes: all of them, for types that begin alike are what a page makes
+/// many of ('user-1', 'user-2').
+fn typeHash(static_bits: usize, copied: ?[]const u8) u32 {
+    return spread(if (copied) |bytes| std.hash.Wyhash.hash(0, bytes) else static_bits);
+}
+
+/// 32 bits that each bit of `value` had a part in, the first ones the most.
+inline fn spread(value: u64) u32 {
+    return @truncate((value *% 0x9E37_79B9_7F4A_7C15) >> 32);
+}
 
 /// A type looked up once - an event's, for a whole dispatch; an argument's,
 /// for one call - and matched against kept types without copying or a
@@ -315,11 +331,21 @@ pub const Key = struct {
     /// For a type the table does not list, its first word (`firstWord`),
     /// which an owned copy keeps too; 0 otherwise.
     word: u64 = 0,
+    /// What each of its listeners has of it (`Bits.tag`).
+    tag: Tag,
 
     pub fn of(bytes: []const u8) Key {
         const first = firstWord(bytes);
-        const id = static_ids.get(bytes, first) orelse return .{ .static_bits = 0, .bytes = bytes, .word = first };
-        return .{ .static_bits = (@as(usize, id) << 1) | 1, .bytes = bytes };
+        const last = lastWord(bytes);
+        const slot = static_ids.slotOf(bytes.len, first, last);
+        const tag: Tag = @intCast(slot >> (static_ids.slot_bits - @bitSizeOf(Tag)));
+        const id = static_ids.get(bytes, first, last, slot) orelse return .{ .static_bits = 0, .bytes = bytes, .word = first, .tag = tag };
+        return .{ .static_bits = (@as(usize, id) << 1) | 1, .bytes = bytes, .tag = tag };
+    }
+
+    /// The hash of the type, kept (`EventType.hash`) or asked about.
+    fn hash(self: Key) u32 {
+        return typeHash(self.static_bits, if (self.static_bits != 0) null else self.bytes);
     }
 
     /// Whether this is one of `types`, each a listed type: a compare of ids.
@@ -376,20 +402,25 @@ pub const Kind = enum(u1) { listener, handler };
 pub const HandlerValue = enum(u2) { none, compiled, raw };
 
 /// A listener's id: from EventTarget's process-wide counter, from 1.
-pub const Id = u54;
+pub const Id = u48;
+
+/// Six bits of a type, from its length and its first and last eight bytes
+/// (`Key.of`): of 64 other types, 63 have others.
+pub const Tag = u6;
 
 /// The highest id a listener can have.
 pub const max_id = std.math.maxInt(Id);
 
-/// Whether a listener's callback is a script function of its callback
-/// context's realm: then the function's realm - which DOM inner invoke asks
-/// before every call - is `Listener.context`, with nothing looked up (lane
-/// evt657 round 4, GitHub #657). An engine that knows says so as the callback
-/// is kept (engine.keepCallbackInterface: `script_function`); else it is found
-/// once, before the listener's first call. It cannot change: the callback is this one object for the
-/// listener's life (an event handler's new value starts at `unknown`
-/// again), and a function's [[Realm]] and its code are fixed when it is
-/// made (ECMA-262 OrdinaryFunctionCreate).
+/// Whether a listener's callback is a script's own function or object, made in
+/// its callback context's realm: then the callback's realm - which DOM inner
+/// invoke asks before every call - is `Listener.context`, with nothing looked
+/// up (lane evt657 round 4, GitHub #657). An engine that knows says so of a
+/// function as the callback is kept (engine.keepCallbackInterface:
+/// `script_function`); else it is found once, before the listener's first
+/// call. It cannot change: the callback is this one object for the listener's
+/// life (an event handler's new value starts at `unknown` again), and the realm
+/// of a function or an ordinary object, and whether it is callable, are fixed
+/// when it is made (ECMA-262 OrdinaryFunctionCreate, MakeBasicObject).
 pub const ScriptCallback = enum(u2) {
     /// Not asked yet.
     unknown,
@@ -398,8 +429,11 @@ pub const ScriptCallback = enum(u2) {
     /// operation - another window's postMessage), made in the realm
     /// `Listener.context` names.
     of_context,
-    /// Anything else: an object with a handleEvent, a function of another
-    /// realm, the kinds above. Its realm is looked up at each call.
+    /// An ordinary object made in that realm, called through its handleEvent
+    /// (engine.isScriptObject: no proxy, no platform object).
+    object_of_context,
+    /// Anything else: a function or an object of another realm, the kinds
+    /// above. Its realm is looked up at each call.
     other,
 };
 
@@ -410,6 +444,12 @@ pub const Bits = packed struct(u64) {
     /// replaced; a handler deactivated and activated again is a new listener
     /// with a new id.
     id: Id,
+    /// Its type's (`Key.tag`): nearly every listener of another type is told
+    /// from one that is searched for by this one word, and what its type is -
+    /// a block of its own for a type the platform does not have - is not read
+    /// (GitHub #873: an application's own object, whose twenty types an event
+    /// was held against one by one, in both passes).
+    tag: Tag,
     /// capture (a boolean, initially false)
     capture: bool = false,
     /// passive, resolved when the listener is added ("add an event
@@ -433,6 +473,18 @@ pub const Bits = packed struct(u64) {
     traced: bool = false,
     /// A listener's callback, or an event handler's compiled value.
     script: ScriptCallback = .unknown,
+
+    /// What one is searched for by before its type and its callback are looked at: the tag, capture and which of the two kinds.
+    const told_by: u64 = @bitCast(Bits{ .id = 0, .tag = std.math.maxInt(Tag), .capture = true, .kind = .handler });
+
+    comptime {
+        if (@backingInt(Kind.listener) != 0 or @backingInt(HandlerValue.none) != 0 or @backingInt(ScriptCallback.unknown) != 0) @compileError("told_by has the bits of more than three fields");
+    }
+
+    /// Whether the two have those three alike: one compare.
+    pub inline fn looksLike(self: Bits, other: Bits) bool {
+        return (@as(u64, @bitCast(self)) ^ @as(u64, @bitCast(other))) & told_by == 0;
+    }
 };
 
 /// One event listener (DOM 2.7), 32 bytes, BY VALUE: what the list hands
@@ -461,7 +513,23 @@ pub const Listener = struct {
     /// path or, `capture` false, in the bubbling one: DOM inner invoke's
     /// steps 2.1, 2.3 and 2.4. Neither its type nor its capture ever changes.
     pub inline fn isCalled(self: *const Listener, key: Key, capture: bool) bool {
-        return self.type.matches(key) and self.bits.capture == capture;
+        return self.isOfType(key) and self.bits.capture == capture;
+    }
+
+    /// Whether it is of `key`'s type.
+    pub inline fn isOfType(self: *const Listener, key: Key) bool {
+        return self.bits.tag == key.tag and self.type.matches(key);
+    }
+
+    /// Whether it is the listener of the event handler for `key`'s type.
+    pub inline fn isHandler(self: *const Listener, key: Key) bool {
+        return self.bits.kind == .handler and self.isOfType(key);
+    }
+
+    /// Whether this is what is left of a listener that is gone from a long list (`List.removeAt`): only its id, by which a walk
+    /// finds its place.
+    pub inline fn isGone(self: *const Listener) bool {
+        return self.type.bits == EventType.none.bits;
     }
 
     /// The raw uncompiled handler a `raw` event handler keeps.
@@ -514,10 +582,13 @@ pub const RawHandler = extern struct {
 // The list
 // ============================================================================
 
-/// The block: this header, then `capacity` listeners. Named outside this
-/// file only as the address a `List` is (a node keeps its list's in a slot
-/// of its rare block: dom.node_rare_data's `event_listeners`).
+/// The block: this header, then `capacity` listeners, and for a long list its
+/// index (`Index`). Named outside this file only as the address a `List` is (a
+/// node keeps its list's in a slot of its rare block: dom.node_rare_data's
+/// `event_listeners`).
 pub const Header = packed struct(u64) {
+    /// The places taken: a listener's each, or in a long list also that of one
+    /// that is gone - never the last, so that it is 0 for a list that holds none.
     len: u32,
     capacity: u31,
     /// The target's owner hears every change of the list
@@ -533,6 +604,188 @@ comptime {
     if (@sizeOf(Header) % @alignOf(Listener) != 0) @compileError("listeners after the header would be misaligned");
 }
 
+/// The capacity from which on a list is long, and has an index (`Index`). Below it, up to 32 listeners, what is asked of a list
+/// goes over them, which costs less than the hash the index would begin with; and a target with a few listeners, as nearly
+/// every one that has any, has the block it always had.
+const long_from: u31 = 64;
+
+/// What a long list is asked by, behind the listeners in its block: a hash table whose entries are the listeners at their places,
+/// so that their order stays the list's (Tyler Close's "deterministic hash tables", which V8's OrderedHashTable - objects/
+/// ordered-hash-table.h - and SpiderMonkey's OrderedHashTable are, for Map and Set). It has two kinds of chain:
+///
+/// - the listeners of one TYPE, in their order: what an event calls, with nothing else looked at;
+/// - those of one HASH, of all that the standard compares - type, callback, capture: whether the list has a listener.
+///
+/// A listener that leaves keeps its place until more than half of the places are such: then the others move together, once for
+/// as many removals. It names places by one more than their index, 0 being none.
+const Index = struct {
+    items: [*]Listener,
+    /// How many listeners are gone and still have their place.
+    gone: *u32,
+    /// One for each place.
+    links: [*]Link,
+    /// The chains' beginnings, as many of each kind as there are places: the last listener of a hash that has this head, and the
+    /// first listener of the first of the types that have it.
+    by_hash: [*]u32,
+    by_type: [*]u32,
+    /// How far a hash is shifted to name its head: the block's capacity is a power of two.
+    shift: u5,
+
+    const Link = extern struct {
+        /// `listenerHash`, and the hash of its type.
+        hash: u32,
+        type_hash: u32,
+        /// The one before it whose hash has the same head.
+        same_head: u32,
+        /// Of the listeners of its type, the one before it - for the first of them, the last one - and the one after it, none
+        /// for the last. One that is gone keeps the one that was after it, which a walk that stands there goes on to
+        /// (`List.nextInLong`).
+        before: u32,
+        after: u32,
+        /// For the first of its type: the first of the next type whose hash has the same head.
+        next_type: u32,
+    };
+
+    fn bytes(capacity: usize) usize {
+        if (capacity < long_from) return 0;
+        return @sizeOf(u32) + capacity * (@sizeOf(Link) + 2 * @sizeOf(u32));
+    }
+
+    /// Of a long list's block.
+    fn of(header: *Header) Index {
+        const items = List.entries(header);
+        const capacity = header.capacity;
+        const gone: [*]u32 = @ptrCast(items + capacity);
+        const links: [*]Link = @ptrCast(gone + 1);
+        const heads: [*]u32 = @ptrCast(links + capacity);
+        return .{ .items = items, .gone = &gone[0], .links = links, .by_hash = heads, .by_type = heads + capacity, .shift = @intCast(32 - @as(u32, @ctz(capacity))) };
+    }
+
+    inline fn hashHead(self: Index, hash: u32) *u32 {
+        return &self.by_hash[hash >> self.shift];
+    }
+
+    inline fn typeHead(self: Index, type_hash: u32) *u32 {
+        return &self.by_type[type_hash >> self.shift];
+    }
+
+    /// The first listener of `type`, a `Key` or a kept type, whose hash is `type_hash`: its place, 0 for none.
+    inline fn firstOf(self: Index, type_hash: u32, @"type": anytype) u32 {
+        var first = self.typeHead(type_hash).*;
+        while (first != 0) : (first = self.links[first - 1].next_type) {
+            if (self.links[first - 1].type_hash == type_hash and sameType(self.items[first - 1].type, @"type")) break;
+        }
+        return first;
+    }
+
+    inline fn sameType(kept: EventType, other: anytype) bool {
+        return if (@TypeOf(other) == Key) kept.matches(other) else kept.eql(other);
+    }
+
+    /// Give the listener at `index` its hashes. `numbers`: `List.ensureUnusedCapacity`.
+    fn name(self: Index, index: usize, numbers: anytype) void {
+        const listener = &self.items[index];
+        const type_hash = listener.type.hash();
+        self.links[index].type_hash = type_hash;
+        self.links[index].hash = listenerHash(type_hash, listener.bits.kind, listener.bits.capture, if (listener.bits.kind == .listener) numbers.of(listener) else 0);
+    }
+
+    /// Put the listener at `index`, which has its hashes, into its two chains: it is behind every one they hold.
+    fn put(self: Index, index: usize) void {
+        const place: u32 = @intCast(index + 1);
+        const link = &self.links[index];
+        const same_head = self.hashHead(link.hash);
+        link.same_head = same_head.*;
+        same_head.* = place;
+        link.after = 0;
+        link.next_type = 0;
+        const first = self.firstOf(link.type_hash, self.items[index].type);
+        if (first != 0) {
+            const last = self.links[first - 1].before;
+            self.links[last - 1].after = place;
+            self.links[first - 1].before = place;
+            link.before = last;
+        } else {
+            const types = self.typeHead(link.type_hash);
+            link.next_type = types.*;
+            types.* = place;
+            link.before = place;
+        }
+    }
+
+    /// Take the listener at `index` out of its two chains. What was after it stays written there (`Link.after`).
+    fn take(self: Index, index: usize) void {
+        const place: u32 = @intCast(index + 1);
+        const link = self.links[index];
+        var same_head = self.hashHead(link.hash);
+        while (same_head.* != place) same_head = &self.links[same_head.* - 1].same_head;
+        same_head.* = link.same_head;
+        // Nothing is after the last one, and only the first one's `before` names that.
+        if (self.links[link.before - 1].after != 0) {
+            self.links[link.before - 1].after = link.after;
+            const names_before = if (link.after != 0) link.after else self.firstOf(link.type_hash, self.items[index].type);
+            self.links[names_before - 1].before = link.before;
+            return;
+        }
+        var first = self.typeHead(link.type_hash);
+        while (first.* != place) first = &self.links[first.* - 1].next_type;
+        if (link.after == 0) {
+            first.* = link.next_type;
+            return;
+        }
+        first.* = link.after;
+        self.links[link.after - 1].next_type = link.next_type;
+        self.links[link.after - 1].before = link.before;
+    }
+
+    /// Move the listeners of `header`'s block together, in their order, into the places of those that are gone, and make the
+    /// chains anew: as many steps as there are places taken. The links have their hashes.
+    fn settle(self: Index, header: *Header) void {
+        for (self.items[0..header.len], self.links) |*listener, *link| {
+            if (listener.isGone()) continue;
+            self.hashHead(link.hash).* = 0;
+            self.typeHead(link.type_hash).* = 0;
+        }
+        var to: u32 = 0;
+        for (0..header.len) |from| {
+            if (self.items[from].isGone()) continue;
+            if (to != from) {
+                self.items[to] = self.items[from];
+                self.links[to].hash = self.links[from].hash;
+                self.links[to].type_hash = self.links[from].type_hash;
+            }
+            self.put(to);
+            to += 1;
+        }
+        header.len = to;
+        self.gone.* = 0;
+    }
+};
+
+/// What an index finds a listener by: a hash of its type, which list of the two it is of, its capture, and the number of its
+/// callback - 0 for an event handler's, of which a type has one.
+fn listenerHash(type_hash: u32, kind: Kind, capture: bool, callback: u32) u32 {
+    return spread(@as(u64, type_hash) << 32 ^ @as(u64, callback) << 2 ^ @as(u64, @intFromBool(capture)) << 1 ^ @backingInt(kind));
+}
+
+/// The listeners of a long list that can be the one that is looked for (`List.candidates`).
+pub const Candidates = struct {
+    links: [*]const Index.Link,
+    hash: u32,
+    place: u32,
+
+    /// The index of the next one, or null.
+    pub inline fn next(self: *Candidates) ?usize {
+        while (self.place != 0) {
+            const index = self.place - 1;
+            const link = &self.links[index];
+            self.place = link.same_head;
+            if (link.hash == self.hash) return index;
+        }
+        return null;
+    }
+};
+
 /// A target's event listener list: null until its first listener, event
 /// handler or watching owner. 8 bytes.
 pub const List = struct {
@@ -544,7 +797,7 @@ pub const List = struct {
     }
 
     fn blockBytes(capacity: usize) usize {
-        return @sizeOf(Header) + capacity * @sizeOf(Listener);
+        return @sizeOf(Header) + capacity * @sizeOf(Listener) + Index.bytes(capacity);
     }
 
     fn block(header: *Header) []align(@alignOf(Listener)) u8 {
@@ -552,14 +805,23 @@ pub const List = struct {
         return base[0..blockBytes(header.capacity)];
     }
 
-    /// How many listeners it holds.
+    /// How many places it has taken: 0 for one that holds no listener, and
+    /// in a list that is not long the number of its listeners.
     pub fn len(self: List) usize {
         const header = self.header orelse return 0;
         return header.len;
     }
 
+    /// Whether it is long: it has an index (`candidates`), and some of its
+    /// places may be of listeners that are gone (`Listener.isGone`).
+    pub inline fn isLong(self: List) bool {
+        const header = self.header orelse return false;
+        return header.capacity >= long_from;
+    }
+
     /// The listeners, BORROWED: valid until the list next changes, so never
-    /// across a call that can run script or change it - scan, then act.
+    /// across a call that can run script or change it - scan, then act. One
+    /// that is gone from a long list is among them, and is of no type.
     pub fn view(self: List) []const Listener {
         const header = self.header orelse return &.{};
         return entries(header)[0..header.len];
@@ -584,7 +846,7 @@ pub const List = struct {
     /// Mark the list watched, making its block (with room for nothing) if
     /// the target has none yet.
     pub fn watch(self: *List, allocator: std.mem.Allocator) error{OutOfMemory}!void {
-        if (self.header == null) try self.grow(allocator, 0);
+        if (self.header == null) self.header = try make(allocator, 0);
         self.header.?.watched = true;
     }
 
@@ -599,46 +861,93 @@ pub const List = struct {
 
     /// Room for `count` more listeners, so that the appends after it cannot
     /// fail (a step that must change nothing when it fails makes room first).
-    pub fn ensureUnusedCapacity(self: *List, allocator: std.mem.Allocator, count: usize) error{OutOfMemory}!void {
-        const length = self.len();
-        const capacity: usize = if (self.header) |header| header.capacity else 0;
-        if (length + count <= capacity and self.header != null) return;
-        // The first listener's block holds exactly one (most targets that
-        // have one have only one); after that, double.
-        var wanted: usize = if (capacity == 0) 1 else capacity * 2;
-        while (wanted < length + count) wanted *= 2;
-        try self.grow(allocator, wanted);
+    ///
+    /// `numbers.of(*const Listener) u32` numbers a listener's callback for the
+    /// index of a list that is long or becomes it: the same for the same
+    /// callback whenever it is asked, and seldom the same for two. It is not
+    /// asked about an event handler's.
+    pub fn ensureUnusedCapacity(self: *List, allocator: std.mem.Allocator, count: usize, numbers: anytype) error{OutOfMemory}!void {
+        const header = self.header orelse {
+            // The first listener's block holds exactly one (most targets that
+            // have one have only one).
+            self.header = try make(allocator, std.math.ceilPowerOfTwoAssert(usize, @max(count, 1)));
+            return;
+        };
+        const needed = @as(usize, header.len) + count;
+        if (needed <= header.capacity) return;
+        // The places of listeners that are gone are room as well, when they
+        // are a quarter of all: what it takes to move the others together is
+        // paid for by as many appends, as the copy of a block that doubles.
+        if (header.capacity >= long_from) {
+            const index: Index = .of(header);
+            if (index.gone.* >= @max(count, header.capacity / 4)) return index.settle(header);
+        }
+        // After the first, double.
+        var wanted: usize = @max(header.capacity, 1);
+        while (wanted < needed) wanted *= 2;
+        try self.grow(allocator, wanted, numbers);
     }
 
-    fn grow(self: *List, allocator: std.mem.Allocator, capacity: usize) error{OutOfMemory}!void {
-        const new_capacity = std.math.cast(u31, capacity) orelse return error.OutOfMemory;
-        if (self.header) |header| {
-            const moved = try allocator.realloc(block(header), blockBytes(capacity));
-            const new_header: *Header = @ptrCast(moved.ptr);
-            new_header.capacity = new_capacity;
-            self.header = new_header;
-            return;
-        }
+    fn make(allocator: std.mem.Allocator, capacity: usize) error{OutOfMemory}!*Header {
+        const kept_capacity = std.math.cast(u31, capacity) orelse return error.OutOfMemory;
         const made = try allocator.alignedAlloc(u8, block_align, blockBytes(capacity));
         const header: *Header = @ptrCast(made.ptr);
-        header.* = .{ .len = 0, .capacity = new_capacity, .watched = false };
+        header.* = .{ .len = 0, .capacity = kept_capacity, .watched = false };
+        if (kept_capacity >= long_from) clearHeads(.of(header), kept_capacity);
+        return header;
+    }
+
+    fn grow(self: *List, allocator: std.mem.Allocator, capacity: usize, numbers: anytype) error{OutOfMemory}!void {
+        const new_capacity = std.math.cast(u31, capacity) orelse return error.OutOfMemory;
+        const old_capacity = self.header.?.capacity;
+        const moved = try allocator.realloc(block(self.header.?), blockBytes(capacity));
+        const header: *Header = @ptrCast(moved.ptr);
         self.header = header;
+        if (new_capacity < long_from) {
+            header.capacity = new_capacity;
+            return;
+        }
+        // The index is behind the listeners' places, so it moves with their
+        // number: the links from where the smaller block had them, which is
+        // before the larger one's own.
+        const old_links: ?[*]const Index.Link = if (old_capacity >= long_from) Index.of(header).links else null;
+        header.capacity = new_capacity;
+        const index: Index = .of(header);
+        if (old_links) |links| {
+            @memcpy(index.links[0..header.len], links[0..header.len]);
+        } else for (0..header.len) |i| index.name(i, numbers);
+        clearHeads(index, new_capacity);
+        // Those that are gone have no place in the new block.
+        index.settle(header);
+    }
+
+    fn clearHeads(index: Index, capacity: usize) void {
+        index.gone.* = 0;
+        @memset(index.by_hash[0..capacity], 0);
+        @memset(index.by_type[0..capacity], 0);
     }
 
     /// Append `listener`, whose id must be greater than every id in the list.
-    pub fn append(self: *List, allocator: std.mem.Allocator, listener: Listener) error{OutOfMemory}!void {
-        try self.ensureUnusedCapacity(allocator, 1);
-        self.appendAssumeCapacity(listener);
+    /// `numbers`: `ensureUnusedCapacity`.
+    pub fn append(self: *List, allocator: std.mem.Allocator, listener: Listener, numbers: anytype) error{OutOfMemory}!void {
+        try self.ensureUnusedCapacity(allocator, 1, numbers);
+        self.appendAssumeCapacity(listener, numbers);
     }
 
-    pub fn appendAssumeCapacity(self: *List, listener: Listener) void {
+    pub fn appendAssumeCapacity(self: *List, listener: Listener, numbers: anytype) void {
         const header = self.header.?;
         if (builtin.mode == .debug) {
+            invariant.assert(listener.bits.tag == Key.of(listener.type.slice()).tag, @src());
             invariant.assert(header.len < header.capacity, @src());
             if (header.len > 0) invariant.assert(entries(header)[header.len - 1].bits.id < listener.bits.id, @src());
         }
-        entries(header)[header.len] = listener;
+        const place = header.len;
+        entries(header)[place] = listener;
         header.len += 1;
+        if (header.capacity < long_from) return;
+        const index: Index = .of(header);
+        index.name(place, numbers);
+        index.put(place);
     }
 
     /// Take the listener at `index` out of the list, keeping the order of
@@ -647,9 +956,37 @@ pub const List = struct {
         const header = self.header.?;
         const items = entries(header)[0..header.len];
         const removed = items[index];
+        if (header.capacity >= long_from) {
+            takeFromLong(header, index);
+            return removed;
+        }
         std.mem.copyForwards(Listener, items[index .. items.len - 1], items[index + 1 ..]);
         header.len -= 1;
         return removed;
+    }
+
+    /// `removeAt` of a long list: the others stay where they are.
+    fn takeFromLong(header: *Header, place: usize) void {
+        const index: Index = .of(header);
+        index.take(place);
+        index.items[place] = .{ .type = .none, .object = null, .context = null, .bits = .{ .id = index.items[place].bits.id, .tag = 0 } };
+        index.gone.* += 1;
+        // The last place taken is always a listener's (`Header.len`).
+        while (header.len > 0 and index.items[header.len - 1].isGone()) {
+            header.len -= 1;
+            index.gone.* -= 1;
+        }
+        if (index.gone.* > header.len / 2) index.settle(header);
+    }
+
+    /// The listeners of a long list that can be the one of `key`'s type,
+    /// `kind`, `capture` and the callback whose number is `callback`
+    /// (0 for an event handler): almost always that one alone or
+    /// none, for the caller to compare.
+    pub fn candidates(self: List, key: Key, kind: Kind, capture: bool, callback: u32) Candidates {
+        const index: Index = .of(self.header.?);
+        const hash = listenerHash(key.hash(), kind, capture, callback);
+        return .{ .links = index.links, .hash = hash, .place = index.hashHead(hash).* };
     }
 
     /// Replace what the listener at `index` keeps (an event handler's new
@@ -672,13 +1009,6 @@ pub const List = struct {
         if (listener.bits.id == id) listener.bits.script = script;
     }
 
-    /// Forget every listener, keeping the block (its owner has released
-    /// what they owned).
-    pub fn clearRetainingCapacity(self: *List) void {
-        const header = self.header orelse return;
-        header.len = 0;
-    }
-
     /// Free the block. What its listeners own must have been released.
     pub fn deinit(self: *List, allocator: std.mem.Allocator) void {
         const header = self.header orelse return;
@@ -690,7 +1020,9 @@ pub const List = struct {
     /// list: ids increase along it, so a binary search.
     pub fn indexOfId(self: List, id: Id) ?usize {
         if (id == 0) return null;
-        return firstAfter(self.view(), id - 1, id);
+        const items = self.view();
+        const index = firstAfter(items, id - 1, id) orelse return null;
+        return if (items[index].isGone()) null else index;
     }
 
     /// The index of the first listener whose id is greater than `after`,
@@ -710,10 +1042,20 @@ pub const List = struct {
     /// activated (an event handler map has one handler per name, and Crane
     /// keys handlers by their event type).
     pub fn indexOfHandler(self: List, key: Key) ?usize {
-        for (self.view(), 0..) |listener, i| {
-            if (listener.bits.kind == .handler and listener.type.matches(key)) return i;
+        if (self.isLong()) {
+            var handlers = self.candidates(key, .handler, false, 0);
+            while (handlers.next()) |i| if (self.view()[i].isHandler(key)) return i;
+            return null;
         }
+        for (self.view(), 0..) |*listener, i| if (listener.isHandler(key)) return i;
         return null;
+    }
+
+    /// Whether a listener of `key`'s type is in the list.
+    pub fn holdsType(self: List, key: Key) bool {
+        if (self.isLong()) return Index.of(self.header.?).firstOf(key.hash(), key) != 0;
+        for (self.view()) |*listener| if (listener.isOfType(key)) return true;
+        return false;
     }
 
     /// DOM 2.9 "invoke" step 8: "Let listeners be a clone of event's
@@ -759,10 +1101,11 @@ pub const List = struct {
     /// each pass, and each walk came back to the list for the other pass's
     /// (lane evt657 round 9, GitHub #657).
     pub fn calls(self: List, key: Key, capture: bool) Calls {
+        if (self.isLong()) return self.callsInLong(key, capture);
         const items = self.view();
         var of_type = false;
         for (items, 0..) |*item, index| {
-            if (!item.type.matches(key)) continue;
+            if (!item.isOfType(key)) continue;
             of_type = true;
             if (item.bits.capture != capture) continue;
             var last = items.len - 1;
@@ -776,18 +1119,88 @@ pub const List = struct {
         return .{ .first = null, .of_type = of_type, .cursor = .{ .limit = 0 } };
     }
 
+    /// `calls` for both passes of an event whose target is in no tree, from one look at the listeners: the second pass's stands
+    /// while nothing ran in the first.
+    pub fn callsOfBoth(self: List, key: Key) BothCalls {
+        if (self.isLong()) return self.callsOfBothInLong(key);
+        const none: Calls = .{ .first = null, .of_type = false, .cursor = .{ .limit = 0 } };
+        var both: BothCalls = .{ .capturing = none, .bubbling = none };
+        var of_type = false;
+        for (self.view(), 1..) |*item, place| {
+            if (!item.isOfType(key)) continue;
+            of_type = true;
+            const pass = if (item.bits.capture) &both.capturing else &both.bubbling;
+            if (pass.first == null) {
+                pass.first = item;
+                pass.cursor.index = place;
+                pass.cursor.last = item.bits.id;
+            }
+            pass.cursor.limit = item.bits.id;
+        }
+        both.capturing.of_type = of_type;
+        both.bubbling.of_type = of_type;
+        return both;
+    }
+
+    /// `calls` of a long list: of the type's own listeners, from each end.
+    noinline fn callsInLong(self: List, key: Key, capture: bool) Calls {
+        const index: Index = .of(self.header.?);
+        return callsOfType(index, index.firstOf(key.hash(), key), capture);
+    }
+
+    noinline fn callsOfBothInLong(self: List, key: Key) BothCalls {
+        const index: Index = .of(self.header.?);
+        const first_of_type = index.firstOf(key.hash(), key);
+        return .{ .capturing = callsOfType(index, first_of_type, true), .bubbling = callsOfType(index, first_of_type, false) };
+    }
+
+    fn callsOfType(index: Index, first_of_type: u32, capture: bool) Calls {
+        var first = first_of_type;
+        while (first != 0 and index.items[first - 1].bits.capture != capture) first = index.links[first - 1].after;
+        if (first == 0) return .{ .first = null, .of_type = first_of_type != 0, .cursor = .{ .limit = 0 } };
+        var last = index.links[first_of_type - 1].before;
+        while (index.items[last - 1].bits.capture != capture) last = index.links[last - 1].before;
+        const listener = &index.items[first - 1];
+        return .{ .first = listener, .of_type = true, .cursor = .{ .index = first, .last = listener.bits.id, .limit = index.items[last - 1].bits.id } };
+    }
+
     /// The next listener to call of the walk `cursor` is on (`calls`), or
     /// null for none. Reads the list as it is now, as `next`.
     pub inline fn nextCalled(self: List, cursor: *Cursor, key: Key, capture: bool) ?*const Listener {
+        if (self.isLong()) return self.nextInLong(cursor, key, capture);
         while (self.next(cursor)) |listener| if (listener.isCalled(key, capture)) return listener;
         return null;
+    }
+
+    /// `nextCalled` of a long list: the type's own listeners, one after the
+    /// other, from the place of the one visited last - which it still has when
+    /// it is gone (`Index.Link.after`), and where nothing else can be but a
+    /// listener added since, past the walk's end. Once the listeners have moved
+    /// together, the list is gone over for the place, by ids.
+    noinline fn nextInLong(self: List, cursor: *Cursor, key: Key, capture: bool) ?*const Listener {
+        const items = self.view();
+        const index: Index = .of(self.header.?);
+        var place = cursor.index;
+        if (place == 0 or place > items.len or items[place - 1].bits.id != cursor.last) {
+            place = (firstAfter(items, cursor.last, cursor.limit) orelse return null) + 1;
+            while (place <= items.len and items[place - 1].bits.id <= cursor.limit) : (place += 1) {
+                if (items[place - 1].isCalled(key, capture)) return cursor.visit(items, place - 1);
+            }
+            return null;
+        }
+        while (true) {
+            place = index.links[place - 1].after;
+            if (place == 0 or place > items.len or items[place - 1].bits.id > cursor.limit) return null;
+            if (items[place - 1].isCalled(key, capture)) return cursor.visit(items, place - 1);
+        }
     }
 
     /// The next listener of the clone `cursor` walks, or null at its end.
     /// Reads the list as it is now: the caller may have run script since the
     /// last call. BORROWED: in place, valid until the list next changes - the
     /// caller tells a listener's type and phase through it, and copies one it
-    /// calls before anything can run.
+    /// calls before anything can run. In a long list one that is gone is
+    /// visited too, and is of no type.
     pub inline fn next(self: List, cursor: *Cursor) ?*const Listener {
         const items = self.view();
         const index = cursor.index;
@@ -822,9 +1235,9 @@ pub const DispatchCounts = struct {
         /// listener for a script function of its callback context's realm
         /// (`ScriptCallback`), at every call for any other.
         listener_realm_lookups: std.atomic.Value(u64) = .init(0),
-        /// Listeners whose owned type was told apart from the event's by its
-        /// length and first word, with no byte compare.
-        type_word_rejects: std.atomic.Value(u64) = .init(0),
+        /// Listeners whose type a visit of the path held against the event's:
+        /// those with its tag (`Bits.tag`).
+        types_compared: std.atomic.Value(u64) = .init(0),
         /// Reads of a target's list by a dispatch: at the visit, and after a
         /// callback.
         list_reads: std.atomic.Value(u64) = .init(0),
@@ -837,7 +1250,7 @@ pub const DispatchCounts = struct {
         keeper_questions: std.atomic.Value(u64) = .init(0),
     };
 
-    pub const Counter = enum { listless_visits, listener_realm_lookups, type_word_rejects, list_reads, listener_entry_points, keeper_questions };
+    pub const Counter = enum { listless_visits, listener_realm_lookups, types_compared, list_reads, listener_entry_points, keeper_questions };
 
     pub fn init(_: std.mem.Allocator) DispatchCounts {
         return .{};
@@ -911,6 +1324,9 @@ pub const Calls = struct {
     cursor: Cursor,
 };
 
+/// `Calls` for each of the two passes (`List.callsOfBoth`).
+pub const BothCalls = struct { capturing: Calls, bubbling: Calls };
+
 comptime {
     if (@sizeOf(List) != 8) @compileError("an event listener list is one pointer");
 }
@@ -922,8 +1338,17 @@ comptime {
 const testing = std.testing;
 
 fn testListener(id: Id, @"type": EventType) Listener {
-    return .{ .type = @"type", .object = @ptrFromInt(id * 16), .context = null, .bits = .{ .id = id } };
+    return .{ .type = @"type", .object = @ptrFromInt(@as(usize, id) * 16), .context = null, .bits = .{ .id = id, .tag = Key.of(@"type".slice()).tag } };
 }
+
+/// What numbers the callbacks of the tests' listeners: their addresses do, `different` of them at most.
+const TestNumbers = struct {
+    different: u32 = std.math.maxInt(u32),
+
+    pub fn of(self: TestNumbers, listener: *const Listener) u32 {
+        return @truncate(@intFromPtr(listener.object) / 16 % self.different);
+    }
+};
 
 fn ids(list: List, buffer: []Id) []Id {
     for (list.view(), 0..) |listener, i| buffer[i] = listener.bits.id;
@@ -1063,13 +1488,13 @@ test "a list is one pointer; an empty list has no block; the first listener's bl
     try testing.expectEqual(@as(usize, 0), list.allocatedBytes());
     try testing.expect(list.clone() == null);
 
-    try list.append(testing.allocator, testListener(1, try EventType.init(testing.allocator, "click")));
+    try list.append(testing.allocator, testListener(1, try EventType.init(testing.allocator, "click")), TestNumbers{});
     defer list.deinit(testing.allocator);
     // The header and one listener: 40 bytes (a 48-byte malloc class).
     try testing.expectEqual(@as(usize, 40), list.allocatedBytes());
-    try list.append(testing.allocator, testListener(2, try EventType.init(testing.allocator, "click")));
+    try list.append(testing.allocator, testListener(2, try EventType.init(testing.allocator, "click")), TestNumbers{});
     try testing.expectEqual(@as(usize, 8 + 2 * 32), list.allocatedBytes());
-    try list.append(testing.allocator, testListener(3, try EventType.init(testing.allocator, "click")));
+    try list.append(testing.allocator, testListener(3, try EventType.init(testing.allocator, "click")), TestNumbers{});
     try testing.expectEqual(@as(usize, 8 + 4 * 32), list.allocatedBytes());
 }
 
@@ -1080,7 +1505,7 @@ test "watching makes a block with room for nothing, and the first listener grows
     try list.watch(testing.allocator);
     try testing.expect(list.watched());
     try testing.expectEqual(@as(usize, 8), list.allocatedBytes());
-    try list.append(testing.allocator, testListener(5, try EventType.init(testing.allocator, "change")));
+    try list.append(testing.allocator, testListener(5, try EventType.init(testing.allocator, "change")), TestNumbers{});
     try testing.expect(list.watched());
     try testing.expectEqual(@as(usize, 40), list.allocatedBytes());
 }
@@ -1088,7 +1513,7 @@ test "watching makes a block with room for nothing, and the first listener grows
 test "removeAt keeps the order of the rest; indexOfId finds by id" {
     var list: List = .{};
     defer list.deinit(testing.allocator);
-    for (1..7) |id| try list.append(testing.allocator, testListener(@intCast(id * 10), try EventType.init(testing.allocator, "click")));
+    for (1..7) |id| try list.append(testing.allocator, testListener(@intCast(id * 10), try EventType.init(testing.allocator, "click")), TestNumbers{});
     var buffer: [8]Id = undefined;
     _ = list.removeAt(2);
     try testing.expectEqualSlices(Id, &.{ 10, 20, 40, 50, 60 }, ids(list, &buffer));
@@ -1102,11 +1527,11 @@ test "removeAt keeps the order of the rest; indexOfId finds by id" {
 test "the clone visits the listeners present when it was taken, in order, and none appended after" {
     var list: List = .{};
     defer list.deinit(testing.allocator);
-    for (1..4) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")));
+    for (1..4) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")), TestNumbers{});
     var cursor = list.clone().?;
     try testing.expectEqual(@as(Id, 1), list.next(&cursor).?.bits.id);
     // Appended during the walk - the list reallocates and moves.
-    for (4..20) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")));
+    for (4..20) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")), TestNumbers{});
     try testing.expectEqual(@as(Id, 2), list.next(&cursor).?.bits.id);
     try testing.expectEqual(@as(Id, 3), list.next(&cursor).?.bits.id);
     try testing.expect(list.next(&cursor) == null);
@@ -1116,7 +1541,7 @@ test "the clone visits the listeners present when it was taken, in order, and no
 test "the clone skips a listener removed before it is reached, and survives the removal of the one it is on" {
     var list: List = .{};
     defer list.deinit(testing.allocator);
-    for (1..7) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")));
+    for (1..7) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")), TestNumbers{});
     var cursor = list.clone().?;
     try testing.expectEqual(@as(Id, 1), list.next(&cursor).?.bits.id);
     try testing.expectEqual(@as(Id, 2), list.next(&cursor).?.bits.id);
@@ -1129,19 +1554,19 @@ test "the clone skips a listener removed before it is reached, and survives the 
     try testing.expectEqual(@as(Id, 5), list.next(&cursor).?.bits.id);
     // Removed and appended again: a new listener, past the clone.
     _ = list.removeAt(list.indexOfId(6).?);
-    try list.append(testing.allocator, testListener(7, try EventType.init(testing.allocator, "click")));
+    try list.append(testing.allocator, testListener(7, try EventType.init(testing.allocator, "click")), TestNumbers{});
     try testing.expect(list.next(&cursor) == null);
 }
 
 test "the clone ends when every listener is removed under it, and a list refilled after is new" {
     var list: List = .{};
     defer list.deinit(testing.allocator);
-    for (1..4) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")));
+    for (1..4) |id| try list.append(testing.allocator, testListener(@intCast(id), try EventType.init(testing.allocator, "click")), TestNumbers{});
     var cursor = list.clone().?;
     _ = list.next(&cursor).?;
-    list.clearRetainingCapacity();
+    while (list.len() > 0) _ = list.removeAt(0);
     try testing.expect(list.next(&cursor) == null);
-    try list.append(testing.allocator, testListener(8, try EventType.init(testing.allocator, "click")));
+    try list.append(testing.allocator, testListener(8, try EventType.init(testing.allocator, "click")), TestNumbers{});
     try testing.expect(list.next(&cursor) == null);
 }
 
@@ -1158,7 +1583,7 @@ test "what a pass calls is found from both ends: the first listener, the last on
     for ([_]struct { EventType, bool }{ .{ ping, true }, .{ ping, false }, .{ pong, true }, .{ ping, true }, .{ ping, false }, .{ pong, false } }, 1..) |listener, id| {
         var added = testListener(@intCast(id), listener[0]);
         added.bits.capture = listener[1];
-        try list.append(testing.allocator, added);
+        try list.append(testing.allocator, added, TestNumbers{});
     }
     for ([_]struct { bool, Id, Id }{ .{ true, 1, 4 }, .{ false, 2, 5 } }) |pass| {
         const found = list.calls(key, pass[0]);
@@ -1179,7 +1604,7 @@ test "what a pass calls is found from both ends: the first listener, the last on
     const found = list.calls(key, false);
     var cursor = found.cursor;
     _ = list.removeAt(list.indexOfId(5).?);
-    try list.append(testing.allocator, testListener(7, ping));
+    try list.append(testing.allocator, testListener(7, ping), TestNumbers{});
     try testing.expect(!cursor.atEnd());
     try testing.expect(list.nextCalled(&cursor, key, false) == null);
 }
@@ -1187,12 +1612,12 @@ test "what a pass calls is found from both ends: the first listener, the last on
 test "an event handler's listener keeps its place and id when its value is replaced" {
     var list: List = .{};
     defer list.deinit(testing.allocator);
-    try list.append(testing.allocator, testListener(1, try EventType.init(testing.allocator, "click")));
+    try list.append(testing.allocator, testListener(1, try EventType.init(testing.allocator, "click")), TestNumbers{});
     var handler = testListener(2, try EventType.init(testing.allocator, "click"));
     handler.bits.kind = .handler;
     handler.bits.value = .compiled;
-    try list.append(testing.allocator, handler);
-    try list.append(testing.allocator, testListener(3, try EventType.init(testing.allocator, "click")));
+    try list.append(testing.allocator, handler, TestNumbers{});
+    try list.append(testing.allocator, testListener(3, try EventType.init(testing.allocator, "click")), TestNumbers{});
     const index = list.indexOfHandler(Key.of("click")).?;
     try testing.expectEqual(@as(usize, 1), index);
     try testing.expectEqual(@as(?usize, null), list.indexOfHandler(Key.of("input")));
@@ -1214,4 +1639,228 @@ test "a raw handler keeps its body and location in one block" {
     try testing.expectEqualStrings("alert(1)", source.body);
     try testing.expectEqualStrings("https://example.test/", source.url);
     try testing.expectEqual(@as(u32, 7), source.lineno);
+}
+
+/// A list beside an array of what it has to hold, and the listeners the two are given.
+const Beside = struct {
+    numbers: TestNumbers,
+    random: std.Random,
+    list: List = .{},
+    model: std.ArrayListUnmanaged(Listener) = .empty,
+    types: [5]EventType,
+    keys: [5]Key,
+    next_id: Id = 1,
+
+    const names = [5][]const u8{ "ping", "click", "user-changed-1", "user-changed-2", "load" };
+
+    fn init(numbers: TestNumbers, random: std.Random) !Beside {
+        var self: Beside = .{ .numbers = numbers, .random = random, .types = undefined, .keys = undefined };
+        for (names, &self.types, &self.keys) |name, *kept, *key| {
+            kept.* = try .init(testing.allocator, name);
+            key.* = .of(name);
+        }
+        return self;
+    }
+
+    fn deinit(self: *Beside) void {
+        self.list.deinit(testing.allocator);
+        self.model.deinit(testing.allocator);
+        for (self.types) |kept| kept.deinit(testing.allocator);
+    }
+
+    fn pick(self: *Beside, below: usize) usize {
+        return self.random.uintLessThan(usize, below);
+    }
+
+    /// "Add an event listener" step 5, as EventTarget takes it: a callback of 60, or an event handler.
+    fn add(self: *Beside) !void {
+        const kind = self.pick(self.types.len);
+        const handler = self.pick(20) == 0;
+        var listener = testListener(self.next_id, self.types[kind]);
+        listener.object = if (handler) null else @ptrFromInt((1 + self.pick(60)) * 16);
+        listener.bits.kind = if (handler) .handler else .listener;
+        listener.bits.capture = !handler and self.random.boolean();
+        const there: ?Id = for (self.model.items) |other| {
+            if (other.type.eql(listener.type) and other.object == listener.object and other.bits.capture == listener.bits.capture) break other.bits.id;
+        } else null;
+        const index = if (handler) self.list.indexOfHandler(self.keys[kind]) else self.find(self.keys[kind], &listener);
+        try testing.expectEqual(there, if (index) |i| self.list.at(i).bits.id else null);
+        if (there != null) return;
+        self.next_id += 1;
+        try self.model.append(testing.allocator, listener);
+        try self.list.append(testing.allocator, listener, self.numbers);
+    }
+
+    fn find(self: *Beside, key: Key, listener: *const Listener) ?usize {
+        if (self.list.isLong()) {
+            var found = self.list.candidates(key, .listener, listener.bits.capture, self.numbers.of(listener));
+            while (found.next()) |i| if (same(&self.list.view()[i], key, listener)) return i;
+            return null;
+        }
+        for (self.list.view(), 0..) |*other, i| if (same(other, key, listener)) return i;
+        return null;
+    }
+
+    fn same(other: *const Listener, key: Key, listener: *const Listener) bool {
+        return other.isCalled(key, listener.bits.capture) and other.object == listener.object and other.bits.kind == .listener;
+    }
+
+    /// The first, the last or another one leaves.
+    fn remove(self: *Beside) !void {
+        if (self.model.items.len == 0) return;
+        const index = switch (self.pick(4)) {
+            0 => 0,
+            1 => self.model.items.len - 1,
+            else => self.pick(self.model.items.len),
+        };
+        const gone = self.model.orderedRemove(index);
+        const removed = self.list.removeAt(self.list.indexOfId(gone.bits.id).?);
+        try testing.expectEqual(gone, removed);
+        try testing.expectEqual(null, self.list.indexOfId(gone.bits.id));
+    }
+
+    /// An event of one type, in one pass, with listeners that come and go while they are called.
+    fn dispatch(self: *Beside) !void {
+        const kind = self.pick(self.types.len);
+        const capture = self.random.boolean();
+        const meanwhile = self.pick(3) * self.pick(40);
+        var called: usize = 0;
+        const cloned = try testing.allocator.dupe(Listener, self.model.items);
+        defer testing.allocator.free(cloned);
+        const calls = self.list.calls(self.keys[kind], capture);
+        const both = self.list.callsOfBoth(self.keys[kind]);
+        try testing.expectEqual(calls, if (capture) both.capturing else both.bubbling);
+        try testing.expectEqual(self.list.calls(self.keys[kind], !capture), if (capture) both.bubbling else both.capturing);
+        var cursor = calls.cursor;
+        var given: ?*const Listener = calls.first;
+        var of_type = false;
+        for (cloned) |*listener| {
+            if (!listener.type.eql(self.types[kind])) continue;
+            of_type = true;
+            if (listener.bits.capture != capture or !self.holds(listener.bits.id)) continue;
+            if (called > 0) given = self.list.nextCalled(&cursor, self.keys[kind], capture);
+            called += 1;
+            try testing.expectEqual(listener.*, given.?.*);
+            if (self.pick(2) == 0) for (0..self.pick(meanwhile + 1)) |_| if (self.pick(3) == 0) try self.add() else try self.remove();
+        }
+        try testing.expectEqual(of_type, calls.of_type);
+        if (called == 0) return testing.expectEqual(null, given);
+        try testing.expectEqual(null, self.list.nextCalled(&cursor, self.keys[kind], capture));
+    }
+
+    fn holds(self: *Beside, id: Id) bool {
+        return for (self.model.items) |listener| {
+            if (listener.bits.id == id) break true;
+        } else false;
+    }
+
+    /// The list holds what it has to, and its index says so.
+    fn check(self: *Beside) !void {
+        var stayed: usize = 0;
+        var gone: usize = 0;
+        for (self.list.view()) |*listener| {
+            if (listener.isGone()) {
+                gone += 1;
+                continue;
+            }
+            try testing.expectEqual(self.model.items[stayed], listener.*);
+            stayed += 1;
+        }
+        try testing.expectEqual(self.model.items.len, stayed);
+        for (self.types, self.keys) |kept, key| {
+            const held = for (self.model.items) |listener| {
+                if (listener.type.eql(kept)) break true;
+            } else false;
+            try testing.expectEqual(held, self.list.holdsType(key));
+        }
+        if (!self.list.isLong()) return testing.expectEqual(0, gone);
+        const index: Index = .of(self.list.header.?);
+        try testing.expectEqual(gone, index.gone.*);
+        try testing.expect(gone <= self.list.len() / 2);
+        // The listeners of each type, from the first and from the last.
+        for (self.types, self.keys) |kept, key| {
+            const first = index.firstOf(key.hash(), key);
+            var place = first;
+            var before = if (first != 0) index.links[first - 1].before else 0;
+            for (self.list.view(), 1..) |*listener, at| {
+                if (!listener.type.eql(kept)) continue;
+                try testing.expectEqual(at, place);
+                try testing.expectEqual(before, index.links[place - 1].before);
+                before = place;
+                place = index.links[place - 1].after;
+            }
+            try testing.expectEqual(0, place);
+            if (first != 0) try testing.expectEqual(before, index.links[first - 1].before);
+        }
+    }
+};
+
+test "a long list is what a list is, whatever comes, goes and is gone over meanwhile" {
+    var random_state = std.Random.DefaultPrng.init(testing.random_seed);
+    // Numbers that tell the callbacks apart, some that are shared, and none at all.
+    for ([_]u32{ std.math.maxInt(u32), 7, 1 }) |different| {
+        errdefer std.debug.print("{d} numbers for the callbacks\n", .{different});
+        var beside: Beside = try .init(.{ .different = different }, random_state.random());
+        defer beside.deinit();
+        for (0..6_000) |step| {
+            // It grows for a time, and then loses more than it gets.
+            const come: usize = if (step / 750 % 2 == 0) 75 else 25;
+            switch (beside.pick(12)) {
+                0 => try beside.dispatch(),
+                else => if (beside.pick(100) < come) try beside.add() else try beside.remove(),
+            }
+            if (step % 7 == 0) try beside.check();
+        }
+        while (beside.model.items.len > 0) try beside.remove();
+        try testing.expectEqual(0, beside.list.len());
+        try testing.expectEqual(null, beside.list.clone());
+        try beside.check();
+        // And it is one to add to.
+        for (0..100) |_| try beside.add();
+        try beside.check();
+    }
+}
+
+test "a list has an index from its 33rd listener on, and nothing for one before" {
+    var list: List = .{};
+    defer list.deinit(testing.allocator);
+    const click: EventType = try .init(testing.allocator, "click");
+    for (1..33) |id| try list.append(testing.allocator, testListener(@intCast(id), click), TestNumbers{});
+    try testing.expect(!list.isLong());
+    try testing.expectEqual(8 + 32 * 32, list.allocatedBytes());
+    // No memory for the larger block: it is the list it was.
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0, .resize_fail_index = 0 });
+    try testing.expectError(error.OutOfMemory, list.append(failing.allocator(), testListener(33, click), TestNumbers{}));
+    try testing.expectEqual(32, list.len());
+    try list.append(testing.allocator, testListener(33, click), TestNumbers{});
+    try testing.expect(list.isLong());
+    // As much again, and one number.
+    try testing.expectEqual(8 + 64 * 32 + 64 * 32 + 4, list.allocatedBytes());
+}
+
+test "a list's block does not grow while half of it is of listeners that are gone" {
+    var list: List = .{};
+    defer list.deinit(testing.allocator);
+    const click: EventType = try .init(testing.allocator, "click");
+    var id: Id = 0;
+    for (0..40) |_| {
+        id += 1;
+        try list.append(testing.allocator, testListener(id, click), TestNumbers{});
+    }
+    const bytes = list.allocatedBytes();
+    // One comes and the oldest goes, a thousand times.
+    for (0..1_000) |_| {
+        id += 1;
+        try list.append(testing.allocator, testListener(id, click), TestNumbers{});
+        try testing.expectEqual(id - 40, list.removeAt(list.indexOfId(id - 40).?).bits.id);
+    }
+    try testing.expectEqual(bytes, list.allocatedBytes());
+    var buffer: [40]Id = undefined;
+    var stayed: usize = 0;
+    for (list.view()) |*listener| if (!listener.isGone()) {
+        buffer[stayed] = listener.bits.id;
+        stayed += 1;
+    };
+    for (buffer[0..stayed], id - 39..) |listener_id, expected| try testing.expectEqual(expected, listener_id);
+    try testing.expectEqual(40, stayed);
 }

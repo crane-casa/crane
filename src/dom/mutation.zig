@@ -40,9 +40,14 @@ const instance_bridge = @import("instance_bridge.zig");
 const template_contents = @import("template_contents.zig");
 const refcount = @import("refcount.zig");
 const refcount_audit = @import("refcount_audit.zig");
+const refcount_teardown = @import("refcount_teardown.zig");
+const tree_teardown = @import("tree_teardown.zig");
+const plain_teardown = @import("plain_teardown.zig");
 const style_engine = @import("style/engine.zig");
+const element_style = @import("style/element_style.zig");
 const engine = @import("engine");
 const node_document = @import("node_document.zig");
+const browser_state = @import("browser_state.zig");
 const element_attributes = @import("element_attributes.zig");
 const range_boundaries = @import("range_boundaries.zig");
 const child_index = @import("child_index.zig");
@@ -53,6 +58,7 @@ const inspector_probes = @import("inspector_probes.zig");
 const slot_helpers = @import("slot_helpers.zig");
 const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
+const form_watch = @import("form_watch.zig");
 const node_steps = @import("node_steps.zig");
 const work_counts = @import("work_counts.zig");
 const node_copy = @import("node_copy.zig");
@@ -1125,10 +1131,11 @@ pub const DetachedCopies = struct {
 
     /// For the copies of the descendants of `root`'s source, made in `document`, whose copy is
     /// `root`, made just now: no client was given it, so no agent tells of what comes under it
-    /// (inspector_probes.recordsNewNodes, which their node_copy.Destination has asked). Null where
-    /// appendClonedChild links them: a copy with a place in a document or in a tree scope (a
-    /// document's own copy, a root given a connected parent), an insertion step that may be for any
-    /// detached node.
+    /// (inspector_probes.recordsNewNodes, which their node_copy.Destination has asked). And for a
+    /// caller that tells the agents of `root`'s new children itself, when all are linked
+    /// (`tellAgents`). Null where appendClonedChild links them: a copy with a place in a document
+    /// or in a tree scope (a document's own copy, a root given a connected parent), an insertion
+    /// step that may be for any detached node.
     pub fn ofNew(root: *NodeBase, document: *runtime.Instance) ?DetachedCopies {
         if (root.is_connected or root.node_type == DOCUMENT_NODE) return null;
         const named = root.documentBase() orelse return null;
@@ -1167,7 +1174,7 @@ pub const DetachedCopies = struct {
     /// Link `copy`, a copy no step is for (`appendsPlain`), after `parent`'s other children.
     pub inline fn append(self: *const DetachedCopies, copy: *NodeBase, parent: *NodeBase) void {
         if (builtin.is_test) cloned_appends.ran();
-        parent.linkChildBefore(copy, null);
+        parent.linkLast(copy);
         refcount.linkCopy(copy, parent, self.counts);
         joinedTree(copy, parent);
         if (node_steps.auditingNow()) {
@@ -1212,6 +1219,25 @@ pub const DetachedCopies = struct {
         // A document whose styles were read counts the version moves that cannot reach them.
         const document = root.documentBase() orelse return;
         if (document.documentBits().styles_read) style_engine.childListChanged(root, last, last.previousSibling(), null, true);
+    }
+
+    /// CDP's DOM agents, of which one is enabled, hear of `child`, one of `root`'s new children, as when "insert" links it:
+    /// what they are told says nothing of the siblings after it, so it is the same once those are linked too.
+    pub fn tellAgents(_: *const DetachedCopies, child: *NodeBase) void {
+        inspector_probes.didInsertDOMNode(child);
+    }
+
+    /// A list that could not be made whole: the copies `root` was given after `last`, its last child before them, go as they
+    /// came. Nobody has seen one, and the tree version has not moved for them (`end`). What they owe their document and
+    /// Browser is given before (dom.node_copy Destination.settle), since each is freed here.
+    pub fn takeBack(_: *const DetachedCopies, root: *NodeBase, last: ?*NodeBase) void {
+        while (root.lastChild()) |copy| {
+            if (copy == last) return;
+            root.unlinkChild(copy);
+            refcount.unlinkForTeardown(copy);
+            leftTree(copy, root);
+            @import("node_creation.zig").destroyUninserted(copy.instance());
+        }
     }
 };
 
@@ -1665,6 +1691,12 @@ fn replaceAllWith(
 ) DOMException!void {
     const allocator = parent.allocator();
 
+    // Steps 1 and 5 where nobody can tell, and then step 6 alone: nobody hears of step 7's record.
+    if (try dropChildren(@ptrCast(parent), if (node) |n| @as(*NodeBase, @ptrCast(n)) else null)) {
+        if (node) |n| try insert(n, parent, null, true);
+        return;
+    }
+
     // Step 1: "Let removedNodes be parent's children." Copied: step 5 empties
     // the list this would otherwise be a view of.
     const removed_nodes = copyChildren(allocator, parent, removed_buf) catch return error.OutOfMemory;
@@ -1703,6 +1735,242 @@ fn replaceAllWith(
     if (added_nodes.len > 0 or removed_nodes.len > 0) {
         queueTreeMutationRecord(parent, added_nodes, removed_nodes, null, null);
     }
+}
+
+/// A test's count of the children `dropChildren` took away unseen while it ran.
+pub const dropped_children = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the count its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var counter: hook.Hook(?*u64) = .init(null);
+
+    pub fn overrideForTest(count: *u64) @TypeOf(counter).Override {
+        return counter.overrideForTest(count);
+    }
+
+    inline fn ran() void {
+        if (counter.get()) |count| count.* += 1;
+    }
+} else struct {};
+
+/// "Replace all" step 5, "remove all parent's children, in tree order, with the suppress observers flag set", for a parent
+/// whose children go and nobody can tell how. False, and nothing changed, where somebody could.
+///
+/// Each child is taken from the front, as step 5 takes it. One that nobody holds a node of, of kinds that own nothing and
+/// that no step is for (`Unseen.weigh`), leaves without the remover's hold, and all of them leave as one dead tree
+/// (refcount_teardown.Dropped; a long list as a few). Any other goes by "remove", in its place.
+///
+/// WHO COULD TELL, asked once for all of them (GitHub #651):
+/// - a mutation observer that wants the record of step 7 or follows what is removed (changeRecorded);
+/// - a NodeIterator whose reference is in a child (a live range's boundary points are moved out first: rangesLeaveChildren);
+/// - a frame in a child, whose documents' unload handlers run in the middle of step 5 (frameBelow);
+/// - a shadow host's or a slot's assigned nodes; a kind of `parent` with a step for a child or for its children changed;
+/// - whoever step 6 would run: script that registers an observer in time for step 7's record. The nodes that come run none
+///   when there is none, or a Text, or what the fast parser built for a sink (NodeBase.FragmentBits).
+/// A DevTools client is told of each child, as by "remove". What a document knows of one element or another of it - that one
+/// had the focus, a pointer, a place in the top layer, a style of its own, a form owner that is kept - is asked of the
+/// children themselves (`Unseen.ask`): a page somebody works in has all of them for as long as it lives.
+///
+/// Blink and Gecko clear a parent's children in one walk as well (ContainerNode::RemoveChildren notifies each removed
+/// subtree and the parent once; FragmentOrElement's SetTextContent), WebKit in removeAllChildrenWithScriptAssertion.
+fn dropChildren(parent: *NodeBase, replacement: ?*NodeBase) DOMException!bool {
+    if (parent.firstChild() == null or !node_steps.directWritesNow()) return false;
+    if (replacement) |node| switch (node.node_type) {
+        TEXT_NODE => {},
+        DOCUMENT_FRAGMENT_NODE => if (node.firstChild() != null and !node.fragmentBits().holds_unnotified_children) return false,
+        else => return false,
+    };
+    var around: Around = .of(parent);
+    if (changeRecorded(parent, .removal, &around)) return false;
+    const document = around.shared() orelse return false;
+    if (around.seen.shadow_trees_seen and (parent.is_shadow_host or slot_helpers.isSlot(parent))) return false;
+    // A legend that goes gives the controls of the next one another disabled state, which a custom element is told.
+    if (around.seen.form_owners_seen and parent.node_type == ELEMENT_NODE and element_data.ofElement(parent).name.is(.html, "fieldset")) return false;
+    if (node_steps.of(parent)) |steps| if (steps.child_removing != null) return false;
+    const children = node_steps.childrenChangedTelling(parent, around.seen);
+    if (children == .telling or iteratesBelow(document.node, parent, around.seen) or frameBelow(document.node, parent)) return false;
+
+    if (around.seen.live_ranges_seen) rangesLeaveChildren(parent);
+    const connected = parent.is_connected;
+    const agents = inspector_probes.active();
+    var dropped: refcount_teardown.Dropped = .{};
+    defer dropped.end();
+    var asks: Unseen = .of(parent, connected, around.seen);
+    var styles = stylesOf(parent, &around);
+    while (parent.firstChild()) |child| {
+        asks.keyed = false;
+        const weight = asks.weigh(child) orelse {
+            // The rest are asked again after a step that acted.
+            try removeHeldMoving(child, true, .ended);
+            around = .of(parent);
+            asks = .of(parent, connected, around.seen);
+            styles = stylesOf(parent, &around);
+            continue;
+        };
+        if (builtin.is_test) dropped_children.ran();
+        if (agents) {
+            // As by "remove": while the child is what it was.
+            markConnected(child, null, connected);
+            inspector_probes.willRemoveDOMNode(child);
+            markConnected(child, null, false);
+        }
+        unlinkRemoved(child, parent, &around, if (styles) |*list| list else null, .dropped);
+        if (asks.keyed) leaveMaps(child, parent);
+        if (node_steps.auditingNow()) auditDropped(child, parent, connected, &around);
+        dropped.take(child, weight, document.counts);
+    }
+    if (children == .quiet) runQuietSteps(parent, .removed, &around);
+    if (refcount.treeChecksOn()) refcount.checkAround(parent);
+    return true;
+}
+
+/// What `dropChildren` asks of the children of `parent`, and of all below them.
+const Unseen = struct {
+    parent: *NodeBase,
+    connected: bool,
+    /// Their document's bits, without the facts that are about one element or another of it: `ask` asks each node for its own.
+    seen: NodeBase.DocumentBits,
+    form_owners: bool,
+    below: node_steps.Due(.removing),
+    /// Whether a node of the last child weighed may be in its tree scope's maps.
+    keyed: bool = false,
+
+    inline fn of(parent: *NodeBase, connected: bool, of_document: NodeBase.DocumentBits) Unseen {
+        var seen = of_document;
+        seen.designations_seen = false;
+        seen.top_layer_seen = false;
+        seen.element_styles_seen = false;
+        return .{ .parent = parent, .connected = connected, .seen = seen, .form_owners = of_document.form_owners_seen, .below = .init(parent, connected, false, null, seen) };
+    }
+
+    /// What `child` and all below it weigh, when nobody can tell that they go: every node is one nothing was ever added to
+    /// (plain_teardown.untouched), and no removing step is for it. They are not connected from here on. Null, and nothing
+    /// changed, for any other.
+    fn weigh(self: *Unseen, child: *NodeBase) ?tree_teardown.Measure {
+        if (child.subtree_holds != 0) return null;
+        var weight: tree_teardown.Measure = .none;
+        var node = child;
+        while (self.ask(node, node == child)) |unseen| {
+            weight.weigh(node, unseen.instance, unseen.plain);
+            node.is_connected = false;
+            node = nextLightInTree(node, child) orelse return weight;
+        }
+        // Somebody could tell of `node`: those before it are what they were.
+        markConnected(child, node, self.connected);
+        return null;
+    }
+
+    const One = struct { instance: *runtime.Instance, plain: *const plain_teardown.Plain };
+
+    /// `node`, a child itself (`root`) or below one, when nobody can tell that it goes.
+    inline fn ask(self: *Unseen, node: *NodeBase, root: bool) ?One {
+        const instance = node.registeredInstance() orelse return null;
+        const plain = plain_teardown.untouched(node, instance) orelse return null;
+        // What the removing steps of the focus, of pointers and of the top layer look for (Facts.designations).
+        if (node.child_facts.designated) return null;
+        // A transition or an animation of its style ends with an event (css_transitions.removingSteps); a style without ends
+        // with its element.
+        if (node.child_facts.styled) if (element_style.existingOf(instance)) |style| if (style.animations != null) return null;
+        const attributes: element_data.Attributes = .of(node);
+        if (attributes.mayHaveKey()) self.keyed = true;
+        // A control may have a form owner it was given, or be one of its form's past names, and one whose form attribute names an
+        // ID that goes has its owner reset (html form_owner).
+        if (self.form_owners and node.node_type == ELEMENT_NODE and (attributes.mayHaveKey() or form_watch.nameMatters(element_data.ofElement(node).name))) return null;
+        const told = if (root) node_steps.removalTelling(node, self.parent, self.connected, attributes, self.seen) != .none else self.below.hasStepFor(node, attributes);
+        return if (told) null else .{ .instance = instance, .plain = plain };
+    }
+};
+
+/// `root` and what follows it in its tree, up to but not `end`, are in a document, or are not.
+fn markConnected(root: *NodeBase, end: ?*const NodeBase, connected: bool) void {
+    var node: ?*NodeBase = root;
+    while (node) |current| : (node = nextLightInTree(current, root)) {
+        if (end) |last| if (current == last) return;
+        current.is_connected = connected;
+    }
+}
+
+/// Debug: every step of "remove" that `dropChildren` left out for `child` finds nothing to do. (The form owners' is not run:
+/// what it would do is what the tests of a kept form owner look for.)
+fn auditDropped(child: *NodeBase, parent: *NodeBase, parent_connected: bool, around: *const Around) void {
+    removingSlotSteps(child, parent, around);
+    var node: ?*NodeBase = child;
+    while (node) |current| : (node = nextLightInTree(current, child)) {
+        const acted = runRemovingStepsFor(current, .of(current), parent, parent_connected, around.seen);
+        // A style that went with its element was marked removed: the one step that acts, on nothing anybody has.
+        invariant.assert(!acted or current.child_facts.styled, @src());
+    }
+    around.stands();
+}
+
+/// `root`'s subtree, just unlinked from `parent`, leaves its tree scope's maps.
+noinline fn leaveMaps(root: *NodeBase, parent: *NodeBase) void {
+    var maps: tree_ordered_map.Subtree = .of(parent);
+    var node: ?*NodeBase = root;
+    while (node) |current| : (node = nextLightInTree(current, root)) maps.leaves(current, .of(current));
+}
+
+/// Whether a NodeIterator of `document` has its reference in `parent` or below it: what the removal of a child there may move.
+fn iteratesBelow(document: *NodeBase, parent: *const NodeBase, seen: NodeBase.DocumentBits) bool {
+    if (!seen.node_iterators_seen) return false;
+    const iterators = document_internals.nodeIterators(document.registeredInstance() orelse return true) orelse return false;
+    var walk: document_internals.LiveObjects.Walk = iterators.unlistedWalk();
+    while (walk.nextEntry()) |iterator| {
+        const reference = interfaces.NodeIterator.get_referenceNode(iterator) catch return true;
+        const node = instance_bridge.getNodeBase(reference) orelse return true;
+        if (node == parent or tree_helpers.isDescendant(parent, node)) return true;
+    }
+    return false;
+}
+
+/// Whether a frame is below `parent`, in a shadow tree or not. As it goes, its documents are unloaded (dom.navigables
+/// destroyChildNavigable), and an unload handler is script: it may ask for the record, or read a range between two removals.
+fn frameBelow(document: *NodeBase, parent: *const NodeBase) bool {
+    const instance = document.registeredInstance() orelse return true;
+    const navigables = browser_state.existingNavigablesIn(runtime.BrowserScope.ofInstance(instance)) orelse return false;
+    // One is the page itself.
+    if (navigables.contexts().len < 2) return false;
+    const window = (interfaces.Document.get_defaultView(instance) catch return true) orelse return false;
+    const navigable = navigables.ofWindow(@ptrCast(window)) orelse return false;
+    for (navigable.children.items) |child| {
+        var at: ?*NodeBase = instance_bridge.getNodeBase(@ptrCast(@alignCast(child.container orelse continue)));
+        while (at) |node| : (at = refcount.hostIncludingParent(node)) if (node == parent) return true;
+    }
+    return false;
+}
+
+/// "Remove" step 3, the live range pre-remove steps, of all of `parent`'s children, which go one after another from the
+/// front: a boundary point in a child goes to the child's place, which is 0 for each as it goes, and one between them counts
+/// down to 0. So each range ends as the steps for one child at a time leave it, and its walk is made once. The place where
+/// the focus was is such a range (HTML 6.6.5, the sequential focus navigation starting point): a list whose row was clicked
+/// has one.
+noinline fn rangesLeaveChildren(parent: *NodeBase) void {
+    const container = parent.registeredInstance() orelse return;
+    var pass = RangePass.of(nodeDocument(parent) orelse return) orelse return;
+    defer pass.end();
+    while (pass.walk.nextEntry()) |range| {
+        const points = pass.live.points(range) orelse continue;
+        if (points.start_container == container) {
+            if (points.start_offset != 0) {
+                pass.counting(&points);
+                pass.live.set_start_offset(range, 0);
+            }
+        } else if (isBelow(points.start_container, parent)) {
+            pass.moving();
+            pass.live.set_start(range, container, 0);
+        }
+        if (points.end_container == container) {
+            if (points.end_offset != 0) {
+                pass.counting(&points);
+                pass.live.set_end_offset(range, 0);
+            }
+        } else if (isBelow(points.end_container, parent)) {
+            pass.moving();
+            pass.live.set_end(range, container, 0);
+        }
+    }
+}
+
+fn isBelow(node: ?*runtime.Instance, parent: *const NodeBase) bool {
+    return tree_helpers.isDescendant(parent, instance_bridge.getNodeBase(node orelse return false) orelse return false);
 }
 
 /// "String replace all" with `string`, not empty, within `parent`, where `parent`'s one child is a
@@ -1745,7 +2013,7 @@ pub fn replaceOnlyText(parent: *NodeBase, string: []const u8) error{OutOfMemory}
 /// Whether `text` itself can take the string of the Text that would replace it: nothing holds it or
 /// listens to it, and it is not empty.
 inline fn takesString(text: *NodeBase) bool {
-    return !refcount.isHeld(text) and text.rare.block == null and text.registeredInstance() != null and character_data.Data.ofLeaf(text).byteLength() != 0;
+    return !refcount.isHeld(text) and text.rare.isEmpty() and text.registeredInstance() != null and character_data.Data.ofLeaf(text).byteLength() != 0;
 }
 
 /// Whether nobody is told, on `parent`'s account or its document's, that `text`, its one child, goes or that another
@@ -3008,22 +3276,28 @@ fn putString(parent: *NodeBase, place: *const TextPlace, string: []const u8) err
 
 /// Whether a child of `parent` may come, or go, and nobody is told on `parent`'s account or its document's.
 inline fn parentTellsNobody(parent: *NodeBase, comptime change: Change, around: *const Around) bool {
+    // A form-associated custom element whose form owner is kept.
+    if (around.seen.form_owners_seen) return false;
+    return !changeRecorded(parent, change, around);
+}
+
+/// Whether `parent` is no parent whose children come and go unseen: a node with rules of its own for them, or one of which a
+/// mutation observer wants the record.
+inline fn changeRecorded(parent: *NodeBase, comptime change: Change, around: *const Around) bool {
     switch (parent.node_type) {
         ELEMENT_NODE => {},
         // Not a template's contents, which a host's tree goes on through. A shadow root takes what comes - every web component
         // puts a copy of its template into one - and what goes from it is the generic member's.
         DOCUMENT_FRAGMENT_NODE => {
-            if (parent.fragmentBits().holds_unnotified_children) return false;
-            if (parent.rc_flags.hosted and (change != .insertion or !shadow_dom_algorithms.isNamedShadowRoot(parent))) return false;
+            if (parent.fragmentBits().holds_unnotified_children) return true;
+            if (parent.rc_flags.hosted and (change != .insertion or !shadow_dom_algorithms.isNamedShadowRoot(parent))) return true;
         },
         // A document's own children have rules of their own.
-        else => return false,
+        else => return true,
     }
-    if (around.shared() == null) return false;
-    // A form-associated custom element whose form owner is kept.
-    if (around.seen.form_owners_seen) return false;
+    if (around.shared() == null) return true;
     // The record of the change, and the observers that follow a node that goes.
-    return !around.seen.mutation_observers_seen or !mutation_observer.observesChildren(parent, change == .removal);
+    return around.seen.mutation_observers_seen and mutation_observer.observesChildren(parent, change == .removal);
 }
 
 /// Whether `node`, a leaf that comes to `parent` or goes from it, tells nobody but its tree on its own account: no slot of a
@@ -4374,7 +4648,7 @@ inline fn adoptsPlainly(node: *const NodeBase) bool {
         ELEMENT_NODE => {},
         else => return false,
     }
-    if (node.rare.block != null or node.is_shadow_host or node.child_facts.styled or isCustom(node) or node.element.registry_place == .rare) return false;
+    if (node.rare.block() != null or node.is_shadow_host or node.child_facts.styled or isCustom(node) or node.element.registry_place == .rare) return false;
     const instance = node.registeredInstance() orelse return false;
     if (isTemplate(instance)) return false;
     return if (node_steps.ofInstance(instance)) |steps| steps.adopting == null else true;

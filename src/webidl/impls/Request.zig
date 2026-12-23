@@ -997,33 +997,7 @@ fn packageSteps(instance: *runtime.Instance, method: fetch_body.Method, bytes: [
     const internal = instance.getState(State).own._internal.?;
     const allocator = internal.allocator;
     switch (method) {
-        .blob => {
-            // A non-null body uses the raw combined Content-Type: Blink
-            // Body::blob and WebKit FetchBodyConsumer::blobFromData preserve
-            // it; Gecko serializes. This 2-1 majority applies to supplied
-            // headers too, including an empty but non-null body. Blob's own
-            // normalization still lowercases printable ASCII.
-            // wpt.fyi cc74d2669f response-consume: Chrome/Safari 40/40,
-            // Firefox 39/40 (the FormData-to-Blob parameter-space assertion).
-            // https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/fetch/body.cc
-            // https://github.com/WebKit/WebKit/blob/main/Source/WebCore/Modules/fetch/FetchBodyConsumer.cpp
-            // https://wpt.fyi/results/fetch/api/response/response-consume.html?sha=cc74d2669f
-            if (internal.request.body != null) {
-                const raw_type = try internal.request.header_list.get(allocator, "Content-Type");
-                defer if (raw_type) |value| allocator.free(value);
-                return @import("dom").blob_bytes.create(instance.ctx, bytes, raw_type orelse "");
-            }
-            // For a null body the browsers split three ways, so use Fetch's
-            // MIME extraction and serialization, then Blob normalization.
-            // wpt.fyi cc74d2669f parsing.any: Chrome 358/942, Firefox 677/942,
-            // Safari 344/942. Duplicate charset: both / first / neither.
-            // https://wpt.fyi/results/mimesniff/mime-types/parsing.any.html?sha=cc74d2669f
-            var mime_type = try fetch.internal.mime.extractMimeType(allocator, &internal.request.header_list);
-            defer if (mime_type) |*mime| mime.deinit();
-            const blob_type = if (mime_type) |mime| try @import("mimesniff").serializeMimeTypeToBytes(allocator, mime) else "";
-            defer if (mime_type != null) allocator.free(blob_type);
-            return @import("dom").blob_bytes.create(instance.ctx, bytes, blob_type);
-        },
+        .blob => return fetch_body.blobOfBytes(instance.ctx, &internal.request.header_list, bytes),
         // formData(): the entries this's Content-Type says how to parse
         // bytes into.
         .form_data => {

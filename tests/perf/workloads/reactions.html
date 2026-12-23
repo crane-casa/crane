@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Custom element reactions</title>
+<!-- An attribute that a custom element observes, and one that it does not (GitHub #880): component libraries write one for each
+     value they bind. One op is one setAttribute(). -->
+<script src="../harness.js"></script>
+<body>
+<script>
+let told = 0;
+customElements.define('perf-bound', class extends HTMLElement {
+  static observedAttributes = ['data-value'];
+  attributeChangedCallback(name, before, after) { told += after.length; }
+});
+function writes(attribute) {
+  return {
+    ops: 50000,
+    setup() { this.el = document.body.appendChild(document.createElement('perf-bound')); },
+    run(n) { const el = this.el; for (let i = 0; i < n; i++) el.setAttribute(attribute, i & 1 ? 'on' : 'off'); },
+    teardown() { this.el.remove(); },
+  };
+}
+perf.add('dom.attribute-observed', writes('data-value'));
+perf.add('dom.attribute-unobserved', writes('data-other'));
+</script>

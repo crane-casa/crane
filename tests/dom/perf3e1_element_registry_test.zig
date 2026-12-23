@@ -150,7 +150,7 @@ fn registryOf(element: *runtime.Instance) !?*runtime.Instance {
 
 /// `element`'s rare block, or null when it has none.
 fn rareOf(element: *runtime.Instance) ?*dom.node_rare_data.Block {
-    return dom.node_rare_data.of(element).block;
+    return dom.node_rare_data.of(element).block();
 }
 
 /// The registry `element`'s rare data keeps, if it has rare data.

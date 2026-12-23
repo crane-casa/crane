@@ -14,7 +14,7 @@ fn serialized(block: *const Block, expected: []const u8) !void {
 test "default context preserves ordinary and unparsed font descriptor behavior" {
     var block = try Block.parse(.{ .allocator = a }, "color:red!important;src:url(font.woff2);--x:y");
     defer block.deinit();
-    try std.testing.expectEqual(Block.Context.style, block.context);
+    try std.testing.expectEqual(Block.Context.style, block.kind.context);
     try std.testing.expectEqual(@as(usize, 3), block.length());
     try std.testing.expect(block.get(.color).?.important);
     try std.testing.expectEqualStrings("src", block.item(1).?);
@@ -33,7 +33,7 @@ test "position try accepts only positioning descriptors and rejects important at
     try std.testing.expect(!try block.setProperty(.{ .allocator = a }, "all", "inherit", ""));
     try std.testing.expect(try block.setProperty(.{ .allocator = a }, "inset", "6px", ""));
     try block.setCssText(.{ .allocator = a }, "right:7px; background:red; bottom:8px!important; @media all {top:9px}");
-    try std.testing.expectEqual(Block.Context.position_try, block.context);
+    try std.testing.expectEqual(Block.Context.position_try, block.kind.context);
     try serialized(&block, "right: 7px;");
 }
 

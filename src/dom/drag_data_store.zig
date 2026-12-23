@@ -69,10 +69,6 @@ pub const Item = struct {
         /// Kept by the DataTransfer's edge in slot "item.<id>".
         file: KeptInstance,
     },
-    /// The DataTransferItem that represents this item, once one was asked
-    /// for: "the same object must be returned each time a particular item is
-    /// obtained" (6.11.3.1). Kept by the item list's edge.
-    represented_by: ?KeptInstance = null,
 
     fn deinit(self: *Item, allocator: std.mem.Allocator) void {
         allocator.free(self.type_string);

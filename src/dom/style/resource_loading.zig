@@ -6,6 +6,8 @@
 //! teardown cancels every outstanding fetch before freeing its entries.
 
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const ResourceSelection = @import("engine.zig").ResourceSelection;
 const runtime = @import("runtime");
@@ -468,6 +470,16 @@ fn abortDocument(document: *runtime.Instance) void {
 /// Ordinary color/length declarations have neither '(' nor '@' nor '\\'.
 pub fn mayHaveResources(text: []const u8) bool {
     if (std.mem.indexOfAny(u8, text, "(@\\") == null) return false;
+    // Most values with a function: `translate(1px, 2px)`, `rgb(1, 2, 3)`.
+    if (css.value_text.Plain.of(text)) |plain| {
+        const may = plain.images or plain.substitution;
+        if (builtin.mode == .debug) invariant.assert(may == tokensMayHaveResources(text), @src());
+        return may;
+    }
+    return tokensMayHaveResources(text);
+}
+
+fn tokensMayHaveResources(text: []const u8) bool {
     var tokens = css.Tokenizer.init(text);
     while (true) {
         const token = tokens.next();
@@ -605,8 +617,8 @@ fn noteInterestOf(engine: *StyleEngine, document: *runtime.Instance) void {
 }
 
 /// `mayHaveResources` of the text of `element`'s inline block, asked of its
-/// declarations one by one: a word, a number or a colour names no resource,
-/// and any other value's own text says.
+/// declarations one by one: a word, a number, a colour, a transform or a font's
+/// name names no resource, and any other value's own text says.
 pub fn inlineMayHaveResources(element: *runtime.Instance) bool {
     const state = @import("element_style.zig").existingOf(element) orelse return false;
     const block = if (state.inline_block) |*b| b else return false;
@@ -615,7 +627,7 @@ pub fn inlineMayHaveResources(element: *runtime.Instance) bool {
             .typed => |declaration| switch (declaration.value) {
                 .css_wide => continue,
                 .value => |value| switch (value) {
-                    .keyword, .length, .number, .integer, .color, .display => continue,
+                    .keyword, .length, .number, .integer, .color, .display, .calculation, .transform_list, .transform, .transform_origin, .font_family => continue,
                     // var() and the rest: what one brings resolves against
                     // this declaration's base.
                     .pending => return true,

@@ -1775,19 +1775,19 @@ pub const Browser = struct {
         return .{ .entries = out, .current = current };
     }
 
-    /// A traversable's top-level session history saved past its documents
+    /// A traversable's session history saved past its documents
     /// (html.navigation.joint_history.Saved; GH #420): what the browser
     /// keeps of a tab whose renderer crashed, for the tab that revives it
     /// (`CreateTabOptions.restore`).
     pub const SavedHistory = html_mod.navigation.joint_history.Saved;
 
     /// Traversable `id`'s session history, saved in `allocator`
-    /// (`SavedHistory`, owned: its `deinit`): its own entries, without
-    /// their documents. On the crashed tab's Browser, before it ends.
+    /// (`SavedHistory`, owned: its `deinit`): its entries and its frames',
+    /// without their documents. On the crashed tab's Browser, before it ends.
     pub fn saveSessionHistory(self: *Browser, id: u64, allocator: std.mem.Allocator) !SavedHistory {
         const bc = self.openTraversable(id) orelse return error.NoSuchTraversable;
         const history = try bc.ensureHistoryEntries(&historyDocumentInfo);
-        return history.saveTopLevel(allocator);
+        return history.save(allocator);
     }
 
     /// The browser prunes traversable `id`'s history to its current step

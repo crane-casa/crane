@@ -57,15 +57,16 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
-/// Internal state for MessagePort implementation
+/// A port's own state, kept by value in its State (runtime.OwnState): a
+/// channel makes two ports, and each had a block of its own for this (GitHub
+/// #892).
 pub const InternalState = struct {
+    pub const embedded_in_state = true;
+
     /// This port's end of its channel - its port message queue and its
     /// entanglement - while this port has it: null once it is shipped (the
     /// transfer steps hand it to the port the receiving realm makes of it).
     end: ?*End,
-
-    /// Allocator used for this state
-    allocator: std.mem.Allocator,
 
     /// HTML: "has been shipped".
     has_been_shipped: bool = false,
@@ -81,17 +82,21 @@ pub const InternalState = struct {
     /// A port a cross-realm transform made (Streams 8.2, dom.message_ports
     /// `hidden`): what reaches it runs these native steps instead of firing
     /// `message` or `messageerror` - script never holds the port, so no
-    /// listener could hear them. Told when the port goes (`released`).
-    native: ?message_ports.NativeReceiver = null,
+    /// listener could hear them. Told when the port goes (`released`). OWNED,
+    /// a block of the port's allocator: hardly any port has one.
+    native: ?*message_ports.NativeReceiver = null,
 
-    pub fn deinit(self: *InternalState) void {
-        // The port goes, and its end with it: disentangled (its peer hears
-        // `close`), its queue dropped.
+    pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
+        // The port goes, and its end with it: disentangled (its peer, if it
+        // was started, hears so), its queue dropped.
         if (self.end) |end| end.discard();
         self.end = null;
         // Its cross-realm transform hears that the port is gone.
-        if (self.native) |receiver| receiver.released(receiver.ctx);
+        const native = self.native orelse return;
         self.native = null;
+        const receiver = native.*;
+        allocator.destroy(native);
+        receiver.released(receiver.ctx);
     }
 
     /// HTML's MessagePort transfer steps (value = this port): set its "has
@@ -109,9 +114,10 @@ pub const InternalState = struct {
     }
 };
 
+const Own = runtime.OwnState(State, InternalState);
+
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    const state = instance.stateAs(State) orelse return null;
-    return state.own._internal;
+    return Own.get(instance);
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -130,50 +136,36 @@ pub fn installHooks() void {
     dom.unloading_cleanup.install(&disentangleIn);
 }
 
-/// Initialize instance: a port on no channel - entangled with nothing. (Every
-/// port script sees comes from a MessageChannel, or a transfer: `adopt`,
-/// `receive`.)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    // In the memory of this realm's channels (port_channels.allocatorFor):
-    // the end may be transferred, and outlive this Browser.
-    const channel = try port_channels.Channel.create(port_channels.allocatorFor(ctx));
-    // The other end goes at once: this one is disentangled.
-    channel.end(1).discard();
-    errdefer channel.end(0).discard();
-    return initWithEnd(allocator, StateType, vtable, ctx, channel.end(0));
-}
+/// The end of a channel a port is made for (`initOwn`).
+pub const construction_args = .{"end"};
 
-/// A MessagePort for an existing end, which it takes: MessageChannel's two,
-/// and a transferred port's in the receiving realm - HTML's transfer-receiving
-/// steps, which give the new port the end's queue and entanglement. The new
-/// port owns the end and hears its messages from now on, from tasks of its
-/// realm's event loop; its queue starts disabled, whatever it was before the
-/// end was shipped, until this port's start() or onmessage.
-fn initWithEnd(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-    end: *End,
-) !*runtime.Instance {
-    // A MessagePort is an EventTarget: `message` is fired at it and heard.
-    const instance = try interfaces.EventTarget.initWithState(allocator, StateType, vtable, ctx);
-    errdefer {
-        interfaces.EventTarget.deinit(instance);
-        runtime.gc.releaseStorage(instance);
-    }
-
-    const internal_state = try allocator.create(InternalState);
-    internal_state.* = .{
-        .end = end,
-        .allocator = allocator,
+/// A port's own construction steps, on the end it is given, which it takes:
+/// MessageChannel's two, and a transferred port's in the receiving realm -
+/// HTML's transfer-receiving steps, which give the new port the end's queue
+/// and entanglement. The new port owns the end and hears its messages from now
+/// on, from tasks of its realm's event loop; its queue starts disabled,
+/// whatever it was before the end was shipped, until this port's start() or
+/// onmessage.
+///
+/// With none, a port on no channel, entangled with nothing. (Every port script
+/// sees comes from a MessageChannel, or a transfer: `adopt`, `receive`.)
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
+    const ctx = instance.ctx;
+    // Its document's destruction disentangles it (`disentangleIn`): its realm
+    // keeps it on its list of ports. First, and a port that has no place there
+    // is not made: its channel would outlive its document.
+    try ctx.addObject(.message_ports, instance);
+    errdefer forgetPort(instance);
+    const end: *End = if (@hasField(@TypeOf(args), "end")) args.end else alone: {
+        // In the memory of this realm's channels (port_channels.allocatorFor):
+        // the end may be transferred, and outlive this Browser.
+        const channel = try port_channels.Channel.create(port_channels.allocatorFor(ctx));
+        // The other end goes at once: this one is disentangled.
+        channel.end(1).discard();
+        break :alone channel.end(0);
     };
-    instance.getState(StateType).own._internal = internal_state;
+    // From here on nothing fails.
+    Own.createFor(StateType, instance).* = .{ .end = end };
 
     // The receiver: this port, on its realm's event loop. A realm with no
     // loop to post to (none made it) leaves the end unbound: its messages
@@ -186,10 +178,6 @@ fn initWithEnd(
         .hooks = &port_hooks,
         .global = runtime.global_tasks.crossThreadGlobal(instance),
     });
-    // Its document's destruction disentangles it (`disentangleIn`): its
-    // realm keeps it on its list of ports.
-    ctx.addObject(.message_ports, instance) catch {};
-    return instance;
 }
 
 // Every MessagePort is on its realm's list of ports, from init to deinit
@@ -247,19 +235,13 @@ fn disentangle(instance: *runtime.Instance) void {
     syncPendingActivity(instance);
 }
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
+/// A port's own teardown.
+pub fn deinitOwn(instance: *runtime.Instance) void {
     forgetPort(instance);
     // Whatever pending-activity hold is left on it goes with it.
     releasePendingActivity(instance);
-    const state = instance.getState(State);
-    if (state.own._internal) |internal| {
-        internal.deinit();
-        internal.allocator.destroy(internal);
-        state.own._internal = null;
-    }
-    interfaces.EventTarget.deinit(instance);
-    // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
+    if (getInternal(instance)) |internal| internal.deinit(runtime.allocatorOf(instance));
+    Own.remove(instance);
 }
 
 // ============================================================================
@@ -401,7 +383,7 @@ fn receive(realm: runtime.Context, end: *anyopaque) anyerror!*runtime.Instance {
 fn adopt(realm: runtime.Context, end: *anyopaque) anyerror!*runtime.Instance {
     const channel_end: *End = @ptrCast(@alignCast(end));
     errdefer channel_end.discard();
-    return initWithEnd(realm.allocator, State, &MessagePort.vtable, realm, channel_end);
+    return MessagePort.initWith(realm.allocator, realm, .{ .end = channel_end });
 }
 
 /// A port for a cross-realm transform (Streams 8.2): a MessagePort of
@@ -412,9 +394,15 @@ fn adopt(realm: runtime.Context, end: *anyopaque) anyerror!*runtime.Instance {
 /// enabled and entangled, it is kept while its channel lives, as any started
 /// port is (`syncPendingActivity`). `receiver.released` runs at its deinit.
 fn hidden(realm: runtime.Context, end: *anyopaque, receiver: message_ports.NativeReceiver) anyerror!*runtime.Instance {
+    // `adopt` takes the end whatever happens, and so does this.
+    const native = realm.allocator.create(message_ports.NativeReceiver) catch |err| {
+        discard(end);
+        return err;
+    };
+    errdefer realm.allocator.destroy(native);
+    native.* = receiver;
     const port = try adopt(realm, end);
-    const internal = getInternal(port).?;
-    internal.native = receiver;
+    getInternal(port).?.native = native;
     enableQueue(port);
     return port;
 }
@@ -580,7 +568,7 @@ fn workerClosing(port: *runtime.Instance) bool {
 fn deliver(port: *runtime.Instance, message: *PortMessage) void {
     const ctx = port.ctx;
     const allocator = ctx.allocator;
-    const native = if (getInternal(port)) |internal| internal.native else null;
+    const native: ?message_ports.NativeReceiver = if (getInternal(port)) |internal| if (internal.native) |receiver| receiver.* else null else null;
 
     // A closing worker dispatches nothing - neither the message nor a
     // messageerror. HTML 10.2.2: "Once the WorkerGlobalScope's closing flag

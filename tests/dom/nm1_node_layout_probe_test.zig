@@ -637,7 +637,7 @@ fn printSeparate(comptime S: type, label: []const u8, instance: *runtime.Instanc
     print("SEPARATE {s} ({s}):", .{ label, instance.vtable.name });
     const rare_set = blk: {
         const node_state = instance.getState(interfaces.Node.State);
-        break :blk node_state._embedded.base.rare.block != null;
+        break :blk node_state._embedded.base.rare.block() != null;
     };
     walkSeparate(S, s);
     print(" noderare={}\n", .{rare_set});

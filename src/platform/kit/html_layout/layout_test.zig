@@ -654,7 +654,7 @@ test "a float is placed, and a line finds its room, by the floats there: not by 
     }
 }
 
-test "a box's content box is its own, less its borders and padding, and placed in its padding box; an inline box has none (protocol 6.9 boxSize; GitHub #875)" {
+test "a box's content box is its own, less its borders and padding, and placed in its padding box; an inline box has none (protocol 6.9 contentBox; GitHub #875)" {
     var f = try Fixture.init();
     defer f.deinit();
     const html, const body = try test_tree.page(&f.tree);
@@ -690,13 +690,13 @@ test "a box's content box is its own, less its borders and padding, and placed i
             .{ least, .{ .x = 78, .y = 1, .width = 0, .height = -1 } },
         }) |case| {
             errdefer std.debug.print("{t}, node {d}\n", .{ mode, case[0] });
-            const size = f.layout.boxSize(TestTree.document, .{ .id = case[0] }) orelse return error.NoBox;
+            const size = f.layout.contentBox(TestTree.document, .{ .id = case[0] }) orelse return error.NoBox;
             var expected = case[1];
             if (expected.height < 0) expected.height = size.content.height;
             try expectRect(expected, size.content);
             try testing.expect(!size.inline_box);
         }
-        const inline_size = f.layout.boxSize(TestTree.document, .{ .id = line }) orelse return error.NoBox;
+        const inline_size = f.layout.contentBox(TestTree.document, .{ .id = line }) orelse return error.NoBox;
         try testing.expect(inline_size.inline_box and inline_size.offset.width > 0);
         try testing.expectEqual(Rect{}, inline_size.content);
     }

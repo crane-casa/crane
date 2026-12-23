@@ -87,7 +87,7 @@ fn randomChange(h: *joint.JointHistory, random: std.Random, documents: []u8) !vo
     const handling: joint.HistoryHandling = if (random.uintLessThan(u8, 3) == 0) .replace else .push;
     switch (random.uintLessThan(u8, 9)) {
         0 => if (parents[pick]) |parent| {
-            if (h.hasNavigable(parent)) try h.addChildInitialEntry(navigable, parent, "about:blank", null, origin);
+            if (h.hasNavigable(parent)) try h.addChildInitialEntry(navigable, parent, "about:blank", null, origin, .{});
         } else try h.addInitialEntry(navigable, url, null, origin),
         1, 2 => if (h.hasNavigable(navigable)) try h.commitDocument(navigable, url, null, origin, handling),
         // A navigable with no entry at the current step (a traversal went
@@ -136,7 +136,7 @@ test "a view reads the history it was last written for: a push in one navigable,
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
     try h.addInitialEntry(top, "http://x.test/t", null, "http://x.test");
-    try h.addChildInitialEntry(frame_a, top, "about:blank", null, "http://x.test");
+    try h.addChildInitialEntry(frame_a, top, "about:blank", null, "http://x.test", .{});
     try testing.expectEqual(@as(u32, 1), h.historyView(top).length);
     try testing.expectEqual(@as(u32, 1), h.historyView(frame_a).length);
 
@@ -167,7 +167,7 @@ test "a removed navigable's view goes with it" {
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
     try h.addInitialEntry(top, "http://x.test/t", null, "http://x.test");
-    try h.addChildInitialEntry(frame_a, top, "about:blank", null, "http://x.test");
+    try h.addChildInitialEntry(frame_a, top, "about:blank", null, "http://x.test", .{});
     try h.commitDocument(frame_a, "http://x.test/f", null, "http://x.test", .push);
     try testing.expect(h.views.contains(frame_a));
     h.removeNavigable(frame_a);
@@ -190,7 +190,7 @@ test "views that could not be written are read from the entries until a write su
         defer h.deinit();
         script: {
             h.addInitialEntry(top, "http://x.test/0", null, "http://x.test") catch break :script;
-            h.addChildInitialEntry(frame_a, top, "about:blank", null, "http://x.test") catch break :script;
+            h.addChildInitialEntry(frame_a, top, "about:blank", null, "http://x.test", .{}) catch break :script;
             h.commitDocument(frame_a, "http://x.test/f1", null, "http://x.test", .push) catch break :script;
             h.commitSameDocument(top, "http://x.test/0#a", .null, .push, null) catch break :script;
             h.commitDocument(top, "http://y.test/1", null, "http://y.test", .replace) catch break :script;
@@ -211,7 +211,7 @@ test "a held view keeps what its document read until it is released (a traversal
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
     try h.addInitialEntry(top, "http://x.test/t", null, "http://x.test");
-    try h.addChildInitialEntry(frame_a, top, "http://x.test/f0", null, "http://x.test");
+    try h.addChildInitialEntry(frame_a, top, "http://x.test/f0", null, "http://x.test", .{});
     try h.commitDocument(frame_a, "http://x.test/f1", null, "http://x.test", .push);
     const f1 = h.apiCurrentView(frame_a).?.id;
     const f0 = h.entryAt(frame_a, 0).?.id;

@@ -102,8 +102,9 @@ pub const ValueId = enum(u32) {
     pub const none: ValueId = @fromBackingInt(std.math.maxInt(u32));
 
     /// Whether it names a record: neither the empty value nor an unwritten
-    /// one does, whose index bits are 0 (a record's are its slot + 1).
-    inline fn hasRecord(self: ValueId) bool {
+    /// one does, whose index bits are 0 (a record's are its slot + 1). One
+    /// question for the two.
+    pub inline fn hasRecord(self: ValueId) bool {
         return @backingInt(self) & index_mask != 0;
     }
 

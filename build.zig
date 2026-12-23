@@ -5582,19 +5582,32 @@ pub fn build(b: *std.Build) void {
     // performance suite's crane_fast) and the modes file below names what was
     // built (lane norepl1: the release crane is what the merge smoke proves
     // and what the performance suite times, [ruling norepl1-1]).
-    const crane_release_modes = production_build.modes;
+    // `-Dcounting-console` makes it a counting console instead: the same code
+    // without link-time optimization or debug information, for a lane's own
+    // counts and nothing else (GitHub #805, build_mode.zig
+    // `countingConsole`). Its modes file names it, it is installed in a
+    // directory of its own, zig-out/counting/, never where the release crane
+    // goes, and its compile has a name of its own, so that what a build host
+    // learned of the release build's memory stays the release build's.
+    const counting_console = b.option(
+        bool,
+        "counting-console",
+        "crane-release builds a COUNTING CONSOLE, zig-out/counting/crane: the release crane's code without link-time optimization or debug information, in a fraction of the time, to count a change's instructions between two builds of your own. Never a release, a cost pair, a smoke or a published number: crane.modes names it, and the tools refuse it by that name",
+    ) orelse false;
+    const crane_release_modes = if (counting_console) runner_build_mode.countingConsole(production_build.modes) else production_build.modes;
     const crash_handler_release_mod = b.createModule(.{
         .root_source_file = b.path("tools/crash_handler.zig"),
         .target = target,
         .optimize = crane_release_modes.root,
     });
     const crane_release_exe = b.addExecutable(.{
-        .name = channel.binaryName(),
+        .name = if (counting_console) "crane-counting" else channel.binaryName(),
         .root_module = b.createModule(.{
             .root_source_file = b.path("tools/crane.zig"),
             .target = target,
             .optimize = crane_release_modes.root,
-            .strip = false,
+            // Its modules follow their root in this.
+            .strip = crane_release_modes.counting_console,
             .imports = &.{
                 .{ .name = "engine", .module = production_graph.engine },
                 .{ .name = "browser", .module = production_graph.browser },
@@ -5617,8 +5630,12 @@ pub fn build(b: *std.Build) void {
     engine.link(b, crane_release_exe.root_module, engineRequest(crane_release_modes));
     platform_build.linkArtifact(crane_release_exe.root_module, target);
 
-    const install_crane_release = b.addInstallArtifact(crane_release_exe, .{});
-    platform_build.installDebugInfo(b, crane_release_exe, install_crane_release);
+    const counting_dir: std.Build.InstallDir = .{ .custom = "counting" };
+    const install_crane_release = b.addInstallArtifact(crane_release_exe, if (counting_console) .{
+        .dest_dir = .{ .override = counting_dir },
+        .dest_sub_path = channel.binaryName(),
+    } else .{});
+    if (!counting_console) platform_build.installDebugInfo(b, crane_release_exe, install_crane_release);
     // The release crane names its build beside itself, zig-out/bin/
     // <binary>.modes (build_mode.zig `writeModesFile`): its modes and the CPU
     // its code is for (-Dcpu, or the build host's when none is given), in a
@@ -5633,7 +5650,7 @@ pub fn build(b: *std.Build) void {
         runner_build_mode.writeModesFile(&modes_text.writer, crane_release_modes, target.result.cpu, runner_build_mode.cpuIsNative(target.query)) catch @panic("OOM");
         const modes_name = b.fmt("{s}.modes", .{channel.binaryName()});
         const modes_file = b.addWriteFiles().add(modes_name, modes_text.written());
-        install_crane_release.step.dependOn(&b.addInstallBinFile(modes_file, modes_name).step);
+        install_crane_release.step.dependOn(&b.addInstallFileWithDir(modes_file, if (counting_console) counting_dir else .bin, modes_name).step);
     }
 
     const crane_release_step = b.step("crane-release", "Build Crane release CLI (ReleaseSafe, debug symbols preserved, static libs, CDP+MCP enabled; zig-out/bin/crane and crane.modes)");

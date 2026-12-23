@@ -97,7 +97,7 @@ test "evt657 r3: a listener added during dispatch to a list-less target further 
     , "inner:2 outer:3:true:true");
 }
 
-test "evt657 r3: a dispatch through targets with no listener returns from each visit before inner invoke" {
+test "evt657 r3: a dispatch through targets with no listener visits none of them" {
     var page = try fixture.Page.make();
     defer page.end();
     try fixture.ok(page.realm,
@@ -110,7 +110,8 @@ test "evt657 r3: a dispatch through targets with no listener returns from each v
     // Ten divs, body, html, the document and the window: 14 items, visited
     // in both passes, none with a listener.
     try fixture.expect(page.realm, "let all = true; for (let i = 0; i < 10; i++) all = deep.dispatchEvent(new Event('ping', { bubbles: true })) && all; String(all)", "true");
-    if (builtin.mode == .debug) try testing.expect(domCount(&page, .listless_visits) >= before + 10 * 26);
+    // Since round 12 none of them is visited (evt657_r12_silent_path_test.zig).
+    if (builtin.mode == .debug) try testing.expectEqual(before, domCount(&page, .listless_visits));
 }
 
 // ----------------------------------------------------------------------------
@@ -151,13 +152,13 @@ test "evt657 r3: inner invoke asks the target's node document's global before ea
 }
 
 // ----------------------------------------------------------------------------
-// Change 4: an owned type's length and first word
+// Change 4: an owned type's length and first word, and before them its tag
 // ----------------------------------------------------------------------------
 
 test "evt657 r3: owned event types match by their whole string: same length, same first word and longer names" {
     var page = try fixture.Page.make();
     defer page.end();
-    const before = domCount(&page, .type_word_rejects);
+    const before = domCount(&page, .types_compared);
     try fixture.expect(page.realm,
         \\const el = document.createElement('div');
         \\const seen = [];
@@ -166,7 +167,8 @@ test "evt657 r3: owned event types match by their whole string: same length, sam
         \\for (const t of types) el.dispatchEvent(new Event(t));
         \\seen.join(' ')
     , "ping=ping pinG=pinG pin=pin pingx=pingx custom-event-name-a=custom-event-name-a custom-event-name-b=custom-event-name-b custom-e=custom-e x=x");
-    if (builtin.mode == .debug) try testing.expect(domCount(&page, .type_word_rejects) > before);
+    // Each event was held against its own type alone, in each of the two passes: the eight have eight tags.
+    if (builtin.mode == .debug) try testing.expectEqual(before + 8 * 2, domCount(&page, .types_compared));
 }
 
 // ----------------------------------------------------------------------------

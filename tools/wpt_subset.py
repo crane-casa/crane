@@ -853,6 +853,14 @@ INCLUDE = [
     ('css/motion/animation/offset-rotate-interpolation.html', 'computed values sampled from animations and transitions (no geometry)'),
     ('css/motion/offset-supports-calc.html', 'property syntax, cascade or computed value outside the parsing directory'),
 
+    # HTML 7.4.1.2 "nested history": what a page's frames show once a traversal or a reload has loaded the page
+    # again (lane str652, 2026-12-22; [ruling str652-54]). All three browsers ship it, and the files keep their
+    # .tentative names because the text leaves open how a frame is known again (whatwg/html#12872); aligned runs
+    # at 87cad1c4fe: Chrome 162 passes 2 of 2 and 3 of 3, Firefox 164 2 and 0, Safari 259 1 and 0. Listed here,
+    # exactly, to waive only the tentative exclusion below.
+    ('html/browsers/browsing-the-web/history-traversal/iframe-history-restore-about-blank.tentative.html', 'HTML 7.4.1.2 nested histories (shipped by all three browsers)'),
+    ('html/browsers/browsing-the-web/history-traversal/iframe-history-restore-on-container-traversal.tentative.html', 'HTML 7.4.1.2 nested histories (shipped by all three browsers)'),
+
     # HTML 13.2.8 "Speculative HTML parsing" (lane pscan1, 2026-11-21; main's GO 5:46 AM ET, ASK A): the
     # speculative parser a waiting HTML parser runs, a section of the HTML Standard all three browsers ship
     # (aligned stable runs at 2358bd4835: of these 126 files 89 pass in Chrome 157, Firefox 160 and Safari

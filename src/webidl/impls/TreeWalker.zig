@@ -252,6 +252,14 @@ pub fn set_currentNode(instance: *runtime.Instance, value: *runtime.Instance) an
     setCurrent(instance, internal, value);
 }
 
+/// The same as a direct member (codegen direct_members.zig), of a walker that lets go of a node something else holds, so none
+/// is freed.
+pub fn direct_set_currentNode(state: *State, node: *NodeBase) error{AskGeneric}!void {
+    const internal: *InternalState = state.own._internal orelse return error.AskGeneric;
+    if (!internal.current_hold.moveTo(node)) return error.AskGeneric;
+    internal.current = node.registeredInstance();
+}
+
 // ============================================================================
 // Navigation methods
 // ============================================================================

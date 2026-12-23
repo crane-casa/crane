@@ -174,6 +174,10 @@ pub extern fn v8_ResultStrings_Delete(strings: *ResultStrings) void;
 pub extern fn v8_ResultStrings_Clear(strings: *ResultStrings) void;
 pub extern fn v8_ResultStrings_Keep(strings: *ResultStrings, slot: c_int, info: *const FunctionCallbackInfo) bool;
 pub extern fn v8_ResultStrings_KeepProperty(strings: *ResultStrings, slot: c_int, info: *const PropertyCallbackInfo) bool;
+/// The String of `bytes` - `length` of them, one for each of its code units
+/// with `ascii`, else UTF-8 - made and kept in `slot`. False when it cannot be
+/// made: the slot is then empty.
+pub extern fn v8_ResultStrings_KeepText(strings: *ResultStrings, slot: c_int, isolate: *Isolate, bytes: [*]const u8, length: c_int, ascii: bool) bool;
 /// The property's value: `length` bytes of UTF-8 as a new String, `one_byte` when all of them are ASCII.
 pub extern fn v8_PropertyCallbackInfo_SetReturnString(info: *const PropertyCallbackInfo, bytes: [*]const u8, length: c_int, one_byte: bool) void;
 /// Whether the interceptor's holder has an own property `name`, asked of V8 with no interceptor.
@@ -265,6 +269,11 @@ pub const FunctionCallbackInfo = opaque {
 
     /// Get the 'this' object for the function call
     pub extern fn v8_FunctionCallbackInfo_This(self: *const FunctionCallbackInfo) *Object;
+
+    /// Give the receiver of a setter the property `name`, with the value the
+    /// setter was called with: what an assignment to a name nothing on the
+    /// receiver's prototype chain has does (v8_wrapper.cpp).
+    pub extern fn v8_FunctionCallbackInfo_CreateOnReceiver(self: *const FunctionCallbackInfo, name: [*]const u8, length: usize) void;
 
     /// The instance the receiver reaches (v8_Object_Instance's rule: its
     /// platform anchor's, looked through the Location proxy; a
@@ -735,11 +744,12 @@ pub extern fn v8_ObjectTemplate_SetAccessorProperty(
 
 /// CSSOM 6.6.2's CSS property attributes: `count` accessors on `self`, the
 /// i-th named names[i] (lengths[i] bytes), all sharing `getter` and `setter`,
-/// each function's data the Integer i (v8_wrapper.cpp).
+/// each function's data the Integer first + i (v8_wrapper.cpp).
 pub extern fn v8_ObjectTemplate_SetIndexedAccessorProperties(
     self: *ObjectTemplate,
     names: [*]const [*]const u8,
     lengths: [*]const usize,
+    first: usize,
     count: usize,
     getter: FunctionCallback,
     setter: FunctionCallback,
@@ -5285,6 +5295,7 @@ pub extern fn v8_Callback_RealmId(isolate: *Isolate, value: *Value, is_function:
 /// for a revoked proxy on the way. `isolate` must be current.
 pub extern fn v8_Value_FunctionRealmId(isolate: *Isolate, value: *Value, revoked_proxy: *bool) usize;
 pub extern fn v8_Value_IsScriptFunction(isolate: *Isolate, value: *Value) bool;
+pub extern fn v8_Value_IsScriptObject(isolate: *Isolate, value: *Value) bool;
 /// Whether a value is exactly true, or exactly false.
 pub const ExactBoolean = enum(i32) { other = 0, true = 1, false = 2 };
 /// v8_wrapper.cpp's CraneCallbackCall: the same fields, in its order.
@@ -5357,9 +5368,10 @@ pub const KnownCall = extern struct {
     thrown: ?*Value = null,
     site: ?*V8ErrorInfo = null,
     context_was_entered: i32 = 0,
-    /// Written for status 0 by `v8_Callback_CallKnownHandler` alone: what the
-    /// function returned.
-    returned: ExactBoolean = .other,
+    /// Written for status 0 by a call that reads what the function returned:
+    /// an ExactBoolean (`v8_Callback_CallKnownHandler`), or ToInt32 of it
+    /// (`...Filter`).
+    returned: i32 = 0,
 };
 /// `v8_Callback_CallKnownObserver`'s call: a sequence argument before
 /// `call`'s. `wrap(data, i)` answers the wrapper of its value at `i`, BORROWED
@@ -5372,13 +5384,54 @@ pub const KnownObserverCall = extern struct {
     record: ?*const fn (data: ?*anyopaque) callconv(.c) void,
     data: ?*anyopaque,
 };
+/// One argument of `v8_Callback_CallKnownValues`: a value that needs nothing
+/// that runs script to be made. For a text its `length` bytes, or the kept
+/// String of it (`ResultStrings`) at the index `length`.
+pub const KnownValue = extern struct {
+    kind: Kind,
+    length: u32 = 0,
+    of: extern union { bytes: [*]const u8, kept: *ResultStrings, number: f64 } = .{ .number = 0 },
+
+    pub const Kind = enum(i32) { undefined = 0, null = 1, true = 2, false = 3, number = 4, ascii = 5, utf8 = 6, kept = 7 };
+};
+/// `v8_Callback_CallKnownValues`'s call: `count` values, KnownValuesCall.
+/// capacity at the most, in place of `call`'s argument.
+pub const KnownValuesCall = extern struct {
+    call: KnownCall,
+    count: i32,
+    values: [*]const KnownValue,
+
+    pub const capacity = 4;
+};
+/// `v8_Callback_CallKnownObject`'s call: `call.function`, an object of a
+/// script's (`v8_Value_IsScriptObject`), is `call.receiver` too, and `op` the
+/// operation read of it. `incumbent` is the stored callback context, null for
+/// none.
+pub const KnownObjectCall = extern struct {
+    call: KnownCall,
+    op: [*]const u8,
+    op_len: i32,
+    incumbent: ?*Context,
+};
 /// `v8_Callback_CallScriptFunction` below other script or in a microtask
 /// checkpoint, with these arguments and a callback that returns nothing: 0 a
 /// normal return, 1 thrown, 2 ended by the host's abort, -1 nothing ran.
 pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
 /// The same for an event handler: `returned` says what its caller looks at.
 pub extern fn v8_Callback_CallKnownHandler(call: *KnownCall) i32;
+/// The same for a callback that returns an integer type of 32 bits or fewer,
+/// called on undefined (`receiver` is not read): `returned` is the number it
+/// converts from, 1 what the conversion threw too.
+pub extern fn v8_Callback_CallKnownFilter(call: *KnownCall) i32;
 pub extern fn v8_Callback_CallKnownObserver(call: *KnownObserverCall) i32;
+pub extern fn v8_Callback_CallKnownValues(call: *KnownValuesCall) i32;
+/// The same for an object with an operation, which it reads and calls: 1 too
+/// for one that throws as it is read, or is not callable (a TypeError of the
+/// realm's, with no site).
+pub extern fn v8_Callback_CallKnownObject(call: *KnownObjectCall) i32;
+/// The same for one whose operation returns an integer type
+/// (`v8_Callback_CallKnownFilter`).
+pub extern fn v8_Callback_CallKnownObjectFilter(call: *KnownObjectCall) i32;
 
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,

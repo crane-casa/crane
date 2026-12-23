@@ -22,8 +22,8 @@ const testing = std.testing;
 const BrowserScope = runtime.BrowserScope;
 const heap = runtime.heap;
 
-/// An element's State, as the heap sees it (tests/runtime/hard1_state_heap_test.zig): inside its node's block, after the
-/// place of its Instance, which a State made alone has none in.
+/// An element's State, as the heap sees it (tests/runtime/hard1_state_heap_test.zig): of a node's block, whose Instance's
+/// place nobody uses when a State is made alone. The next slot's State lies beside it (heap.NodeParts).
 const ElementInternal = struct {
     pub const counted_node = true;
     pub const heap_kind: heap.NodeKind = .element;
@@ -220,7 +220,7 @@ test "C6: every issue writes its own slot's state: counts, walks and the leak re
             // The word's slots past the last issued: claimed, every one.
             const claimed = (n + word_slots - 1) / word_slots * word_slots - n;
             for (0..claimed + 1) |k| {
-                const past = @intFromPtr(element.*) + (k + 1) * element_block;
+                const past = @intFromPtr(element.*) + (k + 1) * @sizeOf(ElementState);
                 try testing.expectEqual(k < claimed, engine.isClaimed(@ptrFromInt(past)));
             }
         }
@@ -336,7 +336,7 @@ test "C9: a slot claimed, given back and never issued is no reissue later, and r
         }
         // Side by side: giving the claim back lost no slot.
         for (made[0 .. made.len - 1], made[1..]) |a, b|
-            try testing.expectEqual(@intFromPtr(a) + element_block, @intFromPtr(b));
+            try testing.expectEqual(@intFromPtr(a) + @sizeOf(ElementState), @intFromPtr(b));
         try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
         for (made) |element| scope.arena.destroy(ElementState, element);
         engine.returnClaims();

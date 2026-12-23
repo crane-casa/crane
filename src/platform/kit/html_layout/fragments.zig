@@ -123,15 +123,20 @@ pub fn metrics(tree: *Tree, frame: Frame, index: Index) platform.BoxMetrics {
 
 /// The node's sizes (protocol 6.9 boxSize; GitHub #585): what `metrics`
 /// answers for offset width and height - the border box's - and its client
-/// box, with nothing else `metrics` reads - and its content box, placed in its
-/// padding box.
+/// box, with nothing else `metrics` reads.
 pub fn sizes(tree: *const Tree, frame: Frame, index: Index) platform.BoxSize {
+    const box = tree.get(index);
+    return .{ .offset = .{ .width = box.width, .height = box.height }, .client = clientBox(tree, frame, index) };
+}
+
+/// The node's content box, placed in its padding box, and its border box's size
+/// (protocol 6.9 contentBox; GitHub #875).
+pub fn contentOf(tree: *const Tree, index: Index) platform.ContentBox {
     const box = tree.get(index);
     const inline_box = isInline(box);
     return .{
-        .offset = .{ .width = box.width, .height = box.height },
-        .client = clientBox(tree, frame, index),
         .content = if (inline_box) .{} else contentBox(box),
+        .offset = .{ .width = box.width, .height = box.height },
         .inline_box = inline_box,
     };
 }

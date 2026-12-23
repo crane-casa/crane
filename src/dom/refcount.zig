@@ -1728,8 +1728,25 @@ pub fn unlinkChildOf(node: *NodeBase, known: ?SharedDocument, comptime hold: Unl
     unlink(node, document, hold);
 }
 
-/// Whether a remover holds the node from its unlink on (`unlinkChildHeld`).
-pub const UnlinkHold = enum { none, remover };
+/// Whether a remover holds the node from its unlink on (`unlinkChildHeld`). `dropped`: nobody does and nobody will -
+/// a child "replace all" throws away (dom.mutation dropChildren): its tree counts in no document's detached trees and is
+/// queued nowhere until its caller has put it among the others (`dropUnder`, `dropAlone`), before anything else runs.
+pub const UnlinkHold = enum { none, remover, dropped };
+
+/// `node`, just unlinked and dropped (`UnlinkHold.dropped`), becomes the last child of `tree_root`, dropped before it:
+/// one dead tree of both, whose holds are none. No document's tree is touched, so no version moves.
+pub fn dropUnder(node: *NodeBase, tree_root: *NodeBase) void {
+    if (builtin.mode == .debug) invariant.assert(node.parent_node == null and node.subtree_holds == 0 and !node.rc_flags.foreign and sameNodeDocument(node, tree_root), @src());
+    node.setParent(tree_root);
+    tree_root.linkChildBefore(node, null);
+}
+
+/// `node`, just unlinked and dropped, is the root of a dead tree of the document whose counts are `counts`: the document
+/// waits for it, as for any detached tree. It is queued next (refcount_teardown.Dropped).
+pub fn dropAlone(node: *NodeBase, counts: *DocumentCounts) void {
+    node.rc_flags.foreign = true;
+    foreignRootJoined(counts);
+}
 
 fn parentToLeave(node: *NodeBase) ?*NodeBase {
     return node.parent_node orelse {
@@ -1778,6 +1795,10 @@ inline fn unlink(node: *NodeBase, shared: ?SharedDocument, comptime hold: Unlink
     const parent = node.parent_node.?;
     const subtree_held = node.subtree_holds != 0;
     node.setParent(null);
+    if (hold == .dropped) {
+        invariant.assert(!subtree_held, @src());
+        return bumpTreeVersionChild(shared.?.counts, parent, node, .removed);
+    }
     const foreign = shared != null or countsAsForeign(node);
     node.rc_flags.foreign = foreign;
     // Nothing held in the subtree changes no word above it (as linkChild).

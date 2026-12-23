@@ -77,13 +77,13 @@ test "item 5: AllocObserver receives balanced alloc/free callouts across all 4 p
     eng.setAllocObserver(rec.observer());
     defer eng.setAllocObserver(null);
 
-    // 1. `.node`: what is allocated and freed is the block, its State's after the place of its Instance.
+    // 1. `.node`: what is allocated and freed is the block, known by the place of its Instance.
     const node_ptr = try eng.alloc(.{ .node = .element }, 96, 8, heap.Site.of(u64), @returnAddress());
-    const node_addr = @intFromPtr(node_ptr) - heap.node_head_bytes;
+    const node_addr = @intFromPtr(eng.placeOfState(node_ptr).?);
     eng.free(node_ptr, 96, 8);
     // The next slot of the same claim logs as the first did.
     const node_ptr2 = try eng.alloc(.{ .node = .element }, 96, 8, heap.Site.of(u64), @returnAddress());
-    const node_addr2 = @intFromPtr(node_ptr2) - heap.node_head_bytes;
+    const node_addr2 = @intFromPtr(eng.placeOfState(node_ptr2).?);
     eng.free(node_ptr2, 96, 8);
 
     // 2. `.satellite`

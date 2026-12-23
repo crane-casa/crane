@@ -15,6 +15,7 @@ const platform = @import("platform");
 const give_up = @import("give_up");
 const cli_fixtures = @import("cli_fixtures");
 const capture = @import("capture_server.zig");
+const RefusingPort = @import("loopback_listener").RefusingPort;
 
 const report = crane.browser_cli.crash_report;
 
@@ -315,9 +316,11 @@ test "platform.hostRequestBlocking: the status comes back; headers and body arri
     try testing.expectError(error.TimedOut, platform.hostRequestBlocking(testing.allocator, &.{ .method = "POST", .url = url, .body = "x", .total_timeout_ms = 300 }));
     try stalled.expectAtLeast(300, "the request's total timeout");
 
-    const closed = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}/", .{try capture.closedPort()});
-    defer testing.allocator.free(closed);
-    try testing.expectError(error.ConnectFailed, platform.hostRequestBlocking(testing.allocator, &.{ .url = closed, .connect_timeout_ms = 2000 }));
+    const refusing = try RefusingPort.hold();
+    defer refusing.release();
+    const refused = try std.fmt.allocPrint(testing.allocator, "http://127.0.0.1:{d}/", .{refusing.port()});
+    defer testing.allocator.free(refused);
+    try testing.expectError(error.ConnectFailed, platform.hostRequestBlocking(testing.allocator, &.{ .url = refused, .connect_timeout_ms = 2000 }));
     // The testing platform reaches loopback servers only.
     try testing.expectError(error.ConnectFailed, platform.hostRequestBlocking(testing.allocator, &.{ .url = "https://o1.ingest.us.sentry.io/api/1/envelope/" }));
 }
@@ -416,9 +419,11 @@ test "crash report: a refusal, a server error and a timeout leave the entry pend
     try testing.expectEqual(@as(usize, 1), (try report.sendPending(testing.allocator, ctx)).failed);
     try testing.expect(report.hasUnsent(testing.allocator, dir.path));
     // A refused connection.
-    const closed_dsn = try std.fmt.allocPrint(testing.allocator, "http://testkey@127.0.0.1:{d}/7", .{try capture.closedPort()});
-    defer testing.allocator.free(closed_dsn);
-    ctx.dsn = closed_dsn;
+    const refusing = try RefusingPort.hold();
+    defer refusing.release();
+    const refused_dsn = try std.fmt.allocPrint(testing.allocator, "http://testkey@127.0.0.1:{d}/7", .{refusing.port()});
+    defer testing.allocator.free(refused_dsn);
+    ctx.dsn = refused_dsn;
     try testing.expectEqual(@as(usize, 1), (try report.sendPending(testing.allocator, ctx)).failed);
     try testing.expect(report.hasUnsent(testing.allocator, dir.path));
     // Then it is taken.

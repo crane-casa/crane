@@ -930,10 +930,10 @@ pub const NavigateOptions = struct {
     /// before a step of its own consumed it (NavigateRequest's); null
     /// snapshots it at navigate step 2 (`SourceSnapshot`).
     has_transient_activation: ?bool = null,
-    /// With no source document: the document the request's referrer is, as
-    /// "client" resolves it, with its referrer policy - a declarative
-    /// refresh's reload (traverseNavigable's `refresh`).
-    referrer_document: ?*runtime.Instance = null,
+    /// With no source document: the document that asked for this reload of
+    /// itself (traverseNavigable's `by_document`), the request's initiator
+    /// and referrer.
+    reloading_document: ?*runtime.Instance = null,
     history_behavior: navigate_steps.HistoryBehavior = .auto,
     /// "documentResource" as a string: an iframe srcdoc document's markup.
     srcdoc: ?[]const u8 = null,
@@ -977,7 +977,7 @@ pub const NavigateOptions = struct {
     /// sourceDocument) may name its request's referrer: a URL, serialized
     /// (CDP Page.navigate `referrer`, which Chrome's NavigationController
     /// gives the request with `referrerPolicy`). BORROWED. Ignored when a
-    /// sourceDocument or `referrer_document` decides the referrer.
+    /// sourceDocument or `reloading_document` decides the referrer.
     referrer_url: ?[]const u8 = null,
     /// Where the navigation ID of the cross-document navigation this call
     /// started is written (navigate step 7; the navigation observer's
@@ -2306,24 +2306,38 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
         record.referrer = allocator.dupe(u8, referrer) catch null;
     };
     record.referrer_policy = options.referrer_policy;
-    // A declarative refresh's reload: the refreshing document is the
-    // referrer, with its policy container's referrer policy - Blink's
-    // NavigationScheduler navigates with a FrameLoadRequest whose origin
-    // document is the refreshing one (load type reload for the same URL),
-    // Gecko's nsDocShell::ForceRefreshURI gives the load the document's
-    // ReferrerInfo; attr-meta-http-equiv-refresh/parsing.html "referrer is
-    // previous page": Chrome 157, Firefox 160 and Safari 27.2.
-    if (source == null) if (options.referrer_document) |referrer_document| {
-        record.referrer = requestReferrerOf(referrer_document, allocator);
+    // A reload the document asked for: it is the request's referrer, with its
+    // policy container's referrer policy, and its initiator - the request's
+    // origin (step 3).
+    // Deviation, stated ([ruling bugs808-6]; docs/deviations.md): "create
+    // navigation params by fetching" step 3 gives a reload the document
+    // state's request referrer and initiator origin, those of the navigation
+    // that first made the entry, so a page reached from another site would
+    // reload itself with a cross-site request, without its own Strict
+    // cookies. Chrome 159 and Safari 27.3 send it as the page's own (probed;
+    // Blink's FrameLoader::ResourceRequestForReload: a reload "initiated by
+    // something in the current document ... should therefore show the current
+    // document's url as the referrer"); Firefox 161 follows the text. For a
+    // declarative refresh all three do: attr-meta-http-equiv-refresh/
+    // parsing.html "referrer is previous page" (Chrome 157, Firefox 160 and
+    // Safari 27.2).
+    // This holds for a GET, which every reload is here: an entry keeps no
+    // POST resource. A reload that repeats a cross-site POST must keep the
+    // document state's initiator, as the text says: as the page's own, with
+    // its Strict cookies, it is a request the other site forged ([ruling
+    // bugs808-6]).
+    if (source == null) if (options.reloading_document) |document| {
+        record.referrer = requestReferrerOf(document, allocator);
+        record.request_origin = documentOriginOf(document, allocator);
         if (record.referrer_policy == .empty) {
-            if (dom_module.policy_containers.of(referrer_document)) |container| record.referrer_policy = container.referrer_policy;
+            if (dom_module.policy_containers.of(document)) |container| record.referrer_policy = container.referrer_policy;
         }
     };
     // A host's navigation that names its referrer (N5: CDP Page.navigate
     // `referrer`/`referrerPolicy`): main fetch's "determine request's
     // referrer" strips and applies the policy to it, as for any URL
     // referrer.
-    if (source == null and options.referrer_document == null) if (options.referrer_url) |referrer| {
+    if (source == null and options.reloading_document == null) if (options.referrer_url) |referrer| {
         record.referrer = allocator.dupe(u8, referrer) catch null;
     };
     // A host's own request headers, for this navigation's request alone
@@ -2495,13 +2509,12 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     // document-state.https.html's "document repopulation case" (Safari fails;
     // wpt.fyi 94f58d592d).
     // Deviation, stated: not for a reload (the traversal to the entry the
-    // navigable is on). The spec's step applies to it too, but the same file's
-    // "used on location.reload()" fails in Chrome 157, Firefox 159 and Safari
-    // 27.2, and a reload sent with a cross-site initiator loses its
-    // SameSite=Strict cookies: cookies/samesite/form-get-blank-reload.https.html
-    // and window-open-reload.https.html "Reloaded cross-site ... are strictly
-    // same-site" pass in all three (RFC 6265bis treats a reload as same-site)
-    // - golden rule 2, all three browsers.
+    // navigable is on), whose step it is too. One that the document asked for
+    // is that document's (`reloading_document`, above), and the user's own
+    // has no initiator. The same file's "used on location.reload()" fails in
+    // Chrome 157, Firefox 159 and Safari 27.2, and cookies/samesite/
+    // form-get-blank-reload.https.html and window-open-reload.https.html
+    // "Reloaded cross-site ... are strictly same-site" pass in all three.
     if (options.traversal_entry != 0 and options.traversal_entry != options.traversal_from and source == null) {
         if (browsing_context.jointHistory() catch null) |history| {
             if (history.entryById(options.traversal_entry)) |entry| {
@@ -4702,6 +4715,7 @@ fn commitAfterFinalize(integration: *IFrameIntegration, record: *Navigation, wai
     // The back/forward cache may keep the displayed page (unload step 5).
     var kept: ?KeptDocument = null;
     if (!unloadActiveDocument(integration, if (swap) |*step| step else null, &kept, window_fate, &unload_timing)) return endLoadDelay(integration);
+    if (kept) |*page| page.latest_entry_id = if (record.listed_previous) |previous| previous.id else 0;
     if (integration.state == .discarded or integration.browsing_context == null) {
         if (kept) |page| destroyKeptDocument(integration, page);
         return;
@@ -6311,6 +6325,8 @@ fn recordInHistory(integration: *IFrameIntegration, record: *Navigation, url: []
         record.listed_previous = null;
         history.recordActivation(listed.entry, if (record.history_handling == .push) .push else .replace, taken) catch {};
         history.dropPending(bc.id);
+        // The document whose step a replace took has unloaded.
+        if (listed.replaced) |replaced| history.dropReplacedStep(replaced);
         history.releaseAllViews();
         if (record.traversal_wait) |wait| {
             record.traversal_wait = null;
@@ -6564,7 +6580,7 @@ fn jointHandling(handling: navigate_steps.HistoryHandling) html_core.navigation.
 /// navigable to the entry it traverses to - from its document state's
 /// resource, when that is a srcdoc document's markup. The top-level page
 /// cannot be replaced, so only a frame or popup can.
-fn traverseNavigable(browsing_context_ptr: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?dom_module.navigables.TraversalWaiter, refresh: bool) bool {
+fn traverseNavigable(browsing_context_ptr: *anyopaque, entry_id: u64, url: []const u8, resource: ?[]const u8, from_entry_id: u64, waiter: ?dom_module.navigables.TraversalWaiter, by_document: bool) bool {
     const traversed: *html_core.BrowsingContext = @ptrCast(@alignCast(browsing_context_ptr));
     // The Browser's list outlives the navigation: what traversalInFlight
     // checks the integration against once the navigation may have ended it.
@@ -6581,11 +6597,11 @@ fn traverseNavigable(browsing_context_ptr: *anyopaque, entry_id: u64, url: []con
         // document's current base URL only if none was recorded.
         // The host page's entry an embedder's load made keeps the
         // embedder's markup: re-created from it at the entry's URL.
-        // A declarative refresh's reload: the refreshing document - still the
-        // navigable's active one - is its request's referrer.
-        const referrer_document: ?*runtime.Instance = if (refresh) activeDocumentOf(integration) else null;
+        // A reload the document asked for: it is still the navigable's
+        // active one.
+        const reloading_document: ?*runtime.Instance = if (by_document) activeDocumentOf(integration) else null;
         if (integration.host_realms != null) {
-            navigate(integration, url, .{ .history_behavior = .replace, .traversal_entry = entry_id, .traversal_from = from_entry_id, .markup = resource, .traversal_waiter = waiter, .referrer_document = referrer_document });
+            navigate(integration, url, .{ .history_behavior = .replace, .traversal_entry = entry_id, .traversal_from = from_entry_id, .markup = resource, .traversal_waiter = waiter, .reloading_document = reloading_document });
             return traversalInFlight(list, integration, waiter);
         }
         const stored_about_base_url: ?[]const u8 = if (bc.jointHistory() catch null) |history|
@@ -6596,7 +6612,7 @@ fn traverseNavigable(browsing_context_ptr: *anyopaque, entry_id: u64, url: []con
             const element: *runtime.Instance = @ptrCast(@alignCast(integration.iframe_element orelse break :blk null));
             break :blk nodeDocumentOf(element);
         } else null;
-        navigate(integration, url, .{ .source_document = source, .history_behavior = .replace, .traversal_entry = entry_id, .traversal_from = from_entry_id, .srcdoc = resource, .about_base_url = stored_about_base_url, .traversal_waiter = waiter, .referrer_document = referrer_document });
+        navigate(integration, url, .{ .source_document = source, .history_behavior = .replace, .traversal_entry = entry_id, .traversal_from = from_entry_id, .srcdoc = resource, .about_base_url = stored_about_base_url, .traversal_waiter = waiter, .reloading_document = reloading_document });
         return traversalInFlight(list, integration, waiter);
     }
     return false;
@@ -6957,10 +6973,12 @@ const NotRestoredReasonsStep = struct {
 /// 0xaaaa...), and History's traversal made a joint session history on a
 /// freed and reused one - a leak, and a write into another object's memory.
 ///
-/// Their session history entries stay: they are the replaced document's
-/// nested histories, and the traversable's steps still count them. Their
-/// realms end as they did, with their integrations.
+/// Their session history entries stay, but for those of the frames that
+/// script made: they are the replaced document's nested histories, which the
+/// frames of the document's next copy take up (`leaveHistory`). Their realms
+/// end as they did, with their integrations.
 fn destroyChildNavigables(integration: *IFrameIntegration) void {
+    if (integration.browsing_context) |bc| leaveHistory(bc.getTop().joint_history, bc.children.items);
     var i: usize = if (integration.browsing_context) |bc| bc.children.items.len else 0;
     while (i > 0) {
         i -= 1;
@@ -6992,6 +7010,29 @@ fn destroyChildNavigables(integration: *IFrameIntegration) void {
             child.removeFromParent();
         }
     }
+}
+
+/// The frames of a document that is gone for good, `children`, leave the
+/// traversable's session history `history` with it, and so do the frames in
+/// them (JointHistory.leaveWithDocument). When entries went - those of the
+/// frames that script made - the used steps may be fewer: "update for
+/// navigable creation/destruction", as for a removed container's.
+fn leaveHistory(history: ?*html_core.navigation.joint_history.JointHistory, children: []const *html_core.BrowsingContext) void {
+    const joint = history orelse return;
+    if (children.len == 0) return;
+    // The Browser's allocator, as every walk of a navigable's descendants.
+    const allocator = children[0].allocator;
+    var frames: std.ArrayListUnmanaged(u64) = .empty;
+    defer frames.deinit(allocator);
+    for (children) |child| {
+        var tree: std.ArrayListUnmanaged(*html_core.BrowsingContext) = .empty;
+        defer tree.deinit(allocator);
+        child.collectDescendants(allocator, &tree) catch return;
+        for (tree.items) |frame| frames.append(allocator, frame.id) catch return;
+    }
+    if (!joint.leaveWithDocument(frames.items)) return;
+    const top = children[0].getTop();
+    if (top.joint_history == joint and !top.is_closed and !top.is_closing) html_core.navigation.apply_history_step.updateForNavigableCreationDestruction(top);
 }
 
 /// HTML "navigate to a fragment" (§7.4.2.3.3) - synchronous: the navigate
@@ -8214,6 +8255,7 @@ fn parseRelativeToDocument(document: *runtime.Instance, url: []const u8) ?[]cons
 /// IFrameIntegration's navigate hook - window.open()'s navigation of a
 /// popup, and any caller without engine access.
 fn navigateFromIntegration(integration: *IFrameIntegration, url: []const u8, request: html_core.window.iframe_integration.NavigateRequest) void {
+    if (request.from_container and navigateToRestoredEntry(integration)) return;
     navigate(integration, url, .{
         .source_document = if (request.source_document) |d| @ptrCast(@alignCast(d)) else null,
         .history_behavior = request.history_behavior,
@@ -8291,7 +8333,7 @@ fn processIframeAttributes(element: *runtime.Instance, initial_insertion: bool) 
     // the iframe load event steps run. Then its window's pageshow, as all
     // three browsers fire it (Document's lifecycleShowInitialAboutBlank,
     // the stated deviation).
-    if (navigate_steps.matchesAboutBlank(url) and initial_insertion) {
+    if (navigate_steps.matchesAboutBlank(url) and initial_insertion and internal.integration.staysOnInitialDocument()) {
         settleInsertionAboutBlank(internal.integration, url);
         const initial = InitialAboutBlank.of(internal.integration);
         runIframeLoadEventSteps(element);
@@ -8540,6 +8582,7 @@ fn sharedAttributeProcessingSteps(element: *runtime.Instance) error{OutOfMemory}
 /// (IFrameIntegration.first_navigation_pending).
 fn settleInsertionAboutBlank(integration: *IFrameIntegration, url: []const u8) void {
     integration.settleInitialAboutBlank();
+    integration.settleInitialEntry();
     if (std.mem.eql(u8, url, "about:blank")) return;
     const browsing_context = integration.browsing_context orelse return;
     const window: *runtime.Instance = @ptrCast(@alignCast(browsing_context.getActiveWindow() orelse return));
@@ -8618,7 +8661,7 @@ fn processFrameAttributes(element: *runtime.Instance, integration: *IFrameIntegr
     // about:blank document, and with the event its navigable no longer
     // delays its node document's load. Then its window's pageshow, as for
     // an iframe (processIframeAttributes step 2.3).
-    if (navigate_steps.matchesAboutBlank(url) and initial_insertion) {
+    if (navigate_steps.matchesAboutBlank(url) and initial_insertion and integration.staysOnInitialDocument()) {
         settleInsertionAboutBlank(integration, url);
         const initial = InitialAboutBlank.of(integration);
         dom_module.navigables.containerLoadEventSteps(element, integration);
@@ -8630,9 +8673,21 @@ fn processFrameAttributes(element: *runtime.Instance, integration: *IFrameIntegr
     navigateContainer(element, integration, url, null, null, initial_insertion);
 }
 
+/// The first navigation of a frame just made, when a traversal loaded its
+/// container's document again and the frame is one that the earlier document
+/// had: to the entry that the step has it at (IFrameIntegration.restoredEntry),
+/// as "apply the history step" would send it there. Not in HTML's text
+/// (joint_history.NestedHistory). False for any other frame.
+fn navigateToRestoredEntry(integration: *IFrameIntegration) bool {
+    const entry = integration.restoredEntry() orelse return false;
+    _ = traverseNavigable(@ptrCast(integration.browsing_context.?), entry.id, entry.url, entry.resource, 0, null, false);
+    return true;
+}
+
 /// HTML "navigate an iframe or frame" (§4.8.5) for `element`, an iframe or
 /// frame element whose content navigable is `integration`.
 fn navigateContainer(element: *runtime.Instance, integration: *IFrameIntegration, url: []const u8, srcdoc: ?[]const u8, given_referrer_policy: ?fetch_mod.internal.ReferrerPolicy, initial_insertion: bool) void {
+    if (initial_insertion and navigateToRestoredEntry(integration)) return;
     // Step 1: "Let historyHandling be "auto"."
     var behavior: navigate_steps.HistoryBehavior = .auto;
     // Step 2: "If element's content navigable's active document is not
@@ -8931,6 +8986,17 @@ fn createBrowsingContextAndDocument(container: *runtime.Instance, integration: *
     const existing_bc = integration.ensureBrowsingContext(@ptrCast(parent_bc)) orelse return false;
     // This element is the new navigable's container.
     existing_bc.container = container;
+    // "Create a new child navigable" steps 4-5: the target name, by which
+    // the frame is also known again when this document is loaded again - and
+    // with none by its place among the frames that the parser inserts, as it
+    // does this one unless script is running (joint_history.NestedHistory).
+    if (interfaces.Element.call_getAttribute(container, runtime.DOMString.initInterned("name")) catch null) |name| existing_bc.setTargetName(name.asSlice()) catch return false;
+    existing_bc.place = integration.container_place orelse blk: {
+        const agent = parent_window.ctx.agent orelse break :blk .by_script;
+        if (engine.hasRunningScript(agent)) break :blk .by_script;
+        defer parent_bc.parser_frames += 1;
+        break :blk .{ .frame = parent_bc.parser_frames };
+    };
 
     // This element is the navigable's container: its load event steps run
     // once a navigation completes.
@@ -9594,6 +9660,9 @@ const KeptDocument = struct {
     generation: u64,
     window: *runtime.Instance,
     window_generation: u64,
+    /// The session history entry it was at (`KeptRecord.latest_entry_id`),
+    /// known before the navigation that leaves it lists its own; 0 when not.
+    latest_entry_id: u64 = 0,
     /// Its frames (bfcache phase C): every descendant navigable's document
     /// the unload kept, parents first. OWNED (the integration's allocator)
     /// until `storeKeptPage` hands it to the page's record or a destroy step
@@ -9844,10 +9913,17 @@ fn storeKeptPage(integration: *IFrameIntegration, kept_in: KeptDocument, realm: 
     // commits), so its new entry is already listed, and the active and
     // listed current entries are that one (JointHistory.activeEntry,
     // listedCurrentEntry); the current step moves only once it is applied.
-    if (record.latest_entry_id == 0) {
-        if (history) |h| if (h.entryAt(bc.id, h.current_step)) |left| {
+    // A replace is listed at that step: the entry it was before that is
+    // `kept`'s own.
+    if (history) |h| {
+        if (record.latest_entry_id == 0) record.latest_entry_id = kept.latest_entry_id;
+        if (record.latest_entry_id == 0) if (h.entryAt(bc.id, h.current_step)) |left| {
             record.latest_entry_id = left.id;
         };
+        for (record.frames.items) |*frame| {
+            const frame_bc = dom_module.browser_state.browsingContextOf(frame.window) orelse continue;
+            if (h.entryAt(frame_bc.id, h.current_step)) |left| frame.latest_entry_id = left.id;
+        }
     }
     const page: dom_module.bfcache.KeptPage = .{
         .traversable = @ptrCast(bc),
@@ -10011,6 +10087,7 @@ fn destroyKeptFrames(frames: []const dom_module.bfcache.KeptFrame, parked: []con
         document_lifecycle.destroy(frame.document);
         dom_module.window_documents.destroyed(frame.realm);
     }
+    leaveHistory(history, parked);
     destroyParkedNavigables(parked);
 }
 
@@ -10348,6 +10425,7 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
 
     // Step 9: "reactivate" - its tasks and timers resume, then pageshow.
     dom_module.bfcache.reactivate(&page);
+    if (integration.state != .discarded and bc.getActiveDocument() == @as(?*anyopaque, @ptrCast(page.document))) showFramesAtStep(bc, page.frames);
     record.destroy();
     // The navigable is done loading - the restored document's load ran when
     // it first loaded - unless a navigation its pageshow listeners started
@@ -10361,6 +10439,43 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
         if (bc.navigables) |list| observer.notify(list, .{ .navigable_id = bc.id, .event = .stopped_loading });
     }
     return true;
+}
+
+/// The page the back/forward cache shows again in `bc` was left at another
+/// step than the one a traversal shows it at: each of its frames, `frames`
+/// (parents first), whose entry is another there goes to that one.
+///
+/// HTML's "apply the history step" leaves them where they were: it looks at
+/// no navigable under one whose document changes (step 4's note), and the
+/// frames of a document it brings back are such. The step then shows a page
+/// it never was. Chrome shows a kept page again at the step it was left at
+/// alone, and loads it at any other, its frames at that step's entries
+/// (GitHub #449; [ruling bfh1-14] has why Crane shows the kept one).
+fn showFramesAtStep(bc: *html_core.BrowsingContext, frames: []const dom_module.bfcache.KeptFrame) void {
+    // The frames on their way to another document: theirs go with this one.
+    var leaving: std.ArrayListUnmanaged(*html_core.BrowsingContext) = .empty;
+    defer leaving.deinit(bc.allocator);
+    frames: for (frames) |frame| {
+        // Script ran: the history, the frame or its document may have gone.
+        const history = bc.joint_history orelse return;
+        if (frame.latest_entry_id == 0 or runtime.SlabAllocator.generationOf(frame.window) != frame.window_generation) continue;
+        const frame_bc = dom_module.browser_state.browsingContextOf(frame.window) orelse continue;
+        if (frame_bc.is_closed or frame_bc.orphaned or frame_bc.getActiveDocument() != @as(?*anyopaque, @ptrCast(frame.document))) continue;
+        for (leaving.items) |going| {
+            var at: ?*html_core.BrowsingContext = frame_bc;
+            while (at) |ancestor| : (at = ancestor.parent) if (ancestor == going) continue :frames;
+        }
+        const entry = history.entryAt(frame_bc.id, history.viewStep()) orelse continue;
+        if (entry.id == frame.latest_entry_id) continue;
+        if (entry.document == @as(?*anyopaque, @ptrCast(frame.document))) {
+            const old_url = interfaces.Document.get_URL(frame.document) catch continue;
+            defer frame.document.ctx.allocator.free(old_url);
+            dom_module.history_traversal.updateSameDocument(frame_bc, old_url, entry);
+            continue;
+        }
+        leaving.append(bc.allocator, frame_bc) catch return;
+        _ = traverseNavigable(@ptrCast(frame_bc), entry.id, entry.url, entry.resource, frame.latest_entry_id, null, false);
+    }
 }
 
 /// "Fire the pageswap event" for a traversal to the entry `entry_id`: its

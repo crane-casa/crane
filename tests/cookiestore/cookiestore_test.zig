@@ -57,6 +57,7 @@ test "integration - full cookie lifecycle" {
         "example.com",
         "/app/dashboard",
         null,
+        .strict_or_less,
     );
     defer {
         for (items.items) |*item| item.deinit();
@@ -80,6 +81,7 @@ test "integration - full cookie lifecycle" {
         "example.com",
         "/app/dashboard",
         null,
+        .strict_or_less,
     );
     defer {
         for (items2.items) |*item| item.deinit();
@@ -124,6 +126,7 @@ test "integration - multiple cookies with different scopes" {
         "example.com",
         "/app/page",
         null,
+        .strict_or_less,
     );
     defer {
         for (main_app.items) |*item| item.deinit();
@@ -138,6 +141,7 @@ test "integration - multiple cookies with different scopes" {
         "example.com",
         "/",
         null,
+        .strict_or_less,
     );
     defer {
         for (main_root.items) |*item| item.deinit();
@@ -213,6 +217,7 @@ test "integration - Set-Cookie header parsing" {
         "example.com",
         "/",
         "session",
+        .strict_or_less,
     );
     defer {
         for (items.items) |*item| item.deinit();
