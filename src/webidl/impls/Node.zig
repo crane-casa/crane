@@ -1483,7 +1483,7 @@ const CloneScope = struct {
 ///
 /// The order script can tell, custom element upgrades enqueued as each copy is created, is the
 /// recursion's: a node's copy, then its children's, then its shadow tree's, then its next
-/// sibling's.
+/// sibling's. A template's contents come before its children (`contentsOf`).
 const Clone = struct {
     scope: CloneScope,
     /// "document" for the copies below the root: the root's own, or, when the root is a document,
@@ -1495,7 +1495,9 @@ const Clone = struct {
     /// (dom.mutation.DetachedCopies); null - always so with no destination - with every step of
     /// "insert" that can act.
     detached: ?dom_module.mutation.DetachedCopies = null,
-    /// How many shadow roots, one inside the other, the walk is in.
+    /// How many shadow roots and template contents the walk went into and is in, one inside the other.
+    within: usize = 0,
+    /// How many of them are shadow roots.
     shadows: usize = 0,
 
     const Traits = dom_module.node_steps.CopyTraits;
@@ -1524,14 +1526,17 @@ const Clone = struct {
         if (self.scope.direct and self.scope.destination != null) if (self.document orelse node.documentInstance()) |owner| {
             self.detached = .ofNew(root_base, owner);
         };
-        // Before the root of a failed clone goes: its copies are counted, and their links told.
-        defer {
-            if (self.scope.destination) |*destination| destination.settle();
-            if (self.detached) |*detached| detached.end(root_base);
-        }
+        // Before the root of a failed clone goes.
+        defer self.end(root_base);
         try self.descendants(node, root_base, subtree);
         if (builtin.mode == .debug) self.checkCopy(node, root_base, subtree);
         return root;
+    }
+
+    /// The walk is done, or failed, with `root` the copy it began at: the copies are counted, and their links told.
+    fn end(self: *Clone, root: *NodeBase) void {
+        if (self.scope.destination) |*destination| destination.settle();
+        if (self.detached) |*detached| detached.end(root);
     }
 
     /// Whether nobody is told of the copy of `node`, nor, where `subtree`, of one under it (`clonePlain`): asked of every source
@@ -1567,18 +1572,30 @@ const Clone = struct {
         var from = node;
         var to = root;
         var next: ?*NodeBase = if (subtree) firstRegistered(node.firstChild()) else null;
-        if (next == null) {
-            const shadow = (try self.shadowOf(node, root)) orelse return;
-            from = shadow.source;
-            to = shadow.copy;
-            next = shadow.first;
+        // Its contents are before its children, its shadow tree is after them.
+        var entered: ?Entered = if (subtree) try self.contentsOf(node, root) else null;
+        if (entered == null and next == null) entered = (try self.shadowOf(node, root)) orelse return;
+        if (entered) |fragment| {
+            from = fragment.source;
+            to = fragment.copy;
+            next = fragment.first;
         }
         var traits: Traits = .{};
         var fast = self.fastPath(to, &traits);
         while (true) {
             // The children from `next` on, each with its own first: down as long as there are any.
             while (next) |child| {
-                const copy = try self.childOf(fast, child, to, traits);
+                const copy = try self.childOf(fast, child, to, traits) orelse with_steps: {
+                    const made = try self.childWithSteps(child, to);
+                    if (try self.contentsOf(child, made)) |contents| {
+                        from = contents.source;
+                        to = contents.copy;
+                        next = contents.first;
+                        fast = self.fastPath(to, &traits);
+                        continue;
+                    }
+                    break :with_steps made;
+                };
                 if (firstRegistered(child.firstChild())) |first| {
                     from = child;
                     to = copy;
@@ -1605,12 +1622,25 @@ const Clone = struct {
                     fast = self.fastPath(to, &traits);
                     break;
                 };
-                if (self.shadows != 0 and from.node_type == NodeType.DOCUMENT_FRAGMENT_NODE) {
-                    // A shadow root: step 6 was the last of its host's.
+                if (self.within != 0 and from.node_type == NodeType.DOCUMENT_FRAGMENT_NODE) {
+                    if (builtin.mode == .debug) checkHolds(to);
+                    const contents = from.instance().stateAs(interfaces.ShadowRoot.State) == null;
                     from = hostOf(from) orelse return error.InvalidStateError;
                     to = hostOf(to) orelse return error.InvalidStateError;
-                    self.shadows -= 1;
+                    self.within -= 1;
+                    if (contents) {
+                        // A template's: its children are after them.
+                        if (firstRegistered(from.firstChild())) |first| {
+                            next = first;
+                            fast = self.fastPath(to, &traits);
+                            break;
+                        }
+                    } else {
+                        // A shadow root: step 6 was the last of its host's.
+                        self.shadows -= 1;
+                    }
                 }
+                if (builtin.mode == .debug) checkHolds(to);
                 if (from == node) return;
                 next = firstRegistered(from.next_sibling);
                 from = from.parent_node orelse return error.InvalidStateError;
@@ -1620,9 +1650,9 @@ const Clone = struct {
         }
     }
 
-    fn hostOf(shadow_root: *NodeBase) ?*NodeBase {
-        const host = interfaces.ShadowRoot.get_host(shadow_root.instance()) catch return null;
-        return dom_module.node_base.ofLiveNode(host);
+    /// The host of a shadow root, or of a template's contents.
+    fn hostOf(fragment: *NodeBase) ?*NodeBase {
+        return dom_module.node_base.ofLiveNode(dom_module.template_contents.host(fragment.instance()) orelse return null);
     }
 
     /// `node`, or the first of its later siblings, that has an Instance: a node being released has
@@ -1652,8 +1682,9 @@ const Clone = struct {
         return .{ .destination = destination, .detached = detached };
     }
 
-    /// Steps 2-4 for `child`, whose parent's copy is `parent` with `traits`.
-    inline fn childOf(self: *Clone, fast: ?Fast, child: *NodeBase, parent: *NodeBase, traits: Traits) !*NodeBase {
+    /// Steps 2-4 for `child`, whose parent's copy is `parent` with `traits`, where its copy is made from it; null for
+    /// `childWithSteps`.
+    inline fn childOf(self: *Clone, fast: ?Fast, child: *NodeBase, parent: *NodeBase, traits: Traits) !?*NodeBase {
         if (fast) |path| if (path.destination.kindOf(child, false)) |kind| {
             const copy = kind.make.?(path.destination, child) orelse return path.destination.failure;
             if (builtin.mode == .debug) try self.checkBirth(child, copy);
@@ -1667,10 +1698,10 @@ const Clone = struct {
             }
             return copy;
         };
-        return self.childWithSteps(child, parent);
+        return null;
     }
 
-    /// `childOf` with every step: a copy that "create an element" makes, or one appended with
+    /// Steps 2-4 for any other child: a copy that "create an element" makes, or one appended with
     /// "insert".
     noinline fn childWithSteps(self: *Clone, child: *NodeBase, parent: *NodeBase) !*NodeBase {
         const copy = try self.copyOf(child, true);
@@ -1745,13 +1776,48 @@ const Clone = struct {
         try dom_module.node_steps.runCloning(source.instance(), copy.instance(), subtree);
     }
 
-    /// A shadow root the walk enters, its copy, and its first child.
-    const Shadow = struct { source: *NodeBase, copy: *NodeBase, first: *NodeBase };
+    /// A shadow root or template contents the walk goes into, its copy, and its first child.
+    const Entered = struct { source: *NodeBase, copy: *NodeBase, first: *NodeBase };
+
+    /// Step 3 for `node`, whose subtree is copied, where it is a template and `copy` is its copy, which holds nothing yet: "For
+    /// each child of node's template contents's children, in tree order: clone a node given child with document set to copy's
+    /// template contents's node document, subtree set to true, and parent set to copy's template contents." The contents, where
+    /// the walk goes into them; null for any other node, for a template with none, and where a walk of their own copied them.
+    ///
+    /// The walk's copies have one node document and one fallback registry, which is null for these. So a template outside
+    /// another's contents gets a walk for its own; and a template inside them is that walk's, because the template contents owner
+    /// document of a document that is one is itself. However deep they are in one another, they nest no calls (GitHub #836).
+    ///
+    /// `copy` has its parent by now, where step 3 comes before step 4: nobody has seen either, and a template has no insertion steps.
+    fn contentsOf(self: *Clone, node: *NodeBase, copy: *NodeBase) !?Entered {
+        const contents = (try dom_module.node_steps.contentsToClone(node, copy)) orelse return null;
+        const first = firstRegistered(contents.source.firstChild()) orelse return null;
+        const document = contents.copy.documentInstance() orelse return error.InvalidStateError;
+        if (document != self.document or self.fallback_registry != null) {
+            try cloneContents(contents, document);
+            return null;
+        }
+        self.within += 1;
+        return .{ .source = contents.source, .copy = contents.copy, .first = first };
+    }
+
+    /// The copies of what `contents` holds, in `document`: a walk of their own.
+    noinline fn cloneContents(contents: dom_module.node_steps.Contents, document: *runtime.Instance) anyerror!void {
+        var clone: Clone = .{
+            .scope = .{ .direct = true, .destination = .forClone(document, contents.source, null) },
+            .document = document,
+            .fallback_registry = null,
+        };
+        if (clone.scope.destination != null) clone.detached = .ofNew(contents.copy, document);
+        defer clone.end(contents.copy);
+        try clone.descendants(contents.source, contents.copy, true);
+        if (builtin.mode == .debug) clone.checkCopy(contents.source, contents.copy, true);
+    }
 
     /// Step 6: "If node is a shadow host whose shadow root's clonable is true": attach a shadow root
     /// to `copy` as `host`'s is. Its children are the walk's, which is one shadow root deeper; null
     /// when it has none.
-    fn shadowOf(self: *Clone, host: *NodeBase, copy: *NodeBase) !?Shadow {
+    fn shadowOf(self: *Clone, host: *NodeBase, copy: *NodeBase) !?Entered {
         if (!host.is_shadow_host) return null;
         if (self.scope.destination) |*destination| destination.settle();
         const shadow = dom_module.custom_elements.shadowRootOf(host.instance()) orelse return null;
@@ -1771,6 +1837,7 @@ const Clone = struct {
         dom_module.custom_elements.cloneShadowFlags(shadow, shadow_copy);
         const source = dom_module.node_base.ofLiveNode(shadow) orelse return error.InvalidStateError;
         const first = firstRegistered(source.firstChild()) orelse return null;
+        self.within += 1;
         self.shadows += 1;
         return .{ .source = source, .copy = dom_module.node_base.ofLiveNode(shadow_copy) orelse return error.InvalidStateError, .first = first };
     }
@@ -1788,13 +1855,18 @@ const Clone = struct {
         invariant.assert(try interfaces.Element.get_customElementRegistry(copy.instance()) == registry, @src());
     }
 
-    /// Debug: the links and the holds of the whole copy, read back once - what "insert" checks
-    /// after each append. The links against the source's only where no step ran that could have
-    /// given the copy another child (dom.node_copy.linksAgree).
+    /// Debug: the links of the whole copy, read back once, against the source's - only where no step ran that could have
+    /// given the copy another child (dom.node_copy.linksAgree). And the holds of what it is under.
     fn checkCopy(self: *const Clone, node: *NodeBase, root: *NodeBase, subtree: bool) void {
         const detached = self.detached orelse return;
         if (subtree and !detached.steps_ran) invariant.assert(dom_module.node_copy.linksAgree(node, root), @src());
         if (dom_module.refcount.treeChecksOn()) dom_module.refcount.checkAround(root);
+    }
+
+    /// Debug: the holds of `copy`, which has everything under it - what "insert" checks of each node above the inserted one,
+    /// after each append, where a copy that is deep would be read from its bottom to its top once for each level.
+    fn checkHolds(copy: *NodeBase) void {
+        if (dom_module.refcount.treeChecksOn()) _ = dom_module.refcount.checkAlone(copy);
     }
 };
 

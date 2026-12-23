@@ -73,6 +73,13 @@ pub const PostConnection = *const fn (node: *NodeBase) bool;
 pub const Moving = *const fn (node: *NodeBase, old_parent: ?*NodeBase) bool;
 /// DOM cloning steps, given the node, its copy and subtree ("clone a node" step 3).
 pub const Cloning = *const fn (node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool;
+/// What a node of the declaring kind has beside its children, given the node and its copy, where "clone a node" with its
+/// subtree copies it (`Contents`).
+pub const CloningContents = *const fn (node: *NodeBase, copy: *NodeBase) anyerror!Contents;
+/// The root of a tree a node has beside its children, and its copy's, empty: a template's contents. HTML's cloning steps for a
+/// template clone each child of the one, with its subtree, into the other. The clone's walk goes into it as into a shadow tree
+/// (impls/Node.zig Clone), so templates in one another nest no calls (GitHub #836).
+pub const Contents = struct { source: *NodeBase, copy: *NodeBase };
 /// DOM adopting steps, given the node, which names its new node document, and the old one ("adopt" step 3.4). They
 /// schedule work, and run no script (dom.mutation adoptTree). Those that are no kind's: dom.adopting_steps.
 pub const Adopting = *const fn (node: *runtime.Instance, old_document: ?*runtime.Instance) void;
@@ -108,6 +115,8 @@ pub const Steps = struct {
     moving: ?Moving = null,
     cloning: ?Cloning = null,
     /// One level of a chain declares it, at most, as `attribute_changed`.
+    cloning_contents: ?CloningContents = null,
+    /// One level of a chain declares it, at most, as `attribute_changed`.
     adopting: ?Adopting = null,
     child_insertion: ?ChildInsertion = null,
     child_removing: ?ChildRemoving = null,
@@ -142,7 +151,7 @@ pub const Steps = struct {
                 @field(out, name) = switch (list.len) {
                     0 => null,
                     1 => list[0],
-                    else => if (std.mem.eql(u8, name, "attribute_changed") or std.mem.eql(u8, name, "adopting"))
+                    else => if (std.mem.eql(u8, name, "attribute_changed") or std.mem.eql(u8, name, "adopting") or std.mem.eql(u8, name, "cloning_contents"))
                         @compileError("node_steps: two levels of one type declare " ++ name)
                     else
                         &Composed(name, list[0..list.len].*).run,
@@ -173,7 +182,7 @@ pub const InClone = enum {
 /// DetachedCopies): which of its declared steps can have something to do for a copy no document
 /// holds. Known at compile time for a copy made from its source (`InterfaceKind.traits`).
 pub const CopyTraits = packed struct(u8) {
-    /// The kind has cloning steps: "create an element" makes its copies.
+    /// The kind has cloning steps, or contents to clone: "create an element" makes its copies.
     cloning: bool = false,
     /// It has insertion steps: its copies are appended with them.
     insertion: bool = false,
@@ -189,7 +198,7 @@ pub const CopyTraits = packed struct(u8) {
     pub fn of(steps: ?*const Steps) CopyTraits {
         const own = steps orelse return .{};
         return .{
-            .cloning = own.cloning != null,
+            .cloning = own.cloning != null or own.cloning_contents != null,
             .insertion = own.insertion != null,
             .child_insertion = own.child_insertion != null or own.children_changed_in_clone == .each_insertion,
             .children_changed = own.children_changed_in_clone == .once,
@@ -1286,6 +1295,13 @@ pub fn runCloning(node: *runtime.Instance, copy: *runtime.Instance, subtree: boo
     };
     try runPhaseTry(&lists.after, generic.after, facts, .{ node, copy, subtree }, "generic cloning");
     if (auditingNow()) try auditCloning(node, copy, subtree, base);
+}
+
+/// What `node` has beside its children for a clone with its subtree to copy into `copy`'s, its copy; null for nearly every node.
+pub fn contentsToClone(node: *NodeBase, copy: *NodeBase) !?Contents {
+    const steps = of(node) orelse return null;
+    const run = steps.cloning_contents orelse return null;
+    return try run(node, copy);
 }
 
 /// Whether a generic children changed step may be for some element or fragment that no document

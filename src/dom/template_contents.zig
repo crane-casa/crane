@@ -13,7 +13,6 @@ pub const Hooks = struct {
     owner_document: ?*const fn (*runtime.Instance) anyerror!*runtime.Instance = null,
     existing_owner_document: ?*const fn (*runtime.Instance) ?*runtime.Instance = null,
     establish: ?*const fn (*runtime.Instance) anyerror!void = null,
-    adopted: ?*const fn (*runtime.Instance) anyerror!void = null,
     set_host: ?*const fn (*runtime.Instance, *runtime.Instance) anyerror!void = null,
     host: ?*const fn (*runtime.Instance) ?*runtime.Instance = null,
     clear_host: ?*const fn (*runtime.Instance) void = null,
@@ -48,13 +47,6 @@ pub fn existingOwnerDocument(document: *runtime.Instance) ?*runtime.Instance {
 pub fn establish(node: *runtime.Instance) !void {
     if (node.stateAs(interfaces.HTMLTemplateElement.State) == null) return;
     const algorithm = hooks.read().establish orelse return error.InvalidStateError;
-    try algorithm(node);
-}
-
-/// HTML's adopting steps run after DOM changes the node document.
-pub fn adopted(node: *runtime.Instance) !void {
-    if (node.stateAs(interfaces.HTMLTemplateElement.State) == null) return;
-    const algorithm = hooks.read().adopted orelse return error.InvalidStateError;
     try algorithm(node);
 }
 

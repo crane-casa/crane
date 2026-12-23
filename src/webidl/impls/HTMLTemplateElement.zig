@@ -22,8 +22,8 @@ pub const ImplError = error{
 /// - Cached computations, buffers, etc.
 pub const InternalState = struct {
     /// The template's cloning steps, dispatched by kind (dom.node_steps;
-    /// GitHub #653/#676).
-    pub const node_steps: dom.node_steps.Steps = .{ .cloning = &cloningSteps };
+    /// GitHub #653/#676): its contents, which the clone's walk copies.
+    pub const node_steps: dom.node_steps.Steps = .{ .cloning_contents = &contentsToClone };
 
     /// Kept by value in this interface's own State (runtime.OwnState, the
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
@@ -35,7 +35,7 @@ pub const InternalState = struct {
 const Registry = runtime.OwnState(State, InternalState);
 
 pub fn installHooks() void {
-    dom.template_contents.install(.{ .establish = &establishContents, .adopted = &adoptingSteps });
+    dom.template_contents.install(.{ .establish = &establishContents });
 }
 
 fn establishContents(instance: *runtime.Instance) !void {
@@ -62,29 +62,15 @@ fn establishContents(instance: *runtime.Instance) !void {
     // until its page ended (lane parse2).
 }
 
-fn adoptingSteps(instance: *runtime.Instance) !void {
-    // HTML template adopting steps 1–2, including already exposed fragments.
-    const content = try get_content(instance);
-    const document = (try interfaces.Node.get_ownerDocument(instance)) orelse return error.InvalidStateError;
-    const owner = try dom.template_contents.ownerDocument(document);
-    const content_base = dom.instance_bridge.getNodeBase(content) orelse return error.InvalidStateError;
-    const owner_base = dom.instance_bridge.getNodeBase(owner) orelse return error.InvalidStateError;
-    try dom.mutation.adopt(content_base, @as(*interfaces.Document, @ptrCast(@alignCast(owner_base))));
-}
-
-fn cloningSteps(node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool {
-    // HTML template cloning steps 1–2; ordinary children are cloned by Node.
-    if (!subtree or Registry.get(node) == null) return false;
-    const source = try get_content(node);
-    const target = try get_content(copy);
-    const document = (try interfaces.Node.get_ownerDocument(target)) orelse return error.InvalidStateError;
-    var child = try interfaces.Node.get_firstChild(source);
-    while (child) |value| {
-        const next = try interfaces.Node.get_nextSibling(value);
-        _ = try dom.node_creation.clone(value, document, true, target);
-        child = next;
-    }
-    return true;
+/// HTML 4.12.3: "The cloning steps for template elements given node, copy, and subtree are: 1. If subtree is false, then return.
+/// 2. For each child of node's template contents's children, in tree order: clone a node given child with document set to copy's
+/// template contents's node document, subtree set to true, and parent set to copy's template contents." These are the two
+/// fragments step 2 names; the clone's walk does the rest (dom.node_steps.Contents).
+fn contentsToClone(node: *dom.NodeBase, copy: *dom.NodeBase) anyerror!dom.node_steps.Contents {
+    return .{
+        .source = dom.node_base.ofLiveNode(try get_content(node.instance())) orelse return error.InvalidStateError,
+        .copy = dom.node_base.ofLiveNode(try get_content(copy.instance())) orelse return error.InvalidStateError,
+    };
 }
 
 /// Initialize instance (creates the instance)

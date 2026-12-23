@@ -36,8 +36,10 @@ const shadow_dom_algorithms = @import("shadow_dom_algorithms.zig");
 const mutation_observer = @import("mutation_observer_algorithms.zig");
 const document_internals = @import("document_internals.zig");
 const instance_bridge = @import("instance_bridge.zig");
+const template_contents = @import("template_contents.zig");
 const refcount = @import("refcount.zig");
 const refcount_audit = @import("refcount_audit.zig");
+const retarget = @import("retarget.zig");
 const style_engine = @import("style/engine.zig");
 const engine = @import("engine");
 const node_document = @import("node_document.zig");
@@ -1214,10 +1216,15 @@ pub fn clonedChildrenAppendDirectly(parent: ?*NodeBase) bool {
 
 /// appendClonedChild's premises, each a step of "append" that would do nothing.
 fn assertClonedChildPremises(copy: *NodeBase, parent: *NodeBase) void {
-    // Pre-insert validity holds; copy is a leaf, not a fragment whose children "insert" would take.
-    ensurePreInsertValidity(copy, parent, @as(?*NodeBase, null)) catch
+    // copy is a leaf, not a fragment whose children "insert" would take, and pre-insert validity holds. Of a template's copy
+    // its second step would climb from parent to the top of every host above it, for each template of a nest: the copy is
+    // above nothing, for its contents are empty.
+    invariant.assert(copy.node_type != DOCUMENT_FRAGMENT_NODE and copy.firstChild() == null and !copy.is_shadow_host, @src());
+    if (hostsTemplateContents(copy)) {
+        const contents = template_contents.contentOf(instanceOfNode(copy).?).?;
+        invariant.assert(parent.node_type != DOCUMENT_NODE and instance_bridge.getNodeBase(contents).?.firstChild() == null, @src());
+    } else ensurePreInsertValidity(copy, parent, @as(?*NodeBase, null)) catch
         invariant.fail(@src(), "a clone's copy fails pre-insert validity in the copy of its parent");
-    invariant.assert(copy.node_type != DOCUMENT_FRAGMENT_NODE and copy.firstChild() == null, @src());
     // Adopt does nothing: no parent to remove copy from, and its node document is parent's.
     invariant.assert(copy.parent_node == null, @src());
     if (parent.getNodeDocument()) |document| invariant.assert(copy.documentBase() == document, @src());
@@ -1422,10 +1429,11 @@ fn insertWithBuffer(
     // operations after all tree mutations are complete
     try runPostConnectionStepsForTrees(parent_node, nodes, post_connection_due);
 
-    if (refcount.treeChecksOn()) {
+    // A clone checks each of its copies itself, once it has its children (impls/Node.zig Clone.descendants).
+    if (!comptime steps.cloned()) if (refcount.treeChecksOn()) {
         refcount.checkAround(@ptrCast(parent));
         if (isDocumentFragment(node)) refcount.checkAround(@ptrCast(node));
-    }
+    };
 }
 
 /// "Insert" steps 7.2 and 7.3 for `node`, a root: it is `parent`'s child, before `child` or, for
@@ -3205,7 +3213,7 @@ fn isHostIncludingInclusiveAncestor(node: anytype, other: anytype) bool {
         if (root.node_type != DOCUMENT_FRAGMENT_NODE) return false;
         const root_opaque = instance_bridge.getInstance(@constCast(root)) orelse return false;
         const root_instance: *runtime.Instance = @ptrCast(@alignCast(root_opaque));
-        const host = @import("template_contents.zig").host(root_instance) orelse return false;
+        const host = template_contents.host(root_instance) orelse return false;
         current = instance_bridge.getNodeBase(host) orelse return false;
     }
 }
@@ -3215,7 +3223,7 @@ fn isHostIncludingInclusiveAncestor(node: anytype, other: anytype) bool {
 fn hostsTemplateContents(node: *const NodeBase) bool {
     if (node.node_type != ELEMENT_NODE) return false;
     const instance = instanceOfNode(@constCast(node)) orelse return false;
-    return @import("template_contents.zig").contentOf(instance) != null;
+    return template_contents.contentOf(instance) != null;
 }
 
 /// `node`'s node document, which the live-range and NodeIterator steps key
@@ -3936,6 +3944,11 @@ fn adoptHeld(
 /// Blink moves a tree the same way (TreeScopeAdopter::MoveTreeToNewScope and MoveNodeToNewDocument), WebKit in
 /// TreeScopeAdopter::moveTreeToNewScopeSlowCase / moveNodeToNewDocument, Gecko in nsINode::Adopt, node by node.
 fn adoptTree(root: *NodeBase, old_document: ?*NodeBase, document: *NodeBase) DOMException!void {
+    return adoptTreeWith(root, old_document, document, false);
+}
+
+/// `adoptTree`; `within_contents`: for a tree of `adoptContents`, which adopts the contents of the templates in it itself.
+fn adoptTreeWith(root: *NodeBase, old_document: ?*NodeBase, document: *NodeBase, within_contents: bool) DOMException!void {
     // What the old document has seen, the new one has from now on (once per adoption, not per
     // descendant): the moved nodes may have a headingoffset attribute, be a <use> element or
     // what one references, carry a registered or transient observer, a shadow root, a style
@@ -3974,7 +3987,7 @@ fn adoptTree(root: *NodeBase, old_document: ?*NodeBase, document: *NodeBase) DOM
     // document's live ranges re-checks which document it belongs to, so
     // a range whose boundary moved with the tree follows it.
     const old = old_instance orelse {
-        if (stepped) try runAdoptingSteps(root, null);
+        if (stepped) try runAdoptingSteps(root, null, within_contents);
         return;
     };
     if (old_document.?.documentBits().live_ranges_seen) moveLiveRangesAfterAdoption(old);
@@ -3988,22 +4001,41 @@ fn adoptTree(root: *NodeBase, old_document: ?*NodeBase, document: *NodeBase) DOM
         var again = tree_helpers.ShadowIncludingWalk.init(root);
         while (again.next()) |node| enqueueCustomElementCallback(node, .adopted, .{ .adopted = .{ .old_document = old, .new_document = instance } });
     }
-    if (stepped) try runAdoptingSteps(root, old);
+    if (stepped) try runAdoptingSteps(root, old, within_contents);
 }
 
 /// Step 3.4: "Run the adopting steps with inclusiveDescendant and oldDocument", once every node document has changed.
 /// They schedule work, and none runs script. A template's contents are a separate hosted tree, so the walk does not reach
-/// them: its step adopts them.
-fn runAdoptingSteps(root: *NodeBase, old_document: ?*runtime.Instance) DOMException!void {
+/// them: its step adopts them (`adoptContents`), and with them those of every template in them, which is `within_contents` then.
+fn runAdoptingSteps(root: *NodeBase, old_document: ?*runtime.Instance, within_contents: bool) DOMException!void {
     var walk = tree_helpers.ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
         if (node.node_type != ELEMENT_NODE or adoptsPlainly(node)) continue;
         const instance = node.registeredInstance() orelse continue;
-        if (isTemplate(instance)) @import("template_contents.zig").adopted(instance) catch |err| {
-            return if (err == error.OutOfMemory) error.OutOfMemory else error.NotSupportedError;
-        };
+        if (!within_contents and isTemplate(instance)) try adoptContents(node);
         if (node_steps.ofInstance(instance)) |steps| if (steps.adopting) |run| run(instance, old_document);
         @import("adopting_steps.zig").run(instance, old_document);
+    }
+}
+
+/// HTML 4.12.3, "the adopting steps for template elements given node and oldDocument": "1. Let document be node's node
+/// document's appropriate template contents owner document. 2. Adopt node's template contents (a DocumentFragment object) into
+/// document." The second step runs these again for a template in those contents, and that document is the owner of its
+/// contents too: so all of them are adopted here, the outer ones first, and templates in one another nest no calls (GitHub
+/// #836). A fragment that is a template's has no parent to be removed from.
+fn adoptContents(template: *NodeBase) DOMException!void {
+    const contents = tree_helpers.templateContentsOf(template) orelse return error.NotSupportedError;
+    const of_template = template.documentInstance() orelse return error.NotSupportedError;
+    const owner = template_contents.ownerDocument(of_template) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.NotSupportedError;
+    const document = instance_bridge.getNodeBase(owner) orelse return error.NotSupportedError;
+    // As a document's own templates have it, and one that goes from a template's contents into the page.
+    if (contents.documentBase() == document) return;
+    var walk = tree_helpers.HostIncludingWalk.init(contents);
+    while (walk.next()) |node| {
+        if (node.node_type != DOCUMENT_FRAGMENT_NODE or retarget.isShadowRoot(node)) continue;
+        // The walk goes into them after this, which changes no tree.
+        const old_document = node.documentBase();
+        if (old_document != document) try adoptTreeWith(node, old_document, document, true);
     }
 }
 
