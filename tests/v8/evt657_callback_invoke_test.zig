@@ -216,13 +216,12 @@ test "evt657 b2: a callback whose return is converted, and an isolated world's l
     if (builtin.mode != .debug) return error.SkipZigTest;
     var page = try fixture.Page.make();
     defer page.end();
+    // A queuing strategy's size returns an unrestricted double: converted, so
+    // generic. (A NodeFilter's unsigned short is read in the call:
+    // evt657_r14_filter_call_test.zig.)
+    try fixture.ok(page.realm, "globalThis.sizes = 0; new ReadableStream({ start(c) { globalThis.controller = c; } }, { size: () => ++sizes }); 'ok'");
     const before = try oneCallInvokes(&page);
-    // A NodeFilter's acceptNode returns unsigned short: converted, so generic.
-    try fixture.expect(page.realm,
-        \\document.body.appendChild(document.createElement('p'));
-        \\const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, () => NodeFilter.FILTER_ACCEPT);
-        \\String(walker.nextNode().localName)
-    , "p");
+    try fixture.expect(page.realm, "controller.enqueue('a'); String(sizes)", "1");
     try testing.expectEqual(before, try oneCallInvokes(&page));
     // A Browser that made an isolated world: its listeners convert in the
     // world the entered context names, so the generic path runs them.
