@@ -126,7 +126,7 @@ pub const PushManager = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PushManagerImpl, "init") and @hasDecl(PushManagerImpl, "initOwn")) @compileError("PushManagerImpl defines both init and initOwn");
         if (comptime @hasDecl(PushManagerImpl, "init")) return PushManagerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PushManagerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

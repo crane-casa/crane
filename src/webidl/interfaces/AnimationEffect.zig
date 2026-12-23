@@ -151,7 +151,7 @@ pub const AnimationEffect = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(AnimationEffectImpl, "init") and @hasDecl(AnimationEffectImpl, "initOwn")) @compileError("AnimationEffectImpl defines both init and initOwn");
         if (comptime @hasDecl(AnimationEffectImpl, "init")) return AnimationEffectImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(AnimationEffectImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

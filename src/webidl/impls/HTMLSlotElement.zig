@@ -28,8 +28,12 @@ pub const ImplError = error{
 /// The slot's DOM state: its name, assigned nodes and manually assigned
 /// nodes.
 pub const InternalState = struct {
-    /// The slot's own steps, dispatched by kind (dom.node_steps).
-    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .of(Stepped, attributeChangeSteps) };
+    /// The slot's own steps, dispatched by kind (dom.node_steps). A copy has its source's name from its birth (`initOwn`).
+    pub const node_steps: dom.node_steps.Steps = .{ .attribute_changed = .of(Stepped, attributeChangeSteps), .copies_are_born_changed = true };
+
+    /// Nothing before one of its lists has memory (dom.plain_teardown). A slot whose slotchange is still pending, which
+    /// `deinitOwn` takes out of the signal slots, is held by them (mutation_observer_algorithms.SignalSlot).
+    pub const plain_teardown: dom.plain_teardown.Level = .{ .nothing_until_marked = @offsetOf(InternalState, "slot") + dom.slot_helpers.SlotState.owns_at };
 
     /// Kept by value in this interface's own State (runtime.OwnState, the
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
@@ -73,10 +77,12 @@ fn sweepRemaining(scope: *runtime.BrowserScope) void {
     Registry.deinitAllAndClear(scope);
 }
 
-/// `dom.slot_helpers`: the slot's state.
+/// `dom.slot_helpers`: the slot's state. Asked only of a live HTMLSlotElement (`ownSlotState` compared its vtable), and four
+/// times for each slot that comes or goes, so its State is taken as what it is.
 fn slotStateOf(instance: *runtime.Instance) ?*dom.slot_helpers.SlotState {
-    const internal = getInternal(instance) orelse return null;
-    return &internal.slot;
+    const internal = Registry.ofState(@ptrCast(@alignCast(instance.state)));
+    if (@import("builtin").mode == .debug) @import("invariant").assert(internal == getInternal(instance), @src());
+    return &@constCast(internal orelse return null).slot;
 }
 
 /// The attributes `attributeChangeSteps` is for (dom.attribute_change_steps.TypeSteps).
@@ -90,12 +96,15 @@ fn attributeChangeSteps(element: *runtime.Instance, _: Stepped, _: ?[]const u8, 
 
 /// HTMLSlotElement's own construction steps: the generated chain runs
 /// HTMLElement's first. "Clone a node" makes a slot's copy from it too
-/// (dom.node_copy): with a state of its own, whose name comes with the `name`
-/// attribute's change steps.
+/// (dom.node_copy): with a state of its own, and the source's name, whose text
+/// the attribute they share holds.
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = allocator;
-    _ = args;
-    Registry.createFor(StateType, instance).* = .init(runtime.satelliteAllocatorOf(instance));
+    const internal = Registry.createFor(StateType, instance);
+    internal.* = .init(runtime.satelliteAllocatorOf(instance));
+    if (comptime @hasField(@TypeOf(args), "copied")) if (getInternal(args.copied.source.instance())) |source| {
+        internal.slot.name = source.slot.name;
+    };
 }
 
 /// HTMLSlotElement's own teardown: the generated chain runs HTMLElement's after

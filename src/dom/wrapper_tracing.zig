@@ -312,12 +312,23 @@ fn walkDocument(node: *NodeBase, tree_root: *NodeBase, tracer: *engine.Tracer) v
 }
 
 /// `tree_root`'s held part, not walked yet in this collection. Apart from the
-/// questions above, which most callers end at: the walk's frames are 3 KB of
+/// questions above, which most callers end at: the walk's frames are 5 KB of
 /// stack to probe.
+///
+/// The path and the frames without ReleaseSafe's 0xAA fill (the user's approval of 2026-11-06 for a buffer's declaration on a
+/// hot path; engines/v8/interface.zig `keyBufferNote`), which cost more than the walk of most trees: `walkOverWith`, which
+/// writes each before it reads it, keeps every check.
 noinline fn walkOver(tree_root: *NodeBase, path_to: ?*NodeBase, tracer: *engine.Tracer) void {
-    var path: Path = .{};
+    @setRuntimeSafety(false);
+    var path: Path = undefined;
+    var frames: Frames = undefined;
+    walkOverWith(tree_root, path_to, tracer, &path, &frames);
+}
+
+fn walkOverWith(tree_root: *NodeBase, path_to: ?*NodeBase, tracer: *engine.Tracer, path: *Path, frames: *Frames) void {
+    path.len = 0;
     if (path_to) |node| path.climb(node, tree_root);
-    _ = walkHeld(tree_root, &path, Pruned{ .tracer = tracer });
+    walkHeld(tree_root, path, Pruned{ .tracer = tracer }, null, frames);
 }
 
 // ---- The pruned walk (decision 7's remedy, at the wrapper redesign's P7) -----
@@ -460,16 +471,13 @@ const Frame = struct {
     }
 };
 
-/// The held part of `top`'s host-including subtree, each node `walker.visit`ed
-/// - depth first on a bounded stack of frames, the path entered directly and
-/// each child scan cut once its node's held children are found (see above).
-/// What it tested, when `stats` counts.
-fn walkHeld(top: *NodeBase, path: *const Path, walker: anytype) void {
-    walkHeldCounting(top, path, walker, null);
-}
+const Frames = [max_frames]Frame;
 
-fn walkHeldCounting(top: *NodeBase, path: *const Path, walker: anytype, stats: ?*WalkStats) void {
-    var frames: [max_frames]Frame = undefined;
+/// The held part of `top`'s host-including subtree, each node `walker.visit`ed
+/// - depth first on a bounded stack of frames, the caller's, the path entered
+/// directly and each child scan cut once its node's held children are found
+/// (see above). What it tested, when `stats` counts.
+fn walkHeld(top: *NodeBase, path: *const Path, walker: anytype, stats: ?*WalkStats, frames: *Frames) void {
     const top_index = if (path.len > 0 and path.nodes[path.len - 1] == top) path.len - 1 else Path.none;
     walker.visit(top);
     frames[0] = Frame.enter(top, path, top_index);
@@ -574,7 +582,8 @@ pub fn measureWalk(tree_root: *NodeBase, path_to: ?*NodeBase) WalkStats {
     };
     var path: Path = .{};
     if (path_to) |node| path.climb(node, tree_root);
-    walkHeldCounting(tree_root, &path, Count{ .stats = &stats }, &stats);
+    var frames: Frames = undefined;
+    walkHeld(tree_root, &path, Count{ .stats = &stats }, &stats, &frames);
     return stats;
 }
 

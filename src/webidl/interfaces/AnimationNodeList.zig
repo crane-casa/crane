@@ -121,7 +121,7 @@ pub const AnimationNodeList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(AnimationNodeListImpl, "init") and @hasDecl(AnimationNodeListImpl, "initOwn")) @compileError("AnimationNodeListImpl defines both init and initOwn");
         if (comptime @hasDecl(AnimationNodeListImpl, "init")) return AnimationNodeListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(AnimationNodeListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

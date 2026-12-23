@@ -105,7 +105,7 @@ pub const OES_texture_float = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(OES_texture_floatImpl, "init") and @hasDecl(OES_texture_floatImpl, "initOwn")) @compileError("OES_texture_floatImpl defines both init and initOwn");
         if (comptime @hasDecl(OES_texture_floatImpl, "init")) return OES_texture_floatImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(OES_texture_floatImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

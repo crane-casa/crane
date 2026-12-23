@@ -113,7 +113,7 @@ pub const WEBGL_debug_shaders = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_debug_shadersImpl, "init") and @hasDecl(WEBGL_debug_shadersImpl, "initOwn")) @compileError("WEBGL_debug_shadersImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_debug_shadersImpl, "init")) return WEBGL_debug_shadersImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_debug_shadersImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

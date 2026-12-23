@@ -114,7 +114,7 @@ pub const RdfLiteral = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RdfLiteralImpl, "init") and @hasDecl(RdfLiteralImpl, "initOwn")) @compileError("RdfLiteralImpl defines both init and initOwn");
         if (comptime @hasDecl(RdfLiteralImpl, "init")) return RdfLiteralImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RdfLiteralImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

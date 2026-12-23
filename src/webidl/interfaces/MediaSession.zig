@@ -136,7 +136,7 @@ pub const MediaSession = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MediaSessionImpl, "init") and @hasDecl(MediaSessionImpl, "initOwn")) @compileError("MediaSessionImpl defines both init and initOwn");
         if (comptime @hasDecl(MediaSessionImpl, "init")) return MediaSessionImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MediaSessionImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

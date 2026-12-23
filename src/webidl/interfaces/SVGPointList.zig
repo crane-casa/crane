@@ -143,7 +143,7 @@ pub const SVGPointList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGPointListImpl, "init") and @hasDecl(SVGPointListImpl, "initOwn")) @compileError("SVGPointListImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGPointListImpl, "init")) return SVGPointListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGPointListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -575,11 +575,13 @@ pub fn enqueueCallback(element: *runtime.Instance, kind: CallbackType, args: Cal
 }
 
 /// `enqueueCallback` for a change that a direct writer made (runtime.gc.DeferredTeardown.oweReactions): the writer runs no
-/// script and opened no [CEReactions] scope, so one is opened for the reaction here, and the writer's exit pops it. One call of
-/// a writer makes one change, so there is no scope of its already.
+/// script and opened no [CEReactions] scope, so one is opened for its first reaction here, and the writer's exit pops it. What
+/// else the call owes goes into the same one: several elements come or go in one call, and one that leaves its place for
+/// another is told of both.
 pub fn oweCallback(element: *runtime.Instance, kind: CallbackType, args: CallbackArgs) void {
     // Asked for by the writer, before its first store.
     const queue = @import("refcount_teardown.zig").queueOf(element) orelse invariant.fail(@src(), "a direct writer's agent has its teardown queue");
+    if (queue.owesReactions()) return enqueueCallback(element, kind, args);
     const scope = runtime.CEReactions.begin(element);
     enqueueCallback(element, kind, args);
     queue.oweReactions(scope);

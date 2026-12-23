@@ -114,7 +114,7 @@ pub const SyncManager = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SyncManagerImpl, "init") and @hasDecl(SyncManagerImpl, "initOwn")) @compileError("SyncManagerImpl defines both init and initOwn");
         if (comptime @hasDecl(SyncManagerImpl, "init")) return SyncManagerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SyncManagerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

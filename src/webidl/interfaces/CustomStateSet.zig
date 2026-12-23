@@ -105,7 +105,7 @@ pub const CustomStateSet = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CustomStateSetImpl, "init") and @hasDecl(CustomStateSetImpl, "initOwn")) @compileError("CustomStateSetImpl defines both init and initOwn");
         if (comptime @hasDecl(CustomStateSetImpl, "init")) return CustomStateSetImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CustomStateSetImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

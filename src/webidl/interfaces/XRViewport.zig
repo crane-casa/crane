@@ -117,7 +117,7 @@ pub const XRViewport = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRViewportImpl, "init") and @hasDecl(XRViewportImpl, "initOwn")) @compileError("XRViewportImpl defines both init and initOwn");
         if (comptime @hasDecl(XRViewportImpl, "init")) return XRViewportImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRViewportImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

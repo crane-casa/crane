@@ -105,7 +105,7 @@ pub const EXT_float_blend = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_float_blendImpl, "init") and @hasDecl(EXT_float_blendImpl, "initOwn")) @compileError("EXT_float_blendImpl defines both init and initOwn");
         if (comptime @hasDecl(EXT_float_blendImpl, "init")) return EXT_float_blendImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_float_blendImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

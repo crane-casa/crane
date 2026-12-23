@@ -917,6 +917,11 @@ pub const DeferredTeardown = struct {
         self.owed.reactions = true;
     }
 
+    /// Whether the call under way opened a scope already (`oweReactions`): what else it owes is that one's.
+    pub fn owesReactions(self: *const DeferredTeardown) bool {
+        return self.owed.reactions;
+    }
+
     /// What `oweReactions` left, once; null for nothing.
     pub fn takeReactions(self: *DeferredTeardown) ?@import("ce_reactions.zig").Scope {
         if (!self.owed.reactions) return null;

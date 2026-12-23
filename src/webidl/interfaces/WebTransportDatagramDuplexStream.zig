@@ -140,7 +140,7 @@ pub const WebTransportDatagramDuplexStream = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WebTransportDatagramDuplexStreamImpl, "init") and @hasDecl(WebTransportDatagramDuplexStreamImpl, "initOwn")) @compileError("WebTransportDatagramDuplexStreamImpl defines both init and initOwn");
         if (comptime @hasDecl(WebTransportDatagramDuplexStreamImpl, "init")) return WebTransportDatagramDuplexStreamImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WebTransportDatagramDuplexStreamImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

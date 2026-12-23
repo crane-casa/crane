@@ -141,7 +141,7 @@ pub const AudioListener = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(AudioListenerImpl, "init") and @hasDecl(AudioListenerImpl, "initOwn")) @compileError("AudioListenerImpl defines both init and initOwn");
         if (comptime @hasDecl(AudioListenerImpl, "init")) return AudioListenerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(AudioListenerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -114,7 +114,7 @@ pub const DeviceMotionEventRotationRate = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(DeviceMotionEventRotationRateImpl, "init") and @hasDecl(DeviceMotionEventRotationRateImpl, "initOwn")) @compileError("DeviceMotionEventRotationRateImpl defines both init and initOwn");
         if (comptime @hasDecl(DeviceMotionEventRotationRateImpl, "init")) return DeviceMotionEventRotationRateImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(DeviceMotionEventRotationRateImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -222,7 +222,7 @@ pub const Request = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RequestImpl, "init") and @hasDecl(RequestImpl, "initOwn")) @compileError("RequestImpl defines both init and initOwn");
         if (comptime @hasDecl(RequestImpl, "init")) return RequestImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RequestImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

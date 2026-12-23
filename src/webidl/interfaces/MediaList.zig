@@ -134,7 +134,7 @@ pub const MediaList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MediaListImpl, "init") and @hasDecl(MediaListImpl, "initOwn")) @compileError("MediaListImpl defines both init and initOwn");
         if (comptime @hasDecl(MediaListImpl, "init")) return MediaListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MediaListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
