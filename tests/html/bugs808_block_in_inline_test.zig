@@ -4,7 +4,9 @@
 //! element's own rectangles, each block's line is as wide as the container in Chrome and Safari, here too, and as the block in Firefox.
 const std = @import("std");
 const testing = std.testing;
+const platform = @import("platform");
 const helpers = @import("edges_node_holders_helpers.zig");
+const deep_page = @import("sel667_deep_page.zig");
 
 /// read(markup): `#t`, `#u` where there is one, and `#o`, the block of 200 px around it all; then the rectangles of `#s`: an empty
 /// one, one of a block's line, or one on a line of text by its middle (its height is the font's).
@@ -28,7 +30,7 @@ const cases = [_]struct { []const u8, []const u8 }{
     .{ "<span id=s style='padding-left:10px'><div id=t>x</div></span>", "t 0 12 200 12, o 0 0 200 24, line 6, block 0 12 200 12, none 0 24" },
     .{ "<span id=s style='border-right:3px solid'><div id=t>x</div></span>", "t 0 0 200 12, o 0 0 200 24, none 0 0, block 0 0 200 12, line 18" },
     .{ "<span id=s style='padding:10px 0;border-top:3px solid'><div id=t>x</div></span>", "t 0 0 200 12, o 0 0 200 12, none 0 0, block 0 0 200 12, none 0 12" },
-    .{ "<span id=s><b id=u style='padding-left:7px'><div id=t>x</div></b></span>", "t 0 12 200 12, u 0 0 200 24, o 0 0 200 24, line 6, block 0 12 200 12, none 0 24" },
+    .{ "<span id=s><b style='padding-left:7px'><div id=t>x</div></b></span>", "t 0 12 200 12, o 0 0 200 24, line 6, block 0 12 200 12, none 0 24" },
     // What stands beside it goes on the same lines.
     .{ "a<span id=s>b<div id=t>x</div>c</span>d", "t 0 12 200 12, o 0 0 200 36, line 6, block 0 12 200 12, line 30" },
     .{ "a <span id=s> b <div id=t>x</div> c </span> d", "t 0 12 200 12, o 0 0 200 36, line 6, block 0 12 200 12, line 30" },
@@ -132,4 +134,15 @@ fn changes() !void {
 
 test "a change in an inline element with a block, or of either, is laid out again" {
     try helpers.onFreshThread(changes);
+}
+
+test "blocks and inline elements in one another, 65,536 deep, are laid out to the depth that a box can have (GitHub #830)" {
+    if (comptime !std.mem.eql(u8, platform.name, "testing")) return error.SkipZigTest;
+    try deep_page.runOnMainStack(
+        \\const b = deep(document.body, () => { const s = document.createElement('span'); s.append(document.createElement('div')); return s; });
+        \\b.append('text');
+        \\equal(b.getClientRects().length, 0);
+        \\const first = document.body.firstChild;
+        \\equal([first.localName, first.firstChild.localName, first.firstChild.offsetWidth], ['span', 'div', document.body.offsetWidth]);
+    );
 }

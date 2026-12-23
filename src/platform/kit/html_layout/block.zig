@@ -847,7 +847,7 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
         const hit = no_floats and quickHit(ctx, c, available);
         // Its place alone when nothing collapses or trims around it: below
         // the content so far and the margins pending, as the general steps
-        // of `placeChild` would put it.
+        // of `settle` would put it.
         if (hit and !stack.at_top and !stack.trimming_start and !c.flags.collapses_through and c.style.clear == .none) {
             const own_top = c.cache.top;
             c.x = c.margin[left];
@@ -864,7 +864,13 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
         // A copy: `stack` stays out of memory in this loop, whose other steps
         // are few.
         const before = stack;
-        stack = try placeChild(ctx, child, available, parent_top, before, hit);
+        if (hit) {
+            stack = settle(tree, child, c.result(), 0, available, parent_top, before);
+        } else {
+            const offer = offerOf(tree, child, available, before);
+            const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
+            stack = settle(tree, child, result, offer.shift, available, parent_top, before);
+        }
         if (!stack.last_collapsed) trailing_through.clearRetainingCapacity() else if (trim.margin_trim_block_end) try trailing_through.append(ctx.allocator, child);
     }
     // margin-trim block-end: the last block-level child's block-end margin
@@ -880,32 +886,44 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: Available, top_se
     return stack.finish();
 }
 
-/// Lay out block-level `child` below what `before` has, and put it there, its
-/// top margin collapsed with those above it (8.3.1); at the top of a box that
-/// has nothing to separate them they join `parent_top`, the box's own. `hit`:
-/// its last layout stands. What there is with it.
-pub fn placeChild(ctx: *Context, child: Index, available: Available, parent_top: *Strut, before: Stack, hit: bool) Allocator.Error!Stack {
-    const tree = ctx.tree;
+/// `offerOf`, the layout and `settle` of a block that is no child of the box
+/// that lays it out: one in an inline box (inline.zig). (`layoutBlockChildren`
+/// takes the steps itself: a page nests blocks a thousand deep, and each
+/// function between two of them has a frame there.)
+pub fn placeChild(ctx: *Context, child: Index, available: Available, parent_top: *Strut, before: Stack) Allocator.Error!Stack {
+    const offer = offerOf(ctx.tree, child, available, before);
+    const result = try layoutBlockLevel(ctx, child, offer.available, .normal);
+    return settle(ctx.tree, child, result, offer.shift, available, parent_top, before);
+}
+
+/// What block-level `child` is laid out in below what `before` has, and how far
+/// to the right of the content box's left side that is.
+fn offerOf(tree: *const Tree, child: Index, available: Available, before: Stack) struct { available: Available, shift: f64 } {
+    const c = tree.get(child);
+    // The child's border-box top as its margins would put it, for the floats
+    // beside it (its own collapse may move it later).
+    const estimated = before.cursor + before.pending.join(Strut.of(style_mod.resolveOr(c.style.margin[top], available.width, 0))).sum();
+    var offered = available;
+    offered.bfc_y = available.bfc_y + estimated;
+    // CSS 2 9.5: a box that establishes a formatting context does not overlap
+    // the floats beside it: its room shrinks to the band.
+    if (available.floats) |floats| if (floats.count > 0 and establishesBfc(tree, c)) {
+        const l, const r = floats.band(offered.bfc_y, offered.bfc_y + 1, available.bfc_x, available.bfc_x + available.width);
+        offered.width = @max(0, r - l);
+        offered.bfc_x = l;
+        return .{ .available = offered, .shift = l - available.bfc_x };
+    };
+    return .{ .available = offered, .shift = 0 };
+}
+
+/// Put block-level `child`, which its layout answered `result` for, below what
+/// `before` has, its top margin collapsed with those above it (8.3.1); at the
+/// top of a box that has nothing to separate them they join `parent_top`, the
+/// box's own. What there is with it.
+fn settle(tree: *Tree, child: Index, result: Result, shift: f64, available: Available, parent_top: *Strut, before: Stack) Stack {
     var stack = before;
     stack.last_collapsed = false;
-    const c = tree.get(child);
-    var shift: f64 = 0;
-    var r = if (hit) c.result() else blk: {
-        // The child's border-box top as its margins would put it, for
-        // the floats beside it (its own collapse may move it later).
-        const estimated = stack.cursor + stack.pending.join(Strut.of(style_mod.resolveOr(c.style.margin[top], available.width, 0))).sum();
-        var child_available = available;
-        child_available.bfc_y = available.bfc_y + estimated;
-        // CSS 2 9.5: a box that establishes a formatting context does
-        // not overlap the floats beside it: its room shrinks to the band.
-        if (available.floats) |floats| if (floats.count > 0 and establishesBfc(tree, c)) {
-            const l, const r = floats.band(child_available.bfc_y, child_available.bfc_y + 1, available.bfc_x, available.bfc_x + available.width);
-            shift = l - available.bfc_x;
-            child_available.width = @max(0, r - l);
-            child_available.bfc_x = l;
-        };
-        break :blk try layoutBlockLevel(ctx, child, child_available, .normal);
-    };
+    var r = result;
     // CSS Box 4 3.3.1 margin-trim: block-start discards the first
     // block-level child's block-start margin and every margin collapsed
     // with it - its strut; a self-collapsing child's bottom collapses
