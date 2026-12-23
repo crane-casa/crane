@@ -177,3 +177,38 @@ fn newDocumentStartsHidden() !void {
 test "a document made while its tab is hidden starts hidden, without a visibilitychange" {
     try onFreshThread(newDocumentStartsHidden);
 }
+
+/// View Transitions 1, 7.6 "view transition page-visibility change steps" (HTML
+/// "update the visibility state" step 5; GitHub #144): in a task of its own,
+/// after the visibilitychange listeners and the microtasks behind them, a hidden
+/// document skips its active view transition. Nothing did: a document that is not
+/// rendered never comes to the frame its transition waits for, so the page waited
+/// for it until it was shown again.
+fn hiddenTabSkipsItsViewTransition() !void {
+    const browser = try startBrowser();
+    defer browser.deinit();
+    try browser.navigate("about:blank", .window);
+    const page = browser.current_context orelse return error.NoPage;
+    try page.loadHTML("<!doctype html><body><p>text", .{ .base_url = "http://example.test/one" });
+    try until(browser, "document.readyState === 'complete'");
+    const tab = browser.hostTraversableId() orelse return error.NoTab;
+    try page.runScript(
+        \\globalThis.log = [];
+        \\document.addEventListener('visibilitychange', () => {
+        \\  log.push(document.visibilityState + ':' + (document.activeViewTransition === t));
+        \\  queueMicrotask(() => log.push('microtask:' + (document.activeViewTransition === t)));
+        \\});
+        \\globalThis.t = document.startViewTransition(() => { log.push('update'); });
+        \\t.ready.then(() => log.push('ready'), e => log.push('ready:' + e.name));
+        \\t.finished.then(() => log.push('finished'), e => log.push('finished:' + e.name));
+    );
+    try postVisibility(browser, tab, .hidden);
+    try until(browser, "log.includes('finished')");
+    // Skipping it rejects ready, calls the update callback that was still to
+    // come, and resolves finished.
+    try expectEval(page, "[log.join(), document.activeViewTransition === null].join('|')", "hidden:true,microtask:true,ready:InvalidStateError,update,finished|true");
+}
+
+test "a hidden tab's document skips its view transition, in a task after visibilitychange" {
+    try onFreshThread(hiddenTabSkipsItsViewTransition);
+}
