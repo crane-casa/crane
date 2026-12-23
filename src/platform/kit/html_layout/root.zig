@@ -743,8 +743,13 @@ pub const Layout = struct {
             i -= 1;
             const node: LayoutNode = .{ .id = doc.positions.keys()[i] };
             const was = doc.positions.values()[i];
-            // One with no box that scrolls keeps its position until it has one.
-            const index = doc.tree.of(node) orelse continue;
+            // One with no box that scrolls keeps its position until it has one, or
+            // is no more.
+            const index = doc.tree.of(node) orelse {
+                const src = self.source orelse continue;
+                if (src.kind(src.context, node) == .none) doc.positions.swapRemoveAt(i);
+                continue;
+            };
             if (!fragments.isScrollContainer(&doc.tree, index)) continue;
             const now = scroll.clamped(&doc.tree, doc.frame, index, was);
             if (now.x == was.x and now.y == was.y) continue;
@@ -880,6 +885,7 @@ test {
     _ = @import("layout_test.zig");
     _ = @import("incremental_test.zig");
     _ = @import("depth_test.zig");
+    _ = @import("scroll_test.zig");
     _ = @import("inv1_pass_hooks_test.zig");
     _ = @import("lazy635_oom_pass_test.zig");
 }
