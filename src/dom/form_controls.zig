@@ -42,6 +42,9 @@ pub const Control = struct {
     editor_selection: ?*const fn (element: *runtime.Instance) ?EditorSelection = null,
     set_editor_selection: ?*const fn (element: *runtime.Instance, selection: EditorSelection) void = null,
     has_range_limitations: ?*const fn (element: *runtime.Instance) bool = null,
+    /// For an input: the coordinate that its image button's last activation
+    /// selected (HTML 4.10.5.1.19), (0, 0) at first.
+    selected_coordinate: ?*const fn (element: *runtime.Instance) [2]i32 = null,
     selected_index: ?*const fn (select: *runtime.Instance) anyerror!?usize = null,
     set_selected_index: ?*const fn (select: *runtime.Instance, index: ?usize) anyerror!void = null,
     has_selected_option: ?*const fn (select: *runtime.Instance) bool = null,
@@ -200,6 +203,14 @@ pub fn hasRangeLimitations(element: *runtime.Instance) bool {
         if (control.has_range_limitations) |read| if (control.is(element)) return read(element);
     }
     return false;
+}
+
+/// HTML 4.10.5.1.19: an image button's selected coordinate.
+pub fn selectedCoordinate(element: *runtime.Instance) [2]i32 {
+    for (controls.read().slice()) |control| {
+        if (control.selected_coordinate) |read| if (control.is(element)) return read(element);
+    }
+    return .{ 0, 0 };
 }
 
 pub fn selectedIndex(select: *runtime.Instance) anyerror!?usize {

@@ -94,11 +94,17 @@ test "an address that comes right behind the Back, before the traversal has begu
         defer f.stop();
         const entries = try f.call("Page.getNavigationHistory", "{}");
         const first = entries.object.get("entries").?.array.items[0].object.get("id").?.integer;
+        // The Back's page does not come before the address has been given, however
+        // late the host gets to that: it is let go once the address's is there.
+        f.site.hold("/a");
         // Both are sent before either is answered.
         const back = if (by_page) try send(&f, "Runtime.evaluate", "{{\"expression\":\"history.back()\"}}", .{}) else try send(&f, "Page.navigateToHistoryEntry", "{{\"entryId\":{d}}}", .{first});
         const address = try send(&f, "Page.navigate", "{{\"url\":\"{s}/c\"}}", .{f.origin});
         _ = try f.rec.result(back);
         try expectBegan(&f, address);
+        try f.settle();
+        try testing.expectEqualStrings("/a a, /b b, */c c", try f.history());
+        f.site.letGo();
         try f.settle();
         try testing.expectEqualStrings("/a a, /b b, */c c", try f.history());
     }
