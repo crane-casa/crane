@@ -1769,6 +1769,21 @@ pub const UsedBox = extern struct {
     inline_box: bool,
 };
 
+/// What a box shows of the boxes that it is around (`clipAround`; GitHub #640),
+/// in viewport coordinates: its padding box for a scroll container, and what is
+/// within its overflow clip edge for one with `overflow: clip` or paint
+/// containment. Without end (infinite) on an axis on which it clips nothing.
+pub const Clip = extern struct {
+    /// Whose box it is: the walk goes on from there.
+    node: LayoutNode,
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+    /// `BoxFlags.scroll_container`: it scrolls to show the rest.
+    scroll_container: bool,
+};
+
 /// A box's CSSOM View metrics (offset*, client*, scroll*).
 pub const BoxMetrics = extern struct {
     offset: Rect,
@@ -2155,6 +2170,13 @@ pub const LayoutSource = extern struct {
     /// Optional: a source that sets it sets beginPass and endPass too; a
     /// renderer reads null as "never".
     passRanOutOfMemory: ?*const fn (context: ?*anyopaque, document: LayoutNode) callconv(.c) bool = null,
+    /// A layout ended the scrolling area of `node`'s scrolling box - the
+    /// viewport's when it is `document` - before where it was scrolled to, and
+    /// so moved it: Crane queues the scroll events (CSSOM View 13.2 "whenever an
+    /// element gets scrolled"; GitHub #640). Told within the read that found
+    /// out; it runs no script and changes nothing the layout reads. Optional: a
+    /// renderer reads null as nobody to tell.
+    scrolled: ?*const fn (context: ?*anyopaque, document: LayoutNode, node: LayoutNode) callconv(.c) void = null,
     /// The renderer has made the boxes of the open pass and goes on to place
     /// them: it reads no more computed styles, but a generated text's. Crane
     /// counts what a pass did before it as the style recalculation of the
@@ -2361,6 +2383,19 @@ pub inline fn usedBox(browser: *BrowserPlatform, document: LayoutNode, node: Lay
 pub inline fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, allocator: std.mem.Allocator) Error![]Rect {
     comptime gate(.layout, "clientRects");
     return impl.clientRects(browser, document, node, allocator);
+}
+
+/// The nearest box around `node`'s, in its containing block chain, that does
+/// not show all of what is in it (GitHub #640): what an IntersectionObserver
+/// clips a target to (Intersection Observer 3.2.7 step 3), and the scrolling
+/// boxes that scrollIntoView() and a turn of the wheel go through (CSSOM View 1
+/// "scroll a target into view"). `within` ends the walk, exclusive: `.none` for
+/// the viewport. Null: no such box, or no layout box. Blink's
+/// LayoutObject::MapToVisualRectInAncestorSpace and Gecko's
+/// DOMIntersectionObserver::EdgeInclusiveIntersection walk the same chain.
+pub inline fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, within: LayoutNode) ?Clip {
+    comptime gate(.layout, "clipAround");
+    return impl.clipAround(browser, document, node, within);
 }
 
 /// scrollTop/Left; the viewport's when `node` is the document.

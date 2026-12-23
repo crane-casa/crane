@@ -6,6 +6,7 @@ const platform = @import("platform");
 const box_tree = @import("box_tree.zig");
 const block = @import("block.zig");
 const style_mod = @import("style.zig");
+const scroll_mod = @import("scroll.zig");
 
 const Box = box_tree.Box;
 const Index = box_tree.Index;
@@ -22,8 +23,29 @@ pub const Frame = struct {
     viewport: platform.Size,
     quirks: platform.QuirksMode,
     /// The viewport's scroll position: client rects are in viewport
-    /// coordinates (phase 4 scrolls; 0 until then).
+    /// coordinates.
     scroll: platform.Point = .{},
+    /// The scroll containers' own; null while none is scrolled.
+    positions: ?*const scroll_mod.Positions = null,
+
+    /// What a place in the layout of `index`'s box, or of what is on its
+    /// lines, is less by in viewport coordinates: the viewport's scroll
+    /// position and those of the scroll containers around it.
+    ///
+    /// A box in a position: fixed subtree is placed against the viewport, not
+    /// the document: the viewport's scroll does not move it (CSS 2 9.6.1;
+    /// Blink, Gecko and WebKit report its client rects at the same place
+    /// whatever the scroll). Fixed positioning is approximated (block.zig), so
+    /// every fixed box's containing block is the viewport.
+    pub fn scrolledBy(self: Frame, tree: *const Tree, index: Index) platform.Point {
+        var by: platform.Point = if (inFixedSubtree(tree, index)) .{} else self.scroll;
+        if (self.positions) |positions| {
+            const own = scroll_mod.moved(tree, positions, index);
+            by.x += own.x;
+            by.y += own.y;
+        }
+        return by;
+    }
 };
 
 /// getClientRects (CSSOM View 6): the border box of each fragment of the
@@ -31,12 +53,7 @@ pub const Frame = struct {
 /// line; empty with no box.
 pub fn clientRects(tree: *const Tree, frame: Frame, index: Index, allocator: Allocator) Allocator.Error![]Rect {
     const box = tree.get(index);
-    // A box in a position: fixed subtree is placed against the viewport, not
-    // the document: the viewport's scroll does not move it (CSS 2 9.6.1;
-    // Blink, Gecko and WebKit report its client rects at the same place
-    // whatever the scroll). Fixed positioning is approximated (block.zig),
-    // so every fixed box's containing block is the viewport.
-    const scroll: platform.Point = if (inFixedSubtree(tree, index)) .{} else frame.scroll;
+    const scroll = frame.scrolledBy(tree, index);
     if (box.kind == .inline_box or box.kind == .text) {
         // Fragments and the box's own position are its frame's.
         const origin_x, const origin_y = tree.flowOrigin(index);
@@ -298,6 +315,13 @@ fn scrollSize(tree: *Tree, index: Index, client: Rect) struct { f64, f64 } {
 /// lazy635-36].
 pub fn viewportScrollingArea(tree: *Tree, frame: Frame) struct { f64, f64 } {
     return scrollSize(tree, tree.root, clientBox(tree, frame, tree.root));
+}
+
+/// The same of `index`'s box, a scroll container, and its client box.
+pub fn scrollingArea(tree: *Tree, frame: Frame, index: Index) struct { f64, f64, Rect } {
+    const client = clientBox(tree, frame, index);
+    const width, const height = scrollSize(tree, index, client);
+    return .{ width, height, client };
 }
 
 /// Whether `index`'s box is a scroll container: its used overflow is not

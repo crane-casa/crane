@@ -138,6 +138,11 @@ pub fn clientRects(browser: *BrowserPlatform, document: LayoutNode, node: Layout
     return allocator.alloc(platform.Rect, 0);
 }
 
+pub fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, within: LayoutNode) ?platform.Clip {
+    _ = .{ browser, document, node, within };
+    return null;
+}
+
 pub fn scrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode) platform.Point {
     _ = .{ browser, document, node };
     return .{};

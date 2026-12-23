@@ -114,8 +114,10 @@ test "conformance: the bound platform matches every operation" {
     // operation, and is not counted here); 273 since contentBox (6.9: a box's
     // content box, what an img's width and height and a ResizeObserver read;
     // GitHub #875); 274 since usedBox (6.9: a box's used margins, paddings and
-    // insets, what getComputedStyle() answers; GitHub #710).
-    try testing.expectEqual(@as(usize, 274), count);
+    // insets, what getComputedStyle() answers; GitHub #710); 275 since clipAround
+    // (6.9: the box around a node that shows only a part of what is in it; GitHub
+    // #640).
+    try testing.expectEqual(@as(usize, 275), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {

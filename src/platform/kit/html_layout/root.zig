@@ -28,9 +28,9 @@
 //!
 //! Phase 2: box generation, block and inline layout, T1 text, replaced
 //! elements and form controls, hit testing. Flex, grid, positioning, floats
-//! and tables are approximated (block.zig) until phase 3; the viewport
-//! scrolls (`scrollPosition`, `setScrollPosition`), element scroll
-//! containers and transforms are phase 4's (GitHub #640).
+//! and tables are approximated (block.zig) until phase 3; the viewport and
+//! the elements that are scroll containers scroll (`scrollPosition`,
+//! `setScrollPosition`; scroll.zig); transforms are phase 4's.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -43,6 +43,7 @@ pub const text_metrics = @import("text_metrics.zig");
 pub const replaced = @import("replaced.zig");
 pub const fragments = @import("fragments.zig");
 pub const hit_test = @import("hit_test.zig");
+pub const scroll = @import("scroll.zig");
 pub const source = @import("source.zig");
 pub const style = @import("style.zig");
 pub const incremental = @import("incremental.zig");
@@ -90,8 +91,14 @@ pub const DocumentLayout = struct {
     /// Blink keeps it in the viewport's scrollable area, Gecko in the root
     /// ScrollContainerFrame and WebKit in the LocalFrameView - the rendering
     /// side, not the DOM's. The reads lay it into their Frame
-    /// (`readFrame`), so client rects are in viewport coordinates.
+    /// (`Layout.frameOf`), so client rects are in viewport coordinates.
     scroll: platform.Point = .{},
+    /// The elements' own scroll positions (scroll.zig): an element's for as
+    /// long as it is in the document, whether or not it has a box that scrolls
+    /// - Blink keeps it so, over boxes that come and go, on the element
+    /// (Element::SavedLayerScrollOffset), and Firefox and Safari answer as if
+    /// they did - and gone with a removal (`Layout.invalidate`).
+    positions: scroll.Positions = .empty,
     /// The changes reported since the last layout, in order.
     reports: std.ArrayList(Report) = .empty,
     /// More were reported than an incremental layout is worth: the next is
@@ -105,8 +112,8 @@ pub const DocumentLayout = struct {
     /// Counts the layout passes of this document (`ensure`): what the tree,
     /// its boxes and the viewport were made at.
     epoch: u64 = 0,
-    /// The epoch `scroll` was last clamped at (`readFrame`): a read after no
-    /// pass clamps nothing again [ruling lazy635-36].
+    /// The epoch `scroll` and `positions` were last clamped at (`frameOf`): a
+    /// read after no pass clamps nothing again [ruling lazy635-36].
     clamped_epoch: u64 = 0,
     /// The layout is current (GitHub #585): set when a pass succeeds, or
     /// when a read found the revision unmoved with nothing reported, and
@@ -149,6 +156,7 @@ pub const DocumentLayout = struct {
 
     fn deinit(self: *DocumentLayout, allocator: Allocator) void {
         self.tree.deinit(allocator);
+        self.positions.deinit(allocator);
         self.reports.deinit(allocator);
         self.scratch.deinit();
         self.contexts.deinit();
@@ -243,9 +251,23 @@ pub const Layout = struct {
         // box in this document's layout, which this change may move before
         // any pass of it (GitHub #585).
         self.inputsMoved();
+        if (reason == .removed and doc.positions.count() != 0) self.forgetIn(doc, child);
         if (doc.reports_overflowed) return;
         if (doc.reports.items.len >= doc.reportLimit()) return self.overflow(doc);
         doc.reports.append(self.allocator, .{ .node = node, .reason = reason, .child = child }) catch self.overflow(doc);
+    }
+
+    /// `removed` has left the document: the elements in it begin again where
+    /// they are inserted.
+    noinline fn forgetIn(self: *Layout, doc: *DocumentLayout, removed: LayoutNode) void {
+        const src = self.source orelse return;
+        var i = doc.positions.count();
+        while (i > 0) {
+            i -= 1;
+            var at: LayoutNode = .{ .id = doc.positions.keys()[i] };
+            while (at.id != 0 and at.id != removed.id) at = src.parent(src.context, at);
+            if (at.id != 0) doc.positions.swapRemoveAt(i);
+        }
     }
 
     fn overflow(self: *Layout, doc: *DocumentLayout) void {
@@ -553,19 +575,19 @@ pub const Layout = struct {
     pub fn layoutBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxMetrics {
         const doc, const index = self.boxOf(document, node) orelse return null;
         self.metrics_reads += 1;
-        return fragments.metrics(&doc.tree, readFrame(doc), index);
+        return fragments.metrics(&doc.tree, self.frameOf(document, doc), index);
     }
 
     /// Protocol 6.9 boxSize: `layoutBox`'s sizes alone (fragments.sizes):
     /// no position walk, no offsetParent, no scroll extent. It still takes
-    /// the frame through `readFrame`, as every read does: its re-clamp of
+    /// the frame through `frameOf`, as every read does: its re-clamp of
     /// the viewport's scroll after a pass (one compare at the origin) is
     /// what scrollX and scrollY read next, whichever geometry read made the
     /// pass. Debug builds compare it with `layoutBox`'s answer on every read.
     pub fn boxSize(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.BoxSize {
         const doc, const index = self.boxOf(document, node) orelse return null;
         self.size_reads += 1;
-        const frame = readFrame(doc);
+        const frame = self.frameOf(document, doc);
         const size = fragments.sizes(&doc.tree, frame, index);
         if (builtin.mode == .debug) {
             const full = fragments.metrics(&doc.tree, frame, index);
@@ -580,7 +602,7 @@ pub const Layout = struct {
     pub fn contentBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.ContentBox {
         const doc, const index = self.boxOf(document, node) orelse return null;
         self.size_reads += 1;
-        _ = readFrame(doc);
+        _ = self.frameOf(document, doc);
         return fragments.contentOf(&doc.tree, index);
     }
 
@@ -588,34 +610,39 @@ pub const Layout = struct {
     pub fn usedBox(self: *Layout, document: LayoutNode, node: LayoutNode) ?platform.UsedBox {
         const doc, const index = self.boxOf(document, node) orelse return null;
         self.size_reads += 1;
-        return fragments.usedBox(&doc.tree, readFrame(doc), index);
+        return fragments.usedBox(&doc.tree, self.frameOf(document, doc), index);
     }
 
     pub fn clientRects(self: *Layout, document: LayoutNode, node: LayoutNode, allocator: Allocator) platform.Error![]platform.Rect {
         const doc, const index = self.boxOf(document, node) orelse return allocator.alloc(platform.Rect, 0);
-        return fragments.clientRects(&doc.tree, readFrame(doc), index, allocator) catch error.OutOfMemory;
+        return fragments.clientRects(&doc.tree, self.frameOf(document, doc), index, allocator) catch error.OutOfMemory;
     }
 
     /// The scroll position of `node`'s scrolling box (protocol 6.9
-    /// scrollPosition): the viewport's when `node` is the document. An
-    /// element's own scrolling box does not scroll yet (GitHub #640): its
-    /// position is the origin. Lays nothing out: the position kept, which a
-    /// set clamped and a read re-clamps against the layout it reads.
+    /// scrollPosition). The viewport's when `node` is the document: that lays
+    /// nothing out - the position kept, which a set clamped and a read
+    /// re-clamps against the layout it reads. An element's is the origin for
+    /// one with no box, or whose box does not scroll, and clamped to its
+    /// contents as they are now: with no element scrolled that lays nothing out
+    /// either.
     pub fn scrollPosition(self: *Layout, document: LayoutNode, node: LayoutNode) platform.Point {
-        if (node.id != document.id) return .{};
-        const doc = self.documents.get(document.id) orelse return .{};
-        return doc.scroll;
+        const kept = self.documents.get(document.id) orelse return .{};
+        if (node.id == document.id) return kept.scroll;
+        if (kept.positions.count() == 0) return .{};
+        const doc, const index = self.boxOf(document, node) orelse return .{};
+        const positions = self.frameOf(document, doc).positions orelse return .{};
+        return scroll.positionOf(&doc.tree, positions, index);
     }
 
     /// CSSOM View 1 "perform a scroll" of `node`'s scrolling box to `point`
     /// (protocol 6.9 setScrollPosition): the viewport's when `node` is the
-    /// document, clamped as "scroll an element" steps 2-3 clamp, to the ends
-    /// of the scrolling area (`clampScroll`). Every scroll is instant: no
-    /// frame paints a smooth one. An element's own scrolling box does not
-    /// scroll yet (GitHub #640).
+    /// document, else that of its box, where that is a scroll container -
+    /// clamped as "scroll an element" steps 2-3 clamp, to the ends of the
+    /// scrolling area (`clampScroll`, `scroll.clamped`). Every scroll is
+    /// instant: no frame paints a smooth one.
     pub fn setScrollPosition(self: *Layout, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
         _ = behavior;
-        if (node.id != document.id) return;
+        if (node.id != document.id) return self.scrollElement(document, node, point);
         // The origin needs no layout to clamp to: it is never past an end.
         // (A place to the left of it may be one of a right-to-left page.)
         if (point.x == 0 and point.y <= 0) {
@@ -623,8 +650,54 @@ pub const Layout = struct {
             return;
         }
         const doc = self.ensure(document) orelse return;
+        // The elements' positions with it, once in this epoch.
+        _ = self.frameOf(document, doc);
         doc.scroll = clampScroll(doc, point);
         doc.clamped_epoch = doc.epoch;
+    }
+
+    fn scrollElement(self: *Layout, document: LayoutNode, node: LayoutNode, point: platform.Point) void {
+        const doc, const index = self.boxOf(document, node) orelse return;
+        if (!fragments.isScrollContainer(&doc.tree, index)) return;
+        const frame = self.frameOf(document, doc);
+        // Out of memory: it stays where it is.
+        self.keepPosition(doc, node, scroll.clamped(&doc.tree, frame, index, point)) catch {};
+    }
+
+    fn keepPosition(self: *Layout, doc: *DocumentLayout, node: LayoutNode, point: platform.Point) Allocator.Error!void {
+        if (point.x == 0 and point.y == 0) {
+            _ = doc.positions.swapRemove(node.id);
+        } else {
+            try doc.positions.put(self.allocator, node.id, point);
+        }
+    }
+
+    /// Protocol 6.9 clipAround: the nearest box around `node`'s in its
+    /// containing block chain that does not show all of what is in it
+    /// (`scroll.shows`), with what it shows, in viewport coordinates; none at
+    /// `within`'s box, nor past it.
+    pub fn clipAround(self: *Layout, document: LayoutNode, node: LayoutNode, within: LayoutNode) ?platform.Clip {
+        const doc, const index = self.boxOf(document, node) orelse return null;
+        const tree = &doc.tree;
+        const last = if (within.id != 0) tree.of(within) orelse box_tree.none else box_tree.none;
+        var at = tree.containingBlock(index);
+        while (at != box_tree.none and at != last) : (at = tree.containingBlock(at)) {
+            const box = tree.get(at);
+            if (box.parent == box_tree.none and !box.style.paint_containment) break;
+            const shown = scroll.shows(tree, at) orelse continue;
+            const x, const y = tree.absolute(at);
+            const by = self.frameOf(document, doc).scrolledBy(tree, at);
+            const edges = shown.edges;
+            return .{
+                .node = box.node,
+                .left = x - by.x + edges.left,
+                .top = y - by.y + edges.top,
+                .right = x - by.x + edges.right,
+                .bottom = y - by.y + edges.bottom,
+                .scroll_container = shown.scroll_container,
+            };
+        }
+        return null;
     }
 
     pub fn hitTest(self: *Layout, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {
@@ -635,8 +708,57 @@ pub const Layout = struct {
         if (doc.tree.paint_order == null) doc.tree.paint_order = hit_test.paintOrder(&doc.tree, self.allocator) catch return error.OutOfMemory;
         var hits: std.ArrayList(LayoutNode) = .empty;
         defer hits.deinit(allocator);
-        hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, targets, readFrame(doc).scroll, allocator, &hits) catch return error.OutOfMemory;
+        hit_test.hit(&doc.tree, doc.tree.paint_order.?, point, targets, self.frameOf(document, doc), allocator, &hits) catch return error.OutOfMemory;
         return hits.toOwnedSlice(allocator) catch error.OutOfMemory;
+    }
+
+    /// `doc`'s Frame for a read: its layout's, with the viewport's scroll
+    /// position and the elements' - clamped again to this layout, as a layout
+    /// that shrank the scrolling area moves the position back (Blink's
+    /// PaintLayerScrollableArea::ClampScrollOffsetAfterOverflowChange).
+    fn frameOf(self: *Layout, document: LayoutNode, doc: *DocumentLayout) fragments.Frame {
+        var frame = doc.frame;
+        // The clamp reads the scrolling area - the root's scrollable overflow,
+        // a walk of its changed boxes after any write - so it runs at most once
+        // per layout pass, not per read [ruling lazy635-36]: done per read, a
+        // geometry read after each write paid a walk of the body's children
+        // (style.geometry-read-text-3000 1.52x the instructions). A scroll at
+        // the origin stays there under any clamp: it skips the read entirely.
+        const elements = doc.positions.count() != 0;
+        if ((doc.scroll.x != 0 or doc.scroll.y != 0 or elements) and doc.clamped_epoch != doc.epoch) self.clampAll(document, doc);
+        frame.scroll = doc.scroll;
+        if (elements and doc.positions.count() != 0) frame.positions = &doc.positions;
+        return frame;
+    }
+
+    noinline fn clampAll(self: *Layout, document: LayoutNode, doc: *DocumentLayout) void {
+        doc.clamped_epoch = doc.epoch;
+        const page = clampScroll(doc, doc.scroll);
+        if (page.x != doc.scroll.x or page.y != doc.scroll.y) {
+            doc.scroll = page;
+            self.scrolledByLayout(document, document);
+        }
+        var i = doc.positions.count();
+        while (i > 0) {
+            i -= 1;
+            const node: LayoutNode = .{ .id = doc.positions.keys()[i] };
+            const was = doc.positions.values()[i];
+            // One with no box that scrolls keeps its position until it has one.
+            const index = doc.tree.of(node) orelse continue;
+            if (!fragments.isScrollContainer(&doc.tree, index)) continue;
+            const now = scroll.clamped(&doc.tree, doc.frame, index, was);
+            if (now.x == was.x and now.y == was.y) continue;
+            self.keepPosition(doc, node, now) catch unreachable; // It is there.
+            self.scrolledByLayout(document, node);
+        }
+    }
+
+    /// Crane fires the scroll events of a position that a layout moved
+    /// (LayoutSource.scrolled).
+    fn scrolledByLayout(self: *Layout, document: LayoutNode, node: LayoutNode) void {
+        const src = self.source orelse return;
+        const tell = src.scrolled orelse return;
+        tell(src.context, document, node);
     }
 
     /// Whether `node` has a box that is shown: one in contents that are skipped (`skippedBoxOf`) is not.
@@ -645,26 +767,6 @@ pub const Layout = struct {
         return !doc.tree.isSkipped(doc.tree.of(node) orelse return false);
     }
 };
-
-/// `doc`'s Frame for a read: its layout's, with the viewport's scroll
-/// position - clamped again to this layout, as a layout that shrank the
-/// scrolling area moves the position back (Blink's
-/// PaintLayerScrollableArea::ClampScrollOffsetAfterOverflowChange).
-fn readFrame(doc: *DocumentLayout) fragments.Frame {
-    // The clamp reads the scrolling area - the root's scrollable overflow,
-    // a walk of its changed boxes after any write - so it runs at most once
-    // per layout pass, not per read [ruling lazy635-36]: done per read, a
-    // geometry read after each write paid a walk of the body's children
-    // (style.geometry-read-text-3000 1.52x the instructions). A scroll at
-    // the origin stays there under any clamp: it skips the read entirely.
-    if ((doc.scroll.x != 0 or doc.scroll.y != 0) and doc.clamped_epoch != doc.epoch) {
-        doc.scroll = clampScroll(doc, doc.scroll);
-        doc.clamped_epoch = doc.epoch;
-    }
-    var frame = doc.frame;
-    frame.scroll = doc.scroll;
-    return frame;
-}
 
 /// `point` clamped to `doc`'s viewport scrolling area (CSSOM View 1 "scroll
 /// an element" steps 2-3): x within 0 and the scrolling area's width less the
@@ -731,6 +833,10 @@ pub fn Operations(comptime layoutOf: fn (*BrowserPlatform) *Layout) type {
 
         pub fn setScrollPosition(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, point: platform.Point, behavior: platform.ScrollBehavior) void {
             layoutOf(browser).setScrollPosition(document, node, point, behavior);
+        }
+
+        pub fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, within: LayoutNode) ?platform.Clip {
+            return layoutOf(browser).clipAround(document, node, within);
         }
 
         pub fn hitTest(browser: *BrowserPlatform, document: LayoutNode, point: platform.Point, targets: platform.HitTargets, allocator: Allocator) platform.Error![]LayoutNode {

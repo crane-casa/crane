@@ -43,12 +43,12 @@
 //! cross-origin-domain target, and "compute the intersection" step 3.1 clips
 //! a nested document to its viewport) [ruling lazy635-29].
 //!
-//! Two stated approximations of the implicit root (docs/deviations.md): the
+//! One stated approximation of the implicit root (docs/deviations.md): the
 //! root is the target's own document's viewport, not the top-level viewport
-//! clipped through each frame as Blink, Gecko and WebKit compute it; and an
-//! ancestor scroll container does not clip the target, since the renderer
-//! does not scroll element boxes yet (GitHub #640) - a target deep in a
-//! scroller is judged by its unclipped place.
+//! clipped through each frame as Blink, Gecko and WebKit compute it. A box
+//! around the target that clips what is in it clips the target too, a scroll
+//! container's scrollport grown by the margin (IntersectionObserver 3.2.7 step 3;
+//! GitHub #640): what a scroller shows only much later loads later.
 //!
 //! Without a renderer (a platform built without the layout capability),
 //! a target that is being rendered intersects, and one that is not
@@ -278,10 +278,19 @@ fn intersects(document: *runtime.Instance, element: *runtime.Instance, kind: Kin
         const allocator = document.ctx.allocator;
         const rects = @import("html").layout_reads.clientRects(element, allocator) catch return true;
         defer allocator.free(rects);
+        const margin = if (marginApplies(document)) kind else null;
+        const by = if (margin) |k| k.margins() else .{ 0, 0 };
+        const shown = allocator.dupe(Rect, rects) catch return true;
+        defer allocator.free(shown);
+        var at = element;
+        while (@import("html").layout_reads.clipAround(at, null)) |clip| : (at = clip.element) {
+            const vertical: f64, const horizontal: f64 = if (clip.scroll_container) by else .{ 0, 0 };
+            for (shown) |*rect| rect.* = clippedTo(rect.*, .{ .x = clip.left - horizontal, .y = clip.top - vertical, .width = clip.right - clip.left + 2 * horizontal, .height = clip.bottom - clip.top + 2 * vertical }) orelse nowhere;
+        }
         // The viewport the renderer lays the document out in: innerWidth
         // and innerHeight (dom.layout_source's viewportSize).
         const media = @import("style/hooks.zig").mediaValues(document);
-        return withinDistance(rects, .{ .width = media.width, .height = media.height }, if (marginApplies(document)) kind else null);
+        return withinDistance(shown, .{ .width = media.width, .height = media.height }, margin);
     }
 }
 
@@ -309,7 +318,31 @@ fn marginApplies(document: *runtime.Instance) bool {
 /// Which lazy load scroll margin a target is held to: an iframe's (Chrome's
 /// LazyLoadFrameObserver) or an img, video or audio's (its
 /// LazyLoadMediaObserver).
-pub const Kind = enum { frame, media };
+pub const Kind = enum {
+    frame,
+    media,
+
+    /// Its margins above and below, and beside. Blink's LazyLoadMediaObserver:
+    /// "top & bottom" the margin, "right & left" half of it.
+    fn margins(self: Kind) [2]f64 {
+        return switch (self) {
+            .frame => .{ frame_margin, frame_margin },
+            .media => .{ media_margin, media_margin / 2 },
+        };
+    }
+};
+
+/// A rectangle that no viewport is near.
+const nowhere: Rect = .{ .x = -std.math.inf(f64), .y = 0, .width = 0, .height = 0 };
+
+/// What `area` has of `rect`, or null where they do not touch.
+fn clippedTo(rect: Rect, area: Rect) ?Rect {
+    const x = @max(rect.x, area.x);
+    const y = @max(rect.y, area.y);
+    const right = @min(rect.x + rect.width, area.x + area.width);
+    const bottom = @min(rect.y + rect.height, area.y + area.height);
+    return if (right >= x and bottom >= y) .{ .x = x, .y = y, .width = right - x, .height = bottom - y } else null;
+}
 
 /// A client rect and a viewport size, in CSS px (the platform's).
 pub const Rect = @import("platform").Rect;
@@ -327,12 +360,7 @@ const media_margin: f64 = 1250;
 /// edge-adjacent one included) - or, with no kind, by none (a cross-origin
 /// document's target, `marginApplies`). No rect, no box: never.
 pub fn withinDistance(rects: []const Rect, viewport: Size, kind: ?Kind) bool {
-    const vertical: f64, const horizontal: f64 = if (kind) |k| switch (k) {
-        .frame => .{ frame_margin, frame_margin },
-        // Blink's LazyLoadMediaObserver: "top & bottom" the margin, "right &
-        // left" half of it.
-        .media => .{ media_margin, media_margin / 2 },
-    } else .{ 0, 0 };
+    const vertical: f64, const horizontal: f64 = if (kind) |k| k.margins() else .{ 0, 0 };
     const left = -horizontal;
     const top = -vertical;
     const right = viewport.width + horizontal;

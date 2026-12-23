@@ -1343,14 +1343,13 @@ pub fn get_outerHTML(instance: *runtime.Instance) anyerror!runtime.DOMString {
 
 /// Getter for scrollTop: CSSOM View 6, "The scrollTop attribute, on
 /// getting" - steps 1-7 route the root element, and the body element of a
-/// quirks-mode document, to the viewport (window.scrollY); step 8, "If the
-/// element does not have any associated box ... return zero": Crane lays
-/// nothing out, so every other element answers 0 (a renderer answers the
-/// box). Style is updated first, as browsers do.
+/// quirks-mode document, to the viewport (window.scrollY); steps 8-9: the
+/// element's own scrolling box's position, which the renderer keeps, zero for
+/// one with none (html.layout_reads). Style is updated first, as browsers do.
 pub fn get_scrollTop(instance: *runtime.Instance) anyerror!f64 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const window = viewportWindowOf(instance) orelse return 0.0;
+    const window = viewportWindowOf(instance) orelse return @import("html").layout_reads.scrollPosition(instance).y;
     return interfaces.Window.get_scrollY(window);
 }
 
@@ -1363,8 +1362,8 @@ pub fn get_scrollTop(instance: *runtime.Instance) anyerror!f64 {
 /// element is the root element and document is in quirks mode, return" - 6.
 /// the root element is the viewport's. 7. "If the element is the body
 /// element, document is in quirks mode, and the element is not potentially
-/// scrollable" - which needs a box, and Crane lays nothing out: never
-/// potentially scrollable - the body is the viewport's too.
+/// scrollable" - its box is no scroll container, as the used overflow of a body
+/// whose own the viewport has taken is visible - the body is the viewport's too.
 fn viewportWindowOf(instance: *runtime.Instance) ?*runtime.Instance {
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return null;
     // An active document: one whose realm can still run (a removed iframe's
@@ -1378,16 +1377,28 @@ fn viewportWindowOf(instance: *runtime.Instance) ?*runtime.Instance {
     if (root == instance) return if (quirks) null else window;
     if (quirks) {
         const body = interfaces.Document.get_body(document) catch null;
-        if (body == instance) return window;
+        if (body == instance) return if (isScrollContainer(instance)) null else window;
     }
     return null;
+}
+
+/// Whether the element's box is a scroll container. Its style is asked first: a
+/// body has seldom an overflow of its own, and then nothing is laid out.
+fn isScrollContainer(instance: *runtime.Instance) bool {
+    {
+        const held = (dom.style.engine.computedStyle(instance, null) catch return false) orelse return false;
+        defer held.release();
+        if (held.style.keyword(.overflow_x) == .visible and held.style.keyword(.overflow_y) == .visible) return false;
+    }
+    const box = clientBox(instance) orelse return false;
+    return box.flags.scroll_container;
 }
 
 /// Getter for scrollLeft: as scrollTop, the x axis (window.scrollX).
 pub fn get_scrollLeft(instance: *runtime.Instance) anyerror!f64 {
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const window = viewportWindowOf(instance) orelse return 0.0;
+    const window = viewportWindowOf(instance) orelse return @import("html").layout_reads.scrollPosition(instance).x;
     return interfaces.Window.get_scrollX(window);
 }
 
@@ -2563,18 +2574,25 @@ pub fn set_outerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
 
 /// Setter for scrollTop (CSSOM View 6, "The scrollTop attribute, on
 /// setting"): steps 3-9 give the root element and the body of a quirks-mode
-/// document the viewport's scroll, with the other axis where it is. The steps
-/// after them scroll an element's own scrolling box, which does not scroll
-/// yet (GitHub #640).
+/// document the viewport's scroll, with the other axis where it is; steps 10-11
+/// scroll the element's own scrolling box, where it has one.
 pub fn set_scrollTop(instance: *runtime.Instance, value: f64) anyerror!void {
-    const window = viewportWindowOf(instance) orelse return;
+    dom.style.engine.updateStyleForRead(instance);
+    const window = viewportWindowOf(instance) orelse {
+        _ = @import("html").scrolling.scrollElement(instance, null, normalizeNonFinite(value));
+        return;
+    };
     // Step 2: "Normalize non-finite values for y."
     dom.window_globals.performScroll(window, try interfaces.Window.get_scrollX(window), normalizeNonFinite(value));
 }
 
 /// Setter for scrollLeft: as scrollTop, the x axis.
 pub fn set_scrollLeft(instance: *runtime.Instance, value: f64) anyerror!void {
-    const window = viewportWindowOf(instance) orelse return;
+    dom.style.engine.updateStyleForRead(instance);
+    const window = viewportWindowOf(instance) orelse {
+        _ = @import("html").scrolling.scrollElement(instance, normalizeNonFinite(value), null);
+        return;
+    };
     dom.window_globals.performScroll(window, normalizeNonFinite(value), try interfaces.Window.get_scrollY(window));
 }
 
@@ -2685,6 +2703,7 @@ fn normalizedOrNull(value: ?f64) ?f64 {
 /// (null: absent), already normalized. It returns the promise the scroll
 /// resolves: Promise<ScrollResult> (w3c/csswg-drafts PR #12355, #14556).
 fn scrollElement(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime.JSValue {
+    dom.style.engine.updateStyleForRead(instance);
     // Steps 3-7: not active, no window, or the root element of a quirks-mode
     // document: "return a promise resolved with a non-interrupted scroll
     // result" - settled in a DOM manipulation task, as Chrome settles every
@@ -2715,8 +2734,10 @@ fn scrollElement(instance: *runtime.Instance, left: ?f64, top: ?f64) !runtime.JS
     }
     // Step 10: "If the element does not have any associated box, the element
     // has no associated scrolling box, or the element has no overflow, return
-    // a promise resolved with a non-interrupted scroll result" - Crane lays
-    // nothing out, so no element has a box (a renderer answers it).
+    // a promise resolved with a non-interrupted scroll result", and 11:
+    // "Scroll the element to x,y, with the scroll behavior being the value of
+    // the behavior dictionary member of options", at once.
+    _ = @import("html").scrolling.scrollElement(instance, left, top);
     return dom.scroll_promises.settled(instance);
 }
 
@@ -3376,7 +3397,7 @@ pub fn call_streamPrependHTMLUnsafe(instance: *runtime.Instance, options: webidl
 /// UpdateStyleAndLayoutForNode; Gecko flushes layout; WebKit
 /// Element::scrollIntoView updates layout ignoring pending stylesheets) -
 /// Crane's renderer lays out at the read (html.layout_reads). Step 8
-/// scrolls the viewport's scrolling box (`scrollViewportIntoView`); the
+/// scrolls every scrolling box around it (html.scrolling.intoView); the
 /// promise (Promise<ScrollResult>, w3c/csswg-drafts PR #12355, #14556)
 /// settles as every instant scroll's does.
 pub fn call_scrollIntoView(instance: *runtime.Instance, arg: webidl.Opt(typedefs.BooleanOrScrollIntoViewOptions)) anyerror!runtime.JSValue {
@@ -3385,7 +3406,7 @@ pub fn call_scrollIntoView(instance: *runtime.Instance, arg: webidl.Opt(typedefs
     // be "nearest"." 4. "Let container be null."
     var block: enums.ScrollLogicalPosition = ._start_;
     var @"inline": enums.ScrollLogicalPosition = ._nearest_;
-    var container: ?*runtime.Instance = null;
+    var nearest_only = false;
     if (arg.wasPassed()) switch (arg.getValue()) {
         // 5. "If arg is a ScrollIntoViewOptions dictionary": its behavior,
         // block and inline, and "if arg["container"] is "nearest", set
@@ -3395,7 +3416,7 @@ pub fn call_scrollIntoView(instance: *runtime.Instance, arg: webidl.Opt(typedefs
             if (options.block) |value| block = value;
             if (options.@"inline") |value| @"inline" = value;
             if (options.container) |value| {
-                if (value == ._nearest_) container = instance;
+                if (value == ._nearest_) nearest_only = true;
             }
         },
         // 6. "Otherwise, if arg is false, then set block to "end"."
@@ -3407,124 +3428,18 @@ pub fn call_scrollIntoView(instance: *runtime.Instance, arg: webidl.Opt(typedefs
     // available to user-agent features, return a resolved Promise" - and 8.
     // "Scroll the element into view with behavior, block, inline, and
     // container."
-    scrollViewportIntoView(instance, block, @"inline", container);
+    @import("html").scrolling.intoView(instance, alignOf(block), alignOf(@"inline"), nearest_only);
     // The promise of either step, settled in a DOM manipulation task
     // ([ruling codegen1-5], dom.scroll_promises).
     return dom.scroll_promises.settled(instance);
 }
 
-/// CSSOM View 1 "scroll a target into view" for `target`, an element with
-/// `block` and `inline`, over the one scrolling box Crane's renderer scrolls
-/// today: the viewport of the element's node document (step 2 walks every
-/// ancestor scrolling box, innermost first; element scroll containers do not
-/// scroll yet, GitHub #640). An element with no box scrolls nothing (step 7
-/// of scrollIntoView). `container` only ends the walk (step 2.4), which has
-/// nothing after the viewport.
-fn scrollViewportIntoView(target: *runtime.Instance, block: enums.ScrollLogicalPosition, @"inline": enums.ScrollLogicalPosition, container: ?*runtime.Instance) void {
-    _ = container;
-    const document = (interfaces.Node.get_ownerDocument(target) catch null) orelse return;
-    if (dom.document_activity.activity(document, runtime.SlabAllocator.generationOf(document)) == .gone) return;
-    const window: *runtime.Instance = @ptrCast(@alignCast((interfaces.Document.get_defaultView(document) catch null) orelse return));
-    const allocator = target.ctx.allocator;
-    const rects = @import("html").layout_reads.clientRects(target, allocator) catch return;
-    defer allocator.free(rects);
-    // No box: nothing to scroll to.
-    if (rects.len == 0) return;
-    // A box in a position: fixed subtree is placed against the viewport:
-    // scrolling the viewport cannot reveal it, and Blink, Gecko and WebKit
-    // leave the viewport where it is (css/cssom-view/scrollIntoView-fixed
-    // .html, -fixed-outside-of-viewport.html) [ruling lazy635-12].
-    if (inFixedSubtree(target)) return;
-    // "Determine the scroll-into-view position" step 1: "Let target
-    // bounding border box be the box represented by the return value of
-    // invoking Element's getBoundingClientRect()" - viewport coordinates.
-    const box = dom.client_rects.boundingRect(rects);
-    // Steps 2-9: the viewport's edges in the same coordinates, (0, 0) to
-    // its width and height (horizontal-tb: A top, B bottom).
-    //
-    // Steps 4-5 take C and D, the inline start and end, from the direction of
-    // the scrolling box. Chrome 159, Firefox 161 and Safari 27.3 all take the
-    // element's own (Blink's ResolveToPhysicalAlignment has the element's
-    // style), and so does Crane: `inline: "start"` shows where the element's
-    // lines begin, on a page of the other direction too (docs/deviations.md).
-    const width: f64 = @floatFromInt(interfaces.Window.get_innerWidth(window) catch return);
-    const height: f64 = @floatFromInt(interfaces.Window.get_innerHeight(window) catch return);
-    const scroll_x = interfaces.Window.get_scrollX(window) catch return;
-    const scroll_y = interfaces.Window.get_scrollY(window) catch return;
-    // Step 10: the position the viewport would have - its current one moved
-    // by how far each edge has to go.
-    const y = scroll_y + alignmentDelta(block, box.y, box.y + box.height, height);
-    const x = scroll_x + alignmentDelta(if (isRightToLeft(target)) mirrored(@"inline") else @"inline", box.x, box.x + box.width, width);
-    // "Scroll a target into view" step 2.3: "If position is not the same as
-    // scrolling box's current scroll position ... perform a scroll of the
-    // viewport to position" (clamped there; dom.window_globals.performScroll,
-    // Window's, which fires scroll only when the position moved).
-    if (x == scroll_x and y == scroll_y) return;
-    dom.window_globals.performScroll(window, x, y);
-}
-
-/// Whether `element`'s lines run from right to left.
-fn isRightToLeft(element: *runtime.Instance) bool {
-    const held = (dom.style.engine.computedStyle(element, null) catch return false) orelse return false;
-    defer held.release();
-    return held.style.keyword(.direction) == .rtl;
-}
-
-/// `position` between the edges of the other order: the start is the right
-/// one. "center" is the same, and "nearest" is of either order.
-fn mirrored(position: enums.ScrollLogicalPosition) enums.ScrollLogicalPosition {
+fn alignOf(position: enums.ScrollLogicalPosition) @import("html").scrolling.Align {
     return switch (position) {
-        ._start_ => ._end_,
-        ._end_ => ._start_,
-        ._center_, ._nearest_ => position,
-    };
-}
-
-/// Whether `element` or an ancestor element has a position: fixed box (the
-/// renderer's flag, html.layout_reads.layoutBox).
-fn inFixedSubtree(element: *runtime.Instance) bool {
-    var at: ?*runtime.Instance = element;
-    while (at) |node| : (at = interfaces.Node.get_parentElement(node) catch null) {
-        const box = @import("html").layout_reads.layoutBox(node) orelse continue;
-        if (box.flags.fixed_position) return true;
-    }
-    return false;
-}
-
-/// "Determine the scroll-into-view position" step 10 on one axis: how far
-/// the scrolling box's position moves to align the element's edges `near`
-/// and `far` (A and B, or C and D) with a box of size `size` whose edges are
-/// 0 and `size`, for `position` - start, end, center or nearest.
-fn alignmentDelta(position: enums.ScrollLogicalPosition, near: f64, far: f64, size: f64) f64 {
-    const length = far - near;
-    return switch (position) {
-        // "Align element edge A with scrolling box edge A."
-        ._start_ => near,
-        // "Align element edge B with scrolling box edge B."
-        ._end_ => far - size,
-        // "Align the center of target bounding border box with the center of
-        // scrolling box."
-        ._center_ => (near + far) / 2 - size / 2,
-        ._nearest_ => blk: {
-            // "If element edge A and element edge B are both outside
-            // scrolling box edge A and scrolling box edge B: do nothing."
-            // (Both before A and after B: the element spans the box.)
-            if (near < 0 and far > size) break :blk 0;
-            // "If element edge A is outside scrolling box edge A and element
-            // height is less than scrolling box height, or element edge B is
-            // outside scrolling box edge B and element height is greater
-            // than scrolling box height: align element edge A with
-            // scrolling box edge A."
-            if ((near < 0 and length < size) or (far > size and length > size)) break :blk near;
-            // "If element edge A is outside scrolling box edge A and element
-            // height is greater than scrolling box height, or element edge B
-            // is outside scrolling box edge B and element height is less
-            // than scrolling box height: align element edge B with
-            // scrolling box edge B."
-            if ((near < 0 and length > size) or (far > size and length < size)) break :blk far - size;
-            // Inside the box already (or as tall as it): stay.
-            break :blk 0;
-        },
+        ._start_ => .start,
+        ._end_ => .end,
+        ._center_ => .center,
+        ._nearest_ => .nearest,
     };
 }
 
