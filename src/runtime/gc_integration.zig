@@ -946,7 +946,8 @@ pub const DeferredTeardown = struct {
     }
 
     /// A native algorithm calls script (`enterAlgorithm` for a callback invocation): the clock ticks, and this invocation is the innermost.
-    pub fn enterCallback(self: *DeferredTeardown, entry: Entry) OuterCallback {
+    /// In line, as `leaveCallback`: a dozen loads and stores beside each call of a listener.
+    pub inline fn enterCallback(self: *DeferredTeardown, entry: Entry) OuterCallback {
         if (comptime builtin.is_test) if (self.probe.on_callback) |hook| hook.call(hook.context);
         self.algorithm_depth += 1;
         const outer: OuterCallback = .{
@@ -979,7 +980,7 @@ pub const DeferredTeardown = struct {
     /// (`leaveAlgorithmToNative`): nothing runs here. Script may be back in
     /// the callback below, where a finalizer that waited for it is fresh:
     /// the next binding exit there looks.
-    pub fn leaveCallback(self: *DeferredTeardown, outer: OuterCallback) void {
+    pub inline fn leaveCallback(self: *DeferredTeardown, outer: OuterCallback) void {
         self.algorithm_depth -|= 1;
         self.callback.active = outer.active;
         self.callback.depth = outer.depth;
