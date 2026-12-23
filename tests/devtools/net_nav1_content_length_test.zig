@@ -475,8 +475,8 @@ test "netnav2: a dedicated worker's fetch under the tab's Accept-Language overri
         \\})
     );
     gpa.allocator().free(r);
-    var waited: usize = 0;
-    while (page.site.findRecord("GET /from-outer-worker ") == null and waited < 5_000) : (waited += 50) {
+    const waiting: give_up.Deadline = .default();
+    while (page.site.findRecord("GET /from-outer-worker ") == null and waiting.on("the outer worker's request")) {
         const tick = try page.evaluate("new Promise(r => setTimeout(() => r('t'), 50))");
         gpa.allocator().free(tick);
     }

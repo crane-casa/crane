@@ -441,8 +441,8 @@ test "an idle network thread does not spin: no turn while nothing is in flight" 
     const thread = context.networkThread().?;
     // Settled: what the end set off (a turn for the last news) is over.
     var before = thread.turns.load(.acquire);
-    var settled: usize = 0;
-    while (settled < 100) : (settled += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("now == before")) {
         clock.sleep(std.time.ns_per_ms);
         const now = thread.turns.load(.acquire);
         if (now == before) break;

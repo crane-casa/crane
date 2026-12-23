@@ -355,8 +355,8 @@ test "ka1 GUARD: AbortSignal.timeout() in a dedicated worker still aborts" {
             // Wait for the condition, not a time (a running worker keeps the
             // loop from going idle): bounded by loop_settle's net.
             const realm = browser.getRealm() orelse return error.NoRealm;
-            var waited_ms: u64 = 0;
-            while (waited_ms < loop_settle.bound_ms) : (waited_ms += 10) {
+            const waiting: give_up.Deadline = .default();
+            while (waiting.on("heard")) {
                 const text = try engine.evaluateClassicScriptToString(realm, .{ .utf8 = "heard" }, "", null, testing.allocator, .{ .report = logReporter });
                 defer testing.allocator.free(text);
                 if (text.len != 0) break;

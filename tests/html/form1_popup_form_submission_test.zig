@@ -20,6 +20,7 @@
 //! std.testing.allocator (a leak fails it; freed memory is poisoned).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const browser_mod = @import("browser");
@@ -51,8 +52,8 @@ fn evaluate(browser: *browser_mod.Browser, source: []const u8) ![]u8 {
 
 /// Turn the loop until `condition` is true; 5 s of turns at most.
 fn until(browser: *browser_mod.Browser, condition: []const u8) !void {
-    var waited: usize = 0;
-    while (waited < 5_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const result = try evaluate(browser, condition);
         defer testing.allocator.free(result);
         if (std.mem.eql(u8, result, "true")) return;

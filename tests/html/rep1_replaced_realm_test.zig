@@ -11,6 +11,7 @@
 //! popup form of the same case (rep1_popup_owner_test.zig).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -33,8 +34,8 @@ fn onFreshThread(comptime body: fn () anyerror!void) !void {
 }
 
 fn until(browser: *browser_mod.Browser, condition: []const u8) !void {
-    var waited: usize = 0;
-    while (waited < 5_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const page = browser.current_context orelse return error.NoPage;
         const result = try page.evaluateScriptToString(condition, testing.allocator);
         defer testing.allocator.free(result);

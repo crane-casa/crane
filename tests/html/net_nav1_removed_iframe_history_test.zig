@@ -11,6 +11,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const html = @import("html");
 const html_core = @import("html_core");
 const fetch = @import("fetch");
@@ -195,8 +196,8 @@ const HistorySite = struct {
 };
 
 fn runUntil(browser: *browser_mod.Browser, page: *browser_mod.Context, expr: []const u8) !void {
-    var waited: usize = 0;
-    while (waited < 5_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(expr)) {
         const value = try page.evaluateScriptToString(expr, testing.allocator);
         defer testing.allocator.free(value);
         if (std.mem.eql(u8, value, "true")) return;
@@ -222,8 +223,8 @@ test "Item 4: Browser history.length shrinks and history.back() skips removed na
     // Navigate top-level to /b via location.href so it pushes step 1 on top of /a.
     const go_b = try page.evaluateScriptToString("location.href = '/b'; 'ok'", testing.allocator);
     testing.allocator.free(go_b);
-    var waited_b: usize = 0;
-    while (waited_b < 5_000) : (waited_b += 10) {
+    const still_waiting: give_up.Deadline = .default();
+    while (still_waiting.on("String(document.title === 'B' && frames[0] && frames[0].document.title === 'F1')")) {
         page = browser.current_context orelse return error.NoContext;
         const ok_b = try page.evaluateScriptToString("String(document.title === 'B' && frames[0] && frames[0].document.title === 'F1')", testing.allocator);
         defer testing.allocator.free(ok_b);
@@ -244,8 +245,8 @@ test "Item 4: Browser history.length shrinks and history.back() skips removed na
 
     const back = try page.evaluateScriptToString("history.back(); 'ok'", testing.allocator);
     testing.allocator.free(back);
-    var waited: usize = 0;
-    while (waited < 5_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("document.title")) {
         page = browser.current_context orelse return error.NoContext;
         const title = try page.evaluateScriptToString("document.title", testing.allocator);
         defer testing.allocator.free(title);

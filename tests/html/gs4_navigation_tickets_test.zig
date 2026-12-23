@@ -78,8 +78,8 @@ fn inFlight(browser: *Browser) usize {
 }
 
 fn waitForRequests(browser: *Browser, server: *http.Server, path: []const u8, n: u32) !void {
-    var t: usize = 0;
-    while (t < 300 and server.count(path) < n) : (t += 1) _ = try browser.runEventLoopBlocking(10);
+    const waiting: give_up.Deadline = .default();
+    while (server.count(path) < n and waiting.on(path)) _ = try browser.runEventLoopBlocking(10);
     try testing.expect(server.count(path) >= n);
 }
 
@@ -172,8 +172,8 @@ const Side = struct {
         try openPage(browser, self.url, self.frames);
         var buffer: [160]u8 = undefined;
         try run(browser, try std.fmt.bufPrint(&buffer, "for (let i = 0; i < {d}; i++) document.getElementById('f' + i).src = '{s}';", .{ self.frames, self.path }));
-        var t: usize = 0;
-        while (t < 300 and inFlight(browser) < self.frames) : (t += 1) _ = try browser.runEventLoopBlocking(10);
+        const waiting: give_up.Deadline = .default();
+        while (inFlight(browser) < self.frames and waiting.on("the frames' fetches")) _ = try browser.runEventLoopBlocking(10);
         // Each Browser's list holds its own navigations in flight.
         try testing.expectEqual(self.frames, inFlight(browser));
         try self.shared.meet(1);

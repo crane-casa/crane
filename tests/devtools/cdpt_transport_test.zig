@@ -12,6 +12,7 @@ const std = @import("std");
 // Browser.getVersion's product: Crane and build.zig.zon's version, whole.
 const product = "Crane/" ++ @import("build_options").crane_version;
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const devtools = @import("devtools");
 const cdp = @import("cdp_client.zig");
@@ -281,8 +282,8 @@ test "Server.stop ends a pipe connection whose client keeps its descriptors open
     // The embedder stops the server while the client still holds its ends.
     var stop: StopInThread = .{};
     const thread = try std.Thread.spawn(.{}, StopInThread.run, .{ &stop, server });
-    var waited_ms: u32 = 0;
-    while (!stop.done.load(.acquire) and waited_ms < 5_000) : (waited_ms += 20) {
+    const waiting: give_up.Deadline = .default();
+    while (!stop.done.load(.acquire) and waiting.on("stop.done")) {
         @import("platform").sleepThread(20 * std.time.ns_per_ms);
     }
     const stopped_in_time = stop.done.load(.acquire);

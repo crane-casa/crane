@@ -197,8 +197,8 @@ test "an entry that went while the page was cached fires dispose after the resto
         " forward.ondispose = () => log.push('dispose');" ++
         " window.ready = true; })");
     testing.allocator.free(ran);
-    var turns: usize = 0;
-    while (turns < 300 and !(try isTrue(realm_a, "window.ready === true"))) : (turns += 1) try fixture.turn(10);
+    const waiting: give_up.Deadline = .default();
+    while (!(try isTrue(realm_a, "window.ready === true")) and waiting.on("window.ready === true")) try fixture.turn(10);
     try expectIn(realm_a, "location.hash + ' ' + navigation.entries().length", " 2");
 
     // A push from the entry before the fragment's clears it from the history.

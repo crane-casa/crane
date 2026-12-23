@@ -321,8 +321,8 @@ fn collectedDetachedTargetIsDropped() !void {
     // weak target without reading the freed element (a read would trip the
     // test allocator's checks), and it was never fetched.
     try f.run("TestUtils.gc(); const churn = []; for (let i = 0; i < 1000; i++) churn.push(document.createElement('i')); TestUtils.gc();");
-    var turns: usize = 0;
-    while (turns < 200 and dom.lazy_load_observer.hasTargets(try f.document())) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (dom.lazy_load_observer.hasTargets(try f.document()) and waiting.on("the observer to have no target")) {
         try f.run("document.body.append(document.createElement('b'))");
         _ = try f.browser.runEventLoopBlocking(10);
     }

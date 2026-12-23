@@ -528,9 +528,11 @@ test "an object element in a shadow tree that shows its content navigable is not
         \\1
     );
     made.release();
-    var turns: usize = 0;
-    while (turns < 1000 and try loadedFrames(bc, "/oc-frame.html") < 2) : (turns += 1) try fixture.turn(10);
-    try testing.expect(turns < 1000);
+    const loading: give_up.Deadline = .default();
+    while (try loadedFrames(bc, "/oc-frame.html") < 2) {
+        if (!loading.on("both frames to load")) return error.TimedOut;
+        try fixture.turn(10);
+    }
 
     // HTML 4.8.6: an embed element is potentially active only when it has no
     // ancestor object element that is not showing its fallback content - an

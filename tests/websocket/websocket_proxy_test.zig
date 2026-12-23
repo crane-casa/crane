@@ -84,8 +84,8 @@ test "a WebSocket handshake goes through its Browser's proxy" {
     const connection = try Connection.init(testing.allocator, "ws://inst5-proxied.invalid/echo");
     defer connection.deinit();
     connection.startConnect(.{ .network = &network }) catch {};
-    var turns: usize = 0;
-    while (turns < 500 and !connection.closed and connection.state == .CONNECTING) : (turns += 1) {
+    const connecting: give_up.Deadline = .default();
+    while (!connection.closed and connection.state == .CONNECTING and connecting.on("the connection")) {
         _ = connection.pollConnect() catch break;
         std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
     }

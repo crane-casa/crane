@@ -10,6 +10,7 @@
 //! checkpoint after every task that ran.
 
 const std = @import("std");
+const give_up = @import("give_up");
 const test_process = @import("test_process.zig");
 const clock = @import("clock");
 const v8 = @import("v8");
@@ -73,10 +74,10 @@ test "a WebAssembly.compile promise settles within the event loop's turns" {
     );
     ffi.v8_Value_Dispose(started);
 
-    // The compile runs on a background thread; give it up to five seconds of
-    // turns. A pumping loop settles it in the first few.
-    var turns: usize = 0;
-    while (turns < 500 and try settled(i) == 0) : (turns += 1) {
+    // The compile runs on a background thread. A pumping loop settles it in
+    // the first few turns.
+    const waiting: give_up.Deadline = .default();
+    while (try settled(i) == 0 and waiting.on("the compilation to settle")) {
         _ = loop.runOnceBlocking(0);
         clock.sleep(10 * std.time.ns_per_ms);
     }

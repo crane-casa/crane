@@ -8,6 +8,7 @@
 //! is one process.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -37,9 +38,9 @@ fn read(browser: *browser_mod.Browser, expression: []const u8) ![]u8 {
     return (try page(browser)).evaluateScriptToString(expression, testing.allocator);
 }
 
-fn until(browser: *browser_mod.Browser, condition: []const u8, report: []const u8, ms: usize) !void {
-    var waited: usize = 0;
-    while (waited < ms) : (waited += 10) {
+fn until(browser: *browser_mod.Browser, condition: []const u8, report: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const result = try read(browser, condition);
         defer testing.allocator.free(result);
         if (std.mem.eql(u8, result, "true")) return;
@@ -63,7 +64,7 @@ fn openPage() !*browser_mod.Browser {
     errdefer browser.deinit();
     try browser.navigate("about:blank", .window);
     try (try page(browser)).loadHTML("<!doctype html><title>str652</title><body>", .{ .base_url = "http://example.test/str652" });
-    try until(browser, "document.readyState === 'complete'", "document.readyState", 5_000);
+    try until(browser, "document.readyState === 'complete'", "document.readyState");
     return browser;
 }
 
@@ -98,7 +99,7 @@ fn frameRounds(browser: *browser_mod.Browser, comptime pipe: bool, rounds: usize
                 \\  source.pipeTo(new WritableStream({ write(v) { total += v; } })).then(() => { parent.done = total === 64 * 63 / 2; });
                 \\`);
             );
-            try until(browser, "done === true", "done", 5_000);
+            try until(browser, "done === true", "done");
         }
         try p.runScript("frame.remove(); globalThis.frame = null;");
         _ = try browser.runEventLoopBlocking(20);
@@ -160,7 +161,7 @@ fn frameAtScale() !void {
         \\  })();
         \\`);
     );
-    try until(browser, "done === true", "done", 120_000);
+    try until(browser, "done === true", "done");
     _ = try browser.runEventLoopBlocking(20);
     const live_with_frame = try counter("reaction_pool_live");
     const made = try counter("reaction_functions_made");

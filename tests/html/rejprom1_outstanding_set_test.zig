@@ -31,6 +31,7 @@
 //! is one process.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -71,9 +72,9 @@ fn read(browser: *browser_mod.Browser, expression: []const u8) ![]u8 {
 
 /// Run the event loop until `condition` reads "true", at most `ms`; on a
 /// timeout, print `report` as the page reads it.
-fn until(browser: *browser_mod.Browser, condition: []const u8, report: []const u8, ms: usize) !void {
-    var waited: usize = 0;
-    while (waited < ms) : (waited += 10) {
+fn until(browser: *browser_mod.Browser, condition: []const u8, report: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         const result = try read(browser, condition);
         defer testing.allocator.free(result);
         if (std.mem.eql(u8, result, "true")) return;
@@ -99,7 +100,7 @@ fn openPage() !*browser_mod.Browser {
     errdefer browser.deinit();
     try browser.navigate("about:blank", .window);
     try (try page(browser)).loadHTML("<!doctype html><title>rejprom1</title><body>", .{ .base_url = "http://example.test/rejprom1" });
-    try until(browser, "document.readyState === 'complete'", "document.readyState", 5_000);
+    try until(browser, "document.readyState === 'complete'", "document.readyState");
     return browser;
 }
 
@@ -124,7 +125,7 @@ fn reportedPromisesCollected(comptime handled: bool) !void {
         "(() => { for (let i = 0; i < 200; i++) { const q = Promise.reject({ tag: 'weak', i }); q.catch(() => {}); registry.register(q, i); } })();"
     else
         "(() => { for (let i = 0; i < 200; i++) registry.register(Promise.reject({ tag: 'weak', i }), i); })();");
-    if (!handled) try until(browser, "seen === 200", "seen", 5_000);
+    if (!handled) try until(browser, "seen === 200", "seen");
     // Each unhandled one is in its global's outstanding set now.
     for (0..10) |_| {
         try collect(browser);
@@ -132,7 +133,7 @@ fn reportedPromisesCollected(comptime handled: bool) !void {
         defer testing.allocator.free(done);
         if (std.mem.eql(u8, done, "true")) break;
     }
-    try until(browser, "collected === 200", "'collected ' + collected + ' of 200, seen ' + seen", 1_000);
+    try until(browser, "collected === 200", "'collected ' + collected + ' of 200, seen ' + seen");
 }
 
 test "reported unhandled rejections that nothing else holds are collected: the outstanding set holds no promise" {
@@ -180,7 +181,7 @@ fn frameRounds(browser: *browser_mod.Browser, comptime mode: FrameMode, rounds: 
             .none => {},
             .reported_with_frame_reason => {
                 try p.runScript("(() => { const r = frame.contentWindow.eval('const e = new Error(\"frame reason\"); e.crossRealmTag = 1; e'); Promise.reject(r); })();");
-                try until(browser, "seen === 1", "seen", 5_000);
+                try until(browser, "seen === 1", "seen");
             },
         }
         try p.runScript("frame.remove(); globalThis.frame = null; removeEventListener('unhandledrejection', onReport); globalThis.onReport = null;");
@@ -245,7 +246,7 @@ test "rejections reported and kept by script, collections, then all handled: rej
                 \\for (let i = 0; i < {d}; i++) {{ const q = Promise.reject({{ i }}); kept.push(q); index.set(q, i); }}
             , .{cap_count}));
             var cond: [64]u8 = undefined;
-            try until(browser, try std.fmt.bufPrint(&cond, "unh === {d}", .{cap_count}), "unh", 10_000);
+            try until(browser, try std.fmt.bufPrint(&cond, "unh === {d}", .{cap_count}), "unh");
             // Each reason is reachable only through its promise now: the
             // set's hold of it must not be what keeps it.
             try collect(browser);
@@ -254,7 +255,7 @@ test "rejections reported and kept by script, collections, then all handled: rej
             const sync = try read(browser, "rh");
             defer testing.allocator.free(sync);
             try testing.expectEqualStrings("0", sync);
-            try until(browser, try std.fmt.bufPrint(&cond, "rh >= {d}", .{expected_rejectionhandled}), "'rejectionhandled ' + rh", 10_000);
+            try until(browser, try std.fmt.bufPrint(&cond, "rh >= {d}", .{expected_rejectionhandled}), "'rejectionhandled ' + rh");
             // And no more than that.
             _ = try browser.runEventLoopBlocking(50);
             const final = try read(browser, "rh + ' ' + wrong");
@@ -374,7 +375,7 @@ test "unhandledrejection and rejectionhandled come in the order and tasks HTML g
                 \\  globalThis.failures = fail.join(' | ') || 'none';
                 \\})();
             );
-            try until(browser, "failures !== null", "failures", 10_000);
+            try until(browser, "failures !== null", "failures");
             const failures = try read(browser, "failures");
             defer testing.allocator.free(failures);
             try testing.expectEqualStrings("none", failures);

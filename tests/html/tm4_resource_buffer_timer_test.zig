@@ -211,8 +211,8 @@ const CacheTrial = struct {
         const host_context = dom.browser_state.browsingContextOf(host_window);
         const navigables = dom.browser_state.navigablesOf(host_realm) orelse return error.NoNavigables;
         var popup: ?*html.BrowsingContext = null;
-        var turns: usize = 0;
-        while (turns < 500 and popup == null) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (popup == null and waiting.on("the popup")) {
             _ = try browser.runEventLoopBlocking(10);
             for (navigables.contexts()) |candidate| {
                 if (candidate.parent == null and !candidate.orphaned and !candidate.is_closed and

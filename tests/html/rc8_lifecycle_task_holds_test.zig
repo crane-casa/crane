@@ -41,8 +41,8 @@ fn lifecycleTaskCountsItsDocument() !void {
     const queued = dom.refcount.count(doc);
     if (queued < 2) std.debug.print("queued lifecycle tasks: count {d}, expected 2 or more\n", .{queued});
     try testing.expect(queued >= 2);
-    var turns: usize = 0;
-    while (turns < 100 and dom.refcount.count(doc) != 1) : (turns += 1) _ = try page.browser.runEventLoopBlocking(10);
+    const waiting: give_up.Deadline = .default();
+    while (dom.refcount.count(doc) != 1 and waiting.on("the document to be let go")) _ = try page.browser.runEventLoopBlocking(10);
     try expectCount(1, doc, "its lifecycle tasks ran: each let go");
 }
 
