@@ -1050,6 +1050,7 @@ pub const Features = struct {
     /// Whether the change `of` may be of something that a rule's subject compound names (`own`): the attribute's name, or a
     /// class or an ID that the element had and has no more, or has now.
     fn mayNameOwn(self: *const Features, of: *const AttributeChange, which: Modelled) bool {
+        TextQuestions.count(of.scope);
         if (self.own.mayHave(.attribute, of.record.local_name)) return true;
         switch (which) {
             .class => {
@@ -1057,11 +1058,15 @@ pub const Features = struct {
                 var alone_after: [1]ValueId = undefined;
                 const before = of.classesOf(of.old, &alone_before) orelse return true;
                 const after = of.classesOf(of.new, &alone_after) orelse return true;
-                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null and self.own.mayHave(.class, of.textOf(class).?)) return true;
-                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null and self.own.mayHave(.class, of.textOf(class).?)) return true;
+                for ([_][]const ValueId{ after, before }, [_][]const ValueId{ before, after }) |classes, others| for (classes) |class| {
+                    if (std.mem.indexOfScalar(ValueId, others, class) != null) continue;
+                    TextQuestions.count(of.scope);
+                    if (self.own.mayHave(.class, of.textOf(class).?)) return true;
+                };
             },
             .id => for ([_]ValueId{ of.old, of.new }) |value| {
                 if (value == ValueId.none or value == .empty) continue;
+                TextQuestions.count(of.scope);
                 if (self.own.mayHave(.id, of.textOf(value).?)) return true;
             },
             .style => return true,
