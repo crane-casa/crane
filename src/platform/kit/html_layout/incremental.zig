@@ -52,8 +52,8 @@ const Allocator = std.mem.Allocator;
 pub const Error = Allocator.Error || error{Whole};
 
 /// Lay out again what `doc`'s reports reach; `rechecks` counts how the
-/// reported styles were checked.
-pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks) Error!void {
+/// reported styles were checked; `verify_numbers`: box_tree.ReadStyles.verify.
+pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platform.LayoutSource, document: LayoutNode, rechecks: *root_mod.Rechecks, verify_numbers: bool) Error!void {
     const scratch = doc.scratch.allocator();
     const reader: source_mod.Reader = .{ .source = src, .scratch = scratch };
     // The viewport and the mode are the document part of the revision,
@@ -68,7 +68,11 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
         .ctx = .{ .tree = &doc.tree, .reader = reader, .allocator = allocator, .scratch = &doc.contexts, .viewport = doc.frame.viewport, .quirks = doc.frame.quirks },
         .document = document,
         .rechecks = rechecks,
+        .read = .{ .verify = verify_numbers },
     };
+    pass.builder.read = &pass.read;
+    pass.builder.seen = &pass.checked;
+    defer pass.read.deinit(&doc.tree, allocator);
     // The reports, in order; reading a style again may report more (a
     // resolution whose values its children inherit moved: `.inherited`),
     // read in the same pass - or one more than are kept (`allKept`).
@@ -79,6 +83,7 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
         try pass.process(report, i);
         try pass.allKept();
     }
+    reader.boxesMade(document);
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);
     try pass.layOutRoots();
@@ -99,8 +104,10 @@ const Pass = struct {
     /// The boxes to lay out again (each `needs_layout`).
     roots: std.ArrayList(Index) = .empty,
     /// The elements and pseudo-element boxes whose style this pass read
-    /// again: once each.
+    /// again, for a report or for the level they are in: once each.
     checked: std.AutoHashMapUnmanaged(u64, void) = .empty,
+    /// The styles it read, until it ends.
+    read: box_tree.ReadStyles = .{},
     paint_order_stale: bool = false,
     /// For each report there was when the pass began: whether it is an
     /// insertion or removal read one child at a time (`planChildChanges`).
@@ -413,15 +420,16 @@ const Pass = struct {
             // Text 3 4.1.1; box_tree.wrapInlineRuns drops the run).
             if (level_block and !level_inline and collapsible(parent_box.style, data)) return;
         } else {
-            var value: LayoutStyle = undefined;
-            if (!reader.style(child, &value)) return;
-            switch (value.display.box) {
+            const style = (try self.builder.styleOf(child)) orelse return;
+            // Its box takes it.
+            try self.keepFor(child, style);
+            switch (style.display.box) {
                 .none => return,
                 // Its children are this level's.
                 .contents => return self.regenerateLevel(p, true),
                 else => {},
             }
-            const box_kind, const out_of_flow = box_tree.Builder.kindOf(&value, .no, false);
+            const box_kind, const out_of_flow = box_tree.Builder.kindOf(style, .no, false);
             in_flow = out_of_flow == .no;
             block_level = box_kind == .block;
         }
@@ -453,16 +461,13 @@ const Pass = struct {
             }
             // A display: contents element's children have boxes in this
             // level: after the last of them.
-            if (reader.kind(sibling) == .element) {
-                var value: LayoutStyle = undefined;
-                if (reader.style(sibling, &value) and value.display.box == .contents) return self.regenerateLevel(p, true);
-            }
+            if (reader.kind(sibling) == .element and try self.displayOf(sibling) == .contents) return self.regenerateLevel(p, true);
         }
         self.paint_order_stale = true;
         const last = tree.get(p).last_child;
         var builder = self.builder;
         builder.begin(p);
-        builder.reusable = null;
+        builder.offered = null;
         try builder.childOf(p, child, tree.get(p).style);
         const made = tree.get(p).last_child;
         if (made == last) return;
@@ -646,15 +651,20 @@ const Pass = struct {
             return false;
         }
         self.rechecks.full += 1;
-        var value: LayoutStyle = undefined;
         // No style now: out of the flat tree, or under display: none.
-        if (!self.reader.style(node, &value)) return true;
-        if (index == tree.root) value = box_tree.Builder.rootStyle(&value);
-        const old = tree.get(index).style;
-        if (!style_mod.sameStyle(old, &value)) {
-            if (structural(tree.get(index), old, &value)) return true;
-            try self.restyle(index, &value);
-        }
+        const read = (try self.builder.styleOf(node)) orelse return true;
+        const new = if (index == tree.root) root: {
+            defer tree.styles.release(self.allocator, read);
+            const blockified = box_tree.Builder.rootStyle(read);
+            break :root try tree.styles.intern(self.allocator, &blockified);
+        } else read;
+        // Equal values are one kept style (box_tree.StyleStore).
+        if (new == tree.get(index).style) {
+            tree.styles.release(self.allocator, new);
+        } else if (structural(tree.get(index), tree.get(index).style, new)) {
+            try self.keepFor(node, new);
+            return true;
+        } else try self.restyle(index, new);
         if (tree.get(index).node_kind != .element) return self.recheckGeneratedText(index);
         try self.recheckPseudos(index);
         return false;
@@ -880,9 +890,10 @@ const Pass = struct {
                     return self.regenerateOnce(ancestor);
                 },
                 .element => {
-                    var value: LayoutStyle = undefined;
-                    if (!self.reader.style(link, &value)) return;
-                    switch (value.display.box) {
+                    const style = (try self.builder.styleOf(link)) orelse return;
+                    // A box it makes now takes it.
+                    try self.keepFor(link, style);
+                    switch (style.display.box) {
                         .none => {
                             // None now, display: contents before: its
                             // children's boxes go. They are in the level it
@@ -941,9 +952,7 @@ const Pass = struct {
     fn producesBoxes(self: *Pass, node: LayoutNode) Error!bool {
         var at = node;
         while (true) {
-            if (self.reader.kind(at) != .element) return false;
-            var value: LayoutStyle = undefined;
-            if (!self.reader.style(at, &value) or value.display.box != .contents) return false;
+            if (self.reader.kind(at) != .element or try self.displayOf(at) != .contents) return false;
             const up = self.reader.parent(at);
             if (up.id == 0 or up.id == self.document.id) return false;
             if (self.tree.of(up)) |boxed| return self.tree.get(boxed).node_kind == .element and self.tree.get(boxed).replaced == .no;
@@ -954,6 +963,21 @@ const Pass = struct {
     // ------------------------------------------------------------------
     // Style
     // ------------------------------------------------------------------
+
+    /// `style`, `node`'s, and the caller's reference on it, for the box that
+    /// the pass makes of `node` next (box_tree.ReadStyles.waiting).
+    fn keepFor(self: *Pass, node: LayoutNode, style: *const LayoutStyle) Error!void {
+        errdefer self.tree.styles.release(self.allocator, style);
+        if (try self.read.waiting.fetchPut(self.scratch, node.id, style)) |was| self.tree.styles.release(self.allocator, was.value);
+    }
+
+    /// What `node`'s display makes: a box, none, or its children's; null where
+    /// it has no style.
+    fn displayOf(self: *Pass, node: LayoutNode) Error!?platform.LayoutDisplay.Box {
+        const style = (try self.builder.styleOf(node)) orelse return null;
+        defer self.tree.styles.release(self.allocator, style);
+        return style.display.box;
+    }
 
     /// Whether a style change changes what box the element makes, or its
     /// level's anonymous boxes: generated again, not laid out again.
@@ -969,14 +993,13 @@ const Pass = struct {
         return false;
     }
 
-    /// The element box `index` takes `value` as its style: its text and
-    /// anonymous children with it (theirs is its, or made from its), and it
-    /// lays out again - its block children too, which read their parent's
-    /// direction and display.
-    fn restyle(self: *Pass, index: Index, value: *const LayoutStyle) Error!void {
+    /// The element box `index` takes the kept style `new`, and the caller's
+    /// reference on it: its text and anonymous children with it (theirs is its,
+    /// or made from its), and it lays out again - its block children too, which
+    /// read their parent's direction and display.
+    fn restyle(self: *Pass, index: Index, new: *const LayoutStyle) Error!void {
         const tree = self.tree;
         const old = tree.get(index).style;
-        const new = try tree.styles.intern(self.allocator, value);
         tree.get(index).style = new;
         try self.restyleLevel(index, old, new);
         if (old.z_index != new.z_index or old.z_index_auto != new.z_index_auto) self.paint_order_stale = true;
@@ -1177,32 +1200,38 @@ const Pass = struct {
             }
         }
         // Element boxes linked again where they are wanted, with their old
-        // parents (a box whose parent changes lays out again).
-        var reusable: std.AutoHashMapUnmanaged(u64, Index) = .empty;
-        var parents: std.AutoArrayHashMapUnmanaged(Index, Index) = .empty;
+        // parents (a box whose parent changes lays out again); the others go.
+        var offered: box_tree.Offered = .{ .level = index };
+        var dropped: std.ArrayList(Index) = .empty;
         const can_reuse = reuse and box.node_kind == .element and !style.base_select;
         for (old.items) |child| {
             const c = tree.get(child);
-            // A box whose node has a newer one (`stale`) is never linked
-            // again: the newer box was generated from the source as it is
-            // now, and linking the old one would leave the map on the newer
-            // box, freed with the subtree it is in (GitHub #606). The source
-            // can ask for it: a node moved out of a display: contents child
-            // of this level into an element this level makes again keeps its
-            // last box here, while a report read earlier gave it a new one in
-            // that element - and the builder offers this level's boxes to
-            // the new element's children too.
-            if (self.stale(child)) continue;
-            // Nor one that is another box now.
-            if (self.remade.take(c.node)) continue;
-            if (!can_reuse or c.node_kind != .element) continue;
-            // Nor one whose node is in no flat tree now: no level lists it.
-            // A question to the source for every child, so asked only where
-            // one can have left (one row hidden among a thousand paid a fifth
-            // more for it).
-            if (self.lists_moved and self.reader.parent(c.node).id == 0) continue;
-            try reusable.put(self.scratch, c.node.id, child);
-            try parents.put(self.scratch, child, c.parent);
+            const kept = kept: {
+                // A box whose node has a newer one (`stale`) is never linked
+                // again: the newer box was generated from the source as it is
+                // now, and linking the old one would leave the map on the newer
+                // box, freed with the subtree it is in (GitHub #606). The source
+                // can ask for it: a node moved out of a display: contents child
+                // of this level into an element this level makes again keeps its
+                // last box here, while a report read earlier gave it a new one in
+                // that element - and the builder offers this level's boxes to
+                // the new element's children too. A node is in a second level
+                // only where it moved from one to the other.
+                if (self.lists_moved) {
+                    if (self.stale(child)) break :kept false;
+                } else if (builtin.mode == .debug and self.stale(child)) std.debug.panic("html_layout: a node is in two levels, and no child list changed", .{});
+                // Nor one that is another box now.
+                if (self.remade.take(c.node)) break :kept false;
+                if (!can_reuse or c.node_kind != .element) break :kept false;
+                // Nor one whose node is in no flat tree now: no level lists it.
+                // A question to the source for every child, so asked only where
+                // one can have left (one row hidden among a thousand paid a fifth
+                // more for it).
+                break :kept !(self.lists_moved and self.reader.parent(c.node).id == 0);
+            };
+            if (kept) {
+                try offered.entries.append(self.scratch, .{ .node = c.node.id, .box = child, .parent = c.parent });
+            } else try dropped.append(self.scratch, child);
         }
         for (wrappers.items) |wrapper| {
             tree.get(wrapper).first_child = none;
@@ -1217,11 +1246,11 @@ const Pass = struct {
         // ones at once, in a box list that never shrinks (GitHub #821) - 1.4
         // MB for good in a page of 1,000 rows. A whole layout clears first
         // too.
-        for (old.items) |child| if (!parents.contains(child)) tree.freeSubtree(allocator, child);
+        for (dropped.items) |child| tree.freeSubtree(allocator, child);
         // The new level.
         var builder = self.builder;
         builder.begin(index);
-        builder.reusable = if (can_reuse) &reusable else null;
+        builder.offered = if (can_reuse) &offered else null;
         if (box.node_kind == .element) {
             if (style.content_visibility_hidden) {
                 // No children.
@@ -1241,28 +1270,20 @@ const Pass = struct {
         }
         // The boxes offered and not linked again - their nodes have another
         // place now - freed with their subtrees.
-        for (parents.keys()) |child| {
-            if (reusable.contains(tree.get(child).node.id)) tree.freeSubtree(allocator, child);
-        }
+        for (offered.entries.items) |entry| if (!entry.linked) tree.freeSubtree(allocator, entry.box);
         // The new boxes' own levels first, then this one's.
-        {
+        if (can_reuse) {
+            for (offered.made.items) |child| try builder.fixup(child);
+        } else {
             var it = tree.children(index);
-            while (it.next()) |child| {
-                if (parents.contains(child)) continue;
-                try builder.fixup(child);
-            }
+            while (it.next()) |child| try builder.fixup(child);
         }
         const moved = try builder.fixupLevel(index);
         try self.generated.put(self.scratch, node.id, {});
         // A linked box in another parent (a new anonymous block, or none
         // now) reads another parent: laid out again.
-        var parent_it = parents.iterator();
-        while (parent_it.next()) |entry| {
-            const child = tree.get(entry.key_ptr.*);
-            // Not linked again, and freed: marked, it would be laid out as a
-            // box with no parent, which is the whole document's to do.
-            if (child.flags.free) continue;
-            if (child.parent != entry.value_ptr.*) child.flags.needs_layout = true;
+        for (offered.entries.items) |entry| {
+            if (entry.linked and tree.get(entry.box).parent != entry.parent) tree.get(entry.box).flags.needs_layout = true;
         }
         try self.markLayout(index);
         if (moved) {

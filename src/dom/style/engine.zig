@@ -3051,6 +3051,10 @@ pub const TreeStyleReader = struct {
     /// next, whatever the number. A probe an element was 300 instructions
     /// (GitHub #598).
     in_update: bool = false,
+    /// Where the reads are a layout pass's (dom.layout_source): the style
+    /// recalculation that the first one to resolve a style begins, one for all
+    /// of them, which the pass ends (GitHub #847).
+    recalculation: ?*?script_timing.StyleWork = null,
     /// The reads that found the prepared inputs moved and prepared again
     /// (`readerInputs`; GitHub #597): never expected, since no script runs
     /// while a reader is open. A test reads it.
@@ -3884,9 +3888,10 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // is known.
             const serial_before: u32 = if (state.cached) |c| c.serial else 0;
             const subtree_marked = state.walk.subtree;
-            if (forced == null and !(if (reader) |r| r.in_update else false)) {
-                forced = script_timing.beginForcedStyleRecalculation(document);
-                if (builtin.mode == .debug) if (engine.rare) |rare| if (forced != null) {
+            const begun: *?script_timing.StyleWork = (if (reader) |r| r.recalculation else null) orelse &forced;
+            if (begun.* == null and !(if (reader) |r| r.in_update else false)) {
+                begun.* = script_timing.beginForcedStyleRecalculation(document);
+                if (builtin.mode == .debug) if (engine.rare) |rare| if (begun.* != null) {
                     rare.forced_recalculations += 1;
                 };
             }
@@ -3987,7 +3992,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // (Walk.resolved). A kept one is, so they stand.
             if (subtree_marked and state.cached.?.serial != serial_before) state.walk.resolved = true;
             if (layout_same) state.layout.own = layout_was.own;
-            if (reaches_layout) @import("../layout_source.zig").changed(e, .inherited);
+            if (reaches_layout) @import("../layout_source.zig").inheritedChanged(e, entry.node, res.generated);
         }
         const cached = &state.cached.?;
         if (has_root and i == lineage.items.len - 1) {
@@ -5777,9 +5782,10 @@ pub fn generatedPseudosForLayout(element: *runtime.Instance) GeneratedPseudos {
 /// answering none, and dom.layout_source marks the pass as having run out
 /// (protocol 6.9 passRanOutOfMemory; GitHub #635, [ruling lazy635-21]). The
 /// answer is generatedPseudosForLayout's whenever every resolution succeeds.
-pub fn generatedPseudosForLayoutChecked(element: *runtime.Instance) Error!GeneratedPseudos {
+/// `style` is the element's, which the pass has read and holds (GitHub #847).
+pub fn generatedPseudosForLayoutChecked(element: *runtime.Instance, style: *const ComputedStyle) Error!GeneratedPseudos {
     var failed = false;
-    const pseudos = generatedPseudosWith(element, false, &failed);
+    const pseudos = generatedPseudosOf(element, style, false, &failed);
     if (failed) return error.OutOfMemory;
     return pseudos;
 }
@@ -5792,6 +5798,11 @@ fn generatedPseudosWith(element: *runtime.Instance, outside_markers: bool, faile
         if (failed) |flag| flag.* = true;
         return .{};
     }) orelse return .{};
+    return generatedPseudosOf(element, style, outside_markers, failed);
+}
+
+/// `generatedPseudosWith` of an element whose computed style is `style`.
+fn generatedPseudosOf(element: *runtime.Instance, style: *const ComputedStyle, outside_markers: bool, failed: ?*bool) GeneratedPseudos {
     const state = element_style.existingOf(element) orelse return .{};
     const cached = state.cached orelse return .{};
     if (!cached.rendered) return .{};

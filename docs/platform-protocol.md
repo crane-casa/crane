@@ -613,7 +613,8 @@ viewport, the host's emulated media and screen (GitHub #696)) - run no script an
 as it happens (`invalidateLayout`: every DOM tree version move with the node whose children, data or
 attributes moved it - an insertion or a removal names the parent and the child, as Blink's
 ContainerNode::ChildrenChanged and Gecko's ContentInserted / ContentRemoved do (GitHub #584); every
-element the style invalidation reaches; every resolution whose inherited values moved; dynamic states,
+element the style invalidation reaches; every resolution whose inherited values moved, of an element
+that has a child a layout keeps the style of; dynamic states,
 slot assignments, shadow attachment - src/dom/layout_source.zig `changed` and `childChanged`, GitHub
 #547), so a renderer lays out what the reports since its last layout reach, and the whole document
 only when `document` moved or `tree` moved with nothing reported. Reports are read lazily, at the next
@@ -642,7 +643,17 @@ style group by group - Blink decides the same at its style recalc (LayoutObject:
 ComputedStyle::VisualInvalidationDiff), Gecko (ComputedStyle::CalcStyleDifference) and WebKit
 (RenderElement::setStyle, Style::difference) - so a change resolved to values no box reads (a colour)
 costs the layout one question and no read; anything the source cannot tell answers true, and a renderer
-reads in full when it is null. **A renderer may keep a document's layout current between reads**
+reads in full when it is null. What `style` answers is large, and most elements of a page look like
+another one, so the source's optional `styleNumber(node)` answers a number of the open pass for it
+(GitHub #847): two nodes with one number have the same values, and a renderer that kept the first one's
+neither reads nor compares the second's. Crane gives two elements one number when the groups of values
+a layout reads are the same objects in both computed styles - what its matched-properties cache makes
+of two elements that the same declarations match - and HTML's state beside them is equal; Blink's and
+Gecko's boxes hold their element's ComputedStyle itself, and WebKit's a RenderStyle whose groups are
+shared, which a renderer behind this protocol cannot. The optional `boxesMade(document)` tells the
+source that the pass has made its boxes and goes on to place them: what came before is the style
+recalculation Crane counts for the script that waits (Long Animation Frames 3.2.3), one a pass.
+**A renderer may keep a document's layout current between reads**
 (GitHub #585): the source's optional `pulledInputs(document)` is one number over the inputs of
 `document` that no report names - the style engine's generation, its sheets' and slots' versions, the
 viewport's size, the host's emulated media and screen - and its move moves `document` too. A layout
