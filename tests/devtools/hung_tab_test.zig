@@ -888,6 +888,7 @@ test "hung tab 17: a terminateExecution covers the promise jobs that the script 
 
     // The stop is over with that task: a later one runs as long as it likes,
     // past the bound that a checkpoint has.
+    // wall-clock: lower bound: the job has to last longer than that bound, a second, and load only lengthens it
     const later = try fx.sendOnly("Runtime.evaluate", "{\"expression\":\"new Promise(done => setTimeout(() => Promise.resolve().then(() => { const until = performance.now() + 1500; while (performance.now() < until) {} done('ran'); }), 0))\",\"awaitPromise\":true}", fx.page_session);
     const ran = try expectAnswer(&fx, later, "a job of a later task");
     defer ran.deinit();
