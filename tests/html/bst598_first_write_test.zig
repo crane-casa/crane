@@ -133,6 +133,9 @@ fn everyReader(page: Page) !void {
         .{ "new XMLSerializer().serializeToString(made(red))", "<p xmlns=\"http://www.w3.org/1999/xhtml\" style=\"color: red;\"></p>" },
         .{ "made(red).cloneNode().outerHTML", "<p style=\"color: red;\"></p>" },
         .{ "document.importNode(made(red), true).getAttribute('style')", "color: red;" },
+        // In a tree that is copied: its element's list becomes the copy's too, and each has a text of its own after.
+        .{ "main.textContent = ''; const e = made(red); const c = main.cloneNode(true); e.style.color = 'blue'; c.firstChild.style.left = '1px'; c.innerHTML + main.innerHTML", "<p style=\"color: red; left: 1px;\"></p><p style=\"color: blue;\"></p>" },
+        .{ "main.textContent = ''; const e = made(red); const c = document.implementation.createHTMLDocument('').importNode(main, true); e.style.color = ''; c.innerHTML", "<p style=\"color: red;\"></p>" },
         .{ "document.implementation.createHTMLDocument('').adoptNode(made(red)).getAttribute('style')", "color: red;" },
         .{ "made(red).isEqualNode(made(red)) + ' ' + made(red).isEqualNode(made((s) => { s.color = 'blue'; }))", "true false" },
         .{ "made(red).matches('[style=\"color: red;\"]') + ' ' + made(red).matches('[style*=blue]') + ' ' + made(red).matches('[style]')", "true false true" },
@@ -269,6 +272,23 @@ test "bst598 first write: a style sheet that names the attribute sees each write
         // One written before it is in the document.
         .{ "const n = document.createElement('p'); n.style.color = 'blue'; main.append(n); weight(n)", "rgb(0, 0, 255) 700 italic" },
     }) |row| try page.expectText(row[0], row[1]);
+}
+
+test "bst598 first write: elements that differ in a text nobody made are matched each by its own" {
+    const page = try Page.open(testing.allocator, markup);
+    defer page.close();
+    // Rows alike but for what script wrote in their style attributes, resolved in one pass, where the rules that matched
+    // one element are another's of the same path (dom.style.match_sharing): a rule names the attribute of the row, and
+    // one of the row before.
+    try page.run(
+        \\document.head.appendChild(document.createElement('style')).textContent =
+        \\  'p b { color: rgb(1, 2, 3) } p i { margin: 1px } [style*="left: 7px"] > b { font-weight: 200 } [style*="left: 7px"] + p i { text-indent: 3px } [style="left: 9px;"] { text-indent: 5px }';
+        \\globalThis.rows = Array.from({ length: 200 }, () => { const p = document.createElement('p'); p.innerHTML = '<b>x</b><i>y</i>'; main.append(p); return p; });
+        \\globalThis.read = () => rows.map((p, n) => [getComputedStyle(p.firstChild).fontWeight, getComputedStyle(p.lastChild).textIndent].join(' ')).reduce((all, one, n) => (one === '700 0px' ? all : [...all, n + ': ' + one]), []).join(', ');
+    );
+    try page.expectText("read()", "");
+    try page.expectText("rows.forEach((p, n) => { p.style.left = (n % 100) + 'px'; }); read()", "7: 200 0px, 8: 700 3px, 9: 700 5px, 107: 200 0px, 108: 700 3px, 109: 700 5px");
+    try page.expectText("rows.forEach((p, n) => { p.style.left = (n % 100 + 1) + 'px'; }); read()", "6: 200 0px, 7: 700 3px, 8: 700 5px, 106: 200 0px, 107: 700 3px, 108: 700 5px");
 }
 
 test "bst598 first write: a style that is resolved, a layout, and every read that asks for names alone leave the text to its first reader" {
