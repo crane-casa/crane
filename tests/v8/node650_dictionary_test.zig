@@ -56,6 +56,9 @@ const dictionaries = struct {
     /// new PromiseRejectionEvent(type, eventInitDict)'s: `required
     /// Promise<any> promise`.
     const PromiseRejectionEventInit = @typeInfo(@TypeOf(interfaces.PromiseRejectionEvent.call_constructor)).@"fn".param_types[2].?;
+    /// host.attachShadow(init)'s: `required ShadowRootMode mode`, another
+    /// enumeration, booleans and an interface.
+    const ShadowRootInit = @typeInfo(@TypeOf(interfaces.Element.call_attachShadow)).@"fn".param_types[1].?;
 };
 
 const Env = struct {
@@ -591,6 +594,67 @@ test "node650: a dictionary argument is read from the call: undefined is not pas
             return err;
         };
     }
+}
+
+/// What `takesPlain` made of its call: null, or the members of what it was given.
+var plain: ?struct { closed: bool, manual: ?bool, focus: ?bool, clonable: ?bool } = null;
+
+/// A native function whose argument 0 is a ShadowRootInit, for a caller that asks another way when it is told nothing.
+fn takesPlain(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
+    var reads: conversions.PlainReads(dictionaries.ShadowRootInit) = undefined;
+    const init = conversions.plainDictionaryArgument(dictionaries.ShadowRootInit, info, 0, &reads) orelse {
+        plain = null;
+        return;
+    };
+    plain = .{
+        .closed = init.mode == ._closed_,
+        .manual = if (init.slotAssignment) |given| given == ._manual_ else null,
+        .focus = init.delegatesFocus,
+        .clonable = init.clonable,
+    };
+}
+
+test "node650: a plain options object is read from the call with its enumerations, and what may be refused is told nothing of" {
+    defer test_agent.close();
+    _ = try env();
+    try install("takesPlain", takesPlain);
+    const Plain = @TypeOf(plain);
+    inline for (.{
+        .{ "({ mode: 'open' })", Plain{ .closed = false, .manual = null, .focus = null, .clonable = null } },
+        .{ "({ mode: 'closed', delegatesFocus: 1 })", Plain{ .closed = true, .manual = null, .focus = true, .clonable = null } },
+        .{ "({ slotAssignment: 'manual', clonable: false, mode: 'open' })", Plain{ .closed = false, .manual = true, .focus = null, .clonable = false } },
+        .{ "({ mode: JSON.parse('\"closed\"'), slotAssignment: 'named', serializable: '' })", Plain{ .closed = true, .manual = false, .focus = null, .clonable = null } },
+        .{ "({ mode: 'open', slotAssignment: undefined, customElementRegistry: undefined, else: 5 })", Plain{ .closed = false, .manual = null, .focus = null, .clonable = null } },
+        // The general conversion's: it throws, or takes an interface.
+        .{ "({})", null },
+        .{ "({ mode: undefined })", null },
+        .{ "({ mode: null })", null },
+        .{ "({ mode: 'Open' })", null },
+        .{ "({ mode: 'opened' })", null },
+        .{ "({ mode: '' })", null },
+        .{ "({ mode: 'open\u2028' })", null },
+        .{ "({ mode: 1 })", null },
+        .{ "({ mode: true })", null },
+        .{ "({ mode: { toString() { globalThis.ran = true; return 'open'; } } })", null },
+        .{ "({ get mode() { globalThis.ran = true; return 'open'; } })", null },
+        .{ "({ mode: 'open', slotAssignment: 'none' })", null },
+        .{ "({ mode: 'open', slotAssignment: null })", null },
+        .{ "({ mode: 'open', customElementRegistry: null })", null },
+        .{ "({ mode: 'open', customElementRegistry: {} })", null },
+        .{ "undefined", null },
+        .{ "null", null },
+        .{ "'open'", null },
+    }) |case| {
+        // A type of so few members learns an object's shape at its second sight.
+        ffi.v8_Value_Dispose(try eval("(() => { const make = () => (" ++ case[0] ++ "); for (let i = 0; i < 4; i++) takesPlain(make()); })()"));
+        testing.expectEqual(@as(Plain, case[1]), plain) catch |err| {
+            std.debug.print("{s}\n", .{case[0]});
+            return err;
+        };
+    }
+    const ran = try evalString("String(globalThis.ran)");
+    defer testing.allocator.free(ran);
+    try testing.expectEqualStrings("undefined", ran);
 }
 
 test "node650: the bridge's dictionary structs are the binding's" {
