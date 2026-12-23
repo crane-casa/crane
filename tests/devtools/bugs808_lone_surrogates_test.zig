@@ -1,5 +1,5 @@
 //! A message with a lone surrogate's escape is a message like another (GitHub #729): Chrome 159 takes it, gives the DOM that code unit,
-//! and V8 too. (Its answers have the escapes back: src/devtools/json_rpc.zig.)
+//! and V8 too; and what it answers has the escape again.
 const std = @import("std");
 const testing = std.testing;
 const cdp = @import("cdp_client.zig");
@@ -28,6 +28,8 @@ test "a lone surrogate in a command reaches the DOM and the script as it is" {
     const body = try rec.result(try rec.send("DOM.querySelector", try std.fmt.allocPrint(arena, "{{\"nodeId\":{d},\"selector\":\"#b\"}}", .{root}), session));
     const node = (cdp.at(body, "nodeId") orelse return error.NoNode).integer;
     _ = try rec.result(try rec.send("DOM.setAttributeValue", try std.fmt.allocPrint(arena, "{{\"nodeId\":{d},\"name\":\"title\",\"value\":\"a\\udc00\\ud83d\\ude00\\ud800b\\ufffd\"}}", .{node}), session));
+    const attributes = try rec.result(try rec.send("DOM.getAttributes", try std.fmt.allocPrint(arena, "{{\"nodeId\":{d}}}", .{node}), session));
+    try testing.expectEqualStrings("a\xED\xB0\x80\u{1F600}\xED\xA0\x80b\u{FFFD}", (cdp.at(attributes, "attributes") orelse return error.NoValue).array.items[3].string);
     try expectValue(rec, session, "{\"expression\":\"[...b.title].map(c => c.codePointAt(0).toString(16)).join()\"}", "61,dc00,1f600,d800,62,fffd");
 }
 

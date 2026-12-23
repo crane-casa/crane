@@ -2510,7 +2510,8 @@ pub fn getBoxModel(session: *PageSession, params: D.getBoxModel.Params, reply: R
     var padding = box;
     var content = box;
     var margin = box;
-    const used = layout_reads.usedBox(node, .none);
+    // A text's box has none of these: they are its element's.
+    const used = if ((interfaces.Node.get_nodeType(node) catch 0) == 1) layout_reads.usedBox(node, .none) else null;
     if (used) |u| {
         padding = expanded(box, inward(u.border));
         content = expanded(padding, inward(u.padding));

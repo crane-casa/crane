@@ -262,3 +262,29 @@ fn turned(tab: *Tab) !void {
 test "a turn of the mouse wheel scrolls the page, and one that the page cancels does not (GitHub #989)" {
     try onPage(turned);
 }
+
+fn pressedInFrames(tab: *Tab) !void {
+    // A button in a frame in a frame, borders, paddings and scrolled pages on the way.
+    _ = try tab.run("{s}", .{
+        \\const outer = f.contentDocument; outer.body.style.height = '900px';
+        \\outer.body.innerHTML = '<iframe id=g style="position:absolute;left:10px;top:60px;border:2px solid;padding:1px;width:80px;height:60px"></iframe>';
+        \\const inner = outer.getElementById('g').contentDocument; inner.body.style.margin = 0;
+        \\inner.body.innerHTML = '<button id=b style="position:absolute;left:5px;top:90px;width:30px;height:20px;padding:0;border:0"></button><div style="height:900px"></div>';
+        \\globalThis.button = inner.getElementById('b'); globalThis.clicked = [];
+        \\button.onclick = e => clicked.push(e.clientX + ' ' + e.clientY + ' ' + e.isTrusted);
+        \\scrollTo(0, 20); f.contentWindow.scrollTo(0, 30); inner.defaultView.scrollTo(0, 70); 1
+    });
+    // Across: 205, 10 and 3, 5. Down: 105 less 20, 60 less 30 and 3, 90 less 70.
+    try testing.expectEqualStrings("223 138 253 138 253 158 223 158", try tab.asked("DOM.getContentQuads", "button", &.{"quads"}));
+    const at = try tab.call("DOM.getNodeForLocation", "{{\"x\":{d},\"y\":{d}}}", .{ 238, 148 + 20 });
+    const named = try tab.call("DOM.describeNode", "{{\"backendNodeId\":{d}}}", .{(cdp.at(at, "backendNodeId") orelse return error.NoNode).integer});
+    try testing.expectEqualStrings("button", (cdp.at(named, "node.localName") orelse return error.NoName).string);
+    inline for (.{ "mousePressed", "mouseReleased" }) |kind| {
+        _ = try tab.call("Input.dispatchMouseEvent", "{{\"type\":\"" ++ kind ++ "\",\"x\":238,\"y\":148,\"button\":\"left\",\"clickCount\":1}}", .{});
+    }
+    try testing.expectEqualStrings("20 30 true", (cdp.at(try tab.run("clicked.join()", .{}), "result.value") orelse return error.NoValue).string);
+}
+
+test "a press at the middle of an element's quad reaches it in a frame in a frame, each of them scrolled (GitHub #994)" {
+    try onPage(pressedInFrames);
+}
