@@ -104,6 +104,15 @@ pub const Entry = struct {
     /// targetSelector (§3.8 step 7), OWNED by the timeline's allocator.
     selector: []const u8 = &.{},
 
+    /// §3.8 steps 5-7. "Assert: target is a Node" - every considered type
+    /// targets one. One that does not (a script's dispatch cannot reach
+    /// here: untrusted) has no eventTarget and no selector.
+    fn setTarget(self: *Entry, allocator: std.mem.Allocator, target: *Instance) void {
+        const base = instance_bridge.getNodeBase(@ptrCast(target)) orelse return;
+        self.target = .of(base);
+        self.selector = generateSelector(allocator, target) catch "";
+    }
+
     fn deinit(self: *Entry, allocator: std.mem.Allocator) void {
         if (self.selector.len > 0) allocator.free(self.selector);
         self.selector = &.{};
@@ -342,14 +351,7 @@ fn finalizeEventTiming(timing: Started, event: *Instance, target: *Instance) voi
             .interaction_id = timing.interaction_id,
         },
     };
-    // 5. Assert: target is a Node - every considered type targets one. One
-    // that does not (a script's dispatch cannot reach here: untrusted) has
-    // no eventTarget and no selector.
-    if (instance_bridge.getNodeBase(@ptrCast(target))) |base| {
-        // 6-7. eventTarget and targetSelector.
-        entry.target = .of(base);
-        entry.selector = generateSelector(timeline.allocator, target) catch "";
-    }
+    entry.setTarget(timeline.allocator, target);
     const event_type = supported_types[timing.type_index];
     if (std.mem.eql(u8, event_type, "pointerdown")) {
         // 8.1-8.2.
@@ -380,6 +382,21 @@ fn finalizeEventTiming(timing: Started, event: *Instance, target: *Instance) voi
         // 9.1, 10.1.
         appendToBeQueued(timeline, entry);
     }
+    noteWork(timeline);
+}
+
+/// An event named `event_type`, a plain Event with no interaction, is fired
+/// at `target` and nobody hears it, so none was made (dom.fire_event `fire`):
+/// it is considered as one whose dispatch took no time.
+pub fn considerUnheard(target: *Instance, event_type: []const u8) void {
+    const type_index = typeIndex(event_type) orelse return;
+    const realm = target.ctx;
+    if (!realm.isWindow()) return;
+    const timeline = performance_timeline.timelineOf(realm) orelse return;
+    const time = performance_timeline.now(realm) orelse return;
+    var entry: Entry = .{ .type_index = type_index, .start_time = time, .record = .{ .processing_start = time, .processing_end = time, .cancelable = false, .interaction_id = 0 } };
+    entry.setTarget(timeline.allocator, target);
+    appendToBeQueued(timeline, entry);
     noteWork(timeline);
 }
 
