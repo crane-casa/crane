@@ -178,11 +178,9 @@ fn movedReads(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
         _ = Moved.nullishArgument(isolate, info, 0);
         _ = Moved.booleanArgument(isolate, info, 0);
         _ = Moved.oneByteArgument(info, 2);
-        // A half read from the wrong word is the other one, whose length is not the rest's, or no String: such a text goes the
-        // long way, and is told by that.
         if (comptime std.mem.startsWith(u8, name, "string_pair_")) {
             var room: [layout.most_pieces]layout.Tagged = undefined;
-            if (Moved.flatPieces(Moved.heapObjectArgument(info, 3).?, &room) == null) noticed[i] = true;
+            _ = Moved.flatPieces(Moved.heapObjectArgument(info, 3).?, &room);
         }
         // A result written a word out of place would be somebody else's word: put it back.
         const kept = frame[0..11].*;

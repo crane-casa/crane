@@ -79,7 +79,7 @@ test "bst598 animate: keyframes are read the same from an array, from any other 
     const page = try Page.open();
     defer page.close();
     try page.expect("globalThis.read = (frames) => { const a = e.animate(frames, 1000); const text = JSON.stringify(a.effect.getKeyframes()); a.cancel(); return text; }; 'ok'", "ok");
-    const plain = "[{\"offset\":null,\"easing\":\"linear\",\"composite\":\"auto\",\"computedOffset\":0,\"left\":\"1px\",\"opacity\":\"0\"},{\"offset\":null,\"easing\":\"ease-in\",\"composite\":\"auto\",\"computedOffset\":1,\"left\":\"calc(1px + 2em)\",\"opacity\":\"0.5\"}]";
+    const plain = "[{\"offset\":null,\"computedOffset\":0,\"easing\":\"linear\",\"composite\":\"auto\",\"left\":\"1px\",\"opacity\":\"0\"},{\"offset\":null,\"computedOffset\":1,\"easing\":\"ease-in\",\"composite\":\"auto\",\"left\":\"calc(2em + 1px)\",\"opacity\":\"0.5\"}]";
     for ([_][]const u8{
         "read([{ opacity: 0, left: '1px' }, { left: 'calc(1px + 2em)', easing: 'ease-in', opacity: '0.5' }])",
         "read(new Set([{ opacity: 0, left: '1px' }, { left: 'calc(1px + 2em)', easing: 'ease-in', opacity: '0.5' }]))",

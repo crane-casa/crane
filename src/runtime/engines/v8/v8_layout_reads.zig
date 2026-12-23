@@ -112,6 +112,9 @@ pub fn Reads(comptime moved: ?Moved) type {
                 const value = constant(name);
                 const out_of_place = if (moved) |one| std.mem.eql(u8, one.constant, name) else false;
                 if (!out_of_place) return value;
+                // The parts of a pair as each other: past the second is another object.
+                if (std.mem.eql(u8, name, "string_pair_first_offset")) return constant("string_pair_second_offset");
+                if (std.mem.eql(u8, name, "string_pair_second_offset")) return constant("string_pair_first_offset");
                 return value + (if (std.mem.endsWith(u8, name, "_index")) 1 else @sizeOf(Tagged));
             }
         }
