@@ -22,6 +22,8 @@ const same_object = @import("dom").same_object;
 const dom = @import("dom");
 const infra = @import("infra");
 const margin = dom.intersection_margin;
+const visible_area = @import("html").visible_area;
+const Area = visible_area.Area;
 const clock = @import("clock");
 const browser_object_lists = @import("dom").browser_object_lists;
 
@@ -908,8 +910,11 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
         // for a target that is same origin-domain with the top-level page
         // alone; the target of an explicit root is.
         const root = rootOf(internal);
-        const own_origin = root != null or isOfTopOrigin(target);
+        const own_origin = root != null or if (interfaces.Node.get_ownerDocument(target) catch null) |document| visible_area.isOfTopOrigin(document) else true;
         const root_rect = rootRectangle(internal, target, own_origin, rects_allocator) catch Area.size(0, 0);
+        // With no renderer a target that is being rendered is at the origin
+        // (`has_box`).
+        const stands_in = @import("platform").capabilities.layout == .unsupported and has_box;
 
         // "Compute the intersection": what the boxes around the target, up to
         // the root, show of it (steps 2-4); then the root's own rectangle (5),
@@ -919,10 +924,9 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
         const intersection: ?Area = if (shown) |part| blk: {
             const inside = part.area.within(root_rect) orelse break :blk null;
             break :blk inside.movedBy(.{ .x = 0 - part.origin.x, .y = 0 - part.origin.y });
-        } else if (stands_in) Area.of(.{ .x = target_x, .y = target_y }).within(root_rect) else null;
+        } else if (stands_in) Area.size(0, 0).within(root_rect) else null;
 
-        var intersect_width: f64 = 0;
-        var intersect_height: f64 = 0;
+        var intersect: Rect = .{};
         var is_intersecting = false;
 
         if (no_box) {
@@ -947,17 +951,16 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
             // the intersection rectangle, empty for an edge-adjacent target
             // (whose intersectionArea, step 10, is then 0) - and a zero-area
             // target inside the root's bounds.
-            intersect_width = inside.right - inside.left;
-            intersect_height = inside.bottom - inside.top;
+            intersect = inside.rect();
             is_intersecting = true;
         }
 
-        std.log.debug("[IntersectionObserver] is_intersecting={}, intersection_rect=({d},{d},{d},{d})", .{ is_intersecting, intersect_left, intersect_top, intersect_width, intersect_height });
+        std.log.debug("[IntersectionObserver] is_intersecting={}, intersection_rect=({d},{d},{d},{d})", .{ is_intersecting, intersect.x, intersect.y, intersect.width, intersect.height });
 
         // Calculate intersection ratio
         var intersection_ratio: f64 = 0;
         if (target_area > 0 and is_intersecting) {
-            const intersect_area = intersect_width * intersect_height;
+            const intersect_area = intersect.width * intersect.height;
             intersection_ratio = @min(intersect_area / target_area, 1.0);
         } else if (target_area == 0 and is_intersecting) {
             // Per spec: if target area is 0 but intersecting, ratio is 1
@@ -984,37 +987,28 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
             // The rects are objects from here on: an update that changes
             // nothing for a target, as most of a page's targets most of the
             // time, makes none.
-            const bounding_rect = try interfaces.DOMRectReadOnly.call_constructor(realm, webidl.Opt(f64).passed(box.x), webidl.Opt(f64).passed(box.y), webidl.Opt(f64).passed(box.width), webidl.Opt(f64).passed(box.height));
+            const bounding_rect = try rectOf(realm, .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height });
             // The entry made below takes them (nothing else ever names them).
             const bounding_generation = runtime.SlabAllocator.generationOf(bounding_rect);
             var rects_taken = false;
             defer if (!rects_taken) bounding_rect.releaseIfUnwrapped(bounding_generation);
-            // A target with no box reports a zero rootBounds (`no_box`).
-            const root_bounds = try interfaces.DOMRectReadOnly.call_constructor(
-                realm,
-                webidl.Opt(f64).passed(if (no_box) 0 else root_x),
-                webidl.Opt(f64).passed(if (no_box) 0 else root_y),
-                webidl.Opt(f64).passed(if (no_box) 0 else root_width),
-                webidl.Opt(f64).passed(if (no_box) 0 else root_height),
-            );
-            const root_generation = runtime.SlabAllocator.generationOf(root_bounds);
-            defer if (!rects_taken) root_bounds.releaseIfUnwrapped(root_generation);
+            // The entry's rootBounds: "For a same-origin-domain target, this will
+            // be the root intersection rectangle. Otherwise, this will be null."
+            // A target with no box reports a zero one (`no_box`).
+            const bounds: Rect = if (no_box) .{} else root_rect.rect();
+            const root_bounds: ?*runtime.Instance = if (own_origin) try rectOf(realm, bounds) else null;
+            const root_generation = if (root_bounds) |made| runtime.SlabAllocator.generationOf(made) else 0;
+            defer if (!rects_taken) if (root_bounds) |made| made.releaseIfUnwrapped(root_generation);
 
             // Create intersection rect
-            const intersection_rect = try interfaces.DOMRectReadOnly.call_constructor(
-                realm,
-                webidl.Opt(f64).passed(if (is_intersecting) intersect_left else 0),
-                webidl.Opt(f64).passed(if (is_intersecting) intersect_top else 0),
-                webidl.Opt(f64).passed(intersect_width),
-                webidl.Opt(f64).passed(intersect_height),
-            );
+            const intersection_rect = try rectOf(realm, intersect);
             const intersection_generation = runtime.SlabAllocator.generationOf(intersection_rect);
             defer if (!rects_taken) intersection_rect.releaseIfUnwrapped(intersection_generation);
 
             // Create the entry: it takes the three rects and holds the target.
             const entry = try interfaces.IntersectionObserverEntry.initWith(realm.allocator, realm, .{
                 .time = time,
-                .root_bounds = @as(?*runtime.Instance, root_bounds),
+                .root_bounds = root_bounds,
                 .bounding_client_rect = bounding_rect,
                 .intersection_rect = intersection_rect,
                 .is_intersecting = is_intersecting,
@@ -1039,37 +1033,64 @@ fn computeIntersections(observer: *runtime.Instance, internal: *InternalState) !
 
 const Rect = @import("platform").Rect;
 
-/// The root intersection rectangle for `target` (the numbered comment at its
-/// use in `computeIntersections`), in viewport coordinates: a document's
-/// viewport, or an Element root's padding area (content clip) or bounding
-/// box, read from the renderer (html.layout_reads).
-fn rootRectangle(internal: *const InternalState, target: *runtime.Instance, allocator: std.mem.Allocator) !Rect {
-    const root = rootOf(internal) orelse {
-        // 1. The implicit root: the target's document's viewport.
-        const document = (interfaces.Node.get_ownerDocument(target) catch null) orelse return .{};
-        return viewportOf(document);
-    };
-    // 2. A Document root: its viewport.
-    if ((interfaces.Node.get_nodeType(root) catch 0) == 9) return viewportOf(root);
-    const rects = try @import("html").layout_reads.clientRects(root, allocator);
-    defer allocator.free(rects);
-    const box = dom.client_rects.boundingRect(rects);
-    // 3. A content clip (overflow other than visible): the padding area -
-    // the border box less its borders, the client box's offsets.
-    if (@import("html").layout_reads.layoutBox(root)) |metrics| {
-        if (metrics.flags.scroll_container) return .{ .x = box.x + metrics.client.x, .y = box.y + metrics.client.y, .width = metrics.client.width, .height = metrics.client.height };
-    }
-    // 4. Its bounding box.
-    return .{ .x = box.x, .y = box.y, .width = box.width, .height = box.height };
+fn rectOf(realm: runtime.Context, rect: Rect) !*runtime.Instance {
+    return interfaces.DOMRectReadOnly.call_constructor(realm, webidl.Opt(f64).passed(rect.x), webidl.Opt(f64).passed(rect.y), webidl.Opt(f64).passed(rect.width), webidl.Opt(f64).passed(rect.height));
 }
 
-/// The viewport of `document` in its own coordinates: (0, 0) and its
-/// Window's innerWidth x innerHeight; empty for a document with no Window.
-fn viewportOf(document: *runtime.Instance) Rect {
-    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return .{};
-    const width = interfaces.Window.get_innerWidth(@ptrCast(@alignCast(window))) catch return .{};
-    const height = interfaces.Window.get_innerHeight(@ptrCast(@alignCast(window))) catch return .{};
-    return .{ .width = @floatFromInt(width), .height = @floatFromInt(height) };
+/// The root intersection rectangle (IntersectionObserver 2.2) for `target`, in
+/// the viewport coordinates of the root's page, with the observer's margins for
+/// one of `own_origin`.
+///
+/// The sides' percentages: the text has all four of the width of the rectangle;
+/// in Chrome, Firefox and Safari a top or bottom one is of its height, as in
+/// Crane (docs/deviations.md).
+fn rootRectangle(internal: *const InternalState, target: *runtime.Instance, own_origin: bool, allocator: std.mem.Allocator) !Area {
+    const html = @import("html");
+    const root = rootOf(internal);
+    // 1. An implicit root observer: "as if the root were the top-level browsing
+    // context's document". 2. A document: "the size of the document's viewport".
+    const document: ?*runtime.Instance = if (root) |r|
+        (if ((interfaces.Node.get_nodeType(r) catch 0) == 9) r else null)
+    else
+        html.focus.topLevelDocumentOf((interfaces.Node.get_ownerDocument(target) catch null) orelse return .size(0, 0));
+    if (document) |d| {
+        const width, const height = visible_area.viewportOf(d) orelse return .size(0, 0);
+        return grown(.size(width, height), internal, own_origin, true);
+    }
+    const rects = try html.layout_reads.clientRects(root.?, allocator);
+    defer allocator.free(rects);
+    const box = dom.client_rects.boundingRect(rects);
+    // 3. A root with a content clip: "it's the element's padding area".
+    if (html.layout_reads.layoutBox(root.?)) |metrics| if (metrics.flags.scroll_container or clips(root.?)) {
+        const area: Area = .of(.{ .x = box.x + metrics.client.x, .y = box.y + metrics.client.y, .width = metrics.client.width, .height = metrics.client.height });
+        return grown(area, internal, own_origin, metrics.flags.scroll_container);
+    };
+    // 4. "The result of getting the bounding box for the intersection root."
+    return grown(.of(.{ .x = box.x, .y = box.y, .width = box.width, .height = box.height }), internal, own_origin, false);
+}
+
+/// `area` grown by [[rootMargin]], and a scrollport by [[scrollMargin]] with it:
+/// "Both the scrollMargin and the rootMargin are applied to a scrollable
+/// intersection root's rectangle."
+fn grown(area: Area, internal: *const InternalState, own_origin: bool, scrollport: bool) Area {
+    if (!own_origin) return area;
+    const more = area.grownBy(internal.rootMargin());
+    if (!scrollport) return more;
+    const scrolled = area.grownBy(internal.scrollMargin());
+    return .{
+        .left = more.left + scrolled.left - area.left,
+        .top = more.top + scrolled.top - area.top,
+        .right = more.right + scrolled.right - area.right,
+        .bottom = more.bottom + scrolled.bottom - area.bottom,
+    };
+}
+
+/// Whether `overflow: clip` clips what is in `root`, a box that is no scroll
+/// container.
+fn clips(root: *runtime.Instance) bool {
+    const held = (dom.style.computedStyle(root, null) catch return false) orelse return false;
+    defer held.release();
+    return held.style.keyword(.overflow_x) == .clip or held.style.keyword(.overflow_y) == .clip;
 }
 
 /// "Run the update intersection observations steps" steps 5 and 6 for

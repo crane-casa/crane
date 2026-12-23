@@ -226,6 +226,7 @@ pub const platform_state = @import("platform_state.zig");
 /// IntersectionObserver and ResizeObserver ask (GitHub #281, #320).
 pub const layout_reads = @import("layout_reads.zig");
 pub const scrolling = @import("scrolling.zig");
+pub const visible_area = @import("visible_area.zig");
 
 /// What an object or embed element represents, and its fetch, events and
 /// child navigable (HTML 4.8.6, 4.8.7).

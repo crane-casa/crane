@@ -32,6 +32,10 @@ pub const Area = struct {
         return .{ .left = 0, .top = 0, .right = width, .bottom = height };
     }
 
+    pub fn rect(self: Area) platform.Rect {
+        return .{ .x = self.left, .y = self.top, .width = self.right - self.left, .height = self.bottom - self.top };
+    }
+
     /// It with each side moved out by `margins`, whose percentages are of its
     /// size.
     pub fn grownBy(self: Area, margins: Margins) Area {
