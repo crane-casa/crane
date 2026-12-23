@@ -19,6 +19,7 @@ const std = @import("std");
 const AddressPlaces = @import("infra").AddressPlaces;
 const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
+const invariant = @import("invariant");
 const runtime = @import("runtime");
 
 /// An abort algorithm: `run(ctx)` once, when the signal is aborted. `ctx`
@@ -83,7 +84,7 @@ pub const List = struct {
     }
 
     fn vacated(_: *anyopaque) void {
-        unreachable;
+        invariant.fail(@src(), "an abort algorithm that was taken off its signal is never run");
     }
 
     /// Move the algorithms that have not begun together, in their order.
