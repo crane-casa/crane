@@ -454,6 +454,12 @@ pub const ContextData = struct {
     /// realm's end. They were one list per THREAD, filtered by realm.
     object_lists: [object_kind_count]ObjectList = @splat(.{}),
 
+    /// A Window's HTML "run steps after a timeout" entries of its map of
+    /// active timers, linked in no order (browser/Context.zig StepTimer:
+    /// AbortSignal.timeout()'s): held with its timers while its document is
+    /// inactive, cleared with them.
+    timeout_steps: std.DoublyLinkedList = .{},
+
     /// The text a member of one of this realm's objects makes for its answer
     /// (`memberText`): its storage stays for the next.
     member_text: std.ArrayListUnmanaged(u8) = .empty,
@@ -495,12 +501,7 @@ pub const ContextData = struct {
     /// list's order is not kept. The list's storage goes with its last
     /// object, so a realm that ended holds none.
     pub fn forgetObject(self: *Self, kind: ObjectKind, object: *anyopaque) void {
-        _ = self.takeObject(kind, object);
-    }
-
-    /// `forgetObject`, and whether it was there: what an address that may be of an object long gone asks before it is one again.
-    pub fn takeObject(self: *Self, kind: ObjectKind, object: *anyopaque) bool {
-        return self.object_lists[@backingInt(kind)].take(self.allocator, object);
+        self.object_lists[@backingInt(kind)].forget(self.allocator, object);
     }
 
     /// Every object leaves the realm's list of `kind`.
@@ -521,18 +522,15 @@ pub const ContextData = struct {
             infra.AddressPlaces.added(&self.places, allocator, *anyopaque, self.items.items, 0, addressOf);
         }
 
-        fn take(self: *ObjectList, allocator: std.mem.Allocator, object: *anyopaque) bool {
+        fn forget(self: *ObjectList, allocator: std.mem.Allocator, object: *anyopaque) void {
             const place = if (self.places) |places|
-                places.take(addressOf(object)) orelse return false
+                places.take(addressOf(object)) orelse return
             else
-                std.mem.indexOfScalar(*anyopaque, self.items.items, object) orelse return false;
+                std.mem.indexOfScalar(*anyopaque, self.items.items, object) orelse return;
             _ = self.items.swapRemove(place);
-            if (self.items.items.len == 0) {
-                self.deinit(allocator);
-            } else if (place < self.items.items.len) {
-                if (self.places) |places| places.moved(addressOf(self.items.items[place]), place);
-            }
-            return true;
+            if (self.items.items.len == 0) return self.deinit(allocator);
+            if (place == self.items.items.len) return;
+            if (self.places) |places| places.moved(addressOf(self.items.items[place]), place);
         }
 
         fn deinit(self: *ObjectList, allocator: std.mem.Allocator) void {
@@ -923,11 +921,6 @@ pub const RealmObjectKind = enum {
     /// flight, from the read method to the read's end - its global's
     /// teardown terminates each and ends its pending activity.
     file_reader_reads,
-    /// browser/Context.zig: a Window's HTML "run steps after a timeout"
-    /// entries of its map of active timers (StepTimer: AbortSignal.timeout()'s)
-    /// - held with its timers while its document is inactive, cleared with
-    /// them.
-    timeout_steps,
 };
 /// How many kinds of object list a realm keeps.
 const object_kind_count = @typeInfo(RealmObjectKind).@"enum".field_names.len;
