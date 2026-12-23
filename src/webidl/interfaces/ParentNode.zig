@@ -84,8 +84,6 @@ pub const ParentNode = struct {
         Meta.BaseType,
         Meta.MixinTypes,
         struct {
-            cached_children: ?*runtime.Instance = null,
-            cached_children_generation: u64 = 0,
             _internal: ?*ParentNodeImpl.InternalState = null,
         },
     );
@@ -100,20 +98,19 @@ pub const ParentNode = struct {
     }
 
     /// Extended attributes: [SameObject]
-    pub inline fn kept_children(state: *const State) ?*runtime.Instance {
-        const cached = state.own.cached_children orelse return null;
-        return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_children_generation)) cached else null;
+    pub inline fn kept_children(node: *const @import("dom").NodeBase) ?*runtime.Instance {
+        return @import("dom").same_object_cache.keptByNode(node, .children);
     }
 
     pub fn get_children(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_children) @compileError("ParentNodeImpl declares no get_children: ParentNode.children is not implemented");
-        const state = instance.getState(State);
-        // [SameObject] - Return cached instance
-        if (kept_children(state)) |cached| return cached;
+        // [SameObject] - Return the instance the node's rare data keeps
+        if (@import("dom").same_object_cache.nodeGet(instance, .children)) |cached| {
+            return cached;
+        }
+        try @import("dom").same_object_cache.nodeReserve(instance, .children);
         const value = try ParentNodeImpl.get_children(instance);
-        try @import("dom").same_object_cache.madeCollection(instance, value, "children", .per_miss);
-        state.own.cached_children = value;
-        state.own.cached_children_generation = runtime.SlabAllocator.generationOf(value);
+        try @import("dom").same_object_cache.nodeMade(instance, .children, value, "children", .per_miss);
         return value;
     }
 

@@ -1946,12 +1946,16 @@ pub const SameObjectPlace = union(enum) {
     element_rare: []const u8,
     /// The NODE's sparse rare block, in this field, through
     /// dom.same_object_cache's node accessors (lane nm2): Node's childNodes,
-    /// which every node's State carried 8 bytes for. The block is the same
-    /// one an element's caches are in - its word is the node's NodeBase's -
-    /// so any node pays for the list only once it is read. Blink keeps the
-    /// childNodes list in the node's rare data too (NodeListsNodeData's
-    /// child_node_list_, Node::childNodes() -> EnsureRareData()), WebKit in
-    /// NodeRareData's NodeListsNodeData (ensureChildNodeList).
+    /// which every node's State carried 8 bytes for, and the children of a
+    /// Document and of a DocumentFragment (16 of every fragment and shadow
+    /// root, GitHub #139). The block is the same one an element's caches are
+    /// in - its word is the node's NodeBase's - so any node pays for a list
+    /// only once it is read. Blink keeps both in the node's rare data too
+    /// (NodeListsNodeData's child_node_list_ and its kNodeChildren collection:
+    /// Node::childNodes(), ContainerNode::Children()), WebKit in NodeRareData's
+    /// NodeListsNodeData (ensureChildNodeList, ContainerNode::children), Gecko
+    /// in the node's slots (nsINode::nsSlots::mChildNodes,
+    /// FragmentOrElement::nsDOMSlots::mChildrenList).
     node_rare: []const u8,
     /// The impl keeps the object itself, and its edge from the owner: no
     /// generated cache, the getter calls the impl.
@@ -1963,10 +1967,12 @@ pub const SameObjectPlace = union(enum) {
 };
 
 /// The [SameObject] caches of a node of ANY kind that go to the node's rare
-/// block: `interface` declares the attribute, `field` is its
-/// dom.node_rare_data.Field.
-const node_rare_caches = [_]struct { interface: []const u8, attribute: []const u8, field: []const u8 }{
-    .{ .interface = "Node", .attribute = "childNodes", .field = "child_nodes" },
+/// block: `definer` is the interface or mixin that declares the attribute,
+/// `field` its dom.node_rare_data.Field. An element's children go there through
+/// its own hook (`element_rare_caches`), in the same field.
+const node_rare_caches = [_]struct { definer: []const u8, attribute: []const u8, field: []const u8 }{
+    .{ .definer = "Node", .attribute = "childNodes", .field = "child_nodes" },
+    .{ .definer = "ParentNode", .attribute = "children", .field = "children" },
 };
 
 /// The [SameObject] caches every element of a family carries, which go to
@@ -2023,16 +2029,17 @@ const impl_kept_same_object = [_]struct { interface: []const u8, attribute: []co
 /// Where `owner`'s [SameObject] attribute `attr` is cached.
 pub fn sameObjectPlace(owner: SameObjectOwner, attr: types.Attribute) SameObjectPlace {
     if (same_object_children.isHeldNode(owner.interface_name, attr.name)) return .held_node;
-    if (attr.mixin == null) for (node_rare_caches) |cache| {
-        if (std.mem.eql(u8, cache.interface, owner.interface_name) and std.mem.eql(u8, cache.attribute, attr.name)) return .{ .node_rare = cache.field };
-    };
-    if (!owner.element) return .state;
-    for (impl_kept_same_object) |kept| {
-        if (std.mem.eql(u8, kept.interface, owner.interface_name) and std.mem.eql(u8, kept.attribute, attr.name)) return .impl;
-    }
     const definer = attr.mixin orelse owner.interface_name;
-    for (element_rare_caches) |cache| {
-        if (std.mem.eql(u8, cache.definer, definer) and std.mem.eql(u8, cache.attribute, attr.name)) return .{ .element_rare = cache.field };
+    if (owner.element) {
+        for (impl_kept_same_object) |kept| {
+            if (std.mem.eql(u8, kept.interface, owner.interface_name) and std.mem.eql(u8, kept.attribute, attr.name)) return .impl;
+        }
+        for (element_rare_caches) |cache| {
+            if (std.mem.eql(u8, cache.definer, definer) and std.mem.eql(u8, cache.attribute, attr.name)) return .{ .element_rare = cache.field };
+        }
+    }
+    for (node_rare_caches) |cache| {
+        if (std.mem.eql(u8, cache.definer, definer) and std.mem.eql(u8, cache.attribute, attr.name)) return .{ .node_rare = cache.field };
     }
     return .state;
 }
