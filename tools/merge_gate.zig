@@ -45,8 +45,9 @@
 //! - one directory per perf_bench window out (`WINDOW`, `window.log`,
 //!   `cost-tip-vs-base.txt`);
 //! - `rulings.txt`: `<ruling id>\t<kind>\t<key>` per ruled finding - kinds
-//!   wpt-loss (a file path, or `<test id> :: <subtest>`), crash (`<path>\t
-//!   #<issue>`: below), bug-gate (a NEW difference's `<test>\t<subtest>`, or
+//!   wpt-loss (a file path, or `<test id> :: <subtest>`; with `\t#<issue>`
+//!   after it for one that came back: below), crash (`<path>\t#<issue>`:
+//!   below), bug-gate (a NEW difference's `<test>\t<subtest>`, or
 //!   `*`), cost (`<workload>
 //!   <measure>`, or `*`), cost-waived (`*`, or `only`), ab-waived (`*`,
 //!   a worklist file the A/B's list may lack: lane mgred1, or
@@ -247,6 +248,16 @@
 //! crash's and need no ruling of their own. wpt_ab names each crash in the
 //! CRASHES sections of ab-compare.txt with the files before it and in how many
 //! of the re-runs after them it came again (`parseCrashes`).
+//!
+//! A loss that comes back is not chance either (GitHub #853). An A/B runs the
+//! files it changed three more times, and its LOST AGAIN section says of every
+//! lost file and subtest in how many of those it was lost again
+//! (`lostAgain`; an A/B from before the section is read by its re-runs'
+//! journals, file by file). A `wpt-loss` ruling for one that was lost again in
+//! any of them counts only when its line names the open issue that owns it,
+//! `<id>\twpt-loss\t<key>\t#<issue>`: trusted-types/trusted-types-event-
+//! handlers.html passed 119 of 121 in a train's run and in each re-run, and
+//! was ruled chance.
 //!
 //! The release smoke (lane norepl1, [ruling norepl1-1]: the repl is retired,
 //! and the binary that ships is what the smoke proves): a macOS job builds
@@ -3027,6 +3038,28 @@ pub fn parseCrashes(arena: Allocator, text: []const u8, first_line: usize) ![]co
     return out.items;
 }
 
+/// In how many of `of` re-runs something was lost again.
+pub const Again = struct { n: u64, of: u64 };
+
+/// `text`'s LOST-AGAIN lines (tests/wpt_runner/ab.zig writeLostAgain), `<n>/<of> <key>`, by their key: a file's path, or
+/// `<test id> :: <subtest>` as the A/B's own line has it.
+pub fn parseLostAgain(arena: Allocator, text: []const u8) !std.StringHashMapUnmanaged(Again) {
+    var out: std.StringHashMapUnmanaged(Again) = .empty;
+    var lines = mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |raw| {
+        const l = mem.trimEnd(u8, raw, "\r");
+        const marker = "LOST-AGAIN ";
+        if (!mem.startsWith(u8, l, "  ") or !mem.startsWith(u8, mem.trimStart(u8, l, " "), marker)) continue;
+        const rest = mem.trimStart(u8, l, " ")[marker.len..];
+        const sp = mem.indexOfScalar(u8, rest, ' ') orelse continue;
+        const slash = mem.indexOfScalar(u8, rest[0..sp], '/') orelse continue;
+        const n = std.fmt.parseInt(u64, rest[0..slash], 10) catch continue;
+        const of = std.fmt.parseInt(u64, rest[slash + 1 .. sp], 10) catch continue;
+        try out.put(arena, rest[sp + 1 ..], .{ .n = n, .of = of });
+    }
+    return out;
+}
+
 pub const AbRun = struct {
     file: []const u8,
     start: ?Found = null,
@@ -3044,6 +3077,8 @@ pub const AbRun = struct {
     compare_file: []const u8 = "",
     /// The crashes wpt_ab names in its CRASHES sections, of both sides (GitHub #853).
     crashes: []const CrashLine = &.{},
+    /// How often each loss came back, by the A/B's LOST AGAIN section.
+    lost_again: std.StringHashMapUnmanaged(Again) = .empty,
     bug: BugGate = .{},
     bug_file: []const u8 = "",
     /// The A/B's list.txt beside its log (lane abfast1), its sha256 as read,
@@ -3646,6 +3681,9 @@ pub const Ruling = struct {
     used: bool = false,
     /// A waiver's tree column (`waiverParts`): the tree it was ruled for.
     tree: ?[]const u8 = null,
+    /// The issue a `crash` line, or a `wpt-loss` line for a loss that came back, says owns it (GitHub #853); its `key` is
+    /// without the column.
+    issue: ?u32 = null,
     /// The kinds of evidence an `evidence-stands` ruling let stand in this
     /// check (GitHub #732).
     stood: EvidenceKinds = .{},
@@ -3728,7 +3766,8 @@ pub fn parseRulings(arena: Allocator, text: []const u8, bad: *std.ArrayList([]co
             try bad.append(arena, try std.fmt.allocPrint(arena, "rulings.txt:{d}: floor-retired wants <id>\\tfloor-retired\\t<suite>\\t<file>[,<file>...] (the suite's name as the launcher prints it; each file repo-relative, named once)", .{n}));
             continue;
         }
-        if (kind == .crash and CrashKey.parse(key) == null) {
+        const owned = if (kind == .crash or kind == .@"wpt-loss") ownedKey(key) else null;
+        if (kind == .crash and owned == null) {
             try bad.append(arena, try std.fmt.allocPrint(arena, "rulings.txt:{d}: crash wants <id>\\tcrash\\t<the file that crashed, as the A/B names it>\\t#<the issue that owns the crash>", .{n}));
             continue;
         }
@@ -3755,7 +3794,7 @@ pub fn parseRulings(arena: Allocator, text: []const u8, bad: *std.ArrayList([]co
             try out.append(arena, .{ .id = id, .kind = kind, .key = w.key, .line_no = n, .tree = w.tree });
             continue;
         }
-        try out.append(arena, .{ .id = id, .kind = kind, .key = key, .line_no = n });
+        try out.append(arena, .{ .id = id, .kind = kind, .key = if (owned) |o| o.key else key, .line_no = n, .issue = if (owned) |o| o.issue else null });
     }
     return out.items;
 }
@@ -4248,23 +4287,17 @@ pub const FlakyKey = struct {
     }
 };
 
-/// A `crash` ruling's key (GitHub #853): the file that crashed - or `-` for a
-/// process that ended with no file named, `panics` for the bug-finding gate's
-/// count of them - and the issue that owns the crash.
-pub const CrashKey = struct {
-    path: []const u8,
-    issue: u32,
-
-    pub fn parse(key: []const u8) ?CrashKey {
-        const tab = mem.indexOfScalar(u8, key, '\t') orelse return null;
-        const path = mem.trim(u8, key[0..tab], " ");
-        const issue_text = mem.trim(u8, key[tab + 1 ..], " ");
-        const digits = if (mem.startsWith(u8, issue_text, "#")) issue_text[1..] else issue_text;
-        const issue = std.fmt.parseInt(u32, digits, 10) catch return null;
-        if (path.len == 0 or issue == 0) return null;
-        return .{ .path = path, .issue = issue };
-    }
-};
+/// A `crash` or `wpt-loss` ruling's key and the issue in its last column, `<key>\t#<issue>` (GitHub #853): what a crash or a
+/// loss that came back is owned by. A crash's key is the file it is charged to, `-` for a process that ended with no file
+/// named, or `panics` for the bug-finding gate's count of them. Null when the last column names no issue.
+pub fn ownedKey(key: []const u8) ?struct { key: []const u8, issue: u32 } {
+    const tab = mem.lastIndexOfScalar(u8, key, '\t') orelse return null;
+    const column = mem.trim(u8, key[tab + 1 ..], " ");
+    if (!mem.startsWith(u8, column, "#")) return null;
+    const issue = std.fmt.parseInt(u32, column[1..], 10) catch return null;
+    const owned = mem.trim(u8, key[0..tab], " ");
+    return if (owned.len == 0 or issue == 0) null else .{ .key = owned, .issue = issue };
+}
 
 /// The files of a test (GitHub #210): every path of `tree` whose name is
 /// the file part of the test's name - Zig names a test `<module path>.test.
@@ -4715,10 +4748,12 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
                 if (text_of(files, cmp_path)) |t| {
                     run.compare = try parseCompare(arena, t, 1);
                     run.crashes = try parseCrashes(arena, t, 1);
+                    run.lost_again = try parseLostAgain(arena, t);
                     run.compare_file = cmp_path;
                 } else {
                     run.compare = try parseCompare(arena, f.text, 1);
                     run.crashes = try parseCrashes(arena, f.text, 1);
+                    run.lost_again = try parseLostAgain(arena, f.text);
                     run.compare_file = f.path;
                 }
                 for ([_][]const u8{ "verify/repeat-tally.txt", "verify.log" }) |name| {
@@ -4777,6 +4812,7 @@ pub fn readEvidence(arena: Allocator, files: []const EvidenceFile) !Evidence {
             run.unstable = try parseUnstable(arena, f.text, 1);
             run.compare = try parseCompare(arena, f.text, 1);
             run.crashes = try parseCrashes(arena, f.text, 1);
+            run.lost_again = try parseLostAgain(arena, f.text);
             run.bug = try parseBugGate(arena, f.text, 1);
             try window_abs.append(arena, run);
             continue;
@@ -5209,6 +5245,15 @@ pub const Context = struct {
             try lines.append(c.arena, try std.fmt.allocPrint(c.arena, "{s} {s} {s} cleared by [ruling {s}]: issue #{d} open; seen at main {s}; {s} unchanged by the branch; {s}; {s}", .{ f.kind.word(), f.suite, f.name, r.id, k.issue, commit[0..10], try mem.join(c.arena, ", ", files), f.shown, t[0..@min(t.len, 240)] }));
         }
         return .{ .lines = lines.items };
+    }
+
+    /// Why GitHub issue `number` owns nothing, or null when it is open.
+    fn unowned(c: *Context, number: u32) !?[]const u8 {
+        const state = if (c.issues) |is| try is.state(c.arena, number) else null;
+        return switch (state orelse return try std.fmt.allocPrint(c.arena, "the state of issue #{d} cannot be read, and the ruling counts only while the issue is open", .{number})) {
+            .open => null,
+            .closed => try std.fmt.allocPrint(c.arena, "issue #{d} is closed, so nobody owns it", .{number}),
+        };
     }
 
     /// Whether `path`, which differs between `tree` and the tip, is docs: by
@@ -7148,22 +7193,19 @@ fn judgeCrashes(ctx: *Context, crashes: []const TipCrash, run: *const AbRun, lan
         };
         for (ctx.rulings) |*r| {
             if (r.kind != .crash) continue;
-            const key = CrashKey.parse(r.key) orelse continue;
-            if (!mem.eql(u8, try findingPath(arena, key.path), c.path)) continue;
+            if (!mem.eql(u8, try findingPath(arena, r.key), c.path)) continue;
             r.used = true;
             const src = ctx.held.ruling(r.id) orelse {
                 try report.refused("ruling {s}: rulings.txt:{d} cites it, but held-files has no `[ruling {s}]` line from main or the user", .{ r.id, r.line_no, r.id });
                 continue :crash;
             };
-            const state = if (ctx.issues) |is| try is.state(arena, key.issue) else null;
-            if (state == null) {
-                try report.refused("crash of {s}: [ruling {s}]: the state of issue #{d} cannot be read, and the ruling counts only while the issue is open", .{ c.path, r.id, key.issue });
-            } else if (state.? == .closed) {
-                try report.refused("crash of {s}: [ruling {s}]: issue #{d} is closed, so nobody owns the crash: {s}", .{ c.path, r.id, key.issue, c.where });
+            const issue = r.issue.?; // parseRulings takes no crash line without one
+            if (try ctx.unowned(issue)) |why| {
+                try report.refused("crash of {s}: [ruling {s}]: {s}: {s}", .{ c.path, r.id, why, c.where });
             } else {
                 const t = mem.trim(u8, src, " ");
-                try report.ok("crash of {s}, owned by the open issue #{d} ([ruling {s}]): {s}; {s}", .{ c.path, key.issue, r.id, c.where, t[0..@min(t.len, 240)] });
-                try report.quote(try std.fmt.allocPrint(arena, "crash of {s}: owned by #{d} [ruling {s}]", .{ c.path, key.issue, r.id }));
+                try report.ok("crash of {s}, owned by the open issue #{d} ([ruling {s}]): {s}; {s}", .{ c.path, issue, r.id, c.where, t[0..@min(t.len, 240)] });
+                try report.quote(try std.fmt.allocPrint(arena, "crash of {s}: owned by #{d} [ruling {s}]", .{ c.path, issue, r.id }));
             }
             continue :crash;
         }
@@ -7171,6 +7213,49 @@ fn judgeCrashes(ctx: *Context, crashes: []const TipCrash, run: *const AbRun, lan
     }
     for (run.crashes) |c| if (!c.tip)
         try report.note("the A/B's base crashed too, at {s}:{d}: {s}: {s}; main's own, which needs an issue", .{ run.compare_file, c.line.line_no, c.path, c.text });
+}
+
+/// In how many of the A/B's re-runs loss `key` of the file at `path` was lost again: by its LOST AGAIN section, or for an A/B
+/// from before that by the re-runs' journals, whose counts say it of the file. Null when neither can say.
+fn lostAgain(arena: Allocator, run: *const AbRun, key: []const u8, path: []const u8) !?Again {
+    if (run.lost_again.get(key)) |a| return a;
+    if (run.reruns.len == 0) return null;
+    const body = try findingPath(arena, path);
+    const was = for (run.compare.files) |*x| {
+        if (mem.eql(u8, try findingPath(arena, x.path), body)) break x;
+    } else return null;
+    var a: Again = .{ .n = 0, .of = run.reruns.len };
+    for (run.reruns, 0..) |records, i| {
+        const tip = recordOf(records, testPathBody(was.path)) orelse continue;
+        const base = if (i < run.base_reruns.len) recordOf(run.base_reruns[i], testPathBody(was.path)) else null;
+        a.n += @intFromBool(tip.passed < if (base) |b| b.passed else was.base_passed);
+    }
+    return a;
+}
+
+/// Rules one loss of the A/B or refuses it: `what` a "loss" or a "subtest loss", `at` its line. A `wpt-loss` ruling of one
+/// that was lost again in a re-run has to name the open issue that owns it (GitHub #853).
+fn judgeLoss(ctx: *Context, run: *const AbRun, what: []const u8, key: []const u8, path: []const u8, at: []const u8, report: *Report) !void {
+    const arena = ctx.arena;
+    const again = (try lostAgain(arena, run, key, path)) orelse Again{ .n = 0, .of = 0 };
+    if (again.n == 0) {
+        if (!try ruled(ctx.rulings, ctx.held, .@"wpt-loss", key, report)) try report.refused("A/B {s} without a ruling: {s}", .{ what, at });
+        return;
+    }
+    const back = try std.fmt.allocPrint(arena, "lost again in {d} of {d} re-runs, so no chance failure", .{ again.n, again.of });
+    var ruling: ?*Ruling = null;
+    for (ctx.rulings) |*r| if (r.kind == .@"wpt-loss" and keysMatch(key, r.key)) {
+        r.used = true;
+        if (ruling == null or ruling.?.issue == null) ruling = r;
+    };
+    const want = try std.fmt.allocPrint(arena, "main's line for it names the open issue that owns it: <id>\\twpt-loss\\t{s}\\t#<issue> (GitHub #853)", .{key[0..@min(key.len, 200)]});
+    const r = ruling orelse return report.refused("A/B {s} without a ruling: {s}; {s}: {s}", .{ what, at, back, want });
+    const src = ctx.held.ruling(r.id) orelse return report.refused("ruling {s}: rulings.txt:{d} cites it, but held-files has no `[ruling {s}]` line from main or the user", .{ r.id, r.line_no, r.id });
+    const issue = r.issue orelse return report.refused("A/B {s}: {s}; {s}, and [ruling {s}] names no issue: {s}", .{ what, at, back, r.id, want });
+    if (try ctx.unowned(issue)) |why| return report.refused("A/B {s}: {s}; {s}: [ruling {s}]: {s}", .{ what, at, back, r.id, why });
+    const t = mem.trim(u8, src, " ");
+    try report.ok("ruling {s} (wpt-loss {s}), owned by the open issue #{d}; {s}: {s}", .{ r.id, key[0..@min(key.len, 200)], issue, back, t[0..@min(t.len, 240)] });
+    try report.quote(try std.fmt.allocPrint(arena, "A/B {s} {s}: {s}, owned by #{d} [ruling {s}]", .{ what, key[0..@min(key.len, 200)], back, issue, r.id }));
 }
 
 /// One A/B's findings, each ruled or refused: its lost files and subtests,
@@ -7238,8 +7323,7 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
             .here => |why| if (why.len > 0) try report.note("A/B loss {s}: {s}:{d}: {s}", .{ why, run.compare_file, f.line.line_no, f.line.line }),
         };
         lost_files += 1;
-        if (!try ruled(ev.rulings, held, .@"wpt-loss", f.path, report))
-            try report.refused("A/B loss without a ruling: {s}:{d}: {s}", .{ run.compare_file, f.line.line_no, f.line.line });
+        try judgeLoss(ctx, &run, "loss", f.path, f.path, try std.fmt.allocPrint(arena, "{s}:{d}: {s}", .{ run.compare_file, f.line.line_no, f.line.line }), report);
     }
     var crash_subs: u32 = 0;
     for (run.compare.subs) |s| {
@@ -7272,8 +7356,7 @@ fn judgeAb(ctx: *Context, opts: Options, ev: Evidence, run: AbRun, ab_train: ?*c
             .here => |why| if (why.len > 0) try report.note("A/B subtest loss {s}: {s}:{d}: {s}", .{ why, run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") }),
         };
         lost_subs += 1;
-        if (!try ruled(ev.rulings, held, .@"wpt-loss", key, report))
-            try report.refused("A/B subtest loss without a ruling: {s}:{d}: {s}", .{ run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") });
+        try judgeLoss(ctx, &run, "subtest loss", key, s.test_id, try std.fmt.allocPrint(arena, "{s}:{d}: {s}", .{ run.compare_file, s.line.line_no, mem.trim(u8, s.line.line, " ") }), report);
     }
     try report.ok("A/B losses counted here: {d} file(s) lost or newly blocking; {d} subtest(s) PASS -> not PASS; {d} files and {d} subtests changed in all; {d} known timing-bound", .{ lost_files, lost_subs, run.compare.files.len, run.compare.subs.len, known });
     if (crashes.len > 0) try report.note("crashes of the tip: {d} file(s), each asked for its owner above; {d} subtest(s) have no result for it", .{ crashes.len, crash_subs });

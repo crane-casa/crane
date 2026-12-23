@@ -488,7 +488,25 @@ pub fn subtestLostAgain(s: SubtestChange, reruns: []const Rerun) u32 {
 /// trusted-types/trusted-types-event-handlers.html passed 119 of 121 in the run and in each re-run, and was read as chance
 /// (GitHub #853). Its first line is not indented, so it ends THE A/B block for a reader of that.
 pub fn writeLostAgain(arena: Allocator, w: *Io.Writer, files: []const FileChange, subtests: []const SubtestChange, reruns: []const Rerun) !void {
-    _ = .{ arena, w, files, subtests, reruns };
+    var lines: Io.Writer.Allocating = .init(arena);
+    var losses: u32 = 0;
+    var back: u32 = 0;
+    for (files) |f| if (f.lost() or f.newlyBlocking() or f.newCrash()) {
+        const n = try fileLostAgain(arena, f, reruns);
+        losses += 1;
+        back += @intFromBool(n > 0);
+        try lines.writer.print("  LOST-AGAIN {d}/{d} {s}\n", .{ n, reruns.len, f.path });
+    };
+    for (subtests) |s| if (s.lost()) {
+        const n = subtestLostAgain(s, reruns);
+        losses += 1;
+        back += @intFromBool(n > 0);
+        try lines.writer.print("    LOST-AGAIN {d}/{d} ", .{ n, reruns.len });
+        try writeSubtestName(&lines.writer, s);
+        try lines.writer.writeByte('\n');
+    };
+    if (losses == 0) return;
+    try w.print("==== LOST AGAIN: {d} of the A/B's {d} lost files and subtests were lost again in a re-run (of {d}), and are no chance (GitHub #853)\n{s}", .{ back, losses, reruns.len, lines.written() });
 }
 
 /// The listed files with a result that the production run passed and the bug-finding run did not, in list order. They are

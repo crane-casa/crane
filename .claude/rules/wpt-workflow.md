@@ -278,6 +278,10 @@ crane-pool.sh queue linux-1 <mirror> ab --est <min> \
   many of the re-runs it came again. Whatever they say, merge_gate asks for the issue that owns the crash:
   main's ruling `<id>\tcrash\t<path>\t#<issue>`, with the issue open. No `wpt-loss`, `bug-gate` or `verify`
   ruling stands in for it.
+- **A loss that comes back is not chance** (GitHub #853). The LOST AGAIN section of `ab-compare.txt` says of
+  every lost file and subtest in how many of the re-runs it was lost again, against the base's re-run beside
+  it. Read it before you ask for a ruling: a `wpt-loss` line for one that came back in any re-run counts only
+  with the open issue that owns it, `<id>\twpt-loss\t<key>\t#<issue>`.
 - **Exit:** 0 clean; 1 a finding (a file that lost subtests, a newly blocking file, any crash of the tip, the
   bug-finding gate, an unstable verify), each named in the report, the ruling the integrator's;
   2 an input check; 3 STOP; 4 incomplete. Every START/END line is 12-hour US Eastern from the
