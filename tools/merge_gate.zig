@@ -669,7 +669,7 @@ pub const PathSet = std.StringHashMapUnmanaged(void);
 
 pub const Git = struct {
     ctx: *anyopaque,
-    /// stdout of `git <argv>`, or null when git exited non-zero.
+    /// stdout of `git <argv>`, or null when git has no answer (`answerOf`).
     runFn: *const fn (ctx: *anyopaque, arena: Allocator, argv: []const []const u8) anyerror!?[]const u8,
 
     pub fn run(g: Git, arena: Allocator, argv: []const []const u8) !?[]const u8 {
@@ -742,9 +742,18 @@ pub const ProcessGit = struct {
         try full.append(arena, "git");
         try full.appendSlice(arena, argv);
         const r = try std.process.run(arena, self.io, .{ .argv = full.items });
-        return if (r.term.success()) r.stdout else null;
+        return answerOf(argv, r.term, r.stdout);
     }
 };
+
+/// What git's exit and its stdout answer to `git <argv>`, or null: it exited
+/// non-zero. `merge-tree` exits 1 for a merge with conflicts and prints the
+/// merge all the same, the files that have one named after it.
+fn answerOf(argv: []const []const u8, term: std.process.Child.Term, stdout: []const u8) ?[]const u8 {
+    if (term.success()) return stdout;
+    const conflicts = argv.len > 0 and mem.eql(u8, argv[0], "merge-tree") and term == .exited and term.exited == 1;
+    return if (conflicts) stdout else null;
+}
 
 /// Every commit two commits reach, with its committer time and its parents,
 /// from one `git log --format='%H %ct %P' <a> <b>`: whether one of them is an
@@ -6818,7 +6827,10 @@ const shared_shown = 12;
 /// `git merge-tree` makes of them - documents aside, and the WPT pin with its
 /// lists, which `trainCrane` reads - or a commit that changes documents alone
 /// (GitHub #794). A merge git cannot finish by itself has a conflict, and
-/// what a hand made of it is in no lane's evidence.
+/// what a hand made of it is in no lane's evidence: only a document's may
+/// have one, which no gate reads (GitHub #912). Git joins two moves of the
+/// WPT pin where the fork's commits are at hand, and calls them a conflict in
+/// a checkout that has none.
 fn notGitsOwn(a: Allocator, git: Git, main_ref: []const u8, tree: []const u8) !?[]const u8 {
     const listed = (try git.run(a, &.{ "rev-list", "--first-parent", "--parents", try std.fmt.allocPrint(a, "{s}..{s}", .{ main_ref, tree }) })) orelse "";
     if (mem.trim(u8, listed, " \r\n").len == 0) return "git does not list the train's commits";
@@ -6834,10 +6846,12 @@ fn notGitsOwn(a: Allocator, git: Git, main_ref: []const u8, tree: []const u8) !?
         };
         if (words.next() != null) return try std.fmt.allocPrint(a, "{s} merges more than two sides", .{shaHead(commit)});
         const answer = (try git.run(a, &.{ "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", first, second })) orelse
-            return try std.fmt.allocPrint(a, "git's own merge of {s} and {s} has a conflict", .{ shaHead(first), shaHead(second) });
+            return try std.fmt.allocPrint(a, "git does not merge {s} and {s}", .{ shaHead(first), shaHead(second) });
+        // The tree it made, then each file that has a conflict in it.
         var parts = mem.tokenizeScalar(u8, answer, 0);
-        const made = parts.next() orelse "";
-        if (parts.next() != null) return try std.fmt.allocPrint(a, "git's own merge of {s} and {s} has a conflict", .{ shaHead(first), shaHead(second) });
+        const made = parts.next() orelse return try std.fmt.allocPrint(a, "git does not merge {s} and {s}", .{ shaHead(first), shaHead(second) });
+        while (parts.next()) |p| if (!isDocsPath(p))
+            return try std.fmt.allocPrint(a, "git's own merge of {s} and {s} has a conflict in {s}", .{ shaHead(first), shaHead(second), p });
         for (try git.names(a, made, commit, null)) |p| {
             if (isDocsPath(p) or mem.eql(u8, p, ab_dirs.gitlink) or isWptList(p)) continue;
             return try std.fmt.allocPrint(a, "{s} holds {s} otherwise than git's own merge of its two sides", .{ shaHead(commit), p });
@@ -14993,6 +15007,17 @@ test "share1: a merge with a conflict, one that holds anything but git's own mer
             return error.TestUnexpectedResult;
         }
     }
+}
+
+test "git's merge of two sides is an answer though it has conflicts; no other command that fails has one (GitHub #912)" {
+    const merge = [_][]const u8{ "merge-tree", "--write-tree", "a", "b" };
+    try testing.expectEqualStrings("tree", answerOf(&merge, .{ .exited = 0 }, "tree").?);
+    try testing.expectEqualStrings("tree\x00docs/a.md\x00", answerOf(&merge, .{ .exited = 1 }, "tree\x00docs/a.md\x00").?);
+    // It could not merge them at all: an unknown commit, or a signal.
+    try testing.expectEqual(@as(?[]const u8, null), answerOf(&merge, .{ .exited = 128 }, ""));
+    try testing.expectEqual(@as(?[]const u8, null), answerOf(&merge, .{ .signal = .KILL }, "tree"));
+    try testing.expectEqualStrings("x", answerOf(&.{ "show", "a:b" }, .{ .exited = 0 }, "x").?);
+    try testing.expectEqual(@as(?[]const u8, null), answerOf(&.{ "merge-base", "--is-ancestor", "a", "b" }, .{ .exited = 1 }, ""));
 }
 
 test "a train whose merges have conflicts in documents alone is joined by git: every other file is still held to git's own merge (GitHub #912)" {
