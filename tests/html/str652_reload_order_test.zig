@@ -209,3 +209,58 @@ test "the page waits for a frame whose navigation its reload has replaced, and n
     try place.turns(8);
     try place.expect("w.loads.join() + ' ' + w.sessionStorage.made + w.document.readyState", "first first complete");
 }
+
+/// A script's address that gives a text, which is a page of its own.
+const text = Ask{ .name = "a script's text", .script = "location.href = `javascript:'<title>text</title>'`", .to = "text" };
+
+test "the text that a script's address gives is the page that stays, whatever was asked for before it" {
+    const more = [_]Ask{
+        .{ .name = "about:blank", .script = "location.href = 'about:blank'" },
+        .{ .name = "frame.src = about:blank", .script = "frameElement.src = 'about:blank'", .frame_only = true },
+        .{ .name = "no frame.srcdoc any more", .script = "frameElement.srcdoc = 'gone'; frameElement.removeAttribute('src'); frameElement.removeAttribute('srcdoc')", .frame_only = true },
+    };
+    for ([_]bool{ false, true }) |frame| {
+        const place = try Place.start(&routes, frame);
+        defer place.stop();
+        var other: std.ArrayList(u8) = .empty;
+        defer other.deinit(testing.allocator);
+        for (navigations ++ more) |first| {
+            if (first.frame_only and !frame) continue;
+            try place.show("/first.html");
+            const both = try std.fmt.allocPrint(testing.allocator, "const quiet = r => {{ r.committed.catch(() => {{}}); r.finished.catch(() => {{}}) }}; {s}; {s}", .{ first.script, text.script });
+            defer testing.allocator.free(both);
+            const call = try std.fmt.allocPrint(testing.allocator, "(w.eval({f}), '')", .{std.json.fmt(both, .{})});
+            defer testing.allocator.free(call);
+            try place.run(call);
+            for (0..60) |_| {
+                if (try place.holds("w.document.title === 'text'")) break;
+                try place.turns(1);
+            }
+            try place.turns(8);
+            const title = try place.ask("w.document.title");
+            defer testing.allocator.free(title);
+            if (!std.mem.eql(u8, title, "text")) try other.print(testing.allocator, "{s}, then a script's text ({s}): at {s}\n", .{ first.name, place.window, title });
+        }
+        try testing.expectEqualStrings("", other.items);
+    }
+}
+
+test "a page that is there and waits for its turn does not come after a script's text that was asked for later" {
+    const place = try Place.start(&routes, false);
+    defer place.stop();
+    try queueHeld(place);
+    try place.run("w.frames[0].eval(\"location.href = '/next.html'\")");
+    for (0..60) |_| {
+        if (place.server.answered("/next.html") > 0) break;
+        try place.turns(1);
+    }
+    try place.turns(4);
+    const call = try std.fmt.allocPrint(testing.allocator, "w.frames[0].eval({f})", .{std.json.fmt(text.script, .{})});
+    defer testing.allocator.free(call);
+    try place.run(call);
+    try place.until("w.frames[0].document.title === 'text'");
+    place.server.release("/slow-back.html");
+    try place.until("w.frames[1].document.title === 'slow back'");
+    try place.turns(10);
+    try place.expect("w.sessionStorage.made + 'at ' + w.frames[0].document.title", "at text");
+}
