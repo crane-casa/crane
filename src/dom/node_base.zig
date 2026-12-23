@@ -24,6 +24,7 @@ const interfaces = @import("interfaces");
 const custom_elements = @import("custom_elements.zig");
 const rare_data = @import("node_rare_data.zig");
 const child_index = @import("child_index.zig");
+const work_counts = @import("work_counts.zig");
 const event_listener_list = @import("event_listener_list.zig");
 
 pub const RegisteredObserverType = @import("registered_observer.zig").RegisteredObserver;
@@ -1347,7 +1348,10 @@ pub const NodeBase = extern struct {
     pub fn index(self: *const NodeBase) usize {
         var count: usize = 0;
         var sibling = self.previousSibling();
-        while (sibling) |s| : (sibling = s.previousSibling()) count += 1;
+        while (sibling) |s| : (sibling = s.previousSibling()) {
+            work_counts.add(.children_walked);
+            count += 1;
+        }
         return count;
     }
 
