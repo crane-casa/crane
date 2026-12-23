@@ -1163,10 +1163,7 @@ pub fn promptAnswered(allocator: Allocator, params: *FetchParams, options: HttpF
                     defer credentials.deinit(allocator);
                     if (!request.header_list.contains("Authorization")) if (options.authentication_realm) |realm| {
                         if (request.network) |context| if (request.network_partition_key) |partition| {
-                            const origin = origins.serializedOriginOf(allocator, request.currentUrl()) catch |err| switch (err) {
-                                error.OutOfMemory => return error.OutOfMemory,
-                                else => return error.NetworkError,
-                            };
+                            const origin = try origins.serializedOriginOf(allocator, request.currentUrl());
                             defer allocator.free(origin);
                             context.auth_entries.removeMatching(partition, origin, realm, credentials.username, credentials.password);
                         };
@@ -1187,10 +1184,7 @@ pub fn promptAnswered(allocator: Allocator, params: *FetchParams, options: HttpF
                 // cache keeps them (Chromium's HttpAuthCache: later
                 // requests in its protection space send them at once).
                 if (!request.header_list.contains("Authorization")) if (request.network) |context| if (request.network_partition_key) |partition| {
-                    const origin = origins.serializedOriginOf(allocator, request.currentUrl()) catch |err| switch (err) {
-                        error.OutOfMemory => return error.OutOfMemory,
-                        else => return error.NetworkError,
-                    };
+                    const origin = try origins.serializedOriginOf(allocator, request.currentUrl());
                     defer allocator.free(origin);
                     context.auth_entries.put(partition, origin, prompt.realm, urlPath(request.currentUrl()), credentials.username, credentials.password) catch {};
                 };
@@ -1311,10 +1305,7 @@ pub fn httpNetworkOrCacheFetchFinish(allocator: Allocator, params: *FetchParams,
     // 15.2.2: the body safely extracted again from its source.
     try reextractBody(request);
     if (!request.header_list.contains("Authorization")) if (request.network) |context| if (request.network_partition_key) |partition| {
-        const origin = origins.serializedOriginOf(allocator, request.currentUrl()) catch |err| switch (err) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => return error.NetworkError,
-        };
+        const origin = try origins.serializedOriginOf(allocator, request.currentUrl());
         defer allocator.free(origin);
         // Chromium's ResetAuth associates the realm/path before retrying.
         // The store is optional: allocation failure only prevents reuse.
@@ -1469,10 +1460,7 @@ fn appendAuthorization(allocator: Allocator, request: *InternalRequest, authenti
         const uri = std.Uri.parse(request.currentUrl()) catch return;
         if (!(uri.user orelse std.Uri.Component.empty).isEmpty() or !(uri.password orelse std.Uri.Component.empty).isEmpty()) return;
     }
-    const origin = origins.serializedOriginOf(allocator, request.currentUrl()) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.NetworkError,
-    };
+    const origin = try origins.serializedOriginOf(allocator, request.currentUrl());
     defer allocator.free(origin);
     const credentials = (try context.auth_entries.lookup(allocator, partition, origin, urlPath(request.currentUrl()))) orelse return;
     defer credentials.deinit(allocator);

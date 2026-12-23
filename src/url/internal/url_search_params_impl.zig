@@ -67,18 +67,7 @@ pub const URLSearchParamsImpl = struct {
             query_init;
 
         // Parse the query string
-        const tuples = try form_parser.parse(allocator, query_string);
-        errdefer {
-            for (tuples) |tuple| tuple.deinit(allocator);
-            allocator.free(tuples);
-        }
-
-        // Add to list
-        for (tuples) |tuple| {
-            try self.list.append(tuple);
-        }
-
-        allocator.free(tuples); // Free the array but not the tuples (now owned by list)
+        try form_parser.parseInto(allocator, &self.list, query_string);
 
         return self;
     }

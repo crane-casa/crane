@@ -1145,9 +1145,13 @@ pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
 /// the sanitization changes of the attribute, a value put together and a very long one are the getter's.
 pub fn direct_value(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
     const input_type = typeIn(element);
+    return keptText(element, input_type, if (input_type.valueMode() == .value) (getInternal(element.instance()) orelse return error.AskGeneric).value else null);
+}
+
+/// `direct_value` of a control of the type `input_type`, whose text is `own` once it has one of its own.
+fn keptText(element: *const dom.NodeBase, input_type: InputType, own: ?[]const u8) error{AskGeneric}![]const u8 {
     const mode = input_type.valueMode();
     if (mode == .filename) return error.AskGeneric;
-    const own: ?[]const u8 = if (mode == .value) (getInternal(element.instance()) orelse return error.AskGeneric).value else null;
     const text = own orelse attribute: {
         const data = dom.element_data.ofElement(element);
         const index = data.indexOfLocal("value");
@@ -2482,9 +2486,11 @@ fn currentSelection(instance: *runtime.Instance) form_associated.TextSelection {
 /// `currentSelection` for a direct member (codegen direct_members.zig): of a control whose text it can read in place (`direct_value`) and
 /// whose type has a selection.
 fn selectionOf(element: *const dom.NodeBase) error{AskGeneric}!form_associated.TextSelection {
-    if (!typeIn(element).selectionApplies()) return error.AskGeneric;
+    const input_type = typeIn(element);
+    if (!input_type.selectionApplies()) return error.AskGeneric;
     const internal = getInternal(element.instance()) orelse return error.AskGeneric;
-    return internal.selection.clamped(form_associated.utf16Length(internal.editor_text orelse try direct_value(element)));
+    const text = internal.editor_text orelse try keptText(element, input_type, if (input_type.valueMode() == .value) internal.value else null);
+    return internal.selection.clamped(form_associated.utf16Length(text));
 }
 
 pub fn direct_selectionStart(element: *const dom.NodeBase) error{AskGeneric}!u32 {

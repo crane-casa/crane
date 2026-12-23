@@ -29,7 +29,14 @@ fn ensureInitialized(instance: *runtime.Instance) !void {
 /// activeElement (HTML 6.6.3). A direct member (codegen direct_members.zig) and nothing more: the steps read the page and change
 /// nothing.
 pub fn direct_activeElement(root: *const dom.NodeBase) ?*const dom.NodeBase {
-    return dom.instance_bridge.getNodeBase(html.focus.activeElement(root.instance()) orelse return null);
+    const this = root.instance();
+    if (root.node_type == dom.NodeBase.DOCUMENT_NODE) {
+        // A document nobody focused anything in: steps 1 to 4 leave the document itself, and steps 5 and 6 answer.
+        const area = dom.focused_area.get(this) orelse return interfaces.Document.direct_body(root) orelse interfaces.Document.direct_documentElement(root);
+        // An element of the document's own tree: step 2 leaves it, for its root is no shadow root, and step 3 asks for this root.
+        if (area.isLive()) if (dom.instance_bridge.getNodeBase(area.element)) |element| if (element.getRoot() == root) return element;
+    }
+    return dom.instance_bridge.getNodeBase(html.focus.activeElement(this) orelse return null);
 }
 
 /// Getter for styleSheets (CSSOM §6.4.3).

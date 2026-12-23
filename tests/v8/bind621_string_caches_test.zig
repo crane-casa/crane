@@ -237,3 +237,46 @@ test "memory pressure lets the kept results go, and they are kept again" {
     try expectHits(&page, 0, 0, "el.id === 'kept-id' ? 'ok' : 'no'");
     try expectHits(&page, 0, 1, "el.id; el.id === 'kept-id' ? 'ok' : 'no'");
 }
+
+test "a longer text that is asked for twice has a String of its own too, up to 256 bytes" {
+    if (!counts) return error.SkipZigTest;
+    var page = try open();
+    defer page.end();
+    // Made twice, kept the second time, as a short one is: a list of utility classes, the shortest and the longest that is kept, one of
+    // two bytes a character.
+    inline for (.{ "'card card--wide '.repeat(5)", "'x'.repeat(33)", "'x'.repeat(47) + 'y'", "'y'.repeat(256)", "'\\u00e9'.repeat(128)", "'a\\ud800'.repeat(20)" }) |text| {
+        try expectHits(&page, 0, 98, "{ const text = " ++ text ++ "; el.className = text; let k = 0; for (let i = 0; i < 100; i++) if (el.className === text) k++; k === 100 ? 'ok' : 'k ' + k }");
+    }
+    try expectHits(&page, 0, 0, "{ const text = 'z'.repeat(257); el.className = text; let k = 0; for (let i = 0; i < 100; i++) if (el.className === text) k++; k === 100 ? 'ok' : 'k ' + k }");
+    // An interceptor's answer, and a page's own address.
+    try expectHits(&page, 0, 98, "{ const text = 'v'.repeat(70); el.dataset.long = text; let k = 0; for (let i = 0; i < 100; i++) if (el.dataset.long === text) k++; k === 100 ? 'ok' : 'k ' + k }");
+    // A text of its own each time is never kept.
+    try expectHits(&page, 0, 0, "for (let i = 0; i < 50; i++) { el.className = 'only-once-' + i + '-'.repeat(40); el.className; } 'ok'");
+    // Memory pressure lets them go, and they are kept again.
+    try page_mod.ok(page.realm, "el.id = 'k'.repeat(50); el.id; el.id; 'ok'");
+    try expectHits(&page, 0, 1, "el.id === 'k'.repeat(50) ? 'ok' : 'no'");
+    engine.notifyMemoryPressure(page.agent, .critical);
+    try expectHits(&page, 0, 0, "el.id === 'k'.repeat(50) ? 'ok' : 'no'");
+    try expectHits(&page, 0, 1, "el.id; el.id === 'k'.repeat(50) ? 'ok' : 'no'");
+}
+
+test "longer texts that differ in one byte are each its own, wherever the byte is" {
+    var page = try open();
+    defer page.end();
+    try page_mod.ok(page.realm,
+        \\{
+        \\  const bad = [], els = [];
+        \\  for (const length of [33, 48, 49, 100, 255, 256]) for (let at = 0; at < length; at += length < 60 ? 1 : 7) {
+        \\    const text = 'x'.repeat(at) + 'O' + 'x'.repeat(length - at - 1), e = document.createElement('i');
+        \\    e.id = text; els.push([e, text]);
+        \\  }
+        \\  // One after the other, each three times in a row, and one after the other again: every place changes hands.
+        \\  for (let round = 0; round < 3; round++) {
+        \\    for (const [e, text] of els) for (let k = 0; k < 3; k++) if (e.id !== text) bad.push(round + ': ' + text.length + ' at ' + text.indexOf('O') + ', got ' + e.id);
+        \\    for (const [e, text] of els) if (e.id !== text) bad.push('again ' + round + ': ' + text.length + ' at ' + text.indexOf('O'));
+        \\    if (round === 0) collectYoung(); else collectAll();
+        \\  }
+        \\  bad.length ? bad.slice(0, 5).join('; ') : 'ok'
+        \\}
+    );
+}

@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>URL objects: a page's own parsing</title>
+<!-- What a router, a fetch wrapper and an analytics script do for each link and request: a reference resolved against a base URL, and a
+     query read by name (lane bind621, GitHub #829); and the request that every fetch() makes (GitHub #920). url.html measures the parser
+     through an anchor's attribute. -->
+<script src="../harness.js"></script>
+<script>
+const base = 'https://example.test/app/orders/list?page=2&sort=date#top';
+const references = ['../api/orders?limit=20', '/assets/app.js', 'detail/42', '?page=3', '#row-7', 'https://cdn.example.test/lib/v3/main.min.js', '//static.example.test/x.png', './a b/caf\u00e9'];
+perf.add('url.construct', {
+  ops: 20000,
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += new URL(references[i & 7], base).href.length; this.sink = k; },
+});
+perf.add('url.search-params', {
+  ops: 20000,
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += new URL(base).searchParams.get(i & 1 ? 'page' : 'sort').length; this.sink = k; },
+});
+perf.add('fetch.request-construct', {
+  ops: 20000,
+  setup() { if (typeof Request !== 'function') throw new perf.Unsupported('Request'); },
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += new Request('/api/orders?page=' + (i & 7)).url.length; this.sink = k; },
+});
+</script>

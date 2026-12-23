@@ -9,7 +9,6 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const infra = @import("infra");
-const percentDecode = @import("percent_encoding").percentDecode;
 
 /// A name-value tuple (spec line 1686)
 pub const Tuple = struct {
@@ -22,100 +21,79 @@ pub const Tuple = struct {
     }
 };
 
-/// application/x-www-form-urlencoded parsing (spec lines 1673-1701)
+/// The application/x-www-form-urlencoded parser (5.1): the tuples of `input`. OWNED, each and the slice.
 ///
-/// Takes a byte sequence input and returns a list of name-value tuples.
-///
-/// Steps:
-/// 1. Split input on 0x26 (&)
-/// 2. Create empty output list
-/// 3. For each byte sequence:
-///    - Skip if empty
-///    - Split on 0x3D (=) to get name and value
-///    - Replace 0x2B (+) with 0x20 (space)
-///    - Percent-decode and UTF-8 decode
-///    - Append tuple to output
-/// 4. Return output
-///
-/// Example:
 /// ```
-/// "key1=value1&key2=value2" → [("key1", "value1"), ("key2", "value2")]
-/// "a=b+c" → [("a", "b c")]  // + becomes space
+/// "key1=value1&key2=value2" -> [("key1", "value1"), ("key2", "value2")]
+/// "a=b+c" -> [("a", "b c")]  // + becomes space
 /// ```
 pub fn parse(allocator: std.mem.Allocator, input: []const u8) ![]Tuple {
-    // Step 1: Split on 0x26 (&)
-    var sequences = std.mem.splitSequence(u8, input, "&");
-
-    // Step 2: Create output list
     var output = infra.List(Tuple).init(allocator);
     errdefer {
-        for (output.toSlice()) |tuple| {
-            tuple.deinit(allocator);
-        }
+        for (output.toSlice()) |tuple| tuple.deinit(allocator);
         output.deinit();
     }
-
-    // Step 3: For each byte sequence
-    while (sequences.next()) |bytes| {
-        // Step 3.1: Skip if empty
-        if (bytes.len == 0) continue;
-
-        var name: []const u8 = undefined;
-        var value: []const u8 = undefined;
-
-        // Step 3.2: Split on 0x3D (=)
-        if (std.mem.indexOfScalar(u8, bytes, '=')) |eq_pos| {
-            name = bytes[0..eq_pos];
-            value = bytes[eq_pos + 1 ..];
-        } else {
-            // Step 3.3: No '=', entire bytes is name, value is empty
-            name = bytes;
-            value = "";
-        }
-
-        // Step 3.4: Replace 0x2B (+) with 0x20 (space)
-        const name_with_spaces = try replacePlus(allocator, name);
-        defer allocator.free(name_with_spaces);
-
-        const value_with_spaces = try replacePlus(allocator, value);
-        defer allocator.free(value_with_spaces);
-
-        // Step 3.5: Percent-decode
-        const name_decoded_bytes = try percentDecode(allocator, name_with_spaces);
-        defer allocator.free(name_decoded_bytes);
-
-        const value_decoded_bytes = try percentDecode(allocator, value_with_spaces);
-        defer allocator.free(value_decoded_bytes);
-
-        // Step 3.5 (cont.): "UTF-8 decode without BOM" each - lossy: bytes
-        // that are not UTF-8 become U+FFFD, and the parse never fails.
-        const name_string = try utf8DecodeWithoutBom(allocator, name_decoded_bytes);
-        errdefer allocator.free(name_string);
-
-        const value_string = try utf8DecodeWithoutBom(allocator, value_decoded_bytes);
-        errdefer allocator.free(value_string);
-
-        // Step 3.6: Append tuple
-        try output.append(.{
-            .name = name_string,
-            .value = value_string,
-        });
-    }
-
-    // Step 4: Return output
+    try parseInto(allocator, &output, input);
     return output.toOwnedSlice();
 }
 
-/// Replace 0x2B (+) with 0x20 (space) per spec line 1695
-fn replacePlus(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
-    var result = try allocator.alloc(u8, input.len);
-    errdefer allocator.free(result);
-
-    for (input, 0..) |byte, i| {
-        result[i] = if (byte == '+') ' ' else byte;
+/// `parse`, onto the end of `output`, whose tuples are `allocator`'s. Where memory fails it has the tuples up to there.
+pub fn parseInto(allocator: std.mem.Allocator, output: *infra.List(Tuple), input: []const u8) !void {
+    // 1. "Let sequences be the result of splitting input on 0x26 (&)."
+    var sequences = std.mem.splitScalar(u8, input, '&');
+    // 3. "For each byte sequence bytes in sequences:"
+    while (sequences.next()) |bytes| {
+        // 3.1. "If bytes is the empty byte sequence, then continue."
+        if (bytes.len == 0) continue;
+        // 3.2. "If bytes contains a 0x3D (=), then let name be the bytes from the start of bytes up to but excluding its first 0x3D (=),
+        // and let value be the bytes, if any, after the first 0x3D (=) up to the end of bytes." 3.3. "Otherwise, let name have the value of
+        // bytes and let value be the empty byte sequence."
+        const equals = std.mem.indexOfScalar(u8, bytes, '=') orelse bytes.len;
+        const name = try decoded(allocator, bytes[0..equals]);
+        errdefer allocator.free(name);
+        const value = try decoded(allocator, bytes[@min(equals + 1, bytes.len)..]);
+        errdefer allocator.free(value);
+        // 3.6. "Append (nameString, valueString) to output."
+        try output.append(.{ .name = name, .value = value });
     }
+}
 
-    return result;
+/// 3.4. "Replace any 0x2B (+) in name and value with 0x20 (SP)." 3.5. "Let nameString and valueString be the result of running UTF-8 decode
+/// without BOM on the percent-decoding of name and value, respectively." OWNED, one block: most names and values are what they say, and
+/// each step made a copy of them.
+fn decoded(allocator: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}![]u8 {
+    // What of it is itself, and whether all is.
+    var at: usize = 0;
+    while (at < bytes.len and isItself(bytes[at])) at += 1;
+    if (at == bytes.len) return allocator.dupe(u8, bytes);
+
+    var length = at;
+    var i = at;
+    while (i < bytes.len) : (length += 1) i += if (escapeAt(bytes, i) == null) 1 else "%XX".len;
+    const text = try allocator.alloc(u8, length);
+    @memcpy(text[0..at], bytes[0..at]);
+    i = at;
+    for (text[at..]) |*byte| {
+        const escaped = escapeAt(bytes, i);
+        byte.* = escaped orelse if (bytes[i] == '+') ' ' else bytes[i];
+        i += if (escaped == null) 1 else "%XX".len;
+    }
+    if (std.unicode.utf8ValidateSlice(text)) return text;
+    defer allocator.free(text);
+    return utf8Decoded(allocator, text);
+}
+
+/// Whether `byte` is a character of its own that stands for itself.
+inline fn isItself(byte: u8) bool {
+    return byte != '%' and byte != '+' and byte < 0x80;
+}
+
+/// The byte that "%" and two hexadecimal digits at `i` stand for, or null where they do not stand there.
+inline fn escapeAt(bytes: []const u8, i: usize) ?u8 {
+    if (bytes[i] != '%' or bytes.len - i < "%XX".len) return null;
+    const high = std.fmt.charToDigit(bytes[i + 1], 16) catch return null;
+    const low = std.fmt.charToDigit(bytes[i + 2], 16) catch return null;
+    return high << 4 | low;
 }
 
 /// Encoding Standard "UTF-8 decode without BOM": the UTF-8 decoder run over
@@ -129,10 +107,9 @@ fn replacePlus(allocator: std.mem.Allocator, input: []const u8) ![]u8 {
 ///
 /// Spec: https://encoding.spec.whatwg.org/#utf-8-decode-without-bom
 ///       https://encoding.spec.whatwg.org/#utf-8-decoder
-fn utf8DecodeWithoutBom(allocator: std.mem.Allocator, bytes: []const u8) ![]u8 {
-    // Valid UTF-8 - the common case - decodes to itself.
-    if (std.unicode.utf8ValidateSlice(bytes)) return allocator.dupe(u8, bytes);
-
+///
+/// For bytes that are not UTF-8: what is decodes to itself (`decoded`).
+fn utf8Decoded(allocator: std.mem.Allocator, bytes: []const u8) error{OutOfMemory}![]u8 {
     const replacement = "\u{FFFD}";
     var out: std.ArrayList(u8) = .empty;
     errdefer out.deinit(allocator);

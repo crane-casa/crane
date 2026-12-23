@@ -796,13 +796,8 @@ pub const FetchJob = struct {
     pub fn promptFor(self: *FetchJob, head: *const NetworkResponse) Allocator.Error!?OwnedChallenge {
         if (self.network_request_is_preflight) return null;
         const found = (try http_fetch.wouldPrompt(self.allocator, self.params, self.networkOrCacheOptions(), head.status, head.headers)) orelse return null;
-        const origin = origins.serializedOriginOf(self.allocator, self.request.currentUrl()) catch |err| {
-            self.allocator.free(found.realm);
-            return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                else => null,
-            };
-        };
+        errdefer self.allocator.free(found.realm);
+        const origin = try origins.serializedOriginOf(self.allocator, self.request.currentUrl());
         return .{ .source = if (found.source == .proxy) .proxy else .server, .origin = origin, .realm = found.realm };
     }
 

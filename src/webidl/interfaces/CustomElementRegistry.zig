@@ -243,6 +243,10 @@ pub const CustomElementRegistry = struct {
         return try CustomElementRegistryImpl.call_upgrade(instance, root);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_get = CustomElementRegistryImpl.direct_get;
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,

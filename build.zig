@@ -9359,9 +9359,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     const url_internal_path_mod = b.createModule(.{
         .root_source_file = b.path("src/url/internal/path.zig"),
         .target = target,
-        .imports = &.{
-            .{ .name = "infra", .module = infra_mod },
-        },
     });
 
     const url_blob_url_mod = b.createModule(.{
@@ -9389,23 +9386,18 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .target = target,
     });
     url_host_serializer_mod.addImport("host", url_internal_host_mod);
-    url_host_serializer_mod.addImport("infra", infra_mod);
 
     const url_path_serializer_mod = b.createModule(.{
         .root_source_file = b.path("src/url/serialization/url_path_serializer.zig"),
         .target = target,
     });
     url_path_serializer_mod.addImport("url_record", url_internal_url_record_mod);
-    url_path_serializer_mod.addImport("infra", infra_mod);
 
     const url_serializer_mod = b.createModule(.{
         .root_source_file = b.path("src/url/serialization/url_serializer.zig"),
         .target = target,
     });
     url_serializer_mod.addImport("url_record", url_internal_url_record_mod);
-    url_serializer_mod.addImport("path_serializer", url_path_serializer_mod);
-    url_serializer_mod.addImport("host_serializer", url_host_serializer_mod);
-    url_serializer_mod.addImport("infra", infra_mod);
 
     const url_basic_parser_mod = b.createModule(.{
         .root_source_file = b.path("src/url/parser/basic_url_parser.zig"),
@@ -9463,7 +9455,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .target = target,
     });
     url_form_parser_mod.addImport("infra", infra_mod);
-    url_form_parser_mod.addImport("percent_encoding", url_percent_encoding_mod);
 
     const url_form_serializer_mod = b.createModule(.{
         .root_source_file = b.path("src/url/form_urlencoded/serializer.zig"),
@@ -9479,26 +9470,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
         .root_source_file = b.path("src/url/validation.zig"),
         .target = target,
     });
-
-    const url_ipv4_serializer_mod = b.createModule(.{
-        .root_source_file = b.path("src/url/serialization/ipv4_serializer.zig"),
-        .target = target,
-        .imports = &[_]std.Build.Module.Import{
-            .{ .name = "infra", .module = infra_mod },
-        },
-    });
-
-    const url_ipv6_serializer_mod = b.createModule(.{
-        .root_source_file = b.path("src/url/serialization/ipv6_serializer.zig"),
-        .target = target,
-        .imports = &[_]std.Build.Module.Import{
-            .{ .name = "infra", .module = infra_mod },
-        },
-    });
-
-    // Add serializer dependencies to host_serializer (needed after ipv4/ipv6 serializers are defined)
-    url_host_serializer_mod.addImport("ipv4_serializer", url_ipv4_serializer_mod);
-    url_host_serializer_mod.addImport("ipv6_serializer", url_ipv6_serializer_mod);
 
     const url_ipv4_parser_mod = b.createModule(.{
         .root_source_file = b.path("src/url/parser/ipv4_parser.zig"),
@@ -9613,8 +9584,6 @@ fn addCraneModules(b: *std.Build, target: std.Build.ResolvedTarget, platform: Pl
     url_mod.addImport("ipv6_parser", url_ipv6_parser_mod);
     url_mod.addImport("idna", url_idna_mod);
     url_mod.addImport("host_parser", url_host_parser_mod);
-    url_mod.addImport("ipv4_serializer", url_ipv4_serializer_mod);
-    url_mod.addImport("ipv6_serializer", url_ipv6_serializer_mod);
     url_mod.addImport("helpers", url_helpers_mod);
     url_mod.addImport("origin", url_origin_mod_internal);
     url_mod.addImport("blob_url", url_blob_url_mod);

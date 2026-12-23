@@ -227,8 +227,7 @@ pub const MessageEvent = struct {
     }
 
     pub fn get_data(instance: *runtime.Instance) anyerror!runtime.JSValue {
-        if (comptime !implemented.get_data) @compileError("MessageEventImpl declares no get_data: MessageEvent.data is not implemented");
-        return try MessageEventImpl.get_data(instance);
+        return if (comptime @hasDecl(MessageEventImpl, "get_data")) try MessageEventImpl.get_data(instance) else try @import("dom").direct_getter.value(runtime.JSValue, instance, direct_data);
     }
 
     pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
@@ -257,6 +256,10 @@ pub const MessageEvent = struct {
         return try MessageEventImpl.call_initMessageEvent(instance, @"type", bubbles, cancelable, data, origin, lastEventId, source, ports);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_data = MessageEventImpl.direct_data;
+
     /// WebIDL sequence arguments: the slice parameters that are one sequence
     /// argument, converted in their place, never a variadic (bit i = argument i).
     pub const sequence_arguments = .{
@@ -276,7 +279,7 @@ pub const MessageEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_data = @hasDecl(MessageEventImpl, "get_data"),
+        .get_data = true,
         .get_origin = @hasDecl(MessageEventImpl, "get_origin"),
         .get_lastEventId = @hasDecl(MessageEventImpl, "get_lastEventId"),
         .get_source = @hasDecl(MessageEventImpl, "get_source"),

@@ -328,6 +328,12 @@ pub fn get_data(instance: *runtime.Instance) anyerror!runtime.JSValue {
     };
 }
 
+/// `event.data`: what the event holds, a text as it is kept.
+pub fn direct_data(state: *const State) runtime.JSValue {
+    if (state.own._internal) |internal| if (internal.data_hold) |held| return held.value();
+    return state.own.data;
+}
+
 /// Getter for origin
 /// Spec: https://html.spec.whatwg.org/multipage/comms.html#dom-messageevent-origin
 ///

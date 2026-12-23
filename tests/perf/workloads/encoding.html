@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Encoding: text and bytes, short and long</title>
+<!-- A program that has no strings of the page's own takes each through TextEncoder and hands each out through TextDecoder, a few characters
+     at a time: the glue that wasm-bindgen and TinyGo write calls `decode(memory.subarray(from, to))` and `encode(text)` for every one
+     (lane bind621, GitHub #906). And a page that carries a font, an image or a program in its script has it in base64: 60,000 bytes here. -->
+<script src="../harness.js"></script>
+<script>
+const texts = ['id', 'click', 'data-row', 'hello world', 'aria-expanded', 'caf\u00e9', 'item item--open', 'https://example.test/a'];
+perf.add('encoding.decode-view', {
+  ops: 60000,
+  setup() {
+    this.decoder = new TextDecoder();
+    this.memory = new Uint8Array(new WebAssembly.Memory({ initial: 1 }).buffer);
+    this.places = [];
+    let at = 1024;
+    for (const text of texts) {
+      const bytes = new TextEncoder().encode(text);
+      this.memory.set(bytes, at);
+      this.places.push([at, at + bytes.length]);
+      at += 64;
+    }
+  },
+  run(n) {
+    let k = 0;
+    for (let i = 0; i < n; i++) {
+      const place = this.places[i & 7];
+      k += this.decoder.decode(this.memory.subarray(place[0], place[1])).length;
+    }
+    this.sink = k;
+  },
+});
+const binary = (n) => { let text = ''; for (let i = 0; i < n; i++) text += String.fromCharCode(i * 7 & 255); return text; };
+perf.add('encoding.base64-decode', {
+  ops: 60,
+  setup() { this.text = btoa(binary(60000)); },
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += atob(this.text).length; this.sink = k; },
+});
+perf.add('encoding.base64-encode', {
+  ops: 60,
+  setup() { this.text = binary(60000); },
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += btoa(this.text).length; this.sink = k; },
+});
+perf.add('encoding.encode-text', {
+  ops: 30000,
+  setup() { this.encoder = new TextEncoder(); },
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += this.encoder.encode(texts[i & 7]).length; this.sink = k; },
+});
+</script>
