@@ -111,7 +111,7 @@ pub const XRCamera = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRCameraImpl, "init") and @hasDecl(XRCameraImpl, "initOwn")) @compileError("XRCameraImpl defines both init and initOwn");
         if (comptime @hasDecl(XRCameraImpl, "init")) return XRCameraImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRCameraImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

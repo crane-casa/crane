@@ -130,7 +130,7 @@ pub const PerformanceServerTiming = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PerformanceServerTimingImpl, "init") and @hasDecl(PerformanceServerTimingImpl, "initOwn")) @compileError("PerformanceServerTimingImpl defines both init and initOwn");
         if (comptime @hasDecl(PerformanceServerTimingImpl, "init")) return PerformanceServerTimingImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PerformanceServerTimingImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -126,7 +126,7 @@ pub const MediaKeyStatusMap = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MediaKeyStatusMapImpl, "init") and @hasDecl(MediaKeyStatusMapImpl, "initOwn")) @compileError("MediaKeyStatusMapImpl defines both init and initOwn");
         if (comptime @hasDecl(MediaKeyStatusMapImpl, "init")) return MediaKeyStatusMapImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MediaKeyStatusMapImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

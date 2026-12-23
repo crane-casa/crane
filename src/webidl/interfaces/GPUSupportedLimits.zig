@@ -216,7 +216,7 @@ pub const GPUSupportedLimits = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUSupportedLimitsImpl, "init") and @hasDecl(GPUSupportedLimitsImpl, "initOwn")) @compileError("GPUSupportedLimitsImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUSupportedLimitsImpl, "init")) return GPUSupportedLimitsImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUSupportedLimitsImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

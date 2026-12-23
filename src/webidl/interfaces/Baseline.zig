@@ -111,7 +111,7 @@ pub const Baseline = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(BaselineImpl, "init") and @hasDecl(BaselineImpl, "initOwn")) @compileError("BaselineImpl defines both init and initOwn");
         if (comptime @hasDecl(BaselineImpl, "init")) return BaselineImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(BaselineImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

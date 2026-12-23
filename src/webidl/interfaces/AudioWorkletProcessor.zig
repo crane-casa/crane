@@ -108,7 +108,7 @@ pub const AudioWorkletProcessor = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(AudioWorkletProcessorImpl, "init") and @hasDecl(AudioWorkletProcessorImpl, "initOwn")) @compileError("AudioWorkletProcessorImpl defines both init and initOwn");
         if (comptime @hasDecl(AudioWorkletProcessorImpl, "init")) return AudioWorkletProcessorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(AudioWorkletProcessorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -122,7 +122,7 @@ pub const PushMessageData = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PushMessageDataImpl, "init") and @hasDecl(PushMessageDataImpl, "initOwn")) @compileError("PushMessageDataImpl defines both init and initOwn");
         if (comptime @hasDecl(PushMessageDataImpl, "init")) return PushMessageDataImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PushMessageDataImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

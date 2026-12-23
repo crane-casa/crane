@@ -146,7 +146,7 @@ pub const Translator = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(TranslatorImpl, "init") and @hasDecl(TranslatorImpl, "initOwn")) @compileError("TranslatorImpl defines both init and initOwn");
         if (comptime @hasDecl(TranslatorImpl, "init")) return TranslatorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(TranslatorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

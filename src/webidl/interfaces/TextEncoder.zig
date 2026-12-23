@@ -123,7 +123,7 @@ pub const TextEncoder = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(TextEncoderImpl, "init") and @hasDecl(TextEncoderImpl, "initOwn")) @compileError("TextEncoderImpl defines both init and initOwn");
         if (comptime @hasDecl(TextEncoderImpl, "init")) return TextEncoderImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(TextEncoderImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

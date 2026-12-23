@@ -117,7 +117,7 @@ pub const MutationObserver = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MutationObserverImpl, "init") and @hasDecl(MutationObserverImpl, "initOwn")) @compileError("MutationObserverImpl defines both init and initOwn");
         if (comptime @hasDecl(MutationObserverImpl, "init")) return MutationObserverImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MutationObserverImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

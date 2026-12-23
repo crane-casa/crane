@@ -122,7 +122,7 @@ pub const RemoteDocument = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RemoteDocumentImpl, "init") and @hasDecl(RemoteDocumentImpl, "initOwn")) @compileError("RemoteDocumentImpl defines both init and initOwn");
         if (comptime @hasDecl(RemoteDocumentImpl, "init")) return RemoteDocumentImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RemoteDocumentImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

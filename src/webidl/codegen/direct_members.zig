@@ -168,6 +168,8 @@ pub const entries = [_]Entry{
     .{ .definer = "Element", .member = "id", .setter = true },
     .{ .definer = "Element", .member = "className" },
     .{ .definer = "Element", .member = "className", .setter = true },
+    .{ .definer = "Element", .member = "slot" },
+    .{ .definer = "Element", .member = "slot", .setter = true },
     .{ .definer = "Element", .member = "localName" },
     .{ .definer = "Element", .member = "tagName" },
     .{ .definer = "Element", .member = "namespaceURI" },

@@ -136,7 +136,7 @@ pub const WEBGL_color_buffer_float = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_color_buffer_floatImpl, "init") and @hasDecl(WEBGL_color_buffer_floatImpl, "initOwn")) @compileError("WEBGL_color_buffer_floatImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_color_buffer_floatImpl, "init")) return WEBGL_color_buffer_floatImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_color_buffer_floatImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

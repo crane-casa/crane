@@ -122,7 +122,7 @@ pub const SVGAnimatedRect = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGAnimatedRectImpl, "init") and @hasDecl(SVGAnimatedRectImpl, "initOwn")) @compileError("SVGAnimatedRectImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGAnimatedRectImpl, "init")) return SVGAnimatedRectImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGAnimatedRectImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

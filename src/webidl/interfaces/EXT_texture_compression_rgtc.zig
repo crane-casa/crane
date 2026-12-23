@@ -143,7 +143,7 @@ pub const EXT_texture_compression_rgtc = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_texture_compression_rgtcImpl, "init") and @hasDecl(EXT_texture_compression_rgtcImpl, "initOwn")) @compileError("EXT_texture_compression_rgtcImpl defines both init and initOwn");
         if (comptime @hasDecl(EXT_texture_compression_rgtcImpl, "init")) return EXT_texture_compression_rgtcImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_texture_compression_rgtcImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

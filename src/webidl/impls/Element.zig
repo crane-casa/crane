@@ -788,6 +788,11 @@ pub fn direct_className(element: *const dom.NodeBase) []const u8 {
     return dom.element_data.ofElement(element).classValueHere();
 }
 
+pub fn direct_slot(element: *const dom.NodeBase) []const u8 {
+    const attributes = dom.element_data.ofElement(element);
+    return attributes.valueAt(attributes.indexOfStatic(comptime dom.attribute_names.comptimeLocalId("slot")) orelse return "") orelse "";
+}
+
 pub fn direct_localName(element: *const dom.NodeBase) []const u8 {
     return dom.element_data.ofElement(element).name.local_name;
 }

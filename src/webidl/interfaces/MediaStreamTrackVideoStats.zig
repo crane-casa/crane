@@ -128,7 +128,7 @@ pub const MediaStreamTrackVideoStats = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MediaStreamTrackVideoStatsImpl, "init") and @hasDecl(MediaStreamTrackVideoStatsImpl, "initOwn")) @compileError("MediaStreamTrackVideoStatsImpl defines both init and initOwn");
         if (comptime @hasDecl(MediaStreamTrackVideoStatsImpl, "init")) return MediaStreamTrackVideoStatsImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MediaStreamTrackVideoStatsImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

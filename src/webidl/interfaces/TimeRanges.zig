@@ -117,7 +117,7 @@ pub const TimeRanges = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(TimeRangesImpl, "init") and @hasDecl(TimeRangesImpl, "initOwn")) @compileError("TimeRangesImpl defines both init and initOwn");
         if (comptime @hasDecl(TimeRangesImpl, "init")) return TimeRangesImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(TimeRangesImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

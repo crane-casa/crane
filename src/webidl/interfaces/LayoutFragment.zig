@@ -126,7 +126,7 @@ pub const LayoutFragment = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(LayoutFragmentImpl, "init") and @hasDecl(LayoutFragmentImpl, "initOwn")) @compileError("LayoutFragmentImpl defines both init and initOwn");
         if (comptime @hasDecl(LayoutFragmentImpl, "init")) return LayoutFragmentImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(LayoutFragmentImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -139,7 +139,7 @@ pub const OES_vertex_array_object = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(OES_vertex_array_objectImpl, "init") and @hasDecl(OES_vertex_array_objectImpl, "initOwn")) @compileError("OES_vertex_array_objectImpl defines both init and initOwn");
         if (comptime @hasDecl(OES_vertex_array_objectImpl, "init")) return OES_vertex_array_objectImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(OES_vertex_array_objectImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

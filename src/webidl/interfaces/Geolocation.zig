@@ -116,7 +116,7 @@ pub const Geolocation = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GeolocationImpl, "init") and @hasDecl(GeolocationImpl, "initOwn")) @compileError("GeolocationImpl defines both init and initOwn");
         if (comptime @hasDecl(GeolocationImpl, "init")) return GeolocationImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GeolocationImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

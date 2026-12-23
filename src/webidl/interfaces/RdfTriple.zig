@@ -115,7 +115,7 @@ pub const RdfTriple = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RdfTripleImpl, "init") and @hasDecl(RdfTripleImpl, "initOwn")) @compileError("RdfTripleImpl defines both init and initOwn");
         if (comptime @hasDecl(RdfTripleImpl, "init")) return RdfTripleImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RdfTripleImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -115,7 +115,7 @@ pub const NavigationActivation = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(NavigationActivationImpl, "init") and @hasDecl(NavigationActivationImpl, "initOwn")) @compileError("NavigationActivationImpl defines both init and initOwn");
         if (comptime @hasDecl(NavigationActivationImpl, "init")) return NavigationActivationImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(NavigationActivationImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

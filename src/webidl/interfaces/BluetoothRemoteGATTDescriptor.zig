@@ -134,7 +134,7 @@ pub const BluetoothRemoteGATTDescriptor = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(BluetoothRemoteGATTDescriptorImpl, "init") and @hasDecl(BluetoothRemoteGATTDescriptorImpl, "initOwn")) @compileError("BluetoothRemoteGATTDescriptorImpl defines both init and initOwn");
         if (comptime @hasDecl(BluetoothRemoteGATTDescriptorImpl, "init")) return BluetoothRemoteGATTDescriptorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(BluetoothRemoteGATTDescriptorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

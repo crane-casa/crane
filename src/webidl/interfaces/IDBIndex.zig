@@ -164,7 +164,7 @@ pub const IDBIndex = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(IDBIndexImpl, "init") and @hasDecl(IDBIndexImpl, "initOwn")) @compileError("IDBIndexImpl defines both init and initOwn");
         if (comptime @hasDecl(IDBIndexImpl, "init")) return IDBIndexImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(IDBIndexImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

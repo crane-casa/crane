@@ -145,7 +145,7 @@ pub const LanguageDetector = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(LanguageDetectorImpl, "init") and @hasDecl(LanguageDetectorImpl, "initOwn")) @compileError("LanguageDetectorImpl defines both init and initOwn");
         if (comptime @hasDecl(LanguageDetectorImpl, "init")) return LanguageDetectorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(LanguageDetectorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

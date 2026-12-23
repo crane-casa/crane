@@ -143,7 +143,7 @@ pub const SVGStringList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGStringListImpl, "init") and @hasDecl(SVGStringListImpl, "initOwn")) @compileError("SVGStringListImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGStringListImpl, "init")) return SVGStringListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGStringListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

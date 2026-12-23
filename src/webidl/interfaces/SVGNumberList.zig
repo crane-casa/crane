@@ -143,7 +143,7 @@ pub const SVGNumberList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGNumberListImpl, "init") and @hasDecl(SVGNumberListImpl, "initOwn")) @compileError("SVGNumberListImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGNumberListImpl, "init")) return SVGNumberListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGNumberListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -131,7 +131,7 @@ pub const SVGUnitTypes = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGUnitTypesImpl, "init") and @hasDecl(SVGUnitTypesImpl, "initOwn")) @compileError("SVGUnitTypesImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGUnitTypesImpl, "init")) return SVGUnitTypesImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGUnitTypesImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

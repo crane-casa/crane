@@ -116,7 +116,7 @@ pub const WebTransportBidirectionalStream = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WebTransportBidirectionalStreamImpl, "init") and @hasDecl(WebTransportBidirectionalStreamImpl, "initOwn")) @compileError("WebTransportBidirectionalStreamImpl defines both init and initOwn");
         if (comptime @hasDecl(WebTransportBidirectionalStreamImpl, "init")) return WebTransportBidirectionalStreamImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WebTransportBidirectionalStreamImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

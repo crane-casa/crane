@@ -101,7 +101,7 @@ pub const CSSParserValue = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CSSParserValueImpl, "init") and @hasDecl(CSSParserValueImpl, "initOwn")) @compileError("CSSParserValueImpl defines both init and initOwn");
         if (comptime @hasDecl(CSSParserValueImpl, "init")) return CSSParserValueImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CSSParserValueImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
