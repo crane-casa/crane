@@ -84,11 +84,14 @@ fn deadOnesAreTheNextOnes() !void {
     const page = try h.Page.open();
     defer page.close();
     const scope = runtime.BrowserScope.ofInstance((try page.node("document")).instance());
-    const kinds = comptime [_][]const u8{
-        round("const c = new AbortController(), s = c.signal; if (s.aborted || s.reason !== undefined || s !== c.signal) throw new Error('aborted'); if (i % 3 === 0) c.abort(i)"),
-        round("const h = new Headers(); if ([...h].length || h.has('a')) throw new Error([...h]); if (i % 3 === 0) h.append('a', i)"),
+    // What a round makes, and how many objects each turn of it does.
+    const kinds = comptime [_]struct { []const u8, usize }{
+        .{ round("const c = new AbortController(), s = c.signal; if (s.aborted || s.reason !== undefined || s !== c.signal) throw new Error('aborted'); if (i % 3 === 0) c.abort(i)"), 2 },
+        .{ round("const h = new Headers(); if (h.has('a') || h.get('b') !== null) throw new Error([...h]); if (i % 3 === 0) h.append('a', i)"), 1 },
+        .{ round("const r = new Response(), h = r.headers; if (r.status !== 200 || r.statusText || r.type !== 'default' || r.body || h.has('a') || h !== r.headers) throw new Error(r.status); if (i % 3 === 0) h.append('a', i)"), 2 },
     };
-    inline for (kinds) |kind| {
+    inline for (kinds) |entry| {
+        const kind = entry[0];
         // The first round's nobody counted; what the second's leave stays.
         for (0..2) |_| {
             try page.run(kind);
@@ -100,7 +103,7 @@ fn deadOnesAreTheNextOnes() !void {
             const asked = scope.slab.stats().total_allocated - before;
             errdefer std.debug.print("{d} objects asked of the heap, of {s}\n", .{ asked, kind });
             // The newest dead may not be issued yet, and a third of the lists end by their steps.
-            try testing.expect(asked < round_size * 2 / 3);
+            try testing.expect(asked < round_size * entry[1] * 2 / 3);
             try page.run("TestUtils.gc();");
         }
     }
