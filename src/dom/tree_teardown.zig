@@ -214,6 +214,24 @@ pub const Measure = struct {
     /// registered Instance. Unknown is OLD: "fresh" is proven, never assumed
     /// (lane mem1).
     min_generation: u64,
+
+    /// Of no node yet: `weigh` adds each.
+    pub const none: Measure = .{ .nodes = 0, .bytes = 0, .min_generation = std.math.maxInt(u64) };
+
+    /// `node`, registered as `instance`, that is freed as `plain` says (plain_teardown.untouched), for a walk that meets
+    /// every node of the tree anyway: what `countedBytes` sums for a node with no rare block.
+    pub inline fn weigh(self: *Measure, node: *const NodeBase, instance: *const runtime.Instance, plain: *const plain_teardown.Plain) void {
+        self.nodes += 1;
+        self.bytes += plain.storage_bytes;
+        if (node.child_facts.leaf) self.bytes += character_data.Data.ofLeaf(node).countedBytes();
+        self.min_generation = @min(self.min_generation, SlabAllocator.generationOf(instance));
+    }
+
+    pub inline fn join(self: *Measure, other: Measure) void {
+        self.nodes += other.nodes;
+        self.bytes += other.bytes;
+        self.min_generation = @min(self.min_generation, other.min_generation);
+    }
 };
 
 /// `countUpTo` that also sums what each node it counts holds of its Browser's

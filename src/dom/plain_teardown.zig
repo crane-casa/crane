@@ -342,6 +342,14 @@ pub fn isAsMade(node: *const NodeBase) bool {
     return style.* == null and data.attrs == null and data.name.is_static;
 }
 
+/// How `node`, whose Instance is `instance`, below the root of a tree, is freed when nothing was ever added to it: when it
+/// is of a kind that owns nothing beside its name, attributes, style and text, and was never wrapped, referenced, listened
+/// to or observed. So nobody can tell its removal from its never having been there (dom.mutation dropChildren). Null for
+/// any other.
+pub inline fn untouched(node: *const NodeBase, instance: *const runtime.Instance) ?*const Plain {
+    return plainOf(node, instance, flags_mask);
+}
+
 /// Whether a node may be freed the plain way at all, now: an engine that marks every object it
 /// binds to an instance ([wrap_tracking]: without the mark, "nothing is bound" is not known); no
 /// realm's coordinated teardown under way, whose later phases still read the storage; and no audit
