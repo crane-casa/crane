@@ -192,17 +192,17 @@ fn onlyWhatReadsItIsResolved() !void {
         .{ "t.data = 'y'; frame();", 0, 0 },
         .{ "t.data = 'words of more than eight bytes'; p.textContent = 'z'; frame();", 0, 0 },
         .{ "far.data = ''; frame(); far.data = 'one'; frame();", 0, 0 },
-        // The paragraph's own text goes and comes back: the paragraph and the element after it.
-        .{ "t = p.firstChild; t.data = ''; frame();", 1, 3 },
-        .{ "is('1px', '2px'); t.data = 'back'; frame();", 1, 3 },
+        // The paragraph's own text goes and comes back: the paragraph, and the element after it with its two quotation marks.
+        .{ "t = p.firstChild; t.data = ''; frame();", 1, 4 },
+        .{ "is('1px', '2px'); t.data = 'back'; frame();", 1, 4 },
         // It goes and is back before anything is read.
-        .{ "is('16px', '0px'); t.data = ''; t.data = 'again'; frame();", 0, 3 },
+        .{ "is('16px', '0px'); t.data = ''; t.data = 'again'; frame();", 0, 4 },
         // Beside data of another text's nothing turns on it.
         .{ "is('16px', '0px'); p.append('more'); frame(); t.data = ''; frame(); t.data = 'again'; frame();", 0, 0 },
         .{ "p.lastChild.remove(); p.append('', ''); frame();", 0, 0 },
-        .{ "t.remove(); frame();", 1, 3 },
+        .{ "t.remove(); frame();", 1, 4 },
         .{ "is('1px', '2px'); p.append(''); p.firstChild.remove(); frame();", 0, 0 },
-        .{ "is('1px', '2px'); p.append(t); frame();", 1, 3 },
+        .{ "is('1px', '2px'); p.append(t); frame();", 1, 4 },
     }) |step| {
         const count = try resolutionsDuring(page, step[0]);
         if (count < step[1] or count > step[2]) std.debug.print("{s} resolved {d} styles, not {d} to {d}\n", .{ step[0], count, step[1], step[2] });
