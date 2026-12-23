@@ -1046,6 +1046,31 @@ pub fn wrapperRelease(target: *anyopaque) void {
     wrapperDeref(@ptrCast(@alignCast(target)));
 }
 
+/// `wrapperRelease` at a point where a tree that nothing holds may be freed at once (refcount_teardown.releaseDead): when
+/// that reference was the last hold of a tree, the tree's root, its document not told yet. The caller frees the tree and
+/// tells the document of all it freed (`loneTreesFreed`), or gives the tree to its queue (`treeHeldNoMore`). Null when
+/// something holds the tree still, or it is one the counts end elsewhere: a document's, a host's. Never a Document's own
+/// reference, whose end has work to do (`refcount_teardown.documentDereffed`).
+pub fn wrapperReleaseHere(node: *NodeBase) ?*NodeBase {
+    if (builtin.mode == .debug) invariant.assert(node.node_type != NodeBase.DOCUMENT_NODE, @src());
+    if (!isHeld(node)) {
+        violate(null, "a wrapper released node {*}, whose count is zero", .{node});
+        return null;
+    }
+    node.rc -= NodeBase.rc_one;
+    if (isHeld(node)) return null;
+    const tree_root = lower(null, node) orelse return null;
+    if (tree_root.node_type != NodeBase.DOCUMENT_NODE and tree_root.parent_node == null and !tree_root.rc_flags.hosted and !tree_root.rc_flags.garbage) return tree_root;
+    treeHeldNoMore(tree_root);
+    return null;
+}
+
+/// Nothing holds the tree of `tree_root`: its document hears of it, and it is queued for its teardown.
+pub fn treeHeldNoMore(tree_root: *NodeBase) void {
+    treeLetGo(tree_root);
+    lowered(tree_root);
+}
+
 /// runtime.lifetime's slotOf hook: the engine's wrapper slot of `target`
 /// (what `wrapperAcquire` answers: a NodeBase) - NodeBase.wrapper, which the
 /// adapter reads and writes through this and never by name (the wrapper
@@ -2061,7 +2086,7 @@ pub fn nodesFreed(counts: *DocumentCounts, n: u32) void {
 }
 
 /// `n` detached trees of the document whose counts these are and whose node is
-/// `document`, each a lone node that something held until now, were freed the
+/// `document`, each of which something held until now, were freed the
 /// plain way: `nodeFreed`'s part for their roots, beside `nodesFreed`'s. The
 /// document's own tree may have waited for them (decision D6).
 pub fn loneTreesFreed(counts: *DocumentCounts, document: ?*NodeBase, n: u32) void {

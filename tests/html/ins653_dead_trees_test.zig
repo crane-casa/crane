@@ -1,7 +1,7 @@
-//! Lane ins653 (GitHub #758): a tree of a few nodes that script dropped, of which the root's wrapper alone held anything, is
-//! freed where that wrapper's reference goes, as a lone node is (dom.plain_teardown Slice.freeLoneTree). A page that copies a
-//! template's row and takes it out again drops one such tree for each; by the agent's teardown queue it cost an item, a walk
-//! to weigh it and two to free it, more than its four nodes cost to free.
+//! Lane ins653 (GitHub #758): a tree of a few nodes that script dropped is freed where the last of its wrappers' references
+//! goes, as a lone node is (dom.plain_teardown Slice.freeTree). A page that copies a template's row and takes it out again, or
+//! makes a list and drops it, leaves one such tree for each; by the agent's teardown queue it cost an item, a walk to weigh it
+//! and two to free it, more than its four nodes cost to free.
 //!
 //! What else holds a tree, or is more to it, is found: a node that script has, a listener, a tree inside a host, and more nodes
 //! than go in one go. Such a tree is the queue's, with what is left of it.
@@ -43,13 +43,17 @@ const dropped = [_]Dropped{
     .{ .make = "const n = row.cloneNode(true); el.append(n); n.remove();", .nodes = 4 },
     .{ .make = "const p = doc.createElement('p'); p.textContent = 'a text that is longer than the node has room for in its own words';", .nodes = 2 },
     .{ .make = "const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(64);", .nodes = 65 },
+    // A wrapper for each node, whichever of them the collection finds last: a list made and dropped, and one whose rows were
+    // looked at from the bottom.
+    .{ .make = "const p = doc.createElement('p'); for (let k = 0; k < 5; k++) p.appendChild(doc.createElement('b')).nodeType;", .nodes = 6 },
+    .{ .make = "const n = row.cloneNode(true); let at = n.firstChild.firstChild; while (at) at = at.parentNode;", .nodes = 4 },
     // More nodes than go in one go.
     .{ .make = "const p = doc.createElement('p'); p.innerHTML = '<b></b>'.repeat(65);", .nodes = 66, .trees = 0 },
     // A listener on a node in it, and an object that a node keeps for script.
     .{ .make = "const p = doc.createElement('p'); p.innerHTML = '<b onclick=\"1\"></b><i></i>';", .nodes = 3, .trees = 0 },
 };
 
-test "a small tree that its root's wrapper alone held is freed with that wrapper, and never queued" {
+test "a small tree that dead wrappers held is freed with the last of them, and never queued" {
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(page_start);

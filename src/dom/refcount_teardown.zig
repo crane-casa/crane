@@ -242,8 +242,8 @@ pub fn resurrect(root: *NodeBase) void {
 /// sweeps such a node with its page; WebKit frees it at its last deref, which
 /// is its wrapper's destructor's. The time is bounded as the releases
 /// themselves are, by what one collection found dead, and less than they took.
-/// So is a tree of a few nodes whose root's wrapper alone holds it
-/// (dom.plain_teardown Slice.freeLoneTree).
+/// So is a tree of a few nodes that a dead wrapper was the last hold of, whichever
+/// of its nodes that wrapper was (dom.plain_teardown Slice.freeTree).
 pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*DeferredTeardown) usize {
     if (dead.len == 0) return 0;
     const refcount = @import("refcount.zig");
@@ -267,12 +267,16 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
             continue;
         }
         const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
-        if (frees and (slice.freeLone(node, wrapper.instance) or (node.firstChild() != null and slice.freeLoneTree(node, wrapper.instance)))) continue;
+        if (frees and slice.freeLone(node, wrapper.instance)) continue;
         if (node.node_type == NodeBase.DOCUMENT_NODE) break;
         // No wrapper since ([wrap_tracking]): nothing in script reaches the
         // node now, so its teardown may return its storage.
         if (node.wrapper.isEmpty()) runtime.instance_lifecycle.markWrapperGone(wrapper.instance);
-        refcount.wrapperRelease(node);
+        if (!frees) {
+            refcount.wrapperRelease(node);
+        } else if (refcount.wrapperReleaseHere(node)) |root| {
+            if (!slice.freeTree(root)) refcount.treeHeldNoMore(root);
+        }
     }
     if (frees) prepared_elements.closeStorage(slice.scope);
     if (frees and slice.plain != 0) {

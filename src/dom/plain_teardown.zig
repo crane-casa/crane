@@ -367,8 +367,8 @@ pub const Slice = struct {
     document: u64 = 0,
     counts: ?*refcount.DocumentCounts = null,
     referencing: u32 = 0,
-    /// Of those, the ones that were detached trees of it, held until now (`freeLone`), and its own
-    /// node, which may have waited for them.
+    /// Of those, the ones that were detached trees of it, held until now (`freeLone`, `freeTree`), and
+    /// its own node, which may have waited for them.
     lone: u32 = 0,
     document_node: ?*NodeBase = null,
     /// Whether each node freed was a tree no queue ever had (`beginLone`).
@@ -383,8 +383,10 @@ pub const Slice = struct {
     alike: bool = false,
     /// How many `freeAlike` freed.
     in_a_loop: usize = 0,
-    /// How many whole trees `freeLone` freed, those it ended for `freeLoneTree` among them, and `freeAlike`.
+    /// How many whole trees `freeLone`, `freeTree` and `freeAlike` freed.
     trees: usize = 0,
+    /// How many nodes `freeTree` may still free beside the roots.
+    below: usize = most_below,
     /// The nodes freed whose storage is still to go back to the heap, `waiting` of them.
     storage: [16]*runtime.Instance = undefined,
     waiting: usize = 0,
@@ -448,34 +450,43 @@ pub const Slice = struct {
         return true;
     }
 
-    /// `freeLone` for a tree of a few nodes, of which that one reference holds the root and nothing holds any other: a copy
-    /// of a template's row that script put nowhere, or took out again. Its leaves go first, as its slices would free them.
+    /// Free the whole tree of `root`, a detached one that a dead wrapper's reference was the last hold of
+    /// (refcount.wrapperReleaseHere), where `freeLone` frees a lone node: leaves first, as the queue's slices would. A copy of
+    /// a template's row that script put nowhere or took out again, or a list it made and dropped, with a wrapper for each row.
     ///
-    /// False when it is another tree, or when it has more nodes, or one that goes through its chain: what was freed by then
-    /// has left the tree, and the rest is the queue's.
-    pub noinline fn freeLoneTree(self: *Slice, root: *NodeBase, instance: *runtime.Instance) bool {
-        if (!self.allowed or countsOf(root) != lone_counts) return false;
-        // Its root first: a shadow root or a template's contents, whose host is there, are held by no count of their own.
-        setCounts(root, 0);
-        const plain = plainOf(root, instance, root_mask) != null;
-        setCounts(root, lone_counts);
-        if (!plain) return false;
-        var left: usize = most_of_a_tree;
+    /// False when there is more of it than goes in one go, or a node that takes its chain: the nodes freed by then have left
+    /// the tree, and the rest, `root` among it, is the caller's to queue.
+    pub noinline fn freeTree(self: *Slice, root: *NodeBase) bool {
+        if (!self.allowed) return false;
+        const instance = root.registeredInstance() orelse return false;
+        const plain = plainOf(root, instance, root_mask) orelse return false;
+        var left: usize = @min(most_of_a_tree, self.below);
         var at = root;
         while (true) {
             while (at.lastChild()) |child| at = child;
-            if (at == root) return self.freeLone(root, instance);
+            if (at == root) break;
             const parent = at.parent_node orelse return false;
             const of_node = at.registeredInstance() orelse return false;
             if (left == 0 or !self.free(parent, at, of_node)) return false;
             left -= 1;
+            self.below -= 1;
             at = parent;
         }
+        if (builtin.mode == .debug) invariant.assert(root.wrapper.isEmpty() and root.parent_node == null and refusedBy(root).count() == 0, @src());
+        self.owe(root, plain);
+        self.trees += 1;
+        self.lone += @intFromBool(root.rc_flags.foreign);
+        self.alike = false;
+        releaseContent(root, plain, self.scope);
+        self.freeNode(instance);
+        return true;
     }
 
-    /// How many nodes beside its root `freeLoneTree` frees in one go: it runs at a safe point for each tree that a
-    /// collection found dead, whose number is what the time there is bounded by.
+    /// How many nodes beside its root `freeTree` frees of one tree, and of all the trees of one safe point. The time a safe
+    /// point takes to let the dead wrappers' references go is bounded by their number, and what is in the trees below them is
+    /// not: a few times what the queue itself frees in one go when it has too much (DeferredTeardown.high_water).
     const most_of_a_tree = 64;
+    const most_below = 4 * runtime.gc.DeferredTeardown.high_water;
 
     /// `freeLone` for the last ones of `dead`, while each is an element like the one it freed last (`alike`): how many. A page
     /// that makes and drops elements has a hundred thousand of a kind at one safe point, and each was asked, found and entered
