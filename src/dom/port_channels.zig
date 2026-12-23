@@ -331,6 +331,13 @@ pub const End = struct {
     owner: ?Owner = null,
     /// A "has messages" task is posted and has not run.
     notify_pending: bool = false,
+    /// The end's place for a posted "has messages" task's data, which a
+    /// message then allocates nothing for (GitHub #851), and whether a task
+    /// has it: from its claim (`claimNotify`) until it runs or is dropped. A
+    /// task posted for an earlier owner may still have it when the next one
+    /// is told, which is told by a task with memory of its own.
+    task: Notify = undefined,
+    task_taken: bool = false,
     /// Moves on whenever the owner changes: a task posted for an earlier
     /// owner finds a different epoch and does nothing.
     epoch: u64 = 0,
@@ -495,7 +502,9 @@ pub const End = struct {
         const owner = self.owner orelse return null;
         self.notify_pending = true;
         self.channel.retain();
-        return .{ .channel = self.channel, .side = self.side, .epoch = self.epoch, .sink = owner.sink.retain(), .global = owner.global, .kind = .messages };
+        const in_place = !self.task_taken;
+        self.task_taken = true;
+        return .{ .channel = self.channel, .side = self.side, .epoch = self.epoch, .sink = owner.sink.retain(), .global = owner.global, .kind = .messages, .in_place = in_place };
     }
 };
 
@@ -529,12 +538,15 @@ const Notify = struct {
     /// The owner's Window, as it bound the end (`Owner.global`).
     global: runtime.global_tasks.CrossThreadGlobal,
     kind: enum { messages, close },
+    /// The task's data is in its end's own place (`End.task`), not in memory
+    /// of its own.
+    in_place: bool = false,
 
     /// Post the task (outside the channel's lock). A closed sink drops it.
     fn send(self: Notify) void {
         const sink = self.sink;
         defer sink.release();
-        const task = self.channel.allocator.create(Notify) catch {
+        const task = if (self.in_place) &self.channel.ends[self.side].task else self.channel.allocator.create(Notify) catch {
             log.warn("out of memory notifying a port; dropped", .{});
             drop(self);
             return;
@@ -559,12 +571,13 @@ const Notify = struct {
     fn run(data: ?*anyopaque) void {
         const task: *Notify = @ptrCast(@alignCast(data.?));
         const self = task.*;
-        self.channel.allocator.destroy(task);
-        defer self.channel.release();
         const channel = self.channel;
+        defer channel.release();
+        if (!self.in_place) channel.allocator.destroy(task);
         const end = &channel.ends[self.side];
 
         channel.lock();
+        if (self.in_place) end.task_taken = false;
         const owner = if (end.epoch == self.epoch) end.owner else null;
         channel.unlock();
         const current = owner orelse return;
@@ -596,9 +609,14 @@ const Notify = struct {
     fn dropTask(data: ?*anyopaque) void {
         const task: *Notify = @ptrCast(@alignCast(data.?));
         const self = task.*;
-        self.channel.allocator.destroy(task);
+        const channel = self.channel;
+        if (self.in_place) {
+            channel.lock();
+            channel.ends[self.side].task_taken = false;
+            channel.unlock();
+        } else channel.allocator.destroy(task);
         // `sink` was released by `send`.
-        self.channel.release();
+        channel.release();
     }
 
     /// `send` could not even make the task.
