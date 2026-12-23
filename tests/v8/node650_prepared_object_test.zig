@@ -153,10 +153,11 @@ const Channel = struct {
     }
 };
 
-fn queryAnswersThePagesOwn() !void {
+/// `prototype`'s objects are the two that `steps` keeps.
+fn queryAnswersThePagesOwn(comptime prototype: []const u8, comptime steps: []const u8) !void {
     var page = try Page.make();
     defer page.end();
-    try page_mod.ok(page.realm, "globalThis.kept = [document.createElement('meter'), document.createElement('meter')]; 'ok'");
+    try page_mod.ok(page.realm, steps ++ " 'ok'");
     var channel: Channel = .{};
     defer testing.allocator.free(channel.last);
     const session = try engine.inspectorConnect(page.agent, 1, .{ .context = &channel, .send = Channel.send });
@@ -164,7 +165,7 @@ fn queryAnswersThePagesOwn() !void {
     const id = try engine.inspectorContextCreated(&.{ .realm = page.realm, .group = 1, .origin = "https://evt657.test", .aux_data = "{\"isDefault\":true}", .is_default = true });
 
     var buffer: [512]u8 = undefined;
-    engine.inspectorDispatch(session, try std.fmt.bufPrint(&buffer, "{{\"id\":1,\"method\":\"Runtime.evaluate\",\"params\":{{\"expression\":\"HTMLMeterElement.prototype\",\"contextId\":{d}}}}}", .{id}));
+    engine.inspectorDispatch(session, try std.fmt.bufPrint(&buffer, "{{\"id\":1,\"method\":\"Runtime.evaluate\",\"params\":{{\"expression\":\"" ++ prototype ++ "\",\"contextId\":{d}}}}}", .{id}));
     const marker = "\"objectId\":\"";
     const start = (std.mem.indexOf(u8, channel.last, marker) orelse return error.NoObjectId) + marker.len;
     const end = std.mem.indexOfScalarPos(u8, channel.last, start, '"') orelse return error.NoObjectId;
@@ -178,5 +179,8 @@ fn queryAnswersThePagesOwn() !void {
 }
 
 test "node650: a debugger's query for an interface's objects answers the page's alone" {
-    if (has_inspector) try queryAnswersThePagesOwn() else return error.SkipZigTest;
+    if (!has_inspector) return error.SkipZigTest;
+    try queryAnswersThePagesOwn("HTMLMeterElement.prototype", "globalThis.kept = [document.createElement('meter'), document.createElement('meter')];");
+    // An interface whose objects have no state (stateless_objects.zig): nothing but the object says that it is the page's.
+    try queryAnswersThePagesOwn("XMLSerializer.prototype", "new XMLSerializer(); for (let i = 0; i < 50; i++) globalThis.kept = [new XMLSerializer(), new XMLSerializer()];");
 }
