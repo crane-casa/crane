@@ -430,6 +430,28 @@ test "bst598 first write: a style written again and again allocates nothing whil
     try helpers.onFreshThread(aWriteNobodyReadsAllocatesNothing);
 }
 
+fn aWholeTextTakesNoMemory() !void {
+    var counting: Counting = .{};
+    const page = try Page.open(counting.allocator(), markup);
+    defer page.close();
+    const text = "e.style.cssText = i % 2 ? 'left: 10px; color: red; margin: 1px' : 'left: 20px; color: rgb(1, 2, 3)';";
+    // The block's own list has room for all of them from the first few writes on.
+    try page.run("globalThis.e = made(red); for (let i = 0; i < 40; i++) { " ++ text ++ " }");
+    const before = counting.allocations.load(.acquire);
+    try page.run("for (let i = 0; i < 1000; i++) { " ++ text ++ " }");
+    const written = counting.allocations.load(.acquire) - before;
+    const again = counting.allocations.load(.acquire);
+    try page.run("for (let i = 0; i < 1000; i++) { i % 2 ? 'left: 10px' : 'left: 20px'; }");
+    const other = counting.allocations.load(.acquire) - again;
+    errdefer std.debug.print("1,000 style texts: {d} allocations; a loop that writes nothing: {d}\n", .{ written, other });
+    try testing.expect(written <= other + 20);
+    try page.expectText("e.getAttribute('style')", "left: 10px; color: red; margin: 1px;");
+}
+
+test "bst598 first write: a whole style text whose values are plain takes no memory, written again and again" {
+    try helpers.onFreshThread(aWholeTextTakesNoMemory);
+}
+
 /// How many allocations the end of 200 elements takes that `script` made and let go of.
 fn allocationsOfTheEnd(page: Page, counting: *Counting, comptime script: []const u8) !usize {
     try page.run("(() => { for (let i = 0; i < 200; i++) { " ++ script ++ " } })(); main.textContent = '';");
