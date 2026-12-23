@@ -123,6 +123,39 @@ test "bst598: a script's reads of a hundred elements in turn prepare nothing for
     try testing.expectEqual(@as(usize, 16), try p.unprepared() - before);
 }
 
+test "bst598: the sixteen elements that a script goes on reading prepare nothing wherever they lie in memory" {
+    if (builtin.mode != .debug) return error.SkipZigTest;
+    var p = try Page.open(markup);
+    defer p.close();
+    try p.expectText(
+        \\var all = document.body.appendChild(document.createElement('div')), items = [];
+        \\for (let i = 0; i < 2000; i++) items.push(all.appendChild(document.createElement('i')));
+        \\all.id = 'all'; items.length
+    , "2000");
+    // Sixteen that the table of GitHub #902 had in one of its sets of four, by their addresses: each drove another out, and
+    // was read in full at every turn.
+    const all = (try interfaces.Document.call_getElementById(p.document(), runtime.DOMString.initInterned("all"))) orelse return error.NoElement;
+    var chosen: std.ArrayList(u8) = .empty;
+    defer chosen.deinit(testing.allocator);
+    var set: ?u64 = null;
+    var count: usize = 0;
+    var index: usize = 0;
+    var node = dom.instance_bridge.getNodeBase(all).?.firstChild();
+    while (node) |item| : (node = item.next_sibling) {
+        const of = (((@as(u64, @intFromPtr(item)) >> 4) *% 0x9E37_79B9_7F4A_7C15) >> 32) % 16;
+        if (count < 16 and of == set orelse of) {
+            set = of;
+            count += 1;
+            try chosen.print(testing.allocator, "{s}{d}", .{ if (count == 1) "" else ",", index });
+        }
+        index += 1;
+    }
+    try testing.expectEqual(@as(usize, 16), count);
+    const read = try std.fmt.allocPrint(testing.allocator, "[{s}].map((i) => getComputedStyle(items[i]).display).join('').length", .{chosen.items});
+    defer testing.allocator.free(read);
+    try testing.expectEqual(@as(usize, 16), try p.answered(read, "96", 1));
+}
+
 test "bst598: an element another document has answered nothing for is read in full: adopted, removed, in no document" {
     var p = try Page.open(markup);
     defer p.close();
