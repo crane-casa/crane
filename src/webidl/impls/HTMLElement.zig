@@ -593,6 +593,14 @@ pub fn call_togglePopover(instance: *runtime.Instance, options: webidl.Opt(typed
     return @import("html").popover.toggleMethod(instance, force, source);
 }
 
+/// `click()`, a direct member (codegen direct_members.zig): its steps run script, in the bracket that `script` opens.
+pub fn direct_click(node: *dom.NodeBase, script: anytype) error{AskGeneric}!void {
+    const algorithm = script.enter();
+    defer script.leave(algorithm);
+    // It has no error of its own: what a listener throws is reported.
+    call_click(node.instance()) catch {};
+}
+
 /// Operation: click
 /// Spec: https://html.spec.whatwg.org/multipage/interaction.html#dom-click
 pub fn call_click(instance: *runtime.Instance) anyerror!void {
@@ -626,16 +634,8 @@ fn fireSyntheticPointerEvent(target: *runtime.Instance, comptime event_type: []c
         const document = (interfaces.Node.get_ownerDocument(target) catch null) orelse break :blk null;
         break :blk interfaces.Document.get_defaultView(document) catch null;
     };
-    // Steps 3-4: bubbles, cancelable, composed; step 7: view.
-    const init_dict: dictionaries.PointerEventInit = .{ .base = .{ .base = .{ .base = .{
-        .base = .{ .bubbles = true, .cancelable = true, .composed = true },
-        .view = view,
-    } } } };
-    const event = interfaces.PointerEvent.call_constructor(
-        target.ctx,
-        runtime.DOMString.initInterned(event_type),
-        webidl.Opt(dictionaries.PointerEventInit).passed(init_dict),
-    ) catch return;
+    // Steps 1 to 8.
+    const event = dom.event_construction.newSyntheticPointerEvent(target.ctx, event_type, view) catch return;
     // A listener can keep the event; otherwise it is done after dispatch.
     const generation = runtime.SlabAllocator.generationOf(event);
     defer event.releaseIfUnwrapped(generation);

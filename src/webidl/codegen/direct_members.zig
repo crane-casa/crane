@@ -28,6 +28,7 @@
 //!     fn (target: *runtime.Instance, own: ?*const State, event: dom.WithState(Event.State), script: anytype) error{AskGeneric}!bool
 //!                                                                  dispatchEvent, which runs script, in the bracket of
 //!                                                                  the generic callback, `script` (`dispatches`)
+//!     fn (node: *NodeBase, script: anytype) error{AskGeneric}!void click(), which has no argument and runs script too
 //!
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first; and for a
 //! mixin of several of those, `object: *const runtime.Instance`.
@@ -246,6 +247,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "title", .setter = true },
     .{ .definer = "HTMLElement", .member = "dir" },
     .{ .definer = "HTMLElement", .member = "hidden" },
+    .{ .definer = "HTMLElement", .member = "click" },
     .{ .definer = "HTMLOrSVGOrMathMLElement", .member = "tabIndex" },
     .{ .definer = "HTMLInputElement", .member = "checked" },
     .{ .definer = "HTMLInputElement", .member = "indeterminate" },

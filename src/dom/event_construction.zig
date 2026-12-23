@@ -128,21 +128,28 @@ pub fn initializeEventState(event: *runtime.Instance) !void {
 /// `EventPart` is Event's own State, a level of `Made`; the type is no longer than an event has room for
 /// (`event_dispatch.inline_type_capacity`), which the caller asked.
 pub inline fn startPlainly(comptime EventPart: type, comptime Made: type, realm: runtime.Context, event: *runtime.Instance, event_type: *const CallText, init: ?EventInit) void {
-    const internal = runtime.OwnState(EventPart, event_dispatch.EventState).createFor(Made, event);
-    internal.* = .init(realm.allocator);
-    internal.initialized_flag = true;
-    const state: *EventPart = @alignCast(@fieldParentPtr("_embedded", internal));
+    const state = start(EventPart, Made, realm, event);
+    const internal = &state._embedded;
     const kept = internal.type_storage[0..event_type.len];
     std.mem.copyForwards(u8, kept, event_type.bytes());
     state.own.type = runtime.DOMString.initInterned(kept);
-    // !canceled_flag
-    state.own.returnValue = true;
-    takeTimeStamp(state, internal, realm);
     if (init) |given| {
         state.own.bubbles = given.bubbles;
         state.own.cancelable = given.cancelable;
         state.own.composed = given.composed;
     }
+}
+
+/// `startPlainly` but for the type and what an EventInit says, which are the caller's to write. The answer is the Event level.
+pub inline fn start(comptime EventPart: type, comptime Made: type, realm: runtime.Context, event: *runtime.Instance) *EventPart {
+    const internal = runtime.OwnState(EventPart, event_dispatch.EventState).createFor(Made, event);
+    internal.* = .init(realm.allocator);
+    internal.initialized_flag = true;
+    const state: *EventPart = @alignCast(@fieldParentPtr("_embedded", internal));
+    // !canceled_flag
+    state.own.returnValue = true;
+    takeTimeStamp(state, internal, realm);
+    return state;
 }
 
 /// "Inner event creation steps" 3, now: "Initialize event's timeStamp attribute to the relative high resolution coarse time
@@ -190,11 +197,19 @@ pub const MouseEventSteps = struct {
     set_modifier_state: *const fn (event: *runtime.Instance, set: @import("modifier_state.zig").Set) error{OutOfMemory}!void,
 };
 
+/// What the PointerEvent impl supplies.
+pub const PointerEventSteps = struct {
+    /// `newSyntheticPointerEvent`.
+    new_synthetic: *const fn (realm: runtime.Context, event_type: []const u8, view: ?*runtime.Instance) error{OutOfMemory}!*runtime.Instance,
+};
+
 /// Process-wide, written once at start-up (process_start.zig).
 var event_steps: Hook(?EventSteps) = .init(null);
 var ui_event_steps: Hook(?UIEventSteps) = .init(null);
 // process-wide: an immutable function pointer installed once at process start, before Browsers start; each call acts only on the event it is given.
 var mouse_event_steps: Hook(?MouseEventSteps) = .init(null);
+// process-wide: an immutable function pointer installed once at process start, before Browsers start; each call acts only on the realm it is given.
+var pointer_event_steps: Hook(?PointerEventSteps) = .init(null);
 
 /// Called by Event's installHooks, once, at process start (process_start.zig).
 pub fn installEvent(steps: EventSteps) void {
@@ -209,6 +224,19 @@ pub fn installUIEvent(steps: UIEventSteps) void {
 /// Called by MouseEvent's installHooks, once, at process start (process_start.zig).
 pub fn installMouseEvent(steps: MouseEventSteps) void {
     mouse_event_steps.install(steps);
+}
+
+/// Called by PointerEvent's installHooks, once, at process start (process_start.zig).
+pub fn installPointerEvent(steps: PointerEventSteps) void {
+    pointer_event_steps.install(steps);
+}
+
+/// HTML "fire a synthetic pointer event named e at target", steps 1 to 8, with the not trusted flag set and no modifier key: a
+/// new PointerEvent of `realm` named `event_type`, a string that is never freed, which bubbles and is cancelable and composed,
+/// with `view` for its view. A listener can keep it; otherwise the caller ends it (`Instance.releaseIfUnwrapped`).
+pub fn newSyntheticPointerEvent(realm: runtime.Context, comptime event_type: []const u8, view: ?*runtime.Instance) error{ NotSupported, OutOfMemory }!*runtime.Instance {
+    const steps = pointer_event_steps.get() orelse return error.NotSupported;
+    return steps.new_synthetic(realm, event_type, view);
 }
 
 /// Set a MouseEvent's (or a subclass's) relatedTarget from its init

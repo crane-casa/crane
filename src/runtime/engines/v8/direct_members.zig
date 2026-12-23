@@ -1299,6 +1299,29 @@ inline fn tryDispatch(comptime Target: type, comptime Event: type, comptime disp
     protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 
+/// Answer the call `info` is, of `Interface`'s operation with no argument that runs script, `element.click()`, with `steps`
+/// (HTMLElement.direct_click), which is given its element and the bracket the generic callback would have run it in. The
+/// element is in the calling frame until the call returns. False, and nothing done, for any other receiver.
+pub inline fn answerActivation(comptime Interface: type, comptime checked: Receiver, comptime steps: anytype, info: *const ffi.FunctionCallbackInfo) bool {
+    tryActivation(Interface, checked, steps, info) catch return false;
+    return true;
+}
+
+inline fn tryActivation(comptime Interface: type, comptime checked: Receiver, comptime steps: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
+    // A test gives every such call to the generic callback, to compare with what that does.
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    const node = try nodeReceiver(Interface, checked, isolate, info);
+    if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+    try steps(@constCast(node), Bracket{ .isolate = isolate });
+}
+
+/// Whether `direct`, a direct member, is an operation's that has no argument and runs script (`answerActivation`).
+pub fn activates(comptime direct: anytype) bool {
+    const takes = @typeInfo(@TypeOf(direct)).@"fn".param_types;
+    return takes.len == 2 and takes[0] != null and takes[0].? == *NodeBase and takes[1] == null;
+}
+
 /// The bracket of a DOM algorithm that a direct member opens itself, for what runs script (dom_algorithm.zig).
 const Bracket = struct {
     isolate: *ffi.Isolate,
