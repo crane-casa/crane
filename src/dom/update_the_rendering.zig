@@ -15,12 +15,15 @@
 //! any owner says that `document` has work for the next rendering
 //! opportunity. A document with neither a request nor animation frame
 //! callbacks gets no frame ("unnecessary rendering", step 4), and a loop no
-//! document asks a frame of arms no timer.
+//! document asks a frame of arms no timer. What script changes is no owner's
+//! to say: it is noted, and looked at when the task is over (`noteChange`,
+//! `look`).
 //!
 //! Spec: https://html.spec.whatwg.org/multipage/webappapis.html#update-the-rendering
 //!
 //! lint-impls: hook for Context, Document, IntersectionObserver, ViewTransition, Window
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const refcount = @import("refcount.zig");
 const runtime = @import("runtime");
@@ -135,6 +138,11 @@ pub const Loop = struct {
     /// event loop. Borrowed: the loop keeps its identity checked by slab
     /// generation, never a reference.
     request_frame: *const fn (document: *runtime.Instance) void,
+    /// Something of `document` changed that somebody may wait for: the loop
+    /// looks at it when the task it runs is over (`look`), and asks for a
+    /// rendering opportunity if there is work for one. Borrowed, as
+    /// `request_frame`. Null: `request_frame` serves.
+    note_change: ?*const fn (document: *runtime.Instance) void = null,
     /// `document`'s Window has Event Timing entries to dispatch: a rendering
     /// opportunity that runs only "dispatch pending Event Timing entries"
     /// for the loop's documents, unless other work for a frame joins it
@@ -202,6 +210,9 @@ pub fn loopClock(realm: runtime.Context) platform.BrowserClock {
 
 const step_count = @typeInfo(Step).@"enum".field_names.len;
 
+/// Whether this build asks the steps themselves what `look` says of them: Debug, the unit tests and the bug-finding runner.
+const audits = builtin.mode == .debug;
+
 // process-wide: function pointers the browser layer installs once at process start (crane.Process), the same for every Browser and thread
 var loop: Hook(?Loop) = .init(null);
 // process-wide: function pointers each step's owner installs once at process start (crane.Process); a frame's state is its event loop's and its documents', never this table's
@@ -252,21 +263,48 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 }
 
 // ============================================================================
-// The focus fixup's demand
+// Who waits for a change, and what of one there is for them
 // ============================================================================
 //
-// HTML "update the rendering" step 17 designates the viewport when the
-// focused area "is no longer a focusable area" - a `:focus { display: none }`
-// rule, `disabled`, `hidden`, `inert`. Blink and WebKit find that in the style
-// and layout update any style invalidation schedules (Blink's focused-element
-// check in its lifecycle update, cleared by a posted task; WebKit
-// Document::resolveStyle). Crane computes style lazily and has no such push,
-// but every DOM mutation moves its document's tree version
-// (refcount.bumpTreeVersion: inserts, removals, moves, attribute changes,
-// data changes). So while an element is focused the document is WATCHED: its
-// next tree-version move asks for a frame, once; the fixup step arms the
-// watch again while an element is still focused. A CSSOM-only change
-// (insertRule, a sheet's text) moves no tree version and is not seen.
+// Four steps of an update find what script changed and nobody told them of:
+//
+// - 16.2.1, the style update, in a document that declares transitions or
+//   animations: a style that changed may start one.
+// - 16.2.5 and 19: Resize Observer gathers and Intersection Observer computes;
+//   19 also the lazy load observer: a box that moved, came or went.
+// - 17, the focus fixup, which designates the viewport when the focused area
+//   "is no longer a focusable area": a `:focus { display: none }` rule,
+//   `disabled`, `hidden`, `inert`.
+//
+// The browsers know of a change when it happens and schedule the next frame
+// there: Blink marks the style or the layout dirty (Document::
+// ScheduleLayoutTreeUpdateIfNeeded, LocalFrameView::ScheduleRelayout ->
+// ScheduleAnimation), and drops the focus in the lifecycle update that
+// follows; Gecko asks its refresh driver for a style or layout flush
+// (PresShell::SetNeedStyleFlush, SetNeedLayoutFlush); WebKit's own timers lay
+// out, after which it schedules the ResizeObservations and
+// IntersectionObservations rendering steps of a document that has observers
+// (LocalFrameViewLayoutContext, Document::scheduleRenderingUpdate).
+//
+// Crane reads styles and boxes only when somebody asks for them and draws
+// nothing, so nobody hears of a change but the four above. While one of them
+// waits, the document is WATCHED (refcount `DocumentCounts.version`): the next
+// change of what is in it is noted, once, and looked at when the task that
+// made it is over and its microtasks have run (`look`). Whoever waits is asked
+// one question, whether there is something for it, and is given an update if
+// there is. If there is nothing the document is watched again. An observer
+// waits in every document of its tab: a box of a frame moves with the page
+// around it, and an observer may observe what is in another document.
+//
+// So a change that nothing reads - a data-* attribute, a class that no rule
+// names, a tree that is in no document yet - brings no update, as in the
+// browsers, and neither does one that they only paint: a text, in a page
+// whose one reason is the focus. (Before, every change of a watched document
+// got the next frame, 62 a second and some 40,000 instructions each: GitHub
+// #59; and before that an observer heard of a change only when something else
+// brought a frame: GitHub #882.) The end of the task is the moment at which
+// Long Animation Frames asks whether an update is coming ("record task end
+// time", 3.2.1), so it is told what is so.
 
 /// `document`'s focused area is now `element` (null: its viewport)
 /// (dom.focused_area.set). An element can stop being focusable in the very
@@ -286,43 +324,13 @@ pub fn focusedAreaChanged(document: *runtime.Instance, element: ?*runtime.Instan
 }
 
 /// `document` declares CSS transitions or CSS animations (dom.style's gate):
-/// its next mutation can start one, which only its step-16 style update
-/// would start if nobody reads the style, so every mutation asks for a frame
-/// (once per frame: step 16 watches again). Asks for one now too.
+/// its next change of a style can start one, which only its step-16 style
+/// update would start if nobody reads the style, so it is watched from here
+/// on. Asks for a frame now too.
 pub fn watchStyle(document: *runtime.Instance) void {
     refcount.watchRendering(document, true);
     requestFrame(document);
 }
-
-/// The focus fixup ran and an element is still focused: watch again.
-pub fn watchFocusedArea(document: *runtime.Instance) void {
-    refcount.watchRendering(document, true);
-}
-
-// ============================================================================
-// What a change of styles and boxes is asked a frame for
-// ============================================================================
-//
-// Resize Observer gathers and Intersection Observer computes when the
-// rendering is updated (HTML 8.1.7.3 steps 16 and 19), and the rendering is
-// updated because something made it stale. The browsers know that when it
-// happens: Blink marks the style or the layout dirty and schedules the next
-// frame there (Document::ScheduleLayoutTreeUpdateIfNeeded, LocalFrameView::
-// ScheduleRelayout -> ScheduleAnimation), Gecko asks its refresh driver for a
-// style or layout flush (PresShell::SetNeedStyleFlush, SetNeedLayoutFlush),
-// and WebKit's own timers lay out, after which it schedules the
-// ResizeObservations and IntersectionObservations rendering steps of a document
-// that has observers (LocalFrameViewLayoutContext, Document::
-// scheduleRenderingUpdate).
-//
-// Crane reads styles and boxes only when somebody asks for them and draws
-// nothing, so nobody hears of a change but those who wait for one: the style
-// update that starts transitions and animations, the lazy load observer, and
-// the page's own observers. While one of them waits, the next change asks for
-// a frame, once, and the update watches again. An observer waits in every
-// document of its tab: a box of a frame moves with the page around it, and an
-// observer may observe what is in another document. (Before, an observer heard
-// of a change only when something else brought a frame: GitHub #882.)
 
 /// Whether a ResizeObserver or an IntersectionObserver of `document`'s tab
 /// observes something.
@@ -337,30 +345,85 @@ fn observed(document: *runtime.Instance) bool {
     return false;
 }
 
-/// Whether somebody hears of a change of `document`'s styles or boxes at a
-/// rendering opportunity and nowhere else. (Not a focused element: its fixup
-/// is asked for by the next mutation alone, above.)
+/// Whether somebody hears of a change of `document`'s boxes at a rendering
+/// opportunity and nowhere else.
+fn boxesAreWaitedFor(document: *runtime.Instance) bool {
+    return @import("lazy_load_observer.zig").hasTargets(document) or observed(document);
+}
+
+/// Whether somebody hears of a change of `document` at a rendering
+/// opportunity and nowhere else.
 fn somebodyWaits(document: *runtime.Instance) bool {
     // The lazy targets are read only of a live Document (its counts, which
     // the watch itself needs).
     if (refcount.documentCounts(document) == null) return false;
-    return style_engine.declaresAnimations(document) or @import("lazy_load_observer.zig").hasTargets(document) or observed(document);
+    return style_engine.declaresAnimations(document) or @import("focused_area.zig").get(document) != null or boxesAreWaitedFor(document);
+}
+
+/// Something of `document`, which is watched, changed: it is looked at when
+/// the task is over. The watch's (refcount.renderingWatchFired), and
+/// `changed`'s.
+pub fn noteChange(document: *runtime.Instance) void {
+    const impl = loop.get() orelse return;
+    const note = impl.note_change orelse return impl.request_frame(document);
+    note(document);
 }
 
 /// What `document` shows may have changed with no move of its tree version: a
-/// style sheet, a state that selectors read, an image's size. A frame is asked
-/// for as at a mutation, by the document's watch, when somebody waits for it.
+/// style sheet, a state that selectors read, an image's size. Noted as a
+/// mutation is, when the document is watched.
 pub fn changed(document: *runtime.Instance) void {
     const counts = refcount.documentCounts(document) orelse return;
-    if (!counts.version.rendering_watch or !somebodyWaits(document)) return;
+    if (!counts.version.rendering_watch) return;
     counts.version.rendering_watch = false;
-    requestFrame(document);
+    noteChange(document);
 }
 
-/// The loop's, for each document of an update before any observer is told: what
-/// changes from here on is told at the next opportunity, which it asks for.
-pub fn watchObserved(document: *runtime.Instance) void {
-    if (observed(document)) refcount.watchRendering(document, true);
+/// What `look` found.
+pub const Look = enum {
+    /// An update of the rendering has something to do.
+    work,
+    /// It would do nothing: the next change is noted.
+    nothing,
+    /// And nobody waits any more.
+    nobody,
+};
+
+/// The loop's, when a task is over in which something of `document` changed:
+/// whether that is anything to whoever waits. HTML 8.1.7.3, step 4,
+/// "unnecessary rendering": "the user agent believes that updating the
+/// rendering of doc's node navigable would have no visible effect". Resolves
+/// no style, lays nothing out and runs no script; where one of those would be
+/// needed to know, there is work.
+pub fn look(document: *runtime.Instance) Look {
+    const counts = refcount.documentCounts(document) orelse return .nobody;
+    var waits = false;
+    if (style_engine.declaresAnimations(document)) {
+        waits = true;
+        if (style_engine.updateWaits(document)) return .work;
+    }
+    // Nobody waits for the boxes of a document that no observer was asked
+    // about, whatever the tab observes elsewhere.
+    if (counts.boxes_asked and boxesAreWaitedFor(document)) {
+        waits = true;
+        if (@import("html").layout_reads.boxesMoved(document)) return .work;
+    }
+    if (@import("focused_area.zig").get(document) != null) {
+        waits = true;
+        const focus = @import("html").focus;
+        if (style_engine.stylesMoved(document) and focus.fixupWaits(document)) return .work;
+        if (audits and focus.fixupActs(document)) invariant.fail(@src(), "nothing was found that takes the focus from an element that is no focusable area any more");
+    }
+    return if (waits) .nothing else .nobody;
+}
+
+/// The loop's, for each document of an update before any observer is told:
+/// what changes from here on is for the next one, and the observers that are
+/// told in this one say about which boxes (html.layout_reads.asked).
+pub fn watch(document: *runtime.Instance) void {
+    const counts = refcount.documentCounts(document) orelse return;
+    counts.boxes_asked = false;
+    if (somebodyWaits(document)) counts.version.rendering_watch = true;
 }
 
 // ============================================================================
@@ -410,8 +473,6 @@ pub fn styleAndLayout(document: *runtime.Instance, frame: Frame) void {
     // 1.
     if (style_engine.declaresAnimations(document)) {
         @import("engine").runInRealm(document.ctx, recalculateStyles, document) catch {};
-        // Its next mutation asks for the next frame again.
-        refcount.watchRendering(document, true);
     }
     // CDP's DOM agents (dom.inspector_probes; one load while none is
     // enabled): Blink's lifecycle update recalculates slot assignment and

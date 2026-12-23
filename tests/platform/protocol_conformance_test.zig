@@ -113,8 +113,9 @@ test "conformance: the bound platform matches every operation" {
     // LayoutSource.pulledInputs is a member of the source, not an
     // operation, and is not counted here); 273 since contentBox (6.9: a box's
     // content box, what an img's width and height and a ResizeObserver read;
-    // GitHub #875).
-    try testing.expectEqual(@as(usize, 273), count);
+    // GitHub #875); 274 since currentLayout (6.9: which layout a
+    // geometry read would answer from; GitHub #59).
+    try testing.expectEqual(@as(usize, 274), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -824,8 +825,14 @@ test "every built-in platform lays out through the source it is handed: the HTML
     try testing.expectEqual(@as(?platform.BoxMetrics, null), platform.adapter.layoutBox(browser, document, root));
     try testing.expectEqual(@as(?platform.BoxSize, null), platform.adapter.boxSize(browser, document, root));
     try testing.expectEqual(@as(?platform.ContentBox, null), platform.adapter.contentBox(browser, document, root));
+    // currentLayout (GitHub #59): none with no source, and none before the
+    // first layout, which the question does not make.
+    try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));
     platform.adapter.setLayoutSource(browser, TwoNodeSource.source);
+    try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));
     platform.adapter.forceLayout(browser, document);
+    const first = platform.adapter.currentLayout(browser, document);
+    try testing.expect(first != 0);
     const box = platform.adapter.layoutBox(browser, document, root) orelse return error.NoBox;
     try testing.expectEqual(@as(f64, 800), box.offset.width);
     try testing.expectEqual(@as(f64, 30), box.offset.height);
@@ -851,10 +858,31 @@ test "every built-in platform lays out through the source it is handed: the HTML
     try testing.expect(platform.adapter.isRendered(browser, document, root));
     try testing.expect(!platform.adapter.isRendered(browser, document, .{ .id = 3 }));
     try testing.expect((try platform.adapter.renderedText(browser, document, root, allocator)) == null);
+    // All of those reads answered from the first layout. Each change that is
+    // reported leaves none, until a read has laid it out: another one, whose
+    // number no earlier one had. Asking lays nothing out: it is asked twice.
+    try testing.expectEqual(first, platform.adapter.currentLayout(browser, document));
+    var had: [6]u32 = undefined;
+    had[0] = first;
+    var layouts: usize = 1;
+    inline for (.{ .style, .text, .tree, .attribute }) |reason| {
+        // A text's data is reported of the text: one with no box here.
+        platform.adapter.invalidateLayout(browser, document, if (reason == .text) .{ .id = 3 } else root, reason, .none);
+        try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));
+        try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));
+        try testing.expect(platform.adapter.layoutBox(browser, document, root) != null);
+        const number = platform.adapter.currentLayout(browser, document);
+        try testing.expect(number != 0 and std.mem.indexOfScalar(u32, had[0..layouts], number) == null);
+        had[layouts] = number;
+        layouts += 1;
+    }
     platform.adapter.invalidateLayout(browser, document, root, .attribute, .none);
     // The document's end: its layout goes; a later read lays out afresh.
     platform.adapter.discardLayout(browser, document);
+    try testing.expectEqual(@as(u32, 0), platform.adapter.currentLayout(browser, document));
     try testing.expect(platform.adapter.layoutBox(browser, document, root) != null);
+    const last = platform.adapter.currentLayout(browser, document);
+    try testing.expect(last != 0 and std.mem.indexOfScalar(u32, had[0..layouts], last) == null);
 }
 
 // ---------------------------------------------------------------------------

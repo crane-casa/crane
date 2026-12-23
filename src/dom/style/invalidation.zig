@@ -313,6 +313,61 @@ const Kinds = packed struct(u8) {
     }
 };
 
+/// The names that some rule's subject compound names, as a filter: whether a
+/// name may be one of them, which it is sometimes said of one that is none -
+/// the element's own style is then made again, as it was for every name
+/// before. A sheet names thousands of classes so, and a change asks of one:
+/// Blink keeps a filter for the same names (RuleInvalidationData,
+/// names_with_self_invalidation, core/css/invalidation/
+/// rule_invalidation_data.h; read for the design).
+const OwnNames = struct {
+    words: [256]u64 = @splat(0),
+    /// A name too long to key is one of them: every one is.
+    every: bool = false,
+
+    /// The two bits of `name`'s key.
+    fn bitsOf(kind: Kind, name: []const u8) ?[2]u14 {
+        var buffer: [key_capacity]u8 = undefined;
+        const hash = std.hash.Wyhash.hash(0, keyOf(&buffer, kind, name) orelse return null);
+        return .{ @truncate(hash), @truncate(hash >> 32) };
+    }
+
+    fn add(self: *OwnNames, kind: Kind, name: []const u8) void {
+        const bits = bitsOf(kind, name) orelse {
+            self.every = true;
+            return;
+        };
+        for (bits) |bit| self.words[bit >> 6] |= @as(u64, 1) << @truncate(bit);
+    }
+
+    fn mayHave(self: *const OwnNames, kind: Kind, name: []const u8) bool {
+        if (self.every) return true;
+        const bits = bitsOf(kind, name) orelse return true;
+        for (bits) |bit| if (self.words[bit >> 6] >> @as(u6, @truncate(bit)) & 1 == 0) return false;
+        return true;
+    }
+};
+
+test "a filter of names says yes of each name it was given, in any case, and no of nearly every other" {
+    var names: OwnNames = .{};
+    var buffer: [16]u8 = undefined;
+    for (0..1000) |i| names.add(.class, try std.fmt.bufPrint(&buffer, "Card-{d}", .{i}));
+    for (0..1000) |i| try std.testing.expect(names.mayHave(.class, try std.fmt.bufPrint(&buffer, "card-{d}", .{i})));
+    var wrong: usize = 0;
+    for (0..1000) |i| {
+        if (names.mayHave(.class, try std.fmt.bufPrint(&buffer, "row-{d}", .{i}))) wrong += 1;
+        // The same text as an ID is another name.
+        if (names.mayHave(.id, try std.fmt.bufPrint(&buffer, "card-{d}", .{i}))) wrong += 1;
+    }
+    // Two of 2,000 bits in 16,384 for each: 28 are to be expected.
+    try std.testing.expect(wrong < 80);
+    const long: [300]u8 = @splat('x');
+    try std.testing.expect(names.mayHave(.class, &long));
+    try std.testing.expect(!names.mayHave(.id, "any"));
+    names.add(.attribute, &long);
+    try std.testing.expect(names.mayHave(.id, "any"));
+}
+
 /// The names some selector of a document's sheets reaches through a sibling
 /// combinator, :nth-child(of S), :has() or an @scope boundary, with the
 /// relation (Blink's RuleInvalidationData, WebKit's RuleFeatureSet, reduced
@@ -325,6 +380,9 @@ pub const Features = struct {
     allocator: Allocator,
     // tombstones: built once from the active sheets and freed with them; its one removal undoes a failed insert.
     names: std.StringHashMapUnmanaged(Relation) = .empty,
+    /// The names that a rule's own subject compound names, whose change
+    /// reaches the element's own style and by that alone is in no `names`.
+    own: OwnNames = .{},
     /// A selector this does not read (an unresolved `&`): every change is
     /// the whole document's.
     opaque_selector: bool = false,
@@ -872,7 +930,7 @@ pub const Features = struct {
 
     fn note(self: *Features, kind: Kind, name: []const u8, relation: Outer, ctx: Context) Allocator.Error!void {
         const add: Relation = switch (ctx) {
-            .plain => if (relation == .self) return else relationFor(relation),
+            .plain => if (relation == .self) return self.own.add(kind, name) else relationFor(relation),
             .has => .{ .in_has = true },
             .scope => .{ .document = true },
         };
@@ -987,6 +1045,35 @@ pub const Features = struct {
             };
         }
         return entry.key_ptr.*;
+    }
+
+    /// Whether the change `of` may be of something that a rule's subject compound names (`own`): the attribute's name, or a
+    /// class or an ID that the element had and has no more, or has now.
+    fn mayNameOwn(self: *const Features, of: *const AttributeChange, which: Modelled) bool {
+        if (self.own.mayHave(.attribute, of.record.local_name)) return true;
+        switch (which) {
+            .class => {
+                var alone_before: [1]ValueId = undefined;
+                var alone_after: [1]ValueId = undefined;
+                const before = of.classesOf(of.old, &alone_before) orelse return true;
+                const after = of.classesOf(of.new, &alone_after) orelse return true;
+                for (after) |class| if (std.mem.indexOfScalar(ValueId, before, class) == null and self.own.mayHave(.class, of.textOf(class).?)) return true;
+                for (before) |class| if (std.mem.indexOfScalar(ValueId, after, class) == null and self.own.mayHave(.class, of.textOf(class).?)) return true;
+            },
+            .id => for ([_]ValueId{ of.old, of.new }) |value| {
+                if (value == ValueId.none or value == .empty) continue;
+                if (self.own.mayHave(.id, of.textOf(value).?)) return true;
+            },
+            .style => return true,
+            .other => {},
+        }
+        return false;
+    }
+
+    /// Whether nothing reads what the change `of` is of: no selector (`own`, and `names`, which its caller asked), no attr(),
+    /// and nothing else that a style is made from.
+    fn isUnread(self: *const Features, of: *const AttributeChange, which: Modelled) bool {
+        return attribute_names.isReadByRulesAlone(of.name, of.record) and !readsAttributes(of.node) and !self.mayNameOwn(of, which);
     }
 
     /// What a name reaches. One too long to key is no selector's: `note` leaves the features of sheets that have such a name
@@ -1703,11 +1790,14 @@ fn elementSibling(node: *NodeBase, comptime forward: bool) ?*NodeBase {
 /// are the values' numbers (`AttributeChange`).
 ///
 /// `record`: what `name` names, which the change has at hand, as it has the document.
-pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId, record: *const attribute_names.QualifiedName, old: ValueId, new: ValueId) void {
+///
+/// Answers whether some style may be another than before: false only when it
+/// is known that nothing read what changed.
+pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId, record: *const attribute_names.QualifiedName, old: ValueId, new: ValueId) bool {
     // A document whose style was never read has none cached: the move
     // costs nothing, and nothing here is looked up (NodeBase.DocumentBits.
     // styles_read; tests/perf's dom.setter-loop, dom.class-list).
-    if (!document_base.documentBits().styles_read) return;
+    if (!document_base.documentBits().styles_read) return true;
     // An element out of the document has no style a read uses (Blink's
     // ShouldSkipInvalidationFor: !InActiveDocument), and the insertion that
     // brings it back invalidates it (markInserted): handled with nothing to
@@ -1716,20 +1806,23 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // the document. First, and before any lookup but the cheap ones
     // (`readEngine`): tests/perf's dom.setter-loop and dom.class-list build
     // detached trees attribute by attribute.
-    if (!node.is_connected) return detachedChangeHandled(document_base);
-    const element = node.registeredInstance() orelse return;
+    if (!node.is_connected) {
+        detachedChangeHandled(document_base);
+        return false;
+    }
+    const element = node.registeredInstance() orelse return true;
     const of: AttributeChange = .{ .node = node, .scope = runtime.BrowserScope.ofInstance(element), .name = name, .record = record, .old = old, .new = new };
     const reads = of.readers();
-    if (reads.document) return;
+    if (reads.document) return true;
     const which = reads.which;
-    const engine = engineOfNode(document_base) orelse return;
+    const engine = engineOfNode(document_base) orelse return true;
     // A document whose style was never read has none cached: the move
     // costs nothing.
-    if (!engine.hasActiveSheets()) return;
+    if (!engine.hasActiveSheets()) return true;
     // A change made while a style of the document resolves (an animated
     // attribute) is not modelled: Blink skips invalidation in style recalc
     // (StyleEngine::ShouldSkipInvalidationFor).
-    if (engine.resolving) return;
+    if (engine.resolving) return true;
     // An attribute set to the value it had reaches no style: no selector,
     // attr() or declaration reads anything that changed (Blink's
     // Element::AttributeChanged returns for an unchanged class value, and
@@ -1746,8 +1839,8 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // against the base URL in force - so may a CSSOM change that serializes
     // to the text it had (css/cssom/css-style-attr-decl-block.html).
     if (which != .style and old == new) {
-        handled(engine);
-        return;
+        engine.domChangesUnread(1);
+        return false;
     }
     // An invalidated element's descendants and pseudo-elements follow it
     // through the serial chain: each cached style records its parent's
@@ -1764,49 +1857,66 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // worker's realm, which has no styled document). There every serial is
     // 0, the chain never moves, and a parent resolved again would leave its
     // children cached - so every change stays document-wide, as before.
-    if (!countsSerials(engine, document_base)) return;
+    if (!countsSerials(engine, document_base)) return true;
     // An element of a use element's shadow tree matches another tree's
     // sheets (svg_use_shadow.ruleSourceOf): its instance tree, whole
     // (invalidateUseTree).
     if (inUseShadowTreeOf(node, document_base)) {
         if (invalidateUseTree(node)) handled(engine);
-        return;
+        return true;
     }
-    const features = featuresOf(engine) orelse return;
-    if (features.opaque_selector) return;
+    const features = featuresOf(engine) orelse return true;
+    if (features.opaque_selector) return true;
     const numbers = features.numbersIn(of.scope);
-    // No selector mentions the name or the values, and nothing else reads the
-    // attribute: the element's own style is all there is.
+    // No selector reaches another element by the name or the values, and
+    // nothing else reads the attribute: the element's own style is all there
+    // is - a rule for the element itself, a presentational hint, or an attr().
+    // None of them reads most of what script writes: a class or an ID that no
+    // rule names, a page's own data-* names and aria-*. Such a change leaves
+    // every style as it is, and marks none (`isUnread`). (Blink invalidates
+    // for a name of an invalidation set, of IsPresentationAttribute or of an
+    // element with HasAttributeDependentStyle, and for no other: StyleEngine::
+    // AttributeChangedForElement, Element::AttributeChanged. Before, the
+    // element was resolved again, and in a page with a transition the frame
+    // that did it walked all of its children: GitHub #59.)
     if (reads.isNobodyElse()) if (numbers) |known| if (!of.isMentioned(known, which)) {
         if (audits and !changeAsBefore(features, which, &of).eql(&.{})) invariant.fail(@src(), "a change of names and values that no selector mentions reaches something by their texts");
         if (which == .style) {
             if (invalidateOwn(node, document_base, engine, styleOf(node))) handled(engine);
+        } else if (features.isUnread(&of, which)) {
+            engine.domChangesUnread(1);
+            return false;
         } else if (invalidateIn(node, document_base, !node.is_shadow_host)) handled(engine);
-        return;
+        return true;
     };
     // The serial this change's walk memos stand under (WalkMemo).
     features.noteSerial(node);
     var change = changeOf(features, numbers, which, &of);
+    // A class more or less beside one that is mentioned, and no rule for it.
+    if (change.relation == Relation{} and reads.isNobodyElse() and features.isUnread(&of, which)) {
+        engine.domChangesUnread(1);
+        return false;
+    }
     // What reads the attribute beyond the selectors naming it: the states
     // of the pseudo-classes it drives, where the sheets read them, and the
     // element's subtree for an inherited one (`readersOf`).
-    if (reads.form and features.reads_form_aggregate) return;
+    if (reads.form and features.reads_form_aggregate) return true;
     const pseudo = features.pseudoRelation(reads.pseudo);
     change.relation = change.relation.merge(pseudo);
     if (pseudo.ancestor or reads.subtree) {
         change.relation.ancestor = true;
         change.whole = true;
     }
-    if (reads.auto_dir_ancestor) if (autoDirectionAncestor(node)) |ancestor| if (!invalidate(ancestor, false)) return;
+    if (reads.auto_dir_ancestor) if (autoDirectionAncestor(node)) |ancestor| if (!invalidate(ancestor, false)) return true;
     const relation = change.relation;
-    if (relation.document) return;
+    if (relation.document) return true;
     // A :has() argument names it: the anchors above it and before it
     // (Blink's StyleEngine::ClassChangedForElement and its id and attribute
     // siblings -> InvalidateAncestorsOrSiblingsAffectedByHas with
     // ForAttributeOrPseudoStateChange; WebKit's ClassChangeInvalidation
     // through the :has() rule sets).
     if (relation.in_has) {
-        if (features.has_opaque) return;
+        if (features.has_opaque) return true;
         // A state the element's descendants take from it (`reads.subtree`:
         // lang, dir, headingoffset, a fieldset's disabled): the element is
         // an anchor above them as well, whose :has() rules reach its
@@ -1816,9 +1926,9 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
         // descendant's :has() anchors - the element among them; WPT's
         // css/selectors/invalidation/heading-pseudo-class-in-has-with-
         // headingoffset.html, `#ancestor:has(:heading(1)) ~ #x`).
-        if (reads.subtree) if (styleOf(node)) |state| if (!invalidateHasAnchor(features, node, state.structure)) return;
-        const parent = node.parent_node orelse return;
-        if (!walkHasAnchors(features, parent, elementSibling(node, false))) return;
+        if (reads.subtree) if (styleOf(node)) |state| if (!invalidateHasAnchor(features, node, state.structure)) return true;
+        const parent = node.parent_node orelse return true;
+        if (!walkHasAnchors(features, parent, elementSibling(node, false))) return true;
     }
     // A name in an ancestor position reaches, under the element, the
     // descendants its rules' subjects can match (`descendant_sets`): the
@@ -1839,11 +1949,12 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // (engine.styleAttributeNamed).
     const state = if (which == .style and relation == Relation{}) element_style.existingOf(element) else null;
     const rules_moved = if (state) |its| its.known.rules_moved else true;
-    if (!invalidate(node, keepsSubtree(own) and !node.is_shadow_host)) return;
+    if (!invalidate(node, keepsSubtree(own) and !node.is_shadow_host)) return true;
     if (state) |its| its.known.rules_moved = rules_moved;
-    if (by_sets and !invalidateDescendantsOnce(features, node, &change.sets)) return;
-    if (!invalidateSiblings(node, relation)) return;
+    if (by_sets and !invalidateDescendantsOnce(features, node, &change.sets)) return true;
+    if (!invalidateSiblings(node, relation)) return true;
     handled(engine);
+    return true;
 }
 
 /// A dynamic pseudo-class state of `element` changed with no DOM mutation
@@ -2038,7 +2149,10 @@ pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *en
         (if (engine.rare) |rare| if (rare.invalidation.features) |features| features.style_unnamed and features.serials_counted and !features.opaque_selector else false else false) and
         hasTab(document_base) and
         !inUseShadowTreeOf(node, document_base);
-    if (!alone) return attributeChanged(node, document_base, style_attribute, record, old, .unwritten);
+    if (!alone) {
+        _ = attributeChanged(node, document_base, style_attribute, record, old, .unwritten);
+        return;
+    }
     if (audits) {
         const of: AttributeChange = .{ .node = node, .scope = runtime.BrowserScope.ofInstance(node.instance()), .name = style_attribute, .record = record, .old = old, .new = .unwritten };
         if (!of.readers().isNobodyElse() or !countsSerials(engine, document_base) or !changeAsBefore(engine.rare.?.invalidation.features.?, .style, &of).eql(&.{})) invariant.fail(@src(), "a style attribute that no selector names is read by more than its element");
@@ -2308,7 +2422,14 @@ fn readEngine(document_base: *NodeBase) ?*engine_mod.StyleEngine {
 /// (markInserted). Handled with nothing to invalidate.
 fn detachedChangeHandled(document_base: *NodeBase) void {
     const engine = readEngine(document_base) orelse return;
-    handled(engine);
+    engine.domChangesUnread(1);
+}
+
+/// Whether attr() was asked for an attribute of `node`'s, for a style that is made
+/// (`ElementStyle.Structure.reads_attributes`).
+inline fn readsAttributes(node: *NodeBase) bool {
+    const state = styleOf(node) orelse return false;
+    return state.structure.reads_attributes;
 }
 
 /// DOM "adopt" set `node`'s node document, and refcount.nodeDocumentChanged

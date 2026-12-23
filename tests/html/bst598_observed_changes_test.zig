@@ -165,10 +165,14 @@ fn oneFrameForOneTask() !void {
     try testing.expectEqual(before + 1, try updates(page));
     try page.settle();
     try testing.expectEqual(before + 1, try updates(page));
-    // A change that moves no box is looked at once and tells nobody.
-    try page.run("heard.length = 0; document.body.dataset.a = 'b';");
+    // A change that may move a box and moves none is looked at once and tells nobody.
+    try page.run("heard.length = 0; box.style.color = 'red';");
     try page.settle();
     try expect(page, "String(heard.length)", "0");
+    try testing.expectEqual(before + 2, try updates(page));
+    // One that no box reads brings no update (GitHub #59).
+    try page.run("document.body.dataset.a = 'b';");
+    try page.settle();
     try testing.expectEqual(before + 2, try updates(page));
 }
 

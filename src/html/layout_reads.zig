@@ -173,6 +173,60 @@ fn shownDocument(document: *runtime.Instance) ?*platform.BrowserPlatform {
     return browser;
 }
 
+/// Somebody who waits for a change of a box - a ResizeObserver, an IntersectionObserver, a lazy load - was asked in this
+/// update of the rendering about boxes of `document`, and no script has run since: which layout had them is remembered, and
+/// which one each document around it had, where the viewports of those inside are boxes. The first of an update to ask counts,
+/// not the last: what moves a box between the two is news for the first.
+///
+/// A box may change and no layout be due when somebody asks whether there is anything to tell (`boxesMoved`): script changed it
+/// and read it in one task, or the callback of an observer did. That the layout is current does not say who was asked by it.
+/// Blink, WebKit and Gecko keep no such number: there a change asks for the frame where it is made, whatever comes of it.
+pub fn asked(document: *runtime.Instance) void {
+    var at = document;
+    while (true) {
+        const counts = dom.refcount.documentCounts(at) orelse return;
+        if (counts.boxes_asked) return;
+        counts.boxes_asked = true;
+        counts.boxes_layout = currentLayout(at);
+        const container = @import("focus.zig").containerOf(at) orelse return;
+        at = (interfaces.Node.get_ownerDocument(container) catch null) orelse return;
+    }
+}
+
+/// `asked` for the documents of an observer's targets: `observations` are whatever has a `target`, a dom.same_object.Link.
+pub fn askedOf(observations: anytype) void {
+    var last: ?*dom.NodeBase = null;
+    for (observations) |observation| {
+        if (!observation.target.isLive()) continue;
+        const node = dom.instance_bridge.getNodeBase(observation.target.instance) orelse continue;
+        const its = node.getNodeDocument() orelse continue;
+        if (its == last) continue;
+        last = its;
+        asked(its.registeredInstance() orelse continue);
+    }
+}
+
+/// Whether the boxes of `document` may be others than the ones that somebody was asked about last (`asked`). Lays nothing out,
+/// and says yes where that would be needed to know. No where nobody was asked about any: an observer of another begins with an
+/// update of its own.
+pub fn boxesMoved(document: *runtime.Instance) bool {
+    const counts = dom.refcount.documentCounts(document) orelse return false;
+    if (!counts.boxes_asked) return false;
+    return counts.boxes_layout == 0 or counts.boxes_layout != currentLayout(document);
+}
+
+/// The layout that a read of a box of `document` made now would answer from (platform.currentLayout), 0 where the read would
+/// lay the document out first or no renderer can say.
+fn currentLayout(document: *runtime.Instance) u32 {
+    if (platform.capabilities.layout == .unsupported) {
+        return 0;
+    } else {
+        if (!dom.refcount.layoutWatched(document)) return 0;
+        const browser = platform_state.of(document.ctx) orelse return 0;
+        return platform.currentLayout(browser, dom.layout_source.nodeId(document));
+    }
+}
+
 /// Tell the platform's layout that `element`'s box changed with nothing
 /// in the DOM or the style moving (protocol 6.9 invalidateLayout): an
 /// image's natural size arriving, an object deciding what it represents.

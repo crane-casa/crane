@@ -614,6 +614,11 @@ pub const StyleEngine = struct {
         /// update: the next one walks the marked paths
         /// (`recalculateStyles`).
         pending: bool = false,
+        /// ... and since the last question of `stylesMoved`.
+        reached: bool = false,
+        /// The inputs of every style at that question; null when the next
+        /// read had something to look at first (`settled`).
+        asked: ?AnimationGate.Inputs = null,
         /// How many dynamic state changes (`stateChangeHandled`) the
         /// invalidation handled: they move no tree version and no
         /// generation, so the layout input revision reads this count
@@ -678,6 +683,33 @@ pub const StyleEngine = struct {
         const rare = self.ensureRare() catch return;
         rare.invalidation.handled +%= moves;
         rare.invalidation.pending = true;
+        rare.invalidation.reached = true;
+    }
+
+    /// `domChangesHandled` for changes that no style reads: nothing was invalidated, and no update has anything to walk
+    /// for them.
+    pub inline fn domChangesUnread(self: *StyleEngine, moves: u32) void {
+        const rare = self.ensureRare() catch return;
+        rare.invalidation.handled +%= moves;
+    }
+
+    /// Whether the next read of a style has nothing to look at before the styles: the sheets are the ones that are built, and
+    /// nothing that a read pulls (`ensureActive`, `prepare`) has moved.
+    fn settled(self: *const StyleEngine, document: *runtime.Instance) bool {
+        const rare = self.rare orelse return false;
+        const active = if (self.active) |*a| a else return false;
+        return active.sheets_version == self.sheets_version and
+            rare.environment_revision == hooks.environmentRevision(document) and
+            rare.top_layer_revision == @import("../top_layer.zig").revisionOf(document) and
+            rare.focus_visible_revision == @import("../focus_matching.zig").focusVisibleRevision(document);
+    }
+
+    /// The inputs of the whole document that its styles are made from now.
+    fn updateInputs(self: *const StyleEngine, document: *runtime.Instance) AnimationGate.Inputs {
+        return .{
+            .key = .{ .tree_version = self.styleTreeVersion(document), .generation = self.generation, .slot_version = self.slotVersion(), .singletons = singletonKey(document) },
+            .sheets_version = self.sheets_version,
+        };
     }
 
     /// The names the active sheets' selectors - the user agent's, the
@@ -1351,6 +1383,7 @@ pub const StyleEngine = struct {
         if (self.active == null) return;
         const rare = self.ensureRare() catch return self.notifyDynamicStateChanged(document);
         rare.invalidation.pending = true;
+        rare.invalidation.reached = true;
         rare.invalidation.state_changes +%= 1;
         self.askForUpdate(document);
     }
@@ -5476,10 +5509,18 @@ fn randomBase(context: *anyopaque, key: css.random_values.CacheKey) Allocator.Er
     return css.random_values.baseValue(rare.random_seed.?, key, input.identity);
 }
 
+/// attr() asks `element` for an attribute, for its own style or one that hangs on it: from here on a change of any of its
+/// attributes may change that style (invalidation.attributeChanged).
+fn noteAttributeRead(element: *runtime.Instance) void {
+    // An element whose style is made has a state; one with none has nothing cached that a change could leave stale.
+    if (element_style.existingOf(element)) |state| state.structure.reads_attributes = true;
+}
+
 /// attr() on a pseudo-element reads its originating element. The cascade
 /// calls this synchronously; no computed value keeps the context pointer.
 fn contentAttribute(context: *const anyopaque, name: []const u8) ?[]const u8 {
     const element: *const runtime.Instance = @ptrCast(@alignCast(context));
+    noteAttributeRead(@constCast(element));
     const value = element_data.of(@constCast(element)) orelse return null;
     const document = interfaces.Node.get_ownerDocument(@constCast(element)) catch null;
     const is_html = std.mem.eql(u8, value.namespaceSlice() orelse "", html_namespace) and
@@ -5513,6 +5554,7 @@ fn attributeOrigin(element: *runtime.Instance, declaration_scope: u64) *runtime.
 fn scopedContentAttribute(context: *const anyopaque, declaration_scope: u64, map: ?*const css.substitution.NamespaceMap, prefix: ?[]const u8, name: []const u8) ?css.substitution.Attribute {
     const styled: *const runtime.Instance = @ptrCast(@alignCast(context));
     const element = attributeOrigin(@constCast(styled), declaration_scope);
+    noteAttributeRead(element);
     const namespace = if (prefix) |p| (map orelse return null).lookup(p) orelse return null else "";
     const data = element_data.of(element) orelse return null;
     const document = interfaces.Node.get_ownerDocument(element) catch null;
@@ -7410,12 +7452,6 @@ pub const AnimationGate = struct {
             return a.key.eql(b.key) and a.sheets_version == b.sheets_version;
         }
     };
-
-    /// Whether an update under `now` would resolve nothing anew: no input moved since the last.
-    fn isCurrent(self: *const AnimationGate, now: Inputs) bool {
-        const updated = self.updated orelse return false;
-        return updated.eql(now) and !self.updated_volatile;
-    }
 };
 
 /// DOM moving steps (Element's installHooks registers them): a style sheet
@@ -7460,16 +7496,9 @@ pub fn movingSteps(node: *NodeBase, old_parent: ?*NodeBase) bool {
 /// Document::UpdateStyleAndLayoutForNode asks InActiveDocument first; Gecko
 /// flushes the composed document, of which it has none).
 pub fn updateStyleForRead(element: *runtime.Instance) void {
-    const document = updatedForRead(@import("../node_base.zig").ofState(element.state)) orelse return;
+    const document = connectedDocument(@import("../node_base.zig").ofState(element.state)) orelse return;
+    if (!declaresAnimations(document)) return;
     @import("engine").runInRealm(document.ctx, recalculateForRead, document) catch {};
-}
-
-/// The document whose style `updateStyleForRead` brings up to date for
-/// `node`, or null: a read of `node` updates none.
-fn updatedForRead(node: *const NodeBase) ?*runtime.Instance {
-    if (!node.is_connected) return null;
-    const document = node.documentInstance() orelse return null;
-    return if (declaresAnimations(document)) document else null;
 }
 
 /// Whether `updateStyleForRead` has something to do for `node`: what a direct
@@ -7477,11 +7506,12 @@ fn updatedForRead(node: *const NodeBase) ?*runtime.Instance {
 /// starts transitions and animations, which are objects of the document's
 /// realm: a read that needs one is the generic callback's.
 pub fn waitsForStyle(node: *const NodeBase) bool {
-    const document = updatedForRead(node) orelse return false;
-    const engine = hooks.engineOf(document) orelse return false;
-    const rare = engine.rare orelse return false;
-    if (rare.invalidation.pending or sheetsAreBehind(engine)) return true;
-    return !rare.animations.isCurrent(updateInputs(engine, document));
+    return updateWaits(connectedDocument(node) orelse return false);
+}
+
+/// The document that `node` is in; null when it is in none.
+fn connectedDocument(node: *const NodeBase) ?*runtime.Instance {
+    return if (node.is_connected) node.documentInstance() else null;
 }
 
 fn recalculateForRead(context: ?*anyopaque) void {
@@ -7594,10 +7624,11 @@ pub fn animationsSheetChanged(record: *SheetRecord) void {
 /// whose styles were read, and the transitions gate's
 /// (`styleAttributeChanged`). `node` is the element's, `name` the attribute's
 /// and `old` and `new` the values' numbers (`.none` for null), whose bytes
-/// `change` has.
-pub inline fn attributeChanged(node: *NodeBase, document: ?*NodeBase, name: @import("../attribute_names.zig").NameId, record: *const @import("../attribute_names.zig").QualifiedName, old: @import("../attribute_values.zig").ValueId, new: @import("../attribute_values.zig").ValueId, change: anytype) void {
-    if (document) |known| if (known.documentBits().styles_read) invalidation.attributeChanged(node, known, name, record, old, new);
+/// `change` has. Whether some style may be another than before.
+pub inline fn attributeChanged(node: *NodeBase, document: ?*NodeBase, name: @import("../attribute_names.zig").NameId, record: *const @import("../attribute_names.zig").QualifiedName, old: @import("../attribute_values.zig").ValueId, new: @import("../attribute_values.zig").ValueId, change: anytype) bool {
+    const reaches = if (document) |known| (if (known.documentBits().styles_read) invalidation.attributeChanged(node, known, name, record, old, new) else true) else true;
     if (name == comptime @import("../attribute_names.zig").comptimeLocalId("style")) styleAttributeChanged(node.instance(), change.newValue());
+    return reaches;
 }
 
 /// `attributeChanged` for the style attribute of the element of `write` when
@@ -7637,7 +7668,7 @@ pub fn animatedClassChanged(node: *NodeBase, old: @import("../attribute_values.z
     const names = @import("../attribute_names.zig");
     const class = comptime names.comptimeLocalId("class");
     const document = node.getNodeDocument() orelse return;
-    if (document.documentBits().styles_read) invalidation.attributeChanged(node, document, class, names.staticRecord(class), old, new);
+    if (document.documentBits().styles_read) _ = invalidation.attributeChanged(node, document, class, names.staticRecord(class), old, new);
 }
 
 /// DOM insert and remove steps, at each link and unlink of `node` under
@@ -7758,9 +7789,23 @@ fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
     const engine = hooks.engineOf(document) orelse return;
     if (!engine.declaresAnimations()) return;
     const rare = engine.rare orelse return;
-    const inputs = updateInputs(engine, document);
+    // Pull pulled revisions before comparing AnimationGate.Inputs so top-layer
+    // (:modal, :popover-open, :fullscreen), environment, and :focus-visible
+    // changes always trigger step-16 transitions even with no volatile styles.
+    engine.observeEnvironment(hooks.environmentRevision(document)) catch {};
+    engine.observeTopLayer(@import("../top_layer.zig").revisionOf(document)) catch {};
+    engine.observeFocusVisible(@import("../focus_matching.zig").focusVisibleRevision(document)) catch {};
+    // The active sheets first when they are missing or behind the sheets,
+    // as Blink's Document::UpdateStyleAndLayoutTree updates the active
+    // style before it recalculates (StyleEngine::UpdateActiveStyle): a build
+    // moves the generation, and inputs read before it would make the next
+    // update a full walk again for nothing. Only then: every forced read
+    // comes here, and the clean ones must stay a few loads
+    // (tests/perf's style.geometry-read).
+    if (if (engine.active) |*a| a.sheets_version != engine.sheets_version else true) _ = engine.ensureActive(document) catch {};
+    const inputs = engine.updateInputs(document);
     const root = instance_bridge.getNodeBase(document) orelse return;
-    if (rare.animations.isCurrent(inputs)) {
+    if (rare.animations.updated) |updated| if (updated.eql(inputs) and !rare.animations.updated_volatile) {
         if (!rare.invalidation.pending) return;
         rare.invalidation.pending = false;
         if (!anyMarked(root)) return;
@@ -7783,7 +7828,7 @@ fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
         };
         if (any_volatile) rare.animations.updated_volatile = true;
         return;
-    }
+    };
     // GitHub #427: what moved since the last full update - every input, the
     // generation by the sites that moved it.
     const causes = fullUpdateCauses(&rare.animations, inputs);
@@ -7813,31 +7858,71 @@ fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
     rare.animations.updated = inputs;
 }
 
-/// Whether the active sheets are missing, or are not those of now.
-fn sheetsAreBehind(engine: *const StyleEngine) bool {
-    return if (engine.active) |*active| active.sheets_version != engine.sheets_version else true;
+/// Whether an update of `document`'s styles now would resolve any (`recalculate`, whose tests these are, in its order): asked at
+/// the end of a task that changed the document (dom.update_the_rendering, `look`), with no update made, no style resolved and no
+/// sheet built.
+pub fn updateWaits(document: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
+    if (!engine.declaresAnimations()) return false;
+    const rare = engine.rare orelse return false;
+    if (!engine.settled(document)) return true;
+    const updated = rare.animations.updated orelse return true;
+    if (rare.animations.updated_volatile or !updated.eql(engine.updateInputs(document))) return true;
+    return rare.invalidation.pending and anyMarked(instance_bridge.getNodeBase(document) orelse return true);
 }
 
-/// What a full update of `document`'s style is keyed on, now.
-fn updateInputs(engine: *StyleEngine, document: *runtime.Instance) AnimationGate.Inputs {
-    // Pull pulled revisions before comparing AnimationGate.Inputs so top-layer
-    // (:modal, :popover-open, :fullscreen), environment, and :focus-visible
-    // changes always trigger step-16 transitions even with no volatile styles.
-    engine.observeEnvironment(hooks.environmentRevision(document)) catch {};
-    engine.observeTopLayer(@import("../top_layer.zig").revisionOf(document)) catch {};
-    engine.observeFocusVisible(@import("../focus_matching.zig").focusVisibleRevision(document)) catch {};
-    // The active sheets first when they are missing or behind the sheets,
-    // as Blink's Document::UpdateStyleAndLayoutTree updates the active
-    // style before it recalculates (StyleEngine::UpdateActiveStyle): a build
-    // moves the generation, and inputs read before it would make the next
-    // update a full walk again for nothing. Only then: every forced read
-    // comes here, and the clean ones must stay a few loads
-    // (tests/perf's style.geometry-read).
-    if (sheetsAreBehind(engine)) _ = engine.ensureActive(document) catch {};
-    return .{
-        .key = .{ .tree_version = engine.styleTreeVersion(document), .generation = engine.generation, .slot_version = engine.slotVersion(), .singletons = singletonKey(document) },
-        .sheets_version = engine.sheets_version,
-    };
+/// Whether some style of `document` may be another than when this was asked last, whoever has read any since. The next question
+/// is about what comes after this one.
+pub fn stylesMoved(document: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return true;
+    const rare = engine.rare orelse return true;
+    const now: ?AnimationGate.Inputs = if (engine.settled(document)) engine.updateInputs(document) else null;
+    const before = rare.invalidation.asked;
+    const reached = rare.invalidation.reached;
+    rare.invalidation.asked = now;
+    rare.invalidation.reached = false;
+    return reached or !(before orelse return true).eql(now orelse return true);
+}
+
+/// Whether it is known, with no style resolved, that `element` is being rendered as a focusable area is (`isRenderedForFocus`):
+/// each style of its flat-tree lineage is there and nothing has made it stale (`readStyleIn`'s test of a cached one), and none
+/// of them hides it. False may mean no more than that a read would have to resolve one.
+pub fn isKnownRenderedForFocus(element: *runtime.Instance) bool {
+    const node = instance_bridge.getNodeBase(element) orelse return false;
+    if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
+    const document = (if (node.documentIsLive()) node.documentInstance() else null) orelse return false;
+    const engine = hooks.engineOf(document) orelse return false;
+    if (!engine.settled(document) or engine.page_color_schemes_dirty) return false;
+    const registry = animations.registry.of(document.ctx) orelse return false;
+    // A read would begin another epoch (effect_stack.beginStyleReadOn).
+    if (registry.style_serial >= registry.serial_epoch_end) return false;
+    const singletons = singletonState(document);
+    const key: Key = .{ .tree_version = engine.styleTreeVersion(document), .generation = engine.generation +% registry.serial_epoch, .slot_version = engine.slotVersion(), .singletons = singletons.key };
+    const effects = if (element.ctx == document.ctx) animations.effect_stack.readerOn(registry) else animations.effect_stack.reader(element);
+    var current = node;
+    var child: ?*const element_style.Cached = null;
+    while (true) {
+        const e = instanceOf(current) orelse return false;
+        const state = element_style.existingOf(e) orelse return false;
+        const cached = if (state.cached) |*c| c else return false;
+        const focused = if (singletons.focused) |f| (e == f or current.is_shadow_host) and @import("../focus_matching.zig").matchesFocus(e) else false;
+        if (cached.@"volatile" or !cached.validFor(key, focused) or cached.animations != effects.component(e, null)) return false;
+        if (child) |below| {
+            if (below.parent_serial != cached.serial) return false;
+            if (@import("content_visibility.zig").contentsSkipped(e, cached.style)) return false;
+        } else if (cached.style.keyword(.interactivity) == .inert) return false;
+        if (cached.style.display().box == .none) return false;
+        child = cached;
+        var slotted = false;
+        switch (flatParent(current, &slotted)) {
+            .root => return true,
+            .none => return false,
+            .element => |parent| {
+                if (details_contents.skips(parent, current)) return false;
+                current = parent;
+            },
+        }
+    }
 }
 
 /// The monotonic clock (ns): the full updates' time (update_counts.Counts).

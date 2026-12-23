@@ -733,6 +733,9 @@ fn updateIntersectionObservationsStep(document: *runtime.Instance, frame: @impor
         if (internal.queued_entries.items.len > 0) queued = true;
         listWhileActive(held.observer, internal);
     }
+    // What a change has to be news to (html.layout_reads.boxesMoved). No
+    // script ran in between: the callbacks are the task's.
+    for (observers) |held| if (held.live()) |internal| @import("html").layout_reads.askedOf(internal.observations.items());
     // "Queue an IntersectionObserverEntry" step 3, once for the step's
     // entries: queue an intersection observer task for document.
     if (queued) queueIntersectionObserverTask(document);
