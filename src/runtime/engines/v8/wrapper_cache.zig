@@ -1492,7 +1492,11 @@ fn finalizeCollected(data: ?*anyopaque, _: usize) callconv(.c) void {
 /// collection and calls no other finalizer, so what is asked once holds for
 /// the run. A word with its low bit set is no record of a cache's. All were
 /// found dead by `collection`, and `waiting` such records are left with them.
-fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize) callconv(.c) usize {
+///
+/// `innermost` is not 0 where a binding returned into the script of a callback
+/// that began then (`freshStampOf`): the run goes as far as the objects that
+/// were made since.
+fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u32, waiting: usize, innermost: u32) callconv(.c) usize {
     const caches: *Caches = @ptrCast(@alignCast(data orelse return 0));
     const record: *@import("protocol_agents.zig").AgentRecord = @alignCast(@fieldParentPtr("caches", caches));
     const holds = &record.teardown_holds;
@@ -1500,6 +1504,9 @@ fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u
     // record waits, or ends, by itself.
     if (holds.count != 0 or runtime.cleanup_coordinator.isContextTearingDown()) return 0;
     var left: Left = .{ .torn_down = &holds.torn_down, .queue = record.deferred_teardown, .collection = collection, .waiting = waiting };
+    // The nodes that these were the last to have (`takeLastHold`), before anything else runs.
+    defer if (left.queue) |queue| if (queue.last_held != 0) queue.endLastHolds();
+    if (innermost != 0) return endFreshRun(words[0..n], &left, innermost);
     for (words[0..n], 0..) |word, ended| {
         if (word & 1 != 0) return ended;
         askAhead(words[ended..n]);
@@ -1507,6 +1514,20 @@ fn endPlainRun(data: ?*anyopaque, words: [*]const usize, n: usize, collection: u
         if (!endPlainly(entry.cache(), entry, &left)) return ended;
     }
     return n;
+}
+
+/// `endPlainRun` inside a callback, for what was made since the innermost one
+/// began: the rule is `freshStampOf`'s.
+fn endFreshRun(words: []const usize, left: *Left, innermost: u32) usize {
+    const queue = left.queue orelse return 0;
+    for (words, 0..) |word, ended| {
+        if (word & 1 != 0) return ended;
+        const entry: *Cell = @ptrFromInt(word);
+        const stamp = entry.stampOfMaking();
+        const fresh = if (stamp != 0) stamp >= innermost else queue.madeInCallback(entry.instance, entry.stamp.generation);
+        if (!fresh or !endPlainly(entry.cache(), entry, left)) return ended;
+    }
+    return words.len;
 }
 
 /// Ask the processor for what the ends of the objects behind the first of
@@ -1638,7 +1659,7 @@ fn endPlainly(cache: *WrapperCache, entry: *Cell, left: *Left) bool {
     const ends = instance.vtable.ends_plainly orelse return false;
     if (instance.engineWord().* != null or runtime.cleanup_coordinator.isContextTearingDown()) return false;
     if (protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and wrappedElsewhere(instance, cache)) return false;
-    if (!ends(instance)) return false;
+    if (!ends(instance, left.queue)) return false;
     if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) auditPlainEnd(entry);
 
     // A collection emptied the record's handle and took its share of the

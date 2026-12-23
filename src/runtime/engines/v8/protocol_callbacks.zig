@@ -2900,7 +2900,10 @@ const KnownSequence = struct {
         const cache: *@import("wrapper_cache.zig").WrapperCache = @ptrCast(@alignCast(storage));
         // A cache being torn down takes no more (`support.relevantWrapperIn`).
         if (cache.is_tearing_down) return null;
-        const wrapper = @import("conversions.zig").instanceToV8InWorld(self.isolate, self.objects[@intCast(index)], engine.main_world) catch return null;
+        const conversions = @import("conversions.zig");
+        const object = self.objects[@intCast(index)];
+        if (conversions.plainWrapper(self.isolate, object)) |wrapper| return wrapper;
+        const wrapper = conversions.instanceToV8InWorld(self.isolate, object, engine.main_world) catch return null;
         if (!ffi.v8_Value_IsUndefined(wrapper)) return wrapper;
         // No template for its interface: undefined, this call's to let go of.
         ffi.v8_Global_Dispose(wrapper);

@@ -3802,10 +3802,20 @@ const legacy_event_table = [_]struct { []const u8, LegacyEventInterface }{
 /// The interface `name` names in createEvent()'s table - an ASCII
 /// case-insensitive match - or null.
 fn legacyEventInterface(name: []const u8) ?LegacyEventInterface {
-    for (legacy_event_table) |row| {
-        if (std.ascii.eqlIgnoreCase(name, row[0])) return row[1];
+    // By its length first, which no more than four rows share.
+    switch (name.len) {
+        inline 5...22 => |length| {
+            inline for (legacy_event_table) |row| if (comptime row[0].len == length) {
+                if (std.ascii.eqlIgnoreCase(name, row[0])) return row[1];
+            };
+        },
+        else => {},
     }
     return null;
+}
+
+comptime {
+    for (legacy_event_table) |row| std.debug.assert(row[0].len >= 5 and row[0].len <= 22);
 }
 
 /// DOM "create an event" given `interface`, in `realm`, less its step 4

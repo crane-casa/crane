@@ -367,10 +367,9 @@ pub fn installHooks() void {
     dom_module.observer_registrations.install(.{
         .node_released = &nodeReleasedHook,
         .transient_added = &transientAddedHook,
-        .remove_transients = &removeTransientsHook,
         .record_queue = &recordQueueOf,
         .creation_index = &creationIndexOf,
-        .invoke_callback = &invokeCallback,
+        .notify = &notify,
     });
 }
 
@@ -580,7 +579,7 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
     // (dom.wrapper_tracing.traceNodeValues) in a full
     // collection, and its wrapper is kept by young ones from its
     // first registration (`wrapper_kept_in_young_collections`).
-    dom_module.wrapper_tracing.noteNodeHoldsValues(target, nodebase);
+    dom_module.wrapper_tracing.noteNodeHoldsValues(nodebase);
     setYoungKeep(instance, observing, true);
 }
 
@@ -648,6 +647,7 @@ fn unregisterFromNodes(instance: *runtime.Instance, observing: *Observing) void 
 /// is `source`, or all of them when it is null - off the nodes that list
 /// them.
 fn removeTransientsWhere(instance: *runtime.Instance, observing: *Observing, source: ?*const anyopaque) void {
+    if (observing.transient_nodes.items.len == 0) return;
     var kept: usize = 0;
     for (observing.transient_nodes.items) |weak| {
         const nodebase = liveNode(weak) orelse continue;
@@ -694,7 +694,7 @@ fn transientAddedHook(observer: *runtime.Instance, generation: u64, node: *runti
     };
     // The node keeps the observer it lists now (the walk's
     // traceNodeValues).
-    dom_module.wrapper_tracing.noteNodeHoldsValues(node, nodebase);
+    dom_module.wrapper_tracing.noteNodeHoldsValues(nodebase);
     setYoungKeep(observer, observing, true);
 }
 
@@ -740,17 +740,6 @@ fn namesNode(weak: WeakNode, instance: *const runtime.Instance) bool {
 fn liveNode(weak: WeakNode) ?*NodeBase {
     if (runtime.SlabAllocator.generationOf(weak.instance) != weak.generation) return null;
     return instance_bridge.getNodeBase(@ptrCast(@constCast(weak.instance)));
-}
-
-/// `dom.observer_registrations`: "notify mutation observers" step 6.3 - "for
-/// each node of mo's node list, remove all transient registered observers
-/// whose observer is mo from node's registered observer list."
-fn removeTransientsHook(observer: *runtime.Instance) void {
-    const internal = Registry.get(observer) orelse return;
-    // None: it was disconnected after it joined the pending observers.
-    const observing = internal.observing orelse return;
-    removeTransientsWhere(observer, observing, null);
-    settleRegistrations(observer, internal);
 }
 
 /// `dom.observer_registrations`: `node` is going away while this observer is
@@ -889,19 +878,36 @@ fn recordQueueOf(instance: *runtime.Instance) ?*RecordQueue {
     return &observing.record_queue;
 }
 
-/// Invoke the observer's callback with the given mutation records
+/// `dom.observer_registrations`: "notify mutation observers" steps 6.1 to 6.4
+/// for this observer. The algorithm keeps it until its callback has returned.
 ///
-/// This is called by the notify mutation observers algorithm to actually
-/// execute the JavaScript callback. Records ownership is transferred to this
-/// function which will clean them up after the callback returns.
-///
-/// Spec: https://dom.spec.whatwg.org/#notify-mutation-observers step 6.4
-///
-/// dom.observer_registrations: the notify algorithm reaches it there.
-fn invokeCallback(instance: *runtime.Instance, records: []const *runtime.Instance) !void {
-    std.log.debug("[MutationObserver.invokeCallback] Called with {} records", .{records.len});
-
+/// Spec: https://dom.spec.whatwg.org/#notify-mutation-observers
+fn notify(instance: *runtime.Instance) !void {
     const internal = getInternal(instance);
+    // None: it was disconnected after it joined the pending observers.
+    const observing = internal.observing orelse return;
+    // Step 6.1: "Let records be a clone of mo's record queue." Step 6.2:
+    // "Empty mo's record queue." Together a move: the queue's list is taken
+    // whole, which allocates nothing. (A clone appended `catch continue`: out
+    // of memory, a record left the queue without reaching the clone, and was
+    // neither delivered nor freed.)
+    var taken = observing.record_queue.take();
+    // Empty once its records are delivered: only the list's memory.
+    defer taken.records.deinit(taken.allocator);
+    // Step 6.3: "For each node of mo's node list, remove all transient
+    // registered observers whose observer is mo from node's registered
+    // observer list."
+    removeTransientsWhere(instance, observing, null);
+    settleRegistrations(instance, internal);
+    // Step 6.4: "If records is not empty, then invoke mo's callback with
+    // « records, mo » and "report", and with callback this value mo."
+    const records = taken.records.items();
+    if (records.len != 0) try invokeCallback(instance, internal, records);
+}
+
+/// Step 6.4 for `records`, which are taken: wrapped, they are the wrapper
+/// cache's; not, they are freed here, whatever the call came to.
+fn invokeCallback(instance: *runtime.Instance, internal: *InternalState, records: []const *runtime.Instance) !void {
     const realm = instance.ctx;
     const allocator = runtime.allocatorOf(instance);
 

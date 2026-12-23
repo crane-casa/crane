@@ -85,22 +85,22 @@ pub const InternalState = struct {
     // nsGlobalWindowInner::mEvent), and inner invoke swaps it through
     // dom.window_globals.
 
-    /// runtime.VTable.ends_plainly: it never had a listener, an event handler or
-    /// a watching owner, for any of which its list has its block.
-    pub fn endsPlainly(state: anytype) bool {
-        comptime {
-            runtime.endKnowsFields(@TypeOf(state.own), &.{});
-            runtime.endKnowsFields(InternalState, &.{"listeners"});
-        }
-        return state._embedded.listeners.header == null;
-    }
-
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): what a
     /// chained, non-node target's holder anchor keeps when a collection
     /// reaches its wrapper - its listeners' traced values (`traceOwnListeners`;
     /// refcount step 8). In the atomic pause: read-only.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         traceOwnListeners(instance, tracer);
+    }
+
+    /// runtime.VTable.ends_plainly, for an object that is no node: it has no
+    /// listener, and no block that had one.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{"listeners"});
+        }
+        return state._embedded.listeners.allocatedBytes() == 0;
     }
 
     /// Deinitialize, releasing the engine values held - the listeners'
@@ -452,7 +452,7 @@ const Listeners = struct {
                 try list.ensureUnusedCapacity(node.satelliteAllocator(), count, numbers);
                 node.setEventListeners(list);
                 // Its first block: the walk traces it from here.
-                if (made) if (node.registeredInstance()) |instance| dom_module.wrapper_tracing.noteNodeHoldsValues(instance, node);
+                if (made) dom_module.wrapper_tracing.noteNodeHoldsValues(node);
             },
         }
     }

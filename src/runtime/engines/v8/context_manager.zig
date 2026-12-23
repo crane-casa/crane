@@ -136,8 +136,11 @@ pub const ContextEntry = struct {
     /// still run, and a retired entry lives until its agent's end.
     registered: bool = false,
 
-    /// What the realm's static operations are handed for their `instance` (`staticCaller`).
-    static_caller: StaticCaller = .{},
+    /// What the realm's static operations are given for the object they are
+    /// not called on (`staticReceiver`). OWNED: made for the first of them,
+    /// and freed with the entry, at the agent's end - one of them may be under
+    /// way while its realm ends.
+    static_receiver: ?*runtime.Instance = null,
 
     /// The realm's world (engine.WorldId; protocol_worlds.zig): 0 for every
     /// realm but a world realm, whose global wraps ANOTHER realm's Window -
@@ -145,6 +148,22 @@ pub const ContextEntry = struct {
     /// Window's entry out of its cache and leaves the Window alone
     /// (`removeContextByKey`). Set once, when the world realm is recorded.
     world: u32 = 0,
+
+    noinline fn makeStaticReceiver(self: *ContextEntry) ?*runtime.Instance {
+        self.static_receiver = runtime.Instance.init(self.allocator, struct {}, &.{
+            // No interface's, and no script's: a name that says so, if it ever
+            // reaches getInstanceInterfaceName.
+            .name = "<static-call-vehicle>",
+            .deinit = null,
+            .methods_ptr = &.{},
+        }, &self.runtime_ctx) catch return null;
+        return self.static_receiver;
+    }
+
+    fn freeStaticReceiver(self: *ContextEntry) void {
+        if (self.static_receiver) |receiver| runtime.Instance.deinit(receiver);
+        self.static_receiver = null;
+    }
 };
 
 /// [interface_prototypes] A wrapper's [[Prototype]] is the realm's interface
@@ -376,6 +395,7 @@ fn endRealms(state: *Realms, queue: ?*runtime.gc.DeferredTeardown) void {
     // too, as that thread's host agent).
     coordinator.cleanupPhase(.context_data);
     for (state.retired.items) |entry| {
+        entry.freeStaticReceiver();
         if (entry.owns_context) entry.runtime_ctx.deinit();
         state.alloc().destroy(entry);
     }
@@ -388,6 +408,7 @@ fn endRealms(state: *Realms, queue: ?*runtime.gc.DeferredTeardown) void {
     // with no realms. What a walk-out above left is freed unended.
     var left = state.contexts.valueIterator();
     while (left.next()) |entry| {
+        entry.*.freeStaticReceiver();
         entry.*.interface_objects.deinit(entry.*.allocator);
         state.alloc().destroy(entry.*);
     }
@@ -743,33 +764,6 @@ pub fn getByKey(key: usize) ?runtime.Context {
     return &entry.runtime_ctx;
 }
 
-/// An object of no interface, which names a realm: the interface's function of a static operation has the realm it runs in from its `instance`,
-/// as every other one of the interface's functions has. In the realm's entry, whose memory outlives the realm (`retireEntry`): a call may end
-/// the realm it runs in. It was made and freed for each call, two blocks of the heap, 770 instructions of the 6,400 of `URL.parse()` (lane
-/// bind621, GitHub #829). Blink hands a static operation its ScriptState or ExecutionContext, Gecko a GlobalObject on the stack.
-const StaticCaller = extern struct {
-    instance: [@sizeOf(runtime.Instance)]u8 align(@alignOf(runtime.Instance)) = undefined,
-    /// Where an object of the heap has its generation (runtime.SlabAllocator.generationOf): the first there is, and no lifecycle flag.
-    stamp: u64 = 1,
-
-    const vtable: runtime.VTable = .{
-        // Not a real interface: named so that if it ever does reach getInstanceInterfaceName the answer is honest rather than a
-        // plausible-looking lie.
-        .name = "<static-call-vehicle>",
-        .deinit = null,
-        .methods_ptr = &.{},
-    };
-};
-
-/// `realm`'s, a realm of this manager's.
-pub fn staticCaller(realm: runtime.Context) *runtime.Instance {
-    const entry: *ContextEntry = @fieldParentPtr("runtime_ctx", realm);
-    const instance: *runtime.Instance = @ptrCast(&entry.static_caller.instance);
-    // The same each time. It has no State: what asks for one reads this.
-    instance.* = .{ .vtable = &StaticCaller.vtable, .state = @ptrCast(&entry.static_caller), .ctx = realm };
-    return instance;
-}
-
 /// What `currentGlobal` found.
 pub const CurrentGlobal = union(enum) {
     /// `this` is not the current context's global: realm_global.receiverRealm
@@ -798,6 +792,26 @@ pub inline fn callRealm(info: *const v8.FunctionCallbackInfo) ?*ContextEntry {
         }
     };
     return askedRealm(isolate, info);
+}
+
+/// The object that the static operation the call `info` is of is given (binding_plumbing.staticOperation): one with nothing
+/// behind it but the realm the call runs in and its Browser, which no script can reach. Null without memory, and in a context
+/// that is no realm's and cannot be made one's.
+pub fn staticReceiver(isolate: *v8.Isolate, info: *const v8.FunctionCallbackInfo) ?*runtime.Instance {
+    const realm = if (callRealm(info)) |entry| &entry.runtime_ctx else realmMadeForCall(isolate) orelse return null;
+    // What a static operation of an isolated world makes is the page's: its main realm's (protocol_worlds.zig), as for a
+    // constructor (binding_plumbing.zig). Its result is wrapped in the world all the same: the conversion asks the world of the
+    // realm the operation runs in.
+    const home: *ContextEntry = @fieldParentPtr("runtime_ctx", @import("protocol_worlds.zig").mainRealmOf(realm));
+    return home.static_receiver orelse home.makeStaticReceiver();
+}
+
+/// The realm of the current context when its agent hosts none of it: `getOrCreateWithIsolate`'s.
+noinline fn realmMadeForCall(isolate: *v8.Isolate) ?runtime.Context {
+    const context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return null;
+    defer v8.v8_Context_Dispose(context);
+    const allocator = @import("isolate_allocator.zig").getOrInitAgentAllocator(isolate) catch return null;
+    return getOrCreateWithIsolate(context, isolate, allocator) catch null;
 }
 
 /// V8's answer, kept for the next call.

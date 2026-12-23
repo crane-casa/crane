@@ -502,8 +502,10 @@ pub const VTable = struct {
     /// allowlist; GitHub #650). With true, a hold of an engine value the
     /// instance had is let go of already (a level's `letGo`), so the caller
     /// frees it; with false, nothing was done. It allocates nothing and runs
-    /// no script. On the agent's thread, outside a collection.
-    ends_plainly: ?*const fn (*Instance) bool = null,
+    /// no script. On the agent's thread, outside a collection. `queue` is the
+    /// agent's where the caller ends what is left with it (gc.DeferredTeardown.
+    /// takeLastHold), and null where a hold is given back there and then.
+    ends_plainly: ?*const fn (*Instance, queue: ?*@import("gc_integration.zig").DeferredTeardown) bool = null,
 
     /// Asks the processor for what `ends_plainly` will write beside the State
     /// of an object whose turn is some objects away: a block of its own that a

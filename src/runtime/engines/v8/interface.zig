@@ -1690,32 +1690,6 @@ pub fn returnsPromise(comptime Interface: type, comptime fn_name: []const u8) bo
     return false;
 }
 
-/// WebIDL 3.7.6, for an operation whose return type is a promise: its steps -
-/// the brand check, argument conversion and the operation itself - run with
-/// an exception handler, and an exception becomes a promise rejected with it.
-/// `fetch(url, {referrerPolicy: "foo"})` threw where it must reject, and so
-/// did every promise-returning API's failed conversion.
-fn rejectOnThrow(info: *const v8.FunctionCallbackInfo, comptime body: fn (*const v8.FunctionCallbackInfo) void) void {
-    const Thunk = struct {
-        fn run(data: ?*anyopaque) callconv(.c) void {
-            body(@ptrCast(@alignCast(data.?)));
-        }
-    };
-    const isolate = info.getIsolate();
-    var thrown: ?*v8.Value = null;
-    if (!v8.v8_RunCatching(isolate, Thunk.run, @ptrCast(@constCast(info)), &thrown)) return;
-    const reason = thrown orelse return;
-    defer v8.v8_Value_Dispose(reason);
-    const context = v8.v8_Isolate_GetCurrentContext(isolate) orelse return;
-    defer v8.v8_Context_Dispose(context);
-    const resolver = v8.v8_PromiseResolver_New(context) orelse return;
-    defer v8.v8_PromiseResolver_Dispose(resolver);
-    _ = v8.v8_PromiseResolver_Reject(resolver, context, reason);
-    const promise = v8.v8_PromiseResolver_GetPromise(resolver) orelse return;
-    defer v8.v8_Promise_Dispose(promise);
-    info.setReturnValue(@ptrCast(promise));
-}
-
 /// HTML 4.13.6 [CEReactions]: whether `fn_name` runs a custom element
 /// reactions bracket - its generated interface lists it in `ce_reactions`.
 pub fn runsCEReactions(comptime Interface: type, comptime fn_name: []const u8) bool {
@@ -4860,26 +4834,6 @@ pub fn V8Interface(comptime Interface: type) type {
             }
         }
 
-        /// WebIDL "create an operation function" step 3, the overload
-        /// resolution algorithm, for the argument count alone: an operation's
-        /// effective overload set has an entry for each number of arguments
-        /// it can be called with, and none below the fewest it requires, so
-        /// the algorithm throws a TypeError there - before any argument is
-        /// converted. (A missing required DOMString used to convert as "", so
-        /// `localStorage.getItem()` returned null instead of throwing.)
-        /// True when it threw.
-        fn throwIfTooFewArguments(comptime zig_name: []const u8, info: *const v8.FunctionCallbackInfo, isolate: *v8.Isolate, context: *v8.Context) bool {
-            const required = comptime requiredArguments(zig_name);
-            if (comptime required == 0) return false;
-            const given: usize = @intCast(@max(info.length(), 0));
-            if (given >= required) return false;
-            var buffer: [256]u8 = undefined;
-            const operation = comptime if (std.mem.startsWith(u8, zig_name, "call_static_")) zig_name["call_static_".len..] else if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else zig_name;
-            const message = std.fmt.bufPrint(&buffer, "Failed to execute '" ++ operation ++ "' on '" ++ interface_name ++ "': {d} argument{s} required, but only {d} present.", .{ required, if (required == 1) "" else "s", given }) catch "Not enough arguments";
-            conv.throwTypeErrorFromContext(isolate, context, message);
-            return true;
-        }
-
         fn MethodCallback(comptime zig_name: []const u8) type {
             return struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
@@ -5005,7 +4959,9 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// shared by every operation of every interface.
                 const plumbing: binding_plumbing.Operation = .{
                     .interface_name = interface_name,
-                    .operation_name = if (std.mem.startsWith(u8, zig_name, "call_static_")) zig_name["call_static_".len..] else if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else zig_name,
+                    .operation_name = for ([_][]const u8{ "call_static_", "get_static_", "set_static_", "call_" }) |prefix| {
+                        if (std.mem.startsWith(u8, zig_name, prefix)) break zig_name[prefix.len..];
+                    } else zig_name,
                     .returns_promise = returnsPromise(Interface, zig_name),
                     .ce_reactions = dispatchRunsCEReactions(Interface, zig_name),
                     // WebIDL operation 2.1.2.2 / HTML 7.2.1.1. Location's
@@ -9440,59 +9396,12 @@ pub fn V8Interface(comptime Interface: type) type {
             // Other types (primitives, etc.) don't need cleanup
         }
 
-        /// The callback of a static operation, and of a static attribute's getter and setter: they make new objects or say something of the
-        /// interface, and have no `this`. The steps are the operations' shared ones (binding_plumbing.staticBody), over the interface's function
-        /// `zig_name`, whose `instance` names the realm the call runs in.
+        /// The callback of the static operation or attribute `zig_name` (WebIDL 3.7.6): an operation's, but for its object. It
+        /// has none, and is given one of its realm's (`binding_plumbing.staticOperation`).
         fn StaticMethodCallback(comptime zig_name: []const u8) type {
             return struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-                    binding_plumbing.operation(info, &plumbing);
-                }
-
-                const plumbing: binding_plumbing.Operation = .{
-                    .interface_name = interface_name,
-                    .operation_name = if (std.mem.startsWith(u8, zig_name, "call_static_")) zig_name["call_static_".len..] else zig_name,
-                    .returns_promise = returnsPromise(Interface, zig_name),
-                    .ce_reactions = runsCEReactions(Interface, zig_name),
-                    .checks_receiver = false,
-                    .forward_overload = null,
-                    .params_retain_context = for (zig017ParamsOf(function)) |param| {
-                        if ((param.type orelse break true) == *runtime.Instance) continue; // The realm, or an object that is lent.
-                        if (typeRetainsContext(param.type.?)) break true;
-                    } else false,
-                    .global_interface = false,
-                    .required_arguments = requiredArguments(zig_name),
-                    .implements = implementsOperationInterface,
-                    .invoke = invoke,
-                    .is_static = true,
-                };
-
-                const function = @typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn";
-
-                fn invoke(
-                    instance: *runtime.Instance,
-                    info: *const v8.FunctionCallbackInfo,
-                    allocator: std.mem.Allocator,
-                    isolate: *v8.Isolate,
-                    frame: *CallFrame,
-                    result_owned: *bool,
-                ) anyerror!?*v8.Value {
-                    const params = zig017ParamsOf(function);
-                    if (params.len < 1) @compileError("Static method must have at least instance parameter");
-                    return callMethodWithArgs(
-                        @field(Interface, zig_name),
-                        params,
-                        params.len - 1,
-                        function.return_type.?,
-                        comptime legacyNullToEmptyMask(Interface, zig_name),
-                        comptime argModesOf(Interface, zig_name),
-                        instance,
-                        info,
-                        allocator,
-                        isolate,
-                        frame,
-                        result_owned,
-                    );
+                    binding_plumbing.staticOperation(info, &MethodCallback(zig_name).plumbing);
                 }
             };
         }

@@ -48,16 +48,10 @@ const SignalRef = struct {
 /// Internal state for AbortSignal
 ///
 /// Spec: https://dom.spec.whatwg.org/#abortsignal
-///
-/// No allocator: what it owns is its Browser's (runtime.allocatorOf).
 pub const InternalState = struct {
-    /// In the signal's own State (runtime.OwnState).
+    /// Kept by value in this interface's own State (runtime.OwnState): a
+    /// signal is one block.
     pub const embedded_in_state = true;
-
-    /// Whether the signal is aborted: "abort reason is not undefined". Kept
-    /// as its own flag because a reason can itself be the value undefined
-    /// only in a signal made before any reason existed.
-    aborted: bool = false,
 
     /// The abort reason: a traced hold, no root - the signal's wrapper names
     /// it to the collector (`traceHeldNodes`), and until the signal has one
@@ -72,67 +66,76 @@ pub const InternalState = struct {
     /// DOM § 3.3 "abort algorithms": run, in order, when the signal is aborted.
     abort_algorithms: abort_algorithms.List = .{},
 
-    /// "dependent", "source signals" and "dependent signals" (DOM § 3.3):
-    /// most often one of either, which is here.
-    dependent: bool = false,
+    /// "source signals" and "dependent signals" (DOM § 3.3): most often one of
+    /// either, which is here.
     source_signals: infra.FirstInPlaceList(SignalRef) = .{},
     dependent_signals: infra.FirstInPlaceList(SignalRef) = .{},
-    /// A hold of the signal's own wrapper, for its source signals to trace,
-    /// while it is a dependent one that has something to do when it is aborted
-    /// (`keepBySources`).
+    /// A hold of the signal's own wrapper, for others to trace: its source
+    /// signals, while it is a dependent one that has something to do when it is
+    /// aborted (`keepBySources`); the signals that follow it, while it waits for
+    /// its time to be over (`link`).
     kept: ?engine.TracedValueHold = null,
+    /// How many of its dependent signals are kept so.
+    kept_dependents: u32 = 0,
 
-    /// AbortSignal.timeout()'s pending timer, cancelled if the signal goes
-    /// first.
-    timeout: ?*TimeoutTask = null,
+    /// Whether the signal is aborted: "abort reason is not undefined". Kept
+    /// as its own flag because a reason can itself be the value undefined
+    /// only in a signal made before any reason existed.
+    aborted: bool = false,
+    /// "dependent" (DOM § 3.3).
+    dependent: bool = false,
 
-    pub fn deinit(self: *InternalState, allocator: std.mem.Allocator) void {
-        // A signal that dies unaborted never runs these; their owners gave
-        // them to the signal, so it hands each back to be freed.
-        while (self.abort_algorithms.next()) |algorithm| {
-            if (algorithm.drop) |drop| drop(algorithm.ctx);
-        }
-        self.abort_algorithms.clearAndFree(allocator);
-        self.source_signals.deinit(allocator);
-        self.dependent_signals.deinit(allocator);
-        if (self.timeout) |task| task.cancel();
-        if (self.kept) |hold| hold.release();
-    }
-
-    /// runtime.VTable.ends_plainly: nothing was ever to be done when it is
-    /// aborted, the signals that it follows and that follow it have no block,
-    /// and no timer waits for it.
-    pub fn endsPlainly(state: anytype) bool {
-        comptime {
-            runtime.endKnowsFields(@TypeOf(state.own), &.{});
-            runtime.endKnowsFields(InternalState, &.{ "aborted", "reason", "abort_algorithms", "dependent", "source_signals", "dependent_signals", "kept", "timeout" });
-        }
-        const self: *const InternalState = &state._embedded;
-        return self.abort_algorithms.isUntouched() and self.source_signals.block_capacity == 0 and self.dependent_signals.block_capacity == 0 and self.timeout == null;
-    }
-
-    /// Its reason, and the hold of its own wrapper: a cell of the engine's each.
-    pub fn letGo(state: anytype) void {
-        const self: *InternalState = &state._embedded;
-        self.reason.release();
-        self.reason = .undefined;
-        if (self.kept) |hold| hold.release();
-        self.kept = null;
-    }
+    /// Where AbortSignal.timeout()'s time is counted, until its steps run or
+    /// never will.
+    timeout: enum(u8) {
+        none,
+        /// Given a Window: `timeout_at` is the key of its entry in the window's
+        /// map of active timers (dom.window_documents.TimeoutSteps).
+        window,
+        /// Given a worker's global: its realm's timer; `timeout_at` is the id.
+        timer,
+    } = .none,
+    /// Whether the signal is held for that (`keepByTimer`).
+    kept_by_timer: bool = false,
+    timeout_at: u64 = 0,
 
     /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the abort
-    /// reason, and the dependent signals that this one, aborted, would run
-    /// abort steps of (`keepBySources`). In the collection's atomic pause:
-    /// read-only.
+    /// reason; the dependent signals that this one, aborted, would run abort
+    /// steps of (`keepBySources`); and those it follows that wait for their
+    /// time to be over: nothing else may hold one, and it is this one's to hear
+    /// of. In the collection's atomic pause: read-only.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const internal = getInternal(instance) orelse return;
         internal.reason.trace(tracer);
-        for (internal.dependent_signals.items()) |ref| {
+        if (internal.kept_dependents != 0) for (internal.dependent_signals.items()) |ref| {
             const dependent = getInternal(ref.get() orelse continue) orelse continue;
             if (dependent.kept) |hold| hold.trace(tracer);
+        };
+        for (internal.source_signals.items()) |ref| {
+            const source = getInternal(ref.get() orelse continue) orelse continue;
+            if (source.timeout != .none) if (source.kept) |hold| hold.trace(tracer);
         }
     }
+
+    /// runtime.VTable.ends_plainly: no algorithm, no list of another signal's,
+    /// no time that is counted: what is left is its reason (`letGo`).
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "reason", "abort_algorithms", "source_signals", "dependent_signals", "kept", "kept_dependents", "aborted", "dependent", "timeout", "kept_by_timer", "timeout_at" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return self.abort_algorithms.isUntouched() and self.source_signals.block_capacity == 0 and self.dependent_signals.block_capacity == 0 and
+            self.kept == null and self.timeout == .none;
+    }
+
+    pub fn letGo(state: anytype) void {
+        state._embedded.reason.release();
+        state._embedded.reason = .undefined;
+    }
 };
+
+const Registry = runtime.OwnState(State, InternalState);
 
 /// Set `signal`'s abort reason, which it has not got yet, to `reason`
 /// (borrowed). One the engine cannot keep leaves it undefined.
@@ -152,11 +155,8 @@ const event_listener_changes = @import("dom").event_listener_changes;
 const event_listener_types = @import("dom").event_listener_types;
 const window_documents = @import("dom").window_documents;
 
-/// Its internal state, in its own generated State (`state._embedded`).
-const Own = runtime.OwnState(State, InternalState);
-
-inline fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Own.get(instance);
+fn getInternal(instance: *runtime.Instance) ?*InternalState {
+    return Registry.get(instance);
 }
 
 /// DOM § 3.3 "add an algorithm to an AbortSignal": does nothing when the
@@ -168,7 +168,7 @@ fn addAlgorithm(instance: *runtime.Instance, algorithm: AbortAlgorithm) anyerror
     if (internal.aborted) return;
     // Step 2: Append algorithm to signal's abort algorithms.
     try internal.abort_algorithms.add(runtime.allocatorOf(instance), algorithm);
-    keepBySources(instance, internal);
+    settleKeeps(instance, internal);
 }
 
 /// DOM § 3.3 "remove an algorithm from an AbortSignal". While the abort steps
@@ -186,7 +186,7 @@ fn removeAlgorithm(instance: *runtime.Instance, ctx: *anyopaque) void {
 fn removeListedAlgorithm(instance: *runtime.Instance, ctx: *anyopaque) bool {
     const internal = getInternal(instance) orelse return false;
     if (!internal.abort_algorithms.remove(ctx)) return false;
-    keepBySources(instance, internal);
+    settleKeeps(instance, internal);
     return true;
 }
 
@@ -214,14 +214,54 @@ fn keepBySources(signal: *runtime.Instance, internal: *InternalState) void {
     } else {
         // Out of memory, it is as collectable as with nothing to do; the next
         // change tries again.
-        internal.kept = engine.keepValueTraced(signal.ctx, .{ .instance = signal }) catch null;
+        internal.kept = engine.keepValueTraced(signal.ctx, .{ .instance = signal }) catch return;
+    }
+    for (internal.source_signals.items()) |ref| {
+        const source = ref.get() orelse continue;
+        const source_internal = getInternal(source) orelse continue;
+        if (wanted) source_internal.kept_dependents += 1 else source_internal.kept_dependents -= 1;
+        keepByTimer(source, source_internal);
     }
 }
 
-/// dom.event_listener_changes: the event listener list of `target`, a dependent
-/// signal with a source (`createDependentAbortSignal`), changed.
+/// DOM 3.2 timeout(milliseconds), step 3: "For the duration of this timeout, if
+/// signal has any event listeners registered for its abort event, there must be
+/// a strong reference from global to signal." So too with an abort algorithm,
+/// and as the source of a signal that has something to do itself, which hears
+/// that the time is over from this one alone. After any of these changed for
+/// `signal`, whose time is counted.
+///
+/// With nothing to do it is any other object of the page's: it goes with
+/// script's last reference, or the last of a signal that follows it (`link`),
+/// and its timer with it. It was held from the start, before it had a wrapper,
+/// whoever listened: a page that gives each of its requests a timeout kept
+/// every signal until its time was over, and its wrapper was made the long way.
+/// WebKit's rule is this one, the standard's (bindings/js/JSAbortSignalCustom.cpp
+/// isReachableFromOpaqueRoots asks for an active timer and a listener); Blink's
+/// timer holds its signal always (core/dom/abort_signal.cc AbortSignal::timeout,
+/// WrapPersistent), and Gecko's too (dom/abort/AbortSignal.cpp
+/// AbortSignalTimeoutHandler). GitHub #947.
+fn keepByTimer(signal: *runtime.Instance, internal: *InternalState) void {
+    if (internal.timeout == .none) return;
+    const wanted = internal.kept_dependents != 0 or internal.abort_algorithms.count() > 0 or isHeard(signal);
+    if (wanted == internal.kept_by_timer) return;
+    // Out of memory, it is as collectable as with nothing to do; the next
+    // change tries again.
+    if (wanted) engine.keepPlatformObjectAliveChecked(signal) catch return else releasePendingActivity(signal);
+    internal.kept_by_timer = wanted;
+}
+
+/// What `signal` has to do when it is aborted has changed.
+fn settleKeeps(signal: *runtime.Instance, internal: *InternalState) void {
+    keepBySources(signal, internal);
+    keepByTimer(signal, internal);
+}
+
+/// dom.event_listener_changes: the event listener list of `target` changed, a
+/// dependent signal with a source (`createDependentAbortSignal`) or one whose
+/// time is counted (`call_static_timeout`).
 fn listenersChanged(target: *runtime.Instance) void {
-    keepBySources(target, getInternal(target) orelse return);
+    settleKeeps(target, getInternal(target) orelse return);
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -238,7 +278,7 @@ pub fn installHooks() void {
 pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, comptime StateType: type, args: anytype) !void {
     _ = allocator;
     _ = args;
-    Own.createFor(StateType, instance).* = .{};
+    Registry.createFor(StateType, instance).* = .{};
 }
 
 /// A new AbortSignal in `ctx`'s realm.
@@ -249,14 +289,24 @@ fn newSignal(ctx: runtime.Context) !*runtime.Instance {
 /// AbortSignal's own teardown: the generated chain runs EventTarget's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
-    if (internal.reason == .traced) {
-        // A signal freed before script saw it is on its realm's list.
-        engine.forgetUnwrappedTracedOwner(instance);
-        internal.reason.release();
-        internal.reason = .undefined;
+    const allocator = runtime.allocatorOf(instance);
+    // A signal freed before script saw it is on its realm's list, with a reason
+    // (`keepReason`) or a source whose time is counted (`link`).
+    if (internal.reason == .traced or internal.source_signals.len != 0) engine.forgetUnwrappedTracedOwner(instance);
+    internal.reason.release();
+    internal.reason = .undefined;
+    // A signal that dies unaborted never runs these; their owners gave them to
+    // the signal, so it hands each back to be freed.
+    while (internal.abort_algorithms.next()) |algorithm| {
+        if (algorithm.drop) |drop| drop(algorithm.ctx);
     }
-    internal.deinit(runtime.allocatorOf(instance));
-    Own.remove(instance);
+    internal.abort_algorithms.clearAndFree(allocator);
+    internal.source_signals.deinit(allocator);
+    internal.dependent_signals.deinit(allocator);
+    cancelTimeout(instance, internal);
+    if (internal.kept) |hold| hold.release();
+    internal.kept = null;
+    Registry.remove(instance);
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 
@@ -271,7 +321,7 @@ pub fn get_aborted(instance: *runtime.Instance) anyerror!bool {
 /// `get_aborted`, a direct member (codegen direct_members.zig): of every signal - one that is torn down is not aborted - so that
 /// V8's optimized code can ask it with no callback behind (engines/v8 direct_members.fastOf).
 pub fn direct_aborted(state: *const State) bool {
-    return if (Own.ofState(state)) |internal| internal.aborted else false;
+    return if (Registry.ofState(state)) |internal| internal.aborted else false;
 }
 
 /// Getter for reason
@@ -308,7 +358,7 @@ pub fn call_static_any(instance: *runtime.Instance, signals: []const *runtime.In
 const default_abort_message = "The operation was aborted.";
 const default_timeout_message = "The operation timed out.";
 
-/// End the pending-activity hold `call_static_timeout` took on `signal`.
+/// End the pending-activity hold that `keepByTimer` took of `signal`.
 fn releasePendingActivity(signal: *runtime.Instance) void {
     engine.releasePlatformObject(signal);
 }
@@ -336,187 +386,147 @@ pub fn call_static_abort(instance: *runtime.Instance, reason: webidl.Opt(runtime
 /// a global task on the timer task source given global to signal abort given
 /// signal and a new "TimeoutError" DOMException. 4. Return signal."
 ///
-/// The timer's steps hold the signal, so it lives until they run whatever
-/// script holds of it: a signal nobody references still aborts, and its
-/// `abort` listeners still hear it. Blink's AbortSignal says the same through
-/// HasPendingActivity(); here it is the engine's pending-activity hold,
-/// taken with the timer and released when it fires or is cancelled. Without
-/// it a collection freed the signal, and the timer found it gone.
+/// What holds the signal meanwhile is `keepByTimer`'s to say.
 pub fn call_static_timeout(instance: *runtime.Instance, milliseconds: u64) anyerror!*runtime.Instance {
     const signal = try newSignal(instance.ctx);
+    errdefer runtime.gc.releaseOwned(signal);
     const internal = getInternal(signal).?;
-    const allocator = runtime.allocatorOf(signal);
-    // Before the binding wraps it: the hold is taken by the wrapper. Taken
-    // before the timer is armed (lane traceerr1): a keep the engine could
-    // not record arms no timer, whose fire would release it.
-    engine.keepPlatformObjectAliveChecked(signal) catch |err| {
-        signal.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(signal));
-        return err;
-    };
-    const task = allocator.create(TimeoutTask) catch |err| {
-        releasePendingActivity(signal);
-        signal.releaseIfUnwrapped(runtime.SlabAllocator.generationOf(signal));
-        return err;
-    };
-    task.* = .{ .signal = SignalRef.of(signal), .allocator = allocator, .realm = signal.ctx };
+    // What keeps it asks what listens to it.
+    try event_listener_changes.watch(signal);
     // Step 3, given a Window: an entry of its map of active timers
     // (dom.window_documents.startTimeoutSteps; browser/Context.zig
     // StepTimer) - held while its document is not fully active, as step 4.1
     // says, and cleared with the map when the document unloads or is
     // destroyed ([ruling keepaudit1-7]).
-    switch (window_documents.startTimeoutSteps(signal.ctx, milliseconds, &TimeoutTask.window_steps, task)) {
+    switch (window_documents.startTimeoutSteps(signal.ctx, milliseconds, &window_steps, signal)) {
         .started => |key| {
-            task.key = key;
-            internal.timeout = task;
+            internal.timeout = .window;
+            internal.timeout_at = key;
             return signal;
         },
         // A Window whose document is gone: step 4.1 waits for a document
         // fully active again, which never comes - nothing is armed, and
-        // nothing holds the signal for steps that never run (a timeout of
-        // 1e9 ms made in a removed frame would hold it that long otherwise).
-        .never => {
-            allocator.destroy(task);
-            releasePendingActivity(signal);
-            return signal;
-        },
+        // nothing holds the signal for steps that never run.
+        .never => return signal,
         .elsewhere => {},
     }
     // Given a worker's global (or a realm with no map of its own): the
     // realm's timer, whose clock stands still while the worker is suspended
     // (html/worker_event_loop.zig SuspendClock: step 4.1's "the worker is
-    // not suspended"). Owned by the timer (TimeoutTask's comment says who
-    // frees it on every path); 0 also when the timer cannot promise the drop,
-    // and then the signal never times out, as with no timer at all.
-    const timer = signal.ctx.timer orelse {
-        allocator.destroy(task);
-        releasePendingActivity(signal);
-        return signal;
-    };
-    task.timer = timer;
-    task.id = timer.setTimeoutOwned(milliseconds, &TimeoutTask.fire, task, &TimeoutTask.drop);
-    if (task.id == 0) {
-        allocator.destroy(task);
-        releasePendingActivity(signal);
-        return signal;
-    }
-    internal.timeout = task;
+    // not suspended"). 0 also when the timer cannot promise the drop, and then
+    // the signal never times out, as with no timer at all.
+    const timer = signal.ctx.timer orelse return signal;
+    const id = timer.setTimeoutOwned(milliseconds, &timerFired, signal, &timerDropped);
+    if (id == 0) return signal;
+    internal.timeout = .timer;
+    internal.timeout_at = id;
     return signal;
 }
 
-/// AbortSignal.timeout()'s timer data. Who frees it, on every path:
-/// - given a Window, an entry of its map of active timers (`key`;
-///   dom.window_documents.TimeoutSteps): `completed` when its task runs,
-///   `cleared` when the map is cleared (its document unloads or is destroyed,
-///   its window ends: the hold ends then, while the realm stands), `dropped`
-///   when its task or timer is dropped (bytes only);
-/// - given a worker's global, its realm's timer (`timer`, `id`): `fire` when
-///   it fires, `drop` when the timer manager ends with it armed (its event
-///   loop is gone; lane tl1, docs/lessons/architecture-a-task-queued-on-a-
-///   loop-that-never-runs-again-leaks-its-data.md);
-/// - the signal goes first - collected, or its realm ended: `cancel`, from
-///   the signal's teardown. A realm ends before its loop's timers do
-///   (Browser.deinit ends the page's realms, then the loop; a worker's thread
-///   its realm, its agent, then its loop: WorkerThread.main steps c-e), so
-///   the signal has normally gone by then and `cancel` took this path first.
-const TimeoutTask = struct {
-    signal: SignalRef,
-    allocator: std.mem.Allocator,
-    /// The signal's realm: its Window's map, or its timer.
-    realm: runtime.Context,
-    /// Given a Window: its map entry's key (0: none).
-    key: usize = 0,
-    /// Given a worker's global: the realm's timer and its id.
-    timer: ?runtime.TimerInterface = null,
-    id: runtime.TimerId = 0,
+// The timer's steps are given the signal itself, BORROWED: its teardown takes
+// them off (`cancelTimeout`), so none runs for one that is gone. They are run
+// or dropped once:
+// - given a Window, an entry of its map of active timers: `completed` when its
+//   task runs, `cleared` when the map is cleared (its document unloads or is
+//   destroyed, its window ends: the hold ends then, while the realm stands),
+//   `dropped` when its task or timer is;
+// - given a worker's global, its realm's timer: `timerFired` when it fires,
+//   `timerDropped` when the timer manager ends with it armed (its event loop is
+//   gone; lane tl1, docs/lessons/architecture-a-task-queued-on-a-loop-that-
+//   never-runs-again-leaks-its-data.md). A realm ends before its loop's timers
+//   do (Browser.deinit ends the page's realms, then the loop; a worker's thread
+//   its realm, its agent, then its loop: WorkerThread.main steps c-e), so the
+//   signal has normally gone by then.
+const window_steps: window_documents.TimeoutSteps = .{ .completed = completed, .cleared = cleared, .dropped = dropped };
 
-    const window_steps: window_documents.TimeoutSteps = .{ .completed = completed, .cleared = cleared, .dropped = dropped };
+fn signalOf(data: *anyopaque) *runtime.Instance {
+    return @ptrCast(@alignCast(data));
+}
 
-    /// The window's map entry completed: its task runs (step 3's "queue a
-    /// global task on the timer task source given global"), with its realm's
-    /// document fully active.
-    fn completed(data: *anyopaque) void {
-        fire(data);
+/// The window's map entry completed: its task runs (step 3's "queue a global
+/// task on the timer task source given global"), with its realm's document fully
+/// active.
+fn completed(data: *anyopaque) void {
+    timeIsOver(signalOf(data));
+}
+
+fn timerFired(data: ?*anyopaque) void {
+    timeIsOver(signalOf(data orelse return));
+}
+
+/// The window's map was cleared before the timeout completed - its document
+/// unloaded or was destroyed, its window ended: HTML "run steps after a timeout"
+/// never completes for a document that is not fully active again, so the signal
+/// never aborts, and the timer's hold on it ends now, while the realm stands (a
+/// removed frame's AbortSignal.timeout(1e9) lived as long as script held the
+/// frame's Window: lane keepaudit1, queue 245). Blink: the delayed task is on the
+/// destroyed context's task runner, which never runs it, and its
+/// ActiveScriptWrappableManager keeps no wrapper of a destroyed context
+/// (ScriptWrappableIsActive).
+fn cleared(data: *anyopaque) void {
+    const signal = signalOf(data);
+    const internal = getInternal(signal) orelse return;
+    if (endCounting(internal)) releasePendingActivity(signal);
+}
+
+/// The window's map entry was dropped - its task or timer, with its window gone
+/// or its loop ending - or the timer manager ended with the timer armed: the
+/// steps never run. No engine call is made from a loop's end (a worker's agent
+/// has ended by then): the hold goes with the signal's wrapper at its realm's
+/// end.
+fn dropped(data: *anyopaque) void {
+    _ = endCounting(getInternal(signalOf(data)) orelse return);
+}
+
+fn timerDropped(data: ?*anyopaque) void {
+    dropped(data orelse return);
+}
+
+/// The signal's time is counted no more. Whether the timer held it, which is
+/// the caller's to end.
+fn endCounting(internal: *InternalState) bool {
+    const held = internal.kept_by_timer;
+    internal.timeout = .none;
+    internal.kept_by_timer = false;
+    // Those that follow it have no more to hear of it.
+    if (internal.kept) |hold| hold.release();
+    internal.kept = null;
+    return held;
+}
+
+/// The steps: they run as a task of the signal's realm, entered from the event
+/// loop - a worker's realm with its own agent, and its task ended the worker's
+/// way. A realm that has gone runs nothing.
+fn timeIsOver(signal: *runtime.Instance) void {
+    const internal = getInternal(signal) orelse return;
+    // They hold it until they have run: the hold it has, or one of their own.
+    if (!endCounting(internal)) engine.keepPlatformObjectAliveChecked(signal) catch return;
+    defer releasePendingActivity(signal);
+    engine.runTaskInRealm(signal.ctx, abortTimedOut, signal) catch {};
+}
+
+/// Signal abort given signal and a new "TimeoutError" DOMException.
+fn abortTimedOut(data: ?*anyopaque) void {
+    const signal = signalOf(data orelse return);
+    const reason = engine.createDOMException(signal.ctx, "TimeoutError", default_timeout_message) catch return;
+    defer reason.release();
+    signalAbortWith(signal, reason.value);
+}
+
+/// The signal is going: its timer must not fire into it, and nothing holds it
+/// for the timer any more. (An entry of the window's map that could not be taken
+/// out has been handed to `dropped` already.)
+fn cancelTimeout(signal: *runtime.Instance, internal: *InternalState) void {
+    const at = internal.timeout_at;
+    switch (internal.timeout) {
+        .none => return,
+        .window => if (!window_documents.cancelTimeoutSteps(signal.ctx, @intCast(at))) return,
+        .timer => if (signal.ctx.timer) |timer| {
+            _ = timer.clearTimeout(at);
+        },
     }
-
-    /// The window's map was cleared before the timeout completed - its
-    /// document unloaded or was destroyed, its window ended: HTML "run steps
-    /// after a timeout" never completes for a document that is not fully
-    /// active again, so the signal never aborts, and the timer's hold on it
-    /// ends now, while the realm stands (a removed frame's
-    /// AbortSignal.timeout(1e9) lived as long as script held the frame's
-    /// Window: lane keepaudit1, queue 245). Blink: the delayed task is on the
-    /// destroyed context's task runner, which never runs it, and its
-    /// ActiveScriptWrappableManager keeps no wrapper of a destroyed context
-    /// (ScriptWrappableIsActive).
-    fn cleared(data: *anyopaque) void {
-        const task: *TimeoutTask = @ptrCast(@alignCast(data));
-        defer task.allocator.destroy(task);
-        const signal = task.signal.get() orelse return;
-        if (getInternal(signal)) |internal| {
-            if (internal.timeout == task) internal.timeout = null;
-        }
-        releasePendingActivity(signal);
-    }
-
-    /// The window's map entry was dropped - its task or timer, with its
-    /// window gone or its loop ending: `drop`.
-    fn dropped(data: *anyopaque) void {
-        drop(data);
-    }
-
-    fn fire(data: ?*anyopaque) void {
-        const task: *TimeoutTask = @ptrCast(@alignCast(data orelse return));
-        defer task.allocator.destroy(task);
-        const signal = task.signal.get() orelse return;
-        const internal = getInternal(signal) orelse return;
-        internal.timeout = null;
-        // The timer's steps are the signal's last pending activity; they hold
-        // it until they have run.
-        defer releasePendingActivity(signal);
-        // "Queue a global task on the timer task source given global": the
-        // steps run as a task of the signal's realm, entered from the event
-        // loop - a worker's realm with its own agent, and its task ended the
-        // worker's way. A realm that has gone runs nothing.
-        engine.runTaskInRealm(signal.ctx, abortTimedOut, signal) catch {};
-    }
-
-    /// The task's steps: signal abort given signal and a new "TimeoutError"
-    /// DOMException.
-    fn abortTimedOut(data: ?*anyopaque) void {
-        const signal: *runtime.Instance = @ptrCast(@alignCast(data orelse return));
-        const reason = engine.createDOMException(signal.ctx, "TimeoutError", default_timeout_message) catch return;
-        defer reason.release();
-        signalAbortWith(signal, reason.value);
-    }
-
-    /// The steps never run: a timer manager ended with the timer armed, or
-    /// the window's entry was dropped. A signal still there is detached - its
-    /// later teardown must not `cancel` a task already freed. Frees memory
-    /// and nothing else, as every drop does: the pending-activity hold is the
-    /// engine's, and no engine call is made from a loop's end (a worker's
-    /// agent has ended by then); the hold goes with the signal's wrapper at
-    /// its realm's end.
-    fn drop(data: ?*anyopaque) void {
-        const task: *TimeoutTask = @ptrCast(@alignCast(data orelse return));
-        defer task.allocator.destroy(task);
-        const signal = task.signal.get() orelse return;
-        const internal = getInternal(signal) orelse return;
-        if (internal.timeout == task) internal.timeout = null;
-    }
-
-    /// The signal is going: its timer must not fire into it, and nothing
-    /// holds it for the timer any more. A window's entry that could not be
-    /// taken out has handed this to `dropped` already, which freed it.
-    fn cancel(self: *TimeoutTask) void {
-        if (self.key != 0) {
-            if (!window_documents.cancelTimeoutSteps(self.realm, self.key)) return;
-        } else if (self.timer) |timer| {
-            _ = timer.clearTimeout(self.id);
-        }
-        if (self.signal.get()) |signal| releasePendingActivity(signal);
-        self.allocator.destroy(self);
-    }
-};
+    if (endCounting(internal)) releasePendingActivity(signal);
+}
 
 /// Operation: throwIfAborted
 ///
@@ -706,15 +716,21 @@ fn link(allocator: std.mem.Allocator, result_internal: *InternalState, result: *
         if (ref.get() == source) return;
     }
     try result_internal.source_signals.append(allocator, SignalRef.of(source));
-    try appendDependent(allocator, source_internal, SignalRef.of(result));
+    try appendDependent(source, source_internal, SignalRef.of(result));
+    // One that waits for its time to be over is kept by those that follow it:
+    // script may have let go of it, and they are to hear of that. A request's
+    // signal, which script may never see, is traced from its realm meanwhile.
+    if (source_internal.timeout == .none) return;
+    if (source_internal.kept == null) source_internal.kept = engine.keepValueTraced(source.ctx, .{ .instance = source }) catch return error.OutOfMemory;
+    engine.noteUnwrappedTracedOwner(result) catch return error.OutOfMemory;
 }
 
 /// Append `dependent` to a source's dependent signals, a weak set: a controller
 /// the page keeps is followed by a signal for each request of its life. Before
 /// the list grows it lets go of those that have gone, and grows only when more
 /// than half of it stays.
-fn appendDependent(allocator: std.mem.Allocator, source: *InternalState, dependent: SignalRef) !void {
-    const list = &source.dependent_signals;
+fn appendDependent(source: *runtime.Instance, source_internal: *InternalState, dependent: SignalRef) !void {
+    const list = &source_internal.dependent_signals;
     const capacity = @max(list.block_capacity, 1);
     if (list.len == capacity) {
         const items = list.items();
@@ -725,7 +741,7 @@ fn appendDependent(allocator: std.mem.Allocator, source: *InternalState, depende
             live += 1;
         }
         list.len = live;
-        if (live * 2 > capacity) try list.ensureUnusedCapacity(allocator, live);
+        if (live * 2 > capacity) try list.ensureUnusedCapacity(runtime.allocatorOf(source), live);
     }
     list.appendAssumeCapacity(dependent);
 }

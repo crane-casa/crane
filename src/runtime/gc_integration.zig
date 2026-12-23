@@ -28,6 +28,7 @@ const invariant = @import("invariant");
 const Instance = @import("instance.zig").Instance;
 const BrowserScope = @import("browser_scope.zig").BrowserScope;
 const SlabAllocator = @import("slab_allocator.zig").SlabAllocator;
+const lifetime = @import("lifetime.zig");
 
 /// GC finalizer callback - called when JS engine garbage collects an object
 ///
@@ -340,6 +341,11 @@ pub const DeferredTeardown = struct {
     /// The DOM's books of the trees its counts queued here (refcount step 7,
     /// dom.refcount_teardown): diagnostics and tests.
     books: Books = .{},
+    /// References that dead objects gave up, each the last there was of its
+    /// node, and this queue's from then on (`takeLastHold`): `last_held` of
+    /// them, for the time of one run of plain ends.
+    last_holds: [64]lifetime.DeadWrapper = undefined,
+    last_held: u8 = 0,
     /// Why the agent's end may find nodes alive - a test that exercises the
     /// final sweep or an out-of-memory path says so here
     /// (dom.refcount_teardown.allowLiveNodesAtAgentEnd); null, the default,
@@ -1076,6 +1082,45 @@ pub const DeferredTeardown = struct {
     /// agent's stack, no slice under way, and the agent not ending.
     pub fn freesHere(self: *const DeferredTeardown) bool {
         return self.algorithm_depth == 0 and !self.slicing and !self.closed;
+    }
+
+    /// Take over the reference that a dead object's plain end gives up (VTable.ends_plainly), the last there is of its node:
+    /// `endLastHolds` ends it with those of the other objects of the run, where a node with nothing more to end is freed as one
+    /// that its dead wrapper alone held is (dom.refcount_teardown.releaseDead).
+    ///
+    /// An event keeps its target, and a collection finds the two dead together. The safe point after it lets go of the
+    /// wrappers' references in one go and ends only as many events as it has time for, so what the rest have is theirs alone.
+    /// Each such element was weighed, queued, looked for and freed by itself, and its storage went to the heap: 1,300 of the
+    /// 8,200 instructions of an element made, sent an event and dropped (GitHub #947).
+    ///
+    /// False, and nothing taken, where no dead tree may be freed; and in a callback for a node it did not make, which waits as
+    /// that node's wrapper's reference does (`madeInCallback`): the caller gives the reference back.
+    pub inline fn takeLastHold(self: *DeferredTeardown, held: lifetime.DeadWrapper) bool {
+        if (!self.freesHere() and !(self.freesInCallback() and self.madeInCallback(held.instance, held.generation))) return false;
+        if (self.last_held == self.last_holds.len) self.endLastHolds();
+        self.last_holds[self.last_held] = held;
+        self.last_held += 1;
+        return true;
+    }
+
+    /// End the references taken over: at the end of the run of plain ends that gave them up, before anything else runs.
+    pub noinline fn endLastHolds(self: *DeferredTeardown) void {
+        while (self.last_held != 0) {
+            // Of a collection whose first dead have been let go of: what they leave joins what those left (`goes_on`), and more
+            // may follow (`leaves_some`).
+            const ended = lifetime.releaseDead(self.last_holds[0..self.last_held], &.{
+                .queue = self,
+                .in_callback = self.algorithm_depth != 0,
+                .of = self.last_held,
+                .goes_on = true,
+                .leaves_some = true,
+            });
+            self.last_held -= @intCast(ended);
+            if (self.last_held == 0) return;
+            // One whose end does more than count goes by itself.
+            self.last_held -= 1;
+            lifetime.wrapperReleased(self.last_holds[self.last_held].target);
+        }
     }
 
     /// `freesHere` for what was made inside the innermost callback on the stack (`madeInCallback`), alone: a binding returns into

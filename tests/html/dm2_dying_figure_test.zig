@@ -526,7 +526,7 @@ const make_hosts =
     \\globalThis.fill = (n, rows) => { for (let i = 0; i < n; i++) {
     \\  const host = document.createElement('div'), shadow = host.attachShadow({ mode: 'open' });
     \\  shadow.innerHTML = '<header><slot></slot></header>';
-    \\  shadow.addEventListener('click', () => {});
+    \\  shadow.styleSheets.length;
     \\  host.innerHTML = '<p>x</p>'.repeat(rows);
     \\  root.append(host);
     \\} };
