@@ -267,6 +267,8 @@ pub const structure_commands = @import("structure_commands.zig");
 
 /// The worker host: the HTML half of "run a worker" (its event loop, timers,
 /// messages, errors and life); the engine half is behind the engine.
+/// A target object's map of animation frame callbacks (HTML 8.12), a Document's and a worker's.
+pub const animation_frame_callbacks = @import("animation_frame_callbacks.zig");
 pub const worker_host = @import("worker_host.zig");
 pub const WorkerHost = worker_host.WorkerHost;
 

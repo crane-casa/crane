@@ -200,12 +200,9 @@ fn cancelWorkerTimers(owner: *WorkerHost) void {
 // still queued when the worker ends left its Global for the agent's life
 // (lane leaks2: 2 roots under leaks --atExit over workers/).
 
-/// An entry of a global scope's map of animation frame callbacks.
-const AnimationFrameCallback = struct {
-    handle: u32,
-    /// OWNED.
-    callback: engine.CallbackFunction,
-};
+/// A global scope's map of animation frame callbacks and its identifier: each
+/// callback OWNED.
+const FrameCallbacks = @import("animation_frame_callbacks.zig").Callbacks(engine.CallbackFunction);
 
 /// requestAnimationFrame(callback) for the dedicated worker global scope
 /// whose realm is `ctx` (HTML 8.12). Takes `callback`: the map keeps it, or
@@ -243,12 +240,12 @@ fn animationFrameTrampoline(data: ?*anyopaque) void {
     self.animation_frame_timer = null;
     // A closing worker runs no further task; its end releases the callbacks.
     if (!self.runsTasks() or self.realm == null) return;
-    if (self.animation_frame_callbacks.items.len == 0) return;
+    if (self.animation_frame_callbacks.count() == 0) return;
     const now = monotonicNs();
     self.animation_frame_last_ns = update_the_rendering.latestRefreshAtOrBefore(self.refreshOrigin(), self.refreshInterval(), now);
     self.runTask(AnimationFrames.steps, self);
     // What the callbacks requested waits for the next frame.
-    if (self.animation_frame_callbacks.items.len > 0) self.armAnimationFrame();
+    if (self.animation_frame_callbacks.count() != 0) self.armAnimationFrame();
 }
 
 /// The monotonic clock (ns), the platform's: the time base of worker time
@@ -268,22 +265,25 @@ const AnimationFrames = struct {
         const now = self.currentHighResolutionTime();
         // "Run the animation frame callbacks": 1. Let callbacks be target's
         // map of animation frame callbacks. 2. Let callbackHandles be the
-        // result of getting the keys of callbacks. Without memory for them
-        // the frame is skipped: the callbacks wait for the next one.
-        const handles = self.allocator.alloc(u32, self.animation_frame_callbacks.items.len) catch return;
-        defer self.allocator.free(handles);
-        for (handles, self.animation_frame_callbacks.items) |*handle, entry| handle.* = entry.handle;
+        // result of getting the keys of callbacks.
+        const taken = self.animation_frame_callbacks.take();
+        self.animation_frames_running = taken.items;
+        defer {
+            self.animation_frames_running = &.{};
+            self.animation_frame_callbacks.giveBack(self.allocator, taken);
+        }
         // 3. For each handle in callbackHandles, if handle exists in
         // callbacks - a callback before it may have cancelled it:
-        for (handles) |handle| {
-            if (!self.runsTasks()) break;
-            const index = self.animationFrameIndex(handle) orelse continue;
+        for (taken.items) |*entry| {
+            const callback = entry.value orelse continue;
             // 3.1-3.2. Let callback be callbacks[handle]; remove it.
-            const entry = self.animation_frame_callbacks.orderedRemove(index);
-            defer entry.callback.release();
+            entry.value = null;
+            defer callback.release();
+            // A closing worker runs no further one.
+            if (!self.runsTasks()) continue;
             // 3.3. Invoke callback with « now » and "report" (no callback
             // this value) - its generated invoker.
-            const returned = callbacks.call.FrameRequestCallback.invoke(realm, &entry.callback, .undefined, .{ .time = now }, .{
+            const returned = callbacks.call.FrameRequestCallback.invoke(realm, &callback, .undefined, .{ .time = now }, .{
                 .report = self.reporter(),
             }, self.allocator) catch continue;
             switch (returned) {
@@ -912,12 +912,12 @@ pub const WorkerHost = struct {
     next_timer_id: runtime.TimerId = 1,
 
     /// HTML 8.12: the global scope's map of animation frame callbacks - a
-    /// DedicatedWorkerGlobalScope is its own target object - in the order
-    /// they were requested. Each callback OWNED until it runs, is cancelled
-    /// or the worker's tasks are discarded (`discardAnimationFrames`).
-    animation_frame_callbacks: std.ArrayListUnmanaged(AnimationFrameCallback) = .empty,
-    /// Its animation frame callback identifier: the last handle handed out.
-    animation_frame_identifier: u32 = 0,
+    /// DedicatedWorkerGlobalScope is its own target object - and its
+    /// identifier. Each callback OWNED until it runs, is cancelled or the
+    /// worker's tasks are discarded (`discardAnimationFrames`).
+    animation_frame_callbacks: FrameCallbacks = .{},
+    /// What the frame in progress took of the map: borrowed from its stack.
+    animation_frames_running: []FrameCallbacks.Entry = &.{},
     /// The refresh moment (monotonic ns) of the last frame that ran, 0
     /// before the first: one frame per refresh at most.
     animation_frame_last_ns: i64 = 0,
@@ -1278,8 +1278,7 @@ pub const WorkerHost = struct {
         }
         // 2-3. Increment target's animation frame callback identifier by
         // one, and let handle be the result (an unsigned long).
-        self.animation_frame_identifier +%= 1;
-        const handle = self.animation_frame_identifier;
+        const handle = self.animation_frame_callbacks.nextHandle();
         // A closing worker runs no further task (its tasks are discarded):
         // the callback could never run.
         if (!self.runsTasks()) {
@@ -1287,7 +1286,7 @@ pub const WorkerHost = struct {
             return handle;
         }
         // 4-5. Set callbacks[handle] to callback.
-        self.animation_frame_callbacks.append(self.allocator, .{ .handle = handle, .callback = callback }) catch {
+        self.animation_frame_callbacks.set(self.allocator, handle, callback) catch {
             callback.release();
             return error.OutOfMemory;
         };
@@ -1301,17 +1300,11 @@ pub const WorkerHost = struct {
         // 1. "If this is not supported, then throw a "NotSupportedError"
         // DOMException."
         if (!self.supportsAnimationFrames()) return error.NotSupportedError;
-        // 2-3. Remove callbacks[handle].
-        const index = self.animationFrameIndex(handle) orelse return;
-        const entry = self.animation_frame_callbacks.orderedRemove(index);
-        entry.callback.release();
-    }
-
-    fn animationFrameIndex(self: *const Self, handle: u32) ?usize {
-        for (self.animation_frame_callbacks.items, 0..) |entry, i| {
-            if (entry.handle == handle) return i;
-        }
-        return null;
+        // 2-3. Remove callbacks[handle], from the next frame's or from what
+        // is left of the one in progress.
+        const callback = self.animation_frame_callbacks.cancel(handle) orelse
+            FrameCallbacks.takeOut(self.animation_frames_running, handle) orelse return;
+        callback.release();
     }
 
     /// The next frame's timer, unless one is armed: due at the first refresh
@@ -1351,8 +1344,7 @@ pub const WorkerHost = struct {
             if (self.timer) |timer| _ = timer.clearTimeout(id);
             self.animation_frame_timer = null;
         }
-        for (self.animation_frame_callbacks.items) |entry| entry.callback.release();
-        self.animation_frame_callbacks.clearAndFree(self.allocator);
+        self.animation_frame_callbacks.deinit(self.allocator, engine.CallbackFunction.release);
     }
 
     /// HR-Time's current high resolution time given the global scope - what
@@ -1511,8 +1503,8 @@ pub const WorkerHost = struct {
         const agent_cache = self.agent_cache;
         std.debug.assert(self.timers.count() == 0);
         self.timers.deinit(self.allocator);
-        std.debug.assert(self.animation_frame_callbacks.items.len == 0);
-        self.animation_frame_callbacks.deinit(self.allocator);
+        std.debug.assert(self.animation_frame_callbacks.count() == 0);
+        self.animation_frame_callbacks.deinit(self.allocator, engine.CallbackFunction.release);
         if (self.shared) |*shared| shared.deinit(self.allocator);
         std.debug.assert(self.module_loader == null);
         std.debug.assert(self.modules.count() == 0);

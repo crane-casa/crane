@@ -20,14 +20,11 @@ const http = @import("module1_http_server.zig");
 const browser_mod = @import("browser");
 const Fixture = @import("bind621_page.zig").Fixture;
 
-const Frames = std.meta.Child(std.meta.Child(@FieldType(std.meta.Child(std.meta.Child(@FieldType(browser_mod.Browser, "event_loop"))), "frame_clocks").Slice));
-
 /// How many animation frame callbacks the page's tab has waiting.
 fn waiting(fixture: *Fixture) !usize {
     const loop = fixture.browser.event_loop orelse return error.NoEventLoop;
     var count: usize = 0;
-    // hasdecl: the frame clock (src/browser/rendering.zig Frames) says itself how many wait once each document has a map of its own
-    for (loop.frame_clocks.items) |frames| count += if (comptime @hasDecl(Frames, "waitingCallbacks")) frames.waitingCallbacks() else frames.pending.items.len;
+    for (loop.frame_clocks.items) |frames| count += frames.waitingCallbacks();
     return count;
 }
 

@@ -495,18 +495,11 @@ fn requestAnimationFrameCallback(info: *const ffi.FunctionCallbackInfo) callconv
 
 /// cancelAnimationFrame(handle). An unknown handle must do nothing.
 fn cancelAnimationFrameCallback(info: *const ffi.FunctionCallbackInfo) callconv(.c) void {
-    const isolate = info.getIsolate();
     const realm = receiverWindowRealm(info) orelse return;
-    if (info.length() < 1) return;
-
-    const handle_value = info.get(0);
-    defer ffi.v8_Global_Dispose(handle_value);
-    if (!ffi.v8_Value_IsNumber(handle_value)) return;
-    const context = ffi.v8_Isolate_GetCurrentContext(isolate) orelse return;
-    defer ffi.v8_Context_Dispose(context);
-    const as_f64 = ffi.v8_Value_NumberValue(handle_value, context);
-    if (std.math.isNan(as_f64) or as_f64 < 1 or as_f64 > @as(f64, @floatFromInt(std.math.maxInt(u32)))) return;
-
+    if (info.length() < 1) return throwTypeError(info.getIsolate(), "Failed to execute 'cancelAnimationFrame' on 'Window': 1 argument required, but only 0 present.");
+    // WebIDL `unsigned long handle` (3.3.5), of whatever was passed: ToUint32, whose bits are ToInt32's. A page may have kept the handle
+    // as a string. Null: the conversion threw.
+    const handle: u32 = @bitCast(int32Argument(info, 0) orelse return);
     const operations = realm.window_operations orelse return;
-    operations.cancelAnimationFrame(realm, @intFromFloat(as_f64));
+    operations.cancelAnimationFrame(realm, handle);
 }
