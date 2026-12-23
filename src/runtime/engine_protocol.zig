@@ -3889,6 +3889,13 @@ pub inline fn convertToSequence(realm: Context, value: JSValue, allocator: std.m
     return impl.convertToSequence(realm, value, allocator);
 }
 
+/// WebIDL bigint: ToBigInt - a number is a TypeError, a boolean 0n or 1n, an
+/// object what its primitive value converts to. What script threw is left
+/// pending (ExceptionPending). OWNED.
+pub inline fn convertToBigInt(realm: Context, value: JSValue) Error!Owned {
+    return impl.convertToBigInt(realm, value);
+}
+
 /// A sequence of string pairs, each of exactly two (URLSearchParams, Headers
 /// init); null when `value` is not iterable. OWNED.
 pub inline fn convertToSequenceOfStringPairs(realm: Context, value: JSValue, conversion: StringConversion, allocator: std.mem.Allocator) Error!?[]StringRecordEntry {

@@ -580,6 +580,16 @@ pub fn convertToSequence(realm: Context, value: JSValue, allocator: Allocator) E
     return items.toOwnedSlice(allocator) catch error.OutOfMemory;
 }
 
+/// WebIDL bigint: "1. Let x be ? ToBigInt(V)" (ECMA-262 7.1.15), whose
+/// TypeError V8 throws itself, left pending as what script throws is. OWNED.
+pub fn convertToBigInt(realm: Context, value: JSValue) Error!Owned {
+    const entered = try support.enter(realm);
+    defer entered.leave();
+    const object = try support.ownGlobal(entered, value);
+    defer ffi.v8_Global_Dispose(object);
+    return support.owned(ffi.v8_Value_ToBigInt(object, entered.context()) orelse return error.ExceptionPending);
+}
+
 /// The sequence member of a (sequence<sequence<S>> or record<S, S>) union -
 /// URLSearchParams' and Headers' init - converted, then checked pair by
 /// pair: null when `value` is not an Object with an @@iterator (the member
