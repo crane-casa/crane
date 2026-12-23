@@ -146,14 +146,14 @@ test "evt657 r14: what the user agent fires at a target that stands alone is tru
         \\controller.abort(); log.push(look(kept, signal)); logged()
     , "capture true,true,2,1,true abort bubble true,true,2,1,true handler false false true,false,0,0,true");
     // The legacy name of a type is a trusted event's alone, and only where
-    // nobody listens for the type.
+    // nobody listens for the type, in either pass.
     try fixture.ok(page.realm, "globalThis.on = new EventTarget(); globalThis.ends = new Event('animationend'); on.addEventListener('webkitAnimationEnd', (e) => log.push(e.type, look(e, on))); on.dispatchEvent(ends); 'ok'");
     try fixture.expect(page.realm, "logged()", "");
     _ = try fixture.fireFromNative(page.realm, "on", "ends");
     try fixture.expect(page.realm, "log.push(ends.type); logged()", "webkitAnimationEnd true,true,2,1,true animationend");
     try fixture.ok(page.realm, "on.addEventListener('animationend', (e) => log.push(e.type), true); 'ok'");
     _ = try fixture.fireFromNative(page.realm, "on", "ends");
-    try fixture.expect(page.realm, "logged()", "animationend webkitAnimationEnd");
+    try fixture.expect(page.realm, "logged()", "animationend");
 }
 
 test "evt657 r14: a dispatchEvent that is no such call is the generic callback's" {

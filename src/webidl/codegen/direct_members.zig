@@ -18,6 +18,9 @@
 //!                                                                  `sequence<DOMString>`, which the member writes
 //!     fn (node: *NodeBase, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, flag: bool) void
 //!                                                                  addEventListener and removeEventListener
+//!     fn (target: *runtime.Instance, event: *runtime.Instance) error{AskGeneric}!bool
+//!                                                                  dispatchEvent, which runs script, in the bracket of
+//!                                                                  the generic callback (`dispatches`)
 //!
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first; and for a
 //! mixin of several of those, `object: *const runtime.Instance`.
@@ -235,6 +238,7 @@ pub const entries = [_]Entry{
     .{ .definer = "AbortSignal", .member = "aborted" },
     .{ .definer = "EventTarget", .member = "addEventListener" },
     .{ .definer = "EventTarget", .member = "removeEventListener" },
+    .{ .definer = "EventTarget", .member = "dispatchEvent" },
     .{ .definer = "Event", .member = "type" },
     .{ .definer = "Event", .member = "target" },
     .{ .definer = "Event", .member = "srcElement" },
@@ -447,6 +451,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (refusedAttribute(op.extAttrs) != null) return "its extended attribute asks for a step the direct path does not run";
     // A second one, optional, after a string: the member's is the call that leaves it out.
     const one_more = op.arguments.len == 2 and op.arguments[1].optional and !op.arguments[1].variadic;
+    if (dispatches(op)) return null;
     if (op.arguments.len == 1 or one_more) {
         const argument = op.arguments[0];
         const plain = !argument.idlType.nullable and argument.extAttrs.len == 0;
@@ -467,6 +472,15 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (listOfTexts(op.idlType)) return if (op.arguments.len == 0) null else "its result is a list and it takes an argument";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
     return "its result is not a boolean, a string, a list of strings, a node, a NodeList, an HTMLCollection or nothing";
+}
+
+/// Whether `op` is EventTarget's `boolean dispatchEvent(Event event)` (DOM 2.7). The one direct member that runs script: the
+/// binding calls it in the bracket the generic callback runs in, and it is given the two objects the call is of.
+fn dispatches(op: types.Operation) bool {
+    if (op.arguments.len != 1 or !std.mem.eql(u8, op.name orelse return false, "dispatchEvent")) return false;
+    const event = op.arguments[0];
+    return !event.optional and !event.variadic and !event.idlType.nullable and std.mem.eql(u8, event.idlType.type, "Event") and
+        std.mem.eql(u8, op.idlType.type, "boolean");
 }
 
 /// Whether a string type, whose argument a direct member is given where it is a String: a USVString's and a ByteString's where it is ASCII

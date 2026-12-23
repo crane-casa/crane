@@ -1772,7 +1772,17 @@ pub fn direct_removeEventListener(node: *dom_module.NodeBase, @"type": *dom_modu
 /// Operation: dispatchEvent
 /// Spec: https://dom.spec.whatwg.org/#dom-eventtarget-dispatchevent
 pub fn call_dispatchEvent(instance: *runtime.Instance, event: *runtime.Instance) anyerror!bool {
-    return dispatchEventWithTrust(instance, event, false, null, null, dom_module.event_dispatch.DispatchPath.any_world, true);
+    return dispatchEventWithTrust(instance, event, false, null, null, dom_module.event_dispatch.DispatchPath.any_world, .unasked);
+}
+
+/// dispatchEvent(event) of a page's script, whose receiver and argument are
+/// the main-world wrappers of `target` and `event`: both in the calling frame
+/// until the call returns (ActiveDispatch.event_kept). The binding calls it in
+/// place of the generic callback (codegen direct_members.zig), inside the same
+/// bracket. `error.AskGeneric`, with no listener called and the event as it
+/// was, for one that throws: the generic callback says so.
+pub fn direct_dispatchEvent(target: *runtime.Instance, event: *runtime.Instance) error{AskGeneric}!bool {
+    return dispatchEventWithTrust(target, event, false, null, null, dom_module.event_dispatch.DispatchPath.any_world, .yes) catch error.AskGeneric;
 }
 
 /// Whether the script that calls dispatchEvent(`event`) keeps the event's
@@ -1797,14 +1807,14 @@ fn callerKeepsEvent(target: *runtime.Instance, event: *runtime.Instance) bool {
 /// is the only thing that makes an event untrusted. Everything reaches it
 /// through `dom.fire_event`, which this installs.
 fn dispatchTrusted(target: *runtime.Instance, event: *runtime.Instance) anyerror!bool {
-    return dispatchEventWithTrust(target, event, true, null, null, dom_module.event_dispatch.DispatchPath.any_world, false);
+    return dispatchEventWithTrust(target, event, true, null, null, dom_module.event_dispatch.DispatchPath.any_world, .no);
 }
 
 /// dom.fire_event.dispatchTrustedInWorld: a trusted dispatch whose listeners
 /// are isolated world `world`'s only - an error report's (Blink's
 /// ErrorEvent::CanBeDispatchedInWorld).
 fn dispatchTrustedInWorld(target: *runtime.Instance, event: *runtime.Instance, world: u32) anyerror!bool {
-    return dispatchEventWithTrust(target, event, true, null, null, world, false);
+    return dispatchEventWithTrust(target, event, true, null, null, world, .no);
 }
 
 /// "Fire an event" at the Window `window` "with legacy target override flag
@@ -1821,18 +1831,18 @@ fn dispatchTrustedLegacyTargetOverride(window: *runtime.Instance, event: *runtim
     var document_hold: dom_module.node_holds.RefHold = .{};
     defer document_hold.release();
     document_hold.set(document);
-    return dispatchEventWithTrust(window, event, true, null, document, dom_module.event_dispatch.DispatchPath.any_world, false);
+    return dispatchEventWithTrust(window, event, true, null, document, dom_module.event_dispatch.DispatchPath.any_world, .no);
 }
 
 fn dispatchTrustedWithThrows(target: *runtime.Instance, event: *runtime.Instance, did_throw: *bool) anyerror!bool {
-    return dispatchEventWithTrust(target, event, true, did_throw, null, dom_module.event_dispatch.DispatchPath.any_world, false);
+    return dispatchEventWithTrust(target, event, true, did_throw, null, dom_module.event_dispatch.DispatchPath.any_world, .no);
 }
 
 /// dispatchEvent()'s steps with isTrusted given: false for script (DOM 2.8
 /// step 2), true when the user agent fires the event.
-/// `by_script`: script asked for it, whose frame may keep the event's wrapper
-/// (ActiveDispatch.event_kept).
-fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, by_script: bool) anyerror!bool {
+/// `event_kept`: whether the frame of a script that asked for it keeps the
+/// event's wrapper (ActiveDispatch.event_kept).
+fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance, trusted: bool, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, event_kept: ActiveDispatch.EventKept) anyerror!bool {
     // DOM "fire an event" (a trusted dispatch: the user agent fires the
     // event) step 1: "Let recordingTimingAsTask be the result of calling
     // start recording task time if needed given target's relevant settings
@@ -1863,7 +1873,18 @@ fn dispatchEventWithTrust(instance: *runtime.Instance, event: *runtime.Instance,
     state.is_trusted = trusted;
 
     // Step 3: Return the result of dispatching event to this
-    return dispatchWithThrowFlag(instance, event, state, did_throw, target_override, only_world, by_script);
+    if (standsAlone(instance, state) and target_override == null) {
+        const listeners = listenersOf(instance);
+        // Nobody hears it: dispatch leaves the event its target, and nothing
+        // that ran saw the rest. (An event the user agent fires may be timed.)
+        if (!trusted and (listeners == null or listeners.?.len() == 0)) {
+            state.target = instance;
+            state.finishDispatch(event, false);
+            return !state.canceled_flag;
+        }
+        if (listeners) |heard| return dispatchWithThrowFlag(instance, event, state, did_throw, null, only_world, event_kept, heard);
+    }
+    return dispatchWithThrowFlag(instance, event, state, did_throw, target_override, only_world, event_kept, null);
 }
 
 // ============================================================================
@@ -1892,7 +1913,7 @@ const ListenerPhase = enum { capturing, bubbling };
 /// step 9, which every exit of `dispatchOnPath` runs; a nested dispatch -
 /// another event's, or this one's again from its activation behaviour - has
 /// a frame and a path of its own.
-fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, by_script: bool) !bool {
+fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, target_override: ?*runtime.Instance, only_world: u32, event_kept: ActiveDispatch.EventKept, alone: ?Listeners) !bool {
     // Runtime safety off for the declaration only: ReleaseSafe would fill
     // the path's inline items with 0xaa on every dispatch, and `init` writes
     // every field that is read before it is written (the approved form:
@@ -1905,13 +1926,82 @@ fn dispatchWithThrowFlag(target: *runtime.Instance, event: *runtime.Instance, st
     // The path's nodes keep their wrappers - and with them the listeners
     // still to be called - while the dispatch runs (refcount step 8), and a
     // `once` listener's callback stays while it is called.
-    var active: ActiveDispatch = .{ .path = &path, .event_kept = if (by_script) .unasked else .no };
+    var active: ActiveDispatch = .{ .path = &path, .event_kept = event_kept };
     active.begin(target);
     defer active.end();
     // Whatever way the dispatch left, the event does not point at this
     // frame once it is gone.
     defer if (state.path == &path) state.clearPath();
+    if (alone) |listeners| return dispatchAlone(&active, target, event, state, did_throw, listeners);
     return dispatchOnPath(&active, target, event, state, did_throw, target_override);
+}
+
+/// Whether the path of the event whose state is `state` is `target` alone, and
+/// no other target is the event's. `target` is no node, whose parent is its
+/// tree's, and no other target whose get the parent gives one - an IndexedDB
+/// request or transaction: an application's own EventTarget, an AbortSignal, a
+/// port, a request, the Window. And the event has no relatedTarget and no touch
+/// targets, which are retargeted against it.
+inline fn standsAlone(target: *runtime.Instance, state: *const EventState) bool {
+    if (target.vtable.counted != null) return false;
+    return state.related_target == null and state.touch_target_list.toSlice().len == 0 and dom_module.indexeddb.getTheParent(target) == null;
+}
+
+/// DOM "dispatch" at a target that stands alone (`standsAlone`), whose event
+/// listener list is `listeners`: `dispatchOnPath`'s steps for a path of one
+/// item, which is at its target in both passes. There is nothing to retarget or
+/// to activate, no element type's own step, and no node whose tree is a shadow
+/// tree to clear the targets for: 700 of the 3,500 instructions of a listener's
+/// call were those questions (lane evt657 round 14, GitHub #873). Blink has the
+/// function apart too: EventTarget::DispatchEventInternal, which Node overrides
+/// (core/dom/events/event_target.cc).
+fn dispatchAlone(active: *ActiveDispatch, target: *runtime.Instance, event: *runtime.Instance, state: *EventState, did_throw: ?*bool, listeners: Listeners) !bool {
+    // Step 1.
+    state.dispatch_flag = true;
+    // Steps 7-10 have to happen however we leave.
+    errdefer state.endDispatch(event);
+    const event_type_string = interfaces.Event.get_type(event) catch runtime.DOMString.initEmpty();
+    const event_type = event_type_string.asSlice();
+    const timing_entry = dom_module.event_timing.beginDispatch(event, state.is_trusted, event_type);
+    defer dom_module.event_timing.endDispatch(timing_entry, event, target);
+    const type_key = EventTypeKey.of(event_type);
+
+    // Step 6.3: the one struct of event's path.
+    state.path = active.path;
+    const item = try active.path.addOne();
+    item.* = .{
+        .invocation_target = target,
+        .related_target = null,
+        .target = target,
+        .has_shadow_adjusted_target = true,
+        .invocation_target_in_shadow_tree = false,
+        .root_of_closed_tree = false,
+        .slot_in_closed_tree = false,
+    };
+
+    // Steps 6.13-6.14, with invoke's steps 1-4 and the phase the same in both.
+    state.target = target;
+    state.phase = event_dispatch.Phase.at_target;
+    inline for (.{ ListenerPhase.capturing, ListenerPhase.bubbling }) |phase| {
+        // Invoke step 6.
+        if (state.stop_propagation_flag) break;
+        // Steps 8 to 10: the list as it is now, for the capturing pass's
+        // listeners may have changed it.
+        const capture = phase == .capturing;
+        dom_module.event_listener_list.DispatchCounts.count(target, .list_reads);
+        const calls = listeners.current().calls(type_key, capture);
+        if (calls.first) |first| {
+            active.path.setCurrentTarget(target);
+            innerInvoke(active, item, event, state, listeners, first.*, calls.cursor, capture, did_throw, type_key);
+        }
+        // Step 11.
+        if (!calls.of_type and state.is_trusted) invokeAsLegacyType(active, item, event, state, listeners, capture, did_throw);
+    }
+
+    // Steps 7-11. An event with no other target clears none.
+    state.finishDispatch(event, false);
+    // Step 13.
+    return !state.canceled_flag;
 }
 
 /// `dispatchWithThrowFlag` with the dispatch's roots, `active`, whose path is
@@ -2191,19 +2281,26 @@ fn invoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.PathIt
     }
 
     // Step 11: "If found is false and event's isTrusted attribute is true:"
-    if (calls.of_type or !state.is_trusted) return;
+    if (!calls.of_type and state.is_trusted) invokeAsLegacyType(active, item, event, state, listeners, capture, did_throw);
+}
+
+/// Invoke step 11, for a trusted event that found no listener of its type in
+/// this pass: the listeners registered under the legacy name of the type, if it
+/// has one. `listeners` is the list of `item`'s target, which no listener
+/// has run since step 8 cloned.
+fn invokeAsLegacyType(active: *ActiveDispatch, item: *const dom_module.event_dispatch.PathItem, event: *runtime.Instance, state: *EventState, listeners: Listeners, capture: bool, did_throw: ?*bool) void {
     const type_string = interfaces.Event.get_type(event) catch return;
     // Step 11.2: rename a legacy-mapped type, "and return otherwise".
     const legacy = dom_module.event_dispatch.legacyEventType(type_string.asSlice()) orelse return;
     // Step 11.3's inner invoke, over the list step 8 cloned: found was false,
     // so no listener ran and it is still that one.
     const legacy_key: EventTypeKey = .of(legacy);
-    const legacy_calls = list.calls(legacy_key, capture);
+    const legacy_calls = listeners.current().calls(legacy_key, capture);
     const legacy_first = legacy_calls.first orelse return;
     // Step 11.1: "Let originalEventType be event's type attribute value" -
     // the value the event held, handed back by the rename.
     const original_event_type = dom_module.event_dispatch.swapType(event, runtime.DOMString.initInterned(legacy)) orelse return;
-    active.path.setCurrentTarget(target);
+    active.path.setCurrentTarget(item.invocation_target);
     innerInvoke(active, item, event, state, listeners, legacy_first.*, legacy_calls.cursor, capture, did_throw, legacy_key);
     // Step 11.4: "Set event's type attribute value to originalEventType."
     _ = dom_module.event_dispatch.swapType(event, original_event_type);
