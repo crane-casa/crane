@@ -10,7 +10,8 @@ pub const Page = @import("edges_node_holders_helpers.zig").Page;
 
 /// What a process gives its main thread (Linux's and macOS's `ulimit -s`), and what Crane gives a worker's
 /// (html.worker_thread). No thread of Crane's that lays a page out has less than the first.
-const stacks = [_]usize{ 8 * 1024 * 1024, 16 * 1024 * 1024 };
+/// A thread-checked build's frames are larger, and how many of them its stack holds is no question about a page: it gets four times as much.
+const stacks = if (@import("builtin").sanitize_thread) [_]usize{ 32 * 1024 * 1024, 64 * 1024 * 1024 } else [_]usize{ 8 * 1024 * 1024, 16 * 1024 * 1024 };
 
 /// The least any thread of Crane's has (the network's).
 const least_stack = [_]usize{2 * 1024 * 1024};
