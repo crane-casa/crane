@@ -1045,6 +1045,64 @@ fn checkOneTargetPerCompile(b: *std.Build, check: *std.Build.Step) void {
     }
 }
 
+/// Fail `check` for each compile that compiles one C file twice: two of its
+/// modules name it, or one does so twice (GitHub #899). With the same flags
+/// both have the same cache entry, and the compiler keeps a shared lock on the
+/// entry of every C file until it ends. When the file changed while another
+/// compile still had the entry, both look-ups wait to have it alone. The first
+/// gets it, compiles the file and keeps the entry; the second waits for its own
+/// process to end, and the build stands still, using no CPU. What two modules
+/// both need is a module that both import. Walks what the top-level steps
+/// reach. A library that the program links is a compile of its own.
+fn checkCFilesOncePerCompile(b: *std.Build, check: *std.Build.Step) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const compile = step.cast(std.Build.Step.Compile) orelse continue;
+        var modules: std.AutoHashMapUnmanaged(*std.Build.Module, void) = .empty;
+        var pending: std.ArrayList(*std.Build.Module) = .empty;
+        pending.append(b.allocator, compile.root_module) catch @panic("OOM");
+        // How often each file is named, and by which module first.
+        const Named = struct { times: usize, by: *std.Build.Module };
+        var files: std.StringArrayHashMapUnmanaged(Named) = .empty;
+        while (pending.pop()) |module| {
+            if ((modules.getOrPut(b.allocator, module) catch @panic("OOM")).found_existing) continue;
+            pending.appendSlice(b.allocator, module.import_table.values()) catch @panic("OOM");
+            for (module.link_objects.items) |object| {
+                var one = [_][]const u8{""};
+                const root: std.Build.LazyPath, const names: []const []const u8 = switch (object) {
+                    .c_source_file => |c| .{ c.file, &one },
+                    .c_source_files => |c| .{ c.root, c.files },
+                    else => continue,
+                };
+                for (names) |name| {
+                    const entry = files.getOrPutValue(b.allocator, sourceFileName(b, root, name), .{ .times = 0, .by = module }) catch @panic("OOM");
+                    entry.value_ptr.times += 1;
+                }
+            }
+        }
+        for (files.keys(), files.values()) |file, named| if (named.times > 1) check.dependOn(&b.addFail(b.fmt(
+            "'{s}' compiles {s} {d} times, first for {s}: name it in one module that the others import (GitHub #899; the compiler waits for its own lock on the file's cache entry)",
+            .{ compile.name, file, named.times, moduleRootName(b, named.by) },
+        )).step);
+    }
+}
+
+/// `path` with `name` under it, as text that is the same for the same file.
+fn sourceFileName(b: *std.Build, path: std.Build.LazyPath, name: []const u8) []const u8 {
+    const under, const own = switch (path) {
+        .src_path => |p| .{ b.fmt("{f}", .{p.owner.root}), p.sub_path },
+        .dependency => |p| .{ b.fmt("{f}", .{p.dependency.builder.root}), p.sub_path },
+        .generated => |p| .{ b.fmt("generated {any}, {d} up", .{ p.index, p.up }), p.sub_path },
+        .relative => |p| .{ @tagName(p.base), p.sub_path },
+        .cwd_relative => |p| .{ "", p },
+    };
+    return b.pathJoin(&.{ under, own, name });
+}
+
 /// -Dstrip-tests: every test executable whose root module is its own is built
 /// without debug information, and its run is told so. A root that is also part
 /// of another program keeps its own: the graph's `interfaces` is
@@ -8463,6 +8521,11 @@ pub fn build(b: *std.Build) void {
         test_step.dependOn(one_target_step);
         test_step.dependOn(&baseline_check.step);
     }
+    // No program compiles one C file twice (GitHub #899): part of the whole
+    // test run.
+    const c_files_step = b.step("check-c-files", "Check that no program compiles one C file twice, which can make a build wait for itself for ever (configures only; nothing is built)");
+    checkCFilesOncePerCompile(b, c_files_step);
+    if ((spec_filter == null or std.mem.eql(u8, spec_filter.?, "all")) and test_selection.file == null) test_step.dependOn(c_files_step);
 
     // The kit's system library: whatever is built, its WebSocket check
     // runs with it, as the configure-time warning it replaces did - but for

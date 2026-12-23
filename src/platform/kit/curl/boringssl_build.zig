@@ -58,6 +58,9 @@ pub const Libraries = struct {
     /// The C++ standard library they compile against and link (null: the
     /// build's engine names none, and every compile fails saying so).
     cxx: ?kit_build.CxxLibrary,
+    /// tsan_guards.c (`linkRuntime`), as the one module that every module of
+    /// the graph which links the C++ library's runtime imports.
+    guards: *std.Build.Module,
 };
 
 /// The artifact names, which checkLinkedC and the library's installed
@@ -139,7 +142,12 @@ pub fn build(
         p.graph(&ssl.step);
         p.graph(&verifier.step);
     }
-    return .{ .crypto = crypto, .ssl = ssl, .pki = pki, .verifier = verifier, .cxx = cxx };
+    // No Zig in it. It is built as each program's own C is, -Dsanitize-thread
+    // included (the root build's pass over what a test executable imports).
+    const guards = b.createModule(.{ .target = target, .link_libc = true });
+    guards.addCSourceFile(.{ .file = b.path(tsan_guards_source), .flags = &.{} });
+    if (prepare) |p| p.module(guards);
+    return .{ .crypto = crypto, .ssl = ssl, .pki = pki, .verifier = verifier, .cxx = cxx, .guards = guards };
 }
 
 /// One target's lists in gen/sources.json (others there - `hdrs`,
@@ -227,10 +235,12 @@ pub fn linkInto(module: *std.Build.Module, libraries: Libraries) void {
 /// `module` is instrumented (-Dsanitize-thread) on Linux: then its weak
 /// __cxa_guard functions keep the archive's from being linked beside the
 /// static sanitizer runtime's, as the engine adapter's own C++ does for an
-/// artifact that links the engine.
+/// artifact that links the engine. Three modules of one graph link the runtime,
+/// and a program with two of them would compile the file twice, so it is in a
+/// module of its own that they import (GitHub #899; `zig build check-c-files`).
 pub fn linkRuntime(module: *std.Build.Module, libraries: Libraries) void {
     const cxx = libraries.cxx orelse return;
-    module.addCSourceFile(.{ .file = module.owner.path(tsan_guards_source), .flags = &.{} });
+    module.addImport("cxx_guards", libraries.guards);
     for (cxx.link_objects) |object| module.addObjectFile(object);
     for (cxx.system_libraries) |name| module.linkSystemLibrary(name, .{});
 }
