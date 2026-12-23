@@ -97,8 +97,13 @@ fn setRelatedTarget(instance: *runtime.Instance, target: ?*runtime.Instance) err
 }
 
 /// Borrowed constructor facts, also passed by DragEvent through the generated
-/// chain. UIEvent/Event create their part before MouseEvent fills its own.
+/// chain: the type and a `*const MouseEventInit`, read where it is. UIEvent/Event
+/// create their part before MouseEvent fills its own.
 pub const construction_args = .{ "mouse_type", "mouse_init" };
+
+/// What the JavaScript value undefined converts to: no member of the four
+/// dictionaries.
+const nothing_passed: dictionaries.MouseEventInit = .{ .base = .{ .base = .{ .base = .{} } } };
 
 pub fn initOwn(
     instance: *runtime.Instance,
@@ -109,8 +114,7 @@ pub fn initOwn(
     _ = allocator;
     _ = StateType;
     if (@hasField(@TypeOf(args), "mouse_type")) {
-        const dictionary: dictionaries.MouseEventInit = if (@hasField(@TypeOf(args), "mouse_init")) args.mouse_init else .{ .base = .{ .base = .{ .base = .{} } } };
-        try initialize(instance, args.mouse_type, dictionary);
+        try initialize(instance, args.mouse_type, if (@hasField(@TypeOf(args), "mouse_init")) args.mouse_init else &nothing_passed);
     }
 }
 
@@ -122,10 +126,9 @@ pub fn initOwn(
 /// 2. Initialize this with type, bubbles, and cancelable.
 /// 3. Initialize mouse event properties from eventInitDict.
 pub fn call_constructor(ctx: runtime.Context, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.MouseEventInit)) !*runtime.Instance {
-    const dictionary: dictionaries.MouseEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{ .base = .{ .base = .{} } } };
     return MouseEvent.initWith(ctx.allocator, ctx, .{
         .mouse_type = @"type",
-        .mouse_init = dictionary,
+        .mouse_init = if (eventInitDict.was_passed) &eventInitDict.value else &nothing_passed,
     });
 }
 
@@ -133,13 +136,14 @@ pub fn call_constructor(ctx: runtime.Context, @"type": runtime.DOMString, eventI
 /// the inherited dictionary members once for MouseEvent and its descendants.
 /// WebKit's DragEvent constructor likewise delegates its MouseEventInit to
 /// MouseEvent. Event's generated teardown releases the type and relatedTarget.
-fn initialize(instance: *runtime.Instance, event_type: runtime.DOMString, event_init: dictionaries.MouseEventInit) !void {
+fn initialize(instance: *runtime.Instance, event_type: runtime.DOMString, event_init: *const dictionaries.MouseEventInit) !void {
     const state = instance.getState(State);
 
-    // Access nested base fields for inherited dictionary properties
-    const modifier_init = event_init.base;
-    const ui_init = modifier_init.base;
-    const base_init = ui_init.base;
+    // The dictionaries it inherits from, each where it is: a copy of every
+    // level was a third of this function (GitHub #947).
+    const modifier_init = &event_init.base;
+    const ui_init = &modifier_init.base;
+    const base_init = &ui_init.base;
 
     // DOM "inner event creation steps" and the constructor's step 2 - Event's
     // part: its internal state, the initialized flag, the timeStamp,

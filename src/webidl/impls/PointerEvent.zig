@@ -50,6 +50,9 @@ pub fn deinit(instance: *runtime.Instance) void {
     interfaces.MouseEvent.deinit(instance);
 }
 
+/// What the JavaScript value undefined converts to: no member of the five dictionaries.
+const nothing_passed: dictionaries.PointerEventInit = .{ .base = .{ .base = .{ .base = .{ .base = .{} } } } };
+
 /// Constructor implementation
 /// Spec: https://w3c.github.io/pointerevents/#dom-pointerevent-pointerevent
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.PointerEventInit)) !void {
@@ -57,27 +60,19 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     // Its state: the UIEvent, MouseEvent and own attributes are set below
     const state = instance.getState(State);
 
-    // Build default dictionary chain
-    // PointerEventInit extends MouseEventInit extends EventModifierInit extends UIEventInit extends EventInit
-    const default_event_init = dictionaries.EventInit{};
-    const default_ui_init = dictionaries.UIEventInit{ .base = default_event_init };
-    const default_modifier_init = dictionaries.EventModifierInit{ .base = default_ui_init };
-    const default_mouse_init = dictionaries.MouseEventInit{ .base = default_modifier_init };
-    const default_pointer_init = dictionaries.PointerEventInit{ .base = default_mouse_init };
-
-    const event_init = if (eventInitDict.was_passed) eventInitDict.value else default_pointer_init;
-
-    // Access nested base fields for inherited dictionary properties
-    const mouse_init = event_init.base;
-    const modifier_init = mouse_init.base;
-    const ui_init = modifier_init.base;
-    const base_init = ui_init.base;
+    // The dictionaries are read where they are: each level of the five was a
+    // copy of its own, and what was not passed another, 1,000 of the 2,000
+    // instructions of a click's event (GitHub #947).
+    const event_init: *const dictionaries.PointerEventInit = if (eventInitDict.was_passed) &eventInitDict.value else &nothing_passed;
+    const mouse_init = &event_init.base;
+    const modifier_init = &mouse_init.base;
+    const ui_init = &modifier_init.base;
 
     // DOM "inner event creation steps" and the constructor's step 2 - Event's
     // part: its internal state, the initialized flag, the timeStamp,
     // EventInit's members and the type - through Event's own steps
     // (dom.event_construction), never its state's type.
-    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(base_init));
+    try event_construction.innerEventCreationSteps(instance, @"type", event_construction.eventInitFrom(&ui_init.base));
 
     // UIEventInit's members, through UIEvent's own steps
     // (dom.event_construction): it keeps another realm's view as its
@@ -85,36 +80,38 @@ pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString,
     event_construction.initializeUIEvent(instance, event_construction.uiEventInitFrom(ui_init));
 
     // Initialize MouseEvent attributes (in state.base.own)
-    const screenX: i32 = mouse_init.screenX orelse 0;
-    const screenY: i32 = mouse_init.screenY orelse 0;
-    const clientX: i32 = mouse_init.clientX orelse 0;
-    const clientY: i32 = mouse_init.clientY orelse 0;
-
-    state.base.own.screenX = screenX;
-    state.base.own.screenY = screenY;
-    state.base.own.clientX = clientX;
-    state.base.own.clientY = clientY;
-    state.base.own.ctrlKey = modifier_init.ctrlKey orelse false;
-    state.base.own.shiftKey = modifier_init.shiftKey orelse false;
-    state.base.own.altKey = modifier_init.altKey orelse false;
-    state.base.own.metaKey = modifier_init.metaKey orelse false;
-    state.base.own.button = mouse_init.button orelse 0;
-    state.base.own.buttons = mouse_init.buttons orelse 0;
-    // MouseEvent keeps it (dom.event_construction): an edge from this event.
-    try event_construction.setMouseRelatedTarget(instance, mouse_init.relatedTarget orelse null);
+    const client_x: i32 = mouse_init.clientX orelse 0;
+    const client_y: i32 = mouse_init.clientY orelse 0;
+    const x: f64 = @floatFromInt(client_x);
+    const y: f64 = @floatFromInt(client_y);
+    const mouse = &state.base.own;
+    mouse.screenX = mouse_init.screenX orelse 0;
+    mouse.screenY = mouse_init.screenY orelse 0;
+    mouse.clientX = client_x;
+    mouse.clientY = client_y;
+    mouse.ctrlKey = modifier_init.ctrlKey orelse false;
+    mouse.shiftKey = modifier_init.shiftKey orelse false;
+    mouse.altKey = modifier_init.altKey orelse false;
+    mouse.metaKey = modifier_init.metaKey orelse false;
+    mouse.button = mouse_init.button orelse 0;
+    mouse.buttons = mouse_init.buttons orelse 0;
+    // MouseEvent keeps it (dom.event_construction): an edge from this event. A
+    // new event has none.
+    if (mouse_init.relatedTarget) |target| try event_construction.setMouseRelatedTarget(instance, target);
     // The rest of the modifier state, for getModifierState() (UI Events
     // 3.5.3), kept by MouseEvent as its own constructor keeps it.
-    try event_construction.setMouseModifierState(instance, @import("dom").modifier_state.fromInit(modifier_init));
-    state.base.own.movementX = mouse_init.movementX orelse 0.0;
-    state.base.own.movementY = mouse_init.movementY orelse 0.0;
-    state.base.own.pageX = @floatFromInt(clientX);
-    state.base.own.pageY = @floatFromInt(clientY);
-    state.base.own.x = @floatFromInt(clientX);
-    state.base.own.y = @floatFromInt(clientY);
-    state.base.own.offsetX = @floatFromInt(clientX);
-    state.base.own.offsetY = @floatFromInt(clientY);
-    state.base.own.layerX = clientX;
-    state.base.own.layerY = clientY;
+    const modifiers = @import("dom").modifier_state.fromInit(modifier_init);
+    if (modifiers.count() != 0) try event_construction.setMouseModifierState(instance, modifiers);
+    mouse.movementX = mouse_init.movementX orelse 0.0;
+    mouse.movementY = mouse_init.movementY orelse 0.0;
+    mouse.pageX = x;
+    mouse.pageY = y;
+    mouse.x = x;
+    mouse.y = y;
+    mouse.offsetX = x;
+    mouse.offsetY = y;
+    mouse.layerX = client_x;
+    mouse.layerY = client_y;
 
     // Initialize PointerEvent-specific attributes (in state.own)
     state.own.pointerId = event_init.pointerId orelse 0;
