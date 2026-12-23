@@ -181,6 +181,9 @@ pub const ApplyItem = struct {
     /// document and its descendants are aborted, as the navigate the refresh
     /// stands for aborts them (navigate step 24.3).
     reload_aborts_document: bool = false,
+    /// `.reload` the page asked for, not the user (`ReloadCause.browser_ui`):
+    /// the reloaded document is its request's initiator and referrer.
+    reload_asked_by_document: bool = false,
     /// A navigation API traversal ("perform a navigation API traversal" step
     /// 12): its key's checks, which run first (12.1-12.3), and the navigable
     /// whose navigation API asked. Owned until rejected or dropped.
@@ -839,10 +842,8 @@ const JobTask = struct {
         // queued). "Not started" is an end.
         // Its navigation takes over the "traversal" step 8.4 set (its id is
         // the ongoing traversal's); one that commits at once has ended it.
-        // A declarative refresh's reload of this navigable: its request's
-        // referrer is the refreshing document (Document.refreshComesDue).
-        const refresh = item.kind == .reload and item.reload_aborts_document and item.reload_navigable == navigable.id;
-        return dom.navigables.traverseNavigable(@ptrCast(navigable), entry.id, entry.url, entry.resource, c.from_entry, .{ .traversable_id = top_id, .token = self.token }, refresh);
+        const by_document = item.kind == .reload and item.reload_asked_by_document and item.reload_navigable == navigable.id;
+        return dom.navigables.traverseNavigable(@ptrCast(navigable), entry.id, entry.url, entry.resource, c.from_entry, .{ .traversable_id = top_id, .token = self.token }, by_document);
     }
 };
 
@@ -908,10 +909,10 @@ pub fn traverse(top: *BrowsingContext, allocator: Allocator, target: Target, opt
 }
 
 /// What asked for a reload: script (location.reload(), navigation.reload()),
-/// history.go(0) (`go_zero`), or a declarative refresh, whose reload aborts
+/// history.go(0) (`go_zero`), a declarative refresh, whose reload aborts
 /// the active document as the navigate it stands for does
-/// (`reload_aborts_document`).
-pub const ReloadCause = enum { reload, location_reload, go_zero, declarative_refresh };
+/// (`reload_aborts_document`), or the user (the browser's own reload).
+pub const ReloadCause = enum { reload, location_reload, go_zero, declarative_refresh, browser_ui };
 
 /// HTML "reload" step 4: "Append the following session history traversal
 /// steps to traversable: apply the reload history step to traversable" -
@@ -934,6 +935,7 @@ pub fn reload(navigable: *BrowsingContext, allocator: Allocator, entry_id: u64, 
     self.go_zero = cause == .go_zero;
     self.location_reload = location_reload;
     self.reload_aborts_document = cause == .declarative_refresh;
+    self.reload_asked_by_document = cause != .browser_ui;
     append(top, self);
 }
 

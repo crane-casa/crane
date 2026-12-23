@@ -3,6 +3,7 @@
 const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
+const dom = @import("dom");
 const typedefs = @import("typedefs");
 const enums = @import("enums");
 const dictionaries = @import("dictionaries");
@@ -43,6 +44,11 @@ pub fn deinit(instance: *runtime.Instance) void {
 pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     if (collections.rootOf(instance) == null) return 0;
     return interfaces.HTMLCollection.get_length(instance);
+}
+
+/// `length`, a direct member: HTMLCollection's, whose attribute this one gives a setter (HTML 2.6.4.3).
+pub fn direct_length(options: dom.WithState(State)) u32 {
+    return interfaces.HTMLCollection.direct_length(.{ .instance = options.instance, .state = &options.state.base });
 }
 
 /// Getter for selectedIndex

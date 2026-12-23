@@ -121,6 +121,9 @@ pub const CallText = extern struct {
     const tag_unasked: u8 = 0xfe;
     /// The most tag names there can be.
     pub const max_tags = tag_unasked;
+    /// A place among HTML's tag names (html_core.tag_name_intern.html_tag_names): what a direct member that makes an element of
+    /// a name is given of it.
+    pub const HtmlTag = enum(u8) { _ };
 
     /// `text` with nothing known of it but what its bytes are.
     pub inline fn about(text: []const u8) CallText {
@@ -164,6 +167,13 @@ pub const CallText = extern struct {
         return self.case == .no_upper;
     }
 
+    /// None of the bytes is part of a character past U+007F: a USVString and a ByteString are this text then, with nothing to convert.
+    pub inline fn isAscii(self: *const CallText) bool {
+        if (self.len <= Words.most) return self.words.isAscii();
+        for (self.bytes()) |byte| if (byte >= 0x80) return false;
+        return true;
+    }
+
     noinline fn caseOf(self: *const CallText) Case {
         if (self.len <= Words.most and self.words.isAscii()) return if (self.words.hasUpper()) .has_upper else .no_upper;
         for (self.bytes()) |byte| if (std.ascii.isUpper(byte)) return .has_upper;
@@ -188,6 +198,47 @@ pub const CallText = extern struct {
         return if (text.len <= Words.most) self.words.same(.of(text.ptr, text.len)) else std.mem.eql(u8, self.bytes(), text);
     }
 };
+
+/// The second parameter of a direct member whose operation has one argument, an optional one: the member answers the call that
+/// leaves it out - `node.getRootNode()` - and the generic callback any other.
+pub const Omitted = enum { omitted };
+
+/// The object a direct member is asked of, for one that needs the object as well as its State: a getter that may have to do the
+/// work of the generic one, which is given the object.
+pub fn WithState(comptime State: type) type {
+    return struct { instance: *const @import("runtime").Instance, state: *const State };
+}
+
+/// The result of a direct member whose operation answers with a list of texts, which the member writes. Each is BORROWED, as a text
+/// result is: the binding makes a String of it before anything else runs.
+pub const TextList = struct {
+    count: usize,
+    texts: [capacity][]const u8,
+
+    pub const capacity = 16;
+
+    /// False when there is no room: the member then asks for the generic callback.
+    pub inline fn add(self: *TextList, text: []const u8) bool {
+        if (self.count == capacity) return false;
+        self.texts[self.count] = text;
+        self.count += 1;
+        return true;
+    }
+
+    pub inline fn slice(self: *const TextList) []const []const u8 {
+        return self.texts[0..self.count];
+    }
+};
+
+test "a list of texts holds as many as there is room for, in order" {
+    const testing = std.testing;
+    var list: TextList = .{ .count = 0, .texts = undefined };
+    try testing.expectEqual(0, list.slice().len);
+    for (0..TextList.capacity) |i| try testing.expect(list.add(if (i % 2 == 0) "even" else "odd"));
+    try testing.expect(!list.add("one more"));
+    try testing.expectEqual(TextList.capacity, list.slice().len);
+    for (list.slice(), 0..) |text, i| try testing.expectEqualStrings(if (i % 2 == 0) "even" else "odd", text);
+}
 
 test "a text's bytes are behind it, and its case is read once" {
     const testing = std.testing;
@@ -216,6 +267,9 @@ test "a text's bytes are behind it, and its case is read once" {
     // ASCII lowercase leaves every other letter alone: E with an acute accent is its own.
     var accented: Kept = .of("\xc3\x89");
     try testing.expect(accented.text.isLowercase());
+    try testing.expect(!accented.text.isAscii() and text.isAscii());
+    var long: Kept = .of("a name of more bytes, \xc3\x89");
+    try testing.expect(!long.text.isAscii());
     var empty: Kept = .of("");
     try testing.expectEqualStrings("", empty.text.bytes());
     // An attribute's name: at least one character, none of them whitespace, NULL, `/`, `=` or `>`, nor to lowercase.

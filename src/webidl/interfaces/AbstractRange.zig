@@ -166,39 +166,42 @@ pub const AbstractRange = struct {
     }
 
     pub fn get_startContainer(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_startContainer) @compileError("AbstractRangeImpl declares no get_startContainer: AbstractRange.startContainer is not implemented");
-        return try AbstractRangeImpl.get_startContainer(instance);
+        return if (comptime @hasDecl(AbstractRangeImpl, "get_startContainer")) try AbstractRangeImpl.get_startContainer(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_startContainer);
     }
 
     pub fn get_startOffset(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_startOffset) @compileError("AbstractRangeImpl declares no get_startOffset: AbstractRange.startOffset is not implemented");
-        return try AbstractRangeImpl.get_startOffset(instance);
+        return if (comptime @hasDecl(AbstractRangeImpl, "get_startOffset")) try AbstractRangeImpl.get_startOffset(instance) else try @import("dom").direct_getter.value(u32, instance, direct_startOffset);
     }
 
     pub fn get_endContainer(instance: *runtime.Instance) anyerror!*runtime.Instance {
-        if (comptime !implemented.get_endContainer) @compileError("AbstractRangeImpl declares no get_endContainer: AbstractRange.endContainer is not implemented");
-        return try AbstractRangeImpl.get_endContainer(instance);
+        return if (comptime @hasDecl(AbstractRangeImpl, "get_endContainer")) try AbstractRangeImpl.get_endContainer(instance) else try @import("dom").direct_getter.value(*runtime.Instance, instance, direct_endContainer);
     }
 
     pub fn get_endOffset(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_endOffset) @compileError("AbstractRangeImpl declares no get_endOffset: AbstractRange.endOffset is not implemented");
-        return try AbstractRangeImpl.get_endOffset(instance);
+        return if (comptime @hasDecl(AbstractRangeImpl, "get_endOffset")) try AbstractRangeImpl.get_endOffset(instance) else try @import("dom").direct_getter.value(u32, instance, direct_endOffset);
     }
 
     pub fn get_collapsed(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_collapsed) @compileError("AbstractRangeImpl declares no get_collapsed: AbstractRange.collapsed is not implemented");
-        return try AbstractRangeImpl.get_collapsed(instance);
+        return if (comptime @hasDecl(AbstractRangeImpl, "get_collapsed")) try AbstractRangeImpl.get_collapsed(instance) else try @import("dom").direct_getter.value(bool, instance, direct_collapsed);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_startContainer = AbstractRangeImpl.direct_startContainer;
+    pub const direct_startOffset = AbstractRangeImpl.direct_startOffset;
+    pub const direct_endContainer = AbstractRangeImpl.direct_endContainer;
+    pub const direct_endOffset = AbstractRangeImpl.direct_endOffset;
+    pub const direct_collapsed = AbstractRangeImpl.direct_collapsed;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_startContainer = @hasDecl(AbstractRangeImpl, "get_startContainer"),
-        .get_startOffset = @hasDecl(AbstractRangeImpl, "get_startOffset"),
-        .get_endContainer = @hasDecl(AbstractRangeImpl, "get_endContainer"),
-        .get_endOffset = @hasDecl(AbstractRangeImpl, "get_endOffset"),
-        .get_collapsed = @hasDecl(AbstractRangeImpl, "get_collapsed"),
+        .get_startContainer = true,
+        .get_startOffset = true,
+        .get_endContainer = true,
+        .get_endOffset = true,
+        .get_collapsed = true,
     };
 };

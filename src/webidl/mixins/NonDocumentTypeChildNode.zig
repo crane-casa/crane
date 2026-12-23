@@ -29,13 +29,11 @@ pub fn installHooks() void {
 }
 
 pub fn get_previousElementSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    if (comptime !implemented.get_previousElementSibling) @compileError("NonDocumentTypeChildNodeImpl declares no get_previousElementSibling: NonDocumentTypeChildNode.previousElementSibling is not implemented");
-    return try NonDocumentTypeChildNodeImpl.get_previousElementSibling(instance);
+    return if (comptime @hasDecl(NonDocumentTypeChildNodeImpl, "get_previousElementSibling")) try NonDocumentTypeChildNodeImpl.get_previousElementSibling(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_previousElementSibling);
 }
 
 pub fn get_nextElementSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    if (comptime !implemented.get_nextElementSibling) @compileError("NonDocumentTypeChildNodeImpl declares no get_nextElementSibling: NonDocumentTypeChildNode.nextElementSibling is not implemented");
-    return try NonDocumentTypeChildNodeImpl.get_nextElementSibling(instance);
+    return if (comptime @hasDecl(NonDocumentTypeChildNodeImpl, "get_nextElementSibling")) try NonDocumentTypeChildNodeImpl.get_nextElementSibling(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_nextElementSibling);
 }
 
 /// Extended attributes: [CEReactions]
@@ -202,8 +200,8 @@ pub const ce_reactions = .{
 /// writes itself. A member is exposed if and only if it does: the Meta
 /// tables keep only these rows (webidl.exposure).
 pub const implemented = .{
-    .get_previousElementSibling = @hasDecl(NonDocumentTypeChildNodeImpl, "get_previousElementSibling"),
-    .get_nextElementSibling = @hasDecl(NonDocumentTypeChildNodeImpl, "get_nextElementSibling"),
+    .get_previousElementSibling = true,
+    .get_nextElementSibling = true,
     .call_replaceWithHTML = @hasDecl(NonDocumentTypeChildNodeImpl, "call_replaceWithHTML"),
     .call_afterHTMLUnsafe = @hasDecl(NonDocumentTypeChildNodeImpl, "call_afterHTMLUnsafe"),
     .call_streamBeforeHTML = @hasDecl(NonDocumentTypeChildNodeImpl, "call_streamBeforeHTML"),

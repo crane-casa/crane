@@ -41,7 +41,7 @@ pub fn heldBy(form: *Instance) Held {
 }
 
 /// Each listed element and each image of `element`'s tree that has the form owner `element` has, or has none as it has: a radio
-/// button's group is some of these, and it is one itself.
+/// button's group is some of these, and it is one itself (radio_group.zig).
 pub fn ownedAs(element: *Instance) Held {
     return if (form_associated.formOwner(element)) |form| heldBy(form) else .begin(null, nodeOf(element));
 }
@@ -77,6 +77,8 @@ pub const Held = struct {
     given: bool,
     /// The IDs the controls it passed name their forms by (dom.form_watch.idBit).
     ids: u32 = 0,
+    /// How many elements it passed.
+    passed: usize = 0,
 
     fn begin(form: ?*NodeBase, of: *NodeBase) Held {
         var held: Held = .ofTree(form, of);
@@ -133,6 +135,7 @@ pub const Held = struct {
         }
         while (elementAfter(at, self.root)) |node| {
             at = node;
+            self.passed += 1;
             if (node == self.turn) self.cross(node);
             if (!dom.form_watch.nameMatters(self.reader.viewOf(node).name)) continue;
             if (!self.takes(node)) continue;

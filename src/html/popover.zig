@@ -138,12 +138,7 @@ fn fireToggle(element: *Instance, old_state: []const u8, new_state: []const u8, 
     _ = try dom.fire_event.dispatchTrusted(element, event);
 }
 
-fn flatParent(node: *Instance) ?*Instance {
-    if (dom.shadow_dom_algorithms.assignedSlotOf(node)) |slot| return slot;
-    const parent = forms.parentOf(node) orelse return null;
-    if (parent.stateAs(interfaces.ShadowRoot.State) != null) return interfaces.ShadowRoot.get_host(parent) catch null;
-    return parent;
-}
+const flatParent = forms.flatParentOf;
 
 fn flatDescendant(node: *Instance, ancestor: *Instance, inclusive: bool) bool {
     var current = if (inclusive) @as(?*Instance, node) else flatParent(node);
@@ -540,32 +535,79 @@ fn stackPosition(state: *layer.State, node: ?*Instance) usize {
     return 0;
 }
 
-/// Target popover / popover target element, read-only resolution. Explicit
-/// popoverTargetElement IDL references await their owners' holder-backed API
-/// (row61 Q12); content attributes use the existing tree-scoped ID lookup.
-fn targetPopover(node: *Instance) ?*Instance {
-    const button = node.stateAs(interfaces.HTMLButtonElement.State) != null;
-    if (!button and !forms.isInput(node)) return null;
-    if (forms.isDisabled(node)) return null;
+/// The popover target element of `node` (HTML 6.12.1), or null.
+fn popoverTargetElement(node: *Instance) ?*Instance {
+    // 1. If node is not a button, then return null.
+    if (!forms.isButtonControl(node)) return null;
+    // Without the attribute step 4 finds nothing, whichever way it was named: setting popoverTargetElement writes it, and
+    // removing it forgets the element. Most buttons have none, and need no look at their form or their fieldsets.
     const data = dom.element_data.of(node) orelse return null;
-    var target: ?*Instance = null;
-    if (button) target = interfaces.HTMLButtonElement.get_commandForElement(node) catch null;
-    if (target != null) {
-        if (forms.formOwner(node) != null and (forms.isSubmitButton(node) or forms.buttonType(node) == .reset or forms.buttonType(node) == .auto)) return null;
-        const command = (data.findAttribute(null, "command") orelse return null).value;
-        if (!std.ascii.eqlIgnoreCase(command, "toggle-popover") and !std.ascii.eqlIgnoreCase(command, "show-popover") and !std.ascii.eqlIgnoreCase(command, "hide-popover")) return null;
-    } else {
-        if (!button) {
-            var buffer: [16]u8 = undefined;
-            const kind = forms.inputType(node, &buffer);
-            if (!std.mem.eql(u8, kind, "button") and !std.mem.eql(u8, kind, "submit") and !std.mem.eql(u8, kind, "reset") and !std.mem.eql(u8, kind, "image")) return null;
-        }
-        if (forms.formOwner(node) != null and forms.isSubmitButton(node)) return null;
-        const id = (data.findAttribute(null, "popovertarget") orelse return null).value;
-        target = forms.firstElementWithId(forms.rootOf(node), id);
-    }
-    const result = target orelse return null;
-    return if (mode(result) != null) result else null;
+    if (data.findAttribute(null, "popovertarget") == null) return null;
+    // 2. If node is disabled, then return null.
+    if (forms.isDisabled(node)) return null;
+    // 3. If node has a form owner and node is a submit button, then return null.
+    if (forms.formOwner(node) != null and forms.isSubmitButton(node)) return null;
+    // 4. Let popoverElement be the result of running node's get the popovertarget-associated element. 5. If popoverElement
+    // is null, then return null.
+    const found = (if (forms.isInput(node))
+        interfaces.HTMLInputElement.get_popoverTargetElement(node)
+    else
+        interfaces.HTMLButtonElement.get_popoverTargetElement(node)) catch null;
+    // 6. If popoverElement's popover attribute is in the No Popover state, then return null. 7. Return popoverElement.
+    return asPopover(found orelse return null);
+}
+
+/// `element` if it is a popover: an HTML element (the attribute is HTML's) whose popover attribute is not in the No Popover
+/// state.
+fn asPopover(element: *Instance) ?*Instance {
+    return if (element.stateAs(interfaces.HTMLElement.State) != null and mode(element) != null) element else null;
+}
+
+/// The popover target attribute activation behavior (HTML 6.12.1) given `node`, a button, and `event_target`.
+///
+/// The button's and the input's activation behaviors pass "event's target". Crane passes the node the event was dispatched
+/// at, [ruling bugs808-1] (docs/deviations.md): after the dispatch of a click in a shadow tree, event's target is its host,
+/// so step 3 would not see that the click fell inside the popover, and a button that holds its popover would close it at
+/// every click on what the popover shows, in a shadow tree alone. Blink reads Event::RawTarget, which
+/// EventDispatcher::DispatchEventPostProcess has set back to the node (HTMLFormControlElement::HandlePopoverTriggering);
+/// WebKit's EventDispatcher::dispatchEvent sets the target back to the node for the default event handlers
+/// (HTMLFormControlElement::handlePopoverTargetAction); Gecko reads mOriginalTarget (HTMLButtonElement::ActivationBehavior).
+pub fn targetAttributeActivation(node: *Instance, event_target: *Instance) void {
+    // 1. Let popover be node's popover target element. 2. If popover is null, then return.
+    const popover = popoverTargetElement(node) orelse return;
+    // 3. If eventTarget is a shadow-including inclusive descendant of popover and popover is a shadow-including descendant
+    // of node, then return.
+    if (popover != node and shadowDescendant(event_target, popover) and shadowDescendant(popover, node)) return;
+    // 4. If node's popovertargetaction attribute is in the show state and popover is showing, then return. 5. If it is in
+    // the hide state and popover is hidden, then return.
+    const is_showing = showing(popover);
+    if (dom.element_data.of(node)) |data| if (data.findAttribute(null, "popovertargetaction")) |action| {
+        if (is_showing and std.ascii.eqlIgnoreCase(action.value, "show")) return;
+        if (!is_showing and std.ascii.eqlIgnoreCase(action.value, "hide")) return;
+    };
+    // 6. If popover is showing, then run the hide popover algorithm given popover, true, true, false, and node. 7.
+    // Otherwise, check popover validity, and if it holds run show popover given popover, false, and node: `show` checks.
+    const done = if (is_showing) hide(popover, true, true, false, node, false) else show(popover, false, node, false);
+    done catch |err| std.log.scoped(.popover).warn("popover target not activated: {}", .{err});
+}
+
+/// The target popover of `node` (HTML 6.12.2, light dismiss), or null.
+fn targetPopover(node: *Instance) ?*Instance {
+    // 1. If node is not a button element, then return node's popover target element.
+    if (!forms.isButton(node)) return popoverTargetElement(node);
+    // 2. If node is disabled, then return null.
+    if (forms.isDisabled(node)) return null;
+    // 3. Let target be node's commandfor-associated element. 4. If target is null, then return node's popover target
+    // element.
+    const target = (interfaces.HTMLButtonElement.get_commandForElement(node) catch null) orelse return popoverTargetElement(node);
+    // 5. If node has a form owner: a submit button's, a Reset Button's and an Auto one's is null.
+    if (forms.formOwner(node) != null and (forms.isSubmitButton(node) or forms.buttonType(node) == .reset or forms.buttonType(node) == .auto)) return null;
+    // 6-7. The Toggle, Hide and Show Popover commands alone.
+    const data = dom.element_data.of(node) orelse return null;
+    const command = (data.findAttribute(null, "command") orelse return null).value;
+    if (!std.ascii.eqlIgnoreCase(command, "toggle-popover") and !std.ascii.eqlIgnoreCase(command, "show-popover") and !std.ascii.eqlIgnoreCase(command, "hide-popover")) return null;
+    // 8-9.
+    return asPopover(target);
 }
 
 fn topmostClicked(state: *layer.State, target: *Instance) ?*Instance {

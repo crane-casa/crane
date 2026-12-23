@@ -460,6 +460,7 @@ pub fn targetOs(target_cpu: []const u8) ?TimingOs {
 pub fn modesProblem(modes: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, std.mem.trimEnd(u8, modes, "\n"), '\n');
     const optimize = lines.next() orelse return "the modes file is empty";
+    if (journal.isCountingConsole(optimize)) return counting_problem;
     const cpu = lines.next() orelse return "the modes file has no target_cpu line";
     if (lines.next() != null) return "the modes file has more than its two lines";
     if (!std.mem.startsWith(u8, optimize, "optimize=") or !std.mem.eql(u8, optimize["optimize=".len..], engines.craneModes(.crane))) return "the modes file is not the ReleaseSafe release build's";
@@ -476,6 +477,14 @@ pub fn modesProblem(modes: []const u8) ?[]const u8 {
     }
     return null;
 }
+
+/// Why the console a BUILD_INFO describes is no side of a window, or null: a
+/// freeze names a counting console there.
+pub fn buildInfoProblem(info: []const u8) ?[]const u8 {
+    return if (journal.isCountingConsole(info)) counting_problem else null;
+}
+
+const counting_problem = "a " ++ journal.counting_console ++ " (zig build crane-release -Dcounting-console): it counts a lane's own work between two builds of its own, and is never a cost pair, a release or a published number";
 
 /// The files a console's SHA256SUMS must cover: the crane binary and its
 /// modes (GitHub #549, the binary that ships is the one timed). Every other
@@ -564,6 +573,7 @@ pub fn checkConsole(arena: Allocator, io: Io, dir: []const u8, commit: []const u
     const optimize = lines.next().?["optimize=".len..];
     const target_cpu = lines.next().?["target_cpu=".len..];
     const info = read(arena, io, dir, "BUILD_INFO") orelse return bad(arena, "{s}/BUILD_INFO missing: what the console was built from is not said", .{dir});
+    if (buildInfoProblem(info)) |p| return bad(arena, "{s}/BUILD_INFO: {s}", .{ dir, p });
     if (!mentionsCommit(info, commit)) return bad(arena, "{s}/BUILD_INFO does not name commit {s}: {s}", .{ dir, commit, std.mem.trim(u8, info, "\n") });
     const v8 = v8Of(info) orelse return bad(arena, "{s}/BUILD_INFO names no v8=<version>", .{dir});
     const binary_path = try std.fs.path.join(arena, &.{ dir, binary });
@@ -2493,6 +2503,15 @@ test "a console dir: its sums, its modes and its BUILD_INFO are checked, and the
     // Sums that list no binary at all.
     try tmp.dir.writeFile(io, .{ .sub_path = "SHA256SUMS", .data = "" });
     try testing.expect(std.mem.indexOf(u8, (try checkConsole(a, io, dir, "635d7dfd6")).problem, "does not cover crane") != null);
+}
+
+test "a counting console is refused by its name, whether its modes or its BUILD_INFO say it (#805)" {
+    const modes = "optimize=" ++ engines.counting_modes_prefix ++ comptime engines.craneModes(.crane);
+    const said = modesProblem(modes ++ "\ntarget_cpu=x86_64+sse4_2\n") orelse return error.TestUnexpectedResult;
+    try testing.expect(std.mem.indexOf(u8, said, journal.counting_console) != null);
+    // One whose modes file was put right by hand is still named by its freeze.
+    try testing.expect(std.mem.indexOf(u8, buildInfoProblem("host=linux-2 kind=counting console v8=15.7.112.43 commit=635d7dfd6") orelse return error.TestUnexpectedResult, journal.counting_console) != null);
+    try testing.expectEqual(@as(?[]const u8, null), buildInfoProblem("host=linux-2 v8=15.7.112.43 commit=635d7dfd6"));
 }
 
 test "a console dir frozen before GitHub #549: the retired console, repl and repl.modes, is still read, and its pin names repl ([ruling norepl1-1] Q4)" {

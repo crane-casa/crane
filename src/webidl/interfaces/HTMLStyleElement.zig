@@ -423,6 +423,8 @@ pub const HTMLStyleElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "media" });
     }
 
+    pub const direct_media = if (@hasDecl(HTMLStyleElementImpl, "direct_media")) HTMLStyleElementImpl.direct_media else if (@hasDecl(HTMLStyleElementImpl, "get_media")) {} else reflection.Direct(runtime.DOMString, .{ .name = "media" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_media(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -467,6 +469,8 @@ pub const HTMLStyleElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "type" });
     }
 
+    pub const direct_type = if (@hasDecl(HTMLStyleElementImpl, "direct_type")) HTMLStyleElementImpl.direct_type else if (@hasDecl(HTMLStyleElementImpl, "get_type")) {} else reflection.Direct(runtime.DOMString, .{ .name = "type" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_type(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -478,6 +482,11 @@ pub const HTMLStyleElement = struct {
     }
 
     pub const get_sheet = mixins.LinkStyle.get_sheet;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_media = reflection.directSetter(runtime.DOMString, .{ .name = "media" }, @hasDecl(HTMLStyleElementImpl, "set_media"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLStyleElementImpl, "set_type"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

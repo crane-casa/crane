@@ -173,17 +173,12 @@ test "with the Browser's back/forward cache turned off a page is not kept, and s
 }
 
 test "a failed navigation's page is not kept, and says so: navigation-failure" {
-    // A port nothing listens on: a server's own, stopped - a refused
-    // connection, so the navigation is a network error and its error page
-    // commits (main's suggestion, 4:30 AM ET 2026-12-17).
+    // A refused connection, so the navigation is a network error and its
+    // error page commits.
+    const refusing = try @import("loopback_listener").RefusingPort.hold();
+    defer refusing.release();
     var url_buf: [96]u8 = undefined;
-    const failing_url = failing: {
-        const closed = try http.Server.start(testing.allocator, &.{});
-        defer closed.stop();
-        var base_buf: [64]u8 = undefined;
-        const base = try closed.proxyUrl(&base_buf);
-        break :failing try std.fmt.bufPrint(&url_buf, "{s}/bfh1-refused.html", .{base});
-    };
+    const failing_url = try std.fmt.bufPrint(&url_buf, "http://127.0.0.1:{d}/bfh1-refused.html", .{refusing.port()});
     // The loopback host is reached directly, past the test server's proxy.
     const fixture = try Fixture.startWith(null, "127.0.0.1");
     defer fixture.stop();

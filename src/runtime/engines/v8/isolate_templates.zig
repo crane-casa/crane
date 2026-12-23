@@ -370,6 +370,8 @@ pub const IsolateTemplates = struct {
     /// (external_memory.zig): read at the outermost binding exit and each
     /// microtask checkpoint.
     external_memory: ?*@import("runtime").gc.ExternalMemory = null,
+    /// The last collection its figure was told of (external_memory.zig `collectionOver`).
+    external_collection: u32 = 0,
     /// Debug builds (lane wedge1, GitHub #604, [rulings wedge1-2, wedge1-5]):
     /// how many wraps made a new wrapper for a node whose last wrapper was
     /// finalized while its counts kept it (`checkNotWrappedAgain`).
@@ -401,6 +403,9 @@ pub const IsolateTemplates = struct {
     /// The names a collection's enumerator listed behind its indices, while
     /// V8 goes over them (listed_names.zig).
     listed_names: @import("listed_names.zig").ListedNames = .{},
+    /// The constructors the agent's realms answer from the call's own words
+    /// (plain_object_wrap.zig).
+    constructors: @import("plain_object_wrap.zig").Constructors = .{},
 
     /// Initialize isolate-local template storage
     pub fn init(allocator: std.mem.Allocator) IsolateTemplates {

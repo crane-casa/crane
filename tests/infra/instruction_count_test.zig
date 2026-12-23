@@ -118,6 +118,40 @@ test "macOS counts the whole process: a thread already running is in it" {
     try testing.expect(counter.read() >= big);
 }
 
+/// Words another thread wrote and hands over in an order ThreadSanitizer is not shown, so that it holds each read of one for a race.
+const Handed = struct {
+    words: [256]u64 align(64) = @splat(0),
+    written: std.atomic.Value(bool) = .init(false),
+    read: std.Io.Event = .unset,
+
+    fn write(self: *Handed) void {
+        for (&self.words, 0..) |*word, i| word.* = i;
+        self.written.store(true, if (builtin.sanitize_thread) .monotonic else .release);
+        self.read.waitUncancelable(testing.io);
+    }
+
+    fn sum(self: *const Handed) u64 {
+        var all: u64 = 0;
+        for (&self.words) |*word| all +%= word.*;
+        return all;
+    }
+};
+
+test "what ThreadSanitizer looks up of another thread's work is no part of a count, and ends no test in one" {
+    var own: Handed = .{};
+    for (&own.words, 0..) |*word, i| word.* = i;
+    const alone = try instruction_count.of(Handed.sum, .{&own});
+
+    var handed: Handed = .{};
+    const thread = try std.Thread.spawn(.{}, Handed.write, .{&handed});
+    defer thread.join();
+    defer handed.read.set(testing.io);
+    while (!handed.written.load(if (builtin.sanitize_thread) .monotonic else .acquire)) std.atomic.spinLoopHint();
+    const beside = try instruction_count.of(Handed.sum, .{&handed});
+    errdefer std.debug.print("{d} instructions for words of this thread's own, {d} for another's\n", .{ alone, beside });
+    try testing.expect(beside < alone * 2);
+}
+
 test "a host that cannot count says why, and the test skips: never a time instead" {
     // Each reason names what refused the count.
     try testing.expect(std.mem.indexOf(u8, instruction_count.reason(.not_permitted), "perf_event_paranoid") != null);

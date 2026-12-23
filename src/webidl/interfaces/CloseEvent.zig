@@ -204,28 +204,37 @@ pub const CloseEvent = struct {
     }
 
     pub fn get_wasClean(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_wasClean) @compileError("CloseEventImpl declares no get_wasClean: CloseEvent.wasClean is not implemented");
-        return try CloseEventImpl.get_wasClean(instance);
+        return instance.getState(State).own.wasClean;
+    }
+
+    pub inline fn direct_wasClean(state: *const State) bool {
+        return state.own.wasClean;
     }
 
     pub fn get_code(instance: *runtime.Instance) anyerror!u16 {
-        if (comptime !implemented.get_code) @compileError("CloseEventImpl declares no get_code: CloseEvent.code is not implemented");
-        return try CloseEventImpl.get_code(instance);
+        return instance.getState(State).own.code;
+    }
+
+    pub inline fn direct_code(state: *const State) u16 {
+        return state.own.code;
     }
 
     pub fn get_reason(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_reason) @compileError("CloseEventImpl declares no get_reason: CloseEvent.reason is not implemented");
-        return try CloseEventImpl.get_reason(instance);
+        return if (comptime @hasDecl(CloseEventImpl, "get_reason")) try CloseEventImpl.get_reason(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_reason);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_reason = CloseEventImpl.direct_reason;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_wasClean = @hasDecl(CloseEventImpl, "get_wasClean"),
-        .get_code = @hasDecl(CloseEventImpl, "get_code"),
-        .get_reason = @hasDecl(CloseEventImpl, "get_reason"),
+        .get_wasClean = true,
+        .get_code = true,
+        .get_reason = true,
         .call_constructor = @hasDecl(CloseEventImpl, "call_constructor"),
     };
 };

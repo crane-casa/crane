@@ -199,36 +199,69 @@ pub const Slots = struct {
 /// went. Blink's SlotAssignment (a TreeOrderedMap, slot_map_) and WebKit's
 /// NamedSlotAssignment (a map from a name to {slot, count}) are the same.
 ///
+/// A shadow root keeps one word for it, and the index is made at its tree's
+/// first slot: a page that gives thousands of elements a shadow root mostly for
+/// its styles has none in any of them (GitHub #876).
+///
 /// The index is in the slots themselves, linked through `SlotState.next_first`:
-/// a tree of up to `few_names` names has one bucket and no memory of its own,
+/// a tree of up to `few_names` names has one bucket,
 /// and one with more - a grid with a slot a cell - as many as keep a look-up
-/// short. Without the memory for them a look-up takes longer.
+/// short. Without the memory for those a look-up takes longer.
 ///
 /// A slot that was freed without leaving its tree would break its bucket's
-/// chain: `find` says so (`error.Unknown`), and the tree is walked.
+/// chain: `find` says so (`error.Unknown`), and the tree is walked. So it is
+/// where there was no memory for the index itself.
 pub const RootSlots = struct {
-    allocator: std.mem.Allocator,
-    /// The one bucket of a tree with few names.
-    few: ?NodeRef = null,
-    /// The buckets of a tree with more: a power of two of them.
-    many: []?NodeRef = &.{},
-    /// How many names the tree's slots have.
-    len: usize = 0,
+    /// Null for a tree with no slot, which is as good as an index with none;
+    /// `unmade` for one whose index there was no memory for.
+    index: ?*Index = null,
+
+    pub const Index = struct {
+        /// What the index and its buckets are made with: the slot's that was the first (`SlotState.satellite`).
+        allocator: std.mem.Allocator,
+        /// The one bucket of a tree with few names.
+        few: ?NodeRef = null,
+        /// The buckets of a tree with more: a power of two of them.
+        many: []?NodeRef = &.{},
+        /// How many names the tree's slots have.
+        len: usize = 0,
+    };
+
+    /// No index's address, and never read.
+    const unmade: *Index = @ptrFromInt(@alignOf(Index));
 
     const few_names = 8;
 
-    pub fn init(allocator: std.mem.Allocator) RootSlots {
-        return .{ .allocator = allocator };
+    pub fn deinit(self: *RootSlots) void {
+        if (self.made()) |index| {
+            const allocator = index.allocator;
+            allocator.free(index.many);
+            allocator.destroy(index);
+        }
+        self.index = null;
     }
 
-    pub fn deinit(self: *RootSlots) void {
-        self.allocator.free(self.many);
-        self.* = .init(self.allocator);
+    /// The index, if there is one.
+    inline fn made(self: *const RootSlots) ?*Index {
+        const index = self.index orelse return null;
+        return if (index == unmade) null else index;
+    }
+
+    /// Whether there was no memory for the index when a slot came: `find` knows nothing until `clear`.
+    pub fn isUnmade(self: *const RootSlots) bool {
+        return self.index == unmade;
+    }
+
+    /// How many names the tree's slots have, as far as the index knows.
+    pub fn count(self: *const RootSlots) usize {
+        return if (self.made()) |index| index.len else 0;
     }
 
     /// The first slot named `name` in tree order, or null for none.
     pub fn find(self: *const RootSlots, name: ValueId) error{Unknown}!?*NodeBase {
-        var next = if (self.many.len == 0) self.few else self.many[placeOf(self.many.len, name)];
+        const index = self.index orelse return null;
+        if (index == unmade) return error.Unknown;
+        var next = if (index.many.len == 0) index.few else index.many[placeOf(index.many.len, name)];
         while (next) |ref| {
             looks.one();
             const slot = ref.get() orelse return error.Unknown;
@@ -239,23 +272,36 @@ pub const RootSlots = struct {
         return null;
     }
 
-    /// `slot`, whose state is `state`, is the first of its name from here on.
-    pub fn link(self: *RootSlots, slot: NodeRef, state: *SlotState) void {
-        if (self.len >= few_names and self.len >= 2 * self.many.len) self.grow();
-        self.put(slot, state);
+    /// `slot`, whose state is `state`, is the first of its name from here on. The first one of the tree makes the index, and
+    /// is `error.Unknown` where there is no memory for it.
+    pub fn link(self: *RootSlots, slot: NodeRef, state: *SlotState) error{Unknown}!void {
+        const index = self.made() orelse try self.make(state.satellite);
+        if (index.len >= few_names and index.len >= 2 * index.many.len) grow(index);
+        put(index, slot, state);
         state.first = true;
-        self.len += 1;
+        index.len += 1;
+    }
+
+    noinline fn make(self: *RootSlots, allocator: std.mem.Allocator) error{Unknown}!*Index {
+        const index = allocator.create(Index) catch {
+            self.index = unmade;
+            return error.Unknown;
+        };
+        index.* = .{ .allocator = allocator };
+        self.index = index;
+        return index;
     }
 
     /// `slot`, whose state is `state`, is not the first of its name any more.
     pub fn unlink(self: *RootSlots, slot: *NodeBase, state: *SlotState) error{Unknown}!void {
-        var at = self.bucketOf(state.name);
+        const index = self.made() orelse return error.Unknown;
+        var at = bucketOf(index, state.name);
         while (at.*) |ref| {
             if (ref.node == slot) {
                 at.* = state.next_first;
                 state.next_first = null;
                 state.first = false;
-                self.len -= 1;
+                index.len -= 1;
                 return;
             }
             const other = ownSlotState(ref.get() orelse break) orelse break;
@@ -264,40 +310,44 @@ pub const RootSlots = struct {
         return error.Unknown;
     }
 
-    /// No slot is the first of its name: the caller finds them all again.
+    /// No slot is the first of its name: the caller finds them all again. An index there was no memory for may be made then.
     pub fn clear(self: *RootSlots) void {
-        self.few = null;
-        @memset(self.many, null);
-        self.len = 0;
+        const index = self.made() orelse {
+            self.index = null;
+            return;
+        };
+        index.few = null;
+        @memset(index.many, null);
+        index.len = 0;
     }
 
-    fn put(self: *RootSlots, slot: NodeRef, state: *SlotState) void {
-        const bucket = self.bucketOf(state.name);
+    fn put(index: *Index, slot: NodeRef, state: *SlotState) void {
+        const bucket = bucketOf(index, state.name);
         state.next_first = bucket.*;
         bucket.* = slot;
     }
 
-    fn grow(self: *RootSlots) void {
-        const buckets = self.allocator.alloc(?NodeRef, @max(2 * few_names, 2 * self.many.len)) catch return;
+    fn grow(index: *Index) void {
+        const buckets = index.allocator.alloc(?NodeRef, @max(2 * few_names, 2 * index.many.len)) catch return;
         @memset(buckets, null);
-        const old = self.many;
-        const few = [_]?NodeRef{self.few};
+        const old = index.many;
+        const few = [_]?NodeRef{index.few};
         const heads: []const ?NodeRef = if (old.len == 0) &few else old;
-        self.few = null;
-        self.many = buckets;
+        index.few = null;
+        index.many = buckets;
         for (heads) |head| {
             var next = head;
             while (next) |ref| {
                 const state = ownSlotState(ref.get() orelse break) orelse break;
                 next = state.next_first;
-                self.put(ref, state);
+                put(index, ref, state);
             }
         }
-        self.allocator.free(old);
+        index.allocator.free(old);
     }
 
-    fn bucketOf(self: *RootSlots, name: ValueId) *?NodeRef {
-        return if (self.many.len == 0) &self.few else &self.many[placeOf(self.many.len, name)];
+    fn bucketOf(index: *Index, name: ValueId) *?NodeRef {
+        return if (index.many.len == 0) &index.few else &index.many[placeOf(index.many.len, name)];
     }
 
     /// Values' numbers count up from one: an odd multiplier spreads them over

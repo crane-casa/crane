@@ -995,6 +995,7 @@ pub fn refreshCachedDocument(realm: Context, window: *engine.Instance) bool {
     switch (realm_global.setCachedWindowAttribute(context, realm_global.window_document_cache_key, wrapper)) {
         .set, .not_attached => {
             clearDocumentCacheStale(realm);
+            if (document != null) keepWindowObjects(realm, window, context, isolate);
             return true;
         },
         .failed => {
@@ -1002,6 +1003,25 @@ pub fn refreshCachedDocument(realm: Context, window: *engine.Instance) bool {
             return false;
         },
     }
+}
+
+/// Keep `window`'s constant objects on the global object of its realm (realm_global.kept_window_objects), with its first
+/// document, once. An isolated world's realm keeps none, and one that cannot be made or wrapped now is its getter's: each read
+/// of it is what it was.
+fn keepWindowObjects(realm: Context, window: *engine.Instance, context: *ffi.Context, isolate: *ffi.Isolate) void {
+    const cache = wrapperCacheOf(realm) orelse return;
+    if (cache.window_objects_kept or @import("protocol_worlds.zig").worldOfContext(context) != engine.main_world) return;
+    cache.window_objects_kept = true;
+    inline for (realm_global.kept_window_objects) |kept| {
+        if (@field(@import("interfaces").Window, "get_" ++ kept.attribute)(window)) |object| keepWindowObject(context, isolate, kept.key, object) else |_| {}
+    }
+}
+
+fn keepWindowObject(context: *ffi.Context, isolate: *ffi.Isolate, comptime key: []const u8, object: *engine.Instance) void {
+    const wrapper = conversions.instanceToV8InWorld(isolate, object, engine.main_world) catch return;
+    // An undefined the conversion made is ours, as in `refreshCachedDocument`.
+    if (ffi.v8_Value_IsUndefined(wrapper)) return ffi.v8_Value_Dispose(wrapper);
+    _ = realm_global.setCachedWindowAttribute(context, key, wrapper);
 }
 
 /// A Window realm whose end is under way: a stack, one node per `endRealm`
@@ -1532,7 +1552,7 @@ fn endRealm(realm: Context, how: engine.WindowRealmEnd) void {
 /// "prepare to run script" performs), or a running microtask's.
 pub fn entryRealm() ?Context {
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return null;
-    return realmOfOwnedContext(ffi.v8_Isolate_GetEnteredOrMicrotaskContext(isolate));
+    return context_manager.enteredRealm(isolate);
 }
 
 /// HTML 8.1.3.3.2: the incumbent realm - the topmost script-having execution
@@ -1585,6 +1605,17 @@ pub fn isScriptFunction(value: JSValue) bool {
     };
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return false;
     return ffi.v8_Value_IsScriptFunction(isolate, handle);
+}
+
+/// Whether `value` is an ordinary object of a script's that is not callable
+/// (engine protocol: isScriptObject).
+pub fn isScriptObject(value: JSValue) bool {
+    const handle: *ffi.Value = switch (value) {
+        .handle => |h| @ptrCast(@alignCast(h.ptr)),
+        else => return false,
+    };
+    const isolate = ffi.v8_Isolate_GetCurrent() orelse return false;
+    return ffi.v8_Value_IsScriptObject(isolate, handle);
 }
 
 // ============================================================================

@@ -43,6 +43,7 @@ const character_data = @import("character_data.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const node_creation = @import("node_creation.zig");
 const refcount = @import("refcount.zig");
+const tree_ordered_map = @import("tree_ordered_map.zig");
 const plain_teardown = @import("plain_teardown.zig");
 const template_contents = @import("template_contents.zig");
 
@@ -114,14 +115,17 @@ pub fn freeAllDescendants(root: *NodeBase, free: *const fn (*runtime.Instance) v
 }
 
 /// A tree that `host`, which has no child left, holds outside its child list - its shadow tree, its template contents - and
-/// that goes with it, while there is anything below its root. Null for nearly every node.
+/// that goes with it, while there is anything below its root. Null for nearly every node. The walk goes into it next, so the
+/// tree scope that it is ends here.
 fn treeInside(host: *NodeBase) ?*NodeBase {
     var roots: [2]?*NodeBase = undefined;
     for (refcount.hostedRoots(host, &roots)) |maybe| {
         const inside = maybe orelse continue;
         if (inside.firstChild() == null) continue;
         const goes = if (host.is_shadow_host) refcount.goesWithItsHost(inside) else template_contents.goesWithItsTemplate(host.instance(), inside.instance());
-        if (goes) return inside;
+        if (!goes) continue;
+        tree_ordered_map.scopeEnds(inside);
+        return inside;
     }
     return null;
 }
@@ -141,6 +145,8 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
     var at = start;
     // The most common tree is one node.
     if (at == root and root.firstChild() == null) at = treeInside(root) orelse return .{ .at = root };
+    // A tree scope that ends with the tree names its elements by their addresses.
+    tree_ordered_map.scopeEnds(root);
     var slice = plain_teardown.Slice.begin(root);
     var freed: usize = 0;
     while (freed < budget) {

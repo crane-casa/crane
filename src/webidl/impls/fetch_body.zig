@@ -116,7 +116,7 @@ fn resolveBlobURL(store: *anyopaque, allocator: std.mem.Allocator, url: []const 
         error.NotFoundError, error.NotReadableError => null,
     };
     errdefer allocator.free(bytes);
-    return .{ .bytes = bytes, .content_type = try allocator.dupe(u8, data.mime_type) };
+    return .{ .bytes = bytes, .content_type = try data.typeBytes(allocator) };
 }
 
 fn retainBlobLazy(ctx: *anyopaque) void {
@@ -187,13 +187,10 @@ pub fn extract(allocator: std.mem.Allocator, object: typedefs.BodyInit, keepaliv
                         errdefer lazy.release();
                         result.body = try fetch.internal.Body.fromLazy(allocator, .{ .blob = blob }, lazy, data.size());
                     }
+                    if (data.getType().len > 0) result.content_type = try data.typeBytes(allocator);
                 } else {
                     result.body = try fetch.internal.Body.fromBytes(allocator, &.{});
                 }
-                var blob_type = interfaces.Blob.get_type(blob) catch return error.OutOfMemory;
-                defer blob_type.deinit(blob.ctx.allocator);
-                const type_bytes = blob_type.asSlice();
-                if (type_bytes.len > 0) result.content_type = try allocator.dupe(u8, type_bytes);
             },
             // BufferSource: source is a copy of the bytes held by object. The
             // binding copied them (convertBodyInit); this is the copy the
@@ -1053,6 +1050,22 @@ const Package = struct {
         };
     }
 };
+
+/// blob()'s step on the body's `bytes`: "return a Blob whose contents are bytes
+/// and whose type attribute is the result of get the MIME type with this", the
+/// type `headers` names, serialized, or the empty string for none.
+///
+/// The type is not lowercased as the File API's constructors do with the one they
+/// are given: a multipart boundary in lower case is another boundary, and a form
+/// kept as a Blob could not be read again. WebKit does this since 2288542e758c
+/// (2026-12-16, bug 335804), whose tests upstream WPT has (43ad44a7c4). Chrome
+/// 159 gives the header itself, lowercased; Firefox 162 the serialized type,
+/// lowercased.
+pub fn blobOfBytes(ctx: runtime.Context, headers: *const fetch.internal.HeaderList, bytes: []const u8) !*runtime.Instance {
+    const mime_type = try fetch.internal.mime.extractMimeTypeText(ctx.allocator, headers);
+    defer ctx.allocator.free(mime_type);
+    return blob_bytes.createWithType(ctx, bytes, mime_type);
+}
 
 /// formData()'s parse of `bytes` by the object's Content-Type:
 /// multipart/form-data with its parsed boundary, or
@@ -2029,10 +2042,7 @@ fn encodeMultipartLazy(allocator: std.mem.Allocator, form: *runtime.Instance, bo
                     try buf.appendSlice(allocator, "blob");
                 }
                 try buf.appendSlice(allocator, "\"\r\nContent-Type: ");
-                var blob_type = interfaces.Blob.get_type(blob) catch return error.OutOfMemory;
-                defer blob_type.deinit(blob.ctx.allocator);
-                const type_bytes = blob_type.asSlice();
-                try buf.appendSlice(allocator, if (type_bytes.len > 0) type_bytes else "application/octet-stream");
+                try appendPartType(allocator, &buf, blob);
                 try buf.appendSlice(allocator, "\r\n\r\n");
                 if (blob_bytes.dataOf(blob)) |data| {
                     if (data.memoryBytes()) |mem| {
@@ -2053,6 +2063,15 @@ fn encodeMultipartLazy(allocator: std.mem.Allocator, form: *runtime.Instance, bo
 
     const data = @import("file").algorithms.processBlobPartsToData(allocator, parts.items, .{ .endings = .transparent }, "") catch return error.OutOfMemory;
     return .{ .source = .{ .ctx = data, .ops = &blob_lazy_ops }, .total_size = data.size() };
+}
+
+/// The Content-Type of a form's part that is `blob`.
+fn appendPartType(allocator: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), blob: *runtime.Instance) Error!void {
+    const data = blob_bytes.dataOf(blob);
+    if (data == null or data.?.getType().len == 0) return out.appendSlice(allocator, "application/octet-stream");
+    const type_bytes = try data.?.typeBytes(allocator);
+    defer allocator.free(type_bytes);
+    try out.appendSlice(allocator, type_bytes);
 }
 
 /// The encoded bytes so far, as a part of their own.
@@ -2101,10 +2120,7 @@ fn encodeMultipart(allocator: std.mem.Allocator, form: *runtime.Instance, bounda
                     try out.appendSlice(allocator, "blob");
                 }
                 try out.appendSlice(allocator, "\"\r\nContent-Type: ");
-                var blob_type = interfaces.Blob.get_type(blob) catch return error.OutOfMemory;
-                defer blob_type.deinit(blob.ctx.allocator);
-                const type_bytes = blob_type.asSlice();
-                try out.appendSlice(allocator, if (type_bytes.len > 0) type_bytes else "application/octet-stream");
+                try appendPartType(allocator, &out, blob);
                 try out.appendSlice(allocator, "\r\n\r\n");
                 if (blob_bytes.dataOf(blob)) |data| {
                     if (data.memoryBytes()) |mem| try out.appendSlice(allocator, mem);

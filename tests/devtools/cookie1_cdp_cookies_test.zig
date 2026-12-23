@@ -475,6 +475,8 @@ const set_cases = [_]SetCase{
     .{ .label = "domain with dot", .params = "\"domain\":\".a.test\"" },
     .{ .label = "domain uppercase", .params = "\"domain\":\"A.Test\"" },
     .{ .label = "domain with dot uppercase", .params = "\"domain\":\".A.Test\"" },
+    .{ .label = "domain an address with dot", .params = "\"domain\":\".127.0.0.1\"" },
+    .{ .label = "domain with a space", .params = "\"domain\":\"a b\"" },
     .{ .label = "domain and path", .params = "\"domain\":\"a.test\",\"path\":\"/p/q\"" },
     .{ .label = "path without slash", .params = "\"domain\":\"a.test\",\"path\":\"p\"" },
     .{ .label = "path empty", .params = "\"domain\":\"a.test\",\"path\":\"\"" },
@@ -612,6 +614,10 @@ const set_expected = [_]Line{
     .{ .crane = "domain with dot: success => n=v d=.a.test p=/ e=-1 sz=2 session pr=Medium sch=NonSecure port=80" },
     .{ .crane = "domain uppercase: success => " ++ plain_cookie },
     .{ .crane = "domain with dot uppercase: success => n=v d=.a.test p=/ e=-1 sz=2 session pr=Medium sch=NonSecure port=80" },
+    .{ .crane = "domain an address with dot: success => n=v d=127.0.0.1 p=/ e=-1 sz=2 session pr=Medium sch=NonSecure port=80" },
+    // No URL has such a host, so no request would ever carry the cookie: the client is told. Chrome 159 stores one for the host
+    // "a%20b", which its own URL parser refuses too (GitHub #234).
+    .{ .crane = "domain with a space: " ++ sanitize, .chrome = "domain with a space: success => n=v d=a%20b p=/ e=-1 sz=2 session pr=Medium sch=NonSecure port=80" },
     .{ .crane = "domain and path: success => n=v d=a.test p=/p/q e=-1 sz=2 session pr=Medium sch=NonSecure port=80" },
     .{ .crane = "path without slash: " ++ sanitize },
     .{ .crane = "path empty: success => " ++ plain_cookie },

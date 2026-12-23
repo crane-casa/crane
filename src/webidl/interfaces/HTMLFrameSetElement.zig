@@ -471,6 +471,8 @@ pub const HTMLFrameSetElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "cols" });
     }
 
+    pub const direct_cols = if (@hasDecl(HTMLFrameSetElementImpl, "direct_cols")) HTMLFrameSetElementImpl.direct_cols else if (@hasDecl(HTMLFrameSetElementImpl, "get_cols")) {} else reflection.Direct(runtime.DOMString, .{ .name = "cols" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_cols(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -486,6 +488,8 @@ pub const HTMLFrameSetElement = struct {
         if (comptime @hasDecl(HTMLFrameSetElementImpl, "get_rows")) return try HTMLFrameSetElementImpl.get_rows(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "rows" });
     }
+
+    pub const direct_rows = if (@hasDecl(HTMLFrameSetElementImpl, "direct_rows")) HTMLFrameSetElementImpl.direct_rows else if (@hasDecl(HTMLFrameSetElementImpl, "get_rows")) {} else reflection.Direct(runtime.DOMString, .{ .name = "rows" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_rows(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -559,6 +563,11 @@ pub const HTMLFrameSetElement = struct {
 
     pub const get_onportalactivate = mixins.WindowEventHandlers.get_onportalactivate;
     pub const set_onportalactivate = mixins.WindowEventHandlers.set_onportalactivate;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_cols = reflection.directSetter(runtime.DOMString, .{ .name = "cols" }, @hasDecl(HTMLFrameSetElementImpl, "set_cols"));
+    pub const direct_set_rows = reflection.directSetter(runtime.DOMString, .{ .name = "rows" }, @hasDecl(HTMLFrameSetElementImpl, "set_rows"));
 
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onafterprint", "set_onbeforeprint", "set_onbeforeunload", "set_onhashchange", "set_onlanguagechange", "set_onmessage", "set_onmessageerror", "set_onoffline", "set_ononline", "set_onpagehide", "set_onpagereveal", "set_onpageshow", "set_onpageswap", "set_onpopstate", "set_onrejectionhandled", "set_onstorage", "set_onunhandledrejection", "set_onunload", "set_ongamepadconnected", "set_ongamepaddisconnected", "set_onportalactivate" };

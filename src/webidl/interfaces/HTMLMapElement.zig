@@ -391,6 +391,8 @@ pub const HTMLMapElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLMapElementImpl, "direct_name")) HTMLMapElementImpl.direct_name else if (@hasDecl(HTMLMapElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -418,6 +420,10 @@ pub const HTMLMapElement = struct {
         state.own.cached_areas_generation = runtime.SlabAllocator.generationOf(value);
         return value;
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLMapElementImpl, "set_name"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

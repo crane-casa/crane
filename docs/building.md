@@ -101,6 +101,7 @@ A dynamically linked `crane` loads those libraries from the V8 directory it was 
 ```bash
 zig build crane -j2                  # the CLI at -Doptimize (zig-out/bin/crane)
 zig build crane-release -j2          # the release CLI: ReleaseSafe, debug information kept (and crane.dSYM on macOS)
+zig build crane-release -j2 -Dcounting-console  # zig-out/counting/crane, to count a change of your own with: never a release (docs/performance.md, "Counting a change of your own")
 zig build check-release-linkage -j2  # the release CLI loads only the system's libraries (with -Dtarget=<arch>-linux-gnu.2.31: and needs no newer glibc)
 zig build crane-lib-release -j2      # libcrane.a + include/crane.h
 zig build crane-webdriver -j2        # the WebDriver browser (zig-out/bin/crane-webdriver)

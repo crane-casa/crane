@@ -15,11 +15,13 @@
 //! Spec: https://dom.spec.whatwg.org/#concept-document
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 const runtime = @import("runtime");
 const enums = @import("enums");
 const fetch = @import("fetch");
 const html_core = @import("html_core");
+const node_base = @import("node_base.zig");
 const same_object = @import("same_object.zig");
 const KeptChild = same_object.KeptChild;
 const OriginRecord = @import("origin_record.zig").OriginRecord;
@@ -39,6 +41,16 @@ const DocumentRareData = @import("document_rare_data.zig").DocumentRareData;
 /// itself (core/dom/document.h), as WebKit (dom/Document.h) and Gecko
 /// (dom/base/Document.h) do.
 pub const Registry = runtime.OwnState(@import("interfaces").Document.State, InternalState);
+
+/// The state of the Document whose NodeBase is `base`, or null once it is gone: found from the node, for a reader that has the
+/// node and knows it is a document's. A State block starts with its Document's State at the same byte as every level's
+/// (dom.node_base.ofState), so nothing is asked of the instance.
+pub inline fn ofBase(base: *const node_base.NodeBase) ?*InternalState {
+    const state: *const @import("interfaces").Document.State = @ptrFromInt(@intFromPtr(base) - node_base.offset_in_state);
+    const internal: ?*InternalState = @constCast(Registry.ofState(state));
+    if (builtin.mode == .debug) invariant.assert(base.node_type == node_base.NodeBase.DOCUMENT_NODE and internal == Registry.get(base.instance()), @src());
+    return internal;
+}
 
 /// The Documents that have a module loader (`InternalState.module_loader`),
 /// by address, in their Browser's side table, each with its own state

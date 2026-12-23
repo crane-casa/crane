@@ -1778,7 +1778,8 @@ pub fn call_dispatchEvent(instance: *runtime.Instance, event: *runtime.Instance)
 /// Whether the script that calls dispatchEvent(`event`) keeps the event's
 /// main-world wrapper until the call returns: it passed that wrapper, and an
 /// argument stays in the calling frame (dom.event_dispatch.ActiveDispatch.
-/// event_kept). Not an event with no wrapper, which no script passed: native
+/// event_kept) - and so does the receiver, the target's main-world wrapper
+/// (`callListener`). Not an event with no wrapper, which no script passed: native
 /// code dispatches one through this operation (HTMLElement's synthetic
 /// click). Nor an isolated world's script's, which passed its own world's.
 /// Asked before the dispatch's first listener, while the calling script's
@@ -1975,6 +1976,37 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
     // (step 1 of dispatchEvent) nor reinitialize it (initEvent's step 1).
     const path = dispatch_path.constItems();
 
+    // Not a DOM step: the items whose visit does nothing are passed by (lane
+    // evt657 round 12, GitHub #657). An item whose target has no event
+    // listener list (`hasNoList`) has nothing to run in either pass, and what
+    // invoke's steps 1 to 5 set there only a listener reads: the next visit
+    // sets it again, and after the passes the event is left with the last
+    // one's. Most of a path is such targets, and a visit took 150
+    // instructions. A target is asked at its turn, so a listener that an
+    // earlier item's callback added is heard. Every item is visited while an
+    // element type has a step of its own for the event, and for a TouchEvent,
+    // whose touch target list each visit sets - and for a target that is no
+    // node, whose path is itself: asking it first would be one more question.
+    //
+    // The three browsers do the same: Blink's Node::HandleLocalEvents
+    // (core/dom/node.cc) and WebKit's EventContext::handleLocalEvents
+    // (Source/WebCore/dom/EventContext.cpp) return for a node with no event
+    // target data, once the event's targets are set. Gecko notes at each
+    // item, as it builds the chain, whether its target may have a listener
+    // manager, and asks one that had none again only when some manager was
+    // made since, which a count of them all says (ELMCreationDetector,
+    // dom/events/EventDispatcher.cpp); a node here answers from two words of
+    // its own, as fast as a note would.
+    const visits_all = local_step != null or dispatch_path.touch_count != 0 or (path.len != 0 and path[0].invocation_node == null);
+
+    // Whether anything of this dispatch can let a node of the path go: only
+    // then does the path hold them (refcount step 5g), until step 9 empties
+    // it. The capturing pass begins at the last item with a list, whatever
+    // step 6.12 does: it runs no script.
+    var i = if (visits_all) path.len else endOfHeard(path, path.len);
+    const heard = i != 0;
+    if (heard or activation_target != null) dispatch_path.hold();
+
     // Step 6.12: legacy-pre-activation behaviour.
     if (activation_target) |at| {
         if (at.behavior.legacy_pre_activation) |pre| pre(at.target);
@@ -1982,32 +2014,45 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
 
     // Step 6.13: for each item of event's path, IN REVERSE ORDER, invoke with
     // "capturing".
-    var i = path.len;
     while (i > 0) {
         i -= 1;
+        const item = &path[i];
         // Steps 6.13.1-6.13.2.
-        state.phase = if (path[i].has_shadow_adjusted_target)
+        state.phase = if (item.has_shadow_adjusted_target)
             event_dispatch.Phase.at_target
         else
             event_dispatch.Phase.capturing;
         // Step 6.13.3.
-        invoke(active, &path[i], event, state, .capturing, did_throw, type_key, local_step);
+        invoke(active, item, event, state, .capturing, did_throw, type_key, local_step);
+        if (!visits_all) i = endOfHeard(path, i);
     }
 
-    // Step 6.14: for each item of event's path, in order, invoke with "bubbling".
-    for (path) |*item| {
+    // Step 6.14: for each item of event's path, in order, invoke with
+    // "bubbling" - for an event that does not bubble (step 6.14.2.1) those
+    // with a shadow-adjusted target alone, so none past the last of them.
+    const visited = path[0..if (bubbles) path.len else @min(path.len, built.last_target_index + 1)];
+    if (heard) for (visited) |*item| {
         if (item.has_shadow_adjusted_target) {
             // Step 6.14.1 - a target is AT_TARGET in both passes, which is
             // how its capturing listeners run before its bubbling ones.
+            if (!visits_all and hasNoList(item)) continue;
             state.phase = event_dispatch.Phase.at_target;
         } else {
             // Step 6.14.2.1
             if (!bubbles) continue;
+            if (!visits_all and hasNoList(item)) continue;
             // Step 6.14.2.2
             state.phase = event_dispatch.Phase.bubbling;
         }
         // Step 6.14.3
         invoke(active, item, event, state, .bubbling, did_throw, type_key, local_step);
+    };
+    // Invoke's steps 1 to 4 at the last item the passes come to: what the
+    // event ends with, whether that item was visited or passed by.
+    if (visited.len != 0) {
+        const last = &visited[visited.len - 1];
+        state.target = last.target;
+        state.related_target = last.related_target;
     }
 
     // Steps 7-11: eventPhase NONE, currentTarget null, the path empty, the
@@ -2023,7 +2068,7 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
     // flag is set").
     if (activation_target) |at| {
         if (!state.canceled_flag) {
-            at.behavior.run(at.target, event);
+            at.behavior.run(at.target, event, target);
         } else if (at.behavior.legacy_canceled_activation) |canceled| {
             canceled(at.target);
         }
@@ -2031,6 +2076,27 @@ fn dispatchOnPath(active: *ActiveDispatch, target: *runtime.Instance, event: *ru
 
     // Step 13: return false if event's canceled flag is set; otherwise true.
     return !state.canceled_flag;
+}
+
+/// How many of the first `end` items of `path` are left when the last ones,
+/// whose targets have no event listener list, are taken off: the capturing
+/// pass goes on at the last of them.
+inline fn endOfHeard(path: []const dom_module.event_dispatch.PathItem, end: usize) usize {
+    var i = end;
+    while (i > 0 and hasNoList(&path[i - 1])) i -= 1;
+    return i;
+}
+
+/// Whether `item`'s invocation target has no event listener list now, so that
+/// a visit would find nothing to call: for a node two loads and two compares.
+/// A list whose last listener was removed is still one, and is visited.
+inline fn hasNoList(item: *const dom_module.event_dispatch.PathItem) bool {
+    const node = item.invocation_node orelse {
+        const listeners = listenersOf(item.invocation_target) orelse return true;
+        return listeners.len() == 0;
+    };
+    // A node torn down since the path was built has none (`Listeners.current`).
+    return !node.stands() or !node.hasEventListenerBlock();
 }
 
 /// DOM §2.9 - invoke
@@ -2075,11 +2141,11 @@ fn invoke(active: *ActiveDispatch, item: *const dom_module.event_dispatch.PathIt
         }
     }
 
-    // Not a DOM step: a target with no listener runs nothing at this item
-    // (lane evt657 round 3, GitHub #657: about 150 instructions a visit, and
-    // most of a path is such targets), and neither does one whose listeners
-    // this event does not call in this pass - of another type, or of the
-    // other pass. Inner invoke would call nothing; the currentTarget step 7
+    // Not a DOM step: a target with no listener - visited for its local step
+    // or a touch event, else `dispatchOnPath` passed it by - runs nothing at
+    // this item, and neither does one whose listeners this event does not
+    // call in this pass - of another type, or of the other pass (lane evt657
+    // round 3, GitHub #657). Inner invoke would call nothing; the currentTarget step 7
     // sets is read only by script this item runs - the next item's step 7
     // sets it again before any of its listeners, and the end of dispatch
     // clears it. So the visit ends here, after steps 1-6 and the local step,
@@ -2396,9 +2462,12 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
     // The dispatch keeps its path's nodes with their wrappers through
     // every collection (dom.event_dispatch.ActiveDispatch), and a
     // Window's wrapper is its realm's global object: nothing more to keep
-    // for the walk.
-    const this_rooted = node != null or windowOfRealm(realm) == current_target;
+    // for the walk. Any other target of script's own dispatch is that call's
+    // receiver, which the engine keeps in the calling frame as it keeps the
+    // event (`callerKeepsEvent`): the path's first item, not the transaction
+    // and the database behind an IndexedDB request.
     const arguments_rooted = active.event_kept == .yes;
+    const this_rooted = node != null or (arguments_rooted and item == &active.path.constItems()[0]) or windowOfRealm(realm) == current_target;
     if (is_handler) return processEventHandler(current_target, event, &.{
         .function = .{ .value = object },
         .context = listener.context,
@@ -2416,6 +2485,7 @@ fn callListener(active: *const ActiveDispatch, item: *const dom_module.event_dis
         .realm = found_realm.realm,
         .timing_recorded = timing_recorded,
         .script_function = found_realm.script_function,
+        .script_object = found_realm.script_object,
         .this_rooted = this_rooted,
         .arguments_rooted = arguments_rooted,
     };
@@ -2661,9 +2731,9 @@ fn windowOfRealm(realm: runtime.Context) ?*runtime.Instance {
 
 /// The realm of `listener`'s callback object (its function realm), or null
 /// where the engine cannot name it - the caller falls back to the callback
-/// context. A script function's of the callback context's realm is asked
-/// once, before the listener's first call, and is `Listener.context` from
-/// then on (`ScriptCallback`): its realm and its code cannot change. `value`
+/// context. That of a script's function or object, made in the callback
+/// context's realm, is asked once, before the listener's first call, and is
+/// `Listener.context` from then on (`ScriptCallback`): it cannot change. `value`
 /// is that object. `place` is where the walk of `listeners` read `listener`,
 /// with nothing run since; null for a listener that is in no list any more.
 fn listenerRealm(listener: Listener, value: runtime.JSValue, place: ?listener_list.Cursor, listeners: Listeners) ListenerRealm {
@@ -2677,22 +2747,34 @@ fn listenerRealm(listener: Listener, value: runtime.JSValue, place: ?listener_li
             return .{ .realm = context, .script_function = true };
         }
     }
+    if (listener.bits.script == .object_of_context) {
+        // So does an object, by its map.
+        const context = listener.context.?;
+        if (context.hasEngine()) {
+            if (comptime builtin.mode == .debug) invariant.assert(engine.functionRealm(value) == context and engine.isScriptObject(value), @src());
+            return .{ .realm = context, .script_object = true };
+        }
+    }
     dom_module.event_listener_list.DispatchCounts.countIn(listener.context, .listener_realm_lookups);
     const found = engine.functionRealm(value);
     if (listener.bits.script == .unknown) if (place) |at| {
-        const of_context = found != null and found == listener.context and engine.isScriptFunction(value);
-        listeners.current().setScriptCallback(at, listener.bits.id, if (of_context) .of_context else .other);
-        return .{ .realm = found, .script_function = of_context };
+        const kind: listener_list.ScriptCallback = if (found == null or found != listener.context)
+            .other
+        else if (engine.isScriptFunction(value)) .of_context else if (engine.isScriptObject(value)) .object_of_context else .other;
+        listeners.current().setScriptCallback(at, listener.bits.id, kind);
+        return .{ .realm = found, .script_function = kind == .of_context, .script_object = kind == .object_of_context };
     };
     return .{ .realm = found };
 }
 
 /// What is known of a listener's callback object before its call: its
 /// function realm, null where the engine cannot name it, and whether it is a
-/// script function of that realm (`ScriptCallback.of_context`).
+/// script function of that realm (`ScriptCallback.of_context`) or an ordinary
+/// object of it (`.object_of_context`).
 const ListenerRealm = struct {
     realm: ?runtime.Context,
     script_function: bool = false,
+    script_object: bool = false,
 };
 
 /// What DOM inner invoke steps 2.6-2.8 ask of a global, targetGlobal or

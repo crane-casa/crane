@@ -1807,6 +1807,7 @@ fn generateInterfaceFile(
     // impl_name needed for State generation and delegate functions
     const impl_name = try std.fmt.allocPrint(allocator, "{s}Impl", .{interface.name});
     defer allocator.free(impl_name);
+    try writer.writeDirectConstructor(w, impl_name, interface.name, own_constructors.items, &@import("direct_members.zig").constructors);
 
     // Generate State struct from OWN attributes only (preserving WebIDL casing and types)
     // State includes only this interface's own attributes
@@ -3462,7 +3463,8 @@ fn writeCallbackInterfaceInvokers(
         defer allocator.free(ret_opts);
 
         try w.print("\n    /// WebIDL 3.11 \"call a user object's operation\" for `{s}`.\n", .{op_name});
-        try w.print("    pub fn invoke_{s}(\n", .{op_name});
+        // In line in its caller, as all of a listener's call is (the engine adapter says why).
+        try w.print("    pub inline fn invoke_{s}(\n", .{op_name});
         try w.writeAll("        realm: engine.Context,\n");
         try w.writeAll("        callback: *const engine.CallbackInterface,\n");
         try w.writeAll("        this_arg: engine.CallbackThis,\n");
@@ -3597,7 +3599,7 @@ pub fn generateCallback(
         // invoker name).
         try w.print(
             \\/// WebIDL 3.12 "invoke a callback function" for a Promise-returning callback (WebIDL 3.2.24).
-            \\pub fn invoke(
+            \\pub inline fn invoke(
             \\    realm: engine.Context,
             \\    callback: *const engine.CallbackFunction,
             \\    this_arg: engine.CallbackThis,
@@ -3630,7 +3632,7 @@ pub fn generateCallback(
     } else {
         try w.writeAll(
             \\/// WebIDL 3.12 "invoke a callback function" with typed arguments and return conversion.
-            \\pub fn invoke(
+            \\pub inline fn invoke(
             \\    realm: engine.Context,
             \\    callback: *const engine.CallbackFunction,
             \\    this_arg: engine.CallbackThis,

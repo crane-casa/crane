@@ -25,7 +25,6 @@ const interfaces = @import("interfaces");
 const typedefs = @import("typedefs");
 const dictionaries = @import("dictionaries");
 const webidl = @import("webidl");
-const css = @import("css");
 const dom = @import("dom");
 const MediaQueryList = interfaces.MediaQueryList;
 
@@ -42,16 +41,14 @@ pub const ImplError = error{
 pub const construction_args = .{ "media_document", "media_query" };
 
 pub const InternalState = struct {
-    allocator: std.mem.Allocator,
     /// The associated document: a raw back link (the document's engine
     /// lists this object by `link`, not the other way), with its generation.
     document: *runtime.Instance,
     document_generation: u64,
     link: dom.style.engine.MediaQueryLists.Link = .{},
-    /// The associated media query list.
-    list: css.media_queries.MediaQueryList,
-    /// The associated media: the list, serialized. Owned.
-    media: []u8,
+    /// The associated media query list and the associated media, the list serialized: what the text was parsed to, which lists of
+    /// one text share. OWNED: one count on it.
+    parsed: *dom.style.media_texts.Parsed,
     /// The matches state the last report saw (initially the state at
     /// creation).
     reported_matches: bool,
@@ -79,25 +76,19 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     _ = StateType;
     const document: *runtime.Instance = args.media_document;
     const query: []const u8 = args.media_query;
-    var list = try css.media_queries.MediaQueryList.parse(allocator, query);
-    errdefer list.deinit();
-    var text: std.Io.Writer.Allocating = .init(allocator);
-    defer text.deinit();
-    list.serialize(&text.writer) catch return error.OutOfMemory;
-    const media = try text.toOwnedSlice();
-    errdefer allocator.free(media);
+    const engine = dom.style.engine.engineOf(document);
+    const parsed = if (engine) |of| try of.parsedMediaText(allocator, query) else try dom.style.media_texts.Parsed.make(allocator, query);
+    errdefer parsed.release();
     const internal = try runtime.arenaOf(instance).create(InternalState);
     internal.* = .{
-        .allocator = allocator,
         .document = document,
         .document_generation = runtime.SlabAllocator.generationOf(document),
-        .list = list,
-        .media = media,
+        .parsed = parsed,
         .reported_matches = false,
     };
     internal.reported_matches = evaluate(internal);
     instance.getState(State).own._internal = internal;
-    if (dom.style.engine.engineOf(document)) |engine| engine.addMediaQueryList(instance, &internal.link) catch |err| {
+    if (engine) |of| of.addMediaQueryList(instance, &internal.link) catch |err| {
         // The list still answers `matches`; it reports no change.
         log.warn("MediaQueryList not registered for change events: {}", .{err});
     };
@@ -109,8 +100,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     if (internal.liveDocument()) |document| {
         if (dom.style.engine.engineOf(document)) |engine| engine.removeMediaQueryList(&internal.link);
     }
-    internal.list.deinit();
-    internal.allocator.free(internal.media);
+    internal.parsed.release();
     runtime.arenaOf(instance).destroy(InternalState, internal);
     state.own._internal = null;
 }
@@ -120,7 +110,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
 fn evaluate(internal: *const InternalState) bool {
     const document = internal.liveDocument() orelse return false;
     const values = dom.style.hooks.mediaValues(document);
-    return internal.list.matches(&values);
+    return internal.parsed.list.matches(&values);
 }
 
 /// CSSOM View 4.2 "evaluate media queries and report changes", step 1.1,
@@ -137,7 +127,7 @@ fn reportChange(instance: *runtime.Instance) void {
     const event = interfaces.MediaQueryListEvent.call_constructor(
         instance.ctx,
         runtime.DOMString.initInterned("change"),
-        webidl.Opt(dictionaries.MediaQueryListEventInit).passed(.{ .base = .{}, .media = runtime.DOMString.initInterned(internal.media), .matches = now }),
+        webidl.Opt(dictionaries.MediaQueryListEventInit).passed(.{ .base = .{}, .media = runtime.DOMString.initInterned(internal.parsed.media), .matches = now }),
     ) catch |err| {
         log.warn("MediaQueryList change event not made: {}", .{err});
         return;
@@ -147,11 +137,21 @@ fn reportChange(instance: *runtime.Instance) void {
     event.releaseIfUnwrapped(generation);
 }
 
+/// `list.matches` and `list.media`, the binding's direct members (codegen direct_members.zig): evaluating the list reads the
+/// document's media environment and runs nothing.
+pub fn direct_matches(state: *const State) error{AskGeneric}!bool {
+    return evaluate(state.own._internal orelse return error.AskGeneric);
+}
+
+pub fn direct_media(state: *const State) error{AskGeneric}![]const u8 {
+    return (state.own._internal orelse return error.AskGeneric).parsed.media;
+}
+
 /// Getter for media: the associated media.
 pub fn get_media(instance: *runtime.Instance) anyerror!typedefs.CSSOMString {
     const internal = getInternal(instance) orelse return runtime.DOMString.initEmpty();
     // The list outlives the call.
-    return runtime.DOMString.initInterned(internal.media);
+    return runtime.DOMString.initInterned(internal.parsed.media);
 }
 
 /// Getter for matches: the associated matches state.

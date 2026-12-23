@@ -527,7 +527,7 @@ test "wrappers a collection of V8's own found dead are released at the next bind
         // point - of a member with a DOM algorithm, which nodeType and the
         // other direct members have not. No platform task has run since the
         // collection and no other collection has begun.
-        try page.run("d.isEqualNode(null);");
+        try page.run("d.normalize();");
         // The released references made the dropped elements garbage: queued,
         // each with its text (a lone node would be freed there and then).
         try testing.expect(queue.queued_total > queued);

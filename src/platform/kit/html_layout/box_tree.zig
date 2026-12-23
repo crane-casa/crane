@@ -838,6 +838,98 @@ pub const StyleStore = struct {
 /// Debug one.
 pub const max_depth = 1024;
 
+/// The styles a pass has read, for the pass alone (GitHub #847), one reference
+/// each.
+pub const ReadStyles = struct {
+    /// By the source's number of each (LayoutSource.styleNumber), less one: the
+    /// second element of a kind takes the style that the first one's was kept
+    /// as, with no copy of its values, no hash and no comparison.
+    numbered: std.ArrayList(?*const LayoutStyle) = .empty,
+    /// By node: the style of one whose box is another one now (incremental.zig
+    /// `check`), until its level is generated.
+    // tombstones: short-lived - one pass's, in its scratch arena.
+    waiting: std.AutoHashMapUnmanaged(u64, *const LayoutStyle) = .empty,
+    /// Read in full all the same, and compared: a wrong number is a box with
+    /// another's style (`Layout.verify_incremental`).
+    verify: bool = false,
+
+    /// Gives every reference back, as the pass ends.
+    pub fn deinit(self: *ReadStyles, tree: *Tree, allocator: Allocator) void {
+        for (self.numbered.items) |kept| if (kept) |style| tree.styles.release(allocator, style);
+        var it = self.waiting.valueIterator();
+        while (it.next()) |style| tree.styles.release(allocator, style.*);
+        self.* = .{};
+    }
+
+    fn of(self: *const ReadStyles, number: u32) ?*const LayoutStyle {
+        return if (number <= self.numbered.items.len) self.numbered.items[number - 1] else null;
+    }
+
+    fn put(self: *ReadStyles, scratch: Allocator, number: u32, style: *const LayoutStyle) Allocator.Error!void {
+        // One whose style could not be read left its place empty.
+        if (number > self.numbered.items.len) try self.numbered.appendNTimes(scratch, null, number - self.numbered.items.len);
+        self.numbered.items[number - 1] = style;
+    }
+};
+
+/// The element boxes of a level that is generated again (incremental.zig
+/// `regenerateLevel`), offered to the builder: each is linked as it is where
+/// its node is met (`Builder.boxOf`).
+///
+/// They stand in the order the source lists their nodes in, but for the ones
+/// that moved. So the box after the one linked last is looked at first, then
+/// the first one not linked yet, and only a node that is neither, and has a
+/// box somewhere, is looked for by its id: a level with one child changed is
+/// linked again with no look-up a child (GitHub #847).
+pub const Offered = struct {
+    /// The box whose level it is.
+    level: Index,
+    entries: std.ArrayList(Entry) = .empty,
+    /// The entry after the one linked last, and the first one not linked.
+    after: usize = 0,
+    first: usize = 0,
+    /// The entries by their nodes, once one was not the next.
+    // tombstones: none - nothing is removed.
+    by_node: std.AutoHashMapUnmanaged(u64, u32) = .empty,
+    /// The boxes made new in the level itself.
+    made: std.ArrayList(Index) = .empty,
+
+    pub const Entry = struct {
+        node: u64,
+        box: Index,
+        /// Its parent in the level as it was: `level`, or an anonymous box.
+        parent: Index,
+        linked: bool = false,
+    };
+
+    /// Where `node`'s box stands in `entries`; null when it has none there, or
+    /// one that is linked already.
+    fn find(self: *Offered, scratch: Allocator, tree: *const Tree, node: LayoutNode) Allocator.Error!?usize {
+        const entries = self.entries.items;
+        while (self.first < entries.len and entries[self.first].linked) self.first += 1;
+        const at = if (self.after < entries.len and entries[self.after].node == node.id)
+            self.after
+        else if (self.first < entries.len and entries[self.first].node == node.id)
+            self.first
+        else found: {
+            if (tree.of(node) == null) return null;
+            if (self.by_node.count() == 0) {
+                try self.by_node.ensureTotalCapacity(scratch, @intCast(entries.len));
+                for (entries, 0..) |entry, i| self.by_node.putAssumeCapacity(entry.node, @intCast(i));
+            }
+            break :found self.by_node.get(node.id) orelse return null;
+        };
+        return if (entries[at].linked) null else at;
+    }
+
+    /// The box at `at`, taken to be linked.
+    fn take(self: *Offered, at: usize) Index {
+        self.entries.items[at].linked = true;
+        self.after = at + 1;
+        return self.entries.items[at].box;
+    }
+};
+
 /// Generates boxes for `tree` from `reader`: a whole document (`build`), or
 /// the boxes of one level again (`regenerate`, incremental.zig).
 pub const Builder = struct {
@@ -847,11 +939,14 @@ pub const Builder = struct {
     tree: *Tree,
     quirks: platform.QuirksMode = .no_quirks,
     /// While a level is generated again: the element boxes of that level
-    /// that may be linked into the new one instead of generated again, by
-    /// node id (in the reader's scratch). A linked one leaves the map.
-    // tombstones: short-lived - one regeneration's, in a scratch arena
-    // reset after the pass.
-    reusable: ?*std.AutoHashMapUnmanaged(u64, Index) = null,
+    /// that may be linked into the new one instead of generated again (in the
+    /// reader's scratch).
+    offered: ?*Offered = null,
+    /// The styles the pass has read; null: each is read in full.
+    read: ?*ReadStyles = null,
+    /// Takes each node whose style is read for a level: a report of its style
+    /// has nothing more to say in the pass (incremental.zig `Pass.checked`).
+    seen: ?*std.AutoHashMapUnmanaged(u64, void) = null,
     /// How many boxes of nodes the boxes made now are in (`max_depth`), and
     /// how many those of the level that is generated again are.
     depth: u32 = 0,
@@ -866,9 +961,35 @@ pub const Builder = struct {
     /// `node`'s computed style, shared with every box whose values are the
     /// same, one reference the caller owns; null when it has none.
     pub fn styleOf(self: *Builder, node: LayoutNode) Allocator.Error!?*const LayoutStyle {
+        const read = self.read orelse return self.readStyle(node);
+        if (read.waiting.count() != 0) if (read.waiting.fetchRemove(node.id)) |kept| return kept.value;
+        const told = self.reader.styleNumber(node);
+        if (told == 0) return self.readStyle(node);
+        if (read.of(told)) |kept| {
+            if (read.verify) self.checkNumber(node, kept);
+            self.tree.styles.retain(kept);
+            return kept;
+        }
+        const style = (try self.readStyle(node)) orelse return null;
+        errdefer self.tree.styles.release(self.allocator, style);
+        try read.put(self.reader.scratch, told, style);
+        self.tree.styles.retain(style);
+        return style;
+    }
+
+    /// `node`'s style read value by value, and the kept one equal to it.
+    fn readStyle(self: *Builder, node: LayoutNode) Allocator.Error!?*const LayoutStyle {
         var computed: LayoutStyle = undefined;
         if (!self.reader.style(node, &computed)) return null;
         return try self.tree.styles.intern(self.allocator, &computed);
+    }
+
+    /// Whether `node` has the values of `kept`, the style its number says.
+    noinline fn checkNumber(self: *Builder, node: LayoutNode, kept: *const LayoutStyle) void {
+        var computed: LayoutStyle = undefined;
+        // None where the read ran out of memory: nothing to compare.
+        if (!self.reader.style(node, &computed)) return;
+        if (!style_mod.sameStyle(kept, &computed)) std.debug.panic("html_layout: two nodes with one style number have two styles", .{});
     }
 
     /// The root element's style: its display blockified (Display 4 2.7),
@@ -1104,11 +1225,16 @@ pub const Builder = struct {
                 }
                 // An element box of the level being generated again, whose
                 // own subtree is current: linked as it is (incremental.zig).
-                if (kind == .element) if (self.reusable) |reusable| if (self.takeReusable(reusable, child)) |kept| {
+                if (kind == .element) if (self.offered) |offered| if (try self.takeOffered(offered, child)) |kept| {
                     self.tree.link(parent, kept);
                     return null;
                 };
-                const style = (try self.styleOf(child)) orelse {
+                const read = try self.styleOf(child);
+                if (self.seen) |seen| {
+                    errdefer if (read) |style| self.tree.styles.release(self.allocator, style);
+                    try seen.put(self.reader.scratch, child.id, {});
+                }
+                const style = read orelse {
                     self.noBox(child);
                     return null;
                 };
@@ -1137,24 +1263,23 @@ pub const Builder = struct {
                     self.noBox(child);
                     return null;
                 }
-                _ = try self.element(parent, child, kind, style);
+                const made = try self.element(parent, child, kind, style);
+                if (self.offered) |offered| if (parent == offered.level) try offered.made.append(self.reader.scratch, made);
             },
             .document, .none => {},
         }
         return null;
     }
 
-    /// `child`'s box in the level that is generated again, taken out of
-    /// `reusable` to be linked as it is; null when it has none there, or none
-    /// that would be the same made here.
-    fn takeReusable(self: *Builder, reusable: *std.AutoHashMapUnmanaged(u64, Index), child: LayoutNode) ?Index {
-        if (self.depth == self.level_depth) return if (reusable.fetchRemove(child.id)) |kept| kept.value else null;
+    /// `child`'s box in the level that is generated again, to be linked as it
+    /// is; null when it has none there, or none that would be the same made
+    /// here.
+    fn takeOffered(self: *Builder, offered: *Offered, child: LayoutNode) Allocator.Error!?Index {
+        const at = (try offered.find(self.reader.scratch, self.tree, child)) orelse return null;
         // Deeper in the tree than it was: an element around it that had
         // display: contents makes a box now.
-        const kept = reusable.get(child.id) orelse return null;
-        if (!self.standsHere(kept)) return null;
-        _ = reusable.remove(child.id);
-        return kept;
+        if (self.depth != self.level_depth and !self.standsHere(offered.entries.items[at].box)) return null;
+        return offered.take(at);
     }
 
     /// Whether the boxes of `kept`, made at the level's own depth, are what

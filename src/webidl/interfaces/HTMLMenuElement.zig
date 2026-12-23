@@ -379,6 +379,8 @@ pub const HTMLMenuElement = struct {
         return try reflection.get(bool, instance, .{ .name = "compact" });
     }
 
+    pub const direct_compact = if (@hasDecl(HTMLMenuElementImpl, "direct_compact")) HTMLMenuElementImpl.direct_compact else if (@hasDecl(HTMLMenuElementImpl, "get_compact")) {} else reflection.Direct(bool, .{ .name = "compact" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_compact(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -388,6 +390,10 @@ pub const HTMLMenuElement = struct {
         if (comptime @hasDecl(HTMLMenuElementImpl, "set_compact")) return try HTMLMenuElementImpl.set_compact(instance, value);
         try reflection.set(bool, instance, .{ .name = "compact" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_compact = reflection.directSetter(bool, .{ .name = "compact" }, @hasDecl(HTMLMenuElementImpl, "set_compact"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

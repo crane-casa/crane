@@ -2209,7 +2209,27 @@ pub fn timeOriginTimestamp(realm: runtime.Context) ?f64 {
 }
 
 /// The current relative timestamp of `realm`'s global, or null.
-pub fn now(realm: runtime.Context) ?f64 {
+///
+/// The first call names what answers it on the realm (Performance's
+/// `nowOfRealm`): the later ones ask that.
+pub inline fn now(realm: runtime.Context) ?f64 {
+    if (realm.relative_clock) |own| return own.now(own.origin);
+    return firstNow(realm);
+}
+
+/// A moment of a realm's clock as an event keeps it: the nanoseconds since its
+/// global's time origin, not coarsened, and which grid it is coarsened to when
+/// script asks (hr_time.time_origin.relativeMilliseconds).
+pub const Moment = struct { since_origin: i64, isolated: bool };
+
+/// `now`, not yet coarsened nor in milliseconds. Null without a Performance.
+pub inline fn momentNow(realm: runtime.Context) ?Moment {
+    if (realm.relative_clock == null) _ = firstNow(realm);
+    const own = realm.relative_clock orelse return null;
+    return .{ .since_origin = own.since_origin(own.origin), .isolated = own.isolated };
+}
+
+noinline fn firstNow(realm: runtime.Context) ?f64 {
     const impl = hooks.read().performances orelse return null;
     return impl.now(realm);
 }

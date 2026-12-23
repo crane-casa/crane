@@ -37,6 +37,9 @@ struct crane_c_test {
     size_t server_count;
     char *dirs[MAX_OWNED];
     size_t dir_count;
+    /* Both ends of the connection whose one end's port is refused. */
+    int refusing[2 * MAX_OWNED];
+    size_t refusing_count;
 };
 
 static void end_server(crane_c_server *server);
@@ -67,6 +70,7 @@ int crane_c_run(crane_c_case_fn fn, char *why, size_t why_len, bool start_proces
         remove_tree(t.dirs[i]);
         free(t.dirs[i]);
     }
+    for (size_t i = 0; i < t.refusing_count; i++) close(t.refusing[i]);
     return result;
 }
 
@@ -695,11 +699,32 @@ bool crane_c_server_request(crane_c_server *server, size_t index, char *line, si
     return found;
 }
 
-uint16_t crane_c_closed_port(void) {
+uint16_t crane_c_refusing_port(crane_c_test *t) {
+    if (t->refusing_count + 2 > 2 * MAX_OWNED) return 0;
     uint16_t port = 0;
-    int fd = loopback_listener(&port);
-    if (fd < 0) return 0;
-    close(fd);
+    int listener = loopback_listener(&port);
+    if (listener < 0) return 0;
+    struct sockaddr_in addr;
+    socklen_t len = sizeof addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(port);
+    port = 0;
+    int end = socket(AF_INET, SOCK_STREAM, 0);
+    if (end >= 0 && connect(end, (struct sockaddr *)&addr, sizeof addr) == 0) {
+        int peer = accept(listener, NULL, NULL);
+        if (peer >= 0 && getsockname(end, (struct sockaddr *)&addr, &len) == 0) port = ntohs(addr.sin_port);
+        if (port != 0) {
+            t->refusing[t->refusing_count++] = end;
+            t->refusing[t->refusing_count++] = peer;
+            end = -1;
+        } else if (peer >= 0) {
+            close(peer);
+        }
+    }
+    if (end >= 0) close(end);
+    close(listener);
     return port;
 }
 

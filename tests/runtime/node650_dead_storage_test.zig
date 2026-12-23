@@ -9,7 +9,10 @@
 //!   which run of them goes, and its nodes go one after another;
 //! - never more stay than were made, none when all would be too young, and what is not taken goes at the next safe point;
 //! - however their objects died, what waits is issued side by side in memory: put back into the order of its addresses, one
-//!   safe point in eight at most.
+//!   safe point in eight at most;
+//! - a safe point that frees one collection's dead in slices, with objects made between them, is one: each slice's join the
+//!   first's, and none goes before the next collection's;
+//! - an object that is no node, whose State's block begins with the engine's word, is kept and issued alike.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -88,6 +91,93 @@ const Case = struct {
 };
 
 const plenty = 4000;
+
+test "node650: a safe point that frees in slices keeps what each of them frees, and the next one begins anew" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
+        var case: Case = undefined;
+        try case.start(config);
+        defer case.end();
+        const before = case.live();
+        const young = case.dead.leastAge();
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        var issued: std.AutoHashMapUnmanaged(usize, void) = .empty;
+        defer issued.deinit(testing.allocator);
+        var again: [plenty]*runtime.Instance = undefined;
+        var count: usize = 0;
+        // Four slices, the object's maker at work after each: the last has the newest of all in it.
+        const wanted = [4]usize{ 100, 700, 300, plenty };
+        for (0..4) |slice| {
+            if (slice == 0) case.dead.open(plenty) else case.dead.openMore();
+            for (made[slice * 1000 ..][0..1000]) |inst| {
+                SlabAllocator.markTornDown(inst);
+                try testing.expect(case.dead.keep(inst));
+            }
+            case.dead.close();
+            try testing.expectEqual((slice + 1) * 1000 - count, case.dead.waiting());
+            for (0..@min(wanted[slice], plenty - count)) |_| {
+                const inst = case.dead.take(State) orelse break;
+                const state: *State = @ptrCast(@alignCast(inst.state));
+                state._embedded.words = @splat(1);
+                try testing.expect(!(try issued.getOrPut(testing.allocator, @intFromPtr(inst))).found_existing);
+                again[count] = inst;
+                count += 1;
+            }
+        }
+        // Every one but the newest, and the few that fill no run.
+        try testing.expect(count >= plenty - young - DeadStorage.run_length and count <= plenty - young);
+        for (made[plenty - young ..]) |inst| try testing.expect(!issued.contains(@intFromPtr(inst)));
+        // The next collection's: what nobody took goes, and as many as were made may stay.
+        try testing.expectEqual(count, case.free(again[0..count]));
+        try testing.expectEqual(before, case.live());
+        try testing.expectEqual(null, case.engine.takeViolation());
+    }
+}
+
+/// An object that is no node: its block has the engine's word before its State (SlabAllocator).
+const Plain = struct { words: [20]u64 = @splat(0) };
+const plain_vtable: runtime.VTable = .{
+    .name = "Node650DeadPlain",
+    .deinit = null,
+    .methods_ptr = &no_methods,
+    .state_size = @sizeOf(Plain),
+    .state_align = @alignOf(Plain),
+};
+
+test "node650: storage of objects that are no nodes is kept and issued with the engine's word in it" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
+        var case: Case = undefined;
+        try case.start(config);
+        defer case.end();
+        const before = case.live();
+        var dead: runtime.DeadObjectStorage = .init(testing.allocator, &case.scope.slab, &plain_vtable);
+        defer dead.letGo();
+        var made: [plenty]*runtime.Instance = undefined;
+        for (0..3) |round| {
+            var again: usize = 0;
+            for (&made) |*inst| {
+                inst.* = if (dead.take(Plain)) |taken| taken: {
+                    again += 1;
+                    break :taken taken;
+                } else try case.scope.slab.allocWithState(&plain_vtable, Plain);
+                const state: *Plain = @ptrCast(@alignCast(inst.*.state));
+                try testing.expect(std.mem.allEqual(u64, &state.words, 0) and inst.*.engineWord().* == null and inst.*.vtable == &plain_vtable);
+                state.words = @splat(@intFromPtr(inst.*));
+            }
+            try testing.expectEqual(round != 0, again != 0);
+            dead.open(made.len);
+            for (&made) |inst| {
+                SlabAllocator.markTornDown(inst);
+                if (!dead.keep(inst)) SlabAllocator.freeTornDownObjects(&.{inst});
+            }
+            dead.close();
+            try testing.expectEqual(@as(usize, plenty), dead.waiting());
+        }
+        dead.letGo();
+        try testing.expectEqual(before, case.live());
+        try testing.expectEqual(null, case.engine.takeViolation());
+    }
+}
 
 test "node650: storage that waits is freed for whoever still names it, and is no object to a walk or a count" {
     for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
@@ -363,10 +453,12 @@ test "node650: a safe point has to do with the storage whose maker made an objec
     busy.close();
     try testing.expectEqual(made.len, case.dead.waiting());
     try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
-    // Nobody took one: they go at the next, which has nothing more to do with it.
+    // Nobody took one: they go at the next, and the memory of their list, and it has nothing more to do with it.
+    try testing.expect(case.dead.dead.capacity >= made.len);
     busy.open(10);
     busy.close();
     try testing.expectEqual(@as(usize, 0), case.dead.waiting());
+    try testing.expectEqual(@as(usize, 0), case.dead.dead.capacity);
     try testing.expectEqual(null, busy.first);
     try testing.expectEqual(before, case.live());
 

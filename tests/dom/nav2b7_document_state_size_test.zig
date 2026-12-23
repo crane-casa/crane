@@ -87,9 +87,14 @@ test "Document's state keeps none of what few Documents set: that is its rare da
 // bind621 (GitHub #827) linked the live ranges, the node iterators and the
 // media query lists to one another, 16 less.
 //
+// Then lane bind621 (GitHub #621) keeps getElementById's answer with the text
+// that asked: the ID maps have a number that says whether it still stands
+// (tree_ordered_map.Maps.ids_stamp), 1,608 -> 1,616 bytes, the same
+// 1,616-byte block: no byte more per Document.
+//
 // The pin has one line of its own, and what moved it is told above, not in
 // the test's name: two lanes that move it meet in that line alone.
-const pinned = 1608;
+const pinned = 1616;
 
 test "Document's state has the size pinned here in a safe build" {
     const T = document_state.InternalState;

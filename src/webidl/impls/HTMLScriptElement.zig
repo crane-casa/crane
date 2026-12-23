@@ -184,14 +184,6 @@ fn hasAlreadyStarted(instance: *runtime.Instance) bool {
 const element_data = @import("dom").element_data;
 const element_attributes = @import("dom").element_attributes;
 
-/// HTML 2.6.1 "get the content attribute": the value of the attribute in no
-/// namespace named `name`, borrowed, or null.
-fn getContentAttribute(instance: *runtime.Instance, name: []const u8) ?runtime.DOMString {
-    const data = element_data.of(instance) orelse return null;
-    const attr = element_data.getAttributeByNamespaceAndLocalName(data, null, name) orelse return null;
-    return runtime.DOMString.initInterned(attr.value);
-}
-
 /// Set content attribute `name` - DOM "set an attribute value", the setter
 /// steps of a reflected attribute - so the change is observed like any other.
 fn setContentAttribute(instance: *runtime.Instance, name: []const u8, value: runtime.DOMString) !void {
@@ -220,26 +212,17 @@ fn setBooleanAttribute(instance: *runtime.Instance, name: []const u8, value: boo
 // IDL Attribute Implementations - Content Attribute Reflection
 // =============================================================================
 
-/// Getter for type
-/// Spec: [CEReactions, Reflect] attribute DOMString type;
-/// Reflects the type content attribute.
-pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return getContentAttribute(instance, "type") orelse runtime.DOMString.initEmpty();
-}
-
 /// Getter for src
 /// HTML 2.6.1 URL getter. The Trusted Types binding override calls this
 /// accessor directly rather than emitting a ReflectURL fallback.
 pub fn get_src(instance: *runtime.Instance) anyerror!runtime.USVString {
-    return dom_module.reflection.get(runtime.USVString, instance, .{ .name = "src", .url = true });
+    return dom_module.reflection.get(runtime.USVString, instance, src_reflection);
 }
 
-/// Getter for noModule
-/// Spec: [CEReactions, Reflect] attribute boolean noModule;
-/// True if the nomodule attribute is present.
-pub fn get_noModule(instance: *runtime.Instance) anyerror!bool {
-    return hasBooleanAttribute(instance, "nomodule");
-}
+const src_reflection: dom_module.reflection.Spec = .{ .name = "src", .url = true };
+
+/// `src`, a direct member (codegen direct_members.zig), as a [ReflectURL] attribute is.
+pub const direct_src = dom_module.reflection.Direct(runtime.USVString, src_reflection).read;
 
 /// Getter for async
 /// Spec: [CEReactions] attribute boolean async;
@@ -256,13 +239,6 @@ pub fn get_async(instance: *runtime.Instance) anyerror!bool {
         }
     }
     return hasBooleanAttribute(instance, "async");
-}
-
-/// Getter for defer
-/// Spec: [CEReactions, Reflect] attribute boolean defer;
-/// True if the defer attribute is present.
-pub fn get_defer(instance: *runtime.Instance) anyerror!bool {
-    return hasBooleanAttribute(instance, "defer");
 }
 
 /// Getter for crossOrigin
@@ -285,13 +261,6 @@ pub fn get_referrerPolicy(instance: *runtime.Instance) anyerror!runtime.DOMStrin
         .name = "referrerpolicy",
         .keywords = dom_module.reflection.referrer_policy_keywords,
     });
-}
-
-/// Getter for integrity
-/// Spec: [CEReactions, Reflect] attribute DOMString integrity;
-/// Reflects the integrity content attribute.
-pub fn get_integrity(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return getContentAttribute(instance, "integrity") orelse runtime.DOMString.initEmpty();
 }
 
 /// Getter for fetchPriority
@@ -334,27 +303,6 @@ pub fn get_text(instance: *runtime.Instance) anyerror!runtime.DOMString {
 
     if (result.items.len == 0) return runtime.DOMString.initEmpty();
     return runtime.DOMString.initOwned(try result.toOwnedSlice(allocator));
-}
-
-/// Getter for charset (obsolete)
-/// Spec: [CEReactions, Reflect] attribute DOMString charset;
-/// Reflects the charset content attribute.
-pub fn get_charset(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return getContentAttribute(instance, "charset") orelse runtime.DOMString.initEmpty();
-}
-
-/// Getter for event (obsolete)
-/// Spec: [CEReactions, Reflect] attribute DOMString event;
-/// Reflects the event content attribute.
-pub fn get_event(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return getContentAttribute(instance, "event") orelse runtime.DOMString.initEmpty();
-}
-
-/// Getter for htmlFor (obsolete)
-/// Spec: [CEReactions, Reflect=for] attribute DOMString htmlFor;
-/// Reflects the "for" content attribute.
-pub fn get_htmlFor(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return getContentAttribute(instance, "for") orelse runtime.DOMString.initEmpty();
 }
 
 /// Setter for type

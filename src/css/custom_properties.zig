@@ -27,13 +27,14 @@ const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
 const values = @import("style_values.zig");
 const substitution = @import("substitution.zig");
+const tokenizer_mod = @import("tokenizer.zig");
 const Pending = @import("pending_values.zig").Pending;
 
 /// Reference-counted token text: a custom property's name or value. The
 /// count is not atomic: every holder is on its Browser's thread
 /// (docs/instances.md), as for style_values.SharedText.
 pub const Text = struct {
-    refs: u32 = 1,
+    refs: Refs = .{},
     /// GH #426: `nameHash(bytes)`, set by `create` - for a name, what a
     /// record's lookup and the cascade's candidate sort compare before any
     /// byte. 0 for a text made by `adopt` (a substitution's result), never
@@ -46,10 +47,19 @@ pub const Text = struct {
     /// a computed value (empty for every specified value).
     taint: []substitution.TaintRange = &.{},
 
+    const Refs = packed struct(u32) {
+        count: u31 = 1,
+        /// `bytes` follow this record in its own allocation (`create`): one
+        /// for a value, where a script's write made and freed two.
+        with_bytes: bool = false,
+    };
+
     pub fn create(allocator: Allocator, bytes: []const u8) Allocator.Error!*Text {
-        const self = try allocator.create(Text);
-        errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .bytes = try allocator.dupe(u8, bytes), .hash = nameHash(bytes) };
+        const memory = try allocator.alignedAlloc(u8, .of(Text), @sizeOf(Text) + bytes.len);
+        const self: *Text = @ptrCast(memory.ptr);
+        const own = memory[@sizeOf(Text)..];
+        @memcpy(own, bytes);
+        self.* = .{ .refs = .{ .with_bytes = true }, .allocator = allocator, .bytes = own, .hash = nameHash(bytes) };
         return self;
     }
 
@@ -61,14 +71,18 @@ pub const Text = struct {
     }
 
     pub fn retain(self: *Text) void {
-        self.refs += 1;
+        self.refs.count += 1;
     }
 
     pub fn release(self: *Text) void {
-        self.refs -= 1;
-        if (self.refs != 0) return;
-        self.allocator.free(self.bytes);
+        self.refs.count -= 1;
+        if (self.refs.count != 0) return;
         if (self.taint.len != 0) self.allocator.free(self.taint);
+        if (self.refs.with_bytes) {
+            const memory: [*]align(@alignOf(Text)) u8 = @ptrCast(self);
+            return self.allocator.free(memory[0 .. @sizeOf(Text) + self.bytes.len]);
+        }
+        self.allocator.free(self.bytes);
         self.allocator.destroy(self);
     }
 
@@ -170,36 +184,136 @@ pub fn isName(name: []const u8) bool {
 /// not, the custom property is invalid and must be ignored"). Null when
 /// invalid. `text` is trimmed to its original text first.
 pub fn parse(options: @import("properties.zig").ParseOptions, text: []const u8) Allocator.Error!?Specified {
-    const source = substitution.originalText(text);
-    if (cssWideKeyword(source)) |k| return .{ .css_wide = k };
-    if (!@import("rules.zig").isDeclarationValue(source)) return null;
+    const read: ReadValue = .of(text);
+    const source = read.source;
+    if (read.css_wide) |k| return .{ .css_wide = k };
+    if (!read.is_value) return null;
     // A url() keeps what it resolves to at parse time, while the sheet's
     // resolver is alive: a registered <url> or <image> computes against its
     // declaration's base (Properties and Values API 1 §2.4, "Relative
     // URLs"), and registrations may come after the sheet is parsed.
-    if (substitution.mentionsFunction(source) or (options.url_resolver != null and mentionsUrl(source))) {
+    if (read.substitutes or (options.url_resolver != null and read.names_url)) {
         const pending = try Pending.create(options, null, source) orelse return null;
         return .{ .pending = pending };
     }
     return .{ .text = try Text.create(options.allocator, source) };
 }
 
+/// `parse` of a text that is one plain token, `only` (tokenizer.onlyToken).
+pub fn ofOneToken(allocator: Allocator, text: []const u8, only: tokenizer_mod.Only) Allocator.Error!Specified {
+    const read: ReadValue = .ofOne(text, only);
+    if (builtin.mode == .debug) read.check(text);
+    return if (read.css_wide) |k| .{ .css_wide = k } else .{ .text = try Text.create(allocator, read.source) };
+}
+
+/// What the tokens of a custom property's value say of it, read once. Its
+/// parse asked each of them of a tokenizer of its own, five for a value
+/// (GitHub #766).
+const ReadValue = struct {
+    /// The value's original text (substitution.originalText).
+    source: []const u8,
+    /// `cssWideKeyword` of it.
+    css_wide: ?values.CssWide = null,
+    /// rules.isDeclarationValue of it.
+    is_value: bool = true,
+    /// substitution.mentionsFunction of it.
+    substitutes: bool = false,
+    /// `mentionsUrl` of it.
+    names_url: bool = false,
+
+    fn of(text: []const u8) ReadValue {
+        const read = if (tokenizer_mod.onlyToken(text)) |only| ofOne(text, only) else ofTokens(text);
+        if (builtin.mode == .debug) read.check(text);
+        return read;
+    }
+
+    /// One plain token opens nothing and names no function.
+    fn ofOne(text: []const u8, only: tokenizer_mod.Only) ReadValue {
+        return .{
+            .source = text[only.start..only.end],
+            .css_wide = if (only.token.token_type == .ident) values.CssWide.parse(only.token.value) else null,
+        };
+    }
+
+    fn ofTokens(text: []const u8) ReadValue {
+        const rules = @import("rules.zig");
+        var tokenizer = tokenizer_mod.Tokenizer.init(text);
+        tokenizer.skipWhitespace();
+        const start = tokenizer.pos;
+        var end = start;
+        var read: ReadValue = .{ .source = "" };
+        var count: usize = 0;
+        var closers: [64]tokenizer_mod.TokenType = undefined;
+        var depth: usize = 0;
+        while (true) {
+            const token = tokenizer.next();
+            switch (token.token_type) {
+                .eof => break,
+                .whitespace => continue,
+                .ident => read.css_wide = if (count == 0) values.CssWide.parse(token.value) else null,
+                .url => read.names_url = true,
+                .function => {
+                    read.substitutes = read.substitutes or substitution.isFunctionName(token.value);
+                    read.names_url = read.names_url or isUrlFunction(token.value);
+                },
+                .bad_string, .bad_url => read.is_value = false,
+                .semicolon => if (depth == 0) {
+                    read.is_value = false;
+                },
+                .delim => if (depth == 0 and std.mem.eql(u8, token.value, "!")) {
+                    read.is_value = false;
+                },
+                // A function token's "(" is the next token (tokenizer.zig).
+                .left_paren, .left_bracket, .left_brace => if (depth == closers.len) {
+                    read.is_value = false;
+                } else {
+                    closers[depth] = rules.closerOf(token.token_type);
+                    depth += 1;
+                },
+                .right_paren, .right_bracket, .right_brace => if (depth == 0 or closers[depth - 1] != token.token_type) {
+                    read.is_value = false;
+                } else {
+                    depth -= 1;
+                },
+                else => {},
+            }
+            if (count != 0) read.css_wide = null;
+            count += 1;
+            end = tokenizer.pos;
+        }
+        read.source = text[start..end];
+        return read;
+    }
+
+    fn check(self: ReadValue, text: []const u8) void {
+        const source = substitution.originalText(text);
+        const is_value = @import("rules.zig").isDeclarationValue(source);
+        const css_wide = cssWideKeyword(source);
+        // What an invalid value holds nobody asks.
+        const same = std.mem.eql(u8, self.source, source) and self.css_wide == css_wide and (css_wide != null or
+            (self.is_value == is_value and (!is_value or (self.substitutes == substitution.mentionsFunction(source) and self.names_url == mentionsUrl(source)))));
+        if (!same) std.debug.panic("a custom property's value read in one walk is not what its parts say: {s}", .{text});
+    }
+};
+
 /// Whether `text` holds a url (a url token, or a url()/src()/image-set()
 /// function, whose strings are URLs).
 fn mentionsUrl(text: []const u8) bool {
-    const tokenizer_mod = @import("tokenizer.zig");
     var tokenizer = tokenizer_mod.Tokenizer.init(text);
     while (true) {
         const token = tokenizer.next();
         switch (token.token_type) {
             .eof => return false,
             .url => return true,
-            .function => inline for (.{ "url", "src", "image-set", "-webkit-image-set" }) |name| {
-                if (tokenizer_mod.nameEql(token.value, name)) return true;
-            },
+            .function => if (isUrlFunction(token.value)) return true,
             else => {},
         }
     }
+}
+
+fn isUrlFunction(name: []const u8) bool {
+    inline for (.{ "url", "src", "image-set", "-webkit-image-set" }) |known| if (tokenizer_mod.nameEql(name, known)) return true;
+    return false;
 }
 
 /// The CSS-wide keyword `text` is, alone (whitespace and comments around
@@ -260,7 +374,7 @@ pub const CustomProperties = struct {
     /// declaration or another record lives on without it).
     pub fn byteSize(self: *const CustomProperties) usize {
         var total = @sizeOf(CustomProperties) + self.entries.len * @sizeOf(Entry) + self.index.len * @sizeOf(u32);
-        for (self.entries) |e| if (e.value) |v| if (v.refs == 1) {
+        for (self.entries) |e| if (e.value) |v| if (v.refs.count == 1) {
             total += @sizeOf(Text) + v.bytes.len + v.taint.len * @sizeOf(substitution.TaintRange);
         };
         return total;

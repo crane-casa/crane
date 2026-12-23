@@ -197,3 +197,111 @@ pub fn serialize(allocator: std.mem.Allocator, url: *const URLRecord, exclude_fr
     // Step 7: Return output
     return try output.toOwnedSlice();
 }
+
+/// The parts of a url that script reads: of a URL object (6.1), and by the same steps of HTML's Location, WorkerLocation and hyperlink
+/// elements.
+pub const Part = enum { href, origin, protocol, username, password, host, hostname, port, pathname, search, hash };
+
+/// A url serialized once, and where its parts are in the text: each but an origin is a stretch of it, so that a getter puts nothing
+/// together. The browsers keep a URL so and no other way: Blink's KURL has string_ and parsed_ (platform/weborigin/kurl.h), WebKit's URL
+/// m_string and m_schemeEnd to m_queryEnd (wtf/URL.h), Gecko's nsStandardURL mSpec and its URLSegments (netwerk/base/nsStandardURL.h).
+/// Crane's parser makes a record, whose steps the setters run; what is read is kept beside it.
+pub const Text = struct {
+    /// The url, serialized, with its fragment. OWNED: `deinit`.
+    href: []const u8,
+    /// Past the scheme's ":".
+    after_scheme: u32,
+    /// Past the "//" of a url with a host: its username, if it has one, then its password. `after_scheme` with no host, as are the next three.
+    authority: u32,
+    username_end: u32,
+    host: u32,
+    hostname_end: u32,
+    host_end: u32,
+    path: u32,
+    /// The "?" of its query, or the path's end.
+    query: u32,
+    /// The "#" of its fragment, or the text's end.
+    fragment: u32,
+    /// Whether its origin is what the text begins with, scheme, "://" and host; or an opaque one, "null"; or origin.zig's to say.
+    origin: enum(u8) { beginning, none, elsewhere },
+
+    pub fn of(allocator: std.mem.Allocator, url: *const URLRecord) !Text {
+        const href = try serialize(allocator, url, false);
+        const scheme = url.scheme();
+        const after_scheme: u32 = @intCast(scheme.len + 1);
+        // From the end of the text back to the host, and from its beginning on.
+        const fragment: u32 = @intCast(href.len - if (url.fragment()) |text| text.len + 1 else 0);
+        const query: u32 = @intCast(fragment - if (url.query()) |text| text.len + 1 else 0);
+        const path: u32 = query - pathLength(url);
+        var text: Text = .{ .href = href, .after_scheme = after_scheme, .authority = after_scheme, .username_end = after_scheme, .host = after_scheme, .hostname_end = after_scheme, .host_end = after_scheme, .path = path, .query = query, .fragment = fragment, .origin = originOf(scheme, url) };
+        if (url.host == null) return text;
+        text.authority += "//".len;
+        text.username_end = text.authority + url.username_len;
+        text.host = text.username_end;
+        // ":" and the password, when there is one; "@" after either.
+        if (url.password_len > 0) text.host += 1 + url.password_len;
+        if (url.includesCredentials()) text.host += 1;
+        text.host_end = path;
+        // ":" and the port's digits.
+        text.hostname_end = path - if (url.port) |port| @as(u32, 2) + std.math.log10_int(@max(port, 1)) else 0;
+        return text;
+    }
+
+    pub fn deinit(self: *const Text, allocator: std.mem.Allocator) void {
+        allocator.free(self.href);
+    }
+
+    /// `part` of the url, BORROWED from the text; null for an origin origin.zig has to say.
+    pub inline fn get(self: *const Text, comptime part: Part) ?[]const u8 {
+        return switch (part) {
+            // "Return the serialization of this's URL."
+            .href => self.href,
+            // "Return the serialization of this's URL's origin."
+            .origin => switch (self.origin) {
+                .beginning => self.href[0..self.host_end],
+                .none => "null",
+                .elsewhere => null,
+            },
+            // "Return this's URL's scheme, followed by U+003A (:)."
+            .protocol => self.href[0..self.after_scheme],
+            .username => self.href[self.authority..self.username_end],
+            .password => if (self.username_end + 1 < self.host) self.href[self.username_end + 1 .. self.host - 1] else "",
+            // "If url's host is null, then return the empty string. If url's port is null, return url's host, serialized. Return url's
+            // host, serialized, followed by U+003A (:) and url's port, serialized."
+            .host => self.href[self.host..self.host_end],
+            .hostname => self.href[self.host..self.hostname_end],
+            // "If this's URL's port is null, then return the empty string. Return this's URL's port, serialized."
+            .port => if (self.hostname_end < self.host_end) self.href[self.hostname_end + 1 .. self.host_end] else "",
+            // "Return the result of URL path serializing this's URL."
+            .pathname => self.href[self.path..self.query],
+            // "If this's URL's query is either null or the empty string, then return the empty string. Return U+003F (?), followed by
+            // this's URL's query." A fragment's is the same with U+0023 (#).
+            .search => marked(self.href[self.query..self.fragment]),
+            .hash => marked(self.href[self.fragment..]),
+        };
+    }
+
+    fn marked(stretch: []const u8) []const u8 {
+        return if (stretch.len > 1) stretch else "";
+    }
+
+    /// The length of the URL path serializer's result.
+    fn pathLength(url: *const URLRecord) u32 {
+        switch (url.path) {
+            .opaque_path => |text| return @intCast(text.len),
+            .segments => |segments| {
+                var length: usize = 0;
+                for (segments.toSlice()) |segment| length += 1 + segment.len;
+                return @intCast(length);
+            },
+        }
+    }
+
+    /// 4.7, "the origin of a URL": of a special url but a "file" one the tuple of its scheme, host and port, whose serialization the
+    /// text begins with where no credentials are in it.
+    fn originOf(scheme: []const u8, url: *const URLRecord) @FieldType(Text, "origin") {
+        if (std.mem.eql(u8, scheme, "blob")) return .elsewhere;
+        if (!url.isSpecial() or std.mem.eql(u8, scheme, "file")) return .none;
+        return if (url.host == null or url.includesCredentials()) .elsewhere else .beginning;
+    }
+};

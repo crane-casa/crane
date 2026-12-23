@@ -691,7 +691,7 @@ pub fn createFrozenArray(realm: Context, values: []const JSValue) Error!Owned {
     var relevant: support.RelevantList = undefined;
     try relevant.init(entered.isolate, values);
     defer relevant.release();
-    const array = webidl_conversions.createSequenceOfValues(realm, relevant.slice()) catch |err| return support.protocolError(err);
+    const array = webidl_conversions.createSequenceOfValues(entered.isolate, entered.context(), relevant.slice()) catch |err| return support.protocolError(err);
     const handle = support.handleOf(array) orelse return error.OperationFailed;
     errdefer ffi.v8_Global_Dispose(handle);
     // 2. Perform ! SetIntegrityLevel(array, "frozen").

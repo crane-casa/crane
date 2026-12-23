@@ -210,18 +210,19 @@ pub const AnimationEvent = struct {
     }
 
     pub fn get_animationName(instance: *runtime.Instance) anyerror!CSSOMString {
-        if (comptime !implemented.get_animationName) @compileError("AnimationEventImpl declares no get_animationName: AnimationEvent.animationName is not implemented");
-        return try AnimationEventImpl.get_animationName(instance);
+        return if (comptime @hasDecl(AnimationEventImpl, "get_animationName")) try AnimationEventImpl.get_animationName(instance) else try @import("dom").direct_getter.value(CSSOMString, instance, direct_animationName);
     }
 
     pub fn get_elapsedTime(instance: *runtime.Instance) anyerror!f64 {
-        if (comptime !implemented.get_elapsedTime) @compileError("AnimationEventImpl declares no get_elapsedTime: AnimationEvent.elapsedTime is not implemented");
-        return try AnimationEventImpl.get_elapsedTime(instance);
+        return instance.getState(State).own.elapsedTime;
+    }
+
+    pub inline fn direct_elapsedTime(state: *const State) f64 {
+        return state.own.elapsedTime;
     }
 
     pub fn get_pseudoElement(instance: *runtime.Instance) anyerror!CSSOMString {
-        if (comptime !implemented.get_pseudoElement) @compileError("AnimationEventImpl declares no get_pseudoElement: AnimationEvent.pseudoElement is not implemented");
-        return try AnimationEventImpl.get_pseudoElement(instance);
+        return if (comptime @hasDecl(AnimationEventImpl, "get_pseudoElement")) try AnimationEventImpl.get_pseudoElement(instance) else try @import("dom").direct_getter.value(CSSOMString, instance, direct_pseudoElement);
     }
 
     /// Extended attributes: [Exposed=Window]
@@ -230,14 +231,19 @@ pub const AnimationEvent = struct {
         return try AnimationEventImpl.get_animation(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_animationName = AnimationEventImpl.direct_animationName;
+    pub const direct_pseudoElement = AnimationEventImpl.direct_pseudoElement;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_animationName = @hasDecl(AnimationEventImpl, "get_animationName"),
-        .get_elapsedTime = @hasDecl(AnimationEventImpl, "get_elapsedTime"),
-        .get_pseudoElement = @hasDecl(AnimationEventImpl, "get_pseudoElement"),
+        .get_animationName = true,
+        .get_elapsedTime = true,
+        .get_pseudoElement = true,
         .get_animation = @hasDecl(AnimationEventImpl, "get_animation"),
         .call_constructor = @hasDecl(AnimationEventImpl, "call_constructor"),
     };

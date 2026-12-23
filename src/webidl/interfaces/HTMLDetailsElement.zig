@@ -383,6 +383,8 @@ pub const HTMLDetailsElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLDetailsElementImpl, "direct_name")) HTMLDetailsElementImpl.direct_name else if (@hasDecl(HTMLDetailsElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -399,6 +401,8 @@ pub const HTMLDetailsElement = struct {
         return try reflection.get(bool, instance, .{ .name = "open" });
     }
 
+    pub const direct_open = if (@hasDecl(HTMLDetailsElementImpl, "direct_open")) HTMLDetailsElementImpl.direct_open else if (@hasDecl(HTMLDetailsElementImpl, "get_open")) {} else reflection.Direct(bool, .{ .name = "open" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_open(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -408,6 +412,11 @@ pub const HTMLDetailsElement = struct {
         if (comptime @hasDecl(HTMLDetailsElementImpl, "set_open")) return try HTMLDetailsElementImpl.set_open(instance, value);
         try reflection.set(bool, instance, .{ .name = "open" }, value);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLDetailsElementImpl, "set_name"));
+    pub const direct_set_open = reflection.directSetter(bool, .{ .name = "open" }, @hasDecl(HTMLDetailsElementImpl, "set_open"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

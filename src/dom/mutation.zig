@@ -37,6 +37,7 @@ const shadow_dom_algorithms = @import("shadow_dom_algorithms.zig");
 const mutation_observer = @import("mutation_observer_algorithms.zig");
 const document_internals = @import("document_internals.zig");
 const instance_bridge = @import("instance_bridge.zig");
+const template_contents = @import("template_contents.zig");
 const refcount = @import("refcount.zig");
 const refcount_audit = @import("refcount_audit.zig");
 const style_engine = @import("style/engine.zig");
@@ -54,6 +55,9 @@ const character_data = @import("character_data.zig");
 const element_data = @import("element_data.zig");
 const node_steps = @import("node_steps.zig");
 const work_counts = @import("work_counts.zig");
+const node_copy = @import("node_copy.zig");
+const call_lists = @import("call_lists.zig");
+const CallNodes = call_lists.CallNodes;
 
 // Interface types needed for mutation observer integration
 const interfaces = @import("interfaces");
@@ -1113,12 +1117,20 @@ pub const DetachedCopies = struct {
 
     const Traits = node_steps.CopyTraits;
 
-    /// For the copies of the descendants of `root`'s source, made in `document`, whose copy is
-    /// `root`; or null where appendClonedChild links them: a copy with a place in a document or in
-    /// a tree scope (a document's own copy, a root given a connected parent), a DOM agent that
-    /// is told of each node, an insertion step that may be for any detached node.
+    /// For the nodes made in `document` that come under `root`, a node script may have; null where a DOM agent
+    /// may have given it to a client, whom it tells of them, and where `ofNew` is.
     pub fn of(root: *NodeBase, document: *runtime.Instance) ?DetachedCopies {
-        if (root.is_connected or root.node_type == DOCUMENT_NODE or inspector_probes.active()) return null;
+        return if (inspector_probes.active()) null else ofNew(root, document);
+    }
+
+    /// For the copies of the descendants of `root`'s source, made in `document`, whose copy is
+    /// `root`, made just now: no client was given it, so no agent tells of what comes under it
+    /// (inspector_probes.recordsNewNodes, which their node_copy.Destination has asked). Null where
+    /// appendClonedChild links them: a copy with a place in a document or in a tree scope (a
+    /// document's own copy, a root given a connected parent), an insertion step that may be for any
+    /// detached node.
+    pub fn ofNew(root: *NodeBase, document: *runtime.Instance) ?DetachedCopies {
+        if (root.is_connected or root.node_type == DOCUMENT_NODE) return null;
         const named = root.documentBase() orelse return null;
         if (named.registeredInstance() != document or tree_ordered_map.inScope(root)) return null;
         const due: node_steps.Due(.insertion) = .init(root, false, false, null, null);
@@ -1128,6 +1140,15 @@ pub const DetachedCopies = struct {
             .form_owners_seen = named.documentBits().form_owners_seen,
             .generic_children_changed = node_steps.childrenChangedMayActDetached(root),
         };
+    }
+
+    /// `ofNew` for copies that no step of their kinds is for, asked before the first is made, in the document whose node is
+    /// `document` and whose counts are `counts`: null where a generic step may be for one of them that no document holds.
+    pub fn ofPlain(document: *NodeBase, counts: *refcount.DocumentCounts) ?DetachedCopies {
+        const seen = document.documentBitsConst();
+        const due: node_steps.Due(.insertion) = .init(document, false, false, null, seen);
+        if (due.generic or node_steps.childrenChangedMayActDetached(document)) return null;
+        return .{ .counts = counts, .form_owners_seen = seen.form_owners_seen, .generic_children_changed = false };
     }
 
     /// What `parent`, a copy whose children are linked next, has steps for: a shadow host's
@@ -1207,10 +1228,15 @@ pub fn clonedChildrenAppendDirectly(parent: ?*NodeBase) bool {
 
 /// appendClonedChild's premises, each a step of "append" that would do nothing.
 fn assertClonedChildPremises(copy: *NodeBase, parent: *NodeBase) void {
-    // Pre-insert validity holds; copy is a leaf, not a fragment whose children "insert" would take.
-    ensurePreInsertValidity(copy, parent, @as(?*NodeBase, null)) catch
+    // copy is a leaf, not a fragment whose children "insert" would take, and pre-insert validity holds. Of a template's copy
+    // its second step would climb from parent to the top of every host above it, for each template of a nest: the copy is
+    // above nothing, for its contents are empty.
+    invariant.assert(copy.node_type != DOCUMENT_FRAGMENT_NODE and copy.firstChild() == null and !copy.is_shadow_host, @src());
+    if (hostsTemplateContents(copy)) {
+        const contents = template_contents.contentOf(instanceOfNode(copy).?).?;
+        invariant.assert(parent.node_type != DOCUMENT_NODE and instance_bridge.getNodeBase(contents).?.firstChild() == null, @src());
+    } else ensurePreInsertValidity(copy, parent, @as(?*NodeBase, null)) catch
         invariant.fail(@src(), "a clone's copy fails pre-insert validity in the copy of its parent");
-    invariant.assert(copy.node_type != DOCUMENT_FRAGMENT_NODE and copy.firstChild() == null, @src());
     // Adopt does nothing: no parent to remove copy from, and its node document is parent's.
     invariant.assert(copy.parent_node == null, @src());
     if (parent.getNodeDocument()) |document| invariant.assert(copy.documentBase() == document, @src());
@@ -1365,7 +1391,7 @@ fn insertWithBuffer(
         }
 
         // Step 7.2-3: Insert node into parent's children, before child or after the last child.
-        linkInserted(n, parent_node, child, &around);
+        linkInserted(n, parent_node, child, &around, null);
         linked += 1;
         // A node is connected if its shadow-including root is a Document:
         // the parent is a Document, or its flag says so - exact in shadow
@@ -1415,15 +1441,17 @@ fn insertWithBuffer(
     // operations after all tree mutations are complete
     try runPostConnectionStepsForTrees(parent_node, nodes, post_connection_due);
 
-    if (refcount.treeChecksOn()) {
+    // A clone checks each of its copies itself, once it has its children (impls/Node.zig Clone.descendants).
+    if (!comptime steps.cloned()) if (refcount.treeChecksOn()) {
         refcount.checkAround(@ptrCast(parent));
         if (isDocumentFragment(node)) refcount.checkAround(@ptrCast(node));
-    }
+    };
 }
 
 /// "Insert" steps 7.2 and 7.3 for `node`, a root: it is `parent`'s child, before `child` or, for
 /// null, after the last one. The links are the children (NodeBase.children), so this cannot fail.
-inline fn linkInserted(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase, around: *const Around) void {
+/// `styles`: `parent`'s, where several children come in one change (`stylesOf`).
+inline fn linkInserted(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase, around: *const Around, styles: ?*const style_engine.ChildList) void {
     parent.linkChildBefore(node, child);
     // The parent write, and the holds it moves (refcount, step 3) - its
     // remover's hold ends here; a wrapped root joins its new tree's
@@ -1432,8 +1460,17 @@ inline fn linkInserted(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase, ar
     // The style invalidation's decision for this tree version move
     // (style/invalidation.zig childListChanged), its siblings linked: for a document whose style
     // was ever read.
-    if (around.seen.styles_read) style_engine.childListChanged(parent, node, node.previousSibling(), node.next_sibling, true);
+    if (styles) |list| {
+        list.changed(node, node.previousSibling(), node.next_sibling, true);
+    } else if (around.seen.styles_read) style_engine.childListChanged(parent, node, node.previousSibling(), node.next_sibling, true);
     joinedTree(node, parent);
+}
+
+/// What `parent` has to say of its styles when several of its children come or go in one change, asked once; null in a
+/// document whose styles were never read. Asked again when `around` is.
+fn stylesOf(parent: *NodeBase, around: *const Around) ?style_engine.ChildList {
+    if (!around.seen.styles_read) return null;
+    return .of(parent, around.document orelse return null);
 }
 
 /// DOM §4.2.5 - Append
@@ -1943,7 +1980,7 @@ fn removeHeldMoving(
 
     // Step 7: Remove node from its parent's children, with the remover's
     // hold (removeHeld).
-    unlinkRemoved(removed, parent_node, &around, .remover);
+    unlinkRemoved(removed, parent_node, &around, null, .remover);
     errdefer refcount.endRemovalHold(removed);
 
     // Step 11: "Let isParentConnected be parent's connected" - read before
@@ -1991,8 +2028,8 @@ fn removeHeldMoving(
 }
 
 /// "Remove" step 7 for `node`, `parent`'s child: unlink it (the links are the children,
-/// NodeBase.children). `hold`: whether a remover holds it from here on (refcount.unlinkChildHeld).
-inline fn unlinkRemoved(node: *NodeBase, parent: *NodeBase, around: *const Around, comptime hold: refcount.UnlinkHold) void {
+/// NodeBase.children). `hold`: whether a remover holds it from here on (refcount.unlinkChildHeld). `styles`: as `linkInserted`.
+inline fn unlinkRemoved(node: *NodeBase, parent: *NodeBase, around: *const Around, styles: ?*const style_engine.ChildList, comptime hold: refcount.UnlinkHold) void {
     // Its siblings, as steps 5 and 6 read them.
     const previous = node.previousSibling();
     const next = node.next_sibling;
@@ -2003,7 +2040,9 @@ inline fn unlinkRemoved(node: *NodeBase, parent: *NodeBase, around: *const Aroun
     // The style invalidation's decision for this tree version move
     // (style/invalidation.zig childListChanged), with the siblings the node
     // had: for a document whose style was ever read.
-    if (around.seen.styles_read) style_engine.childListChanged(parent, node, previous, next, false);
+    if (styles) |list| {
+        list.changed(node, previous, next, false);
+    } else if (around.seen.styles_read) style_engine.childListChanged(parent, node, previous, next, false);
     leftTree(node, parent);
 }
 
@@ -2041,6 +2080,8 @@ const Coming = struct {
     parent: *NodeBase,
     /// The child it comes before; null for the end.
     child: ?*NodeBase,
+    /// The document it is adopted from; null where it is in `parent`'s.
+    old_document: ?*NodeBase,
     connected: bool,
     /// It has no child.
     leaf: bool,
@@ -2067,8 +2108,11 @@ const Coming = struct {
         }
         if (child) |reference| if (reference.parent_node != parent) return error.AskGeneric;
 
-        // "Insert" step 7.1, adopt: a node with no parent, by then, that names the document already, as all under it do.
-        if ((node.parent_node != null and node != leaving) or !around.isNamedBy(node)) return error.AskGeneric;
+        // "Insert" step 7.1, adopt: a node with no parent, by then. Most name the document already, as all under them do; a copy
+        // of a template's contents names the template's.
+        if (node.parent_node != null and node != leaving) return error.AskGeneric;
+        self.old_document = null;
+        if (!around.isNamedBy(node)) self.old_document = adoptsFrom(node, around) orelse return error.AskGeneric;
 
         // Step 5, the live ranges with a boundary in parent.
         self.ranges = if (child != null and around.seen.live_ranges_seen) .of(around.document.?, parent, null, false, &self.counted) else .elsewhere;
@@ -2102,7 +2146,8 @@ const Coming = struct {
         const node = self.node;
         const parent = self.parent;
         if (self.ranges == .counting) if (self.counted.alone) self.counted.count(parent, self.child.?, .in) else runLiveRangeInsertSteps(parent, self.child.?, 1);
-        linkInserted(node, parent, self.child, around);
+        if (self.old_document) |old| adoptPlainTree(node, old, around);
+        linkInserted(node, parent, self.child, around, null);
         if (self.leaf) leafJoins(node, parent, self.connected, self.attributes) else subtreeJoins(node, parent, self.connected);
         // Steps 7.4 to 7.6 signal slots, whose event is a task's: no script runs here.
         if (around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, around);
@@ -2144,10 +2189,13 @@ const Going = struct {
         self.another_comes = false;
         self.connected = parent.is_connected;
         self.leaf = isShadowIncludingLeaf(node);
-        // Both trees are held when node is gone, and nothing is freed. Its own is node's, which script holds: it passed the
-        // wrapper, or has another. The one it leaves is held by its document, or by a holder of parent's own, as its wrapper
-        // is; one that was held by node alone is garbage from here on.
-        if (!refcount.isHeld(node) or (!self.connected and !refcount.isHeld(parent))) return error.AskGeneric;
+        // Two trees are left when node is gone. The parent's is held by its document, or by a holder of parent's own, as its
+        // wrapper is; one that was held by node alone is garbage from here on.
+        if (!self.connected and !refcount.isHeld(parent)) return error.AskGeneric;
+        // And node's. Where nothing in it is held it is garbage at once: the unlink queues it for its teardown
+        // (refcount_teardown.settle), which the binding's exit may run, and no step has work with it after that.
+        const dead = node.subtree_holds == 0;
+        if (dead and around.seen.shadow_trees_seen and shadow_dom_algorithms.slotStepsApply(node, parent)) return error.AskGeneric;
 
         // Step 4, and step 3 for a node with nothing under it where a range could be.
         if (around.seen.node_iterators_seen) return error.AskGeneric;
@@ -2158,7 +2206,7 @@ const Going = struct {
             self.attributes = .none;
             var read: Read = .{};
             self.own = subtreeTelling(.removal, node, parent, self.connected, around, &read);
-            if (self.own == .telling) return error.AskGeneric;
+            if (self.own == .telling or (dead and self.own != .none)) return error.AskGeneric;
             if (around.seen.live_ranges_seen) self.ranges = .of(around.document.?, parent, node, read.range_point, &self.counted);
             if (self.ranges == .told) return error.AskGeneric;
             return;
@@ -2168,16 +2216,17 @@ const Going = struct {
         self.attributes = .of(node);
         if (!leafTellsNobody(node, parent, self.attributes, self.connected, around)) return error.AskGeneric;
         self.own = node_steps.removalTelling(node, parent, self.connected, self.attributes, around.seen);
-        if (self.own == .telling) return error.AskGeneric;
+        if (self.own == .telling or (dead and self.own != .none)) return error.AskGeneric;
     }
 
-    inline fn do(self: *const Going, around: *const Around) void {
+    /// `styles`: `parent`'s, where several of its children go in one change (`stylesOf`).
+    inline fn do(self: *const Going, around: *const Around, styles: ?*const style_engine.ChildList) void {
         const node = self.node;
         const parent = self.parent;
         // CDP's DOM agents, while node still has its parent, as "remove" tells them.
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
         if (self.ranges == .counting) if (self.counted.alone) self.counted.count(parent, node, .out) else runLiveRangePreRemoveSteps(node);
-        unlinkRemoved(node, parent, around, .none);
+        unlinkRemoved(node, parent, around, styles, .none);
         if (self.leaf) leafLeaves(node, parent, self.attributes) else subtreeLeaves(node, parent);
         // Steps 8 to 10, which signal slots.
         if (around.seen.shadow_trees_seen) removingSlotSteps(node, parent, around);
@@ -2222,6 +2271,330 @@ pub fn insertDirectly(node: *NodeBase, parent: *NodeBase, child: ?*NodeBase) err
     coming.do(&around);
 }
 
+/// The child before which the nodes of a call come, once those of them that have a place under the parent have left it: the
+/// standard finds it after "converting nodes into a node", from a sibling that is none of them.
+pub const Reference = union(enum) {
+    /// This child; null for the end.
+    child: ?*NodeBase,
+    /// The next one after this child; null for the first.
+    after: ?*NodeBase,
+
+    pub const end: Reference = .{ .child = null };
+    pub const start: Reference = .{ .after = null };
+
+    inline fn in(self: Reference, parent: *NodeBase) ?*NodeBase {
+        return switch (self) {
+            .child => |child| child,
+            .after => |sibling| if (sibling) |before| before.next_sibling else parent.firstChild(),
+        };
+    }
+};
+
+/// "Convert nodes into a node" of what `append` and its like are called with, and "pre-insert" of that into `parent`, where
+/// nobody is told.
+pub inline fn insertNodesDirectly(given: *const CallNodes, parent: *NodeBase, reference: Reference) error{AskGeneric}!void {
+    if (given.count != 1) return severalDirectly(given, parent, reference, .none);
+    if (given.nodes[0]) |node| return insertDirectly(node, parent, reference.in(parent));
+    return insertTextDirectly((given.textAt(0) orelse return error.AskGeneric).bytes(), parent, reference.in(parent));
+}
+
+/// ... and "replace" of `child`, `parent`'s, with it. `reference`: the child that comes after them.
+pub inline fn replaceWithNodesDirectly(child: *NodeBase, given: *const CallNodes, parent: *NodeBase, reference: Reference) error{AskGeneric}!void {
+    if (given.count != 1) return severalDirectly(given, parent, reference, .{ .child = child });
+    // One that has a place goes from there, which is a change of two parents.
+    if (given.nodes[0]) |node| return if (node.parent_node == null or node == child) replaceDirectly(child, node, parent) else severalDirectly(given, parent, reference, .{ .child = child });
+    return replaceWithTextDirectly(child, (given.textAt(0) orelse return error.AskGeneric).bytes(), parent);
+}
+
+/// ... and "replace all" with it within `parent`.
+pub inline fn replaceAllWithNodesDirectly(given: *const CallNodes, parent: *NodeBase) error{AskGeneric}!void {
+    if (given.count == 0) return replaceAllDirectly(null, parent);
+    if (given.count != 1) return severalDirectly(given, parent, .end, .all);
+    if (given.nodes[0]) |node| {
+        const old = parent.firstChild();
+        const one = old == null or old.?.next_sibling == null;
+        return if (one and (node.parent_node == null or node == old)) replaceAllDirectly(node, parent) else severalDirectly(given, parent, .end, .all);
+    }
+    const string = (given.textAt(0) orelse return error.AskGeneric).bytes();
+    // An empty Text is one, and `textContent = ''` makes none.
+    return if (string.len == 0) error.AskGeneric else replaceAllWithTextDirectly(parent, string);
+}
+
+/// `insertDirectly` of a new Text whose data is `string`.
+pub noinline fn insertTextDirectly(string: []const u8, parent: *NodeBase, child: ?*NodeBase) error{AskGeneric}!void {
+    const around: Around = .of(parent);
+    // Before the Text is made, so that a parent that somebody listens to costs none.
+    const children = askParent(parent, .insertion, &around) catch return error.AskGeneric;
+    const text = node_copy.newTextUnder(parent, around.counts orelse return error.AskGeneric, string) catch return error.AskGeneric;
+    var coming: Coming = undefined;
+    coming.ask(text, parent, child, children, &around, null) catch {
+        dropNewText(text);
+        return error.AskGeneric;
+    };
+    coming.do(&around);
+}
+
+/// `replaceDirectly` with a new Text whose data is `string`.
+noinline fn replaceWithTextDirectly(child: *NodeBase, string: []const u8, parent: *NodeBase) error{AskGeneric}!void {
+    const around: Around = .of(parent);
+    _ = askParent(parent, .removal, &around) catch return error.AskGeneric;
+    const text = node_copy.newTextUnder(parent, around.counts orelse return error.AskGeneric, string) catch return error.AskGeneric;
+    replaceDirectly(child, text, parent) catch {
+        dropNewText(text);
+        return error.AskGeneric;
+    };
+}
+
+/// `node_copy.newTextUnder`'s node, which nothing but its maker ever knew.
+fn dropNewText(text: *NodeBase) void {
+    interfaces.Text.deinit(text.instance());
+}
+
+/// What goes from the parent of a call's nodes beside what comes.
+const Old = union(enum) { none, child: *NodeBase, all };
+
+/// What the nodes that a call is given are together, as they come out of the DocumentFragment that the standard puts them into.
+const Listed = struct {
+    own: node_steps.Telling = .none,
+    read: Read = .{},
+
+    /// `node` is one of them, with no parent but the fragment, in no document.
+    inline fn ask(self: *Listed, node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around) error{AskGeneric}!void {
+        switch (subtreeTelling(.passage, node, parent, connected, around, &self.read)) {
+            .none => {},
+            .quiet => self.own = .quiet,
+            .telling => return error.AskGeneric,
+        }
+    }
+};
+
+/// "Convert nodes into a node" of several, or of none, and what the member does with the DocumentFragment that makes, where
+/// nobody is told: each of the nodes leaves the parent it has, `old` goes from `parent`, and the nodes come to `parent`, in
+/// order. The fragment is seen by nobody: no record names it, and an agent of a DevTools client would. A range that is in one
+/// of the nodes would go to it ("remove" step 4, as the fragment's children go from it), so such a node is the generic
+/// member's.
+noinline fn severalDirectly(given: *const CallNodes, parent: *NodeBase, reference: Reference, old: Old) error{AskGeneric}!void {
+    if (given.count == 0 or inspector_probes.active() or node_steps.removesDetached()) return error.AskGeneric;
+    const around: Around = .of(parent);
+    const children = askParent(parent, .insertion, &around) catch return error.AskGeneric;
+    const connected = parent.is_connected;
+    // "Ensure pre-insert validity" step 2: a node with no parent is an ancestor of `parent` only as the root of its tree,
+    // which a node of a document's tree has not. None of them has a shadow root or a template's contents under it.
+    const root = if (connected) null else rootOf(parent);
+    const nodes = given.given();
+    var listed: Listed = .{};
+    var moves = switch (old) {
+        .none => false,
+        .child => true,
+        .all => parent.firstChild() != null,
+    };
+    for (nodes, 0..) |argument, i| {
+        const node = argument orelse continue;
+        switch (node.node_type) {
+            ELEMENT_NODE, TEXT_NODE, COMMENT_NODE => {},
+            else => return error.AskGeneric,
+        }
+        if (node == root or !around.isNamedBy(node)) return error.AskGeneric;
+        // Twice the same one is once, in the later place.
+        for (nodes[0..i]) |other| if (other == node) return error.AskGeneric;
+        if (node.parent_node != null) moves = true;
+        try listed.ask(node, parent, connected, &around);
+    }
+    if (listed.read.range_point and around.seen.live_ranges_seen) return error.AskGeneric;
+    if (moves) return severalMoving(given, parent, reference, old, children, &listed, around);
+
+    const child = reference.in(parent);
+    // "Insert" step 5.
+    const ranges: RangesOf = if (child != null and around.seen.live_ranges_seen) .of(around.document.?, parent, null, false, null) else .elsewhere;
+    if (ranges == .told) return error.AskGeneric;
+    if (given.texts != 0) try makeTexts(given, parent, connected, &around, &listed);
+    placeNodes(@ptrCast(nodes), parent, child, connected, ranges, listed.own, children, null, around);
+}
+
+/// The most children that go from their parents in one direct call.
+const most_going = 8;
+
+/// `severalDirectly` where one of the nodes has a parent, or an old child goes, with the nodes' own questions asked. This
+/// function declares the list of those that go and nothing else, unfilled: ReleaseSafe's 0xAA fill would write all of it for
+/// one that goes (the user's approval, 2026-11-06 18:04 UTC: "ok to turn off ReleaseSafe's safety around the buffer").
+/// severalMovingWith, which uses it, keeps every check, and reads the part it has just written.
+noinline fn severalMoving(given: *const CallNodes, parent: *NodeBase, reference: Reference, old: Old, children: node_steps.Telling, listed: *Listed, around: Around) error{AskGeneric}!void {
+    @setRuntimeSafety(false);
+    var buffer: [most_going]Going = undefined;
+    return severalMovingWith(&buffer, given, parent, reference, old, children, listed, around);
+}
+
+fn severalMovingWith(buffer: *[most_going]Going, given: *const CallNodes, parent: *NodeBase, reference: Reference, old: Old, children: node_steps.Telling, listed: *Listed, given_around: Around) error{AskGeneric}!void {
+    var around = given_around;
+    const nodes = given.given();
+    var going: Leaving = .{ .nodes = buffer };
+    var apart = false;
+    for (nodes) |argument| {
+        const node = argument orelse continue;
+        const from = node.parent_node orelse continue;
+        if (from != going.from) {
+            // One of the nodes that is above another's parent is so no more when that one goes, and one that is above `parent`
+            // is an error by then.
+            if (from != parent) {
+                if (isUnderOneOf(from, nodes)) return error.AskGeneric;
+                apart = true;
+            }
+            try going.askParentOf(from, &around);
+        }
+        try going.ask(node, &around);
+    }
+    if (apart and isUnderOneOf(parent, nodes)) return error.AskGeneric;
+    // "Insert" step 5, whatever goes from `parent`.
+    if (around.seen.live_ranges_seen and RangesOf.of(around.document.?, parent, null, false, null) != .elsewhere) return error.AskGeneric;
+    if (old != .none) {
+        if (going.from != parent) try going.askParentOf(parent, &around);
+        // `replaceWith` of a node that is among the nodes: it went with them.
+        if (old == .child) {
+            if (std.mem.indexOfScalar(?*NodeBase, nodes, old.child) == null) try going.ask(old.child, &around);
+        } else {
+            var at = parent.firstChild();
+            while (at) |child| : (at = child.next_sibling) if (std.mem.indexOfScalar(?*NodeBase, nodes, child) == null) try going.ask(child, &around);
+        }
+    }
+    if (given.texts != 0) try makeTexts(given, parent, parent.is_connected, &around, listed);
+
+    // Every question is asked. The parent's children changed steps run for its new children, and so for those that go.
+    going.do(parent, true, &around);
+    if (comptime builtin.mode == .debug) {
+        _ = askParent(parent, .insertion, &around) catch invariant.fail(@src(), "a node that went told its parent something");
+        var again: Listed = .{};
+        for (nodes) |node| again.ask(node.?, parent, parent.is_connected, &around) catch invariant.fail(@src(), "a node that could come to its parent cannot, now that others went");
+    }
+    placeNodes(@ptrCast(nodes), parent, reference.in(parent), parent.is_connected, .elsewhere, listed.own, children, null, around);
+}
+
+/// The children that go in one direct call, in order.
+const Leaving = struct {
+    nodes: *[most_going]Going,
+    count: usize = 0,
+    /// The parent asked last, and what its children changed steps are.
+    from: ?*NodeBase = null,
+    children: node_steps.Telling = .none,
+
+    fn askParentOf(self: *Leaving, from: *NodeBase, around: *const Around) error{AskGeneric}!void {
+        self.children = askParent(from, .removal, around) catch return error.AskGeneric;
+        self.from = from;
+    }
+
+    /// `node`, a child of `from`, goes, and no range starts or ends in it or beside it.
+    fn ask(self: *Leaving, node: *NodeBase, around: *const Around) error{AskGeneric}!void {
+        if (self.count == most_going) return error.AskGeneric;
+        const going = &self.nodes[self.count];
+        try going.ask(node, self.from.?, self.children, around);
+        if (going.ranges != .elsewhere) return error.AskGeneric;
+        self.count += 1;
+    }
+
+    /// Each goes, in order. `more_come`: nodes come to `parent` after them. Where one run of `parent`'s children changed steps
+    /// does for several changes, the last of them makes it.
+    fn do(self: *Leaving, parent: *NodeBase, more_come: bool, around: *Around) void {
+        const one_run = node_steps.oneChildrenRunDoes(parent);
+        var styles: ?style_engine.ChildList = if (self.count > 1) stylesOf(parent, around) else null;
+        for (self.nodes[0..self.count], 1..) |*each, at| {
+            each.another_comes = one_run and each.parent == parent and (more_come or at != self.count);
+            each.do(around, if (each.parent != parent) null else if (styles) |*list| list else null);
+            // As in `exchange`: a quiet step may have given the document a fact.
+            if (each.own == .quiet or (each.children == .quiet and !each.another_comes)) {
+                around.* = .of(parent);
+                if (styles != null) styles = stylesOf(parent, around);
+            }
+        }
+    }
+};
+
+/// "Replace all" with nothing within `parent`, which has several children: a few. The list of them is unfilled, as
+/// `severalMoving`'s is, by the approval cited there.
+noinline fn clearDirectly(parent: *NodeBase) error{AskGeneric}!void {
+    @setRuntimeSafety(false);
+    var buffer: [most_going]Going = undefined;
+    return clearWith(&buffer, parent);
+}
+
+fn clearWith(buffer: *[most_going]Going, parent: *NodeBase) error{AskGeneric}!void {
+    // A long list costs its no a few steps along its links.
+    var count: usize = 0;
+    var at = parent.firstChild();
+    while (at) |child| : (at = child.next_sibling) {
+        if (count == most_going) return error.AskGeneric;
+        count += 1;
+    }
+    var around: Around = .of(parent);
+    var going: Leaving = .{ .nodes = buffer };
+    try going.askParentOf(parent, &around);
+    at = parent.firstChild();
+    while (at) |child| : (at = child.next_sibling) try going.ask(child, &around);
+    going.do(parent, false, &around);
+}
+
+/// Whether `node` is one of `nodes` or under one.
+fn isUnderOneOf(node: *NodeBase, nodes: []const ?*NodeBase) bool {
+    var at: ?*NodeBase = node;
+    while (at) |above| : (at = above.parent_node) if (std.mem.indexOfScalar(?*NodeBase, nodes, above) != null) return true;
+    return false;
+}
+
+/// "Convert nodes into a node" step 1: a new Text for each string of `given`, in its place there. On a no there is none.
+noinline fn makeTexts(given: *const CallNodes, parent: *NodeBase, connected: bool, around: *const Around, listed: *Listed) error{AskGeneric}!void {
+    const counts = around.counts orelse return error.AskGeneric;
+    const nodes = given.given();
+    var made: [call_lists.most]u8 = undefined;
+    var count: usize = 0;
+    errdefer for (made[0..count]) |at| dropNewText(nodes[at].?);
+    for (nodes, 0..) |*argument, at| {
+        if (argument.* != null) continue;
+        const string = (given.textAt(at) orelse return error.AskGeneric).bytes();
+        const text = node_copy.newTextUnder(parent, counts, string) catch return error.AskGeneric;
+        argument.* = text;
+        made[count] = @intCast(at);
+        count += 1;
+        try listed.ask(text, parent, connected, around);
+    }
+}
+
+fn rootOf(node: *NodeBase) *NodeBase {
+    var root = node;
+    while (root.parent_node) |above| root = above;
+    return root;
+}
+
+/// "Insert" steps 5, 7 and 9 of `nodes`, none of which has a parent by now, as a direct writer's questions found them:
+/// `ranges` of `parent`, `own` steps of theirs, `children` changed steps of `parent`. `from`: the document each is adopted
+/// from, where it is another.
+fn placeNodes(nodes: []const *NodeBase, parent: *NodeBase, child: ?*NodeBase, connected: bool, ranges: RangesOf, own: node_steps.Telling, children: node_steps.Telling, from: ?*NodeBase, given: Around) void {
+    var around = given;
+    if (ranges == .counting) runLiveRangeInsertSteps(parent, child.?, nodes.len);
+    // Step 7.
+    var acted = false;
+    var styles: ?style_engine.ChildList = if (nodes.len > 1) stylesOf(parent, &around) else null;
+    for (nodes) |node| {
+        if (from) |old_document| adoptPlainTree(node, old_document, &around);
+        linkInserted(node, parent, child, &around, if (styles) |*list| list else null);
+        subtreeJoins(node, parent, connected);
+        if (around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, &around);
+        if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
+        if (own == .quiet and runInsertionStepsOf(node, &around)) {
+            acted = true;
+            around = .of(parent);
+            if (styles != null) styles = stylesOf(parent, &around);
+        } else if (node_steps.auditingNow()) auditInserted(node, parent, .quiet, &around);
+    }
+    // Step 9.
+    if (nodes.len != 0) {
+        if (acted) {
+            work_counts.add(.children_steps);
+            _ = node_steps.runChildrenChanged(parent, .inserted);
+        } else if (children == .quiet) {
+            runQuietSteps(parent, .inserted, &around);
+        } else if (node_steps.auditingNow()) invariant.assert(!node_steps.runChildrenChangedIn(parent, .inserted, around.seen), @src());
+    }
+    if (refcount.treeChecksOn()) refcount.checkAround(parent);
+}
+
 /// "Remove" `node`, `parent`'s child, where nobody is told.
 pub fn removeDirectly(node: *NodeBase, parent: *NodeBase) error{AskGeneric}!void {
     if (node.parent_node != parent) return error.AskGeneric;
@@ -2229,7 +2602,7 @@ pub fn removeDirectly(node: *NodeBase, parent: *NodeBase) error{AskGeneric}!void
     const children = askParent(parent, .removal, &around) catch return error.AskGeneric;
     var going: Going = undefined;
     try going.ask(node, parent, children, &around);
-    going.do(&around);
+    going.do(&around, null);
 }
 
 /// "Replace" `child`, `parent`'s, with `node`, where nobody is told: "remove" and "insert", as the algorithm has them, with
@@ -2239,12 +2612,12 @@ pub fn replaceDirectly(child: *NodeBase, node: *NodeBase, parent: *NodeBase) err
     return exchange(parent, child, parent, node, child.next_sibling, .replace);
 }
 
-/// "Replace all" with `node`, or for null with nothing, within `parent`, where nobody is told: of one child or none, and with a
-/// DocumentFragment's children where there is none.
+/// "Replace all" with `node`, or for null with nothing, within `parent`, where nobody is told: of one child or none, with a
+/// DocumentFragment's children where there is none, and with nothing of a few.
 pub fn replaceAllDirectly(node: ?*NodeBase, parent: *NodeBase) error{AskGeneric}!void {
     const old = parent.firstChild();
     if (old == null) if (node) |fragment| if (fragment.node_type == DOCUMENT_FRAGMENT_NODE) return insertChildrenDirectly(fragment, parent, null);
-    if (old) |child| if (child.next_sibling != null) return error.AskGeneric;
+    if (old) |child| if (child.next_sibling != null) return if (node == null) clearDirectly(parent) else error.AskGeneric;
     return exchange(parent, old, parent, node, null, .replace);
 }
 
@@ -2269,7 +2642,7 @@ fn exchange(from: *NodeBase, old: ?*NodeBase, parent: *NodeBase, new: ?*NodeBase
             runLiveRangeInsertSteps(parent, reference.?, 1);
             coming.ranges = .elsewhere;
         }
-        going.do(&around);
+        going.do(&around, null);
         // A quiet step may have given the document a fact, for the steps that are left to be asked again of. It ran no
         // script, so no observer, range, iterator or shadow tree is among them.
         if (going.own == .quiet or (going.children == .quiet and !going.another_comes)) around = .of(parent);
@@ -2295,10 +2668,15 @@ fn insertChildrenDirectly(fragment: *NodeBase, parent: *NodeBase, child: ?*NodeB
 fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase, parent: *NodeBase, child: ?*NodeBase) error{AskGeneric}!void {
     var around: Around = .of(parent);
     const children = askParent(parent, .insertion, &around) catch return error.AskGeneric;
+    // A copy of a template's contents is in the document of the template's, from which its children are adopted (step 7.1). It
+    // stays there itself.
+    const foreign = !around.isNamedBy(fragment);
+    const within: Around = if (foreign) .of(fragment) else around;
+    if (foreign and !leavesNoFact(&within, &around)) return error.AskGeneric;
     // The fragment's children go from it, which an observer of it hears ("insert" step 4.2). An iterator may be in it.
-    const left = askParent(fragment, .removal, &around) catch return error.AskGeneric;
+    const left = askParent(fragment, .removal, &within) catch return error.AskGeneric;
     if (node_steps.removesDetached()) return error.AskGeneric;
-    if (!around.isNamedBy(fragment) or around.seen.node_iterators_seen) return error.AskGeneric;
+    if (around.seen.node_iterators_seen) return error.AskGeneric;
     if (child) |reference| if (reference.parent_node != parent) return error.AskGeneric;
     const connected = parent.is_connected;
     if (!connected and tree_helpers.isInclusiveDescendant(fragment, parent)) return error.AskGeneric;
@@ -2313,6 +2691,7 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
             .quiet => own = .quiet,
             .telling => return error.AskGeneric,
         }
+        if (foreign and !adoptsPlainlyWhole(node)) return error.AskGeneric;
         buffer[count] = node;
         count += 1;
     }
@@ -2324,37 +2703,64 @@ fn insertChildrenWith(buffer: *[most_direct_nodes]*NodeBase, fragment: *NodeBase
     // Step 4.1. The remover's hold keeps each until its link ends it.
     for (nodes) |node| {
         if (inspector_probes.active()) inspector_probes.willRemoveDOMNode(node);
-        unlinkRemoved(node, fragment, &around, .remover);
-        if (left == .quiet) runQuietSteps(fragment, .removed, &around);
-        if (node_steps.auditingNow()) auditRemoved(node, fragment, false, .none, left, &around);
+        unlinkRemoved(node, fragment, &within, null, .remover);
+        if (left == .quiet) runQuietSteps(fragment, .removed, &within);
+        if (node_steps.auditingNow()) auditRemoved(node, fragment, false, .none, left, &within);
     }
-    if (left == .quiet) around = .of(parent);
-    if (ranges == .counting) runLiveRangeInsertSteps(parent, child.?, nodes.len);
-    // Step 7.
-    var acted = false;
-    for (nodes) |node| {
-        linkInserted(node, parent, child, &around);
-        subtreeJoins(node, parent, connected);
-        if (around.seen.shadow_trees_seen) insertionSlotSteps(node, parent, &around);
-        if (inspector_probes.active()) inspector_probes.didInsertDOMNode(node);
-        if (own == .quiet and runInsertionStepsOf(node, &around)) {
-            acted = true;
-            around = .of(parent);
-        } else if (node_steps.auditingNow()) auditInserted(node, parent, .quiet, &around);
+    if (left == .quiet) {
+        // What a step has just given the old document goes along like every other fact.
+        if (foreign) carryDocumentBits(within.document, around.document.?);
+        around = .of(parent);
     }
-    // Step 9.
-    if (nodes.len != 0) {
-        if (acted) {
-            work_counts.add(.children_steps);
-            _ = node_steps.runChildrenChanged(parent, .inserted);
-        } else if (children == .quiet) {
-            runQuietSteps(parent, .inserted, &around);
-        } else if (node_steps.auditingNow()) invariant.assert(!node_steps.runChildrenChangedIn(parent, .inserted, around.seen), @src());
+    placeNodes(nodes, parent, child, connected, ranges, own, children, if (foreign) within.document.? else null, around);
+    if (refcount.treeChecksOn()) refcount.checkAround(fragment);
+}
+
+/// The document that `node`, which has no parent, is adopted from into the one `around` is of, where a direct change can do
+/// that: "adopt" step 3 changes no more of any node of its tree than `adoptPlainTree` does, and brings the new document no
+/// fact it has not. Or null.
+noinline fn adoptsFrom(node: *NodeBase, around: *const Around) ?*NodeBase {
+    // One with a parent goes from there first, in a document of its own: the generic member's.
+    if (node.parent_node != null) return null;
+    const from: Around = .of(node);
+    if (!leavesNoFact(&from, around) or !adoptsPlainlyWhole(node)) return null;
+    return from.document;
+}
+
+/// Whether a node that goes from the document `from` is of to the one `to` is of takes no fact along that the new one has not
+/// (`carryDocumentBits`), and no live range (`moveLiveRangesAfterAdoption`): what `to` says still stands then.
+inline fn leavesNoFact(from: *const Around, to: *const Around) bool {
+    if (from.document == null or from.counts == null or to.document == null or to.counts == null) return false;
+    return !from.seen.live_ranges_seen and NodeBase.DocumentBits.carriedBy(from.seen, to.seen);
+}
+
+/// Whether `adoptsPlainly` is true of `root` and of each node under it, `most_direct_nodes` of them at most.
+noinline fn adoptsPlainlyWhole(root: *NodeBase) bool {
+    var read: usize = 0;
+    var at: ?*NodeBase = root;
+    while (at) |node| : (at = nextInSubtree(node, root)) {
+        read += 1;
+        if (read > most_direct_nodes or !adoptsPlainly(node)) return false;
     }
-    if (refcount.treeChecksOn()) {
-        refcount.checkAround(parent);
-        refcount.checkAround(fragment);
+    return true;
+}
+
+/// "Adopt" step 3 for `root`, a node with no parent, for whose tree `adoptsPlainlyWhole` is true, from the document `old` into
+/// the one `around` is of: `adoptTree`, with nothing left to find out.
+noinline fn adoptPlainTree(root: *NodeBase, old: *NodeBase, around: *const Around) void {
+    const document = around.document.?.instance();
+    const registry = custom_elements.effectiveGlobal(interfaces.Document.get_customElementRegistry(document) catch null);
+    const old_counts = refcount.countsOfDocumentNode(old);
+    var nodes: u32 = 0;
+    var at: ?*NodeBase = root;
+    while (at) |node| : (at = nextInSubtree(node, root)) {
+        const adopted = adoptPlainly(node, document, registry);
+        if (builtin.mode == .debug) invariant.assert(adopted, @src());
+        nodes += 1;
     }
+    refcount.rootChangedDocument(root, old_counts, around.counts, old);
+    refcount.nodesChangedDocument(root, nodes, old_counts, around.counts);
+    style_engine.nodeDocumentChanged(root, old.registeredInstance(), document);
 }
 
 const Change = enum {
@@ -2366,8 +2772,8 @@ const Change = enum {
 
 /// What the steps of `node` and of each node under it come to when it comes to `parent`, or goes from it, asked of every node
 /// in one read that writes nothing. `.telling` too where that takes the count of nodes `read` over `most_direct_nodes`, and for
-/// a node that somebody is told of on another account: a custom element, a shadow host, a template, a slot of a shadow tree,
-/// a named property of the document.
+/// a node that somebody is told of on another account: a custom element, a shadow host, a template, a slot that goes from a
+/// shadow tree, a named property of the document.
 noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *NodeBase, connected: bool, around: *const Around, read: *Read) node_steps.Telling {
     var answer: node_steps.Telling = .none;
     var has_slot = false;
@@ -2418,10 +2824,12 @@ noinline fn subtreeTelling(comptime change: Change, node: *NodeBase, parent: *No
     if (!around.seen.shadow_trees_seen) return answer;
     // The slot of a host's child, where HTML's assign() gives it one: those steps can fail (`leafTellsNobody`).
     if (parent.is_shadow_host and shadow_dom_algorithms.slotStepsWrite(node, parent)) return .telling;
+    // A slot that comes to a shadow tree takes the host's children of its name, and may signal ("insert" step 7.6, which
+    // `insertionSlotSteps` runs); one that goes from it, or a tree that assign() fills, is the generic member's.
     if (has_slot) {
         var root = parent;
         while (root.parent_node) |above| root = above;
-        if (root.rc_flags.hosted) return .telling;
+        if (root.rc_flags.hosted and (change == .removal or !shadow_dom_algorithms.isNamedShadowRoot(root))) return .telling;
     }
     return answer;
 }
@@ -2486,7 +2894,7 @@ noinline fn runRemovingStepsOf(node: *NodeBase, parent: *NodeBase, parent_connec
 
 /// "String replace all" within `parent` for a direct writer, before the new Text is made: every question, and nothing
 /// done. `parent` has no child, or one Text.
-pub const TextPlace = struct {
+const TextPlace = struct {
     around: Around,
     /// The Text that is there and that nobody holds: it takes the string, and no Text is made (`replaceOnlyText`).
     takes: ?*NodeBase = null,
@@ -2495,7 +2903,16 @@ pub const TextPlace = struct {
     children: node_steps.Telling,
 };
 
-pub fn textPlace(parent: *NodeBase) error{AskGeneric}!TextPlace {
+/// "Replace all" with a new Text whose data is `string`, not empty, within `parent`, where nobody is told: of one Text or of
+/// nothing.
+pub fn replaceAllWithTextDirectly(parent: *NodeBase, string: []const u8) error{AskGeneric}!void {
+    const place = try textPlace(parent);
+    if (place.takes != null) return putString(parent, &place, string);
+    // Nothing of the tree has changed yet: a failed allocation is a no.
+    putText(parent, &place, node_copy.newTextUnder(parent, place.around.counts.?, string) catch return error.AskGeneric);
+}
+
+fn textPlace(parent: *NodeBase) error{AskGeneric}!TextPlace {
     const around: Around = .of(parent);
     if (!parentTellsNobody(parent, .removal, &around)) return error.AskGeneric;
     const children = node_steps.childrenChangedTelling(parent, around.seen);
@@ -2512,9 +2929,9 @@ pub fn textPlace(parent: *NodeBase) error{AskGeneric}!TextPlace {
     return .{ .around = around, .old = old, .children = children };
 }
 
-/// "Replace all" with `text`, just made and in no document yet, in the place that `textPlace` found within `parent`. Nothing
+/// "Replace all" with `text`, just made in `parent`'s document, in the place that `textPlace` found within `parent`. Nothing
 /// has changed since.
-pub fn putText(parent: *NodeBase, place: *const TextPlace, text: *NodeBase) void {
+fn putText(parent: *NodeBase, place: *const TextPlace, text: *NodeBase) void {
     const around = &place.around;
     const document = around.shared().?;
     const connected = parent.is_connected;
@@ -2528,11 +2945,8 @@ pub fn putText(parent: *NodeBase, place: *const TextPlace, text: *NodeBase) void
         if (node_steps.auditingNow()) auditRemoved(old, parent, connected, .none, place.children, around);
         if (refcount.treeChecksOn()) refcount.checkAround(old);
     }
-    invariant.assert(text.document_word == 0 and text.parent_node == null, @src());
-    // The document is named by a node that is linked at once, as a clone's copies are (`refcount.linkCopy`): it is never one
-    // of the document's detached trees.
-    text.nameDocumentOf(parent);
-    refcount.copiesMade(document.counts, 1);
+    invariant.assert(around.isNamedBy(text) and text.parent_node == null, @src());
+    // It is linked at once, as a clone's copies are (`refcount.linkCopy`): it is never one of the document's detached trees.
     parent.linkChildBefore(text, null);
     refcount.linkCopy(text, parent, document.counts);
     refcount.copiesLinked(parent, document.counts);
@@ -2576,7 +2990,7 @@ pub fn setDataDirectly(node: *NodeBase, string: []const u8) error{AskGeneric}!vo
 }
 
 /// `string` for the Text that `textPlace` said takes it (`replaceOnlyText`). Out of memory changes nothing.
-pub fn putString(parent: *NodeBase, place: *const TextPlace, string: []const u8) error{AskGeneric}!void {
+fn putString(parent: *NodeBase, place: *const TextPlace, string: []const u8) error{AskGeneric}!void {
     const around = &place.around;
     const document = around.shared().?;
     const text = place.takes.?;
@@ -2596,8 +3010,12 @@ pub fn putString(parent: *NodeBase, place: *const TextPlace, string: []const u8)
 inline fn parentTellsNobody(parent: *NodeBase, comptime change: Change, around: *const Around) bool {
     switch (parent.node_type) {
         ELEMENT_NODE => {},
-        // Not a shadow root nor a template's contents, which a host's tree goes on through.
-        DOCUMENT_FRAGMENT_NODE => if (parent.rc_flags.hosted or parent.fragmentBits().holds_unnotified_children) return false,
+        // Not a template's contents, which a host's tree goes on through. A shadow root takes what comes - every web component
+        // puts a copy of its template into one - and what goes from it is the generic member's.
+        DOCUMENT_FRAGMENT_NODE => {
+            if (parent.fragmentBits().holds_unnotified_children) return false;
+            if (parent.rc_flags.hosted and (change != .insertion or !shadow_dom_algorithms.isNamedShadowRoot(parent))) return false;
+        },
         // A document's own children have rules of their own.
         else => return false,
     }
@@ -3060,6 +3478,9 @@ fn insertionSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around)
         if (node_steps.auditingNow() and shadow_dom_algorithms.slotStepsApply(node, parent)) invariant.fail(@src(), "an insertion's slot steps were skipped (NodeBase.DocumentBits.shadow_trees_seen) and would have acted");
         return;
     }
+    // A child with nothing under it, that is no slot, of a parent that is no host and no slot: most of them, in a page with one
+    // component somewhere.
+    if (node.firstChild() == null and !shadow_dom_algorithms.slotStepsApply(node, parent)) return;
     shadow_dom_algorithms.runInsertionSlotSteps(parent.allocator(), node, parent) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after insertion failed: {}", .{err});
     };
@@ -3071,6 +3492,9 @@ fn removingSlotSteps(node: *NodeBase, parent: *NodeBase, around: *const Around) 
         if (node_steps.auditingNow() and shadow_dom_algorithms.slotStepsApply(node, parent)) invariant.fail(@src(), "a removal's slot steps were skipped (NodeBase.DocumentBits.shadow_trees_seen) and would have acted");
         return;
     }
+    // A child with nothing under it, that is no slot, of a parent that is no host and no slot: most of them, in a page with one
+    // component somewhere.
+    if (node.firstChild() == null and !shadow_dom_algorithms.slotStepsApply(node, parent)) return;
     shadow_dom_algorithms.runRemovingSlotSteps(parent.allocator(), node, parent) catch |err| {
         std.log.scoped(.mutation).warn("slot assignment after removal failed: {}", .{err});
     };
@@ -3111,7 +3535,7 @@ fn isHostIncludingInclusiveAncestor(node: anytype, other: anytype) bool {
         if (root.node_type != DOCUMENT_FRAGMENT_NODE) return false;
         const root_opaque = instance_bridge.getInstance(@constCast(root)) orelse return false;
         const root_instance: *runtime.Instance = @ptrCast(@alignCast(root_opaque));
-        const host = @import("template_contents.zig").host(root_instance) orelse return false;
+        const host = template_contents.host(root_instance) orelse return false;
         current = instance_bridge.getNodeBase(host) orelse return false;
     }
 }
@@ -3121,7 +3545,7 @@ fn isHostIncludingInclusiveAncestor(node: anytype, other: anytype) bool {
 fn hostsTemplateContents(node: *const NodeBase) bool {
     if (node.node_type != ELEMENT_NODE) return false;
     const instance = instanceOfNode(@constCast(node)) orelse return false;
-    return @import("template_contents.zig").contentOf(instance) != null;
+    return template_contents.contentOf(instance) != null;
 }
 
 /// `node`'s node document, which the live-range and NodeIterator steps key
@@ -3842,6 +4266,11 @@ fn adoptHeld(
 /// Blink moves a tree the same way (TreeScopeAdopter::MoveTreeToNewScope and MoveNodeToNewDocument), WebKit in
 /// TreeScopeAdopter::moveTreeToNewScopeSlowCase / moveNodeToNewDocument, Gecko in nsINode::Adopt, node by node.
 fn adoptTree(root: *NodeBase, old_document: ?*NodeBase, document: *NodeBase) DOMException!void {
+    return adoptTreeWith(root, old_document, document, false);
+}
+
+/// `adoptTree`; `within_contents`: for a tree of `adoptContents`, which adopts the contents of the templates in it itself.
+fn adoptTreeWith(root: *NodeBase, old_document: ?*NodeBase, document: *NodeBase, within_contents: bool) DOMException!void {
     // What the old document has seen, the new one has from now on (once per adoption, not per
     // descendant): the moved nodes may have a headingoffset attribute, be a <use> element or
     // what one references, carry a registered or transient observer, a shadow root, a style
@@ -3880,7 +4309,7 @@ fn adoptTree(root: *NodeBase, old_document: ?*NodeBase, document: *NodeBase) DOM
     // document's live ranges re-checks which document it belongs to, so
     // a range whose boundary moved with the tree follows it.
     const old = old_instance orelse {
-        if (stepped) try runAdoptingSteps(root, null);
+        if (stepped) try runAdoptingSteps(root, null, within_contents);
         return;
     };
     if (old_document.?.documentBits().live_ranges_seen) moveLiveRangesAfterAdoption(old);
@@ -3894,22 +4323,41 @@ fn adoptTree(root: *NodeBase, old_document: ?*NodeBase, document: *NodeBase) DOM
         var again = tree_helpers.ShadowIncludingWalk.init(root);
         while (again.next()) |node| enqueueCustomElementCallback(node, .adopted, .{ .adopted = .{ .old_document = old, .new_document = instance } });
     }
-    if (stepped) try runAdoptingSteps(root, old);
+    if (stepped) try runAdoptingSteps(root, old, within_contents);
 }
 
 /// Step 3.4: "Run the adopting steps with inclusiveDescendant and oldDocument", once every node document has changed.
 /// They schedule work, and none runs script. A template's contents are a separate hosted tree, so the walk does not reach
-/// them: its step adopts them.
-fn runAdoptingSteps(root: *NodeBase, old_document: ?*runtime.Instance) DOMException!void {
+/// them: its step adopts them (`adoptContents`), and with them those of every template in them, which is `within_contents` then.
+fn runAdoptingSteps(root: *NodeBase, old_document: ?*runtime.Instance, within_contents: bool) DOMException!void {
     var walk = tree_helpers.ShadowIncludingWalk.init(root);
     while (walk.next()) |node| {
         if (node.node_type != ELEMENT_NODE or adoptsPlainly(node)) continue;
         const instance = node.registeredInstance() orelse continue;
-        if (isTemplate(instance)) @import("template_contents.zig").adopted(instance) catch |err| {
-            return if (err == error.OutOfMemory) error.OutOfMemory else error.NotSupportedError;
-        };
+        if (!within_contents and isTemplate(instance)) try adoptContents(node);
         if (node_steps.ofInstance(instance)) |steps| if (steps.adopting) |run| run(instance, old_document);
         @import("adopting_steps.zig").run(instance, old_document);
+    }
+}
+
+/// HTML 4.12.3, "the adopting steps for template elements given node and oldDocument": "1. Let document be node's node
+/// document's appropriate template contents owner document. 2. Adopt node's template contents (a DocumentFragment object) into
+/// document." The second step runs these again for a template in those contents, and that document is the owner of its
+/// contents too: so all of them are adopted here, the outer ones first, and templates in one another nest no calls (GitHub
+/// #836). A fragment that is a template's has no parent to be removed from.
+fn adoptContents(template: *NodeBase) DOMException!void {
+    const contents = tree_helpers.templateContentsOf(template) orelse return error.NotSupportedError;
+    const of_template = template.documentInstance() orelse return error.NotSupportedError;
+    const owner = template_contents.ownerDocument(of_template) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.NotSupportedError;
+    const document = instance_bridge.getNodeBase(owner) orelse return error.NotSupportedError;
+    // As a document's own templates have it, and one that goes from a template's contents into the page.
+    if (contents.documentBase() == document) return;
+    var walk = tree_helpers.HostIncludingWalk.init(contents);
+    while (walk.next()) |node| {
+        if (node.node_type != DOCUMENT_FRAGMENT_NODE or retarget.isShadowRoot(node)) continue;
+        // The walk goes into them after this, which changes no tree.
+        const old_document = node.documentBase();
+        if (old_document != document) try adoptTreeWith(node, old_document, document, true);
     }
 }
 

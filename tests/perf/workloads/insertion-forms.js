@@ -60,5 +60,19 @@ function insertionForms(begin) {
     const el = host.appendChild(document.createElement('p'));
     return () => { el.setAttribute('data-open', ''); el.removeAttribute('data-open'); };
   });
+  // What a page writes that is no String and no single node (GitHub #856): `item.append(name, ' ', link, count)`,
+  // `rect.setAttribute('x', 12.5)`, `button.toggleAttribute('data-on')`.
+  add('append-several', 10000, (host) => {
+    const b = document.createElement('b'), a = document.createElement('a');
+    return (i) => { host.append('Item ', b, ' of ', a, i & 63); host.replaceChildren(); };
+  });
+  add('attribute-number', 20000, (host) => {
+    const el = host.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'svg')).appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'rect'));
+    return (i) => { el.setAttribute('x', i & 255); el.setAttribute('y', (i & 63) + 0.5); };
+  });
+  add('attribute-toggle', 20000, (host) => {
+    const el = host.appendChild(document.createElement('p'));
+    return () => { el.toggleAttribute('data-on'); };
+  });
   return forms;
 }

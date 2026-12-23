@@ -255,6 +255,12 @@ pub fn mentionsFunction(text: []const u8) bool {
     return mentionsFunctionIn(default_table, text);
 }
 
+/// Whether a function token of this name is an arbitrary substitution
+/// function's: `mentionsFunction` for a caller that reads the tokens itself.
+pub fn isFunctionName(name: []const u8) bool {
+    return functionIdIn(default_table, name) != null;
+}
+
 /// `mentionsFunction` among the rows of `table`.
 pub fn mentionsFunctionIn(table: Table, text: []const u8) bool {
     var tokenizer = tokens.Tokenizer.init(text);

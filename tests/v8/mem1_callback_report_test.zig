@@ -102,7 +102,7 @@ const Page = struct {
     /// One binding call returning into script: of a member with a DOM
     /// algorithm, which the direct members (nodeType among them) have not.
     fn callBinding(self: Page) !void {
-        try self.run("void (globalThis.doc ??= new Document()).isEqualNode(null);");
+        try self.run("(globalThis.doc ??= new Document()).normalize();");
     }
 
     /// V8's own count of the isolate's external memory.

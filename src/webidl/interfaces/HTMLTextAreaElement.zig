@@ -504,6 +504,8 @@ pub const HTMLTextAreaElement = struct {
         return try reflection.get(u32, instance, .{ .name = "cols", .limit = .positive_with_fallback, .default = 20 });
     }
 
+    pub const direct_cols = if (@hasDecl(HTMLTextAreaElementImpl, "direct_cols")) HTMLTextAreaElementImpl.direct_cols else if (@hasDecl(HTMLTextAreaElementImpl, "get_cols")) {} else reflection.Direct(u32, .{ .name = "cols", .limit = .positive_with_fallback, .default = 20 }).read;
+
     /// Extended attributes: [CEReactions], [ReflectPositiveWithFallback], [ReflectDefault=20]
     pub fn set_cols(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -519,6 +521,8 @@ pub const HTMLTextAreaElement = struct {
         if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_dirName")) return try HTMLTextAreaElementImpl.get_dirName(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "dirname" });
     }
+
+    pub const direct_dirName = if (@hasDecl(HTMLTextAreaElementImpl, "direct_dirName")) HTMLTextAreaElementImpl.direct_dirName else if (@hasDecl(HTMLTextAreaElementImpl, "get_dirName")) {} else reflection.Direct(runtime.DOMString, .{ .name = "dirname" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_dirName(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -536,6 +540,8 @@ pub const HTMLTextAreaElement = struct {
         return try reflection.get(bool, instance, .{ .name = "disabled" });
     }
 
+    pub const direct_disabled = if (@hasDecl(HTMLTextAreaElementImpl, "direct_disabled")) HTMLTextAreaElementImpl.direct_disabled else if (@hasDecl(HTMLTextAreaElementImpl, "get_disabled")) {} else reflection.Direct(bool, .{ .name = "disabled" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -547,8 +553,7 @@ pub const HTMLTextAreaElement = struct {
     }
 
     pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_form) @compileError("HTMLTextAreaElementImpl declares no get_form: HTMLTextAreaElement.form is not implemented");
-        return try HTMLTextAreaElementImpl.get_form(instance);
+        return if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_form")) try HTMLTextAreaElementImpl.get_form(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_form);
     }
 
     /// Extended attributes: [CEReactions], [ReflectNonNegative]
@@ -556,6 +561,8 @@ pub const HTMLTextAreaElement = struct {
         if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_maxLength")) return try HTMLTextAreaElementImpl.get_maxLength(instance);
         return try reflection.get(i32, instance, .{ .name = "maxlength", .limit = .non_negative });
     }
+
+    pub const direct_maxLength = if (@hasDecl(HTMLTextAreaElementImpl, "direct_maxLength")) HTMLTextAreaElementImpl.direct_maxLength else if (@hasDecl(HTMLTextAreaElementImpl, "get_maxLength")) {} else reflection.Direct(i32, .{ .name = "maxlength", .limit = .non_negative }).read;
 
     /// Extended attributes: [CEReactions], [ReflectNonNegative]
     pub fn set_maxLength(instance: *runtime.Instance, value: i32) anyerror!void {
@@ -573,6 +580,8 @@ pub const HTMLTextAreaElement = struct {
         return try reflection.get(i32, instance, .{ .name = "minlength", .limit = .non_negative });
     }
 
+    pub const direct_minLength = if (@hasDecl(HTMLTextAreaElementImpl, "direct_minLength")) HTMLTextAreaElementImpl.direct_minLength else if (@hasDecl(HTMLTextAreaElementImpl, "get_minLength")) {} else reflection.Direct(i32, .{ .name = "minlength", .limit = .non_negative }).read;
+
     /// Extended attributes: [CEReactions], [ReflectNonNegative]
     pub fn set_minLength(instance: *runtime.Instance, value: i32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -588,6 +597,8 @@ pub const HTMLTextAreaElement = struct {
         if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_name")) return try HTMLTextAreaElementImpl.get_name(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
+
+    pub const direct_name = if (@hasDecl(HTMLTextAreaElementImpl, "direct_name")) HTMLTextAreaElementImpl.direct_name else if (@hasDecl(HTMLTextAreaElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -605,6 +616,8 @@ pub const HTMLTextAreaElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "placeholder" });
     }
 
+    pub const direct_placeholder = if (@hasDecl(HTMLTextAreaElementImpl, "direct_placeholder")) HTMLTextAreaElementImpl.direct_placeholder else if (@hasDecl(HTMLTextAreaElementImpl, "get_placeholder")) {} else reflection.Direct(runtime.DOMString, .{ .name = "placeholder" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_placeholder(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -620,6 +633,8 @@ pub const HTMLTextAreaElement = struct {
         if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_readOnly")) return try HTMLTextAreaElementImpl.get_readOnly(instance);
         return try reflection.get(bool, instance, .{ .name = "readonly" });
     }
+
+    pub const direct_readOnly = if (@hasDecl(HTMLTextAreaElementImpl, "direct_readOnly")) HTMLTextAreaElementImpl.direct_readOnly else if (@hasDecl(HTMLTextAreaElementImpl, "get_readOnly")) {} else reflection.Direct(bool, .{ .name = "readonly" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_readOnly(instance: *runtime.Instance, value: bool) anyerror!void {
@@ -637,6 +652,8 @@ pub const HTMLTextAreaElement = struct {
         return try reflection.get(bool, instance, .{ .name = "required" });
     }
 
+    pub const direct_required = if (@hasDecl(HTMLTextAreaElementImpl, "direct_required")) HTMLTextAreaElementImpl.direct_required else if (@hasDecl(HTMLTextAreaElementImpl, "get_required")) {} else reflection.Direct(bool, .{ .name = "required" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_required(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -652,6 +669,8 @@ pub const HTMLTextAreaElement = struct {
         if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_rows")) return try HTMLTextAreaElementImpl.get_rows(instance);
         return try reflection.get(u32, instance, .{ .name = "rows", .limit = .positive_with_fallback, .default = 2 });
     }
+
+    pub const direct_rows = if (@hasDecl(HTMLTextAreaElementImpl, "direct_rows")) HTMLTextAreaElementImpl.direct_rows else if (@hasDecl(HTMLTextAreaElementImpl, "get_rows")) {} else reflection.Direct(u32, .{ .name = "rows", .limit = .positive_with_fallback, .default = 2 }).read;
 
     /// Extended attributes: [CEReactions], [ReflectPositiveWithFallback], [ReflectDefault=2]
     pub fn set_rows(instance: *runtime.Instance, value: u32) anyerror!void {
@@ -669,6 +688,8 @@ pub const HTMLTextAreaElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "wrap" });
     }
 
+    pub const direct_wrap = if (@hasDecl(HTMLTextAreaElementImpl, "direct_wrap")) HTMLTextAreaElementImpl.direct_wrap else if (@hasDecl(HTMLTextAreaElementImpl, "get_wrap")) {} else reflection.Direct(runtime.DOMString, .{ .name = "wrap" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_wrap(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -680,8 +701,7 @@ pub const HTMLTextAreaElement = struct {
     }
 
     pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_type) @compileError("HTMLTextAreaElementImpl declares no get_type: HTMLTextAreaElement.type is not implemented");
-        return try HTMLTextAreaElementImpl.get_type(instance);
+        return if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_type")) try HTMLTextAreaElementImpl.get_type(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_type);
     }
 
     /// Extended attributes: [CEReactions]
@@ -702,8 +722,7 @@ pub const HTMLTextAreaElement = struct {
 
     /// Extended attributes: [LegacyNullToEmptyString]
     pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_value) @compileError("HTMLTextAreaElementImpl declares no get_value: HTMLTextAreaElement.value is not implemented");
-        return try HTMLTextAreaElementImpl.get_value(instance);
+        return if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_value")) try HTMLTextAreaElementImpl.get_value(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_value);
     }
 
     /// Extended attributes: [LegacyNullToEmptyString]
@@ -713,8 +732,7 @@ pub const HTMLTextAreaElement = struct {
     }
 
     pub fn get_textLength(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_textLength) @compileError("HTMLTextAreaElementImpl declares no get_textLength: HTMLTextAreaElement.textLength is not implemented");
-        return try HTMLTextAreaElementImpl.get_textLength(instance);
+        return if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_textLength")) try HTMLTextAreaElementImpl.get_textLength(instance) else try @import("dom").direct_getter.value(u32, instance, direct_textLength);
     }
 
     pub fn get_willValidate(instance: *runtime.Instance) anyerror!bool {
@@ -738,8 +756,7 @@ pub const HTMLTextAreaElement = struct {
     }
 
     pub fn get_selectionStart(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_selectionStart) @compileError("HTMLTextAreaElementImpl declares no get_selectionStart: HTMLTextAreaElement.selectionStart is not implemented");
-        return try HTMLTextAreaElementImpl.get_selectionStart(instance);
+        return if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_selectionStart")) try HTMLTextAreaElementImpl.get_selectionStart(instance) else try @import("dom").direct_getter.value(u32, instance, direct_selectionStart);
     }
 
     pub fn set_selectionStart(instance: *runtime.Instance, value: u32) anyerror!void {
@@ -748,8 +765,7 @@ pub const HTMLTextAreaElement = struct {
     }
 
     pub fn get_selectionEnd(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_selectionEnd) @compileError("HTMLTextAreaElementImpl declares no get_selectionEnd: HTMLTextAreaElement.selectionEnd is not implemented");
-        return try HTMLTextAreaElementImpl.get_selectionEnd(instance);
+        return if (comptime @hasDecl(HTMLTextAreaElementImpl, "get_selectionEnd")) try HTMLTextAreaElementImpl.get_selectionEnd(instance) else try @import("dom").direct_getter.value(u32, instance, direct_selectionEnd);
     }
 
     pub fn set_selectionEnd(instance: *runtime.Instance, value: u32) anyerror!void {
@@ -819,6 +835,30 @@ pub const HTMLTextAreaElement = struct {
         } },
     };
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_form = HTMLTextAreaElementImpl.direct_form;
+    pub const direct_type = HTMLTextAreaElementImpl.direct_type;
+    pub const direct_value = HTMLTextAreaElementImpl.direct_value;
+    pub const direct_textLength = HTMLTextAreaElementImpl.direct_textLength;
+    pub const direct_selectionStart = HTMLTextAreaElementImpl.direct_selectionStart;
+    pub const direct_selectionEnd = HTMLTextAreaElementImpl.direct_selectionEnd;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_autocomplete = reflection.directSetter(runtime.DOMString, .{ .name = "autocomplete" }, @hasDecl(HTMLTextAreaElementImpl, "set_autocomplete"));
+    pub const direct_set_cols = reflection.directSetter(u32, .{ .name = "cols", .limit = .positive_with_fallback, .default = 20 }, @hasDecl(HTMLTextAreaElementImpl, "set_cols"));
+    pub const direct_set_dirName = reflection.directSetter(runtime.DOMString, .{ .name = "dirname" }, @hasDecl(HTMLTextAreaElementImpl, "set_dirName"));
+    pub const direct_set_disabled = reflection.directSetter(bool, .{ .name = "disabled" }, @hasDecl(HTMLTextAreaElementImpl, "set_disabled"));
+    pub const direct_set_maxLength = reflection.directSetter(i32, .{ .name = "maxlength", .limit = .non_negative }, @hasDecl(HTMLTextAreaElementImpl, "set_maxLength"));
+    pub const direct_set_minLength = reflection.directSetter(i32, .{ .name = "minlength", .limit = .non_negative }, @hasDecl(HTMLTextAreaElementImpl, "set_minLength"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLTextAreaElementImpl, "set_name"));
+    pub const direct_set_placeholder = reflection.directSetter(runtime.DOMString, .{ .name = "placeholder" }, @hasDecl(HTMLTextAreaElementImpl, "set_placeholder"));
+    pub const direct_set_readOnly = reflection.directSetter(bool, .{ .name = "readonly" }, @hasDecl(HTMLTextAreaElementImpl, "set_readOnly"));
+    pub const direct_set_required = reflection.directSetter(bool, .{ .name = "required" }, @hasDecl(HTMLTextAreaElementImpl, "set_required"));
+    pub const direct_set_rows = reflection.directSetter(u32, .{ .name = "rows", .limit = .positive_with_fallback, .default = 2 }, @hasDecl(HTMLTextAreaElementImpl, "set_rows"));
+    pub const direct_set_wrap = reflection.directSetter(runtime.DOMString, .{ .name = "wrap" }, @hasDecl(HTMLTextAreaElementImpl, "set_wrap"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{
@@ -858,7 +898,7 @@ pub const HTMLTextAreaElement = struct {
         .set_dirName = true,
         .get_disabled = true,
         .set_disabled = true,
-        .get_form = @hasDecl(HTMLTextAreaElementImpl, "get_form"),
+        .get_form = true,
         .get_maxLength = true,
         .set_maxLength = true,
         .get_minLength = true,
@@ -875,19 +915,19 @@ pub const HTMLTextAreaElement = struct {
         .set_rows = true,
         .get_wrap = true,
         .set_wrap = true,
-        .get_type = @hasDecl(HTMLTextAreaElementImpl, "get_type"),
+        .get_type = true,
         .get_defaultValue = @hasDecl(HTMLTextAreaElementImpl, "get_defaultValue"),
         .set_defaultValue = @hasDecl(HTMLTextAreaElementImpl, "set_defaultValue"),
-        .get_value = @hasDecl(HTMLTextAreaElementImpl, "get_value"),
+        .get_value = true,
         .set_value = @hasDecl(HTMLTextAreaElementImpl, "set_value"),
-        .get_textLength = @hasDecl(HTMLTextAreaElementImpl, "get_textLength"),
+        .get_textLength = true,
         .get_willValidate = @hasDecl(HTMLTextAreaElementImpl, "get_willValidate"),
         .get_validity = @hasDecl(HTMLTextAreaElementImpl, "get_validity"),
         .get_validationMessage = @hasDecl(HTMLTextAreaElementImpl, "get_validationMessage"),
         .get_labels = @hasDecl(HTMLTextAreaElementImpl, "get_labels"),
-        .get_selectionStart = @hasDecl(HTMLTextAreaElementImpl, "get_selectionStart"),
+        .get_selectionStart = true,
         .set_selectionStart = @hasDecl(HTMLTextAreaElementImpl, "set_selectionStart"),
-        .get_selectionEnd = @hasDecl(HTMLTextAreaElementImpl, "get_selectionEnd"),
+        .get_selectionEnd = true,
         .set_selectionEnd = @hasDecl(HTMLTextAreaElementImpl, "set_selectionEnd"),
         .get_selectionDirection = @hasDecl(HTMLTextAreaElementImpl, "get_selectionDirection"),
         .set_selectionDirection = @hasDecl(HTMLTextAreaElementImpl, "set_selectionDirection"),

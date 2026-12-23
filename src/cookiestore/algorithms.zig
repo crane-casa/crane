@@ -18,6 +18,7 @@ const CookieListItem = @import("cookie.zig").CookieListItem;
 const CookieChangeObserver = @import("change_observer.zig").CookieChangeObserver;
 const CookieJar = @import("jar.zig").CookieJar;
 const RetrieveOptions = @import("jar.zig").RetrieveOptions;
+const SameSiteMode = @import("jar.zig").SameSiteMode;
 const validation = @import("validation.zig");
 const domain_matching = @import("domain_matching.zig");
 const http_integration = @import("http_integration.zig");
@@ -72,6 +73,12 @@ pub const SetCookieOptions = struct {
     partitioned: bool = false,
     /// Partition key for partitioned cookies
     partition_key: ?PartitionKey = null,
+    /// The caller has a cross-site ancestor (`queryCookies`' `.none`): what it sets
+    /// with another SameSite than None is ignored (RFC 6265bis 5.7 step 18.1).
+    cross_site: bool = false,
+    /// Only a stored cookie with this SameSite is replaced ("delete a cookie" for a
+    /// caller with a cross-site ancestor).
+    replaces_only: ?SameSite = null,
     /// The creation URL as the cookie's source (http_integration
     /// StoreOptions.source): the CookieStore's client's URL, `script`.
     source: ?http_integration.CookieSource = null,
@@ -88,6 +95,8 @@ pub const DeleteCookieOptions = struct {
     path: []const u8 = "/",
     /// Whether this is a partitioned cookie
     partitioned: bool = false,
+    /// The caller has a cross-site ancestor (`SetCookieOptions.cross_site`).
+    cross_site: bool = false,
 };
 
 /// Query cookies algorithm
@@ -95,12 +104,17 @@ pub const DeleteCookieOptions = struct {
 ///
 /// Returns a list of CookieListItems matching the criteria.
 /// HttpOnly cookies are automatically filtered out (non-HTTP API).
+///
+/// `same_site`: `.none` for a caller with a cross-site ancestor, whose "site for
+/// cookies" is not same-site with the top-level origin (RFC 6265bis 5.8.2), else
+/// `.strict_or_less`.
 pub fn queryCookies(
     allocator: std.mem.Allocator,
     jar: *CookieJar,
     url_host: []const u8,
     url_path: []const u8,
     name: ?[]const u8,
+    same_site: SameSiteMode,
 ) !std.ArrayListUnmanaged(CookieListItem) {
     var result: std.ArrayListUnmanaged(CookieListItem) = .empty;
     errdefer {
@@ -123,7 +137,7 @@ pub fn queryCookies(
             .path = url_path,
             .is_http = false, // CookieStore API is non-HTTP
             .is_secure = true, // Assume secure context (required by spec)
-            .same_site = .strict_or_less,
+            .same_site = same_site,
             .name = normalized_name,
         });
     };
@@ -225,8 +239,11 @@ pub fn setCookieObserved(
             return CookieError.DomainError;
         }
 
-        cookie_domain = domain;
-        host_only = false;
+        // An address host's own name says no more than none (the store's rule: domain_matching.isOwnAddress).
+        if (!domain_matching.isOwnAddress(host, domain)) {
+            cookie_domain = domain;
+            host_only = false;
+        }
     }
 
     // Step 12: Expires / Max-Age handling.
@@ -290,17 +307,18 @@ pub fn setCookieObserved(
     jar.lock();
     defer if (jar_held) jar.unlock();
 
-    // Whether this displaces an existing cookie has to be read before the
-    // store, because storing an expired cookie removes the old one. A
-    // host-only cookie's host is the URL's, which the store gives it.
-    const displaced = blk: {
-        if (!host_only) break :blk jarHolds(jar, cookie.*);
+    // The cookie this displaces has to be read before the store, because
+    // storing an expired cookie removes the old one. A host-only cookie's
+    // host is the URL's, which the store gives it.
+    const displaced: ?SameSite = blk: {
+        if (!host_only) break :blk heldSameSite(jar, cookie.*);
         var probe = try cookie.clone(allocator);
         defer probe.deinit();
         try probe.setDomain(host);
         probe.host_only = true;
-        break :blk jarHolds(jar, probe);
+        break :blk heldSameSite(jar, probe);
     };
+    if (options.replaces_only) |only| if (displaced != only) return;
 
     // Step 24: the storage model, as for a cookie received from a
     // "non-HTTP" API - which may neither set nor replace an HttpOnly one.
@@ -309,6 +327,7 @@ pub fn setCookieObserved(
         .is_secure = true,
         .host = host,
         .http_only_allowed = false,
+        .same_site_strict_or_lax_allowed = !options.cross_site,
         .source = options.source,
     });
     jar_held = false;
@@ -320,20 +339,20 @@ pub fn setCookieObserved(
     if (observer) |obs| {
         if (cookie.isExpired()) {
             // Nothing was there to delete, so nothing is observable.
-            if (displaced) try obs.recordChange(.deleted, cookie.*);
+            if (displaced != null) try obs.recordChange(.deleted, cookie.*);
         } else {
             try obs.recordChange(.changed, cookie.*);
         }
     }
 }
 
-/// Whether the jar already holds a cookie of the same identity
-/// (name, domain, path, partition key). Call with the jar locked.
-fn jarHolds(jar: *const CookieJar, cookie: Cookie) bool {
+/// The SameSite of the cookie the jar holds with the same identity (name,
+/// domain, path, partition key); null for none. Call with the jar locked.
+fn heldSameSite(jar: *const CookieJar, cookie: Cookie) ?SameSite {
     for (jar.cookies.items) |existing| {
-        if (existing.hasSameIdentity(cookie)) return true;
+        if (existing.hasSameIdentity(cookie)) return existing.same_site;
     }
-    return false;
+    return null;
 }
 
 /// Resolve the expiry-time for a cookie being set.
@@ -406,15 +425,24 @@ pub fn deleteCookieObserved(
         value = "deleted";
     }
 
-    // Step 5: Set cookie with expired date (this will cause deletion)
+    // Step 5: Set cookie with expired date (this will cause deletion), with
+    // "strict". RFC 6265bis ignores that from a caller with a cross-site
+    // ancestor (5.7 step 18.1), which could then delete no cookie, not one it
+    // set itself, where document.cookie can. Such a caller deletes what it sees:
+    // a cookie with SameSite=None. Firefox does (CookieStoreParent::
+    // DeleteRequestOnMainThread asks the stored cookie's SameSite); Chrome
+    // refuses the write and rejects with a TypeError (CookieStore::Delete).
+    // docs/deviations.md; GitHub #472.
     try setCookieObserved(allocator, jar, observer, url_host, .{
         .name = name,
         .value = value,
         .expires = expires,
         .domain = options.domain,
         .path = options.path,
-        .same_site = .strict,
+        .same_site = if (options.cross_site) .none else .strict,
         .partitioned = options.partitioned,
+        .cross_site = options.cross_site,
+        .replaces_only = if (options.cross_site) .none else null,
     });
 }
 
@@ -455,7 +483,7 @@ test "queryCookies - basic" {
     try jar.store(cookie);
 
     // Query
-    var items = try queryCookies(allocator, &jar, "example.com", "/", null);
+    var items = try queryCookies(allocator, &jar, "example.com", "/", null, .strict_or_less);
     defer {
         for (items.items) |*item| item.deinit();
         items.deinit(allocator);
@@ -484,7 +512,7 @@ test "queryCookies - with name filter" {
     try jar.store(cookie2);
 
     // Query with name filter
-    var items = try queryCookies(allocator, &jar, "example.com", "/", "a");
+    var items = try queryCookies(allocator, &jar, "example.com", "/", "a", .strict_or_less);
     defer {
         for (items.items) |*item| item.deinit();
         items.deinit(allocator);
@@ -521,7 +549,7 @@ test "setCookie - with domain" {
     });
 
     // Should match subdomain
-    var items = try queryCookies(allocator, &jar, "sub.example.com", "/", null);
+    var items = try queryCookies(allocator, &jar, "sub.example.com", "/", null, .strict_or_less);
     defer {
         for (items.items) |*item| item.deinit();
         items.deinit(allocator);

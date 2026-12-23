@@ -252,73 +252,138 @@ pub fn direct_contains(state: *const State, token: *dom.CallText) error{AskGener
     return set.indexOf(token.bytes()) != null;
 }
 
-// `add`, `remove` and `toggle` with one String, direct writers (lane ins653, GitHub #653): of an element's class list, where
-// nobody is told of the attribute's change (dom.element_attributes.setValueDirectly, which asks). A page changes its classes
-// one at a time: classList.add('on'), classList.toggle('on', isOn). Blink's DOMTokenList does the three through one `Update`,
+// `add`, `remove`, `toggle` and `replace`, direct writers (lane ins653, GitHub #653, #856): of an element's class list, where
+// nobody is told of the attribute's change (dom.element_attributes.setValueDirectly, which asks). A page changes its classes a
+// few at a time: classList.add('on'), classList.toggle('on', isOn). Blink's DOMTokenList does the four through one `Update`,
 // whose serialized set is an AtomicString set as the attribute's value; so is this one, with the tokens compared by number.
 
 /// `call_add`, a direct member.
-pub fn direct_add(state: *State, token: *dom.CallText) error{AskGeneric}!void {
-    _ = try writeToken(state, token, .in, .always);
+pub fn direct_add(state: *State, tokens: *const dom.CallTexts) error{AskGeneric}!void {
+    _ = try writeTokens(state, .{ .first = tokens.first, .more = tokens }, .in, .always);
 }
 
 /// `call_remove`, a direct member.
-pub fn direct_remove(state: *State, token: *dom.CallText) error{AskGeneric}!void {
-    _ = try writeToken(state, token, .out, .always);
+pub fn direct_remove(state: *State, tokens: *const dom.CallTexts) error{AskGeneric}!void {
+    _ = try writeTokens(state, .{ .first = tokens.first, .more = tokens }, .out, .always);
 }
 
 /// `call_toggle`, a direct member.
 pub fn direct_toggle(state: *State, token: *dom.CallText, force: ?bool) error{AskGeneric}!bool {
     // Steps 3 to 5: with a force, there is something to do where the token is not where it says; without one, always.
-    return writeToken(state, token, if (force) |in| (if (in) .in else .out) else .other_way, .on_change);
+    return writeTokens(state, .{ .first = token }, if (force) |in| (if (in) .in else .out) else .other_way, .on_change);
+}
+
+/// `call_replace`, a direct member.
+pub fn direct_replace(state: *State, token: *dom.CallText, new_token: *dom.CallText) error{AskGeneric}!bool {
+    return writeTokens(state, .{ .first = token, .second = new_token }, .instead, .on_change);
 }
 
 /// The longest class attribute that is written directly.
 const direct_capacity = 512;
 
-/// Whether the token is in the set at the end. This function declares the new value's stack buffer and nothing else, unfilled:
-/// ReleaseSafe's 0xAA fill would write 512 bytes for every change of a class (the user's approval, 2026-11-06 18:04 UTC: "ok to
-/// turn off ReleaseSafe's safety around the buffer"). writeTokenWith, which uses it, keeps every check, and reads the part it
-/// has just written, whole.
-fn writeToken(state: *State, token: *dom.CallText, place: enum { in, out, other_way }, steps: enum { always, on_change }) error{AskGeneric}!bool {
+/// The texts of a call.
+const GivenTexts = struct {
+    first: *dom.CallText,
+    second: ?*dom.CallText = null,
+    /// All of them, of a call that has any number.
+    more: ?*const dom.CallTexts = null,
+};
+
+/// What a call does with the tokens it is given: they are in the set at the end, or out of it; the one is where it was not; or
+/// the second is in the first one's place.
+const Way = enum { in, out, other_way, instead };
+
+/// What the member answers: whether the token is in the set at the end, and of `.instead` whether it was. This function declares
+/// the new value's stack buffer and nothing else, unfilled: ReleaseSafe's 0xAA fill would write 512 bytes for every change of a
+/// class (the user's approval, 2026-11-06 18:04 UTC: "ok to turn off ReleaseSafe's safety around the buffer"). writeTokensWith,
+/// which uses it, keeps every check, and reads the part it has just written, whole.
+fn writeTokens(state: *State, texts: GivenTexts, way: Way, steps: enum { always, on_change }) error{AskGeneric}!bool {
     @setRuntimeSafety(false);
     var buffer: [direct_capacity]u8 = undefined;
-    return writeTokenWith(&buffer, state, token, if (place == .other_way) null else place == .in, steps == .always);
+    return writeTokensWith(&buffer, state, &texts, way, steps == .always);
 }
 
-fn writeTokenWith(buffer: *[direct_capacity]u8, state: *State, token: *dom.CallText, place: ?bool, always: bool) error{AskGeneric}!bool {
+/// The tokens of a call, by number, each with one count of its record.
+const GivenTokens = struct {
+    ids: [dom.call_lists.most]attribute_values.ValueId = undefined,
+    count: usize = 0,
+
+    inline fn items(self: *const GivenTokens) []const attribute_values.ValueId {
+        return self.ids[0..self.count];
+    }
+
+    /// The first step of every member throws for a text that is empty or has whitespace in it: for one that is no token.
+    inline fn take(self: *GivenTokens, scope: *runtime.BrowserScope, text: *dom.CallText) error{AskGeneric}!void {
+        const id = attribute_values.internText(scope, text) catch return error.AskGeneric;
+        self.ids[self.count] = id;
+        self.count += 1;
+        if (!id.isOneToken()) return error.AskGeneric;
+    }
+
+    noinline fn takeMore(self: *GivenTokens, scope: *runtime.BrowserScope, texts: *const GivenTexts) error{AskGeneric}!void {
+        if (texts.second) |second| return self.take(scope, second);
+        const more = texts.more.?;
+        for (1..more.count) |at| try self.take(scope, more.textAt(at) orelse return error.AskGeneric);
+    }
+
+    inline fn release(self: *const GivenTokens, scope: *runtime.BrowserScope) void {
+        for (self.items()) |id| attribute_values.release(scope, id);
+    }
+};
+
+fn writeTokensWith(buffer: *[direct_capacity]u8, state: *State, texts: *const GivenTexts, asked: Way, always: bool) error{AskGeneric}!bool {
     const internal = state.own._internal orelse return error.AskGeneric;
     if (!internal.of_class) return error.AskGeneric;
     const element = dom.instance_bridge.getNodeBase(internal.element orelse return error.AskGeneric) orelse return error.AskGeneric;
     const attributes = dom.element_data.ofElement(element);
     const scope = attributes.scope;
-    // Steps 1 and 2 throw for a text that is empty or has whitespace in it: for one that is no token.
-    const id = attribute_values.internText(scope, token) catch return error.AskGeneric;
-    defer attribute_values.release(scope, id);
-    if (!id.isOneToken()) return error.AskGeneric;
+    var given: GivenTokens = .{};
+    defer given.release(scope);
+    try given.take(scope, texts.first);
+    if (texts.second != null or (texts.more != null and texts.more.?.count > 1)) try given.takeMore(scope, texts);
+    const tokens = given.items();
     var set: TokenSet = .{};
     set.readValue(attributes.classId(), scope) catch return error.AskGeneric;
-    const at = std.mem.indexOfScalar(attribute_values.ValueId, set.ids, id);
-    const in = place orelse (at == null);
-    if (!always and in == (at != null)) return in;
+    var way = asked;
+    if (!always) {
+        const there = isAmong(set.ids, tokens[0]);
+        if (way == .other_way) way = if (there) .out else .in;
+        // It is where it should be; and `replace` step 3: "If this's token set does not contain token, then return false."
+        if (there == (way == .in)) return there;
+    }
 
     // The update steps. Step 1: "If get an attribute by namespace and local name given null, set's attribute name, and set's
     // element returns null and set's token set is empty, then return."
     const class = comptime dom.attribute_names.comptimeLocalId("class");
-    if (!in and set.ids.len == 0 and attributes.indexOfStatic(class) == null) return false;
+    if (way == .out and set.ids.len == 0 and attributes.indexOfStatic(class) == null) return false;
     // Step 2, the ordered set serializer: the tokens joined by a space.
+    const table = attribute_values.classTable(scope) orelse return error.AskGeneric;
     var len: usize = 0;
-    for (set.ids, 0..) |each, i| {
-        if (!in and i == at) continue;
-        len = join(buffer, len, set.table.?.bytesOf(each)) orelse return error.AskGeneric;
+    var replaced = false;
+    for (set.ids) |each| {
+        var token = each;
+        if (way != .in and isAmong(tokens, each)) {
+            // Infra's "replace" in an ordered set: the first of the two becomes the new one, and any other goes.
+            if (way == .out or replaced) continue;
+            replaced = true;
+            token = tokens[1];
+        }
+        len = join(buffer, len, table.bytesOf(token)) orelse return error.AskGeneric;
     }
-    if (in and at == null) len = join(buffer, len, token.bytes()) orelse return error.AskGeneric;
+    if (way == .in) for (tokens, 0..) |token, at| {
+        if (isAmong(set.ids, token) or isAmong(tokens[0..at], token)) continue;
+        len = join(buffer, len, table.bytesOf(token)) orelse return error.AskGeneric;
+    };
     const value = attribute_values.intern(scope, buffer[0..len]) catch return error.AskGeneric;
     dom.element_attributes.setValueDirectly(element, class, value) catch {
         attribute_values.release(scope, value);
         return error.AskGeneric;
     };
-    return in;
+    return way != .out;
+}
+
+inline fn isAmong(tokens: []const attribute_values.ValueId, token: attribute_values.ValueId) bool {
+    return std.mem.indexOfScalar(attribute_values.ValueId, tokens, token) != null;
 }
 
 /// `token` after the `len` bytes that `buffer` has, behind a space if there are any: how many it has then, or null for no room.

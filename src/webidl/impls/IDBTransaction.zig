@@ -367,7 +367,7 @@ fn finishTransaction(instance: *runtime.Instance, abort: bool) !?bool {
                 aborted = true;
                 internal.aborted = true;
                 if (internal.exception == null) {
-                    const exception = try makeException(instance, @errorName(err));
+                    const exception = try makeException(instance, err);
                     keepException(instance, internal, exception, realm) catch |keep_err| {
                         runtime.gc.releaseOwned(exception);
                         return keep_err;
@@ -453,26 +453,21 @@ fn enqueueRequest(instance: *runtime.Instance, source: *runtime.Instance, operat
     // with w3c/IndexedDB 4ccf4371e3 (2017-01-19), an editorial move to the
     // StructuredClone() hook; no WPT asserts it and no engine ships it.
     // Chrome 157, Firefox 161 and Safari 27.0 (probed 2026-12-09) make the
-    // request in its SOURCE's realm (the receiver of get/put/openCursor) and
-    // its value in the request's realm, whichever realm a borrowed method
-    // came from: a live frame's, a removed frame's, or one removed while the
-    // iteration runs. Gecko: IDBRequest::Create takes the database's global
-    // and IDBRequest::SetResult deserializes in the request's relevant global
-    // (dom/indexedDB/IDBRequest.cpp, .h). Blink: IDBRequest::result and
-    // IDBCursor::value convert with their getter's ScriptState
-    // (modules/indexeddb/idb_request.cc, idb_cursor.cc). WebKit:
-    // JSIDBRequest::result deserializes with the getter's lexical global
-    // (bindings/js/JSIDBRequestCustom.cpp). w3c/IndexedDB#391 proposes
-    // deserializing in those getters; none uses the method's realm. So the
+    // request in its SOURCE's realm (the receiver of get/put/openCursor),
+    // whichever realm a borrowed method came from: a live frame's, a removed
+    // frame's, or one removed while the iteration runs (Gecko:
+    // IDBRequest::Create takes the database's global, dom/indexedDB/
+    // IDBRequest.cpp). None makes a value in the method's realm. So the
     // request is made in the source's realm - a removed frame's method still
     // makes a request whose listeners run (IndexedDB/idb{index,objectstore}-
-    // cross-realm-methods.html, 7/7 and 11/11 in all three) - and the
-    // operation's targetRealm is the request's realm: a new one's source's,
-    // or for an iteration the realm openCursor made the reused request in.
-    // Pinned by crane/idb-result-realm.html and its siblings. Known
-    // remaining difference (GH #279): when a getter of another realm reads a
-    // value first, the browsers make it in that getter's realm (cursor.value
-    // in all three, request.result in Chrome and Safari).
+    // cross-realm-methods.html, 7/7 and 11/11 in all three) - and what it
+    // retrieves stays as the database has it for the getter that reads it
+    // first, which makes the value in its own realm (IDBRequest.readResult,
+    // IDBCursorWithValue.readValue, IDBRecord; GH #279). The operation's
+    // targetRealm, where a write clones its value, is the request's realm: a
+    // new one's source's, or for an iteration the realm openCursor made the
+    // reused request in. Pinned by crane/idb-result-realm.html and its
+    // siblings, and tests/html/str652_idb_getter_realm_test.zig.
     const request = reused orelse try interfaces.IDBRequest.init(source.ctx.allocator, source.ctx);
     errdefer if (reused == null and !engine.hasWrapper(request)) runtime.Instance.deinit(request);
     var captured = operation;
@@ -633,7 +628,7 @@ const TransactionTask = struct {
         // Q28: queue failure aborts; it must not run the queued steps on the
         // caller's stack or leave requests in the pending state indefinitely.
         if (self.realm.hasEngine()) {
-            self.abortWithName("UnknownError") catch {};
+            self.abortWith(error.UnknownError) catch {};
             if (self.instance.getState(State).own._internal) |internal| {
                 internal.aborted = true;
                 internal.finish_event_fired = true;
@@ -642,7 +637,7 @@ const TransactionTask = struct {
                 const request_realm = work.request_realm orelse continue;
                 if (!request_realm.hasEngine()) continue;
                 const request = work.request orelse continue;
-                const exception = makeException(request, "AbortError") catch null;
+                const exception = makeException(request, error.AbortError) catch null;
                 dom.indexeddb.completeRequest(request, .jsUndefined, exception) catch {};
             }
         }
@@ -651,7 +646,7 @@ const TransactionTask = struct {
     fn steps(data: ?*anyopaque) void {
         const self: *TransactionTask = @ptrCast(@alignCast(data.?));
         self.perform() catch |err| {
-            if (!self.cancelled and self.realm.hasEngine()) self.abortWithName(@errorName(err)) catch {};
+            if (!self.cancelled and self.realm.hasEngine()) self.abortWith(err) catch {};
         };
     }
     fn perform(self: *TransactionTask) !void {
@@ -673,7 +668,7 @@ const TransactionTask = struct {
         if (work.request_realm) |request_realm| if (!request_realm.hasEngine()) return;
         if (internal.aborted) {
             const request = work.request orelse return;
-            const exception = try makeException(request, "AbortError");
+            const exception = try makeException(request, error.AbortError);
             try dom.indexeddb.completeRequest(request, .jsUndefined, exception);
             try self.dispatch(request, true);
             return;
@@ -694,11 +689,11 @@ const TransactionTask = struct {
         const execution = if (work.request) |request| dom.indexeddb.executeRequest(work.source, request, &work.operation) else dom.indexeddb.executeInternal(work.source);
         self.backend.endRequestExecution();
         execution catch |err| {
-            const request = work.request orelse return self.abortWithName(@errorName(err));
+            const request = work.request orelse return self.abortWith(err);
             // 5.6.5.3: an error after explicit commit aborts, regardless of an
             // error listener's eventual preventDefault().
-            if (self.backend.state == .committing) try self.abortWithName(@errorName(err));
-            const exception = try makeException(request, if (internal.aborted) "AbortError" else @errorName(err));
+            if (self.backend.state == .committing) try self.abortWith(err);
+            const exception = try makeException(request, if (internal.aborted) error.AbortError else err);
             try dom.indexeddb.completeRequest(request, .jsUndefined, exception);
             try self.dispatch(request, true);
             return;
@@ -720,7 +715,7 @@ const TransactionTask = struct {
             self.backend.setInactive();
             if (!realm.hasEngine()) return;
             // Steps 8.2-4: exceptions take precedence over request errors.
-            if (did_throw) return self.abortWithName("AbortError");
+            if (did_throw) return self.abortWith(error.AbortError);
             if (is_error and uncancelled) {
                 const exception = try interfaces.IDBRequest.get_error(request);
                 const internal = self.instance.getState(State).own._internal.?;
@@ -736,10 +731,10 @@ const TransactionTask = struct {
             if (self.backend.state != .finished and self.pending.items.len == 0) self.backend.state = .committing;
         }
     }
-    fn abortWithName(self: *TransactionTask, name: []const u8) !void {
+    fn abortWith(self: *TransactionTask, reason: anyerror) !void {
         const internal = self.instance.getState(State).own._internal orelse return;
         if (self.backend.state == .finished) return;
-        const exception = try makeException(self.instance, name);
+        const exception = try makeException(self.instance, reason);
         keepException(self.instance, internal, exception, self.realm) catch |err| {
             runtime.gc.releaseOwned(exception);
             return err;
@@ -794,6 +789,8 @@ fn keepException(instance: *runtime.Instance, internal: *InternalState, exceptio
     internal.exception_realm = realm;
 }
 
-fn makeException(instance: *runtime.Instance, name: []const u8) !*runtime.Instance {
+/// The DOMException for `err`, the one way an error of ours becomes one a page is given.
+fn makeException(instance: *runtime.Instance, err: anyerror) !*runtime.Instance {
+    const name = storage.indexeddb.toDOMExceptionName(err);
     return interfaces.DOMException.call_constructor(instance.ctx, @import("webidl").Opt(runtime.DOMString).passed(runtime.DOMString.initInterned(name)), @import("webidl").Opt(runtime.DOMString).passed(runtime.DOMString.initInterned(name)));
 }

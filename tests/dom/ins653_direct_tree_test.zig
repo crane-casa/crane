@@ -174,7 +174,7 @@ test "a generic step that tells nobody runs for a direct change, and any other m
     try testing.expectEqual(@as(usize, 1), Heard.told);
 }
 
-test "what is above its parent, or in another document, or no child of it, is left alone; what has a child or a parent is not" {
+test "what is above its parent, or no child of it, is left alone; what has a child or a parent, or is in another document, is not" {
     var nodes: real_nodes.Nodes = undefined;
     try nodes.open(testing.allocator);
     defer nodes.close();
@@ -234,11 +234,29 @@ test "what is above its parent, or in another document, or no child of it, is le
     for ([_]*Instance{ word, other, item }) |child| try mutation.removeDirectly(baseOf(child), parent);
     try testing.expect(parent.firstChild() == null);
 
-    // A node of another document.
+    // A tree of another document is adopted as it comes, and is in the books of its new one from then on.
     const elsewhere = try nodes.document();
     const foreign = held(try nodes.element(elsewhere, "li"));
     defer refcount.holderDeref(baseOf(foreign));
-    try testing.expectError(error.AskGeneric, mutation.insertDirectly(baseOf(foreign), parent, null));
+    const under = try interfaces.Document.call_createTextNode(elsewhere, str("under"));
+    try mutation.insertDirectly(baseOf(under), baseOf(foreign), null);
+    const old = refcount.documentCounts(elsewhere).?;
+    const new = refcount.documentCounts(document).?;
+    const before = .{ old.referencing_nodes, new.referencing_nodes, old.foreign_roots, new.foreign_roots, old.foreign_holds, new.foreign_holds };
+    try mutation.insertDirectly(baseOf(foreign), parent, null);
+    try testing.expect(baseOf(foreign).documentInstance() == document and baseOf(under).documentInstance() == document and baseOf(under).is_connected);
+    try testing.expectEqual(.{ before[0] - 2, before[1] + 2, before[2] - 1, before[3], before[4] - 1, before[5] }, .{ old.referencing_nodes, new.referencing_nodes, old.foreign_roots, new.foreign_roots, old.foreign_holds, new.foreign_holds });
+    // One that has a parent there goes from it by the generic insertion, and so does one with more to it than a word.
+    const stays = held(try nodes.element(elsewhere, "ul"));
+    defer refcount.holderDeref(baseOf(stays));
+    const within = held(try nodes.element(elsewhere, "li"));
+    defer refcount.holderDeref(baseOf(within));
+    try mutation.insertDirectly(baseOf(within), baseOf(stays), null);
+    try testing.expectError(error.AskGeneric, mutation.insertDirectly(baseOf(within), parent, null));
+    const pattern = held(try nodes.element(elsewhere, "template"));
+    defer refcount.holderDeref(baseOf(pattern));
+    try testing.expectError(error.AskGeneric, mutation.insertDirectly(baseOf(pattern), parent, null));
+    try mutation.removeDirectly(baseOf(foreign), parent);
 
     // A tree that only the node that goes holds is torn down by the generic removal.
     const section = try nodes.element(document, "section");
