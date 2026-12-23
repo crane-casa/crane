@@ -190,6 +190,8 @@ pub const entries = [_]Entry{
     .{ .definer = "NodeIterator", .member = "root" },
     .{ .definer = "NodeIterator", .member = "referenceNode" },
     .{ .definer = "NodeIterator", .member = "pointerBeforeReferenceNode" },
+    .{ .definer = "NodeIterator", .member = "nextNode" },
+    .{ .definer = "NodeIterator", .member = "previousNode" },
 };
 
 pub const CheckError = error{DirectMember};

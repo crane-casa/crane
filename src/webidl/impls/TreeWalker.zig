@@ -268,7 +268,7 @@ const Shown = struct {
     const Error = error{};
 
     inline fn of(self: Shown, node: *NodeBase) Error!Verdict {
-        return if (self.what_to_show >> @intCast(node.node_type - 1) & 1 != 0) NodeFilter.FILTER_ACCEPT else NodeFilter.FILTER_SKIP;
+        return if (dom_module.traversal.shows(self.what_to_show, node)) NodeFilter.FILTER_ACCEPT else NodeFilter.FILTER_SKIP;
     }
 };
 
