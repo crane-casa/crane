@@ -2661,3 +2661,17 @@ kind = user-ruling
 why = 2 -> 1 in generation 248 (main 774b8bcb80; generation 247 was main 4c0ecdf26b): "bottomofdocument: Arrow keys on options should not scroll the document" passed while the page could not scroll. The page scrolls now, and the open picker at its end is not yet moved to the other side of its button (position-try, GitHub #643), so the document scrolls by 31.5 pixels.
 date = 2026-12-19
 decision = main's ruling lazy635-19 (tmp/plans/held-files.md), taken on its recommendation under the user's standing 2026-12-02 instruction to go with main's recommendation
+
+[html/browsers/history/the-location-interface/per-global.window.js]
+generation = 249
+kind = user-ruling
+why = 4 -> 3 in generation 249 (main 8f519959bb; generation 248 was main 774b8bcb80): "Navigating from the initial about:blank must not replace window.location" fails on purpose since GitHub #889: the first page of a frame that stayed at about:blank gets a Window of its own, as in Chrome 160, Firefox 162 and Safari 27.3, which all fail this subtest; its sister in history-associated-with-document.window.js passes with the same change. docs/deviations.md has the row, GitHub #932 keeps the upstream question.
+date = 2026-12-23
+decision = main's ruling train-69 (tmp/plans/held-files.md), under the user's golden rule 2 of 2026-12-16: the best solution on its merits, the departure recorded
+
+[crane/mim-generated-body-type.html]
+generation = 249
+kind = upstream-test-change
+why = 32 -> 26 in generation 249: one of Crane's own files, written anew with fewer subtests for GitHub #481 (a body's Blob has the MIME type that Fetch extracts from the headers, as upstream's tests ask since 43ad44a7c4); all 26 pass.
+wpt.before = 7295aa9a0d75678b8991ebc092755fcea70b5b2f
+wpt.after = 1d887182d11113d8792be5245ffccca0a42398ad
