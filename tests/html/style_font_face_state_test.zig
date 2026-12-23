@@ -116,14 +116,17 @@ fn workerExclusion() !void {
     const saved = realm.realm_info;
     defer realm.realm_info = saved;
     // Both contexts reach this BrowserScope. The worker-exposed constructor
-    // must leave the window-thread side table untouched (liaison Q16).
+    // must leave the window-thread side table untouched (liaison Q16): a
+    // worker's face is the object's own (GitHub #977).
     realm.realm_info = .{ .context_type = .dedicated_worker };
     const face = try interfaces.FontFace.call_constructor(realm, .initInterned("Worker Face"), .{ .cssomstring = .initInterned("url(worker.woff2)") }, .{ .was_passed = false, .value = undefined });
     const generation = runtime.SlabAllocator.generationOf(face);
     defer face.releaseIfUnwrapped(generation);
     const Registry = runtime.InstanceRegistry(.font_face, dom.style.engine.resource_loading.font_loading.Face);
     try std.testing.expectEqual(@as(usize, 0), Registry.count(runtime.BrowserScope.ofInstance(face)));
-    try std.testing.expect(face.getState(interfaces.FontFace.State).own._internal == null);
+    const own = face.getState(interfaces.FontFace.State).own._internal orelse return error.NoFontState;
+    try std.testing.expect(own.owner == face);
+    try std.testing.expectEqual(._unloaded_, try interfaces.FontFace.get_status(face));
     try std.testing.expectEqual(@as(usize, 0), browser.agent_host.fetches.inFlight());
 }
 
