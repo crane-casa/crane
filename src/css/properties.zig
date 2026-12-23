@@ -1923,6 +1923,12 @@ pub fn lookup(property_name: []const u8) ?Property {
     return by_name.get(std.ascii.lowerString(&buffer, property_name));
 }
 
+/// The name of a supported property that `text` is, in lower case: the same text, which
+/// lives as long as the process does. A legacy alias's is its own.
+pub fn nameOf(text: []const u8) ?[]const u8 {
+    return by_name.keys()[by_name.getIndex(text) orelse return null];
+}
+
 // ============================================================================
 // Parsing
 // ============================================================================
@@ -1958,6 +1964,10 @@ pub const ParseOptions = struct {
     /// The declaring sheet's namespace prefixes, borrowed; a pending value
     /// retains it (attr(): Codex row 122 fills it where sheets parse).
     namespaces: ?*@import("namespace_map.zig").NamespaceMap = null,
+    /// What the caller saw at one look of the text it has parsed, which says nothing
+    /// of any other text these options parse: a part of it, or what a substitution
+    /// made of it.
+    look: ?*const value_text.Look = null,
     /// The value text runs to the REAL end of its input (a setProperty
     /// value): CSS Syntax 3 "consume a function" / "consume a simple block"
     /// return a function or block cut off by EOF as it is, closed, so
@@ -1965,6 +1975,19 @@ pub const ParseOptions = struct {
     /// declaration list was split at `;` or `}`: there a function would have
     /// consumed those tokens, and the cut text must stay invalid.
     closes_at_eof: bool = false,
+
+    /// `value_text.Plain.of` `text`, which the caller may have asked already.
+    pub fn plainOf(self: *const ParseOptions, text: []const u8) ?value_text.Plain {
+        if (self.look) |look| if (look.isOf(text)) return look.plain;
+        return .of(text);
+    }
+
+    /// Whether the caller found that plain_values does not read `text` for the
+    /// property it is written to.
+    pub fn leavesToGrammar(self: *const ParseOptions, text: []const u8) bool {
+        const look = self.look orelse return false;
+        return look.left_to_grammar and look.isOf(text);
+    }
 };
 
 pub const UrlResolver = resources.UrlResolver;
@@ -2029,7 +2052,7 @@ fn parseTokens(options: ParseOptions, property: Property, source_text: []const u
     const content_functions = property == .longhand and property.longhand == .content;
     // ... and most others answer them at one look. (A user agent sheet's have
     // one function more.)
-    const plain: ?value_text.Plain = if (only == null and !options.user_agent) .of(source_text) else null;
+    const plain: ?value_text.Plain = if (only != null or options.user_agent) null else options.plainOf(source_text);
     if (builtin.mode == .debug) if (plain) |known| try checkPlainText(options.allocator, source_text, content_functions, known);
     var closed: ?[]u8 = if (only == null and plain == null and options.closes_at_eof and std.mem.indexOfAny(u8, source_text, "([{\"'\\") != null)
         try @import("substitution.zig").closeAtEof(options.allocator, source_text)
@@ -2113,7 +2136,7 @@ fn parseTokens(options: ParseOptions, property: Property, source_text: []const u
 /// `parseDeclaration` of a longhand: the value it sets, a reference the
 /// caller owns; null when `text` is no value of its.
 pub fn parseLonghandDeclaration(options: ParseOptions, l: Longhand, text: []const u8) Allocator.Error!?Assigned {
-    if (try @import("plain_values.zig").readIn(options.allocator, l, text)) |value| return .{ .value = value };
+    if (!options.leavesToGrammar(text)) if (try @import("plain_values.zig").readIn(options.allocator, l, text)) |value| return .{ .value = value };
     if (tokenizer_mod.onlyToken(text)) |only| {
         const set = try parseOneToken(options, l, text, only);
         if (builtin.mode == .debug) checkOneToken(options, l, text, set);
@@ -2328,7 +2351,7 @@ pub const Stream = struct {
     /// peeked at, and the tokenizer is past it.
     fn ofOne(text: []const u8, only: tokenizer_mod.Only) Stream {
         return .{
-            .tok = .{ .input = text, .pos = only.end, .column = only.end + 1 },
+            .tok = .{ .input = text, .pos = only.end },
             .peeked = only.token,
             .peeked_offset = only.start,
             .text = text,
@@ -2461,7 +2484,7 @@ pub fn parseLonghand(options: ParseOptions, l: Longhand, stream: *Stream) Alloca
             };
             return .{ .transform = try transforms.parse(options, stream, kind) orelse return null };
         },
-        .animation_list => return .{ .animation_list = try @import("animation_values.zig").List.consume(options, l, stream) orelse return null },
+        .animation_list => return @import("animation_values.zig").List.consume(options, l, stream),
         .grid_tracks => {
             const automatic = l == .grid_auto_columns or l == .grid_auto_rows;
             if (!automatic) if (takeKeyword(stream, &.{.none})) |k| return Value.kw(k);
@@ -3127,15 +3150,17 @@ pub fn urlValue(options: ParseOptions, raw: []const u8) Allocator.Error!Value {
 pub fn urlValueModified(options: ParseOptions, raw: []const u8, modifiers: resources.RequestModifiers) Allocator.Error!Value {
     const resolved: ?[]u8 = if (options.url_resolver) |r| r.resolve(r.context, options.allocator, raw) else null;
     defer if (resolved) |r| options.allocator.free(r);
+    var room: @import("owned_room.zig").Scratch(256) = .init();
+    const scratch = room.over(options.allocator);
     var out: std.ArrayList(u8) = .empty;
-    defer out.deinit(options.allocator);
-    try out.appendSlice(options.allocator, "url(");
+    defer out.deinit(scratch);
+    try out.appendSlice(scratch, "url(");
     const argument_start = out.items.len;
     // Values4 §4.5: keep authored text separate from frozen resolution.
-    try values.appendString(raw, &out, options.allocator);
+    try values.appendString(raw, &out, scratch);
     const argument_end = out.items.len;
-    try modifiers.serialize(&out, options.allocator);
-    try out.append(options.allocator, ')');
+    try modifiers.serialize(&out, scratch);
+    try out.append(scratch, ')');
     var url = values.ResourceUrl.describe(raw, resolved, options.url_resolver != null, options.resource_source, .{ .start = 0, .end = out.items.len });
     url.modifiers = modifiers;
     // A computed value replaces only the string, keeping the modifiers
@@ -3881,18 +3906,18 @@ pub fn serializeValue(l: Longhand, value: Value, out: *std.ArrayList(u8), alloca
         .cursor => |c| try out.appendSlice(allocator, c.text.bytes),
         .indent => |v| try v.serialize(out, allocator),
         .paint => |v| try v.serialize(out, allocator, null),
-        .filter => |v| try out.appendSlice(allocator, v.text.bytes),
-        .box_shadow => |v| try out.appendSlice(allocator, v.text.bytes),
+        .filter => |v| try v.serialize(out, allocator),
+        .box_shadow => |v| try v.serialize(out, allocator),
         .shape => |v| if (l == .shape_outside) try v.serializeWithDefaultBox(.margin_box, out, allocator) else try v.serialize(out, allocator),
         .corner_radius => |v| try v.serialize(out, allocator),
         .image_resolution => |v| try v.serialize(out, allocator),
         .image_position => |v| try v.serialize(out, allocator),
         .image_size => |v| try v.serialize(out, allocator),
         .image_quad => |v| try v.serialize(out, allocator),
-        .layers => |v| try out.appendSlice(allocator, v.text.bytes),
+        .layers => |v| try v.serialize(l, out, allocator),
         .image_keyword => |v| try out.appendSlice(allocator, v.name()),
         .image_repeat => |v| try v.serialize(out, allocator),
-        .image => |v| try out.appendSlice(allocator, v.text.bytes),
+        .image => |v| try v.serialize(out, allocator),
         .image_axis => |v| try v.serialize(out, allocator),
         .font_width_keyword => |v| try out.appendSlice(allocator, v.name()),
         .font_oblique => |v| try v.serialize(out, allocator),

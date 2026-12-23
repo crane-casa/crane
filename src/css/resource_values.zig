@@ -22,18 +22,33 @@ pub const ResourceSource = struct {
         origin_clean: bool = true,
     };
 
-    /// One owned reference. Callers can share it across a sheet's values;
-    /// non-resource declarations never construct a source themselves.
+    /// One owned reference, in one block with its strings behind it. Callers can
+    /// share it across a sheet's values; non-resource declarations never construct
+    /// a source themselves.
     pub fn create(allocator: Allocator, descriptor: Descriptor) Allocator.Error!*ResourceSource {
-        const result = try allocator.create(ResourceSource);
-        errdefer allocator.destroy(result);
-        const base = try allocator.dupe(u8, descriptor.base_url);
-        errdefer allocator.free(base);
-        const referrer = if (descriptor.referrer) |r| try allocator.dupe(u8, r) else null;
-        errdefer if (referrer) |r| allocator.free(r);
-        const policy = try allocator.dupe(u8, descriptor.referrer_policy);
-        result.* = .{ .allocator = allocator, .base_url = base, .referrer = referrer, .referrer_policy = policy, .origin_clean = descriptor.origin_clean };
+        const referrer = descriptor.referrer orelse "";
+        const size = bytesFor(descriptor.base_url, referrer, descriptor.referrer_policy);
+        const memory = allocator.rawAlloc(size, .of(ResourceSource), @returnAddress()) orelse return error.OutOfMemory;
+        var left = memory[@sizeOf(ResourceSource)..size];
+        var own: [3][]const u8 = undefined;
+        for (&own, [_][]const u8{ descriptor.base_url, referrer, descriptor.referrer_policy }) |*copy, text| {
+            @memcpy(left[0..text.len], text);
+            copy.* = left[0..text.len];
+            left = left[text.len..];
+        }
+        const result: *ResourceSource = @ptrCast(@alignCast(memory));
+        result.* = .{
+            .allocator = allocator,
+            .base_url = own[0],
+            .referrer = if (descriptor.referrer != null) own[1] else null,
+            .referrer_policy = own[2],
+            .origin_clean = descriptor.origin_clean,
+        };
         return result;
+    }
+
+    fn bytesFor(base_url: []const u8, referrer: []const u8, referrer_policy: []const u8) usize {
+        return @sizeOf(ResourceSource) + base_url.len + referrer.len + referrer_policy.len;
     }
 
     pub fn ref(self: *ResourceSource) void {
@@ -42,11 +57,9 @@ pub const ResourceSource = struct {
 
     pub fn unref(self: *ResourceSource) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        const allocator = self.allocator;
-        allocator.free(self.base_url);
-        if (self.referrer) |r| allocator.free(r);
-        allocator.free(self.referrer_policy);
-        allocator.destroy(self);
+        const size = bytesFor(self.base_url, self.referrer orelse "", self.referrer_policy);
+        const memory: [*]u8 = @ptrCast(self);
+        self.allocator.rawFree(memory[0..size], .of(ResourceSource), @returnAddress());
     }
 
     pub fn eql(a: *const ResourceSource, b: *const ResourceSource) bool {

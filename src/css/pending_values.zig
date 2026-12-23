@@ -11,10 +11,14 @@
 //! StyleSubstitutionResolver supplies the selected-branch design; Blink's
 //! CSSPendingSubstitutionValue the shorthand sharing.
 const std = @import("std");
+const builtin = @import("builtin");
+const invariant = @import("invariant");
 const tokens = @import("tokenizer.zig");
 const properties = @import("properties.zig");
 const resources = @import("resource_values.zig");
 const substitution = @import("substitution.zig");
+const value_text = @import("value_text.zig");
+const Room = @import("owned_room.zig").Room;
 const Allocator = std.mem.Allocator;
 const Node = substitution.Node;
 const NamespaceMap = @import("namespace_map.zig").NamespaceMap;
@@ -34,7 +38,9 @@ pub const BaseUrlResolver = struct {
 pub const Pending = struct {
     refs: std.atomic.Value(u32) = .init(1),
     allocator: Allocator,
-    arena: std.heap.ArenaAllocator,
+    /// The text's and the tree's memory: its first bytes stand behind this, in
+    /// one block.
+    arena: Room,
     /// The declaration's property; null for a custom property's value.
     property: ?properties.Property,
     /// The original text (rules.zig keeps the source segment).
@@ -101,10 +107,13 @@ pub const Pending = struct {
     /// <declaration-value>, or a function whose arguments do not match its
     /// argument grammar.
     pub fn create(options: properties.ParseOptions, property: ?properties.Property, text: []const u8) Allocator.Error!?*Pending {
-        const self = try options.allocator.create(Pending);
+        const reference = !options.user_agent and isReference(text);
+        // A node for each part of the text at the most, and lists that grow.
+        const nodes_room: usize = if (reference) @alignOf(Node) + 2 * @sizeOf(Node) else usual_nodes * @sizeOf(Node);
+        const self, const room = try Room.create(Pending, options.allocator, text.len + nodes_room);
         self.* = .{
             .allocator = options.allocator,
-            .arena = std.heap.ArenaAllocator.init(options.allocator),
+            .arena = room,
             .property = property,
             .quirks = options.quirks,
             .svg_presentation = options.svg_presentation,
@@ -117,7 +126,21 @@ pub const Pending = struct {
         var success = false;
         defer if (!success) self.unref();
         const arena = self.arena.allocator();
-        self.text = try arena.dupe(u8, substitution.originalText(text));
+        if (reference) {
+            const nodes = try arena.create([2]Node);
+            self.text = try arena.dupe(u8, text);
+            self.nodes = referenceIn(nodes, self.text);
+            self.functions.insert(.@"var");
+            if (builtin.mode == .debug) try checkReference(options.allocator, self.text, self.nodes);
+            success = true;
+            return self;
+        }
+        // A text of plain bytes has no comment, no string and no url in it: what
+        // follows reads its tokens once.
+        const plain = options.plainOf(text) != null;
+        const original = if (plain) std.mem.trim(u8, text, " \t\n\r\x0c") else substitution.originalText(text);
+        if (builtin.mode == .debug) invariant.assert(std.mem.eql(u8, original, substitution.originalText(text)), @src());
+        self.text = try arena.dupe(u8, original);
         // A UA sheet's declaration also has -internal-auto-base() (substitution.user_agent_table).
         const table = if (options.user_agent) substitution.user_agent_table else substitution.default_table;
         self.nodes = substitution.parseWith(arena, self.text, substitution.max_nodes, table) catch |err| switch (err) {
@@ -130,7 +153,7 @@ pub const Pending = struct {
         // capture strings too; none is exposed as a resource before selection.
         var captured: std.ArrayList(CapturedUrl) = .empty;
         var tokenizer = tokens.Tokenizer.init(self.text);
-        while (true) {
+        while (!plain) {
             const token = tokenizer.next();
             if (token.token_type == .eof) break;
             const encoded = switch (token.token_type) {
@@ -151,6 +174,49 @@ pub const Pending = struct {
         };
         success = true;
         return self;
+    }
+
+    /// `var(--x, 4px)`: the function, what it is given, and a list for each step.
+    const usual_nodes = 4;
+
+    /// Whether `text` is `var(--x)` and nothing else, in lower case: nearly every
+    /// value with a function that is replaced. Its tree is known without its tokens.
+    fn isReference(text: []const u8) bool {
+        const opening = "var(";
+        if (text.len < opening.len + "--x)".len or !std.mem.startsWith(u8, text, opening ++ "--") or text[text.len - 1] != ')') return false;
+        return tokens.isPlainName(text[opening.len .. text.len - 1]);
+    }
+
+    /// The tree of `text`, an `isReference`, in `nodes`.
+    fn referenceIn(nodes: *[2]Node, text: []const u8) []const Node {
+        const end = text.len - 1;
+        nodes[1] = .{ .kind = .ident, .raw = text[4..end], .value = text[4..end] };
+        nodes[0] = .{ .kind = .function, .raw = text[0..4], .value = text[0..3], .children = nodes[1..], .close = ')', .close_raw = text[end..], .function = .@"var" };
+        return nodes[0..1];
+    }
+
+    /// Debug: `nodes` is the tree that the tokens of `text` make. In memory of its
+    /// own where that is enough: a test that counts a page's allocations sees none.
+    fn checkReference(general: Allocator, text: []const u8, nodes: []const Node) Allocator.Error!void {
+        var memory: [4096]u8 = undefined;
+        var first: std.heap.BufferFirstAllocator = .init(&memory, general);
+        var room = std.heap.ArenaAllocator.init(first.allocator());
+        defer room.deinit();
+        const parsed = substitution.parseWith(room.allocator(), text, substitution.max_nodes, substitution.default_table) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Invalid, error.Unavailable => invariant.fail(@src(), "a reference to a custom property read at one look is no value"),
+        };
+        if (!sameTree(nodes, parsed)) invariant.fail(@src(), "a reference to a custom property read at one look is not what its tokens make");
+    }
+
+    fn sameTree(a: []const Node, b: []const Node) bool {
+        if (a.len != b.len) return false;
+        for (a, b) |x, y| {
+            if (x.kind != y.kind or x.close != y.close or x.function != y.function or x.item_index != y.item_index or x.taint != y.taint) return false;
+            if (!std.mem.eql(u8, x.raw, y.raw) or !std.mem.eql(u8, x.value, y.value) or !std.mem.eql(u8, x.close_raw, y.close_raw)) return false;
+            if (!sameTree(x.children, y.children)) return false;
+        }
+        return true;
     }
 
     fn collectFunctions(nodes: []const Node, into: *std.EnumSet(substitution.Id)) void {
@@ -249,9 +315,7 @@ pub const Pending = struct {
         self.releaseAutoBase();
         if (self.source) |source| source.unref();
         if (self.namespaces) |map| map.release();
-        const allocator = self.allocator;
-        self.arena.deinit();
-        allocator.destroy(self);
+        self.arena.destroy(Pending, self);
     }
     pub fn eql(self: *const Pending, other: *const Pending) bool {
         if (self == other) return true;

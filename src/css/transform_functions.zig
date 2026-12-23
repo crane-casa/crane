@@ -30,37 +30,12 @@ pub const Kind = enum {
     skewY,
     perspective,
 
-    fn parse(raw: []const u8) ?Kind {
-        if (std.mem.indexOfScalar(u8, raw, '\\') == null) return ofPlain(raw);
-        inline for (@typeInfo(Kind).@"enum".field_names, @typeInfo(Kind).@"enum".field_values) |field_name, field_value| {
-            if (tokens.nameEql(raw, field_name)) return @fromBackingInt(@intCast(field_value));
-        }
-        return null;
+    /// The function a function token's name is.
+    pub fn parse(name: []const u8) ?Kind {
+        return names.get(name);
     }
 
-    /// The function named `name`, which has no escape in it.
-    pub fn ofPlain(name: []const u8) ?Kind {
-        var buffer: [longest]u8 = undefined;
-        if (name.len > buffer.len) return null;
-        return by_name.get(std.ascii.lowerString(&buffer, name));
-    }
-
-    const longest = "perspective".len;
-
-    /// By its name in lower case.
-    const by_name = blk: {
-        @setEvalBranchQuota(100_000);
-        const names = @typeInfo(Kind).@"enum".field_names;
-        var list: [names.len]struct { []const u8, Kind } = undefined;
-        for (&list, names) |*entry, name| {
-            std.debug.assert(name.len <= longest);
-            var lower: [name.len]u8 = undefined;
-            _ = std.ascii.lowerString(&lower, name);
-            const kept = lower;
-            entry.* = .{ &kept, @field(Kind, name) };
-        }
-        break :blk std.StaticStringMap(Kind).initComptime(list);
-    };
+    const names = tokens.NameTable(Kind, &tokens.namesOf(Kind));
 
     /// The argument at `index` that the number `value` with the unit `unit` is, as
     /// `consume` makes it: a number, or one in px, % or deg. Null for another unit,
