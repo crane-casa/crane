@@ -82,6 +82,8 @@ fn areDirect(comptime cases: []const struct { []const u8, i64 }) !void {
     try fixture.expectOk(page_start);
     var failed = false;
     inline for (cases) |case| {
+        // The first options object of a shape is read the general way, which learns where its members are.
+        try fixture.expectOk(comptime loopOf(case[0]));
         const before = try fixture.counter("direct_member_calls");
         try fixture.expectOk(comptime loopOf(case[0]));
         const made = try fixture.counter("direct_member_calls") - before;

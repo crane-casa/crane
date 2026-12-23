@@ -59,7 +59,8 @@ test "evt657 r16: a page reads of an exception what it read before, whoever make
     try fixture.expectOk(page_start);
     var failed = false;
     inline for (made) |case| {
-        fixture.expectOk("(() => { const e = thrown(() => " ++ case[0] ++ "), got = typeof e === 'string' ? e : told(e); return got === " ++ std.fmt.comptimePrint("'{s}'", .{case[1]}) ++ " ? 'ok' : got; })()") catch {
+        fixture.expectOk("(() => { const e = thrown(() => " ++ case[0] ++ "), got = typeof e === 'string' ? e : told(e); return got === " ++ std.fmt.comptimePrint("'{s}'", .{case[1]}) ++ " ? 'ok' : got; })()") catch |err| {
+            std.debug.print("{t}: {s}\n", .{ err, case[0] });
             failed = true;
         };
     }
