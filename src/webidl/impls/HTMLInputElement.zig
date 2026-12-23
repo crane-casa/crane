@@ -17,8 +17,8 @@
 //!     number conversions (§ 4.10.5.1.x) and the date and time microsyntaxes
 //!     (§ 2.3.5)
 //!
-//! An Image Button's selected coordinate remains (0, 0). Its dimensions use
-//! the content attributes until its image request and rendered box are available.
+//! An Image Button's dimensions use the content attributes until its image
+//! request and rendered box are available.
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -247,6 +247,8 @@ pub const InternalState = struct {
     saved_checkedness: bool = false,
     saved_indeterminate: bool = false,
     saved_checked_radio: ?SavedRadio = null,
+    /// An image button's selected coordinate (HTML 4.10.5.1.19).
+    selected_coordinate: [2]i32 = .{ 0, 0 },
 
     pub fn deinit(self: *InternalState) void {
         if (self.image_loader) |loader| {
@@ -518,7 +520,7 @@ pub fn installHooks() void {
         .legacy_pre_activation = &legacyPreActivation,
         .legacy_canceled_activation = &legacyCanceledActivation,
     });
-    dom.form_controls.install(.{ .is = &isInput, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection, .has_range_limitations = &hasRangeLimitations });
+    dom.form_controls.install(.{ .is = &isInput, .reset = &resetAlgorithm, .validity_flags = &constraintFlags, .user_validity = &userValidity, .set_user_validity = &setUserValidity, .user_edit = &userEdit, .editor_text = &editorText, .editor_selection = &editorSelection, .set_editor_selection = &setEditorSelection, .has_range_limitations = &hasRangeLimitations, .selected_coordinate = &selectedCoordinate });
     // An input removed from its tree while script held no wrapper of it is
     // an orphan nothing deinits: the states no deinit reached free their
     // value, editor text and custom validity at their Browser's end
@@ -987,8 +989,12 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
         .submit, .image => {
             // 1. No form owner: nothing. 2. (Fully active.) 3. Submit the
             // form owner from the element, with userInvolvement set to
-            // event's user navigation involvement. (Image: the selected
-            // coordinate stays (0, 0).)
+            // event's user navigation involvement. (Image: "if the user
+            // activated the control while explicitly selecting a coordinate,
+            // then set the element's selected coordinate to that coordinate.")
+            if (input_type == .image) if (getInternal(instance)) |internal| {
+                internal.selected_coordinate = coordinateOf(event);
+            };
             if (form_associated.formOwner(instance)) |owner| dom.form_submission.submit(owner, instance, userInvolvement(event)) catch |err| {
                 log.warn("form not submitted: {}", .{err});
             };
@@ -1007,6 +1013,29 @@ fn runActivationBehavior(instance: *runtime.Instance, event: *runtime.Instance, 
     if (input_type != .button and form_associated.formOwner(instance) != null) return;
     // 4. Run the popover target attribute activation behavior.
     @import("html").popover.targetAttributeActivation(instance, dispatched_at);
+}
+
+/// Where in the button the click that activates it is: its offset, as in Chrome
+/// (ImageInputType::ExtractClickLocation) - (0, 0) for a click that nothing
+/// points with (a key, `click()`: a pointer of no type that is at 0, 0) and for
+/// an event that is no mouse event.
+fn coordinateOf(event: *runtime.Instance) [2]i32 {
+    if (event.stateAs(interfaces.MouseEvent.State) == null) return .{ 0, 0 };
+    if (event.stateAs(interfaces.PointerEvent.State) != null) {
+        var pointer_type = interfaces.PointerEvent.get_pointerType(event) catch return .{ 0, 0 };
+        defer pointer_type.deinit(event.ctx.allocator);
+        const nowhere = (interfaces.MouseEvent.get_clientX(event) catch 0) == 0 and (interfaces.MouseEvent.get_clientY(event) catch 0) == 0;
+        if (pointer_type.asSlice().len == 0 and nowhere) return .{ 0, 0 };
+    }
+    return .{
+        std.math.lossyCast(i32, interfaces.MouseEvent.get_offsetX(event) catch 0),
+        std.math.lossyCast(i32, interfaces.MouseEvent.get_offsetY(event) catch 0),
+    };
+}
+
+fn selectedCoordinate(instance: *runtime.Instance) [2]i32 {
+    const internal = getInternal(instance) orelse return .{ 0, 0 };
+    return internal.selected_coordinate;
 }
 
 /// An event's "user navigation involvement": "activation" when it is

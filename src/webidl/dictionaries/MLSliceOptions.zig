@@ -12,4 +12,7 @@ pub const MLSliceOptions = struct {
     base: MLOperatorOptions,
 
     strides: ?[]const runtime.JSValue = null,
+
+    /// [EnforceRange] members: converted with that branch of ConvertToInt.
+    pub const enforce_range_members = .{"strides"};
 };

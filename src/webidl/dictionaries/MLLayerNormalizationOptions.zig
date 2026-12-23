@@ -26,6 +26,9 @@ pub const MLLayerNormalizationOptions = struct {
         .{ "epsilon", .{ .number = 0.00001 } },
     };
 
+    /// [EnforceRange] members: converted with that branch of ConvertToInt.
+    pub const enforce_range_members = .{"axes"};
+
     /// WebIDL interface types: the interface each interface-typed member
     /// converts to - a TypeError unless the value implements it.
     pub const interface_members = .{

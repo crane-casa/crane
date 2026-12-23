@@ -177,8 +177,10 @@ test "a promise chain that reaches its agent's memory limit kills the agent, nev
             try notes.define(realm, &note_function);
             // The issue's page: each microtask queues the next, and every
             // promise of the chain stays alive (each resolved with the next).
+            // Each keeps 64 KB too, so the limit is about 500 steps away
+            // (GitHub #967).
             // The script returns at once; its clean up's checkpoint runs away.
-            if (evaluate(realm, "function step() { return Promise.resolve().then(step) } step(); 'started'")) |value| value.release() else |_| {}
+            if (evaluate(realm, "function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step(); 'started'")) |value| value.release() else |_| {}
             try std.testing.expectEqual(@as(u32, 1), heard.limit_calls.load(.monotonic));
             try expectScriptRefused(realm, &notes);
             try expectScriptRefused(realm, &notes);
@@ -195,7 +197,7 @@ test "an array that grows without bound in one script kills the agent the same w
             try notes.define(realm, &note_function);
             // One script, no checkpoint: the loop's own allocations reach
             // the limit.
-            if (evaluate(realm, "const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });")) |value| {
+            if (evaluate(realm, "const keep = []; for (;;) keep.push(new Array(8192).fill(0));")) |value| {
                 value.release();
                 return error.RunawayScriptReturnedAValue;
             } else |_| {}
@@ -216,7 +218,7 @@ test "a callback of an agent past its memory limit is not run" {
             const function = try evaluate(realm, "(function () { noteRun(); return 7; })");
             const callback: engine.CallbackFunction = .{ .function = function, .context = realm };
             defer callback.release();
-            if (evaluate(realm, "const keep = []; for (let i = 0; ; i++) keep.push({ i, s: 'x' + i });")) |value| value.release() else |_| {}
+            if (evaluate(realm, "const keep = []; for (;;) keep.push(new Array(8192).fill(0));")) |value| value.release() else |_| {}
             try std.testing.expectEqual(@as(u32, 1), heard.limit_calls.load(.monotonic));
             if (engine.invokeCallbackFunction(realm, "", &callback, .undefined, &.{}, .rethrow)) |completion| switch (completion) {
                 .normal => |value| {
