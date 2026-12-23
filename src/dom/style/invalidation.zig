@@ -2897,10 +2897,15 @@ fn attributesAreArguments(numbers: *const Numbers, node: *NodeBase, data: elemen
             if (numbers.isArgument(.id, @backingInt(entry.value))) return true;
         }
     }
-    return false;
+    // The class that an SVG animation gives is no attribute's: by its text.
+    return if (data.hasAnimatedClass()) null else false;
 }
 
 fn attributesAreArgumentsByText(features: *const Features, data: element_data.View) bool {
+    if (data.hasAnimatedClass()) {
+        var classes: Tokens = .of(data.classValue());
+        while (classes.next()) |class| if (features.lookup(.class, class).in_has) return true;
+    }
     var index: usize = 0;
     while (data.attributeAt(index)) |attribute| : (index += 1) {
         if (attribute.namespace_uri != null) continue;

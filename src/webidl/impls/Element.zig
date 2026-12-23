@@ -769,7 +769,7 @@ pub fn get_className(instance: *runtime.Instance) anyerror!runtime.DOMString {
     // A copy for the caller (the binding frees it): the attribute's value
     // can change before a native caller is done with it. (`get_id` borrows:
     // its callers are audited; this one's are not yet.)
-    return runtime.DOMString.initDupe(instance.ctx.allocator, attrsOf(instance, internal).classValue());
+    return runtime.DOMString.initDupe(instance.ctx.allocator, attrsOf(instance, internal).classAttributeValue());
 }
 
 // ----------------------------------------------------------------------------
@@ -783,7 +783,7 @@ pub fn direct_id(element: *const dom.NodeBase) []const u8 {
 }
 
 pub fn direct_className(element: *const dom.NodeBase) []const u8 {
-    return dom.element_data.ofElement(element).classValueHere();
+    return dom.element_data.ofElement(element).classAttributeValueHere();
 }
 
 pub fn direct_localName(element: *const dom.NodeBase) []const u8 {
@@ -1074,7 +1074,7 @@ pub fn get_classList(instance: *runtime.Instance) anyerror!*runtime.Instance {
     errdefer interfaces.DOMTokenList.deinit(token_list);
 
     // Initialize with current class attribute value
-    interfaces.DOMTokenList.set_value(token_list, runtime.DOMString.initInterned(attrsOf(instance, internal).classValue())) catch return error.OutOfMemory;
+    interfaces.DOMTokenList.set_value(token_list, runtime.DOMString.initInterned(attrsOf(instance, internal).classAttributeValue())) catch return error.OutOfMemory;
 
     // Associate with this element and the "class" attribute (DOMTokenList's
     // step, through dom.token_lists)

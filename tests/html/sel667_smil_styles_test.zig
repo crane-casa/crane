@@ -125,14 +125,14 @@ test "an animated class keeps its place while the attribute, the animation and t
         \\(() => {
         \\  put('<rect id=one class=a><set id=way attributeName=class to=b begin=1s /></rect><rect id=next />', 1.5, css);
         \\  const live = document.getElementsByClassName('b');
-        \\  const b = (attribute) => () => [['fill', [fillOf(one), fillOf(next)], 'rgb(2, 0, 0),rgb(4, 0, 0)'], ['matches', [one.matches('.b'), one.matches('.a'), one.matches('.c')], 'true,false,false'], ['queries', [document.querySelectorAll('.b').length, document.querySelectorAll('.a, .c').length, live.length], '1,0,1'], ['the attribute', one.getAttribute('class'), attribute], ['the list', one.classList, attribute ?? '']];
+        \\  const b = (attribute, found = '1,0,1') => () => [['fill', [fillOf(one), fillOf(next)], 'rgb(2, 0, 0),rgb(4, 0, 0)'], ['matches', [one.matches('.b'), one.matches('.a'), one.matches('.c')], 'true,false,false'], ['queries', [document.querySelectorAll('.b').length, document.querySelectorAll('.a, .c').length, live.length], found], ['the attribute', one.getAttribute('class'), attribute], ['the list', one.classList, attribute ?? '']];
         \\  const own = (fill, attribute) => () => [['fill', [fillOf(one), fillOf(next)], fill + ',rgb(0, 0, 0)'], ['matches', one.matches('.b'), false], ['queries', [document.querySelectorAll('.b').length, live.length], '0,0'], ['the attribute', one.getAttribute('class'), attribute]];
         \\  const steps = [
         \\    ['at first', () => {}, b('a')], ['a token more', () => one.classList.add('c'), b('a c')], ['another class', () => one.setAttribute('class', 'c'), b('c')], ['by className', () => { one.className.baseVal = 'a'; }, b('a')],
         \\    ['none', () => one.removeAttribute('class'), b(null)], ['some other attributes', () => { for (let i = 0; i < 300; i++) one.setAttribute('data-' + i, i); }, b(null)], ['a class after them', () => one.setAttribute('class', 'a'), b('a')],
         \\    ['without them', () => { for (let i = 0; i < 300; i++) one.removeAttribute('data-' + i); }, b('a')], ['no attribute at all', () => { for (const n of one.getAttributeNames()) one.removeAttribute(n); }, b(null)], ['the class again', () => one.setAttribute('class', 'a'), b('a')],
         \\  ];
-        \\  steps.push(['a copy', () => { globalThis.copy = one.cloneNode(false); svg.append(copy); }, () => [...b('a')(), ['the copy', [copy.matches('.b'), copy.matches('.a'), fillOf(copy), copy.getAttribute('class')], 'false,true,rgb(1, 0, 0),a']]], ['no copy', () => copy.remove(), b('a')]);
+        \\  steps.push(['a copy', () => { globalThis.copy = one.cloneNode(false); svg.append(copy); }, () => [...b('a', '1,1,1')(), ['the copy', [copy.matches('.b'), copy.matches('.a'), fillOf(copy), copy.getAttribute('class')], 'false,true,rgb(1, 0, 0),a']]], ['no copy', () => copy.remove(), b('a')]);
         \\  steps.push(['the animation gone', () => way.remove(), own('rgb(1, 0, 0)', 'a')], ['the attribute after it', () => one.setAttribute('class', 'c'), own('rgb(0, 0, 0)', 'c')]);
         \\  return go(steps);
         \\})()

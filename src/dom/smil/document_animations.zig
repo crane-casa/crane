@@ -45,7 +45,8 @@
 //!   through dom.svg_animation_values (lane svgtyped1, batch D). Read by the
 //!   SVG DOM's animVal; computed again on read after any change
 //!   (`values_dirty`); the DOM attribute itself never changes. A transform's
-//!   is the element's style too (`buildStyles`).
+//!   is the element's style too (`buildStyles`), and a class's is the class
+//!   that selectors match (`giveClasses`).
 //!
 //! Lifetimes. The per-element states are their impls' (SVGAnimationElement
 //! owns an `AnimationState`, SVGSVGElement a `Timeline`), reached through
@@ -75,12 +76,14 @@ const animations_registry = @import("../animations/registry.zig");
 const document_internals = @import("../document_internals.zig");
 const document_lifecycle = @import("../document_lifecycle.zig");
 const event_construction = @import("../event_construction.zig");
+const refcount = @import("../refcount.zig");
 const fire_event = @import("../fire_event.zig");
 const reflected_with_fallback = @import("../reflected_with_fallback.zig");
 const event_handlers = @import("../event_handlers.zig");
 const css = @import("css");
 const infra = @import("infra");
 const resource_loading = @import("../style/resource_loading.zig");
+const style_engine = @import("../style/engine.zig");
 const style_hooks = @import("../style/hooks.zig");
 const csp_violations = @import("../csp_violations.zig");
 const time_mod = @import("time.zig");
@@ -288,6 +291,12 @@ pub const DocumentState = struct {
     /// re-keys the document's cached styles.
     style_signature: u64 = 0,
     values_dirty: bool = false,
+    /// The elements whose class an animation gives, as `giveClasses` left
+    /// them: in the order of their addresses.
+    classes: std.ArrayListUnmanaged(Link) = .empty,
+    /// What an animation makes of a class may be another than `giveClasses`
+    /// left: the next frame gives the classes again.
+    classes_dirty: bool = false,
     /// The time the document's timelines began at its load: the begin of
     /// every outermost svg element connected then that has no timeline yet.
     loaded_at: ?Time = null,
@@ -311,6 +320,7 @@ pub const DocumentState = struct {
         for (self.styles.items) |*style| style.block.deinit();
         self.styles.deinit(allocator);
         self.computed.deinit(allocator);
+        self.classes.deinit(allocator);
     }
 };
 
@@ -466,10 +476,22 @@ fn unregisterTimeline(svg: *runtime.Instance, document: *runtime.Instance) void 
     state.timelines.shrinkRetainingCapacity(kept);
 }
 
+/// The animation or svg element `node` changed what its document's animated
+/// values are.
 fn markValuesDirty(node: *runtime.Instance) void {
     const document = documentOf(node) orelse return;
     const state = documentState(document, false) orelse return;
     state.values_dirty = true;
+    state.classes_dirty = true;
+    // animVal and a style ask for the values when they are read. A selector
+    // asks nobody: the next frame gives the elements their classes.
+    if (state.classes.items.len != 0 or animatesClass(node)) update_the_rendering.requestFrame(document);
+}
+
+/// Whether `element`, an animation element, animates its target's class.
+fn animatesClass(element: *runtime.Instance) bool {
+    const view = element_data.of(element) orelse return false;
+    return std.mem.eql(u8, view.findValue(null, "attributeName") orelse return false, "class");
 }
 
 /// Whether the document's timelines can start: its load event fired, and
@@ -562,16 +584,34 @@ fn animationInserted(state: *AnimationState) void {
 }
 
 fn animationRemoved(state: *AnimationState) void {
-    if (state.timed.container) |container| {
+    const container = state.timed.container;
+    if (container) |c| {
         // An active element raises its end as it leaves its timeline
         // (Blink SVGSMILElement::RemovedFromTimeContainer).
-        if (state.timed.active_state == .active and container.started) queueEvents(state.element, .{ .end = true }, 0);
-        container.unschedule(&state.timed);
+        if (state.timed.active_state == .active and c.started) queueEvents(state.element, .{ .end = true }, 0);
+        c.unschedule(&state.timed);
     }
     state.timeline_svg = null;
     state.timed.disconnectSyncBases();
+    const target = state.target;
     state.target = null;
     markValuesDirty(state.element);
+    if (target) |link| if (link.isLive()) classAnimationRemoved(state.element, link.instance, container);
+}
+
+/// An animation of `target` left `container`: the class it gave goes with it,
+/// at once, as in Chrome and Firefox. Another animation of the class shows
+/// what it gives.
+fn classAnimationRemoved(animation: *runtime.Instance, target: *runtime.Instance, container: ?*TimeContainer) void {
+    const view = element_data.of(target) orelse return;
+    if (!view.hasAnimatedClass() or !animatesClass(animation)) return;
+    const others = if (container) |c| c.elements.items else &.{};
+    for (others) |timed_element| {
+        const other = AnimationState.fromTimed(timed_element);
+        const link = other.target orelse continue;
+        if (link.instance == target and animatesClass(other.element)) return refreshValues(documentOf(animation) orelse return);
+    }
+    giveClass(target, null);
 }
 
 /// Read every timing attribute of `state`'s element into its timed element.
@@ -746,7 +786,8 @@ pub fn serviceAnimations(document: *runtime.Instance) void {
         dispatchQueued(container);
         any = true;
     }
-    if (any) recomputeValues(document, state);
+    if (any or state.values_dirty) recomputeValues(document, state);
+    if (any or state.classes_dirty) giveClasses(document, state);
     requestFrameIfNeeded(document);
 }
 
@@ -770,7 +811,7 @@ pub fn startAnimations(document: *runtime.Instance) void {
         dispatchQueued(&timeline.container);
         state.values_dirty = true;
     }
-    if (state.values_dirty) recomputeValues(document, state);
+    if (state.values_dirty) refreshValues(document);
     requestFrameIfNeeded(document);
 }
 
@@ -956,6 +997,11 @@ pub fn setCurrentTime(svg: *runtime.Instance, seconds: f32) void {
 /// the highest-priority <set> or <animate> contributing to it, or null when no
 /// animation does. BORROWED until the document's animations next change.
 pub fn animatedAttributeValue(target: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) ?[]const u8 {
+    // The class that selectors match, which a frame gives.
+    if (namespace == null and std.mem.eql(u8, local_name, "class")) {
+        const view = element_data.of(target) orelse return null;
+        return if (view.hasAnimatedClass()) view.classValue() else null;
+    }
     const document = documentOf(target) orelse return null;
     const state = documentState(document, false) orelse return null;
     if (state.values_dirty) recomputeValues(document, state);
@@ -1137,6 +1183,60 @@ fn recomputeValues(document: *runtime.Instance, state: *DocumentState) void {
 fn isTransform(name: []const u8) bool {
     const value_type = attribute_types.ofCssProperty(name) orelse return false;
     return value_type == .transform_list;
+}
+
+/// The class that selectors match on each animation's target is what its
+/// animations come to (`DocumentState.values`), and its attribute's where they
+/// come to nothing (GitHub #140). "class" is no presentation attribute: what
+/// is animated is the attribute, and its animated value is what the element
+/// uses. All three browsers match selectors on it, and leave the attribute to
+/// those who read the attribute: getAttribute(), classList, className.baseVal
+/// and an attribute selector (Blink SVGElement::SvgAttributeChanged gives
+/// ClassAttributeChanged the current value, as WebKit's svgAttributeChanged
+/// does; Gecko Element::DoGetClasses asks GetAnimatedClassName).
+///
+/// Given at a frame, a seek and a script's begin and end, when no style is
+/// being resolved and no query runs; an animation's removal is told at once.
+fn giveClasses(document: *runtime.Instance, state: *DocumentState) void {
+    state.classes_dirty = false;
+    const allocator = document.ctx.allocator;
+    var given: std.ArrayListUnmanaged(Link) = .empty;
+    for (state.values.items) |*value| {
+        if (value.namespace != null or !std.mem.eql(u8, value.local_name, "class") or !value.target.isLive()) continue;
+        given.append(allocator, value.target) catch break;
+        giveClass(value.target.instance, value.value);
+    }
+    // Both lists are in the order of the elements' addresses.
+    var next: usize = 0;
+    for (state.classes.items) |link| {
+        if (!link.isLive()) continue;
+        while (next < given.items.len and @intFromPtr(given.items[next].instance) < @intFromPtr(link.instance)) next += 1;
+        if (next < given.items.len and given.items[next].instance == link.instance) continue;
+        giveClass(link.instance, null);
+    }
+    state.classes.deinit(allocator);
+    state.classes = given;
+}
+
+/// Selectors match the class `text` on `element` from now on; null: its class
+/// attribute's. The styles, the collections and the queries that read the one
+/// before are told, as when the attribute changes.
+fn giveClass(element: *runtime.Instance, text: ?[]const u8) void {
+    const view = element_data.of(element) orelse return;
+    const scope = view.scope;
+    const id: ?attribute_values.ValueId = if (text) |bytes| attribute_values.intern(scope, bytes) catch return else null;
+    defer if (id) |held| attribute_values.release(scope, held);
+    if (id) |given| {
+        if (view.hasAnimatedClass() and view.classId() == given) return;
+    } else if (!view.hasAnimatedClass()) return;
+    const old: attribute_values.Hold = .take(scope, view.classId());
+    defer old.end();
+    const data: *element_data.ElementData = @constCast(view.data);
+    data.animateClass(scope, id) catch return;
+    const new = view.classId();
+    if (new == old.id) return;
+    refcount.animatedClassChanged(element);
+    style_engine.animatedClassChanged(instance_bridge.getNodeBase(element) orelse return, old.id, new);
 }
 
 /// One declaration of the override style: a specified value, by the
@@ -1763,10 +1863,12 @@ const ValueComputer = struct {
 
 /// Compute the animated values now, after a change that moved no tree
 /// version (a timeline's update, a seek, a script instance time): a changed
-/// override style must re-key the cached styles before the next read.
+/// override style must re-key the cached styles before the next read, and an
+/// element must have its class before the next query.
 fn refreshValues(document: *runtime.Instance) void {
     const state = documentState(document, false) orelse return;
     recomputeValues(document, state);
+    giveClasses(document, state);
 }
 
 /// Number `container`'s elements in tree order (the sandwich's tie-break).

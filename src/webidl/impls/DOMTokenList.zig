@@ -343,7 +343,7 @@ fn writeTokensWith(buffer: *[direct_capacity]u8, state: *State, texts: *const Gi
     if (texts.second != null or (texts.more != null and texts.more.?.count > 1)) try given.takeMore(scope, texts);
     const tokens = given.items();
     var set: TokenSet = .{};
-    set.readValue(attributes.classId(), scope) catch return error.AskGeneric;
+    set.readValue(attributes.classAttributeId(), scope) catch return error.AskGeneric;
     var way = asked;
     if (!always) {
         const there = isAmong(set.ids, tokens[0]);
@@ -540,7 +540,7 @@ const TokenSet = struct {
     fn readElement(self: *TokenSet, internal: *const InternalState, element: *runtime.Instance) !void {
         const data = dom.element_data.of(element) orelse return;
         // The class attribute through its header index (lane nd2 N3).
-        if (internal.of_class) return self.readValue(data.classId(), data.scope);
+        if (internal.of_class) return self.readValue(data.classAttributeId(), data.scope);
         const name = (internal.attr_name orelse return).asSlice();
         return self.readValue(data.findValueId(null, name) orelse .empty, data.scope);
     }

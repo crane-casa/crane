@@ -7572,6 +7572,17 @@ pub fn checkInlineText(element: *runtime.Instance, block: *const css.declaration
     if (resource_loading.mayHaveResources(text) and !resource_loading.inlineMayHaveResources(element)) invariant.fail(@src(), "a style attribute's text may name a resource that its declarations do not");
 }
 
+/// The class that selectors match on `node`'s element was `old` and is `new`,
+/// and no attribute changed: an SVG animation gives it, or gives it no more
+/// (dom.smil calls it after refcount.animatedClassChanged; GitHub #140). What
+/// a change of the class attribute reaches, this reaches.
+pub fn animatedClassChanged(node: *NodeBase, old: @import("../attribute_values.zig").ValueId, new: @import("../attribute_values.zig").ValueId) void {
+    const names = @import("../attribute_names.zig");
+    const class = comptime names.comptimeLocalId("class");
+    const document = node.getNodeDocument() orelse return;
+    if (document.documentBits().styles_read) invalidation.attributeChanged(node, document, class, names.staticRecord(class), old, new);
+}
+
 /// DOM insert and remove steps, at each link and unlink of `node` under
 /// `parent` (dom.mutation calls it beside every refcount.linkChild and
 /// refcount.unlinkChildHeld, one call per tree version move): the style
