@@ -4099,6 +4099,34 @@ pub const Engine = struct {
         if (comptime alloc_log_compiled) self.noteAlloc(.node, bytes, @intFromPtr(block));
     }
 
+    /// `restNode` for an object that is no node: its Instance slot and its
+    /// State's block, both the objects partition's.
+    pub inline fn restPair(self: *Engine, slot: *[instance_slot_bytes]u8, state: []align(16) u8) void {
+        switch (self.config.fill) {
+            inline else => |fill| {
+                fillHeld(state.ptr, state.len, fill.byte());
+                @memset(slot[0..instance_fill_bytes], fill.byte());
+            },
+        }
+        if (comptime alloc_log_compiled) {
+            self.noteFree(.objects, @intFromPtr(slot));
+            self.noteFree(.objects, @intFromPtr(state.ptr));
+        }
+    }
+
+    /// `wakeNode` for the two of an object that is no node, `state_bytes` of
+    /// its State's block.
+    pub inline fn wakePair(self: *Engine, slot: *align(16) [instance_slot_bytes]u8, comptime state_bytes: usize, state: [*]align(16) u8) void {
+        if (self.config.fill != .zero or !zeroSized(state_bytes, state) or !zeroSized(instance_fill_bytes, slot)) {
+            self.verifyFreed(state[0..state_bytes], false);
+            self.verifyFreed(slot[0..instance_fill_bytes], false);
+        }
+        if (comptime alloc_log_compiled) {
+            self.noteAlloc(.objects, instance_fill_bytes, @intFromPtr(slot));
+            self.noteAlloc(.objects, state_bytes, @intFromPtr(state));
+        }
+    }
+
     /// Storage that waits was freed already.
     pub fn namedFreedTwice(self: *Engine, slot: *[instance_slot_bytes]u8) void {
         self.violation(.double_free, @intFromPtr(slot));

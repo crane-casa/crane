@@ -121,6 +121,12 @@ pub const SlabAllocator = struct {
         return vtable.counted != null;
     }
 
+    /// `headOf` of an object, no node, whose State is a `StateType`.
+    pub fn headFor(comptime StateType: type) comptime_int {
+        comptime std.debug.assert(@import("lifetime.zig").countedOf(StateType) == null);
+        return @max(@sizeOf(usize), @alignOf(StateType));
+    }
+
     /// The bytes of an Instance's State with the engine's word before it, which
     /// a node has not, for what counts an object's memory; 0 for one with none.
     pub fn stateBlockBytes(vtable: *const VTable) usize {
@@ -261,6 +267,43 @@ pub const SlabAllocator = struct {
         const slot: *Slot = @ptrCast(node);
         slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
         engine_of_it.restZero(heap.node_head_bytes + state_size, @ptrCast(node));
+    }
+
+    /// `rest` for an object that is no node: its slot, and its State's block
+    /// with the engine's word before the State (`headOf`). Answers the block,
+    /// for `issueObjectAgain` or `endObjectRest`.
+    pub inline fn restObject(inst: *Instance, engine_of_it: *heap.Engine, vtable: *const VTable) [*]align(16) u8 {
+        const head = headOf(vtable.state_align);
+        if (builtin.mode == .debug) invariant.assert(!isNode(vtable) and inst.vtable == vtable, @src());
+        const block: [*]align(16) u8 = @alignCast(@as([*]u8, @ptrCast(inst.state)) - head);
+        const slot: *Slot = @ptrCast(inst);
+        slot.storeStamp((@as(u64, resting) << generation_bits) | dead_generation);
+        engine_of_it.restPair(@ptrCast(slot), block[0 .. head + vtable.state_size]);
+        return block;
+    }
+
+    /// `issueAgain` for an object that is no node, which rested with `block`.
+    pub inline fn issueObjectAgain(self: *SlabAllocator, inst: *Instance, vtable: *const VTable, comptime StateType: type, block: [*]align(16) u8) void {
+        const head = comptime headFor(StateType);
+        if (builtin.mode == .debug) invariant.assert(isResting(inst) and !isNode(vtable) and vtable.state_size == @sizeOf(StateType) and head == headOf(vtable.state_align), @src());
+        const slot: *Slot = @ptrCast(inst);
+        heap.Engine.of(browser_heap.heapOf(inst)).wakePair(@ptrCast(@alignCast(slot)), head + @sizeOf(StateType), block);
+        const generation = @atomicRmw(u64, &self.next_generation, .Add, 1, .monotonic);
+        slot.storeStamp(generation & generation_mask);
+        inst.* = .{
+            .vtable = vtable,
+            .state = @ptrCast(@alignCast(block + head)),
+            .ctx = undefined, // Caller will set this
+        };
+    }
+
+    /// `endRest` of an object that is no node, for `freeTornDownObjects`.
+    pub fn endObjectRest(inst: *Instance, vtable: *const VTable, block: [*]align(16) u8) void {
+        invariant.assert(isResting(inst), @src());
+        inst.* = .{ .vtable = vtable, .state = @ptrCast(block + headOf(vtable.state_align)), .ctx = undefined };
+        // It reads what the heap leaves in a freed block, which is not null everywhere.
+        inst.engineWord().* = null;
+        markTornDown(inst);
     }
 
     /// Whether `inst` stands under `generation`, with the lifecycle flags `flags` and no other: one read of its stamp.
