@@ -99,8 +99,9 @@ fn ignore(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
 const helpers =
     \\// A young collection of the engine's own: arrays that nobody keeps, until one has run.
     \\globalThis.collectYoung = () => { const at = minorCollections(); let last; while (minorCollections() === at) last = new Array(1 << 14).fill(0); return last.length; };
-    \\// A member that returns to script, where what a collection found is let go of.
-    \\globalThis.returns = 0;
+    \\// A member that returns to script, where what a collection found is let go of. Its value is always as long: its bytes are in
+    \\// the figure.
+    \\globalThis.returns = 10000;
     \\globalThis.return_ = () => { document.body.title = 'x' + ++returns; };
     \\globalThis.kinds = {
     \\  div: (d) => d.createElement('div'), span: (d) => d.createElement('span'), p: (d) => d.createElement('p'), li: (d) => d.createElement('li'),
@@ -206,8 +207,10 @@ fn olderOnesWait() !void {
     );
     // Those of the callback went, and the older ones stood until no algorithm was below script.
     try f.expectOk("said.alone > 3900 && said.alone <= 4000 && said.live > -100 ? 'ok' : JSON.stringify(said)");
-    try f.page.run("collectYoung(); return_(); globalThis.said = since(before);");
-    try f.expectOk("said.live < 100 && said.queued < 50 ? 'ok' : JSON.stringify(said)");
+    // A full collection: they may have been old before the listener dropped them.
+    try settle(&f);
+    try f.page.run("globalThis.said = since(before);");
+    try f.expectOk("said.live < 100 && said.alone > 4900 && said.queued < 50 ? 'ok' : JSON.stringify(said)");
 }
 
 test "parse2: a node made before the listener began waits until no algorithm is below script" {
