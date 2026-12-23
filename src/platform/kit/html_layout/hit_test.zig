@@ -57,8 +57,11 @@ fn stackingContext(tree: *const Tree, arena: Allocator, root: Index, out: *std.A
 
 fn collect(tree: *const Tree, arena: Allocator, index: Index, is_root: bool, flow: *std.ArrayList(Index), layers: *std.ArrayList(Layer)) Allocator.Error!void {
     const box = tree.get(index);
-    if (!is_root and box.style.position != .static) {
-        try layers.append(arena, .{ .z = if (box.style.z_index_auto) 0 else box.style.z_index, .order = layers.items.len, .box = index });
+    // A box that holds its contents is a stacking context, `z-index` or not
+    // (CSS Contain 2 3.3, 3.4).
+    if (!is_root and box.holdsPositioned()) {
+        const at_0 = box.style.z_index_auto or box.style.position == .static;
+        try layers.append(arena, .{ .z = if (at_0) 0 else box.style.z_index, .order = layers.items.len, .box = index });
         return;
     }
     try flow.append(arena, index);
@@ -106,35 +109,35 @@ fn contains(tree: *const Tree, box: *const Box, origin: platform.Point, point: p
     return point.x >= x and point.x < x + box.width and point.y >= y and point.y < y + box.height;
 }
 
-/// Whether an ancestor scroll container (or overflow: clip) of `index`
-/// clips `point` away. Its used overflow decides: the root's and a body's
+/// Whether an ancestor of `index` clips `point` away: a scroll container at
+/// its padding box, one with `overflow: clip` or paint containment at its
+/// overflow clip edge. Its used overflow decides: the root's and a body's
 /// that is the viewport's (CSS Overflow 3 3.1.4) are visible, and clip
 /// nothing (GitHub #788).
 fn clipped(tree: *const Tree, at_origins: Origins, index: Index, point: platform.Point) bool {
     var at = tree.containingBlock(index);
     while (at != box_tree.none) : (at = tree.containingBlock(at)) {
         const a = tree.get(at);
-        if (a.parent == box_tree.none) break;
-        const clips_x = a.style.overflow_x != .visible;
-        const clips_y = a.style.overflow_y != .visible;
+        if (a.parent == box_tree.none and !a.style.paint_containment) break;
+        if (fragments.letsAllOut(a.style)) continue;
+        const x = point.x - at_origins[at].x - a.x;
+        const y = point.y - at_origins[at].y - a.y;
+        if (fragments.isScrollContainer(tree, at)) {
+            const border = a.border();
+            if (x < border[left] or x >= a.width - border[right] or y < border[top] or y >= a.height - border[bottom]) return true;
+        }
+        const clips_x, const clips_y = fragments.clipsAt(tree, at);
         if (!clips_x and !clips_y) continue;
-        if (fragments.propagatesToViewport(tree, at)) continue;
-        const border = a.border();
-        const ax = at_origins[at].x + a.x;
-        const ay = at_origins[at].y + a.y;
-        const x0 = ax + border[left];
-        const y0 = ay + border[top];
-        const x1 = ax + a.width - border[right];
-        const y1 = ay + a.height - border[bottom];
-        if (clips_x and (point.x < x0 or point.x >= x1)) return true;
-        if (clips_y and (point.y < y0 or point.y >= y1)) return true;
+        const edge = fragments.clipEdge(a);
+        if (clips_x and (x < edge.left or x >= edge.right)) return true;
+        if (clips_y and (y < edge.top or y >= edge.bottom)) return true;
     }
     return false;
 }
 
 /// The elements at `point` (in the initial containing block's coordinates),
-/// topmost first, each once.
-pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, scroll: platform.Point, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
+/// topmost first, each once: those of `targets`.
+pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, targets: platform.HitTargets, scroll: platform.Point, allocator: Allocator, out: *std.ArrayList(platform.LayoutNode)) Allocator.Error!void {
     const at_origins = try origins(tree, allocator);
     defer allocator.free(at_origins);
     // `point` is in viewport coordinates. A box is laid out in the
@@ -146,7 +149,8 @@ pub fn hit(tree: *const Tree, order: []const Index, point: platform.Point, scrol
     while (i > 0) {
         i -= 1;
         const box = tree.get(order[i]);
-        if (box.style.visibility != .visible or box.style.pointer_events_none) continue;
+        if (box.style.visibility != .visible) continue;
+        if (box.style.pointer_events_none and targets == .pointer) continue;
         const at = if (fragments.inFixedSubtree(tree, order[i])) point else page;
         if (!contains(tree, box, at_origins[order[i]], at)) continue;
         const element = tree.elementOf(order[i]);

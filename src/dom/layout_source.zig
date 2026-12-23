@@ -951,6 +951,9 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     out.* = .{};
     const resolved = sourceOf(context).resolveId(id) orelse return;
     const document = resolved.node;
+    // What animations moved is reported now (`changed`), as every other change
+    // was when it was made.
+    @import("animations/effect_stack.zig").layoutAsks(document.ctx);
     const version = refcount.treeVersion(document) orelse 0;
     out.tree = refcount.layoutAsks(document) orelse 0;
     var mix: u64 = 0x6c61796f7574;
@@ -983,14 +986,17 @@ fn revision(context: ?*anyopaque, id: LayoutNode, out: *platform.LayoutRevision)
     out.document = mix;
 }
 
-/// The inputs of `document`'s revision that no report names (protocol 6.9
-/// LayoutSource.pulledInputs; GitHub #585), as one number: a renderer that
+/// The inputs of `document`'s revision that no report names, and whether an
+/// animation's values moved (protocol 6.9 LayoutSource.pulledInputs; GitHub
+/// #585), as one number: a renderer that
 /// kept the document's layout current reads this alone while no report
 /// came, where it read the whole revision on every geometry read.
 fn pulledInputs(context: ?*anyopaque, id: LayoutNode) callconv(.c) u64 {
     const source = sourceOf(context);
     const resolved = source.resolveId(id) orelse return 0;
-    return pulledFrom(source, style_hooks.engineOf(resolved.node));
+    const inputs = pulledFrom(source, style_hooks.engineOf(resolved.node));
+    // Not an input of any box: `revision` asks what it moved.
+    return if (browser_state.existingNavigablesIn(source.scope)) |navigables| combine(inputs, navigables.animated) else inputs;
 }
 
 /// What may change any box of a document that no report names: its style
@@ -1092,23 +1098,23 @@ fn parentOf(context: ?*anyopaque, id: LayoutNode) callconv(.c) LayoutNode {
 /// answer of `styleChanged`) covers every value a layout reads by
 /// construction; a test holds that it compares each one.
 pub const layout_longhands = [_]Longhand{
-    .display,                  .position,            .float,              .clear,
-    .box_sizing,               .width,               .height,             .min_width,
-    .min_height,               .max_width,           .max_height,         .margin_top,
-    .margin_right,             .margin_bottom,       .margin_left,        .padding_top,
-    .padding_right,            .padding_bottom,      .padding_left,       .top,
-    .right,                    .bottom,              .left,               .border_top_width,
-    .border_right_width,       .border_bottom_width, .border_left_width,  .border_top_style,
-    .border_right_style,       .border_bottom_style, .border_left_style,  .overflow_x,
-    .overflow_y,               .visibility,          .pointer_events,     .z_index,
-    .opacity,                  .font_size,           .line_height,        .font_family,
-    .font_weight,              .font_style,          .letter_spacing,     .word_spacing,
-    .text_indent,              .text_align,          .text_transform,     .white_space_collapse,
-    .text_wrap_mode,           .word_break,          .overflow_wrap,      .direction,
-    .writing_mode,             .baseline_shift,      .alignment_baseline, .list_style_position,
-    .aspect_ratio,             .content_visibility,  .contain,            .contain_intrinsic_width,
-    .contain_intrinsic_height, .margin_trim,         .appearance,         .content,
-    .container_type,
+    .display,                  .position,             .float,              .clear,
+    .box_sizing,               .width,                .height,             .min_width,
+    .min_height,               .max_width,            .max_height,         .margin_top,
+    .margin_right,             .margin_bottom,        .margin_left,        .padding_top,
+    .padding_right,            .padding_bottom,       .padding_left,       .top,
+    .right,                    .bottom,               .left,               .border_top_width,
+    .border_right_width,       .border_bottom_width,  .border_left_width,  .border_top_style,
+    .border_right_style,       .border_bottom_style,  .border_left_style,  .overflow_x,
+    .overflow_y,               .visibility,           .pointer_events,     .z_index,
+    .opacity,                  .font_size,            .line_height,        .font_family,
+    .font_weight,              .font_style,           .letter_spacing,     .word_spacing,
+    .text_indent,              .text_align,           .text_transform,     .white_space_collapse,
+    .text_wrap_mode,           .word_break,           .overflow_wrap,      .direction,
+    .writing_mode,             .baseline_shift,       .alignment_baseline, .list_style_position,
+    .aspect_ratio,             .content_visibility,   .contain,            .contain_intrinsic_width,
+    .contain_intrinsic_height, .margin_trim,          .appearance,         .content,
+    .container_type,           .overflow_clip_margin,
 };
 
 const Longhand = css.properties.Longhand;
@@ -1375,6 +1381,11 @@ pub fn fill(style_values: *const ComputedStyle, out: *LayoutStyle) void {
     const containment: Containment = .of(computed, out.display);
     out.size_containment = containment.size;
     out.contained = containment.any;
+    // A box that skips its contents holds what it would have (the layout asks
+    // these two alone), whether the containments have an effect on it or not.
+    out.paint_containment = containment.paint or out.content_visibility_hidden;
+    out.layout_containment = containment.layout or out.content_visibility_hidden;
+    if (containment.paint or out.overflow_x == .clip or out.overflow_y == .clip) clipEdge(computed.get(.overflow_clip_margin), out);
     out.contain_intrinsic_width = containIntrinsic(computed.get(.contain_intrinsic_width));
     out.contain_intrinsic_height = containIntrinsic(computed.get(.contain_intrinsic_height));
     // margin-trim computes to none, block (both sides), block-start or
@@ -1424,6 +1435,8 @@ fn px(value: Value) f64 {
 /// asks, has the same lists.
 const Containment = struct {
     size: LayoutStyle.SizeContainment = .none,
+    paint: bool = false,
+    layout: bool = false,
     any: bool = false,
 
     fn of(computed: Read, display: platform.LayoutDisplay) Containment {
@@ -1443,12 +1456,36 @@ const Containment = struct {
             } else if (contain.size == .inline_size or container == .inline_size) {
                 result.size = .inline_size;
             }
-            if (result.size != .none or visibility != .visible) result.any = true;
+            // CSS Contain 2 4: `auto` and `hidden` turn on layout, style and
+            // paint containment.
+            if (visibility != .visible) {
+                result.paint = true;
+                result.layout = true;
+                result.any = true;
+            }
+            if (result.size != .none) result.any = true;
         }
-        if ((contain.layout or contain.paint) and !is_inline and (!is_internal or display.internal == .table_cell)) result.any = true;
+        if ((contain.layout or contain.paint) and !is_inline and (!is_internal or display.internal == .table_cell)) {
+            result.any = true;
+            if (contain.paint) result.paint = true;
+            if (contain.layout) result.layout = true;
+        }
         return result;
     }
 };
+
+/// A computed `overflow-clip-margin` (CSS Overflow 3 3.2): an edge of the
+/// box and a length, its initial value the padding edge itself.
+fn clipEdge(value: Value, out: *LayoutStyle) void {
+    if (value != .box_numeric) return;
+    out.overflow_clip_box = switch (value.box_numeric.kind) {
+        .clip_content => .content_box,
+        .clip_border => .border_box,
+        .clip_padding, .max_lines_auto => .padding_box,
+    };
+    const margin = value.box_numeric.number;
+    if (margin == .literal and margin.literal.unit == .px) out.overflow_clip_margin = @floatCast(margin.literal.value);
+}
 
 /// A computed `contain-intrinsic-width` or `-height` (CSS Sizing 4 5.1):
 /// none, a length, or `auto` and a length (or none): the length in px, -1

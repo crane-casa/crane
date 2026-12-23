@@ -143,7 +143,7 @@ fn simulatePressureNotification(session: *Session, arena: std.mem.Allocator, com
 
 /// Whether the message has a "params" member that is not null.
 fn hasParams(arena: std.mem.Allocator, raw: []const u8) bool {
-    const root = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{}) catch return false;
+    const root = json_rpc.parseValue(arena, raw) catch return false;
     const params = root.object.get("params") orelse return false;
     return params != .null;
 }

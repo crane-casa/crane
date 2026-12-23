@@ -77,8 +77,8 @@ test "a mouse event sent to a point says where it was: in the viewport, on the p
     try p.move(90, 110);
     try p.expectEvents(
         \\pointerout box: client 90 110 page 190 310 offset 35 45 layer 40 50 moved 0 0
-        \\mouseout box: client 90 110 page 190 310 offset 35 45 layer 40 50 moved 0 0
         \\pointerover inner: client 90 110 page 190 310 offset 14 14 layer 15 15 moved 0 0
+        \\mouseout box: client 90 110 page 190 310 offset 35 45 layer 40 50 moved 0 0
         \\mouseover inner: client 90 110 page 190 310 offset 14 14 layer 15 15 moved 0 0
         \\pointermove inner: client 90 110 page 190 310 offset 14 14 layer 15 15 moved 20 30
         \\mousemove inner: client 90 110 page 190 310 offset 14 14 layer 15 15 moved 20 30
@@ -90,8 +90,8 @@ test "a mouse event sent to a point says where it was: in the viewport, on the p
     try p.release(201, 121, 2);
     try p.expectEvents(
         \\pointerout inner: client 200 120 page 300 320 offset 124 24 layer 125 25 moved 0 0
-        \\mouseout inner: client 200 120 page 300 320 offset 124 24 layer 125 25 moved 0 0
         \\pointerover box: client 200 120 page 300 320 offset 145 55 layer 150 60 moved 0 0
+        \\mouseout inner: client 200 120 page 300 320 offset 124 24 layer 125 25 moved 0 0
         \\mouseover box: client 200 120 page 300 320 offset 145 55 layer 150 60 moved 0 0
         \\pointerdown box: client 200 120 page 300 320 offset 145 55 layer 150 60 moved 0 0
         \\mousedown box: client 200 120 page 300 320 offset 145 55 layer 150 60 moved 0 0

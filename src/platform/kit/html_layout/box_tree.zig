@@ -102,7 +102,22 @@ pub const Replaced = enum(u8) {
     progress,
 };
 
-pub const OutOfFlow = enum(u8) { no, absolute, fixed, float_left, float_right };
+/// `fixed_held`: `position: fixed` in a box that holds it (`Box.
+/// holdsFixed`), its containing block; `fixed`: the viewport's.
+pub const OutOfFlow = enum(u8) {
+    no,
+    float_left,
+    float_right,
+    // The positioned ones stand last: one comparison says it is one.
+    absolute,
+    fixed,
+    fixed_held,
+
+    /// Absolutely positioned (CSS 2 9.6), a fixed box too.
+    pub fn isPositioned(self: OutOfFlow) bool {
+        return @backingInt(self) >= @backingInt(OutOfFlow.absolute);
+    }
+};
 
 /// Margins collapsing at a box's edge (CSS 2 8.3.1): the largest positive
 /// and the most negative adjoining margins (block.zig).
@@ -286,10 +301,15 @@ pub const Box = struct {
         return self.node.id != 0 or (self.kind == .block and self.node_kind == .none);
     }
 
-    /// Whether it is the containing block of the absolutely positioned boxes in it (CSS 2 10.1): it is positioned, or has layout
-    /// containment as one that skips its contents does (CSS Contain 2 3.3, 4).
+    /// Whether it is the containing block of the absolutely positioned boxes in it (CSS 2 10.1): it is positioned, or `holdsFixed`.
     pub fn holdsPositioned(self: *const Box) bool {
-        return self.style.position != .static or self.style.content_visibility_hidden;
+        return self.style.position != .static or self.holdsFixed();
+    }
+
+    /// Whether it is the containing block of the fixed positioned boxes in it: it has layout or paint containment (CSS Contain 2 3.3,
+    /// 3.4), as one that skips its contents does (4).
+    pub fn holdsFixed(self: *const Box) bool {
+        return self.style.holdsContents();
     }
 
     /// Whether its children are laid out in its own content box (a block
@@ -373,6 +393,12 @@ pub const Tree = struct {
     /// (`has_rtl`), and empty in a tree with none, which most are.
     lefts: std.ArrayList(f64) = .empty,
     has_rtl: bool = false,
+    /// A fixed box was made in this tree: only then is a level that is
+    /// generated again asked what holds the fixed ones in it (`Offered`).
+    has_fixed: bool = false,
+    /// A `fixed_held` one was: few pages have one, and the extents look for
+    /// one between it and what holds it only then.
+    has_fixed_held: bool = false,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
     /// Each node's box.
@@ -442,6 +468,8 @@ pub const Tree = struct {
         self.content_ends.clearRetainingCapacity();
         self.lefts.clearRetainingCapacity();
         self.has_rtl = false;
+        self.has_fixed = false;
+        self.has_fixed_held = false;
         self.boxes.clearRetainingCapacity();
         self.free.clearRetainingCapacity();
         self.fragments.clearRetainingCapacity();
@@ -608,7 +636,7 @@ pub const Tree = struct {
         if (box.node.id != 0) if (self.by_node.get(box.node.id)) |at| {
             if (at == index) _ = self.by_node.swapRemove(box.node.id);
         };
-        if (box.out_of_flow == .absolute or box.out_of_flow == .fixed) _ = self.positioned.swapRemove(index);
+        if (box.out_of_flow.isPositioned()) _ = self.positioned.swapRemove(index);
         // A positioned box met in this box's flow keeps its record until its
         // own box goes or its next static position replaces it.
         self.fragment_garbage += box.fragment_count;
@@ -692,8 +720,9 @@ pub const Tree = struct {
     /// The box whose overflow and whose clipping `index` is subject to first
     /// (CSS 2 10.1's containing block, CSS Overflow 3 2's "containing block
     /// chain"): its parent, for a box in the flow and a float; for an
-    /// absolutely positioned one the nearest positioned ancestor; `none` for
-    /// a fixed one, the viewport's, and past the root. (For its geometry an
+    /// absolutely positioned one the nearest positioned ancestor, for a fixed
+    /// one the nearest that holds it (`Box.holdsFixed`); `none` for the
+    /// viewport's, and past the root. (For its geometry an
     /// absolutely positioned box looks past inline boxes:
     /// block.placePositioned.)
     pub fn containingBlock(self: *const Tree, index: Index) Index {
@@ -706,7 +735,25 @@ pub const Tree = struct {
                 while (at != none and !self.get(at).holdsPositioned()) at = self.get(at).parent;
                 return at;
             },
+            .fixed_held => return self.holderOfFixed(box.parent),
         }
+    }
+
+    /// The box that holds a fixed box whose parent is `parent` (`Box.
+    /// holdsFixed`), `none` for the viewport's.
+    pub fn holderOfFixed(self: *const Tree, parent: Index) Index {
+        var at = parent;
+        while (at != none and !self.get(at).holdsFixed()) at = self.get(at).parent;
+        return at;
+    }
+
+    /// Whether `index`'s box is a fixed one, or has one in it.
+    fn hasFixed(self: *const Tree, index: Index) bool {
+        const box = self.get(index);
+        if (box.out_of_flow == .fixed or box.out_of_flow == .fixed_held) return true;
+        var it = self.children(index);
+        while (it.next()) |child| if (self.hasFixed(child)) return true;
+        return false;
     }
 
     /// The absolute position (the initial containing block's origin) of
@@ -971,6 +1018,11 @@ pub const Offered = struct {
     by_node: std.AutoHashMapUnmanaged(u64, u32) = .empty,
     /// The boxes made new under one of these (`holds`).
     made: std.ArrayList(Index) = .empty,
+    /// `Tree.has_fixed` when the level was offered: `Entry.held` is known.
+    has_fixed: bool,
+    /// What `Entry.held` was asked for, and what a new parent says.
+    held_before: HeldUnder = .{},
+    held_now: HeldUnder = .{},
 
     pub const Entry = struct {
         node: u64,
@@ -979,12 +1031,27 @@ pub const Offered = struct {
         parent: Index,
         /// How many counted boxes it was in, more than the level's own are.
         deeper: u8 = 0,
+        /// Whether a box around it held the fixed boxes in it there; false in
+        /// a tree that has none.
+        held: bool,
         linked: bool = false,
     };
 
     fn holds(self: *const Offered, parent: Index) bool {
         return parent == self.level or std.mem.lastIndexOfScalar(Index, self.inner.items, parent) != null;
     }
+
+    /// Whether a box holds the fixed ones under a parent (`Tree.
+    /// holderOfFixed`), asked once for the children that have one parent.
+    const HeldUnder = struct {
+        parent: Index = none,
+        held: bool = false,
+
+        pub fn of(self: *HeldUnder, tree: *const Tree, parent: Index) bool {
+            if (self.parent != parent) self.* = .{ .parent = parent, .held = tree.holderOfFixed(parent) != none };
+            return self.held;
+        }
+    };
 
     /// Where `node`'s box stands in `entries`; null when it has none there, or
     /// one that is linked already.
@@ -1119,7 +1186,8 @@ pub const Builder = struct {
     }
 
     /// The box kind an element's (or pseudo-element box's) style makes, and
-    /// what it is out of flow as - before block-in-inline (`fixup`).
+    /// what it is out of flow as - before block-in-inline (`fixup`), and
+    /// before what holds a fixed one is known (`element`).
     pub fn kindOf(style: *const LayoutStyle, replaced: Replaced, is_br: bool) struct { Kind, OutOfFlow } {
         const out_of_flow: OutOfFlow = switch (style.position) {
             .absolute => .absolute,
@@ -1176,7 +1244,14 @@ pub const Builder = struct {
         // box: it lays out its own children (HTML 15.5.16).
         const base_select = html and style.base_select and std.mem.eql(u8, local, "select");
         const replaced: Replaced = if (base_select) .no else if (html) try self.replacedKind(node, local) else if (foreign_svg) .svg else .no;
-        const kind, const out_of_flow = kindOf(style, replaced, is_br);
+        const kind, var out_of_flow = kindOf(style, replaced, is_br);
+        if (out_of_flow == .fixed) {
+            self.tree.has_fixed = true;
+            if (self.tree.holderOfFixed(parent) != none) {
+                out_of_flow = .fixed_held;
+                self.tree.has_fixed_held = true;
+            }
+        }
         const index = try self.append(parent, .{
             .node = node,
             .node_kind = node_kind,
@@ -1358,6 +1433,8 @@ pub const Builder = struct {
             contents.content_visibility_hidden = true;
             contents.size_containment = .size;
             contents.contained = true;
+            contents.paint_containment = true;
+            contents.layout_containment = true;
         }
         const contents_style = try self.tree.styles.intern(self.allocator, &contents);
         const box = try self.append(run.parent, .{ .node = .none, .node_kind = .none, .kind = .block, .style = contents_style });
@@ -1397,7 +1474,7 @@ pub const Builder = struct {
                 }
                 // An element box of the level being generated again, whose
                 // own subtree is current: linked as it is (incremental.zig).
-                if (kind == .element) if (self.offered) |offered| if (try self.takeOffered(offered, child)) |kept| {
+                if (kind == .element) if (self.offered) |offered| if (try self.takeOffered(offered, child, parent)) |kept| {
                     self.tree.link(parent, kept);
                     return null;
                 };
@@ -1443,14 +1520,20 @@ pub const Builder = struct {
         return null;
     }
 
-    /// `child`'s box in the level that is generated again, to be linked as it
-    /// is; null when it has none there, or none that would be the same made
-    /// here.
-    fn takeOffered(self: *Builder, offered: *Offered, child: LayoutNode) Allocator.Error!?Index {
+    /// `child`'s box in the level that is generated again, to be linked under
+    /// `parent` as it is; null when it has none there, or none that would be
+    /// the same made here.
+    fn takeOffered(self: *Builder, offered: *Offered, child: LayoutNode, parent: Index) Allocator.Error!?Index {
         const at = (try offered.find(self.reader.scratch, self.tree, child)) orelse return null;
         // Deeper in the tree than it was: an element around it that had
         // display: contents makes a box now.
         if (self.depth != self.level_depth + offered.entries.items[at].deeper and !self.standsHere(offered.entries.items[at].box)) return null;
+        // A box around it came to hold the fixed ones in it, or holds them no
+        // more: they have another containing block.
+        if (offered.has_fixed) {
+            const entry = &offered.entries.items[at];
+            if (offered.held_now.of(self.tree, parent) != entry.held and self.tree.hasFixed(entry.box)) return null;
+        }
         return offered.take(at);
     }
 

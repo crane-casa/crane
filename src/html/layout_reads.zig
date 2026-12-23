@@ -21,6 +21,7 @@ const platform = @import("platform");
 const dom = @import("dom");
 const interfaces = @import("interfaces");
 const platform_state = @import("platform_state.zig");
+const focus = @import("focus.zig");
 
 pub const Rect = platform.Rect;
 pub const BoxMetrics = platform.BoxMetrics;
@@ -101,6 +102,18 @@ pub fn contentBox(element: *runtime.Instance) ?platform.ContentBox {
     } else {
         const browser, const document = laidOut(element) orelse return null;
         return platform.contentBox(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+    }
+}
+
+/// The used values of the element's box, or of its pseudo-element's: its size,
+/// margins, borders, paddings and insets in px (protocol 6.9 usedBox; GitHub
+/// #710). Null when it has none, as `layoutBox`.
+pub fn usedBox(element: *runtime.Instance, pseudo: dom.layout_source.Pseudo) ?platform.UsedBox {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(element) orelse return null;
+        return platform.usedBox(browser, dom.layout_source.nodeId(document), dom.layout_source.idOf(element, pseudo));
     }
 }
 
@@ -288,15 +301,31 @@ pub fn scrollViewportTo(document: *runtime.Instance, x: f64, y: f64) ?platform.P
 /// Empty with no renderer, for a document no Window shows, and for a point
 /// outside the viewport.
 pub fn hitTest(document: *runtime.Instance, x: f64, y: f64, allocator: std.mem.Allocator) ![]*runtime.Instance {
+    return hitTestOf(document, x, y, .pointer, allocator);
+}
+
+/// `hitTest` of `targets`: those with `pointer-events: none` too, and the inert
+/// ones, for a debugger that asks for them.
+pub fn hitTestOf(document: *runtime.Instance, x: f64, y: f64, targets: platform.HitTargets, allocator: std.mem.Allocator) ![]*runtime.Instance {
     if (platform.capabilities.layout == .unsupported) {
         return allocator.alloc(*runtime.Instance, 0);
     } else {
         const browser = shownDocument(document) orelse return allocator.alloc(*runtime.Instance, 0);
-        const nodes = try platform.hitTest(browser, dom.layout_source.nodeId(document), .{ .x = x, .y = y }, allocator);
+        const nodes = try platform.hitTest(browser, dom.layout_source.nodeId(document), .{ .x = x, .y = y }, targets, allocator);
         defer allocator.free(nodes);
         var out: std.ArrayList(*runtime.Instance) = .empty;
         errdefer out.deinit(allocator);
-        for (nodes) |id| if (dom.layout_source.nodeOf(document, id)) |node| try out.append(allocator, node);
+        // HTML 6.3: an inert element is not hit, "as if the 'pointer-events' CSS
+        // property were set to 'none'". The last one is the root, which is
+        // there whatever it is (CSSOM View 5, elementsFromPoint() step 4).
+        // Asked here and not of the layout: a dialog that opens makes the whole
+        // page inert and moves no box.
+        var inert: focus.InertWalk = .{};
+        for (nodes, 1..) |id, count| {
+            const node = dom.layout_source.nodeOf(document, id) orelse continue;
+            if (targets == .pointer and count != nodes.len and inert.isInert(node)) continue;
+            try out.append(allocator, node);
+        }
         return out.toOwnedSlice(allocator);
     }
 }
