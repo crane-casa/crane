@@ -2,7 +2,7 @@
 <meta charset="utf-8">
 <title>Ranges and walkers made for a moment</title>
 <!-- What a page does that finds, marks or measures text: a walker over a paragraph's texts, a range around a word, and a range that
-     goes from one to the next. Each op makes its object and drops it, but for the two rows of a range that stays (GitHub #785). -->
+     goes from one to the next. Each op makes its object and drops it, but for the two rows of a range that stays (GitHub #785, #973). -->
 <script src="../harness.js"></script>
 <body>
 <script>
@@ -23,6 +23,8 @@ perf.add('dom.tree-walker-texts', row(200000, (t, at) => {
   let node;
   while ((node = walker.nextNode()) !== null) t.sink += node.length;
 }));
+perf.add('dom.tree-walker-new', row(400000, (t, at) => { if (document.createTreeWalker(t.kept[at], NodeFilter.SHOW_TEXT) === null) t.sink++; }));
+perf.add('dom.node-iterator-new', row(400000, (t, at) => { if (document.createNodeIterator(t.kept[at], NodeFilter.SHOW_TEXT) === null) t.sink++; }));
 perf.add('dom.range-around-word', row(200000, (t, at) => {
   const range = document.createRange();
   range.setStart(t.texts[at], 2);

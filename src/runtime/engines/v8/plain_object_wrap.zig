@@ -53,10 +53,24 @@ const WrapperCache = wrapper_cache.WrapperCache;
 pub const Facts = struct {
     /// What an object of it puts into its agent's figure (`Cell.Stamp.held`); 0 when its State decides.
     held: u8,
+    /// How its State decides, where one block of it does: `fixed` bytes that every object of the interface holds, and what this says
+    /// of the block, which is `at` bytes into the State: a list's array. Null: `wrapper_cache.heldNow` goes over all of them.
+    outside: ?*const fn (block: *const anyopaque) usize = null,
+    at: u32 = 0,
+    fixed: u32 = 0,
     /// Its wrapper is held by a weak handle: V8 would keep it through a young collection.
     weak: bool,
     /// Its anchor traces the nodes it holds (VTable.trace_held_nodes).
     holds_nodes: bool,
+
+    /// `held` of `instance`, an object of the interface.
+    inline fn heldOf(self: *const Facts, instance: *const runtime.Instance) u8 {
+        if (self.held != 0) return self.held;
+        const outside = self.outside orelse return wrapper_cache.heldNow(instance);
+        const held = wrapper_cache.heldCode(self.fixed + outside(@as([*]const u8, @ptrCast(instance.state)) + self.at));
+        if (comptime builtin.mode == .debug) invariant.assert(held == wrapper_cache.heldNow(instance), @src());
+        return held;
+    }
 };
 
 /// A realm's interfaces whose objects are no nodes and whose wrapper is a copy: a field of the realm's WrapperCache.
@@ -145,12 +159,12 @@ pub const Constructors = struct {
 /// for it. On an error nothing was done. On `isolate`'s thread, in the call.
 pub inline fn takeReceiver(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, known: *const Constructor, instance: *runtime.Instance) error{OutOfMemory}!void {
     const cache = known.cache;
-    const facts = known.facts;
+    const facts = &known.facts;
     if (comptime builtin.mode == .debug) {
         audit(isolate, cache, instance, facts);
         invariant.assert(!cache.constructedWaits(instance), @src());
     }
-    const held = if (facts.held != 0) facts.held else wrapper_cache.heldNow(instance);
+    const held = facts.heldOf(instance);
     // Made by this call, for script: fresh inside a callback (finalizer_safe_point.zig).
     const record = try cache.allocCell(instance, dom_algorithm.freshStamp(isolate));
     ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), facts.holds_nodes, facts.weak, wrapper_cache.heldOf(held));
@@ -204,24 +218,25 @@ pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Obj
 
 fn wrapNew(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, instance: *runtime.Instance) ?*ffi.Object {
     if (cache.wrapWaits(instance)) return null;
-    const facts = known.facts;
+    const facts = &known.facts;
     if (comptime builtin.mode == .debug) audit(isolate, cache, instance, facts);
-    const held = if (facts.held != 0) facts.held else wrapper_cache.heldNow(instance);
+    const held = facts.heldOf(instance);
+    const weak = facts.weak;
     // Its cache's weak processing passes the record by until it has the wrapper: the copy may collect.
     const record = cache.allocCell(instance, 0) catch return null;
-    ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), facts.holds_nodes, facts.weak, wrapper_cache.heldOf(held));
-    cache.takePlain(record, facts.weak, held);
+    ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), facts.holds_nodes, weak, wrapper_cache.heldOf(held));
+    cache.takePlain(record, weak, held);
     cache.tracedByWrapper(instance);
     runtime.instance_lifecycle.markWrapped(instance);
     return record.handle();
 }
 
 /// Debug builds: what the long way would have found.
-fn audit(isolate: *ffi.Isolate, cache: *WrapperCache, instance: *runtime.Instance, facts: Facts) void {
+fn audit(isolate: *ffi.Isolate, cache: *WrapperCache, instance: *runtime.Instance, facts: *const Facts) void {
     invariant.assert(ffi.v8_Isolate_GetCurrent() == isolate, @src());
     invariant.assert(cache.in_realm_map and !cache.is_tearing_down and !cache.world and cache.detached_holder == null and cache.registered and cache.anchors, @src());
     invariant.assert(!cache.hasDeferredEdges(instance), @src());
-    invariant.assert(std.meta.eql(facts, wrapper_cache.plainFactsOf(instance)), @src());
+    invariant.assert(std.meta.eql(facts.*, wrapper_cache.plainFactsOf(instance)), @src());
     @import("isolate_templates.zig").checkNotWrappedAgain(isolate, instance);
 }
 

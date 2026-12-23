@@ -1,14 +1,18 @@
 //! The storage of a realm's dead objects that are no nodes, for its next ones of their interfaces (GitHub #650).
 //!
-//! A page that handles a message makes an event for it, and drops it; one that measures makes an observer, and drops it. An
-//! object like that holds nothing when it dies (VTable.ends_plainly), and still the heap was given its two blocks and asked
-//! for two like them, 365 of an Event's 3,600 instructions. Here they stay with the realm that made the object, and its next
-//! object of the interface is written into a pair of them. The pairs are a `DeadObjectStorage`'s, as a document's elements are a `DeadStorage`'s
+//! A page that handles a message makes an event for it, and drops it; one that measures makes an observer, and drops it. An object like
+//! that holds nothing when it dies (VTable.ends_plainly), and still the heap was given its two blocks and asked for two like
+//! them, 365 of an Event's 3,600 instructions. Here they stay with the realm that made the object, and its next object of
+//! the interface is written into a pair of them. The pairs are a `DeadObjectStorage`'s, as a document's elements are a `DeadStorage`'s
 //! (dom.prepared_elements), with all dead_storage.zig says of them: freed to anyone who still names one, never issued while it is one of
 //! the newest, never as an object of another interface or another realm.
 //!
 //! WHICH INTERFACES. The ones `interfaces` names; `VTable.keeps_storage` is the place there. One whose objects may have
-//! something to end does not compile (`placeOf`).
+//! something to end does not compile (`placeOf`). None of a list, a walker, an iterator, a range or an XPathResult is there, though each
+//! could be (GitHub #973): the storage saved a walker 250 of its 2,650 instructions and cost it six misses of the second-level cache
+//! more, 8.8 for 2.9, and cycles rose from 628 to 730, an iterator's from 717 to 1,140. A collection's dead are ended in a third of the
+//! time their births took, so most of what comes next is written where nothing was touched for tens of thousands of objects; the
+//! heap hands out what was freed just now, block after block of a span. An interface joins when its own row gains in both.
 //!
 //! WHEN. An agent's safe point that ends what a collection found dead leaves with a realm as many of an interface as the realm
 //! made since the last such safe point (`Agent.storageFor`, `Agent.close`); what of them the realm has not taken by the next

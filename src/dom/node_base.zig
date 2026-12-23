@@ -24,6 +24,7 @@ const interfaces = @import("interfaces");
 const custom_elements = @import("custom_elements.zig");
 const rare_data = @import("node_rare_data.zig");
 const child_index = @import("child_index.zig");
+const work_counts = @import("work_counts.zig");
 const event_listener_list = @import("event_listener_list.zig");
 
 pub const RegisteredObserverType = @import("registered_observer.zig").RegisteredObserver;
@@ -282,16 +283,6 @@ pub const NodeBase = extern struct {
         /// construction), and never cleared - a node's type is fixed. False
         /// on every node that can have children.
         leaf: bool = false,
-        /// This node's `children` collection holds the element children it
-        /// has now (HTMLCollection's `isUnchanged`): none was linked or
-        /// unlinked since it was filled. The two writers of the links clear
-        /// it, so a change anywhere else in the document leaves the
-        /// collection as it is. Blink and WebKit invalidate a `children`
-        /// collection from the same place and for the same changes
-        /// (ContainerNode::ChildrenChanged, ContainerNode::childrenChanged).
-        /// A childNodes list asks the parent's kept count
-        /// (dom.child_index).
-        elements_known: bool = false,
         /// One fact of the node's own type, which says what it is a fact of;
         /// false on every node not named here.
         of_type: packed union(u1) {
@@ -315,9 +306,11 @@ pub const NodeBase = extern struct {
         designated: bool = false,
         /// Where this node's `children` collection found the names script
         /// asked it for is where they are now (HTMLCollection's
-        /// `namesKnown`): since then no child was given, lost or changed an
-        /// id or a name attribute (Element's attribute change). What a child
-        /// that comes or goes changes, `elements_known` says.
+        /// `namesKnown`): since then no child came or went, and none was given,
+        /// lost or changed an id or a name attribute (Element's attribute
+        /// change). Blink and WebKit forget a `children` collection's names from
+        /// the same places (ContainerNode::ChildrenChanged,
+        /// ContainerNode::childrenChanged).
         names_known: bool = false,
         /// On an element whose names script reads as its properties, a form:
         /// script gave a wrapper of it a property of its own, which may hide
@@ -328,9 +321,10 @@ pub const NodeBase = extern struct {
         /// children or the data of a node that no range ever did moves no
         /// boundary point, and asks none of its document's ranges.
         range_point: bool = false,
+        _unused: u1 = 0,
 
         inline fn childrenChanged(self: *ChildFacts) void {
-            self.elements_known = false;
+            self.names_known = false;
         }
     };
 
@@ -497,8 +491,15 @@ pub const NodeBase = extern struct {
         /// Until it has, an insertion, a removal or an attribute change resets no
         /// form owner ([ruling ins653-30]).
         form_owners_seen: bool = false,
+        /// Whether a static list counts on a tree of the document to keep its nodes (node_holds.TreeLists, which sets the two and
+        /// clears them): while none does, an element that leaves its tree is no list's to hold first. Not a fact of the nodes, so not
+        /// carried on adopt: the lists hold each of their nodes first (dom.mutation carryDocumentBits).
+        tree_lists: bool = false,
+        /// Whether one counted on a tree that was in no document when the list was made. No other is of such a tree now: what
+        /// leaves the document's own tree has each list hold its nodes.
+        detached_tree_lists: bool = false,
 
-        _unused: u51 = 0,
+        _unused: u49 = 0,
 
         /// The generic steps' six facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u6;
@@ -527,6 +528,11 @@ pub const NodeBase = extern struct {
         /// DOM "adopt": what `old` has seen, a document its nodes move into has from now on.
         pub inline fn adopt(self: *DocumentBits, old: DocumentBits) void {
             self.* = @bitCast(@as(u64, @bitCast(self.*)) | (@as(u64, @bitCast(old)) & @as(u64, @bitCast(carried_by_adoption))));
+        }
+
+        /// Whether a static list may count on the tree of `node`, a node of this document (`tree_lists`).
+        pub inline fn listsCountOn(self: DocumentBits, node: *const NodeBase) bool {
+            return if (node.is_connected or node.node_type == DOCUMENT_NODE) self.tree_lists else self.detached_tree_lists;
         }
 
         /// Whether `adopt` of `old` would change nothing of `new`.
@@ -743,6 +749,10 @@ pub const NodeBase = extern struct {
     /// "node document", which for a document is itself.
     pub inline fn documentBase(self: *const NodeBase) ?*NodeBase {
         if (builtin.is_test) document_reads.ran();
+        return self.documentBaseUncounted();
+    }
+
+    inline fn documentBaseUncounted(self: *const NodeBase) ?*NodeBase {
         const word = self.document_word;
         if (word == 0 or word & document_no_base_tag != 0) return null;
         const document: *const runtime.Instance = @ptrFromInt(word);
@@ -1215,7 +1225,7 @@ pub const NodeBase = extern struct {
     noinline fn linkCounted(self: *NodeBase, child: *NodeBase, before: ?*NodeBase) void {
         self.linkIn(child, before);
         // Last, over the links as they are then (dom.child_index).
-        child_index.linked(self, child, before);
+        child_index.linked(self, child);
     }
 
     /// What every link writes, and the one place that does (tools/lint_refcount.zig `link-write`).
@@ -1277,6 +1287,7 @@ pub const NodeBase = extern struct {
 
     /// What every unlink writes, and the one place that does.
     inline fn unlinkOut(self: *NodeBase, child: *NodeBase, comptime then: enum { stands, last_and_freed }) void {
+        if (builtin.mode == .debug) @import("node_holds.zig").TreeLists.checkLeaving(self, child);
         // A leaf has no child to unlink (`linkIn` refuses one).
         const first = self.firstChild().?;
         self.child_facts.childrenChanged();
@@ -1343,7 +1354,10 @@ pub const NodeBase = extern struct {
     pub fn index(self: *const NodeBase) usize {
         var count: usize = 0;
         var sibling = self.previousSibling();
-        while (sibling) |s| : (sibling = s.previousSibling()) count += 1;
+        while (sibling) |s| : (sibling = s.previousSibling()) {
+            work_counts.add(.children_walked);
+            count += 1;
+        }
         return count;
     }
 
@@ -1504,6 +1518,11 @@ pub const NodeBase = extern struct {
     pub fn getNodeDocument(self: *NodeBase) ?*NodeBase {
         if (self.node_type == DOCUMENT_NODE) return self;
         return self.documentBase();
+    }
+
+    /// `getNodeDocument` for a Debug build's checks, which no test counts as a step's read (`document_reads`).
+    pub fn nodeDocumentUncounted(self: *NodeBase) ?*NodeBase {
+        return if (self.node_type == DOCUMENT_NODE) self else self.documentBaseUncounted();
     }
 
     /// `getNodeDocument` for a const node.

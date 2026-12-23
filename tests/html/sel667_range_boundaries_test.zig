@@ -131,3 +131,37 @@ test "a range that was moved is on the list of the document it is in, and a sele
     );
     try fixture.collect();
 }
+
+test "a range that script moves while its contents are being deleted is moved from where it stands then" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\(() => {
+        \\  const wrong = [];
+        \\  for (const deleting of [(r) => r.deleteContents(), (r) => r.extractContents()]) {
+        \\    document.body.innerHTML = '<div>text<iframe></iframe><u>more</u><b>last</b></div>';
+        \\    const div = document.body.firstChild, text = div.firstChild, r = document.createRange();
+        \\    let heard = '';
+        \\    const listen = (type) => div.children[0].contentWindow.addEventListener(type, () => {
+        \\      if (heard) return;
+        \\      // The steps have set both ends to the place after the text already.
+        \\      heard = [r.startContainer === div, r.startOffset, r.endContainer === div, r.endOffset].join();
+        \\      // Before that place: both ends go there.
+        \\      r.setEnd(text, 1);
+        \\      heard += '|' + [r.startContainer === text, r.startOffset, r.endContainer === text, r.endOffset].join();
+        \\      r.selectNodeContents(div.lastChild);
+        \\      heard += '|' + [r.startContainer === div.lastChild, r.startOffset, r.endContainer === div.lastChild, r.endOffset].join();
+        \\    });
+        \\    listen('pagehide'); listen('unload');
+        \\    r.setStart(text, 2); r.setEnd(div, 3);
+        \\    deleting(r);
+        \\    if (!heard) { wrong.push('nobody heard the frame go'); continue; }
+        \\    if (heard !== 'true,1,true,1|true,1,true,1|true,0,true,1') wrong.push('in the middle: ' + heard);
+        \\    if (div.innerHTML !== 'te<b>last</b>') wrong.push('left: ' + div.innerHTML);
+        \\    if (r.startContainer !== div.lastChild || r.endContainer !== div.lastChild || r.startOffset !== 0 || r.endOffset !== 1 || String(r) !== 'last') wrong.push('after: ' + r);
+        \\  }
+        \\  return wrong.length ? wrong.join('; ') : 'ok';
+        \\})()
+    );
+    try fixture.collect();
+}

@@ -421,10 +421,11 @@ fn required(comptime takes: []const ?type) c_int {
 /// Argument `index` of a maker's call as its parameter takes it. One that script would have to convert, or that the member does not
 /// take, is the generic callback's.
 inline fn madeFrom(comptime Takes: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, comptime index: c_int) AskGeneric!Takes {
+    // (dom.NumberOr)
+    if (comptime @typeInfo(Takes) == .@"enum" and Takes != dom.Omitted) return if (try optionalNumber(isolate, info, index)) |given| @fromBackingInt(given) else .given_none;
     return switch (Takes) {
         *dom.CallText => string_caches.textArgument(isolate, info, index) orelse error.AskGeneric,
         *NodeBase => nodeToWrite(isolate, info, index),
-        ?u32 => optionalNumber(isolate, info, index),
         // Left out, or null or undefined in its place.
         dom.Omitted => if (layout.nullishArgument(isolate, info, index) == .other) error.AskGeneric else .omitted,
         else => @compileError("a maker takes no " ++ @typeName(Takes)),

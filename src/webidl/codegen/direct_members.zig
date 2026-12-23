@@ -38,6 +38,7 @@
 //!
 //!     fn (node: *const NodeBase) error{AskGeneric}!*runtime.Instance
 //!     fn (node: *const NodeBase, text: *dom.CallText) error{AskGeneric}!*NodeBase
+//!     fn (node: *const NodeBase, text: *dom.CallText) error{AskGeneric}!*runtime.Instance        what a search below the node finds
 //!     fn (window: *const runtime.Instance, text: *dom.CallText) error{AskGeneric}!*runtime.Instance
 //!     fn (node: *const NodeBase, other: *NodeBase, number: ?u32, filter: dom.Omitted) error{AskGeneric}!*runtime.Instance
 //!                                                                                 a walker of the nodes below one: a `Node` and
@@ -193,6 +194,7 @@ pub const entries = [_]Entry{
     .{ .definer = "Node", .member = "hasChildNodes" },
     .{ .definer = "Node", .member = "isSameNode" },
     .{ .definer = "Node", .member = "contains" },
+    .{ .definer = "Node", .member = "compareDocumentPosition" },
     .{ .definer = "Node", .member = "nodeValue" },
     .{ .definer = "Node", .member = "nodeValue", .setter = true },
     .{ .definer = "Node", .member = "textContent" },
@@ -215,6 +217,7 @@ pub const entries = [_]Entry{
     .{ .definer = "ParentNode", .member = "lastElementChild" },
     .{ .definer = "ParentNode", .member = "childElementCount" },
     .{ .definer = "ParentNode", .member = "querySelector" },
+    .{ .definer = "ParentNode", .member = "querySelectorAll", .makes = true },
     .{ .definer = "ParentNode", .member = "append" },
     .{ .definer = "ParentNode", .member = "prepend" },
     .{ .definer = "ParentNode", .member = "replaceChildren" },
@@ -465,7 +468,7 @@ const result_types = [_][]const u8{
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
 /// The direct member of an operation that returns a union returns an object of it.
-const operation_result_types = [_][]const u8{ "boolean", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
+const operation_result_types = [_][]const u8{ "boolean", "unsigned short", "DOMString", "USVString", "ByteString", "FormDataEntryValue", "Node", "Element", "HTMLOptionElement", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "DOMHighResTimeStamp", "undefined", "Selection", "CustomElementConstructorOrUndefined", "Uint8Array" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -553,7 +556,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (listOf(op.idlType)) |item| for (listed_types) |name| if (std.mem.eql(u8, name, item))
         return if (op.arguments.len == 0) null else "its result is a list and it takes an argument";
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
-    return "its result is not a boolean, a string, a list of strings, of targets or of records, a node, a NodeList, an HTMLCollection or nothing";
+    return "its result is not a boolean, an `unsigned short`, a string, a list of strings, of targets or of records, a node, a NodeList, an HTMLCollection or nothing";
 }
 
 /// Whether `op` is EventTarget's `boolean dispatchEvent(Event event)` (DOM 2.7). The one direct member that runs script: it is
@@ -654,7 +657,7 @@ fn takesText(argument: types.Argument) bool {
 /// The types whose value is a text as it is: a name to make an object from, or what it is to hold.
 const name_types = [_][]const u8{ "DOMString", "CSSOMString" };
 /// What an operation can answer that makes it: nodes, and the objects of an interface whose wrapper takes no more than a copy.
-const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event" };
+const made_types = [_][]const u8{ "Node", "Element", "Text", "Comment", "DocumentFragment", "Range", "NodeList", "MediaQueryList", "NodeIterator", "TreeWalker", "XPathResult", "Event" };
 
 /// Why the operation `op` cannot be a direct member that makes the object it answers (`Entry.makes`), or null when it can: it
 /// answers one of its own making ([NewObject]) for nothing, for a text, its one required argument, or - a node - for a namespace and a name,
@@ -676,7 +679,7 @@ pub fn makerRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     const made = for (made_types) |name| {
         if (std.mem.eql(u8, op.idlType.type, name)) break true;
     } else false;
-    if (!made) return "its result is not a node, a Range, a MediaQueryList, a walker of nodes, an XPathResult or an Event";
+    if (!made) return "its result is not a node, a Range, a NodeList, a MediaQueryList, a walker of nodes, an XPathResult or an Event";
     if (evaluates) {
         if (op.arguments.len < 2) return "it takes no text and no `Node`";
         const text = op.arguments[0];
