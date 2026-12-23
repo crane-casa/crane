@@ -1,62 +1,33 @@
 //! Implementation for CapturedMouseEvent interface
+//!
+//! https://screen-share.github.io/captured-mouse-events/#captured-mouse-change-event
 
-const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const CapturedMouseEvent = interfaces.CapturedMouseEvent;
+const dictionary_event = @import("dom").dictionary_event;
+const CapturedMouseEvent = @import("interfaces").CapturedMouseEvent;
 
 pub const State = CapturedMouseEvent.State;
+/// What the event keeps, its construction, its teardown and its trace: its dictionary's members (dom.dictionary_event).
+pub const InternalState = dictionary_event.DictionaryEvent(CapturedMouseEvent, dictionaries.CapturedMouseEventInit);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// The constructor's first step: a surface position is two coordinates of a point on the surface, or -1 and -1 for none -
+/// anything else is a RangeError (Blink's AreSurfaceCoordinatesValid, modules/mediastream/captured_mouse_event.cc).
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.CapturedMouseEventInit)) !void {
-    _ = instance;
-    _ = @"type";
-    _ = eventInitDict;
-    // TODO: Implement constructor logic with parameters
+    const given: dictionaries.CapturedMouseEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{} };
+    const x = given.surfaceX orelse -1;
+    const y = given.surfaceY orelse -1;
+    if (!(x >= 0 and y >= 0) and !(x == -1 and y == -1)) return error.RangeError;
+    try InternalState.construct(instance, @"type", given);
 }
 
-/// Getter for surfaceX
 pub fn get_surfaceX(instance: *runtime.Instance) anyerror!i32 {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .surfaceX);
 }
 
-/// Getter for surfaceY
 pub fn get_surfaceY(instance: *runtime.Instance) anyerror!i32 {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .surfaceY);
 }

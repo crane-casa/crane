@@ -201,7 +201,7 @@ pub const RTCDataChannelEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_channel = false, // RTCDataChannelEventImpl.get_channel is a NotImplemented stub
+        .get_channel = @hasDecl(RTCDataChannelEventImpl, "get_channel"),
         .call_constructor = @hasDecl(RTCDataChannelEventImpl, "call_constructor"),
     };
 };
