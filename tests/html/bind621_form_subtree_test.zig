@@ -7,6 +7,8 @@
 //! - a form's first read, the first after a control was added to it, and each algorithm that asks what a form holds (checkValidity(),
 //!   reset(), a FormData, a submission, :invalid, a radio button's group) are as long however large the page around the form is, though
 //!   a control elsewhere names another form, and so in a tree that is in no document;
+//! - and so when every form's own controls are elsewhere: a table with a form for each row, which no form can hold - the parser puts
+//!   the form beside the cells and gives it their controls, or the controls name it. Such a row goes in as many steps, too;
 //! - a control outside that comes to name a form is found, whichever way it comes: the rule is asked of every control in the page's own
 //!   script, checked in Chrome 160 too. A Debug build compares what a form keeps with a walk of the whole document besides;
 //! - a clone of a template's content, which changes documents as it is put into the page, is asked for controls as any other element is,
@@ -23,24 +25,38 @@ const Page = enum {
     named,
     /// In no document.
     loose,
+    /// The forms are of a table's rows: the parser made each one an empty element beside the row's cells, and gave it their controls.
+    rows,
+    /// Each form is an empty element, and the controls beside it name it.
+    cells,
+
+    /// What makes the page: `made`, in no document but for `rows`, with `others` elements before sixty forms of three controls.
+    fn html(page: Page) []const u8 {
+        return switch (page) {
+            .plain, .named, .loose => "() => '<form><input name=a value=v><b>x</b><input type=radio name=r><input type=radio name=r></form>'",
+            .rows => "() => '<tr><form><td><input name=a value=v><td><input type=radio name=r><input type=radio name=r></form>'",
+            .cells => "(i) => `<p><form id=f${i}></form><input name=a value=v form=f${i}><input type=radio name=r form=f${i}><input type=radio name=r form=f${i}></p>`",
+        };
+    }
 };
 
 /// The instructions of `source`, which answers "ok", in a page of `others` elements and sixty forms.
 fn instructionsOf(page: Page, others: usize, source: []const u8) !u64 {
     var fixture = try Fixture.start();
     defer fixture.stop();
-    var setup: [1024]u8 = undefined;
+    var setup: [2048]u8 = undefined;
     try fixture.expectOk(try std.fmt.bufPrint(&setup,
+        \\const page = '{t}', inside = '<p>text</p>'.repeat({d}) + (page === 'rows' ? '<table>' : '<div>') + Array.from({{ length: 60 }}, (_, i) => ({s})(i)).join('') + (page === 'rows' ? '</table>' : '</div>') + '<div></div>';
         \\globalThis.made = document.createElement('div');
-        \\made.innerHTML = '<p>text</p>'.repeat({d}) + '<form><input name=a value=v><b>x</b><input type=radio name=r><input type=radio name=r></form>'.repeat(60) + '<div></div>';
+        \\if (page === 'rows') {{ document.open(); document.write('<!doctype html><body><div>' + inside + '</div>'); document.close(); made = document.body.firstChild; }} else made.innerHTML = inside;
         \\globalThis.forms = [...made.querySelectorAll('form')]; globalThis.list = made.lastChild;
         \\globalThis.radios = forms.map((form) => [...form.querySelectorAll('input[type=radio]')]);
-        \\if ('{t}' !== 'loose') document.body.append(made);
-        \\if ('{t}' === 'named') {{ made.append(document.createElement('button')); made.lastChild.setAttribute('form', 'sixth'); forms[5].id = 'sixth'; }}
+        \\if (page !== 'loose' && page !== 'rows') document.body.append(made);
+        \\if (page === 'named') {{ made.append(document.createElement('button')); made.lastChild.setAttribute('form', 'sixth'); forms[5].id = 'sixth'; }}
         \\addEventListener('submit', (event) => event.preventDefault(), true);
         \\// The first form of all may walk the page.
-        \\forms[0].nodeType === 1 && forms[0].elements.length === 3 ? 'ok' : 'no form'
-    , .{ others, page, page }));
+        \\forms.length === 60 && forms[0].nodeType === 1 && forms[0].elements.length === 3 ? 'ok' : 'no form'
+    , .{ page, others, page.html() }));
     try fixture.collect();
     var counter = try instruction_count.Counter.start();
     defer counter.deinit();
@@ -65,16 +81,50 @@ test "what a form holds is found as fast in a large page as in a small one" {
         .{ .plain, each("f.requestSubmit() === undefined") },
         .{ .plain, each("!f.matches(':invalid')") },
         .{ .plain, each("(radios[i][0].checked = true) && (radios[i][1].checked = true) && !radios[i][0].checked") },
+        .{ .rows, each("f.nodeType === 1") },
+        .{ .rows, each("f.elements.length === 3") },
+        .{ .rows, each("f.checkValidity()") },
+        .{ .rows, each("[...new FormData(f)].length === 1") },
+        .{ .cells, each("f.nodeType === 1") },
+        .{ .cells, each("f.elements.length === 3") },
+        .{ .cells, each("f.requestSubmit() === undefined") },
         // One more form with a control each time, as a list of rows is built.
         .{ .plain, "let k = 0; for (let i = 0; i < 54; i++) { const f = document.createElement('form'), c = document.createElement('input'); c.name = 'n'; f.append(c); list.append(f); if (f.n === c) k++; } k === 54 ? 'ok' : 'k=' + k" },
     };
     inline for (cases) |case| {
-        // Both past the size where a Debug build compares what a form keeps with a walk of the page (dom.refcount.comparesForms).
-        const small = try instructionsOf(case[0], 3_000, case[1]);
-        const large = try instructionsOf(case[0], 12_000, case[1]);
-        errdefer std.debug.print("{t}: {s}\n{d} instructions among 3,000 other elements, {d} among 12,000\n", .{ case[0], case[1], small, large });
-        try testing.expect(large < small * 3 / 2);
+        // Both past the size where a Debug build compares what a form keeps with a walk of the page (dom.refcount.comparesForms). Each
+        // is the least of up to three: what the collector left to its threads this one may have to do, on a machine that is busy.
+        var least: [2]u64 = @splat(std.math.maxInt(u64));
+        const as_long = for (0..3) |_| {
+            for ([_]usize{ 3_000, 12_000 }, &least) |others, *count| count.* = @min(count.*, try instructionsOf(case[0], others, case[1]));
+            if (least[1] < least[0] * 3 / 2) break true;
+        } else false;
+        errdefer std.debug.print("{t}: {s}\n{d} instructions among 3,000 other elements, {d} among 12,000\n", .{ case[0], case[1], least[0], least[1] });
+        try testing.expect(as_long);
     }
+}
+
+/// The instructions of each row that goes, of a table of `count` rows as `Page.rows` has.
+fn leaving(count: usize) !u64 {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    var setup: [512]u8 = undefined;
+    try fixture.expectOk(try std.fmt.bufPrint(&setup,
+        \\document.open(); document.write('<!doctype html><table>' + ({s})().repeat({d}) + '</table>'); document.close();
+        \\globalThis.going = [...document.querySelectorAll('tr')].slice(20, 60); going.length === 40 ? 'ok' : 'no rows'
+    , .{ Page.rows.html(), count }));
+    try fixture.collect();
+    var counter = try instruction_count.Counter.start();
+    defer counter.deinit();
+    try fixture.expectOk("for (const one of going) one.remove(); document.querySelectorAll('form').length > 0 ? 'ok' : 'none left'");
+    return counter.read() / 40;
+}
+
+test "a row goes with its form and its controls in as many steps, however many rows there are" {
+    const few = try leaving(100);
+    const many = try leaving(1_000);
+    errdefer std.debug.print("{d} instructions a row of 100, {d} a row of 1,000\n", .{ few, many });
+    try testing.expect(many < few * 3 / 2);
 }
 
 /// `check(when)`: every form of the page holds what its controls say it does, asked twice.
@@ -95,6 +145,16 @@ const rules =
     \\  for (const id of ['f', 'g', 'one', 'two', 'out', 'free']) globalThis[id] = document.getElementById(id);
     \\  check('at first');
     \\};
+    \\globalThis.rows = () => {
+    \\  bad = [];
+    \\  const row = (id) => `<tr id=row-${id}><form id=${id}><td><input id=${id}1 name=one><td><select id=${id}2 name=two></select></form>`;
+    \\  document.open(); document.write('<!doctype html><table id=t>' + row('a') + row('b') + row('c') + row('d') + '</table><div id=out></div><input id=free name=free form=c>'); document.close();
+    \\  const kept = {}; for (const e of document.querySelectorAll('[id]')) kept[e.id] = e;
+    \\  globalThis.$ = (id) => kept[id];
+    \\  check('parsed'); if ($('b').elements.length !== 2 || $('b').firstChild !== null || $('c').elements.length !== 3) bad.push('the table is not as it was meant');
+    \\};
+    \\// The form of each of the page's own controls, by one letter of its ID.
+    \\globalThis.owned = (want) => { const got = ['a1', 'a2', 'b1', 'b2', 'c1', 'c2', 'd1', 'd2', 'free'].map((id) => $(id).form ? $(id).form.id : '-').join(''); if (got !== want) bad.push('owned by ' + got + ', not ' + want); };
     \\globalThis.control = (name) => customElements.define(name, class extends HTMLElement { static formAssociated = true; #of = this.attachInternals(); get form() { return this.#of.form; } get name() { return this.getAttribute('name'); } });
     \\'ok'
 ;
@@ -139,6 +199,42 @@ test "a control outside its form is found, whichever way it came to name it" {
         try fixture.expectOk("begin(); { " ++ way ++ "; } check('after it'); said()");
         // And everything after that, too.
         try fixture.expectOk("free.removeAttribute('form'); check('without'); g.append(document.createElement('input')); check('one more'); free.setAttribute('form', 'g'); check('named again'); said()");
+    }
+}
+
+/// Each changes a table of four rows, `a` to `d`, whose forms the parser put beside the cells and gave the cells' controls.
+const given = [_][]const u8{
+    "$('row-b').remove(); check('a row gone'); $('t').tBodies[0].append($('row-b')); check('and back, the last'); owned('aabbccddc')",
+    "$('t').tBodies[0].prepend($('row-d')); check('the last row first'); owned('aabbccddc')",
+    "$('t').tBodies[0].moveBefore($('row-a'), $('row-d')); check('the first row moved'); owned('aabbccddc')",
+    "$('b1').remove(); check('a control gone'); $('b2').parentNode.append($('b1')); check('and back, of no form'); owned('aa-bccddc')",
+    "$('b1').parentNode.remove(); check('a cell gone'); $('row-b').append($('b1').parentNode); owned('aa-bccddc')",
+    "$('b').remove(); check('a form gone'); $('row-b').prepend($('b')); check('and back, with nothing'); owned('aa--ccddc')",
+    "$('a').append($('b1')); check('a control put below another form'); owned('aaabccddc')",
+    "$('a').moveBefore($('b1'), null); check('a control moved below another form')",
+    "$('a').moveBefore($('b1'), null); check('a control moved below another form'); $('a').remove(); check('which went'); owned('--abccddc')",
+    "$('c').append($('c1')); check('a control put below its own form'); $('c').moveBefore($('c2'), $('c1')); check('and the other moved'); owned('aabbccddc')",
+    "$('b1').setAttribute('form', 'c'); check('it names another'); $('b1').removeAttribute('form'); check('and none'); owned('aa-bccddc')",
+    "$('b1').setAttribute('form', 'd'); check('it names a later one'); $('d').id = 'x'; check('which has another ID'); $('row-b').remove(); check('its own row gone'); owned('aa-bccxxc')",
+    "$('b1').type = 'image'; check('an image button'); $('b1').name = 'x'; $('b2').id = 'y'; check('other names'); owned('aabbccddc')",
+    "$('out').append($('t')); check('the table moved'); document.body.prepend($('out')); check('and to the front'); owned('aabbccddc')",
+    "$('out').append($('row-b').cloneNode(true)); check('a copy of a row'); owned('aabbccddc')",
+    "$('t').tBodies[0].innerHTML = ''; check('no rows'); $('out').innerHTML = '<form id=e><input name=one></form>'; check('and a form elsewhere'); owned('aabbccdd-')",
+    "$('t').tBodies[0].append(...[...$('t').rows].reverse()); check('the rows the other way'); owned('aabbccddc')",
+    "const more = document.createElement('input'); more.name = 'three'; $('c2').after(more); check('one the script made'); more.setAttribute('form', 'c'); check('which names the form'); owned('aabbccddc')",
+    "$('row-a').replaceWith(...$('row-a').children); check('no row'); $('row-c').remove(); check('and a row gone'); owned('--bbccdd-')",
+    "const host = $('out'), s = host.attachShadow({ mode: 'open' }); s.append($('t')); check('in a shadow tree', s); document.body.append(s.firstChild); check('and back'); owned('aabbccddc')",
+};
+
+test "what the parser gave the form of a row is the form's, whichever way the row, the form or the control goes" {
+    inline for (given) |way| {
+        var fixture = try Fixture.start();
+        defer fixture.stop();
+        errdefer std.debug.print("way: {s}\n", .{way});
+        try fixture.expectOk(rules);
+        try fixture.expectOk("rows(); { " ++ way ++ "; } check('after it'); said()");
+        // And everything after that, too.
+        try fixture.expectOk("$('free').remove(); check('without the last'); $('out').append($('free')); check('and back'); $('d2').remove(); check('one less'); said()");
     }
 }
 
