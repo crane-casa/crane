@@ -168,7 +168,7 @@ test "many links, asked by turns, in documents of different base URLs, each answ
         \\});
         \\check('parsed elsewhere', none.querySelector('a').pathname, new URL('rel', document.baseURI).pathname);
         \\// A url that does not parse is none, whatever stood in its place.
-        \\const bad = document.createElement('a'); bad.href = 'https://exa mple/'; check('bad', bad.pathname + '|' + bad.protocol + '|' + bad.href, '|:|https://exa mple/');
+        \\const broken = document.createElement('a'); broken.href = 'https://exa mple/'; check('broken', broken.pathname + '|' + broken.protocol + '|' + broken.href, '|:|https://exa mple/');
         \\done()
     );
 }
