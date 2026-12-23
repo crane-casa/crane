@@ -34,6 +34,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -541,8 +542,8 @@ const BfFixture = struct {
     fn openPopup(self: *BfFixture, comptime path: []const u8) !*html.BrowsingContext {
         const opened = try self.browser.evaluateScript("window.open('http://ka1.test" ++ path ++ "', '_blank', 'noopener')");
         opened.release();
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             if (self.popup()) |bc| if (try shows(bc, path)) return bc;
             try self.turn(10);
         }
@@ -553,8 +554,8 @@ const BfFixture = struct {
         const realm = bfRealm(bc) orelse return error.NoRealm;
         const ran = try bfEval(realm, source);
         testing.allocator.free(ran);
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             try self.turn(10);
             if (try shows(bc, path)) {
                 try self.turn(20);
@@ -591,8 +592,8 @@ test "ka1 GUARD: AbortSignal.timeout() in a page the back/forward cache keeps st
     try fixture.turn(20);
     try fixture.goTo(bc, "history.back()", "/signal.html");
     try testing.expectEqual(realm, bfRealm(bc).?);
-    var turns: usize = 0;
-    while (turns < 5000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("std.mem.eql(u8, fired, \"true\")")) {
         const fired = try bfEval(realm, "String(aborted > 0)");
         defer testing.allocator.free(fired);
         if (std.mem.eql(u8, fired, "true")) break;

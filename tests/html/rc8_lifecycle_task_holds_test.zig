@@ -13,6 +13,7 @@
 const h = @import("refcount_holders_helpers.zig");
 const std = h.std;
 const testing = h.testing;
+const give_up = @import("give_up");
 const dom = h.dom;
 const runtime = h.runtime;
 const expectCount = h.expectCount;
@@ -114,8 +115,8 @@ fn listenedLoadCounts(page: h.Page, queued: bool) !ListenedCounts {
     if (queued) dom.document_lifecycle.undelayLoadEvent(doc_instance);
     counts.closed = dom.refcount.count(doc);
     // The queued load task runs in a turn of its own.
-    var turns: usize = 0;
-    while (turns < 50) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the document's load")) {
         const held = try page.browser.evaluateScript("states.join() === 'interactive,DOMContentLoaded,complete'");
         defer held.release();
         const realm = page.browser.getRealm() orelse return error.NoRealm;
@@ -126,8 +127,8 @@ fn listenedLoadCounts(page: h.Page, queued: bool) !ListenedCounts {
     counts.dispatched = dom.refcount.count(doc);
     // Nothing keeps the dispatched events: collections let them, and what
     // they held, go.
-    turns = 0;
-    while (turns < 20 and dom.refcount.count(doc) != 1) : (turns += 1) {
+    const letting_go: give_up.Deadline = .default();
+    while (dom.refcount.count(doc) != 1 and letting_go.on("the events to be collected")) {
         try page.collect();
         _ = try page.browser.runEventLoopBlocking(10);
     }

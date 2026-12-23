@@ -20,6 +20,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const helpers = @import("edges_node_holders_helpers.zig");
@@ -39,13 +40,13 @@ fn count(browser: *browser_mod.Browser, names: []const []const u8) usize {
 /// never a fixed delay.
 fn settle(browser: *browser_mod.Browser) !void {
     const page = browser.current_context orelse return error.NoPage;
-    var waited: usize = 0;
-    while (true) : (waited += 50) {
+    const waiting: give_up.Deadline = .default();
+    while (true) {
         _ = try browser.runEventLoopBlocking(50);
         const pending = try page.evaluateScriptToString("String(!!globalThis.pending)", testing.allocator);
         defer testing.allocator.free(pending);
         if (std.mem.eql(u8, pending, "false")) return;
-        if (waited >= 10_000) return error.PageNeverSettled;
+        if (!waiting.on("the page's work to settle")) return error.PageNeverSettled;
     }
 }
 
@@ -53,9 +54,9 @@ fn settle(browser: *browser_mod.Browser) !void {
 /// collections queued the retired realms' trees, freed a slice at a time
 /// between tasks - is empty. A hang guard of turns only.
 fn drainTeardowns(browser: *browser_mod.Browser) !void {
-    var turns: usize = 0;
-    while (!browser.agent_host.deferred_teardown.isEmpty()) : (turns += 1) {
-        if (turns >= 5000) return error.TeardownsNeverDrained;
+    const waiting: give_up.Deadline = .default();
+    while (!browser.agent_host.deferred_teardown.isEmpty()) {
+        if (!waiting.on("the teardowns")) return error.TeardownsNeverDrained;
         _ = try browser.runEventLoopBlocking(20);
     }
 }

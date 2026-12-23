@@ -3,6 +3,7 @@
 //! Q40 pins finite keyword branches and nonfinite mixed branches separately.
 //! Q31's explicit infinity/NaN keyword cases remain separate regressions.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 
@@ -39,7 +40,8 @@ fn run(comptime size: []const u8, comptime expected: Selected, comptime use_sour
         .middle => "fx1OverflowMiddle",
         .last => "fx1OverflowLast",
     };
-    for (0..100) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("matches")) {
         const current = try browser.evaluateScript(predicate);
         const matches = engine.toBoolean(browser.getRealm() orelse return error.NoRealm, current.borrow());
         current.release();

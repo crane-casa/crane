@@ -17,6 +17,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -49,8 +50,8 @@ fn truthy(browser: *browser_mod.Browser, source: []const u8) !bool {
 }
 
 fn waitFor(browser: *browser_mod.Browser, source: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         try loop_settle.settle(browser);
     }

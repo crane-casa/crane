@@ -24,6 +24,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const http = @import("module1_http_server.zig");
 
@@ -76,8 +77,8 @@ fn openBrowser(server: *http.Server) !*Browser {
 /// Turn the loop until the page's `name` says how its fetch ended (at most
 /// 400 turns of 10 ms), and expect "rejected": the reload aborted it.
 fn expectRejected(browser: *Browser) !void {
-    var turns: usize = 0;
-    while (turns < 400) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("a name")) {
         _ = try browser.runEventLoopBlocking(10);
         const now = try answer(browser, "name");
         defer testing.allocator.free(now);

@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 
 fn expectAnswer(page: anytype, script: []const u8, expected: []const u8) !void {
@@ -32,8 +33,8 @@ fn load(browser: *Browser, html: []const u8, url: []const u8) !void {
 /// "pending", and expect `expected`.
 fn awaitAnswer(browser: *Browser, script: []const u8, expected: []const u8) !void {
     const page = browser.current_context orelse return error.NoPage;
-    var turns: usize = 0;
-    while (turns < 100) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(script)) {
         const result = try page.evaluateScriptToString(script, testing.allocator);
         defer testing.allocator.free(result);
         if (!std.mem.eql(u8, result, "pending")) {

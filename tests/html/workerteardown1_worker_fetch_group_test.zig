@@ -28,6 +28,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const clock = @import("clock");
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
@@ -144,7 +145,8 @@ fn round() !void {
     , .{base});
     defer testing.allocator.free(script);
     try page.runScript(script);
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("state")) {
         _ = try browser.runEventLoopBlocking(10);
         const state = try page.evaluateScriptToString("state", testing.allocator);
         defer testing.allocator.free(state);

@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 
@@ -69,7 +70,8 @@ pub const Page = struct {
     /// Turn the event loop until the page's global `state` is no longer 'pending', and expect `want`.
     pub fn waitForState(self: Page, want: []const u8) !void {
         const page = self.browser.current_context orelse return error.NoPage;
-        for (0..500) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(want)) {
             _ = try self.browser.runEventLoopBlocking(10);
             const state = try page.evaluateScriptToString("String(globalThis.state)", testing.allocator);
             defer testing.allocator.free(state);

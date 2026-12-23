@@ -16,6 +16,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const Browser = browser_mod.Browser;
 const engine = @import("engine");
@@ -161,7 +162,8 @@ test "bst598: a call with nothing to convert is answered at once, any other by t
         var buffer: [256]u8 = undefined;
         try page.run("globalThis.old = w.getComputedStyle; globalThis.oldBody = frame.contentDocument.body; globalThis.loaded = false; frame.onload = () => { loaded = true; };");
         try page.run(try std.fmt.bufPrint(&buffer, "frame.srcdoc = '<p>{s}</p>';", .{document}));
-        for (0..200) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("String(loaded)")) {
             const text = try (page.browser.current_context orelse return error.NoContext).evaluateScriptToString("String(loaded)", testing.allocator);
             defer testing.allocator.free(text);
             if (std.mem.eql(u8, text, "true")) break;

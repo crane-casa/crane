@@ -38,6 +38,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const engine = @import("engine");
 const browser_mod = @import("browser");
 const html = @import("html");
@@ -95,9 +96,9 @@ fn moveClockTo(browser: *browser_mod.Browser, at_ns: i64) !void {
 
 /// Turn the loop until `condition` holds.
 fn runUntil(browser: *browser_mod.Browser, condition: []const u8) !void {
-    var turns: usize = 0;
-    while (!try truthy(browser, condition)) : (turns += 1) {
-        if (turns == 2000) return error.TimedOut;
+    const waiting: give_up.Deadline = .default();
+    while (!try truthy(browser, condition)) {
+        if (!waiting.on(condition)) return error.TimedOut;
         _ = try browser.runEventLoopBlocking(10);
     }
 }
@@ -112,9 +113,9 @@ test "a rendering opportunity queues update the rendering as a task on the rende
     // Each turn, before the queued tasks run: the rendering task is queued
     // before the frame's animation frame callbacks run.
     var queued_before_run = false;
-    var turns: usize = 0;
-    while (!try truthy(browser, "ran")) : (turns += 1) {
-        if (turns == 2000) return error.TimedOut;
+    const limit: give_up.Deadline = .default();
+    while (!try truthy(browser, "ran")) {
+        if (!limit.on("ran")) return error.TimedOut;
         for (loop.tasks.items[loop.waiting..]) |task| {
             if (std.mem.eql(u8, @tagName(task.source), "rendering")) queued_before_run = true;
         }
@@ -186,9 +187,9 @@ test "the rendering task runs behind the tasks queued before its refresh moment 
     // A frame first, so the next is not starved (100 ms), one turn at a
     // time: once it has run, the clock stands at it.
     _ = try browser.evaluateScript("requestAnimationFrame(() => { framed = true; });");
-    var turns: usize = 0;
-    while (!try truthy(browser, "framed")) : (turns += 1) {
-        if (turns == 2000) return error.TimedOut;
+    const waiting: give_up.Deadline = .default();
+    while (!try truthy(browser, "framed")) {
+        if (!waiting.on("framed")) return error.TimedOut;
         _ = loop.runOnceBlocking(1);
     }
     var scenario: Scenario = .{ .browser = browser, .loop = loop };

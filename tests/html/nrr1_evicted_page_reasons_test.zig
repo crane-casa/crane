@@ -26,6 +26,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const html = @import("html");
@@ -111,8 +112,8 @@ const Fixture = struct {
     /// Turn the loop until the cache holds `n` pages (those queued to leave
     /// included, as `count` reads them).
     fn waitForCached(self: *Fixture, n: usize) !void {
-        var turns: usize = 0;
-        while (turns < 300) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("self.cached() == n")) {
             if (self.cached() == n) return;
             _ = try self.browser.runEventLoopBlocking(10);
         }
@@ -136,8 +137,8 @@ const Fixture = struct {
 
     /// Turn the loop until `bc` shows `path`, loaded.
     fn waitFor(self: *Fixture, bc: *html.BrowsingContext, comptime path: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             if (try shows(bc, path)) {
                 _ = try self.browser.runEventLoopBlocking(20);
                 return;
@@ -161,8 +162,8 @@ const Fixture = struct {
 
     /// Turn the loop until `realm` answers `condition` with true.
     fn until(self: *Fixture, realm: runtime.Context, condition: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 300) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(condition)) {
             if (try isTrue(realm, condition)) return;
             _ = try self.browser.runEventLoopBlocking(10);
         }

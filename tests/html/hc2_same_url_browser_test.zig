@@ -19,6 +19,7 @@
 //! after the page started the second request. Each Browser allocates from
 //! a leak-checking DebugAllocator of its own.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("hc1_http_server.zig");
 
@@ -32,7 +33,8 @@ fn evaluate(browser: *Browser, source: []const u8) ![]u8 {
 }
 
 fn waitForAnswer(browser: *Browser) ![]u8 {
-    for (0..3000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("globalThis.answer")) {
         const answer = try evaluate(browser, "globalThis.answer");
         if (!std.mem.eql(u8, answer, "pending")) return answer;
         browser.allocator.free(answer);
@@ -57,7 +59,8 @@ fn expectInPage(browser: *Browser, comptime source: []const u8, want: []const u8
 /// Turn the page's loop until the server has counted `want` requests for
 /// `path` - a request that does not wait reaches it in a few turns.
 fn expectCount(browser: *Browser, server: *http.Server, path: []const u8, want: u32) !void {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(path)) {
         if (server.count(path) >= want) break;
         _ = try browser.runEventLoopBlocking(10);
     }

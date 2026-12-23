@@ -12,12 +12,14 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const probe = @import("refcount_probe.zig");
 const Page = probe.Page;
 
 /// Run the loop until script sets `done`.
 fn finish(page: Page) !void {
-    for (0..400) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(globalThis.done === true)")) {
         _ = try page.browser.runEventLoopBlocking(5);
         const done = try page.evaluate("String(globalThis.done === true)");
         defer testing.allocator.free(done);

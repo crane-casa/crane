@@ -12,6 +12,7 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -377,8 +378,8 @@ test "a frame's own entries come back with their states, which its first about:b
     // Read at every turn until the frame's document is there: about:blank's
     // state is null, whatever entry the frame is on its way to.
     testing.allocator.free(try fixture.eval("var seen = new Set(); w.history.back()"));
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the frame's document of the entry")) {
         _ = try fixture.browser.runEventLoopBlocking(1);
         testing.allocator.free(try fixture.eval("try { if (w.length) seen.add(w[0].location.href.replace(/^http:..hist.test/, '') + ' ' + w[0].history.state); } catch (e) { seen.add('failed: ' + e); } 0"));
         const shown = try fixture.eval("look()");

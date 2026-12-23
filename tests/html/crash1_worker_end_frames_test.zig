@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const html = @import("html");
@@ -37,7 +38,8 @@ fn truthy(browser: *browser_mod.Browser, source: []const u8) !bool {
 /// Turn the page's loop until `source` is true, changing its frames on
 /// every turn.
 fn waitWhileChurning(browser: *browser_mod.Browser, source: []const u8) !void {
-    for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(browser, source)) return;
         const churned = try browser.evaluateScript("churn(); true");
         churned.release();
@@ -77,7 +79,8 @@ fn round() !void {
     // it: the registry is empty.
     const realm = browser.getRealm() orelse return error.NoRealm;
     const registry = html.WorkerRegistry.existingOf(realm) orelse return error.NoWorkerRegistry;
-    for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("churn(); true")) {
         if (registry.count() == 0) break;
         const churned = try browser.evaluateScript("churn(); true");
         churned.release();
@@ -134,7 +137,8 @@ fn popupRound() !void {
     try testing.expect(try truthy(browser, "failed === 0 && ended === 12"));
     const realm = browser.getRealm() orelse return error.NoRealm;
     const registry = html.WorkerRegistry.existingOf(realm) orelse return error.NoWorkerRegistry;
-    for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("churn(); true")) {
         if (registry.count() == 0) break;
         const churned = try browser.evaluateScript("churn(); true");
         churned.release();

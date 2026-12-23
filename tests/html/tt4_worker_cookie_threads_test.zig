@@ -3,6 +3,7 @@
 //! Workers also fetch a cookie-setting response while their creator starts
 //! the other worker. All jar accesses use Fetch's locking cookie APIs.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const LoopbackListener = @import("loopback_listener").LoopbackListener;
 
@@ -128,7 +129,8 @@ const Shared = struct {
             defer allocator.free(started);
             try std.testing.expectEqualStrings("started", started);
             var complete = false;
-            for (0..500) |_| {
+            const waiting: give_up.Deadline = .default();
+            while (waiting.on("workerError || String(answers)")) {
                 _ = try browser.runEventLoopBlocking(10);
                 const answer = try page.evaluateScriptToString("workerError || String(answers)", allocator);
                 defer allocator.free(answer);
@@ -201,7 +203,8 @@ fn rootCredentials() !void {
                 // "fetch a module worker script graph" passes it through.
                 const include = std.mem.eql(u8, worker_type, "classic") or !std.mem.eql(u8, credentials, "omit");
                 var complete = false;
-                for (0..500) |_| {
+                const waiting: give_up.Deadline = .default();
+                while (waiting.on("credentialAnswer")) {
                     _ = try browser.runEventLoopBlocking(10);
                     const answer = try page.evaluateScriptToString("credentialAnswer", allocator);
                     defer allocator.free(answer);

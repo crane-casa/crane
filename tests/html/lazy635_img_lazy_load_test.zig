@@ -13,6 +13,7 @@
 //! keeps the window's load event from firing until the test lets it.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const dom = @import("dom");
 const engine = @import("engine");
@@ -98,8 +99,8 @@ const Fixture = struct {
     }
 
     fn until(self: *Fixture, condition: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(condition)) {
             const got = try (try self.page()).evaluateScriptToString(condition, testing.allocator);
             defer testing.allocator.free(got);
             if (std.mem.eql(u8, got, "true")) return;
@@ -131,8 +132,8 @@ const Fixture = struct {
     }
 
     fn requested(self: *Fixture, path: []const u8, n: u32) !void {
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             if (self.server.count(path) >= n) return;
             _ = try self.browser.runEventLoopBlocking(10);
         }

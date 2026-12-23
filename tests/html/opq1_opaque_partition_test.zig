@@ -27,6 +27,7 @@
 //! are its answers, never a clock.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -87,8 +88,8 @@ const Harness = struct {
         var before: [16]u64 = undefined;
         const count_before = self.browser.traversableIds(&before);
         try self.run(try self.hostTab(), "window.open('/opaque.html" ++ query ++ "'); true");
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("document.readyState === 'complete' && location.search === '")) {
             var now: [16]u64 = undefined;
             const count = self.browser.traversableIds(&now);
             for (now[0..@min(count, now.len)]) |id| {
@@ -113,8 +114,8 @@ const Harness = struct {
     /// `expression`'s settled value in tab `bc`, a promise's awaited: OWNED.
     fn ask(self: *Harness, bc: *BrowsingContext, comptime expression: []const u8) ![]u8 {
         try self.run(bc, "globalThis.answer = 'pending'; Promise.resolve().then(() => " ++ expression ++ ").then(v => { answer = String(v); }, e => { answer = 'threw:' + e; }); true");
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("!std.mem.eql(u8, answer, \"pending\")")) {
             const answer = try evaluateIn(activeRealm(bc) orelse return error.NoRealm, "answer");
             if (!std.mem.eql(u8, answer, "pending")) return answer;
             testing.allocator.free(answer);
@@ -231,9 +232,9 @@ test "an opaque top-level page's connections are never a request's with no clien
     };
     var outcome: Outcome = .{};
     _ = try scheduler.start(testing.allocator, &request, Outcome.record, &outcome);
-    var turns: usize = 0;
-    while (outcome.calls == 0) : (turns += 1) {
-        if (turns >= 5_000) return error.TimedOut;
+    const waiting: give_up.Deadline = .default();
+    while (outcome.calls == 0) {
+        if (!waiting.on("the fetch's outcome")) return error.TimedOut;
         _ = scheduler.pump();
         try h.turn();
     }

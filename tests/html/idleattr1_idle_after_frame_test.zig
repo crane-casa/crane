@@ -36,6 +36,7 @@
 //! test runs on a thread of its own (a Browser per thread).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const dom = @import("dom");
 const engine = @import("engine");
 const browser_mod = @import("browser");
@@ -312,8 +313,8 @@ test "an idle callback asked for in a new iframe's load handler: its long frame 
         \\document.body.append(frame);
     );
     // Bounded: with the entry queued elsewhere, `seen` never changes.
-    var turns: usize = 0;
-    while (!try truthy(browser, "done && seen !== 'none'") and turns < 50) : (turns += 1) try loop_settle.settle(browser);
+    const waiting: give_up.Deadline = .default();
+    while (!try truthy(browser, "done && seen !== 'none'") and waiting.on("done && seen !== 'none'")) try loop_settle.settle(browser);
     // "true:none": the entry went to the page (its rendering update).
     try expectString(browser, "done + ':' + seen", "true:ancestor:true:0");
 }

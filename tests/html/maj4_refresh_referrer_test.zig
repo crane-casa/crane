@@ -14,6 +14,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const http = @import("module1_http_server.zig");
 
@@ -42,8 +43,8 @@ fn answer(browser: *Browser, script: []const u8) ![]u8 {
 /// Runs the loop until `script` gives something starting with "reloaded",
 /// then returns it.
 fn waitFor(browser: *Browser, script: []const u8) ![]u8 {
-    var turns: usize = 0;
-    while (turns < 300) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(script)) {
         _ = try browser.runEventLoopBlocking(10);
         const now = try answer(browser, script);
         if (std.mem.startsWith(u8, now, "reloaded")) return now;

@@ -214,8 +214,8 @@ const Fixture = struct {
     /// Turn the event loop until `bc`'s active document answers true for
     /// `source`.
     fn waitIn(self: *Fixture, bc: *html.BrowsingContext, comptime source: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(source)) {
             if (activeRealm(bc)) |realm| {
                 if (try isTrue(realm, source)) return;
             }
@@ -227,8 +227,8 @@ const Fixture = struct {
     /// Turn the event loop until every frame of `paths` under `bc` has
     /// loaded and answers true for `source`.
     fn waitForFrames(self: *Fixture, bc: *html.BrowsingContext, paths: []const []const u8, comptime source: []const u8) !void {
-        var turns: usize = 0;
-        while (turns < 1000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(source)) {
             var all = true;
             for (paths) |path| {
                 const realm = frameRealm(bc, path) orelse {
@@ -355,8 +355,8 @@ test "the back/forward cache keeps a page with its shadow-tree frames and shows 
     // be kept.
     const opened = try fixture.browser.evaluateScript("window.open('http://unload1s.test/kt-top.html', '_blank', 'noopener'); 1");
     opened.release();
-    var turns: usize = 0;
-    while (fixture.popup() == null and turns < 500) : (turns += 1) try fixture.turn(10);
+    const waiting: give_up.Deadline = .default();
+    while (fixture.popup() == null and waiting.on("the popup")) try fixture.turn(10);
     const bc = fixture.popup() orelse return error.NoPopup;
     try fixture.waitIn(bc, "location.pathname === '/kt-top.html' && document.readyState === 'complete'");
     try fixture.waitForFrames(bc, &kept_frames, "ticks > 2");
@@ -385,14 +385,13 @@ test "the back/forward cache keeps a page with its shadow-tree frames and shows 
         }
         const before = try evaluateIn(realm, "String(ticks)");
         defer testing.allocator.free(before);
-        var waited: usize = 0;
-        while (waited < 100) : (waited += 1) {
+        const ticking: give_up.Deadline = .default();
+        while (ticking.on("the frame's timer to tick again")) {
             const now = try evaluateIn(realm, "String(ticks)");
             defer testing.allocator.free(now);
             if (!std.mem.eql(u8, now, before)) break;
             try fixture.turn(10);
-        }
-        if (waited == 100) {
+        } else {
             std.debug.print("unload1s: {s} does not run after the restore (ticks {s})\n", .{ path, before });
             failed = true;
         }
@@ -487,8 +486,8 @@ test "a frame in a shadow tree whose parser waits on its container document's sc
     // style sheet, which the server holds, is blocking scripts (HTML 4.2.7,
     // "has a style sheet that is blocking scripts" step 4: the container
     // document's set counts for a document whose node navigable has one).
-    var turns: usize = 0;
-    while (turns < 1000) : (turns += 1) {
+    const parsing: give_up.Deadline = .default();
+    while (parsing.on("both frames' parsers to reach their scripts")) {
         var both = true;
         for ([_][]const u8{ "/sb-light.html", "/sb-shadow.html" }) |path| {
             const realm = frameRealm(bc, path) orelse {
@@ -499,8 +498,7 @@ test "a frame in a shadow tree whose parser waits on its container document's sc
         }
         if (both) break;
         try fixture.turn(10);
-    }
-    try testing.expect(turns < 1000);
+    } else return error.TimedOut;
     try fixture.turn(50);
     try testing.expectEqual(@as(u32, 0), fixture.server.count("/sb-ran-light"));
     try testing.expectEqual(@as(u32, 0), fixture.server.count("/sb-ran-shadow"));

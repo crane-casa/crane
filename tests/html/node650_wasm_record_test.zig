@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const engine = @import("engine");
 const browser_mod = @import("browser");
 const http = @import("module1_http_server.zig");
@@ -82,7 +83,8 @@ const Page = struct {
 
     /// Turns of the event loop until `condition` holds.
     fn until(self: *Page, condition: []const u8) !void {
-        for (0..2000) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(condition)) {
             const got = try self.answer(condition);
             defer testing.allocator.free(got);
             if (std.mem.eql(u8, got, "true")) return;

@@ -1,4 +1,5 @@
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const permissions = @import("permissions");
 const engine = @import("engine");
@@ -17,7 +18,8 @@ fn run(browser: *Browser, source: []const u8) !void {
 }
 
 fn waitFor(browser: *Browser, expression: []const u8) !void {
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(expression)) {
         const result = try browser.evaluateScript(expression);
         const ready = engine.toBoolean(browser.getRealm().?, result.borrow());
         result.release();
@@ -58,7 +60,8 @@ fn workerDelivery() !void {
     try waitFor(browser, "answers.join(',') === 'granted,denied'");
     // postMessage can reach the owner while the worker is still returning
     // from its change listener. Completion includes that return as well.
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("changed.isDone()")) {
         if (changed.isDone()) break;
         _ = try browser.runEventLoopBlocking(10);
     }

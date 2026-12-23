@@ -1,6 +1,7 @@
 //! Overflow delivery shares the realm's one-shot timer ordering. Each
 //! pending callback owns its allocation until delivery or timer teardown.
 const std = @import("std");
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -293,7 +294,8 @@ fn evaluate(realm: runtime.Context, source: []const u8) !void {
 fn waitForPage(browser: *browser_mod.Browser, context: *html.BrowsingContext, path: []const u8) !runtime.Context {
     const script = try std.fmt.allocPrint(std.testing.allocator, "location.pathname === '{s}' && document.readyState === 'complete'", .{path});
     defer std.testing.allocator.free(script);
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(path)) {
         _ = try browser.runEventLoopBlocking(10);
         const window: *runtime.Instance = @ptrCast(@alignCast(context.getActiveWindow() orelse continue));
         const result = try engine.evaluateClassicScriptToString(window.ctx, .{ .utf8 = script }, "", null, std.testing.allocator, .{ .report = ignoreError });
