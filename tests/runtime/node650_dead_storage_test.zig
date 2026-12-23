@@ -363,10 +363,12 @@ test "node650: a safe point has to do with the storage whose maker made an objec
     busy.close();
     try testing.expectEqual(made.len, case.dead.waiting());
     try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
-    // Nobody took one: they go at the next, which has nothing more to do with it.
+    // Nobody took one: they go at the next, and the memory of their list, and it has nothing more to do with it.
+    try testing.expect(case.dead.dead.capacity >= made.len);
     busy.open(10);
     busy.close();
     try testing.expectEqual(@as(usize, 0), case.dead.waiting());
+    try testing.expectEqual(@as(usize, 0), case.dead.dead.capacity);
     try testing.expectEqual(null, busy.first);
     try testing.expectEqual(before, case.live());
 

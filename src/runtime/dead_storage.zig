@@ -90,13 +90,14 @@ pub const DeadStorage = struct {
             while (at) |one| : (at = one.next_busy) one.open(count);
         }
 
-        /// One that keeps nothing is asked no more until its maker makes another.
+        /// One that keeps nothing is asked no more until its maker makes another: not at the idle turn either, so the memory of
+        /// its list, eight bytes for each it once kept, goes here.
         pub fn close(self: *Busy) void {
             var at = self.first;
             while (at) |one| {
                 at = one.next_busy;
                 one.close();
-                if (one.waiting() == 0) self.leave(one);
+                if (one.waiting() == 0) one.letGo();
             }
         }
 
