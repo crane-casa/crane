@@ -7957,14 +7957,10 @@ fn stopNavigation(integration: *IFrameIntegration) void {
     }
 }
 
-/// Document.open step 8's condition, independent of Window.stop: "there is an
-/// existing attempt to navigate" - a reload that waits is one, too (`stopNavigation`;
-/// Chrome 160 and Safari 27.3 show what is written, and Firefox 162 the page
-/// again).
+/// Document.open step 8's condition, independent of Window.stop.
 fn documentIsNavigating(document: *runtime.Instance) bool {
     const integration = navigableOfDocument(document) orelse return false;
-    if (integration.ongoing_navigation == .id) return true;
-    return html_core.navigation.apply_history_step.reloadPendingFor(integration.browsing_context orelse return false);
+    return integration.ongoing_navigation == .id;
 }
 
 /// The initial about:blank document of a frame's navigable, as "process the
