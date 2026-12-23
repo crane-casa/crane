@@ -1,4 +1,4 @@
-//! Mutation Observer Algorithms (WHATWG DOM Standard §7)
+//! Mutation Observer Algorithms (WHATWG DOM Standard §4.3)
 //!
 //! Spec: https://dom.spec.whatwg.org/#mutation-observers
 //!
@@ -771,7 +771,7 @@ const InterestedObservers = struct {
     }
 };
 
-/// DOM §7.3 - Queue a mutation record: the one record queue, which every
+/// DOM §4.3.2 - Queue a mutation record: the one record queue, which every
 /// mutation of a tree, an attribute or a text ends in. `name` is the record
 /// of `mutation`'s attribute name.
 ///
@@ -907,7 +907,7 @@ pub fn transientObserverAdded(observer: *runtime.Instance, realm: runtime.Contex
     try queueMutationObserverMicrotask(agent, realm);
 }
 
-/// DOM §7.1 - Queue a mutation observer microtask
+/// DOM §4.3 - Queue a mutation observer microtask
 ///
 /// Queue a microtask to notify mutation observers.
 ///
@@ -997,7 +997,7 @@ const Notified = struct {
     }
 };
 
-/// DOM §7.1 - Notify mutation observers
+/// DOM §4.3 - Notify mutation observers
 ///
 /// Invoke callbacks for all pending mutation observers.
 ///

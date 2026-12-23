@@ -497,8 +497,14 @@ pub const NodeBase = extern struct {
         /// Until it has, an insertion, a removal or an attribute change resets no
         /// form owner ([ruling ins653-30]).
         form_owners_seen: bool = false,
+        /// Whether something in a frame of the document hears of the size of
+        /// that frame's viewport at a rendering opportunity
+        /// (dom.update_the_rendering, `watchAround`), as the last update found
+        /// it: a change of the document's boxes is then looked at for it. About
+        /// the document's own frames, so not carried on adopt.
+        frame_viewports_heard: bool = false,
 
-        _unused: u51 = 0,
+        _unused: u50 = 0,
 
         /// The generic steps' six facts, as one number (dom.node_steps' `Facts`).
         pub const StepFacts = u6;

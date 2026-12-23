@@ -188,6 +188,28 @@ fn current(registry: *registry_mod.Registry) ?*TargetIndex {
     return index;
 }
 
+/// The elements that an effect applies to now, in every document of the tab whose realm `realm` is; null where there is none.
+pub fn targetsIn(realm: runtime.Context) ?Targets {
+    const registry = registry_mod.of(realm) orelse return null;
+    if (registry.animations.items.len == 0) return null;
+    const index = current(registry) orelse return null;
+    return .{ .keys = index.map.keyIterator() };
+}
+
+/// `targetsIn`'s: nothing may ask for a style that an animation has a part in between two of them but of the same frame's
+/// values.
+pub const Targets = struct {
+    keys: std.AutoHashMapUnmanaged(TargetIndex.Key, std.ArrayListUnmanaged(model.Link)).KeyIterator,
+
+    pub fn next(self: *Targets) ?*runtime.Instance {
+        while (self.keys.next()) |key| {
+            const element: *runtime.Instance = @ptrFromInt(key.address);
+            if (runtime.SlabAllocator.generationOf(element) == key.generation) return element;
+        }
+        return null;
+    }
+};
+
 fn liveEffect(link: model.Link) ?*model.Effect {
     const instance = link.get() orelse return null;
     const effect = hooks.effectOf(instance) orelse return null;
