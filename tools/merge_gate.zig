@@ -15159,6 +15159,58 @@ test "mg853: a crash is found wherever the A/B's evidence shows one: an added fi
     }
 }
 
+test "mg853: a loss that was lost again in a re-run is ruled only with the open issue that owns it, by the LOST AGAIN section or the re-runs' journals (GitHub #853)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    var fi: FakeIssues = .{ .open = &.{853}, .closed = &.{50} };
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "", .issues = fi.issues() };
+    const policy: CostPolicy = .{ .hot = "src/dom/**\twhy\n" };
+    // The standing evidence: url/a.html lost its subtest x, and css/p.html, which gained, its subtest b; all three ruled.
+    const compare = "==== THE A/B 3:14 PM ET: base 1111111111 against tip aaaaaaaaaa\n" ++ ab_compare_text["==== THE A/B 3:14 PM ET: base 2894bf80f against tip 178b7dfaa\n".len..];
+    const by_section = [_]EvidenceFile{.{ .path = "ab/ab-compare.txt", .text = compare ++
+        "==== LOST AGAIN: 2 of the A/B's 3 lost files and subtests were lost again in a re-run (of 3), and are no chance (GitHub #853)\n" ++
+        "  LOST-AGAIN 3/3 url/a.html\n    LOST-AGAIN 2/3 /url/a.html :: x\n    LOST-AGAIN 0/3 /css/p.html :: b\n" }};
+    const r1 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &by_section, rulings_text), held_text, policy);
+    try testing.expect(reportHas(&r1, "REFUSED A/B loss: ab/ab-compare.txt:6", "lost again in 3 of 3 re-runs, so no chance failure, and [ruling lane1-1] names no issue"));
+    try testing.expect(reportHas(&r1, "REFUSED A/B subtest loss: ab/ab-compare.txt:8", "lost again in 2 of 3 re-runs"));
+    // One that never came back is ruled as before.
+    try testing.expect(reportHas(&r1, "OK ruling lane1-1 (wpt-loss /css/p.html :: b)", ""));
+    try testing.expectEqual(@as(u32, 2), r1.problems);
+    // Unruled, the refusal says what the line wants.
+    const bare = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &by_section, "lane1-1\twpt-loss\t/css/p.html :: b\n"), held_text, policy);
+    try testing.expect(reportHas(&bare, "REFUSED A/B loss without a ruling: ab/ab-compare.txt:6", "<id>\\twpt-loss\\turl/a.html\\t#<issue>"));
+
+    // The open issue beside each: accepted, and quoted for the merge message.
+    const rest = "lane1-1\twpt-loss\t/css/p.html :: b\n";
+    const owned = "lane1-1\twpt-loss\turl/a.html\t#853\nlane1-1\twpt-loss\t/url/a.html :: x\t#853\n" ++ rest;
+    const r2 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &by_section, owned), held_text, policy);
+    try testing.expect(reportHas(&r2, "OK ruling lane1-1 (wpt-loss url/a.html), owned by the open issue #853", "lost again in 3 of 3"));
+    try testing.expect(reportQuoted(&r2, "owned by #853 [ruling lane1-1]"));
+    try testing.expectEqual(@as(u32, 0), r2.problems);
+    // A closed one owns nothing.
+    const closed = try mem.replaceOwned(u8, ar, owned, "#853", "#50");
+    const r3 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &by_section, closed), held_text, policy);
+    try testing.expect(reportHas(&r3, "REFUSED A/B loss: ab/ab-compare.txt:6", "issue #50 is closed"));
+    try testing.expectEqual(@as(u32, 2), r3.problems);
+
+    // An A/B from before the section, by its re-runs' journals: lost against the base's re-run beside it, in one of three.
+    const tips = [_][]const u8{ comptime rerunRecord("url/a.html", "OK", "5", "0", "production"), comptime rerunRecord("url/a.html", "OK", "4", "1", "production"), comptime rerunRecord("url/a.html", "OK", "4", "1", "production") };
+    const bases = [_][]const u8{ comptime rerunRecord("url/a.html", "OK", "5", "0", "production"), comptime rerunRecord("url/a.html", "OK", "5", "0", "production"), comptime rerunRecord("url/a.html", "OK", "4", "1", "production") };
+    var files: []const EvidenceFile = try evidenceFiles(ar, sha_a);
+    for (tips, bases, 1..) |t, b, i| {
+        files = try withFile(ar, files, try std.fmt.allocPrint(ar, "ab/rerun{d}-tip/journal.jsonl", .{i}), t);
+        files = try withFile(ar, files, try std.fmt.allocPrint(ar, "ab/rerun{d}-base/journal.jsonl", .{i}), b);
+    }
+    files = try withFile(ar, files, "rulings.txt", rulings_text);
+    const r4 = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, policy);
+    try testing.expect(reportHas(&r4, "REFUSED A/B loss: ab/ab-compare.txt:6", "lost again in 1 of 3 re-runs"));
+    try testing.expect(reportHas(&r4, "REFUSED A/B subtest loss: ab/ab-compare.txt:8", "lost again in 1 of 3 re-runs"));
+    try testing.expectEqual(@as(u32, 2), r4.problems);
+}
+
 test "share2: a subtest the production run has no result for is that run's failure, and a file only the bug-finding run fails is chance when that build passes it three times (GitHub #810)" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
