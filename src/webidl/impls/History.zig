@@ -485,7 +485,11 @@ fn reloadWindow(window: *runtime.Instance, user_involvement: UserInvolvement) vo
     if (initialDocumentAwaitsNavigation(window, bc)) return;
     // location.reload() (userInvolvement "none"): the reload rule (c) in
     // call_go.
-    reloadNavigableWithNavigationApiState(window, bc, null, user_involvement, if (user_involvement == .none) .location_reload else .reload);
+    reloadNavigableWithNavigationApiState(window, bc, null, user_involvement, switch (user_involvement) {
+        .none => .location_reload,
+        .activation => .reload,
+        .browser_ui => .browser_ui,
+    });
 }
 
 /// Whether `window`'s document is its navigable's initial about:blank while
