@@ -2142,12 +2142,12 @@ pub extern fn v8_WrapperCell_SetStrong(isolate: *Isolate, cell: *WrapperCell, st
 /// The wrappers `isolate`'s caches hold strongly by a handle beside their
 /// record's reference, and the places kept for them. For tests.
 pub extern fn v8_test_WrapperCells_Strong(isolate: *Isolate, places: ?*u64) u64;
-/// The wrapper caches' two steps inside `isolate`'s collections, installed
+/// The wrapper caches' steps inside `isolate`'s collections, installed
 /// once per isolate: `weak(data)` in a full collection's atomic pause after
 /// its marking, `dropped(data, cell)` when a young-generation collection
-/// dropped `cell`'s wrapper, or a weak-handle record's first pass ran (its
-/// handle Reset, its anchor severed). No V8 call from either but
-/// v8_Isolate_QueueDeadWrappers. False for an isolate with
+/// dropped `cell`'s wrapper (its reference Reset, its anchor severed),
+/// `reset(data, full)` when a collection is over. No V8 call from any but
+/// v8_Isolate_QueueDeadWrappers and v8_Isolate_QueueResetWrappers. False for an isolate with
 /// no record or no anchors' registry (node_wrappers.prepareHolderTracing
 /// makes it).
 pub extern fn v8_Isolate_SetPlatformWrapperHooks(
@@ -2175,6 +2175,9 @@ pub extern fn v8_Isolate_SetPlatformWrapperHooks(
     /// agent's queue already: a young collection dropped their wrappers, and is
     /// at its end. Answers their bytes. Null: nobody is to be told.
     died: ?*const fn (?*anyopaque, words: [*]const usize, n: usize) callconv(.c) usize,
+    /// A collection, `full` or young, is over: V8 emptied the weak handles of
+    /// the records whose wrappers it found dead, and says no more of them.
+    reset: ?*const fn (?*anyopaque, full: bool) callconv(.c) void,
 ) bool;
 /// Unwrapped-owner trace hook (lane rc9): invoked inside NodeWrapperRegistry::
 /// Trace during every full collection's atomic pause so unwrapped platform
@@ -2185,9 +2188,9 @@ pub extern fn v8_Isolate_SetUnwrappedTracedHook(
 ) void;
 /// The realm's cache takes the wrapper in `box` by a weak handle
 /// (wrapper_cache.zig `heldByWeakHandle`): `cell`'s word becomes a v8::Global
-/// of the wrapper, in place and armed weak at once (`box` still holds the
-/// wrapper), and the wrapper's anchor names `cell`. False, with nothing
-/// changed, as v8_WrapperCell_Attach.
+/// of the wrapper, in place and weak at once (`box` still holds the
+/// wrapper), and the wrapper's anchor and `cell` name each other. False, with
+/// nothing changed, as v8_WrapperCell_Attach.
 pub extern fn v8_WrapperCell_AttachWeak(isolate: *Isolate, box: *Object, cell: *WrapperCell, main_world: bool) bool;
 /// A copy of `prepared`'s object (v8_Context_PreparedObject) becomes the
 /// wrapper of the object `cell`, a record just issued, is for: anchored
@@ -2200,16 +2203,12 @@ pub extern fn v8_PlatformWrapper_MakePlain(isolate: *Isolate, prepared: *const O
 /// The same for the object V8 made for the construct call `info` is.
 pub extern fn v8_PlatformWrapper_TakeReceiver(info: *const FunctionCallbackInfo, cell: *WrapperCell, holds_nodes: bool, weak: bool, held: usize) void;
 /// `cell`'s traced reference becomes a v8::Global of the same wrapper, in
-/// place: the binding changed the wrapper. Armed weak at once when `arm`,
+/// place: the binding changed the wrapper. Weak at once when `arm`,
 /// strong otherwise. False for an empty reference.
 pub extern fn v8_WrapperCell_ToWeakHandle(isolate: *Isolate, cell: *WrapperCell, arm: bool) bool;
-/// Arm the in-place Global of `cell` weak. Its parameter is the wrapper's
-/// anchor, which names `cell`: when the wrapper dies, V8's first pass hands
-/// `cell` to the caches' `dropped` hook (v8_Isolate_SetPlatformWrapperHooks)
-/// - out of its cache's map, its finalizer onto the agent's queue - and, in a
-/// young-generation collection, lists the anchor for its free ahead of the
-/// collector. Nothing is allocated for the arm.
-pub extern fn v8_WrapperCell_ArmWeak(isolate: *Isolate, cell: *WrapperCell) void;
+/// The in-place Global of `cell` is weak from here, with no callback: V8
+/// empties it in the collection that finds the wrapper dead.
+pub extern fn v8_WrapperCell_ArmWeak(cell: *WrapperCell) void;
 /// The in-place Global of `cell` stops being weak: the cache holds the
 /// wrapper strongly (the caller sets the record's strong bit).
 pub extern fn v8_WrapperCell_Disarm(cell: *WrapperCell) void;
@@ -2218,6 +2217,11 @@ pub extern fn v8_WrapperCell_Disarm(cell: *WrapperCell) void;
 /// each at the agent's next safe point, as a collected weak Global's does.
 /// Callable inside a collection. Nothing for an isolate with no record.
 pub extern fn v8_Isolate_QueueDeadWrappers(isolate: *Isolate, cells: [*]const *WrapperCell, n: usize) void;
+/// `n` records whose weak handles the collection now at its end emptied, a
+/// `young` one or a full one, join `isolate`'s finalizer queue, as those of
+/// v8_Isolate_QueueDeadWrappers. What anchor one still named is severed: the
+/// next wrap's after a young collection.
+pub extern fn v8_Isolate_QueueResetWrappers(isolate: *Isolate, cells: [*]const *WrapperCell, n: usize, young: bool) void;
 /// Every finalizer on `isolate`'s queue that is `finalize` and that `belongs`
 /// claims leaves the queue uncalled; `taken` is then called with each one's
 /// user data, oldest first (a realm's cache at its end).

@@ -275,8 +275,7 @@ static void forgetCountedHandle(Global<T>* handle);
 // again starts at 0 (tests/v8/perf3_dispose_marks_test.zig). Nothing else in
 // Crane assigns wrapper class ids. The low byte is the ledger's KIND (a counted
 // object or string handle, below); the top two bits say whether either of the
-// process-wide maps a release consults holds an entry for the handle, and the
-// third is a wrapper cache record's own (kCellArmedFlag):
+// process-wide maps a release consults holds an entry for the handle:
 //
 // - kArmedFlag: `armedWeakData` (a weak arm, or the record a `handle_survives`
 //   detach leaves): set by armWeakData in the critical section that inserts the
@@ -293,14 +292,6 @@ static void forgetCountedHandle(Global<T>* handle);
 static constexpr uint16_t kHandleKindMask = 0x00FF;
 static constexpr uint16_t kArmedFlag = 0x8000;
 static constexpr uint16_t kRealmTaggedFlag = 0x4000;
-/// On the in-place weak v8::Global of a wrapper cache record
-/// (v8_WrapperCell_ArmWeak): the handle is armed with its wrapper's anchor as
-/// the parameter. `armedWeakData` holds nothing for it and no generic release
-/// ever sees it; the flag is how the record's own functions tell a handle V8
-/// has found dead - no longer weak, its first pass queued, its node not to be
-/// read - from one the cache holds strongly, which is not weak either
-/// (v8_WrapperCell_Detach, v8_WrapperCell_Disarm). V8 clears it with the node.
-static constexpr uint16_t kCellArmedFlag = 0x2000;
 /// `IsolateData::retained_tags`: a realm-tagged handle a detached realm's
 /// weakening kept by an edge from the realm's retained store
 /// (v8_Object_WeakenTaggedHandles), set with the insert and cleared by every
@@ -663,9 +654,9 @@ struct WeakCallbackData {
     // (`queueFinalizer`). Null for a first-pass-only arm.
     ZigWeakCallbackFn finalize = nullptr;
 };
-// 40 bytes a weak arm (48 until lane wrap2: it carried the anchor of a wrapper
-// cache record's wrapper, whose arm has no record of this kind any more -
-// `platformAnchorFirstPass`).
+// 40 bytes a weak arm. (A wrapper cache record's weak handle has none: V8
+// empties it, and the record says so at the collection's end -
+// `v8_Isolate_QueueResetWrappers`.)
 static_assert(sizeof(WeakCallbackData) == 5 * sizeof(void*), "a weak arm's callback record is five words");
 
 /// Values of a few words, first in, first out, in one block whose size is a
@@ -4119,6 +4110,8 @@ struct CraneWrapperCell {
     TracedReference<Object> wrapper;
     void* instance;
     uint64_t generation;
+    /// wrapper_cache.zig `Cell.fresh`; or the wrapper's anchor, while
+    /// kWrapperCellNamesAnchor says so (`anchorNamedBy`).
     uint32_t fresh;
     uint32_t bits;
     /// The owner instance v8_Object_LinkSameObject last tied this wrapper to
@@ -4146,6 +4139,13 @@ struct CraneWrapperCell {
     /// Until lane bind621 it was the anchor's: a read that had the record had
     /// to go by way of the wrapper, its map, the isolate's pointer table and
     /// the anchor to ask, 22 to 36 instructions for this one compare.
+    ///
+    /// Or, once the record named its wrapper's anchor in the place of its stamp
+    /// (nameAnchor), that stamp, doubled and one more, which is no instance's
+    /// address: the object a script-called constructor made is nobody's
+    /// [SameObject] child then. One that becomes one loses the stamp, and is
+    /// asked for by its generation, as every object no constructor made
+    /// (wrapper_cache.zig `freshStampOf`).
     void* same_object_owner;
 };
 /// `bits`: a full collection's marking reached the record's anchor
@@ -4157,15 +4157,14 @@ static constexpr uint32_t kWrapperCellMarked = 1u << 31;
 /// `wrapper` (the same one word, the same borrowed handle) and not by a
 /// traced reference - the wrappers V8 will not drop in a young collection
 /// (wrapper_cache.zig `heldByWeakHandle`). Nothing here traces such a
-/// record's word, and its death comes through the Global's first pass.
+/// record's word. V8 empties it in the collection that finds the wrapper dead,
+/// and the caches look for the empty ones at that collection's end
+/// (v8_Isolate_QueueResetWrappers).
 static constexpr uint32_t kWrapperCellWeakHandle = 1u << 29;
-/// `bits`: the cache holds the wrapper strongly now (wrapper_cache.zig
-/// `Bits.strong`, written there alone). Read in one place: a weak-handle
-/// record the cache made strong AFTER V8 found its wrapper dead and before
-/// that Global's first pass - V8 cannot take the death back - is left with
-/// its cache, its handle empty, as the callback record the arm had until lane
-/// wrap2 left it (`platformAnchorFirstPass`).
-static constexpr uint32_t kWrapperCellStrong = 1u << 22;
+/// `bits`: the record, one of the weak-handle kind, names its wrapper's anchor
+/// where another keeps its stamp: whoever finds its handle empty has no other
+/// way to the anchor (`nameAnchor`). Written here alone.
+static constexpr uint32_t kWrapperCellNamesAnchor = 1u << 17;
 /// `generation`: the slab generation of the record's instance is its low 56
 /// bits (runtime.SlabAllocator stamps no more); the top byte is the cache's
 /// own - what the instance holds, for the collector's schedule
@@ -4504,9 +4503,9 @@ class PlatformAnchor : public CraneWrappable {
     /// native stack conservatively, and a word that holds this anchor's
     /// address keeps it and calls this Trace (15.7.112.43
     /// src/heap/cppgc-internal/marker.cc:507 IteratePointersUntilMarker,
-    /// visitor.cc:96-130 ConservativeTracingVisitor). The wrapper's first
-    /// pass severs the anchor whichever collection it runs in
-    /// (`platformAnchorFirstPass`): the record is freed at the agent's safe
+    /// visitor.cc:96-130 ConservativeTracingVisitor). The anchor is severed at
+    /// that collection's end (v8_Isolate_QueueResetWrappers): the record is
+    /// freed at the agent's safe
     /// point, and an anchor that still named it would read freed memory here
     /// in the next collection. The record is marked all the same: the
     /// cache's weak processing reads it for the figure of what live
@@ -5779,16 +5778,6 @@ struct IsolateData {
     /// Those wrappers' anchors, and the non-node platform objects' ones V8
     /// dropped the same way, until the next wraps take them (SpareAnchors).
     SpareAnchors spare_anchors;
-    /// Wrapper cache records the cache let go of while V8 had the first pass
-    /// of their weak Global queued (v8_WrapperCell_Detach on a handle found
-    /// dead): that pass compares its anchor's record with these and reads
-    /// nothing of a record listed here - it may be freed - then takes it off
-    /// the list (`platformAnchorFirstPass`). Addresses only, never read
-    /// through. Empty but inside one collection's first passes: no code of
-    /// the adapter's lets go of a record between a collection's weak
-    /// processing and its first passes today, and the next collection's
-    /// prologue forgets what is left (gcPausePrologue, gcMinorPrologue).
-    std::vector<const CraneWrapperCell*> cancelled_weak_cells;
     /// The wrapper caches' two steps inside a collection (wrapper_cache.zig,
     /// set once per isolate by v8_Isolate_SetPlatformWrapperHooks with
     /// `platform_wrappers`, the isolate itself, as their data): the weak
@@ -5892,6 +5881,10 @@ struct IsolateData {
     /// begin on `unjudged_finalizers` (waitsForTheOthers).
     size_t dropped_cells = 0;
     size_t dropped_cells_from = 0;
+    /// A collection is at its end, a full one or not: the caches look for the
+    /// records of the weak-handle kind it emptied, a young one among those it
+    /// can have emptied, and hand them to v8_Isolate_QueueResetWrappers.
+    void (*platform_wrappers_reset)(void* data, bool full) = nullptr;
     /// The finalizer of a record whose wrapper died (wrapper_cache.zig
     /// `finalizeCollected`).
     ZigWeakCallbackFn platform_finalize = nullptr;
@@ -6344,16 +6337,6 @@ static void releaseRetainedTag(const void* handle) {
     if (!empty) noteRetainedTagMiss(handle);
 }
 
-/// A collection begins: every first pass of the collections before it has run
-/// (V8 runs them inside the collection that queued them: 15.7.112.43
-/// src/heap/heap.cc:2344), so no pass is left to find a record on
-/// IsolateData::cancelled_weak_cells - and an address left there could be a
-/// new record's by the next one.
-static inline void forgetCancelledWeakCells(Isolate* isolate) {
-    IsolateData* record = isolateData(isolate);
-    if (record && !record->cancelled_weak_cells.empty()) record->cancelled_weak_cells.clear();
-}
-
 static void noteNodeWrappersCollected(IsolateData* record);
 
 /// A collection begins (its GC prologue): the epoch what its first pass
@@ -6401,7 +6384,6 @@ bool v8_Isolate_SetArgumentKeys(Isolate* isolate, CraneArgumentKeys* keys) {
 /// the prologue starts a pause, the matching epilogue records it.
 static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
     GCPauses* pauses = static_cast<GCPauses*>(data);
-    forgetCancelledWeakCells(isolate);
     noteCollectionBegins(isolate, true);
     if (pauses->depth++ == 0) pauses->started = std::chrono::steady_clock::now();
 }
@@ -6410,7 +6392,6 @@ static void gcPausePrologue(Isolate* isolate, GCType, GCCallbackFlags, void* dat
 static void gcMinorPrologue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
     GCPauses* pauses = static_cast<GCPauses*>(data);
     pauses->minor_count += 1;
-    forgetCancelledWeakCells(isolate);
     noteCollectionBegins(isolate, false);
     if (IsolateData* record = isolateData(isolate)) record->open_slots = record->dropped_slots;
 }
@@ -6420,20 +6401,29 @@ static void droppedCellsDied(IsolateData* record);
 /// The young-generation collection is over, and no script has run since its
 /// prologue: the nodes whose wrappers it dropped are asked together
 /// (node_wrappers.zig `judgeDropped`), and so are its other objects
-/// (`droppedCellsDied`). Zig bookkeeping only: no V8 call.
+/// (`droppedCellsDied`), and the ones whose weak handle it emptied are looked
+/// for (`platform_wrappers_reset`). Zig bookkeeping only: no V8 call.
 static void gcMinorEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void*) {
     IsolateData* record = isolateData(isolate);
-    if (!record || !record->open_slots) return;
-    const CraneDroppedSlots* open = record->open_slots;
-    record->open_slots = nullptr;
-    if (open->next != open->first) {
-        record->node_wrappers_dropped += static_cast<size_t>(open->next - open->first);
-        record->dropped_slots_judge(record->node_wrappers);
+    if (!record) return;
+    if (const CraneDroppedSlots* open = record->open_slots) {
+        record->open_slots = nullptr;
+        if (open->next != open->first) {
+            record->node_wrappers_dropped += static_cast<size_t>(open->next - open->first);
+            record->dropped_slots_judge(record->node_wrappers);
+        }
+        if (record->dropped_cells != 0) droppedCellsDied(record);
     }
-    if (record->dropped_cells != 0) droppedCellsDied(record);
+    // Last: they join the queue behind those.
+    if (record->platform_wrappers_reset) record->platform_wrappers_reset(record->platform_wrappers, false);
 }
 
-static void gcPauseEpilogue(Isolate*, GCType, GCCallbackFlags, void* data) {
+/// A full collection is over: the caches look for the records whose weak
+/// handle it emptied, and its pause is recorded.
+static void gcPauseEpilogue(Isolate* isolate, GCType, GCCallbackFlags, void* data) {
+    if (IsolateData* record = isolateData(isolate); record && record->platform_wrappers_reset) {
+        record->platform_wrappers_reset(record->platform_wrappers, true);
+    }
     GCPauses* pauses = static_cast<GCPauses*>(data);
     // An epilogue with no prologue of ours: a collection already running
     // when the callbacks were added.
@@ -7904,9 +7894,9 @@ void NodeWrapperRegistry::ProcessWeak(const cppgc::LivenessBroker& broker) {
     // written empty (raw: V8 frees the unmarked TracedNode itself in this
     // pause, TracedHandles::ResetDeadNodes), it leaves its cache's map and
     // its finalizer joins the agent's queue (v8_Isolate_QueueDeadWrapper). The
-    // dead anchors go with the sweep; nothing here reads one. A weak-handle
-    // record's wrapper is judged by its Global's first pass, after this
-    // pause and before that sweep (`platformAnchorFirstPass`).
+    // dead anchors go with the sweep, and a weak-handle record whose anchor is
+    // dead names it no more: V8 says itself which wrappers died, and the record
+    // is looked at when the collection ends (`platform_wrappers_reset`).
     if (record->platform_wrappers_weak) record->platform_wrappers_weak(record->platform_wrappers);
     // What the instances behind the wrappers this collection found dead
     // hold left the figure in that sweep, and what died since the collection
@@ -8409,11 +8399,11 @@ static void droppedWrappersPrologue(Isolate* isolate, GCType, GCCallbackFlags, v
 // - a full collection's weak processing, in its atomic pause
 //   (NodeWrapperRegistry::ProcessWeak -> the caches' sweep): every record
 //   whose anchor the marking did not reach;
-// - a young collection that dropped the wrapper (resetPlatformRoot, or a
-//   weak-handle record's first pass);
-// - a first pass of a full collection, for the rare record whose anchor a
-//   scan of the stack kept while its wrapper died, and for a record with no
-//   anchor (a realm's global);
+// - a young collection that took the wrapper, at its end (droppedCellsDied,
+//   platform_wrappers_reset);
+// - a full collection's end, for the rare record whose anchor a scan of the
+//   stack kept while its wrapper died, and a first pass of one, for a record
+//   with no anchor (a realm's global);
 // and where a record is freed with its wrapper not found dead
 // (v8_Isolate_NoteInstanceGone: a remove, its realm's end). Never at the
 // instance's free: that is the finalizer's, after the collection.
@@ -8510,11 +8500,10 @@ static void forgetDeadWrappedInstances(IsolateData* record, Isolate* isolate) {
 /// A collection found dead the wrapper of a record that put `bytes` into the
 /// figure (wrapper_cache.zig `takeHeld`): they leave the figure. Found by a
 /// YOUNG collection - no mark-compact is between its prologue and its
-/// epilogue (GCPauses::depth: `platformAnchorFirstPass` tells the two apart
-/// the same way) - they stay in what V8 is told, as dead, until the next full
+/// epilogue (GCPauses::depth) - they stay in what V8 is told, as dead, until the next full
 /// collection (the user's ruling, above). A subtraction, an add and a
 /// compare, no V8 call: it runs in a collection's weak processing, in a
-/// young collection's roots handler and in first-pass weak callbacks, where
+/// collection's epilogue callback and in first-pass weak callbacks, where
 /// no V8 API may be called (v8-weak-callback-info.h).
 static inline void noteWrapperDead(IsolateData* record, size_t bytes) {
     const size_t taken = bytes < record->instance_bytes_live ? bytes : record->instance_bytes_live;
@@ -8890,6 +8879,36 @@ static Global<Object>* weakHandleOf(CraneWrapperCell* cell) {
     return reinterpret_cast<Global<Object>*>(&cell->wrapper);
 }
 
+/// The anchor `cell` names (kWrapperCellNamesAnchor), or null: a member of the
+/// C++ heap in its own four bytes, which nothing traces. The wrapper keeps the
+/// anchor as long as it lives; past that it can be read at the end of a young
+/// collection, which frees nothing of the C++ heap. A full one's weak
+/// processing has a record whose anchor is dead name it no more, before the
+/// sweep takes it (wrapper_cache.zig `sweepUnmarked`).
+static PlatformAnchor* anchorNamedBy(const CraneWrapperCell* cell) {
+    static_assert(sizeof(cppgc::UntracedMember<PlatformAnchor>) == sizeof cell->fresh,
+                  "a record names its wrapper's anchor in four bytes: the C++ heap's pointers are compressed (v8-gn.h)");
+    if (!(cell->bits & kWrapperCellNamesAnchor)) return nullptr;
+    return reinterpret_cast<const cppgc::UntracedMember<PlatformAnchor>*>(&cell->fresh)->Get();
+}
+
+/// `cell`, whose word is a weak handle of the wrapper `anchor` is of, names it
+/// from here. Its stamp waits in the word of an owner it has not
+/// (CraneWrapperCell::same_object_owner).
+V8_INLINE static void nameAnchor(CraneWrapperCell* cell, PlatformAnchor* anchor) {
+    if (cell->fresh != 0 && !cell->same_object_owner) {
+        cell->same_object_owner = reinterpret_cast<void*>((uintptr_t{cell->fresh} << 1) | 1);
+    }
+    new (static_cast<void*>(&cell->fresh)) cppgc::UntracedMember<PlatformAnchor>(anchor);
+    cell->bits |= kWrapperCellNamesAnchor;
+}
+
+/// `cell` names its anchor no more (wrapper_cache.zig `Cell.leaveAnchor` too).
+V8_INLINE static void leaveAnchor(CraneWrapperCell* cell) {
+    cell->fresh = 0;
+    cell->bits &= ~kWrapperCellNamesAnchor;
+}
+
 /// The cache lets go of the wrapper `cell` holds, outside a collection: the
 /// record is about to be freed (its realm's end, a replaced or removed
 /// entry). The wrapper's anchor stops naming the record - it reaches the
@@ -8900,24 +8919,20 @@ static Global<Object>* weakHandleOf(CraneWrapperCell* cell) {
 /// Nothing for a record whose handle is empty already (a collection took the
 /// wrapper, and severed or swept its anchor). On `isolate`'s thread; it is
 /// entered for the call if it is not current (v8_NodeWrapper_End's rule).
-///
-/// A weak Global V8 has found dead and not yet passed to its first pass
-/// (armed, no longer weak: kCellArmedFlag) holds no object to read - its
-/// node holds V8's zap value - and its pass WILL run, with the anchor that
-/// still names this record: the record is listed for that pass
-/// (IsolateData::cancelled_weak_cells), which then reads nothing of it, and
-/// the node is Reset here, which is all V8 asks of the first pass
-/// (v8-weak-callback-info.h). Nothing of the adapter's lets go of a record
-/// in that window today; the branch is the answer if something ever does.
+/// An in-place weak Global a collection emptied is no handle any more, and
+/// what the record was to be told of it has been said at that collection's end.
 extern "C" void v8_WrapperCell_Detach(Isolate* isolate, CraneWrapperCell* cell, bool keep_link) {
     const bool weak = (cell->bits & kWrapperCellWeakHandle) != 0;
     if (weak) {
         Global<Object>* handle = weakHandleOf(cell);
         if (handle->IsEmpty()) return;
-        if (handle->IsWeak()) {
-            handle->ClearWeak<void>();
-        } else if (handleHasFlag(handle, kCellArmedFlag)) {
-            if (IsolateData* record = isolateData(isolate)) record->cancelled_weak_cells.push_back(cell);
+        if (PlatformAnchor* anchor = anchorNamedBy(cell)) {
+            leaveAnchor(cell);
+            if (keep_link) {
+                anchor->link_ = reinterpret_cast<uintptr_t>(cell->instance);
+            } else {
+                anchor->sever();
+            }
             handle->Reset();
             return;
         }
@@ -8984,9 +8999,32 @@ extern "C" void v8_WrapperCell_Detach(Isolate* isolate, CraneWrapperCell* cell, 
 // when a record changes kind. The record keeps its anchor's link, so the
 // binding's reads and a holder's trace are the same for both kinds. A wrapper
 // script changes (an expando) is not known to the cache and waits for a full
-// collection, as in Blink. The Global's weak arm costs nothing of its own
-// (lane wrap2): its parameter is the wrapper's anchor
-// (`platformAnchorFirstPass`).
+// collection, as in Blink.
+//
+// HOW SUCH A DEATH IS HEARD OF (node650, GitHub #650). The handle is weak with
+// no callback (`Global::SetWeak()`): the collection that finds the wrapper dead
+// writes null into the record's word and frees the handle's node
+// (15.7.112.43 src/handles/global-handles.cc ResetPhantomHandle), and that is
+// all it does for it. When the collection is over the caches look for the
+// records whose word went: a young one among those of the chunks that had a
+// record made since the third collection before, for an object that lives
+// through two is old, and a full one everywhere
+// (wrapper_cache.zig `sweepReset`). Until then each had a callback, with its
+// wrapper's anchor as the parameter: V8 kept a list of the dead, called for one
+// after another, and the call read the anchor, and through it the record, of an
+// object last touched tens of thousands of objects ago: 400 of the 3,000
+// instructions of `new Event('x')` with its end, and a third of its cycles. A
+// record lies beside thirty others.
+//
+// What the callback found through its parameter the record finds by itself: it
+// names the anchor, in the four bytes of its stamp, which waits elsewhere in the
+// record (`nameAnchor`). The anchor of a wrapper a young collection took is the
+// next wrap's (SpareAnchors). A full collection's marking says which anchors are
+// dead, and their records forget them before its sweep; one that a scan of the
+// stack kept while its wrapper died is severed at the collection's end.
+//
+// Blink's young collection lets go of a wrapper the same way, one store in
+// BlinkRootsHandler::ResetRoot, and leaves the rest to the sweep of its heap.
 //
 // A V8 upgrade re-reads the two citations before this compiles again: the
 // rule the cache's choice rests on is V8's, and tests/v8/
@@ -8995,124 +9033,16 @@ static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
               "which wrappers V8 drops in a young collection was read from 15.7.112.43 "
               "(js-objects.cc IsUnmodifiedApiObject, api-natives.cc InstantiateObject): re-read both before upgrading");
 
-/// The first pass of a wrapper cache record's weak v8::Global
-/// (v8_WrapperCell_ArmWeak): the wrapper died. The parameter is the wrapper's
-/// ANCHOR, which names the record - so the arm needs no record of its own:
-/// until lane wrap2 it was a 48-byte callback record from malloc and a node
-/// in the process-wide armed-handle map, taken under that map's mutex at
-/// every arm and every death. Node arms a weak object the same way, the
-/// owner itself the parameter (nodejs/node src/base_object.cc
-/// BaseObject::MakeWeak, 2fb168f7), and V8 declares WeakCallbackInfo<T> for a
-/// T on the C++ heap (include/v8-weak-callback-info.h:
-/// cppgc::internal::ConditionalStackAllocatedBase<T>).
-///
-/// WHY THE ANCHOR CAN BE READ HERE, though its wrapper is dead:
-/// - a YOUNG-generation collection does not collect the C++ heap: the anchor
-///   is whole, as it is in ResetRoot;
-/// - a FULL collection has marked the C++ heap and has not swept it: V8 runs
-///   every first pass inside the collection that queued it and only then
-///   starts the C++ heap's sweep - 15.7.112.43 src/heap/heap.cc:2344
-///   `isolate_->global_handles()->InvokeFirstPassWeakCallbacks()`, then
-///   :2346-2355 `CppHeap::From(cpp_heap())->CompactAndSweep()`, under V8's own
-///   comment that the sweep's start "has to be called *after* all other
-///   operations that potentially touch and reset global handles". Marking
-///   itself frees nothing (src/heap/cppgc-js/cpp-heap.cc:986-1024
-///   FinishMarkingAndProcessWeakness), and the sweep of the collection
-///   before is finished before a marking starts. So a dead anchor reads as
-///   it was, exactly as a dead NodeAnchor's fields do in ProcessWeak.
-/// The static_assert below holds the reading to the V8 version it was made
-/// in; tests/v8/wrap1_platform_anchor_test.zig runs both collection kinds,
-/// with and without a stack scan that keeps the anchor.
-///
-/// What it does, in V8's first pass - so no V8 call but the Reset V8 asks
-/// for (v8-weak-callback-info.h), no allocation on either collected heap:
-/// 1. the record's Global is Reset;
-/// 2. the anchor is severed, whichever collection this is: its wrapper is
-///    gone, and an anchor a conservative scan of the stack kept past this
-///    collection must not name a record its finalizer frees (the dead
-///    anchor of a full collection is written too: it is unswept memory of
-///    the C++ heap's, and the sweep reads nothing of its fields);
-/// 3. in a YOUNG collection the anchor is the next wrap's (SpareAnchors) and
-///    its pointer-table entry counted (reportDroppedTableEntries), as
-///    resetPlatformRoot does for a traced record's. A full collection's sweep
-///    takes it. The two are told apart
-///    by the pause recorder's depth: V8 runs first passes between a
-///    mark-compact's prologue and epilogue callbacks (heap.cc:1514, :2344,
-///    :1621) and a scavenge calls neither. (A young collection nested in
-///    those callbacks reads as full and leaves its anchor to the next full
-///    collection.)
-/// 4. the record is handed to its cache (wrapper_cache.zig `dropped`: out of
-///    the map, its finalizer onto the agent's queue), a young collection's
-///    with the others it dropped, at its end, as a traced record is
-///    (waitsForTheOthers).
-static void platformAnchorFirstPass(const WeakCallbackInfo<PlatformAnchor>& info) {
-    PlatformAnchor* anchor = info.GetParameter();
-    if (!anchor) return;
-    CraneWrapperCell* cell = anchor->cell();
-    // Every path that stops an anchor naming its record Resets the record's
-    // handle with it, so there is no pass to run for it; nothing to do.
-    if (!cell) return;
-    IsolateData* record = isolateData(info.GetIsolate());
-    if (record && !record->cancelled_weak_cells.empty()) {
-        auto& cancelled = record->cancelled_weak_cells;
-        auto it = std::find(cancelled.begin(), cancelled.end(), cell);
-        if (it != cancelled.end()) {
-            // Let go of since V8 queued this pass (v8_WrapperCell_Detach):
-            // the record may be freed - not read - and its node was Reset.
-            cancelled.erase(it);
-            anchor->sever();
-            return;
-        }
-    }
-    weakHandleOf(cell)->Reset();
-    // An isolate whose disposal has begun has no record and no cache left to
-    // tell: the record's cache frees it at its own end.
-    if (!record) return anchor->sever();
-    // Made strong since V8 queued this pass (v8_WrapperCell_Disarm found the
-    // handle dead already): the cache was told its wrapper is held, and its
-    // owner ends that hold itself. The record stays the cache's, its handle
-    // empty - what a v8_Global_ClearWeak in that window has always left.
-    const bool strong = cell->bits & kWrapperCellStrong;
-    if (record->gc_pauses.depth == 0) {
-        // Which severs it.
-        record->spare_anchors.add(anchor);
-        if (!strong && waitsForTheOthers(record, cell)) [[likely]] return;
-        record->node_wrappers_dropped += 1;
-        oweDrain(record);
-    } else {
-        anchor->sever();
-    }
-    if (strong) return;
-    ++g_first_pass_depth;
-    platformWrapperDied(record, cell);
-    --g_first_pass_depth;
-}
-
-// The order `platformAnchorFirstPass` rests on - first passes, then the C++
-// heap's sweep - is V8's internal one, read in 15.7.112.43
-// (src/heap/heap.cc:2344 and :2346-2355): a V8 update re-reads
-// Heap::PerformGarbageCollection before this compiles again. If the sweep
-// ever starts first, a full collection's dead anchor is freed memory in the
-// first pass, and the record must carry its anchor instead (lane wrap1's
-// first idea: the record as the parameter, 40 bytes).
 static_assert(V8_MAJOR_VERSION == 15 && V8_MINOR_VERSION == 7,
-              "a wrapper cache record's weak callback reads its dead wrapper's anchor: V8 15.7.112.43 runs first-pass "
-              "weak callbacks before CppHeap::CompactAndSweep (heap.cc Heap::PerformGarbageCollection): re-read it "
-              "before upgrading");
-
-/// Arm the in-place Global of `cell`, a record of the weak-handle kind, with
-/// `anchor` - its wrapper's - as the parameter (`platformAnchorFirstPass`).
-/// Arming an armed handle again only writes the same parameter.
-static void armWeakCell(CraneWrapperCell* cell, PlatformAnchor* anchor) {
-    Global<Object>* handle = weakHandleOf(cell);
-    handle->SetWeak(anchor, platformAnchorFirstPass, WeakCallbackType::kParameter);
-    setHandleFlag(handle, kCellArmedFlag);
-}
+              "a record's weak handle has no callback: V8 15.7.112.43 empties it in the collection that finds the "
+              "wrapper dead (global-handles.cc ResetPhantomHandle), on the isolate's thread, before the epilogue "
+              "callbacks (heap.cc:1621), and processes the C++ heap's weakness, where an anchor is read last, before "
+              "its sweep (mark-compact.cc:543, heap.cc:2354): re-read them before upgrading");
 
 /// The realm's cache takes the wrapper in `box` by a WEAK HANDLE: `cell`'s one
-/// word becomes a v8::Global of the wrapper, made in place and armed weak at
+/// word becomes a v8::Global of the wrapper, made in place and weak at
 /// once (`box` holds the wrapper until the cache's take is done), and the
-/// wrapper's anchor names the record. False - nothing changed - under
+/// wrapper's anchor and the record name each other. False - nothing changed - under
 /// v8_WrapperCell_Attach's conditions. The caller sets the record's
 /// kWrapperCellWeakHandle bit before anything can collect (nothing here
 /// does: a global-handle node is malloc'd).
@@ -9125,9 +9055,10 @@ extern "C" bool v8_WrapperCell_AttachWeak(Isolate* isolate, Global<Object>* box,
     if (!wrappable->IsApiWrapper()) return false;
     PlatformAnchor* anchor = Object::Unwrap<PlatformAnchor>(isolate, wrappable, crane_tags::kPlatformObjectAnchorRange);
     if (!anchor || anchor->cell() || anchor->instance() != cell->instance) return false;
-    new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
+    Global<Object>* handle = new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
     anchor->attach(cell, main_world);
-    armWeakCell(cell, anchor);
+    handle->SetWeak();
+    nameAnchor(cell, anchor);
     return true;
 }
 
@@ -9141,8 +9072,9 @@ V8_INLINE static void holdPlatformWrapper(Isolate* isolate, Local<Object> object
     // An isolated world's cache makes none this way.
     anchor->attach(cell, true);
     if (weak) {
-        new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
-        armWeakCell(cell, anchor);
+        Global<Object>* handle = new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
+        handle->SetWeak();
+        nameAnchor(cell, anchor);
     } else {
         TracedReference<Object>* traced = new (&cell->wrapper) TracedReference<Object>();
         traced->Reset(isolate, object, TracedReference<Object>::IsDroppable{});
@@ -9191,39 +9123,49 @@ extern "C" bool v8_WrapperCell_ToWeakHandle(Isolate* isolate, CraneWrapperCell* 
     HandleScope scope(isolate);
     Local<Object> object = cell->wrapper.Get(isolate);
     cell->wrapper.Reset();
-    new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
-    if (arm) {
-        if (PlatformAnchor* anchor = platformAnchorOf(isolate, object)) armWeakCell(cell, anchor);
-    }
+    Global<Object>* handle = new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
+    if (arm) handle->SetWeak();
+    if (PlatformAnchor* anchor = platformAnchorOf(isolate, object); anchor && anchor->cell() == cell) nameAnchor(cell, anchor);
     return true;
 }
 
-/// Arm the in-place Global of `cell` (a record of the weak-handle kind the
-/// cache held strongly until now) weak: `platformAnchorFirstPass` when its
-/// wrapper dies. Nothing for an empty handle, and nothing for one V8 has
-/// already found dead (its first pass is queued).
-extern "C" void v8_WrapperCell_ArmWeak(Isolate* isolate, CraneWrapperCell* cell) {
+/// The in-place Global of `cell`, a record of the weak-handle kind the cache
+/// held strongly until now, is weak from here. Nothing for an empty handle.
+extern "C" void v8_WrapperCell_ArmWeak(CraneWrapperCell* cell) {
     Global<Object>* handle = weakHandleOf(cell);
-    if (handle->IsEmpty()) return;
-    if (!handle->IsWeak() && handleHasFlag(handle, kCellArmedFlag)) return;
-    HandleScope scope(isolate);
-    PlatformAnchor* anchor = platformAnchorOf(isolate, handle->Get(isolate));
-    // A wrapper with no anchor is never attached; one whose anchor names
-    // another record, or none, has no pass that could find this one.
-    if (!anchor || anchor->cell() != cell) return;
-    armWeakCell(cell, anchor);
+    if (!handle->IsEmpty() && !handle->IsWeak()) handle->SetWeak();
 }
 
 /// The cache holds `cell`'s wrapper strongly from here: its in-place Global
 /// (a record of the weak-handle kind) stops being weak. Nothing for an empty
-/// handle. One V8 has already found dead stays as it is - its wrapper is
-/// gone - and its first pass leaves the record with its cache
-/// (kWrapperCellStrong, which the caller sets).
+/// handle.
 extern "C" void v8_WrapperCell_Disarm(CraneWrapperCell* cell) {
     Global<Object>* handle = weakHandleOf(cell);
-    if (handle->IsEmpty() || !handle->IsWeak()) return;
-    handle->ClearWeak<void>();
-    clearHandleFlag(handle, kCellArmedFlag);
+    if (!handle->IsEmpty() && handle->IsWeak()) handle->ClearWeak<void>();
+}
+
+/// `cells`, `n` records of the weak-handle kind that the collection now at its
+/// end emptied, a `young` one or a full one: the caches have let go of them
+/// (wrapper_cache.zig `died`), and each joins the agent's queue. An anchor one
+/// still names lives, or a young collection left it whole: severed, the next
+/// wrap's after a young one. Bookkeeping: nothing of V8's API, nothing on
+/// either collected heap.
+extern "C" void v8_Isolate_QueueResetWrappers(Isolate* isolate, CraneWrapperCell* const* cells, size_t n, bool young) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || n == 0) return;
+    for (size_t i = 0; i < n; i++) {
+        CraneWrapperCell* cell = cells[i];
+        if (PlatformAnchor* anchor = anchorNamedBy(cell)) {
+            leaveAnchor(cell);
+            // Which severs it.
+            if (young) record->spare_anchors.add(anchor);
+            else anchor->sever();
+        }
+        record->unjudged_finalizers.push_back({nullptr, cell, record->collection_serial});
+    }
+    // Their pointer-table entries wait for a full collection's sweep.
+    if (young) record->node_wrappers_dropped += n;
+    noteQueued(record);
 }
 
 /// The binding changed `object` - a private property, its prototype, a
@@ -9276,9 +9218,10 @@ extern "C" uint64_t v8_test_WrapperCells_Strong(Isolate* isolate, uint64_t* plac
 /// (IsolateData::platform_wrappers_weak, platform_wrapper_dropped), their
 /// step when the binding changes a wrapper (platform_wrapper_changed), the
 /// finalizer of a record whose wrapper died, alone and for a run of them
-/// (platform_finalize, platform_wrappers_end), and the step at the end of a
-/// run of the queued finalizers (platform_wrappers_drained),
-/// installed once per isolate by its first cache that takes a wrapper; `data`
+/// (platform_finalize, platform_wrappers_end), the step at the end of a
+/// run of the queued finalizers (platform_wrappers_drained), and their look at
+/// each collection's end for the weak handles it emptied
+/// (platform_wrappers_reset), installed once per isolate by its first cache that takes a wrapper; `data`
 /// is handed back to each. The anchors' registry - whose weak processing calls `weak` -
 /// must exist (v8_Isolate_SetNodeWrappers): false without it, or for an
 /// isolate with no record, and then no record is ever attached there.
@@ -9289,7 +9232,8 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
                                                    size_t (*end_plainly)(void*, const uintptr_t*, size_t, uint32_t,
                                                                          size_t),
                                                    uint64_t (*drained)(void*),
-                                                   size_t (*died)(void*, const uintptr_t*, size_t)) {
+                                                   size_t (*died)(void*, const uintptr_t*, size_t),
+                                                   void (*reset)(void*, bool)) {
     IsolateData* record = isolateData(isolate);
     if (!record || !record->node_anchors.Get()) return false;
     record->platform_wrappers = data;
@@ -9300,6 +9244,7 @@ extern "C" bool v8_Isolate_SetPlatformWrapperHooks(Isolate* isolate, void* data,
     record->platform_wrappers_end = end_plainly;
     record->platform_wrappers_drained = drained;
     record->platform_wrappers_died = died;
+    record->platform_wrappers_reset = reset;
     return true;
 }
 
