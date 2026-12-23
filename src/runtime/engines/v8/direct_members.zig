@@ -458,7 +458,14 @@ inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, c
     const realm = receiver.instance().ctx;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
-    const node = try if (comptime @typeInfo(@TypeOf(make)).@"fn".param_types.len == 2)
+    const copies_receiver = comptime @typeInfo(@TypeOf(make)).@"fn".param_types.len == 2;
+    // A copy is of its document's realm. A node that was moved into the document of a frame is of the realm that made it, and its
+    // copy is not: the generic callback makes that a wrapper in the frame's realm, as it does for each node below it.
+    if (comptime copies_receiver) {
+        if (!receiver.documentIsLive()) return error.AskGeneric;
+        if ((receiver.documentInstance() orelse return error.AskGeneric).ctx != realm) return error.AskGeneric;
+    }
+    const node = try if (comptime copies_receiver)
         make(receiver, try optionalBoolean(isolate, info, 0) orelse false)
     else
         make(receiver, try nodeToWrite(isolate, info, 0), try optionalBoolean(isolate, info, 1) orelse false);
