@@ -45,4 +45,25 @@ perf.add('events.add-remove-once', {
   setup() { this.target = document.createElement('div'); },
   run(n) { const target = this.target; for (let i = 0; i < n; i++) { target.addEventListener('ping', hear, { once: true }); target.removeEventListener('ping', hear); } },
 });
+// An object that a whole application talks through: a thousand listeners, each of a type of its own, and one event (GitHub #891).
+function heardByMany(size, type) {
+  const target = new EventTarget(), listeners = [];
+  for (let i = 0; i < size; i++) { const listener = () => { heard++; }; listeners.push(listener); target.addEventListener(type(i), listener); }
+  return { target, listeners };
+}
+perf.add('events.target-many-types', dispatches(() => heardByMany(1000, (i) => 'changed-' + i).target, { event: () => new Event('changed-500') }));
+// A thousand of one type, of which the oldest goes as another comes.
+perf.add('events.add-remove-many', {
+  ops: 20000,
+  setup() { Object.assign(this, heardByMany(1000, () => 'changed')); this.oldest = 0; },
+  run(n) {
+    const { target, listeners } = this;
+    for (let i = 0; i < n; i++) {
+      const at = this.oldest++ % listeners.length, listener = () => { heard++; };
+      target.addEventListener('changed', listener);
+      target.removeEventListener('changed', listeners[at]);
+      listeners[at] = listener;
+    }
+  },
+});
 </script>

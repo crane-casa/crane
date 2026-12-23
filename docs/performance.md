@@ -360,6 +360,8 @@ has to end right before the samples.)
 | `events.signal-handler` | `abort` at an AbortSignal with an `onabort`, dispatched by script | |
 | `events.listener-once` | a listener added with `{ once: true }`, and one dispatch that calls it | |
 | `events.add-remove-once` | the same listener added and removed | |
+| `events.target-many-types` | an event at an EventTarget with a thousand listeners, each of a type of its own (GitHub #891) | |
+| `events.add-remove-many` | a listener added to an EventTarget that has a thousand of its type, and the oldest removed | |
 | `dom.tree-walker-next` | a TreeWalker's `nextNode()` over 1,000 elements that script holds, round and round (GitHub #785; this row to `dom.node-iterator-next`: workloads/traversal.html) | |
 | `dom.tree-walker-filter-function` | the same with a filter function that accepts (GitHub #881) | |
 | `dom.tree-walker-filter-object` | the same with a filter object, whose `acceptNode` is read at each call | |
@@ -401,6 +403,7 @@ has to end right before the samples.)
 | `timers.promise-chain` | a chain of 300,000 `then` (100,000 until GitHub #692: 1.9-2.0 ms a sample); the rows' figures before and after the change are different workloads - the series bridges them | |
 | `timers.queue-microtask` | 100,000 `queueMicrotask` one after another | |
 | `timers.message-channel` | 20,000 `MessageChannel` round trips, on a page of its own (`timers-message-channel.html`; 2,000 on the shared `timers.html` until lane mc688: "One timed row per page where rows steer one another") | |
+| `timers.message-channel-new` | a new MessageChannel, both its ports read, and dropped (GitHub #892; workloads/message-channel-new.html) | |
 | `timers.post-message-self` | 5,000 `window.postMessage` to this window, heard here (from crane/bfa-cost-tasks.html) | |
 | `timers.post-message-frame` | the same to an about:blank frame's window: each task's document checked fully active, its ancestors' too (from crane/bfa-cost-tasks.html) | |
 | `timers.timeout-and-message` | a `setTimeout(0)` and a `postMessage` queued alternately, 5,000 of each (from crane/bfa-cost-timers.html) | |
