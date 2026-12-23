@@ -712,6 +712,40 @@ test "rows moved between two lists in one batch: each list's level is generated 
     try testing.expectEqual(@as(f64, many_rows), (try f.rect(other)).height);
 }
 
+test "a row restyled and put into another list in one batch: the two lists are laid out, not the document, and the row is read where it is (GitHub #824)" {
+    for ([_]bool{ true, false }) |before| {
+        errdefer std.debug.print("restyled {s} its move\n", .{if (before) "before" else "at"});
+        var f = try Fixture.init();
+        defer f.deinit();
+        const list, const after = try rowList(&f);
+        const body = f.tree.at(list).parent;
+        const other = try f.tree.create(.{ .kind = .element, .name = "div", .style = test_tree.block() });
+        try f.tree.insertBefore(body, other, 0);
+        f.inserted(body, other);
+        try f.expectWhole();
+        const full = f.layout.full_passes;
+        const read = f.layout.rechecks.full;
+        const row = f.tree.at(list).children.items[1];
+        const beside = f.tree.at(list).children.items[2];
+        f.tree.at(row).style = sized(test_tree.block(), null, 7);
+        if (before) f.restyled(row);
+        f.tree.remove(row);
+        f.removed(list, row);
+        try f.tree.insertBefore(other, row, 0);
+        f.inserted(other, row);
+        // Crane reports the style of each element it inserts.
+        f.restyled(row);
+        f.tree.at(beside).style = sized(test_tree.block(), null, 3);
+        f.restyled(beside);
+        try testing.expectEqual(@as(f64, (many_rows - 1) * 2 + 1), (try f.rect(after)).y);
+        try testing.expectEqual(@as(f64, 7), (try f.rect(other)).height);
+        // The one beside it is read for the box it has; the row only where its own report came before its move.
+        try testing.expectEqual(read + 1 + @intFromBool(before), f.layout.rechecks.full);
+        try testing.expectEqual(full, f.layout.full_passes);
+        try f.expectWhole();
+    }
+}
+
 /// Every `every`th row of `list` given `style`, a report each, the first first.
 fn restyleRows(f: *Fixture, list: u64, every: usize, style: LayoutStyle) void {
     for (f.tree.at(list).children.items, 0..) |row, i| if (i % every == 0) {
