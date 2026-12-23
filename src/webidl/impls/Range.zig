@@ -30,6 +30,7 @@ const NodeMemberHold = dom.node_holds.NodeMemberHold;
 const Link = @import("dom").same_object.Link;
 const document_internals = @import("dom").document_internals;
 const invariant = @import("invariant");
+const debug_checks = @import("builtin").mode == .debug;
 
 pub const State = Range.State;
 const Own = runtime.OwnState(State, InternalState);
@@ -67,6 +68,12 @@ pub const InternalState = struct {
     end_offset: u32 = 0,
     /// End boundary point - node
     end_container: ?*runtime.Instance = null,
+    /// The node that selectNode() was given, while nobody has asked for the two offsets since: the start is right before it, the end right
+    /// behind it, and `counted` finds its place among its siblings. A page that goes along a list selects each item, and reads the offsets
+    /// of few. Whatever changes the siblings reads each range's points first (dom.mutation's live-range steps), so its place is still the
+    /// one it had; a Debug build counts at once too, and compares. Blink's RangeBoundaryPoint keeps the child before the boundary and
+    /// counts when it is asked (core/dom/range_boundary_point.h), and so does WebKit's (dom/RangeBoundaryPoint.h).
+    around: ?*NodeBase = null,
 
     /// Owner document - needed for per-document range tracking
     owner_document: ?*runtime.Instance = null,
@@ -109,7 +116,7 @@ pub const InternalState = struct {
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{});
-            runtime.endKnowsFields(InternalState, &.{ "start_container", "start_offset", "end_offset", "end_container", "owner_document", "owner_generation", "link", "start_hold", "end_hold", "selection" });
+            runtime.endKnowsFields(InternalState, &.{ "start_container", "start_offset", "end_offset", "end_container", "around", "owner_document", "owner_generation", "link", "start_hold", "end_hold", "selection" });
         }
         const self: *const InternalState = &state._embedded;
         return NodeMemberHold.endPlainly(&.{ &self.start_hold, &self.end_hold });
@@ -136,7 +143,7 @@ pub const InternalState = struct {
     /// VTable.trace_held_nodes: what the range's wrapper keeps, its two
     /// boundary points' containers.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
-        const internal = getInternal(instance) orelse return;
+        const internal = Own.get(instance) orelse return;
         internal.start_hold.trace(tracer);
         internal.end_hold.trace(tracer);
     }
@@ -159,9 +166,25 @@ fn keepContainers(range: *runtime.Instance, internal: *InternalState) void {
 /// item of perf3 D1). dom.range_boundaries promises null "for an object with no
 /// Range state" (`points`): a document's live-range walks (dom.mutation,
 /// execCommand) hand it each listed entry, and boundariesOf answers for every
-/// AbstractRange.
+/// AbstractRange. Its offsets are counted.
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
-    return Own.get(instance);
+    return counted(Own.get(instance) orelse return null);
+}
+
+/// `internal` with its two offsets, which selectNode() leaves for who asks (`InternalState.around`).
+inline fn counted(internal: *InternalState) *InternalState {
+    if (internal.around != null) countAround(internal);
+    return internal;
+}
+
+noinline fn countAround(internal: *InternalState) void {
+    const node = internal.around.?;
+    internal.around = null;
+    const parent = node.parent_node orelse invariant.fail(@src(), "the node that a range is around left its parent, and the range was not asked for its points before");
+    const index = dom.child_index.indexOf(parent, node);
+    if (debug_checks) invariant.assert(index == internal.start_offset and index + 1 == internal.end_offset, @src());
+    internal.start_offset = index;
+    internal.end_offset = index + 1;
 }
 
 /// The hooks this type owns (src/dom), installed once, at process start,
@@ -248,7 +271,7 @@ fn boundariesOf(range: *runtime.Instance) ?range_boundaries.Boundaries {
 
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
-    const internal = getInternal(instance) orelse return;
+    const internal = Own.get(instance) orelse return;
     internal.start_hold.release(instance, start_slot);
     internal.end_hold.release(instance, end_slot);
     internal.leaveDocument();
@@ -425,7 +448,7 @@ const DomTree = struct {
 /// Helper: Get the index of a child node within its parent
 fn getChildIndex(parent: *runtime.Instance, child: *runtime.Instance) ?u32 {
     const node = baseOf(child);
-    return if (node.parent_node == baseOf(parent)) @intCast(node.index()) else null;
+    return if (node.parent_node == baseOf(parent)) dom.child_index.indexOf(baseOf(parent), node) else null;
 }
 
 /// A node's root: "the object's parent's root if it has a parent, and the
@@ -498,7 +521,7 @@ fn setBoundary(comptime which: Boundary, range: *runtime.Instance, container: *r
 const Point = struct { node: *NodeBase, offset: u32 };
 
 fn movable(state: *State) error{AskGeneric}!*InternalState {
-    return @constCast(Own.ofState(state) orelse return error.AskGeneric);
+    return counted(@constCast(Own.ofState(state) orelse return error.AskGeneric));
 }
 
 /// `range`'s start and end are these from now on: where nothing ends with it, nobody is told of it, and the range stays on the list
@@ -537,6 +560,7 @@ fn place(internal: *InternalState, start: Point, end: Point) error{AskGeneric}!v
     }
     internal.start_offset = start.offset;
     internal.end_offset = end.offset;
+    internal.around = null;
 }
 
 /// `setBoundary`, by `place`: what it throws, the generic callback throws.
@@ -557,7 +581,7 @@ fn moveBoundary(comptime which: Boundary, state: *State, node: *NodeBase, offset
 /// `moveBoundary` to the point before `node`, or after it, in its parent. With no parent the generic callback throws.
 fn moveBeside(comptime which: Boundary, state: *State, node: *NodeBase, comptime side: enum { before, after }) error{AskGeneric}!void {
     const parent = node.parent_node orelse return error.AskGeneric;
-    const index: u32 = @intCast(node.index());
+    const index = dom.child_index.indexOf(parent, node);
     return moveBoundary(which, state, parent, if (side == .after) index + 1 else index);
 }
 
@@ -586,10 +610,19 @@ pub fn direct_setEndAfter(state: *State, node: *NodeBase) error{AskGeneric}!void
 }
 
 pub fn direct_selectNode(state: *State, node: *NodeBase) error{AskGeneric}!void {
-    const internal = try movable(state);
+    const internal: *InternalState = @constCast(Own.ofState(state) orelse return error.AskGeneric);
     const parent = node.parent_node orelse return error.AskGeneric;
-    const index: u32 = @intCast(node.index());
-    return place(internal, .{ .node = parent, .offset = index }, .{ .node = parent, .offset = index + 1 });
+    const index = if (debug_checks) placeNow(node) else 0;
+    try place(internal, .{ .node = parent, .offset = index }, .{ .node = parent, .offset = index + 1 });
+    internal.around = node;
+}
+
+/// Debug: `node`'s place among its siblings, by a walk that no test counts.
+fn placeNow(node: *const NodeBase) u32 {
+    var place: u32 = 0;
+    var before = node.previousSibling();
+    while (before) |sibling| : (before = sibling.previousSibling()) place += 1;
+    return place;
 }
 
 pub fn direct_selectNodeContents(state: *State, node: *NodeBase) error{AskGeneric}!void {
