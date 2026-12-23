@@ -165,7 +165,7 @@ pub inline fn startUninitialized(comptime EventPart: type, comptime Made: type, 
 /// False, and nothing done, for any other. (The type is looked up in no table: a dispatch asks for its key.)
 pub inline fn initializePlainly(state: anytype, event_type: *const CallText, bubbles: bool, cancelable: bool) bool {
     const internal: *event_dispatch.EventState = &state._embedded;
-    if (event_type.len > event_dispatch.inline_type_capacity or state.own.type.owned) return false;
+    if (event_type.len > event_dispatch.inline_type_capacity or state.own.type == .owned) return false;
     if (internal.target != null or internal.traced_target != null) return false;
     // Steps 1 to 3.
     internal.initialized_flag = true;
