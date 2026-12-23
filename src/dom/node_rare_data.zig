@@ -538,7 +538,8 @@ pub fn get(holder: Holder, comptime field: Field) ?Value(field) {
 /// Whether the block has `field` - which stays once it was put, removed (null) or not: one bit of
 /// the block, no slot found (dom.node_steps asks it of every node a mutation reaches).
 pub inline fn has(holder: Holder, comptime field: Field) bool {
-    comptime std.debug.assert(field != .style_object and field != .event_listeners);
+    comptime std.debug.assert(field != .style_object);
+    if (comptime field == .event_listeners) if (holder.loneList() != null) return true;
     const b = holder.block() orelse return false;
     return b.head.present & bit(field) != 0;
 }

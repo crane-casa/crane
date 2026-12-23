@@ -13,28 +13,29 @@ const rare_data = dom.node_rare_data;
 const Field = rare_data.Field;
 const Holder = rare_data.Holder;
 
-test "a holder with a style object's place is spent, and with any other field's it is not" {
+test "a holder with a style object's place, or a listener list's, is spent, and with any other field's it is not" {
     @setEvalBranchQuota(10_000);
     const context: rare_data.Context = .{ .allocator = testing.allocator };
     inline for (comptime std.enums.values(Field)) |field| {
         errdefer std.debug.print("the field is {t}\n", .{field});
-        const style = field == .style_object;
+        // The two whose value is the holder's own word while it is alone: a place kept for one is nothing.
+        const word = field == .style_object or field == .event_listeners;
         // Alone.
         var alone: Holder = .{};
         defer rare_data.destroy(context, &alone);
         try testing.expect(rare_data.isSpent(alone));
         try rare_data.reserve(context, &alone, field);
-        try testing.expectEqual(style, rare_data.isSpent(alone));
-        try testing.expectEqual(style, alone.isEmpty());
+        try testing.expectEqual(word, rare_data.isSpent(alone));
+        try testing.expectEqual(word, alone.isEmpty());
         // Beside it, added before and after.
         try rare_data.reserve(context, &alone, .style_object);
-        try testing.expectEqual(style, rare_data.isSpent(alone));
+        try testing.expectEqual(word, rare_data.isSpent(alone));
         var after: Holder = .{};
         defer rare_data.destroy(context, &after);
         try rare_data.reserve(context, &after, .style_object);
         try testing.expect(rare_data.isSpent(after));
         try rare_data.reserve(context, &after, field);
-        try testing.expectEqual(style, rare_data.isSpent(after));
+        try testing.expectEqual(word, rare_data.isSpent(after));
     }
 }
 
@@ -68,7 +69,8 @@ test "a style object's hold is the holder's word while it is alone, and the bloc
         rare_data.destroy(context, &holder);
         try testing.expect(holder.isEmpty());
         try testing.expectEqual(@as(usize, 0), memory.live);
-        // A block that came first makes the place for it.
+        // A block that came first makes the place for it. (A listener list alone has none.)
+        if (comptime field == .event_listeners) continue;
         try rare_data.reserve(context, &holder, field);
         const alone = memory.live;
         try rare_data.reserve(context, &holder, .style_object);
