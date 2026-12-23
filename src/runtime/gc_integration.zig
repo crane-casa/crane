@@ -1682,9 +1682,16 @@ pub const ExternalMemory = struct {
     }
 
     /// The most of `made` that waits: past it the engine is told as ever, so
-    /// that what a page keeps is never further from its limit than this. A
-    /// young round of divs is 9.4 MB while nothing survives, and up to 38 MB
-    /// once V8 has let the young generation grow to its 8 MB.
+    /// that what a page keeps is never further from its limit than this.
+    ///
+    /// WHY 32 MB AND NOT 16. A young round of divs is 9.4 MB while nothing
+    /// survives, and up to 38 MB once V8 has let the young generation grow to
+    /// its 8 MB: with 16 MB the engine heard of a round in its middle, and the
+    /// short collections of a page that makes and drops elements stopped
+    /// again. What the larger bound could cost is a page that keeps what it
+    /// makes, whose first full collection comes later: 200,000 kept elements
+    /// peak at 70 to 73 MB with it and at 70 to 74 without (Linux, GitHub
+    /// #837).
     pub const untold_most: usize = 32 * 1024 * 1024;
 
     /// `add` for a node script makes by itself, which has its wrapper before
