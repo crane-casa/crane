@@ -152,6 +152,36 @@ pub inline fn start(comptime EventPart: type, comptime Made: type, realm: runtim
     return state;
 }
 
+/// DOM createEvent(), steps 5 to 9, for an interface that adds nothing whose value is not 0, false or null: `start`, with the
+/// type "" and the initialized flag unset.
+pub inline fn startUninitialized(comptime EventPart: type, comptime Made: type, realm: runtime.Context, event: *runtime.Instance) void {
+    const state = start(EventPart, Made, realm, event);
+    state._embedded.initialized_flag = false;
+    state.own.type = runtime.DOMString.initInterned("");
+}
+
+/// "Initialize an event", with `event_type`, `bubbles` and `cancelable`, for the event whose Event level is `state`: one that has
+/// no target, whose type is not a block of its own, given a type it has room for (`event_dispatch.inline_type_capacity`).
+/// False, and nothing done, for any other. (The type is looked up in no table: a dispatch asks for its key.)
+pub inline fn initializePlainly(state: anytype, event_type: *const CallText, bubbles: bool, cancelable: bool) bool {
+    const internal: *event_dispatch.EventState = &state._embedded;
+    if (event_type.len > event_dispatch.inline_type_capacity or state.own.type == .owned) return false;
+    if (internal.target != null or internal.traced_target != null) return false;
+    // Steps 1 to 3.
+    internal.initialized_flag = true;
+    internal.stop_propagation_flag = false;
+    internal.stop_immediate_propagation_flag = false;
+    internal.canceled_flag = false;
+    internal.is_trusted = false;
+    // Steps 5 to 7.
+    const kept = internal.type_storage[0..event_type.len];
+    std.mem.copyForwards(u8, kept, event_type.bytes());
+    state.own.type = runtime.DOMString.initInterned(kept);
+    state.own.bubbles = bubbles;
+    state.own.cancelable = cancelable;
+    return true;
+}
+
 /// "Inner event creation steps" 3, now: "Initialize event's timeStamp attribute to the relative high resolution coarse time
 /// given time and event's relevant global object". `state` is the event's Event level, `internal` its EventState, `realm` its
 /// own. The nanoseconds since that global's time origin are kept, and coarsened and told in milliseconds when the attribute
