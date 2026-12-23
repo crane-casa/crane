@@ -732,7 +732,7 @@ const TransactionTask = struct {
         }
     }
     fn abortWith(self: *TransactionTask, reason: anyerror) !void {
-        const internal = self.instance.getState(State).own._internal orelse return;
+        const internal = (self.instance.stateAs(State) orelse return).own._internal orelse return;
         if (self.backend.state == .finished) return;
         const exception = try makeException(self.instance, reason);
         keepException(self.instance, internal, exception, self.realm) catch |err| {
