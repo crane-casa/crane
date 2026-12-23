@@ -51,11 +51,15 @@ pub const Field = enum {
     }
 };
 
-/// A conversion in progress: its arena, the realm of the result, and the
-/// member that did not decode.
+/// A conversion in progress: its arena, the realm of the result, how an
+/// `ArrayBuffer` member's value is made there, and the member that did not
+/// decode.
 pub const Converter = struct {
     a: Allocator,
     realm: runtime.Context,
+    /// The caller's, because this module's own tests link no engine. What it
+    /// returns is the result's to release.
+    newArrayBuffer: *const fn (realm: runtime.Context, bytes: []const u8) engine.Error!runtime.JSValue,
     failure: Field = .challenge,
 
     fn decode(self: *Converter, text: DOMString, comptime field: Field) Error![]u8 {
@@ -161,7 +165,7 @@ pub const Converter = struct {
         // An `ArrayBuffer` member is a JavaScript value, and one of a returned
         // dictionary is the binding's to release. So it is made when nothing
         // of the conversion can fail any more.
-        if (json.credBlob) |blob| out.credBlob = (try engine.createArrayBuffer(self.realm, try self.decode(blob, .cred_blob))).take();
+        if (json.credBlob) |blob| out.credBlob = try self.newArrayBuffer(self.realm, try self.decode(blob, .cred_blob));
         return out;
     }
 };
@@ -216,11 +220,16 @@ pub fn requestOptions(c: *Converter, json: dictionaries.PublicKeyCredentialReque
     };
 }
 
+/// For options with no `ArrayBuffer` member (credBlob, which
+/// tests/html/bugs808_credential_requests_test.zig has).
+fn noArrayBuffer(_: runtime.Context, _: []const u8) engine.Error!runtime.JSValue {
+    unreachable;
+}
+
 test "creation options decode every Base64URLString, and name the one that does not" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // No member here is a JavaScript value: no realm is asked for one.
-    var c: Converter = .{ .a = arena.allocator(), .realm = undefined };
+    var c: Converter = .{ .a = arena.allocator(), .realm = undefined, .newArrayBuffer = noArrayBuffer };
     const json: dictionaries.PublicKeyCredentialCreationOptionsJSON = .{
         .rp = .{ .base = .{ .name = DOMString.initInterned("Example Inc") }, .id = DOMString.initInterned("example.com") },
         .user = .{ .id = DOMString.initInterned("dGVzdA"), .name = DOMString.initInterned("t"), .displayName = DOMString.initInterned("T") },
@@ -244,8 +253,7 @@ test "creation options decode every Base64URLString, and name the one that does 
 test "the CTAP extension inputs' JSON forms reach the extension inputs (GH #475)" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    // No member here is a JavaScript value: no realm is asked for one.
-    var c: Converter = .{ .a = arena.allocator(), .realm = undefined };
+    var c: Converter = .{ .a = arena.allocator(), .realm = undefined, .newArrayBuffer = noArrayBuffer };
     // webauthn/public-key-credential-creation-options-from-json.https.window.html
     // "parseCreationOptionsFromJSON() with extensions": the credProtect,
     // hmac-secret and minPinLength inputs come back as they were given.

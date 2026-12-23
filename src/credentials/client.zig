@@ -1616,7 +1616,7 @@ pub const ParseError = options_json.Error || error{NotAllowedError};
 pub fn parseConverter(instance: *Instance) ParseError!options_json.Converter {
     const realm = engine.currentRealm() orelse instance.ctx;
     const registry = ceremoniesOf(realm) orelse return error.NotAllowedError;
-    return .{ .a = registry.parseArena(), .realm = realm };
+    return .{ .a = registry.parseArena(), .realm = realm, .newArrayBuffer = newArrayBuffer };
 }
 
 pub const parseCreationOptions = options_json.creationOptions;
@@ -1824,7 +1824,7 @@ pub const SameObjectBuffer = struct {
 };
 
 /// A new ArrayBuffer holding `bytes` in `realm`, for the binding.
-pub fn newArrayBuffer(realm: runtime.Context, bytes: []const u8) !JSValue {
+pub fn newArrayBuffer(realm: runtime.Context, bytes: []const u8) engine.Error!JSValue {
     return (try engine.createArrayBuffer(realm, bytes)).take();
 }
 
