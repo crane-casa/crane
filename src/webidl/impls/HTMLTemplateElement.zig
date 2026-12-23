@@ -140,6 +140,12 @@ pub fn get_content(instance: *runtime.Instance) anyerror!*runtime.Instance {
     return content;
 }
 
+/// `content`, a direct member (codegen direct_members.zig).
+pub fn direct_content(template: *const dom.NodeBase) error{AskGeneric}!?*const dom.NodeBase {
+    const content = get_content(template.instance()) catch return error.AskGeneric;
+    return dom.node_base.ofState(content.state);
+}
+
 /// Getter for shadowRootMode: "The shadowRootMode IDL attribute must reflect
 /// the shadowrootmode content attribute, limited to only known values."
 /// Spec: https://html.spec.whatwg.org/multipage/scripting.html#dom-template-shadowrootmode

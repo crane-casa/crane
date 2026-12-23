@@ -212,6 +212,7 @@ pub const entries = [_]Entry{
     .{ .definer = "HTMLInputElement", .member = "indeterminate" },
     .{ .definer = "HTMLInputElement", .member = "type" },
     .{ .definer = "HTMLInputElement", .member = "value" },
+    .{ .definer = "HTMLTemplateElement", .member = "content" },
     .{ .definer = "Document", .member = "documentElement" },
     .{ .definer = "Document", .member = "head" },
     .{ .definer = "Document", .member = "body" },
