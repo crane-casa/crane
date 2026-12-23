@@ -150,11 +150,11 @@ const Watched = struct {
 
 /// A detached <div> of a Document script keeps (`globalThis.d`), wrapped
 /// once (`globalThis.x`), the creator's reference adopted by that wrapper:
-/// count 1. Whatever making it queued is drained. It has a text in it: a
-/// tree of more than one node is queued when its last reference goes, where
-/// a lone node is freed there and then (GitHub #650).
+/// count 1. Whatever making it queued is drained. It has more in it than
+/// goes there and then with a tree's last reference (GitHub #650, #758): it
+/// is queued.
 fn detachedDiv(page: Page) !struct { div: Watched, node: *NodeBase } {
-    const div = try page.instance("globalThis.d = new Document(); globalThis.x = d.createElement('div'); x.textContent = 't'; x");
+    const div = try page.instance(std.fmt.comptimePrint("globalThis.d = new Document(); globalThis.x = d.createElement('div'); x.innerHTML = '<i/>'.repeat({d}); x", .{2 * dom.plain_teardown.Slice.most_of_a_tree}));
     const node = dom.instance_bridge.getNodeBase(div) orelse return error.NotANode;
     if (page.queue) |queue| queue.drainAll();
     try testing.expectEqual(@as(u32, 1), dom.refcount.count(node));
