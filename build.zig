@@ -8675,7 +8675,8 @@ fn engineRequest(modes: runner_build_mode.RunnerModes) engine_build.LinkRequest 
 /// when they need it; the executable optimized at link time as they say
 /// (checkLinkTimeOptimization); the engine's own header code compiled with
 /// the C sanitizer's checks, or without, as they say (checkEngineHeaders); and
-/// Crane's own modules in the mode they say (checkCraneModules). What a build
+/// Crane's own modules in the mode they say (checkCraneModules); and no module
+/// in a program that came to it too late (checkLateModules). What a build
 /// links is found from its executable and its root file's module: every library
 /// artifact reachable through the link entries of the modules in their graphs, and of those libraries in turn (what the kit's network library
 /// links). A kit library whose sanitizer is its own in every mode is held
@@ -8687,6 +8688,7 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
     var executables: std.ArrayList(runner_build_mode.LinkedExecutable) = .empty;
     var engine_headers: std.ArrayList(runner_build_mode.LinkedEngineHeaders) = .empty;
     var crane_modules: std.ArrayList(runner_build_mode.BuiltModule) = .empty;
+    var late: std.ArrayList(runner_build_mode.LateModule) = .empty;
     for (builds) |checked| {
         // An engine that cannot be built is linked into nothing: what needs it
         // fails with the adapter's reason.
@@ -8702,6 +8704,10 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
             .link_apart = checked.exe.root_module.root_source_file == null,
         }) catch @panic("OOM");
         const root = checked.program;
+        // Only a graph that is read already: a first reading here would freeze
+        // it for the steps that are made after this one.
+        if (checked.exe.root_module != root) if (lateModule(gpa, root)) |name|
+            late.append(gpa, .{ .build = checked.label(), .module = name }) catch @panic("OOM");
         const root_optimize = root.optimize orelse .debug;
         linked.append(gpa, .{
             .build = checked.label(),
@@ -8757,10 +8763,22 @@ fn checkLinkedC(b: *std.Build, engine: *const engine_build.Engine, builds: []con
     const problems = (runner_build_mode.checkCLibraries(&report.writer, linked.items, runtimes.items) catch @panic("OOM")) +
         (runner_build_mode.checkLinkTimeOptimization(&report.writer, executables.items) catch @panic("OOM")) +
         (runner_build_mode.checkEngineHeaders(&report.writer, engine_headers.items) catch @panic("OOM")) +
-        (runner_build_mode.checkCraneModules(&report.writer, crane_modules.items) catch @panic("OOM"));
+        (runner_build_mode.checkCraneModules(&report.writer, crane_modules.items) catch @panic("OOM")) +
+        (runner_build_mode.checkLateModules(&report.writer, late.items) catch @panic("OOM"));
     if (problems == 0) return;
-    std.debug.print("error: build.zig: {d} problem(s) with the C a build compiles and links, with its link, or with the mode of its Crane modules (tests/wpt_runner/build_mode.zig checkCLibraries, checkLinkTimeOptimization, checkEngineHeaders, checkCraneModules):\n{s}", .{ problems, report.written() });
+    std.debug.print("error: build.zig: {d} problem(s) with the C a build compiles and links, with its link, or with its modules (tests/wpt_runner/build_mode.zig checkCLibraries, checkLinkTimeOptimization, checkEngineHeaders, checkCraneModules, checkLateModules):\n{s}", .{ problems, report.written() });
     std.process.exit(1);
+}
+
+/// The import name of a module that `program` reaches and that is not in the
+/// graph Zig has read of it (`addProgram`), or null.
+fn lateModule(gpa: std.mem.Allocator, program: *std.Build.Module) ?[]const u8 {
+    var known: std.array_hash_map.Auto(*std.Build.Module, void) = .empty;
+    for (program.getGraph().modules) |module| known.put(gpa, module, {}) catch @panic("OOM");
+    for (known.keys()) |module| for (module.import_table.keys(), module.import_table.values()) |name, imported| {
+        if (!known.contains(imported)) return name;
+    };
+    return null;
 }
 
 /// Every Crane module, built for one platform (docs/platform-protocol.md 1.1).
@@ -8942,6 +8960,26 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
         .sanitize_c = config.modes.sanitize_c,
         .imports = imports,
     });
+    const options = b.addOptions();
+    options.addOption(bool, "debug_enabled", ctx.wpt_debug);
+    // Crane's version (build.zig.zon's): the report's run_info.browser_version.
+    options.addOption([]const u8, "crane_version", package_version);
+    // Which build this is (build_mode.zig RunnerBuild): what its banner
+    // names, what its journal records carry, and everything main.zig does
+    // differently in the bug-finding build.
+    options.addOption(bool, "production", which == .production);
+    // For the build banner: the root's mode is the runner's own builtin.mode.
+    options.addOption(std.builtin.OptimizeMode, "crane_modules_mode", config.modes.crane_modules);
+    options.addOption(std.builtin.OptimizeMode, "c_libraries_mode", config.modes.c_libraries);
+    // libc's malloc (the production run's, as the console's) or the leak-
+    // and double-free-detecting allocator (the bug-finding run's).
+    options.addOption(bool, "production_allocator", config.modes.allocator == .production);
+    // The build's identity, as crane.modes spells the release crane's
+    // (build_mode.zig `describe`), for the banner.
+    var described: [160]u8 = undefined;
+    options.addOption([]const u8, "modes", b.dupe(runner_build_mode.describe(&described, config.modes) catch @panic("modes")));
+    main_module.addOptions("wpt_options", options);
+
     // Optimized as a whole at its link where the release crane is
     // (build_mode.zig `linkTimeOptimization`): the production run, never the
     // bug-finding one.
@@ -8965,26 +9003,6 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     if (c_libraries.compilesFull()) exe.bundle_ubsan_rt = true;
     const install = b.addInstallArtifact(exe, .{ .dest_sub_path = which.binaryName() });
     b.getInstallStep().dependOn(&install.step);
-
-    const options = b.addOptions();
-    options.addOption(bool, "debug_enabled", ctx.wpt_debug);
-    // Crane's version (build.zig.zon's): the report's run_info.browser_version.
-    options.addOption([]const u8, "crane_version", package_version);
-    // Which build this is (build_mode.zig RunnerBuild): what its banner
-    // names, what its journal records carry, and everything main.zig does
-    // differently in the bug-finding build.
-    options.addOption(bool, "production", which == .production);
-    // For the build banner: the root's mode is the runner's own builtin.mode.
-    options.addOption(std.builtin.OptimizeMode, "crane_modules_mode", config.modes.crane_modules);
-    options.addOption(std.builtin.OptimizeMode, "c_libraries_mode", config.modes.c_libraries);
-    // libc's malloc (the production run's, as the console's) or the leak-
-    // and double-free-detecting allocator (the bug-finding run's).
-    options.addOption(bool, "production_allocator", config.modes.allocator == .production);
-    // The build's identity, as crane.modes spells the release crane's
-    // (build_mode.zig `describe`), for the banner.
-    var described: [160]u8 = undefined;
-    options.addOption([]const u8, "modes", b.dupe(runner_build_mode.describe(&described, config.modes) catch @panic("modes")));
-    main_module.addOptions("wpt_options", options);
 
     const check = addCompileCheck(b, b.fmt("{s}_check", .{which.binaryName()}), "tests/wpt_runner/main.zig", ctx.target, config.modes.root, imports, ctx.engine);
     check.root_module.addOptions("wpt_options", options);
@@ -9030,7 +9048,9 @@ const ProgramRequest = struct {
 /// the libraries, the engine adapter's C++, the Zig.
 ///
 /// Everywhere else it is one compile step. The caller adds what else the
-/// executable links or bundles.
+/// executable links or bundles, and nothing to the program's modules: they are
+/// read here, and Zig keeps the graph it reads first (`Module.getGraph`), so
+/// the build would never make what a later import needs (`lateModule`).
 fn addProgram(b: *std.Build, engine: *const engine_build.Engine, request: ProgramRequest) Program {
     const program = request.program;
     var link = request.link;
