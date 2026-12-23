@@ -23,7 +23,8 @@
 //! is in no document touches none (`elsewhere`): a page builds much of what it shows before it shows it.
 //!
 //! And what a form holds is below it, unless the form is marked (html.forms.held_elements). A walk of the whole document marks
-//! the forms that need it; `known` says that one did, and that no control came since that can name another form.
+//! the forms that need it, and lists what each of them holds elsewhere; `known` says that one did, and that nothing changed since
+//! that can give a control another form, or take away or move a form or a control of that list.
 //!
 //! The browsers keep each form's list and mark it at an owner's change: Blink HTMLFormElement::Associate and Disassociate
 //! (listed_elements_are_dirty_), with the names dropped for a change of an id, name, for, form or type attribute
@@ -34,6 +35,7 @@ const element_data = @import("element_data.zig");
 const attribute_names = @import("attribute_names.zig");
 const descendant_elements = @import("descendant_elements.zig");
 const ElementName = @import("element_name.zig").ElementName;
+const parser_form_owners = @import("parser_form_owners.zig");
 const NameId = attribute_names.NameId;
 const ValueId = @import("attribute_values.zig").ValueId;
 
@@ -48,7 +50,7 @@ pub const Watch = struct {
     ids: u32,
     /// A form that was asked is not in its document's own tree.
     elsewhere: bool,
-    /// Each form of the document's own tree that holds an element from outside it is marked.
+    /// It is known what each form of the document's own tree holds that is not below it.
     known: bool,
 };
 
@@ -57,7 +59,7 @@ pub const Effect = enum {
     none,
     /// A form may hold other elements, or one another name.
     moves,
-    /// And a control may be given a form it is not below.
+    /// And what a form holds that is not below it.
     names_form,
 };
 
@@ -85,13 +87,15 @@ noinline fn subtreeMatters(child: *const NodeBase, watch: Watch) Effect {
     // No element's data installed: a test's tree, which has no form.
     const reader = element_data.NodeReader.of(@import("runtime").BrowserScope.ofInstance(child.registeredInstance() orelse return .names_form)) orelse return .none;
     const root: *NodeBase = @constCast(child);
+    const given = if (watch.known) parser_form_owners.of(child) else null;
     var effect: Effect = .none;
     var at: ?*NodeBase = root;
     while (at) |element| : (at = descendant_elements.elementAfter(element, root)) {
         const data = reader.viewOf(element);
         if (watch.ids != 0 and isNamed(watch.ids, data.idValueId())) return .names_form;
         if (nameMatters(data.name)) {
-            if (watch.known and data.indexOfLocal("form") != null) return .names_form;
+            if (watch.known and (element.child_facts.holds_outside or data.indexOfLocal("form") != null)) return .names_form;
+            if (given) |associations| if (associations.formOf(element.instance()) != null) return .names_form;
         } else if (!(watch.elsewhere and element.is_shadow_host)) continue;
         if (!watch.known) return .moves;
         effect = .moves;

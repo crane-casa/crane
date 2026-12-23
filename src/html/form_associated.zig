@@ -39,6 +39,7 @@ const log = std.log.scoped(.forms);
 
 const Instance = runtime.Instance;
 const NodeBase = @import("dom").NodeBase;
+const parser_form_owners = @import("dom").parser_form_owners;
 const held_elements = @import("forms/held_elements.zig");
 pub const Held = held_elements.Held;
 pub const heldBy = held_elements.heldBy;
@@ -212,6 +213,10 @@ inline fn formAttribute(element: *const NodeBase) ?[]const u8 {
     return data.valueAt(data.indexOfLocal("form") orelse return null);
 }
 
+fn nodeOf(instance: *const Instance) *NodeBase {
+    return @import("dom").node_base.ofState(instance.state);
+}
+
 /// The nearest inclusive ancestor of `node` that is a form element.
 fn nearestFormInclusive(node: *Instance) ?*Instance {
     var current: ?*Instance = node;
@@ -246,7 +251,7 @@ pub fn parserAssociate(element: *Instance, form: *Instance, intended_parent: *In
     if (nearestFormInclusive(intended_parent) == form) return;
     const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
     // The form holds an element that is not below it.
-    @import("dom").node_base.ofState(form.state).child_facts.holds_outside = true;
+    nodeOf(form).child_facts.holds_outside = true;
     try @import("dom").document_internals.addParserFormAssociation(document, .{
         .control = element,
         .control_generation = runtime.SlabAllocator.generationOf(element),
@@ -262,47 +267,25 @@ pub fn parserAssociate(element: *Instance, form: *Instance, intended_parent: *In
 
 /// The form the parser associated `element` with, while that association
 /// stands: both still the instances it was made on, and in one tree (a
-/// removal that separates them drops it; this check is the net).
+/// removal that separates them ends it; this check is the net).
 fn parserFormOwner(element: *const NodeBase) ?*const NodeBase {
-    const document = element.documentBase() orelse return null;
-    // Nearly no document has one, and one that has says so (document_internals.addParserFormAssociation).
-    if (!document.documentBitsConst().form_owners_seen) return null;
-    const list = @import("dom").document_internals.parserFormAssociations(document.instance()) orelse return null;
-    if (list.items.len == 0) return null;
-    const control = element.instance();
-    for (list.items) |entry| {
-        if (entry.control != control) continue;
-        if (runtime.SlabAllocator.generationOf(entry.control) != entry.control_generation) continue;
-        if (runtime.SlabAllocator.generationOf(entry.form) != entry.form_generation) continue;
-        if (rootOf(control) != rootOf(entry.form)) continue;
-        return @import("dom").instance_bridge.getNodeBase(entry.form);
-    }
-    return null;
+    const associations = parser_form_owners.of(element) orelse return null;
+    const form = nodeOf(associations.formOf(element.instance()) orelse return null);
+    return if (parser_form_owners.topOf(form) == parser_form_owners.topOf(element)) form else null;
 }
 
 /// "Reset the form owner" for parser associations, after `node` was
-/// inserted, removed or moved: drop each association of `node`'s document
+/// inserted, removed or moved: end each association of `node`'s document
 /// whose control and form no longer share a tree (a removed control, HTML
 /// removing steps step 4; a removed form, Blink's and WebKit's - see the
-/// module comment), or whose instances are gone. Insertion keeps them: the
-/// parser inserted flag is set. Nothing to do, and one length check, when
-/// the document has none.
+/// module comment). Insertion keeps them: the parser inserted flag is set.
+/// Nothing to do, and one length check, when the document has none.
 pub fn parserAssociationsAfterMutation(node: *Instance, new_parent: ?*Instance) void {
     if (new_parent != null) return;
-    const document = (interfaces.Node.get_ownerDocument(node) catch null) orelse return;
-    const list = @import("dom").document_internals.parserFormAssociations(document) orelse return;
-    if (list.items.len == 0) return;
-    var index: usize = 0;
-    while (index < list.items.len) {
-        const entry = list.items[index];
-        const live = runtime.SlabAllocator.generationOf(entry.control) == entry.control_generation and
-            runtime.SlabAllocator.generationOf(entry.form) == entry.form_generation;
-        if (live and rootOf(entry.control) == rootOf(entry.form)) {
-            index += 1;
-            continue;
-        }
-        _ = list.swapRemove(index);
-    }
+    const root = nodeOf(node);
+    if (root.node_type != NodeBase.ELEMENT_NODE) return;
+    const associations = parser_form_owners.of(root) orelse return;
+    associations.part(root);
 }
 
 /// "When a listed form-associated element's form attribute is set, changed,
@@ -313,12 +296,8 @@ pub fn parserAssociationAttributeChanged(element: *Instance, local_name: []const
     // HTML's reset trigger applies only to listed form-associated elements;
     // an img's otherwise inert form attribute must preserve its parser owner.
     if (!isListed(element)) return;
-    const document = (interfaces.Node.get_ownerDocument(element) catch null) orelse return;
-    const list = @import("dom").document_internals.parserFormAssociations(document) orelse return;
-    var index: usize = 0;
-    while (index < list.items.len) {
-        if (list.items[index].control == element) _ = list.swapRemove(index) else index += 1;
-    }
+    const associations = parser_form_owners.of(nodeOf(element)) orelse return;
+    associations.end(element);
 }
 
 // ============================================================================

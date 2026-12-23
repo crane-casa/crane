@@ -523,20 +523,12 @@ pub fn hasDefaultView(instance: *runtime.Instance) bool {
 
 /// A listed or form-associated element the HTML parser associated with the
 /// form element pointer's form ("create an element for a token" step 15)
-/// where the tree alone would not: the two instances and their slab
-/// generations when the association was made. A document keeps a list of
-/// them (html/form_associated.zig owns their rules); empty for nearly every
-/// document.
-pub const ParserFormAssociation = struct {
-    control: *runtime.Instance,
-    control_generation: u64,
-    form: *runtime.Instance,
-    form_generation: u64,
-};
+/// where the tree alone would not.
+pub const ParserFormAssociation = @import("parser_form_owners.zig").Association;
 
 /// `document`'s parser form associations, for reading and removing in place,
 /// or null when it has none (it never recorded one: they are rare data).
-pub fn parserFormAssociations(instance: *runtime.Instance) ?*std.ArrayListUnmanaged(ParserFormAssociation) {
+pub fn parserFormAssociations(instance: *runtime.Instance) ?*@import("parser_form_owners.zig").Associations {
     const internal = getInternal(instance) orelse return null;
     const rare = internal.rareData() orelse return null;
     return &rare.parser_form_associations;
@@ -546,9 +538,30 @@ pub fn parserFormAssociations(instance: *runtime.Instance) ?*std.ArrayListUnmana
 pub fn addParserFormAssociation(instance: *runtime.Instance, association: ParserFormAssociation) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     const rare = try internal.ensureRareData(instance);
-    try rare.parser_form_associations.append(internal.allocator, association);
+    try rare.parser_form_associations.add(internal.allocator, association);
     // From now on a mutation looks for an association it parts (lane ins653 D17; never cleared).
     documentBits(instance).form_owners_seen = true;
+}
+
+/// An element that a form owns and that is not below it; or the form itself, for its place among them.
+pub const HeldElsewhere = struct { form: *@import("node_base.zig").NodeBase, node: *@import("node_base.zig").NodeBase };
+
+/// What each form of `document`'s own tree holds that is not below it: by the form, and in tree order, the form among them
+/// (html.forms.held_elements makes it). It stands while the document's forms are known (dom.refcount.formsKnown), and is not to be
+/// read after: an element of it may be gone.
+pub fn heldElsewhere(instance: *runtime.Instance) []const HeldElsewhere {
+    const internal = getInternal(instance) orelse return &.{};
+    const rare = internal.rareData() orelse return &.{};
+    return rare.held_elsewhere.items;
+}
+
+/// Keeps `held` as that list: a copy.
+pub fn keepHeldElsewhere(instance: *runtime.Instance, held: []const HeldElsewhere) !void {
+    const internal = getInternal(instance) orelse return error.InvalidStateError;
+    // Nearly every document has none, and needs no rare data to say so.
+    const rare = if (held.len == 0) internal.rareData() orelse return else try internal.ensureRareData(instance);
+    rare.held_elsewhere.clearRetainingCapacity();
+    try rare.held_elsewhere.appendSlice(internal.allocator, held);
 }
 
 /// Set the document's stored "allow declarative shadow roots".
