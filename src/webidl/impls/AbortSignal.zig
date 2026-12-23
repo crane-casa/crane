@@ -16,6 +16,7 @@ const webidl = @import("webidl");
 const engine = @import("engine");
 const invariant = @import("invariant");
 const AbortSignal = interfaces.AbortSignal;
+const infra = @import("infra");
 
 pub const State = AbortSignal.State;
 
@@ -68,10 +69,11 @@ pub const InternalState = struct {
     /// DOM § 3.3 "abort algorithms": run, in order, when the signal is aborted.
     abort_algorithms: abort_algorithms.List = .{},
 
-    /// "dependent", "source signals" and "dependent signals" (DOM § 3.3).
+    /// "dependent", "source signals" and "dependent signals" (DOM § 3.3):
+    /// most often one of either, which is here.
     dependent: bool = false,
-    source_signals: std.ArrayListUnmanaged(SignalRef) = .empty,
-    dependent_signals: std.ArrayListUnmanaged(SignalRef) = .empty,
+    source_signals: infra.FirstInPlaceList(SignalRef) = .{},
+    dependent_signals: infra.FirstInPlaceList(SignalRef) = .{},
     /// A hold of the signal's own wrapper, for its source signals to trace,
     /// while it is a dependent one that has something to do when it is aborted
     /// (`keepBySources`).
@@ -102,7 +104,7 @@ pub const InternalState = struct {
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const internal = getInternal(instance) orelse return;
         internal.reason.trace(tracer);
-        for (internal.dependent_signals.items) |ref| {
+        for (internal.dependent_signals.items()) |ref| {
             const dependent = getInternal(ref.get() orelse continue) orelse continue;
             if (dependent.kept) |hold| hold.trace(tracer);
         }
@@ -178,7 +180,7 @@ fn removeListedAlgorithm(instance: *runtime.Instance, ctx: *anyopaque) bool {
 /// no source of it is left (core/dom/abort_signal_registry.h).
 fn keepBySources(signal: *runtime.Instance, internal: *InternalState) void {
     if (!internal.dependent) return;
-    const wanted = !internal.aborted and internal.source_signals.items.len > 0 and
+    const wanted = !internal.aborted and internal.source_signals.len > 0 and
         (internal.abort_algorithms.count() > 0 or isHeard(signal));
     if (wanted == (internal.kept != null)) return;
     if (internal.kept) |hold| {
@@ -543,7 +545,7 @@ fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue) void {
     if (internal.aborted) return;
     // Nobody waits for it: no step below runs script, or does anything that
     // script can tell.
-    if (internal.dependent_signals.items.len == 0 and internal.abort_algorithms.count() == 0 and !isHeard(signal)) return setReason(signal, internal, reason);
+    if (internal.dependent_signals.len == 0 and internal.abort_algorithms.count() == 0 and !isHeard(signal)) return setReason(signal, internal, reason);
     // Held to the end of the steps, which run script: it may let go of the
     // signal, and an aborted one is kept by nothing else.
     const held = runtime.ObjectHold.take(signal) catch null;
@@ -560,7 +562,7 @@ fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue) void {
     // Step 4: For each dependentSignal of signal's dependent signals: if it
     // is not aborted, set its abort reason to signal's abort reason and
     // append it.
-    for (internal.dependent_signals.items) |ref| {
+    for (internal.dependent_signals.items()) |ref| {
         const dependent = ref.get() orelse continue;
         const dependent_internal = getInternal(dependent) orelse continue;
         if (dependent_internal.aborted) continue;
@@ -655,7 +657,7 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
             // Step 4.2: Otherwise, for each sourceSignal of signal's source
             // signals, do the same with sourceSignal. (A source is never
             // aborted - it would have aborted signal - nor dependent.)
-            for (internal.source_signals.items) |ref| {
+            for (internal.source_signals.items()) |ref| {
                 const source = ref.get() orelse continue;
                 const source_internal = getInternal(source) orelse continue;
                 try link(allocator, result_internal, result, source_internal, source);
@@ -663,7 +665,7 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
         }
     }
     // (What keeps it asks what listens to it: `keepBySources`.)
-    if (result_internal.source_signals.items.len > 0) try event_listener_changes.watch(result);
+    if (result_internal.source_signals.len > 0) try event_listener_changes.watch(result);
     // Step 5: Return resultSignal.
     return result;
 }
@@ -671,7 +673,7 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
 /// Append `source` to `result`'s source signals and `result` to `source`'s
 /// dependent signals - sets, so each at most once.
 fn link(allocator: std.mem.Allocator, result_internal: *InternalState, result: *runtime.Instance, source_internal: *InternalState, source: *runtime.Instance) !void {
-    for (result_internal.source_signals.items) |ref| {
+    for (result_internal.source_signals.items()) |ref| {
         if (ref.get() == source) return;
     }
     try result_internal.source_signals.append(allocator, SignalRef.of(source));
@@ -684,15 +686,17 @@ fn link(allocator: std.mem.Allocator, result_internal: *InternalState, result: *
 /// than half of it stays.
 fn appendDependent(source: *InternalState, dependent: SignalRef) !void {
     const list = &source.dependent_signals;
-    if (list.items.len == list.capacity) {
-        var live: usize = 0;
-        for (list.items) |ref| {
+    const capacity = @max(list.block_capacity, 1);
+    if (list.len == capacity) {
+        const items = list.items();
+        var live: u32 = 0;
+        for (items) |ref| {
             if (ref.get() == null) continue;
-            list.items[live] = ref;
+            items[live] = ref;
             live += 1;
         }
-        list.shrinkRetainingCapacity(live);
-        try list.ensureTotalCapacity(source.allocator, @max(4, live * 2));
+        list.len = live;
+        if (live * 2 > capacity) try list.ensureUnusedCapacity(source.allocator, live);
     }
     list.appendAssumeCapacity(dependent);
 }
