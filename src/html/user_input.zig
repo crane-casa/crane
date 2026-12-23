@@ -1969,16 +1969,12 @@ fn keyDownSteps(keyboard: *Keyboard, document: *Instance, key: Key, modifiers: M
 fn implicitSubmission(target: *Instance, modifiers: Modifiers) bool {
     if (!blocksImplicitSubmission(target)) return false;
     const form = form_associated.formOwner(target) orelse return false;
-    const root = treeRootOf(form);
     var default_button: ?*Instance = null;
     var blocking_fields: usize = 0;
-    var node: ?*Instance = root;
-    while (node) |n| : (node = form_associated.nextInTree(n, root, false)) {
-        if (!form_associated.isElement(n)) continue;
-        if (default_button == null and form_associated.isSubmitButton(n)) {
-            if (form_associated.formOwner(n) == form) default_button = n;
-        }
-        if (blocksImplicitSubmission(n) and form_associated.formOwner(n) == form) blocking_fields += 1;
+    var held = form_associated.heldBy(form);
+    while (held.next()) |control| {
+        if (default_button == null and form_associated.isSubmitButton(control)) default_button = control;
+        if (blocksImplicitSubmission(control)) blocking_fields += 1;
     }
     if (default_button) |button| {
         if (!form_associated.isDisabled(button)) fireSyntheticClick(button, modifiers);
@@ -2002,13 +1998,6 @@ fn blocksImplicitSubmission(element: *Instance) bool {
         if (std.mem.eql(u8, t, name)) return true;
     }
     return false;
-}
-
-/// The root of `node`'s tree (its shadow root, document or detached subtree).
-fn treeRootOf(node: *Instance) *Instance {
-    var current = node;
-    while (form_associated.parentOf(current)) |parent| current = parent;
-    return current;
 }
 
 /// Release `key`: keyup, then Space's keyboard activation.

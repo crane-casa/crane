@@ -6541,12 +6541,10 @@ pub fn call_createNodeIterator(instance: *runtime.Instance, root: *runtime.Insta
     const iterator = try interfaces.NodeIterator.init(internal.allocator, instance.ctx);
     errdefer interfaces.NodeIterator.deinit(iterator);
 
-    // Steps 2-6: the iterator's own state, set through dom.traversal.
+    // Steps 2-6: the iterator's own state, set through dom.traversal, and its
+    // place among the document's iterators.
     const what_to_show: u32 = if (whatToShow.was_passed) whatToShow.value else 0xFFFFFFFF;
     try traversal.setUpNodeIterator(iterator, root, what_to_show, filter_value, root_document);
-
-    // Register in the same document recorded for generation-safe teardown.
-    try @import("dom").document_internals.registerNodeIterator(root_document, iterator);
 
     // Step 7: Return iterator
     return iterator;
