@@ -22,13 +22,18 @@ pub const Place = struct {
     /// `routes` are the site's; with `frame`, one of them is /framed.html, a page
     /// with one iframe.
     pub fn start(routes: []const http.Route, frame: bool) !Place {
+        return startWith(routes, frame, .{});
+    }
+
+    /// `start`, in a Browser that is `config`'s but for its proxy.
+    pub fn startWith(routes: []const http.Route, frame: bool, config: browser_mod.BrowserConfig) !Place {
         const server = try http.Server.start(testing.allocator, routes);
         errdefer server.stop();
         var proxy_buf: [64]u8 = undefined;
-        const browser = try Browser.init(testing.allocator, .{
-            .snapshot_path = "",
-            .proxy = .{ .manual = .{ .http = try server.proxyUrl(&proxy_buf), .no_proxy = "" } },
-        });
+        var own = config;
+        own.snapshot_path = "";
+        own.proxy = .{ .manual = .{ .http = try server.proxyUrl(&proxy_buf), .no_proxy = "" } };
+        const browser = try Browser.init(testing.allocator, own);
         errdefer browser.deinit();
         const self: Place = .{ .server = server, .browser = browser, .window = if (frame) "frames[0]" else "window" };
         if (frame) {
