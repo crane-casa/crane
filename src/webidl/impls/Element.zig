@@ -2740,30 +2740,24 @@ pub fn call_getClientRects(instance: *runtime.Instance) anyerror!*runtime.Instan
     _ = getInternal(instance) orelse return error.InvalidStateError;
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
-    const allocator = instance.ctx.allocator;
-    const rects = try clientRectsOf(instance, allocator);
-    defer allocator.free(rects);
+    // Nearly every element has a rect or two.
+    var room: [4]dom.client_rects.Rect = undefined;
+    var few: std.heap.BufferFirstAllocator = .init(std.mem.asBytes(&room), instance.ctx.allocator);
+    const rects = try clientRectsOf(instance, few.allocator());
+    defer few.allocator().free(rects);
     // Step 1: no associated box.
     if (rects.len == 0) return interfaces.DOMRectList.init(runtime.allocatorOf(instance), instance.ctx) catch return error.OutOfMemory;
     // Steps 2-3: a DOMRect per rect the renderer gave, in content order,
-    // the list keeping each (dom.rect_lists: traced entries, GitHub #309).
+    // which the list makes when it is asked for (dom.rect_lists).
     if (@import("platform").capabilities.layout == .unsupported) {
         invariant.fail(@src(), "an element has client rects only with a renderer");
     } else {
         const list = interfaces.DOMRectList.init(runtime.allocatorOf(instance), instance.ctx) catch return error.OutOfMemory;
-        for (rects) |r| {
-            const rect = interfaces.DOMRect.call_constructor(
-                instance.ctx,
-                webidl.Opt(f64).passed(r.x),
-                webidl.Opt(f64).passed(r.y),
-                webidl.Opt(f64).passed(r.width),
-                webidl.Opt(f64).passed(r.height),
-            ) catch return error.OutOfMemory;
-            dom.rect_lists.append(list, rect) catch |err| return switch (err) {
-                error.OutOfMemory => error.OutOfMemory,
-                else => error.InvalidStateError,
-            };
-        }
+        errdefer runtime.gc.releaseOwned(list);
+        dom.rect_lists.fill(list, rects) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.InvalidStateError,
+        };
         return list;
     }
 }
@@ -4237,9 +4231,10 @@ pub fn call_getBoundingClientRect(instance: *runtime.Instance) anyerror!*runtime
     // CSSOM View: update style first, as browsers do (dom.style.engine.updateStyleForRead).
     dom.style.engine.updateStyleForRead(instance);
     // Step 1: the list's rects, the DOMRectList object itself never made.
-    const allocator = instance.ctx.allocator;
-    const list = try clientRectsOf(instance, allocator);
-    defer allocator.free(list);
+    var room: [4]dom.client_rects.Rect = undefined;
+    var few: std.heap.BufferFirstAllocator = .init(std.mem.asBytes(&room), instance.ctx.allocator);
+    const list = try clientRectsOf(instance, few.allocator());
+    defer few.allocator().free(list);
     // Steps 2-4.
     const rect = dom.client_rects.boundingRect(list);
     return interfaces.DOMRect.call_constructor(
