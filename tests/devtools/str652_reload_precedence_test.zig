@@ -137,7 +137,7 @@ test "the user's reload ends the navigation that a page has on its way, and the 
         \\frameStartedLoading F1
         \\frameNavigated Navigation F1 L3 /a
         \\frameStoppedLoading F1
-    , .{ .methods = &.{ "frame", "loadingFailed" } });
+    , .{ .methods = &.{ "frame", "loadingFailed Document" } });
 }
 
 test "a reload past the cache is one, though it ends a navigation that was on its way" {

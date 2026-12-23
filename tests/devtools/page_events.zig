@@ -328,7 +328,9 @@ pub const Fixture = struct {
     }
 
     pub const Only = struct {
-        /// These events, or every one.
+        /// The events whose lines begin with one of these, or every one. A page's
+        /// icon that is still loading when the page is left ends as
+        /// `loadingFailed Other`, or not: name `loadingFailed Document`.
         methods: []const []const u8 = &.{},
         /// The session, or the fixture's.
         session: ?[]const u8 = null,

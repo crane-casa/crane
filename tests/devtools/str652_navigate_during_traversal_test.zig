@@ -76,7 +76,7 @@ test "an address that is given while Back waits for its page: the Back is told a
         \\frameStartedLoading F1
         \\frameNavigated Navigation F1 L4 /c
         \\frameStoppedLoading F1
-    , .{ .methods = &.{ "frame", "loadingFailed" } });
+    , .{ .methods = &.{ "frame", "loadingFailed Document" } });
     try testing.expectEqualStrings("/a a, /b b, */c c", try f.history());
     // The Back's page comes late, and changes nothing.
     f.site.letGo();
@@ -211,7 +211,7 @@ test "a mouse press on a link, and on a button that reloads, while Back waits fo
             _ = try f.rec.result(try send(&f, "Input.dispatchMouseEvent", "{{\"type\":\"{s}\",\"x\":{s},\"button\":\"left\",\"clickCount\":1}}", .{ kind, at }));
         }
         try f.settle();
-        try f.expectHeard(hears, .{ .methods = &.{ "frameStarted", "frameNavigated", "frameStopped", "loadingFailed" } });
+        try f.expectHeard(hears, .{ .methods = &.{ "frameStarted", "frameNavigated", "frameStopped", "loadingFailed Document" } });
         try testing.expectEqualStrings(history, try f.history());
         f.site.letGo();
         try f.settle();

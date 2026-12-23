@@ -50,7 +50,7 @@ fn asked(f: *Fixture) ![]const u8 {
     return std.mem.trimEnd(u8, all, " ");
 }
 
-const loading: Fixture.Only = .{ .methods = &.{ "frameStarted", "frameNavigated", "frameStopped", "loadingFailed" } };
+const loading: Fixture.Only = .{ .methods = &.{ "frameStarted", "frameNavigated", "frameStopped", "loadingFailed Document" } };
 
 const Case = struct {
     /// What is on its way, and its page's path, whose answer waits.
