@@ -4,8 +4,9 @@
 //! freed it at its end - about 1,400 instructions of the 13,500 a call costs.
 //! Blink's CSSComputedStyleDeclaration is one object, its element and pseudo
 //! id in it (core/css/css_computed_style_declaration.h). A pseudo-element's
-//! name, and the custom-property names a `length` or `item` listed, are the
-//! rare part: one block, made when first needed.
+//! name is the rare part: one block, made when first needed. (Script's own
+//! getComputedStyle of an element makes no declaration at all: engines/v8
+//! held_objects.zig, tests/html/bst598_held_style_test.zig.)
 const std = @import("std");
 const testing = std.testing;
 const runtime = @import("runtime");

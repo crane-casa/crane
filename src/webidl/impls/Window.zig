@@ -4948,6 +4948,17 @@ pub fn call_getComputedStyle(instance: *runtime.Instance, elt: *runtime.Instance
     return interfaces.CSSStyleProperties.initWith(instance.ctx.allocator, instance.ctx, .{ .computed_for = target });
 }
 
+/// getComputedStyle as the binding runs it (codegen's held_results.zig): an
+/// object of an element and no pseudo-element keeps nothing else, so it is
+/// the element's (CSSStyleDeclaration's `held_` functions). One of a
+/// pseudo-element, or of no object (step 3), keeps that too.
+pub fn held_call_getComputedStyle(instance: *runtime.Instance, elt: *runtime.Instance, pseudoElt: webidl.Opt(?typedefs.CSSOMString)) anyerror!runtime.HeldResult {
+    // Step 3's condition.
+    if (pseudoElt.wasPassed()) if (pseudoElt.getValue()) |given| if (std.mem.startsWith(u8, given.asSlice(), ":"))
+        return .{ .instance = try interfaces.Window.call_getComputedStyle(instance, elt, pseudoElt) };
+    return .{ .of = elt };
+}
+
 /// The pseudo-element `text` names when it parses as a
 /// <pseudo-element-selector> - lowercase, no colons, into `buffer` - or
 /// null (and for ::slotted() and ::part(), which getComputedStyle does not

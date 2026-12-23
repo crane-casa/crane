@@ -15,8 +15,10 @@
 //! which ComputedStyle::GetVariableNames builds once per style and keeps in
 //! the style's cached data (core/css/css_computed_style_declaration.cc
 //! length()/item(); core/style/computed_style.cc GetVariableNames, at
-//! chromium bd2f10e719cc). Crane keeps the list in the declaration object,
-//! keyed by the custom-property data it was built from.
+//! chromium bd2f10e719cc). Crane keeps one list a document, the last style's
+//! that was asked, keyed by the custom-property data it was built from
+//! (dom.style.custom_names; it was the declaration object's own until that
+//! object lost its instance, GitHub #598).
 //!
 //! The cost tests count the bytes the Browser's general memory hands out
 //! while a whole computed style is enumerated - work, not wall time - at
@@ -30,10 +32,8 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
 const css = dom.style.css;
-const interfaces = @import("interfaces");
 const browser_mod = @import("browser");
 const helpers = @import("edges_node_holders_helpers.zig");
-const loop_settle = @import("loop_settle.zig");
 
 /// Counts what the Browser's general memory allocates, forwarding
 /// everything to `child`. Atomic: the Browser allocates on more than one
@@ -413,48 +413,60 @@ fn giveOwnRecord(page: Page, i: usize) !void {
     try page.run(try std.fmt.bufPrint(&buffer, "t.setAttribute('style', '--own: {d}'); if (cs.getPropertyValue('--own') !== '{d}') throw new Error('--own');", .{ i, i }));
 }
 
-fn keptDeclarationHoldsOneSetOfReferences() !void {
-    const page = try openKeptDeclaration(testing.allocator);
-    defer page.close();
+/// `length` of the declaration, whose read asks for the names.
+fn declaredLength(page: Page) !u32 {
+    const text = try page.evaluate("String(cs.length)");
+    defer testing.allocator.free(text);
+    return std.fmt.parseInt(u32, text, 10);
+}
+
+fn theDocumentHoldsOneSetOfReferences() !void {
     var kept: std.ArrayList(*CustomProperties) = .empty;
     defer {
         for (kept.items) |record| record.release();
         kept.deinit(testing.allocator);
     }
-    const element = try page.instance("t");
-    const declaration = try page.instance("cs");
-    const expected_length: u32 = css.properties.Longhand.count + 101;
-    // #t sets no custom property: it shares the root's record, on which the
-    // first read took one reference.
-    var previous = try recordOf(element);
-    try kept.append(testing.allocator, previous);
-    for (0..40) |i| {
-        try giveOwnRecord(page, i);
-        const current = try recordOf(element);
-        try kept.append(testing.allocator, current);
-        try testing.expect(current != previous);
-        const previous_before = previous.refs;
-        const current_before = current.refs;
-        // Only the declaration's read runs between the counts: it gives
-        // back its one reference on the record it held and takes one on
-        // the new one.
-        try testing.expectEqual(expected_length, try interfaces.CSSStyleDeclaration.get_length(declaration));
-        try testing.expectEqual(previous_before - 1, previous.refs);
-        try testing.expectEqual(current_before + 1, current.refs);
-        // Reads of the same style take nothing more.
-        try testing.expectEqual(expected_length, try interfaces.CSSStyleDeclaration.get_length(declaration));
-        try testing.expectEqual(current_before + 1, current.refs);
-        previous = current;
+    {
+        const page = try openKeptDeclaration(testing.allocator);
+        defer page.close();
+        const element = try page.instance("t");
+        const expected_length: u32 = css.properties.Longhand.count + 101;
+        // #t sets no custom property: it shares the root's record, on which
+        // the first read took one reference.
+        var previous = try recordOf(element);
+        try kept.append(testing.allocator, previous);
+        for (0..40) |i| {
+            try giveOwnRecord(page, i);
+            const current = try recordOf(element);
+            try kept.append(testing.allocator, current);
+            try testing.expect(current != previous);
+            const previous_before = previous.refs;
+            const current_before = current.refs;
+            // Only the declaration's read runs between the counts: the
+            // document's list gives back its one reference on the record it
+            // held and takes one on the new one.
+            try testing.expectEqual(expected_length, try declaredLength(page));
+            try testing.expectEqual(previous_before - 1, previous.refs);
+            try testing.expectEqual(current_before + 1, current.refs);
+            // Reads of the same style take nothing more, whichever object
+            // asks.
+            try testing.expectEqual(expected_length, try declaredLength(page));
+            try page.run("if (getComputedStyle(t).length !== cs.length) throw new Error('length');");
+            try testing.expectEqual(current_before + 1, current.refs);
+            previous = current;
+        }
     }
-    // Collected, the declaration gives back the last one.
-    const last_before = previous.refs;
-    try page.run("delete globalThis.cs; TestUtils.gc(); TestUtils.gc();");
-    try loop_settle.settle(page.browser);
-    try testing.expectEqual(last_before - 1, previous.refs);
+    // The document gone, only the test's own references are left: on each
+    // record one, once the later ones, whose parent it may be, are given back.
+    while (kept.last()) |record| {
+        try testing.expectEqual(@as(@TypeOf(record.refs), 1), record.refs);
+        _ = kept.pop();
+        record.release();
+    }
 }
 
-test "a kept computed style holds one reference on the custom-property record it listed, moves it when the record changes, and gives it back when collected" {
-    try helpers.onFreshThread(keptDeclarationHoldsOneSetOfReferences);
+test "a document holds one reference on the custom-property record a computed style listed last, moves it when another is listed, and gives it back at its end" {
+    try helpers.onFreshThread(theDocumentHoldsOneSetOfReferences);
 }
 
 fn eachAllocationFailureKeepsTheReferences() !void {
@@ -467,8 +479,7 @@ fn eachAllocationFailureKeepsTheReferences() !void {
         kept.deinit(testing.allocator);
     }
     const element = try page.instance("t");
-    const declaration = try page.instance("cs");
-    const expected_length: u32 = css.properties.Longhand.count + 101;
+    const expected_length: u32 = 101;
     var previous = try recordOf(element);
     try kept.append(testing.allocator, previous);
     var index: usize = 0;
@@ -480,34 +491,38 @@ fn eachAllocationFailureKeepsTheReferences() !void {
         try kept.append(testing.allocator, current);
         const previous_before = previous.refs;
         const current_before = current.refs;
-        // The read that builds the list again, its allocation `index`
-        // failing.
-        fail.arm(index);
-        const got = interfaces.CSSStyleDeclaration.get_length(declaration);
+        // The call that builds the list again, its allocation `index`
+        // failing. (Its style was resolved by `giveOwnRecord`.)
+        const got = got: {
+            const held = (try dom.style.computedStyle(element, null)) orelse return error.NoComputedStyle;
+            defer held.release();
+            fail.arm(index);
+            break :got dom.style.customNames(element, held.style);
+        };
         const induced = fail.disarm();
-        if (got) |length| {
-            try testing.expectEqual(expected_length, length);
+        if (got) |names| {
+            try testing.expectEqual(expected_length, @as(u32, @intCast(names.len)));
             if (!induced) {
                 try testing.expectEqual(previous_before - 1, previous.refs);
                 try testing.expectEqual(current_before + 1, current.refs);
-                // Every allocation the read makes has failed once.
+                // Every allocation the call makes has failed once.
                 break;
             }
         } else |err| {
             try testing.expectEqual(error.OutOfMemory, err);
             try testing.expect(induced);
             failures += 1;
-            // The declaration still holds what it held, and nothing new.
+            // The document still holds what it held, and nothing new.
             try testing.expectEqual(previous_before, previous.refs);
             try testing.expectEqual(current_before, current.refs);
         }
         // The next read is right, and holds the new record alone.
-        try testing.expectEqual(expected_length, try interfaces.CSSStyleDeclaration.get_length(declaration));
+        try testing.expectEqual(css.properties.Longhand.count + expected_length, try declaredLength(page));
         try testing.expectEqual(previous_before - 1, previous.refs);
         try testing.expectEqual(current_before + 1, current.refs);
         previous = current;
     }
-    // The list build allocates: some index failed the read.
+    // The list build allocates: some index failed the call.
     try testing.expect(failures != 0);
     try page.expectString(custom_tail, "--own " ++ comptime customNamesText(100));
 }
