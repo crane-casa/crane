@@ -1991,6 +1991,8 @@ test "a line whose first word has no room beside a float begins below it, in a b
         .{ .what = "an indent", .indent = 50, .height = 35, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .span("XXXX", &.{xywh(50, 20, 40, 10)}) } },
         .{ .what = "an inline box's padding", .height = 35, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .{ .name = "span", .style = padded, .content = "XXX", .rects = &.{xywh(0, 20, 90, 10)} } } },
         .{ .what = "a word of two boxes", .height = 35, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .span("XXXXX", &.{xywh(0, 20, 50, 10)}), .span("XXXXX", &.{xywh(50, 20, 50, 10)}) } },
+        .{ .what = "a word with a float in it, which stays beside it", .height = 20, .scroll_width = 200, .parts = &.{ .span(twelve, &.{xywh(30, 5, 120, 10)}), floatAt(.left, 30, &.{xywh(0, 0, 30, 15)}), .span("XXXXX", &.{xywh(150, 5, 50, 10)}) } },
+        .{ .what = "the same after another word", .height = 40, .scroll_width = 200, .parts = &.{ .span("XXX XXXXXXXXXXXX", &.{ xywh(0, 5, 30, 10), xywh(30, 25, 120, 10) }), floatAt(.left, 30, &.{xywh(0, 20, 30, 15)}), .span("XXXXX", &.{xywh(150, 25, 50, 10)}) } },
         .{ .what = "a block that does not wrap", .wrap = .nowrap, .height = 20, .scroll_width = 220, .parts = &.{ floatAt(.left, 100, &.{xywh(0, 0, 100, 15)}), .span(twelve, &.{xywh(100, 5, 120, 10)}) } },
     });
 }
