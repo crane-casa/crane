@@ -6582,7 +6582,8 @@ fn settleLeftDocument(integration: *IFrameIntegration, record: *Navigation) ?u64
     if (record.traversal_entry != 0 and record.traversal_entry == record.traversal_from) return null;
     const bc = integration.browsing_context orelse return null;
     const history = bc.getTop().joint_history orelse return null;
-    const settled = history.settlePending(bc.id) orelse return null;
+    const next = if (record.listed) |listed| listed.entry else record.traversal_entry;
+    const settled = history.settlePending(bc.id, next) orelse return null;
     const own = history.entryById(settled.own orelse return settled.shown) orelse return settled.shown;
     if (record.traversal_entry != 0) {
         record.traversal_from = own.id;
@@ -10221,7 +10222,7 @@ fn storeKeptPage(integration: *IFrameIntegration, kept_in: KeptDocument, realm: 
             if (h.entryAt(frame_bc.id, h.current_step)) |left| frame.latest_entry_id = left.id;
             // What the frame wrote as its page was left, as the page's own
             // (`restoreFromBfcache`).
-            if (h.settlePending(frame_bc.id)) |settled| frame.latest_entry_id = settled.shown;
+            if (h.settlePending(frame_bc.id, 0)) |settled| frame.latest_entry_id = settled.shown;
         }
     }
     const page: dom_module.bfcache.KeptPage = .{
@@ -10677,7 +10678,7 @@ fn restoreFromBfcache(integration: *IFrameIntegration, bc: *html_core.BrowsingCo
     // (JointHistory.settlePending), and the restored page's view of the history is
     // the traversable's again (JointHistory.holdView), before it hears its
     // pageshow.
-    const settled = history.settlePending(bc.id);
+    const settled = history.settlePending(bc.id, entry_id);
     history.releaseView(bc.id);
     // "Apply the history step" step 14 waits for this navigable no longer: what
     // the page asks for from its popstate and its pageshow, it asks for as the page

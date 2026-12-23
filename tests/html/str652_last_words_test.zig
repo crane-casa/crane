@@ -177,7 +177,8 @@ test "a reload and location.replace() lose it, as in the browsers" {
     try place.expect("history.state + ' ' + history.length", "null 2");
     try place.run("(addEventListener('pagehide', () => history.replaceState('kept', '')), location.replace('/c'), '')");
     try place.until("document.title === 'c' && document.readyState === 'complete'");
-    try place.expect("history.state + ' ' + history.length", "null 2");
+    // The entry is the next page's by then, and stays it.
+    try place.expect("[location.pathname, navigation.currentEntry.url.slice(location.origin.length), history.state, history.length].join(' ')", "/c /c  2");
     try traverse(place, -1);
     try place.until("document.title === 'a'");
 }
