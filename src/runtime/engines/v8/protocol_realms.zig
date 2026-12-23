@@ -1542,7 +1542,7 @@ pub fn entryRealm() ?Context {
 /// ("prepare to run a callback" pushes one).
 pub fn incumbentRealm() ?Context {
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return null;
-    return realmOfOwnedContext(ffi.v8_Isolate_GetIncumbentContext(isolate));
+    return context_manager.incumbentRealm(isolate);
 }
 
 /// ECMAScript GetFunctionRealm(`value`): its [[Realm]], through bound

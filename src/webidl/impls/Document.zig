@@ -1663,9 +1663,10 @@ fn headElementOf(document: *runtime.Instance) ?*runtime.Instance {
 /// for it in the same way when one comes or goes.
 fn titleElementOf(document: *runtime.Instance) ?*runtime.Instance {
     const root = nodeOf(document) orelse return null;
+    const reader = readerOf(root) orelse return null;
     var at = root.firstChild();
     while (at) |node| {
-        if (isHtmlElement(node, "title")) return node.registeredInstance();
+        if (isHtmlElement(reader, node, "title")) return node.registeredInstance();
         at = node.firstChild() orelse after: {
             var up: *const NodeBase = node;
             while (up.next_sibling == null) {
@@ -1762,14 +1763,23 @@ fn instanceOf(node: ?*const NodeBase) ?*runtime.Instance {
     return (node orelse return null).registeredInstance();
 }
 
+const NodeReader = @import("dom").element_data.NodeReader;
+
+/// The reader of the elements of `document`, found once for the two or three
+/// a member asks: their names alone, a load each.
+inline fn readerOf(document: *const NodeBase) ?NodeReader {
+    return .of(runtime.BrowserScope.ofInstance(document.instance()));
+}
+
 /// Whether `node` is an HTML element named `local_name`, a name of
 /// html_core's tag table: a table name with no prefix has ONE record, so the
 /// record's address answers for nearly every element there is. Only an
 /// element with a prefix has another record of the same name.
-inline fn isHtmlElement(node: *const NodeBase, comptime local_name: []const u8) bool {
-    const element = @import("dom").element_data.ofNode(node) orelse return false;
+inline fn isHtmlElement(reader: NodeReader, node: *const NodeBase, comptime local_name: []const u8) bool {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return false;
+    const name = reader.viewOf(node).name;
     const record = comptime @import("html_core").tag_name_intern.internElementName(html_namespace, null, local_name).?;
-    return element.name == record or (!element.name.is_static and element.name.is(.html, local_name));
+    return name == record or (!name.is_static and name.is(.html, local_name));
 }
 
 /// DOM 4.5 documentElement: "the element whose parent is this document".
@@ -1779,17 +1789,18 @@ pub fn direct_documentElement(document: *const NodeBase) ?*const NodeBase {
 
 /// HTML 3.1.3 "the html element of a document is its document element, if
 /// it's an html element, and null otherwise".
-inline fn htmlElement(document: *const NodeBase) ?*const NodeBase {
+inline fn htmlElement(reader: NodeReader, document: *const NodeBase) ?*const NodeBase {
     const root = document.firstElementChild() orelse return null;
-    return if (isHtmlElement(root, "html")) root else null;
+    return if (isHtmlElement(reader, root, "html")) root else null;
 }
 
 /// HTML 3.1.3 "the head element of a document is the first head element that
 /// is a child of the html element, if there is one, or null otherwise".
 pub fn direct_head(document: *const NodeBase) ?*const NodeBase {
-    const root = htmlElement(document) orelse return null;
+    const reader = readerOf(document) orelse return null;
+    const root = htmlElement(reader, document) orelse return null;
     var child = root.firstChild();
-    while (child) |node| : (child = node.next_sibling) if (isHtmlElement(node, "head")) return node;
+    while (child) |node| : (child = node.next_sibling) if (isHtmlElement(reader, node, "head")) return node;
     return null;
 }
 
@@ -1797,10 +1808,11 @@ pub fn direct_head(document: *const NodeBase) ?*const NodeBase {
 /// element's children that is either a body element or a frameset element, or
 /// null if there is no such element".
 pub fn direct_body(document: *const NodeBase) ?*const NodeBase {
-    const root = htmlElement(document) orelse return null;
+    const reader = readerOf(document) orelse return null;
+    const root = htmlElement(reader, document) orelse return null;
     var child = root.firstChild();
     while (child) |node| : (child = node.next_sibling) {
-        if (isHtmlElement(node, "body") or isHtmlElement(node, "frameset")) return node;
+        if (isHtmlElement(reader, node, "body") or isHtmlElement(reader, node, "frameset")) return node;
     }
     return null;
 }

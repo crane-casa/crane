@@ -22,6 +22,10 @@ const log = std.log.scoped(.forms);
 
 const dom = @import("dom");
 const TaskHold = dom.node_holds.TaskHold;
+const NodeBase = dom.NodeBase;
+const name_answers = dom.name_answers;
+const invariant = @import("invariant");
+const debug_checks = @import("builtin").mode == .debug;
 const form_associated = @import("html").form_associated;
 const forms = @import("html").forms;
 const attributeValue = form_associated.attributeValue;
@@ -48,6 +52,8 @@ pub const InternalState = struct {
     named: NamedElements = .{},
     /// HTML's past names map (`PastNames`).
     past_names: PastNames = .{},
+    /// Where script's names were found among the past names' entries (`direct_getter__1`).
+    answers: name_answers.NameAnswers = .{},
     elements: ?*runtime.Instance = null,
     elements_generation: u64 = 0,
     elements_traced: bool = false,
@@ -65,6 +71,7 @@ pub const InternalState = struct {
     locked_for_reset: bool = false,
 
     pub fn deinit(self: *InternalState) void {
+        self.answers.end();
         self.named.deinit();
         self.past_names.deinit();
     }
@@ -75,23 +82,28 @@ const Link = dom.live_collections.Link;
 /// HTML "the form element": every name the form's tree gives it now - the
 /// candidates of "determining the value of a named property" steps 1-2, by
 /// name, which are also the names of the supported property names' steps 2,
-/// 3 and 6 - read in one walk and kept while the node document's tree
-/// version stands. Every mutation and adoption moves the version, and so do
+/// 3 and 6 - read in one walk and kept while the node document's number of
+/// what its forms hold stands. Every mutation and adoption that can change it
+/// moves the number (dom.form_watch says which), and so do
 /// the two changes of form association that are not mutations
 /// (dom.refcount.formAssociationChanged), so a form owner read under the
-/// version is still the owner. A property read on a form asks "is P a
+/// number is still the owner. A property read on a form asks "is P a
 /// supported property name?" for one P first ([LegacyOverrideBuiltIns]:
 /// `form.submit` too): one hash lookup here, no walk (codex-lpo review M1).
 /// WebKit's HTMLFormElement keeps its listed elements and its collection's
 /// named-element cache, Blink its listed_elements_, rebuilt when dirtied;
-/// Crane computes form owners, so the version is the dirty bit.
+/// Crane computes form owners, so the number is the dirty bit. It was the
+/// document's tree version, and a form read after any change of the page
+/// walked the whole of it (lane bind621, GitHub #621).
 const NamedElements = struct {
     /// The names and the map, rebuilt whole; null until the first read.
     arena: ?std.heap.ArenaAllocator = null,
     map: std.StringHashMapUnmanaged(Candidates) = .empty,
-    /// The node document and version the map was read under (the same keys
-    /// and freshness check as a live collection's).
+    /// The node document and its number the map was read under (the same keys
+    /// and freshness check as a live collection's: `freshForms`).
     key: dom.live_collections.IndexCache = .{},
+    /// Debug: the tree version the map was last compared at (`checkNamed`).
+    checked_at: if (debug_checks) ?u64 else void = if (debug_checks) null else {},
 
     fn deinit(self: *NamedElements) void {
         if (self.arena) |*arena| arena.deinit();
@@ -149,6 +161,13 @@ const PastNames = struct {
     fn get(self: *const PastNames, name: []const u8) ?*runtime.Instance {
         for (self.entries.items) |entry| {
             if (std.mem.eql(u8, entry.name, name)) return entry.element.getWeak();
+        }
+        return null;
+    }
+
+    fn indexOf(self: *const PastNames, name: []const u8) ?name_answers.Place {
+        for (self.entries.items, 0..) |entry, index| {
+            if (std.mem.eql(u8, entry.name, name)) return @intCast(index);
         }
         return null;
     }
@@ -224,6 +243,8 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     // exit - 904 bytes per discarded element, measured.
     const internal = try Registry.createIn(instance, runtime.arenaOf(instance));
     internal.* = .{};
+    // The same block, for a direct member, which has the State.
+    instance.getState(State).own._internal = internal;
 }
 
 /// HTMLFormElement's own teardown: the generated chain runs HTMLElement's after it.
@@ -236,6 +257,7 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
         if (!internal.elements_traced) if (liveChild(internal.elements, internal.elements_generation)) |collection| runtime.gc.releaseOwned(collection);
         internal.deinit();
     }
+    instance.getState(State).own._internal = null;
     Registry.remove(instance);
 }
 
@@ -370,6 +392,82 @@ fn liveChild(child: ?*runtime.Instance, generation: u64) ?*runtime.Instance {
     const value = child orelse return null;
     if (runtime.SlabAllocator.generationOf(value) != generation or runtime.instance_lifecycle.isCleanedUp(value)) return null;
     return value;
+}
+
+// ----------------------------------------------------------------------------
+// Direct members (src/webidl/codegen/direct_members.zig; lane bind621, GitHub
+// #621): the answers of a form whose controls and names stand as they were
+// found last. Another's are found by the generic callback.
+// ----------------------------------------------------------------------------
+
+/// The state of form.elements, while the collection made is still there.
+inline fn elementsState(state: *const State) error{AskGeneric}!*const interfaces.HTMLCollection.State {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    const collection = liveChild(internal.elements, internal.elements_generation) orelse return error.AskGeneric;
+    return collection.stateAs(interfaces.HTMLCollection.State) orelse error.AskGeneric;
+}
+
+pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
+    return interfaces.HTMLCollection.direct_length(try elementsState(state));
+}
+
+/// `form[index]`.
+pub inline fn direct_getter(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+    return interfaces.HTMLCollection.direct_item(try elementsState(state), index);
+}
+
+/// `form[name]`: the element the name has (`call_getter__1`), or null for a name the form has not - which is what most reads
+/// of a form are, as V8 asks for every member's name first. A name with more than one candidate is a live list, the generic
+/// callback's to make.
+///
+/// What is kept is the place of the name's entry in the past names map, where step 5 wrote the element: the entry is made, or
+/// found, by the search, and stands for as long as the answer does.
+pub inline fn direct_getter__1(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    const form = dom.node_base.ofState(state);
+    if (internal.named.arena == null or !internal.named.key.freshForms(form)) return error.AskGeneric;
+    if (comptime debug_checks) checkNamed(form.instance(), internal);
+    const place = if (internal.answers.has(name)) name_answers.NameAnswers.placeOf(name) else try findPlace(form, internal, name);
+    const entries = internal.past_names.entries.items;
+    if (comptime debug_checks) checkPlace(internal, name, place);
+    if (place < entries.len) return entries[place].element.getWeak() orelse return error.AskGeneric;
+    if (place == name_answers.several) return error.AskGeneric;
+    return null;
+}
+
+/// Where `name`'s entry is, looked for by the named getter's steps and kept.
+noinline fn findPlace(form: *NodeBase, internal: *InternalState, name: *dom.CallText) error{AskGeneric}!name_answers.Place {
+    const instance = form.instance();
+    const place = try placeOf(instance, internal, name.bytes(), form.child_facts.own_names);
+    internal.answers.keep(dom.agent_hosts.stampsOf(instance.ctx), name, place);
+    return place;
+}
+
+fn placeOf(instance: *runtime.Instance, internal: *InternalState, name: []const u8, may_be_hidden: bool) error{AskGeneric}!name_answers.Place {
+    if (internal.named.map.get(name)) |candidates| {
+        const first = candidates.control orelse candidates.image.?;
+        if (if (candidates.control != null) candidates.more_controls else candidates.more_images) return name_answers.several;
+        const element = first.getWeak() orelse return error.AskGeneric;
+        // Step 5 - but a name an own property of script's hides is not read at all (WebIDL 3.9.7), so where there may be one the
+        // generic callback asks first. With no memory it finds the name again.
+        if (!may_be_hidden) recordPastName(instance, internal, name, element) catch return error.AskGeneric;
+        // An agent that keeps no past names has no entry to name.
+        const place = internal.past_names.indexOf(name) orelse return error.AskGeneric;
+        return if (internal.past_names.entries.items[place].element.get() == element) place else error.AskGeneric;
+    }
+    // Step 3, and a name nothing has.
+    return internal.past_names.indexOf(name) orelse name_answers.nobody;
+}
+
+/// Debug: a kept answer is what the form's names say.
+fn checkPlace(internal: *const InternalState, name: *const dom.CallText, place: name_answers.Place) void {
+    const candidates = internal.named.map.get(name.bytes()) orelse {
+        const past = internal.past_names.indexOf(name.bytes()) orelse name_answers.nobody;
+        return invariant.assert(past == place, @src());
+    };
+    if (if (candidates.control != null) candidates.more_controls else candidates.more_images) return invariant.assert(place == name_answers.several, @src());
+    const first = candidates.control orelse candidates.image.?;
+    invariant.assert(place < internal.past_names.entries.items.len and internal.past_names.entries.items[place].element.instance == first.instance, @src());
 }
 
 /// Getter for length
@@ -544,10 +642,13 @@ fn ownerChanged(form: *runtime.Instance, change: @import("dom").form_submission.
         if (reached) {
             const element = entry.element.get() orelse {
                 past.remove(index);
+                // The entries after it have other places.
+                internal.answers.end();
                 continue;
             };
             if (form_associated.formOwner(element) != form) {
                 past.remove(index);
+                internal.answers.end();
                 continue;
             }
         }
@@ -681,35 +782,91 @@ fn isNamedControl(element: *runtime.Instance) bool {
 fn namedElements(instance: *runtime.Instance, internal: *InternalState) !*const NamedElements {
     const named = &internal.named;
     const base = dom.instance_bridge.getNodeBase(@ptrCast(instance));
-    if (named.arena != null) if (base) |node| if (named.key.fresh(node)) return named;
+    if (named.arena != null) if (base) |node| if (named.key.freshForms(node)) {
+        if (comptime debug_checks) checkNamed(instance, internal);
+        return named;
+    };
 
     named.deinit();
-    const document = dom.live_collections.nodeDocument(instance);
-    const version = if (document) |doc| dom.live_collections.treeVersion(doc) else null;
+    internal.answers.end();
     var arena = std.heap.ArenaAllocator.init(instance.ctx.allocator);
     errdefer arena.deinit();
-    const allocator = arena.allocator();
-    var map: std.StringHashMapUnmanaged(Candidates) = .empty;
-    const root = form_associated.rootOf(instance);
-    var node: ?*runtime.Instance = root;
-    while (node) |element| : (node = nextInTree(element, root, false)) {
-        const data = dom.element_data.of(element) orelse continue;
-        const image = element.stateAs(interfaces.HTMLImageElement.State) != null;
-        if (!image and !isNamedControl(element)) continue;
-        if (form_associated.formOwner(element) != instance) continue;
-        const id = dom.element_data.getAttributeValue(data, "id", null);
-        const name = dom.element_data.getAttributeValue(data, "name", null);
-        try addCandidate(&map, allocator, id, element, image);
-        // An element is one candidate, whichever of its names matches.
-        if (!std.mem.eql(u8, name, id)) try addCandidate(&map, allocator, name, element, image);
-    }
+    const walk = try Walk.of(instance, arena.allocator());
+    const document = dom.live_collections.nodeDocument(instance);
+    const version = if (document) |doc| dom.live_collections.watchForms(doc, base, walk.by_id) else null;
     named.arena = arena;
-    named.map = map;
-    // The version the walk read; none - no document version, the document
+    named.map = walk.map;
+    // The number the walk read under; none - no document's, the document
     // tearing down - keeps the map for this read only.
     _ = named.key.begin(Link.to(instance), document, version);
     if (base) |node_base| named.key.keyDocument(node_base);
     return named;
+}
+
+/// The walk that finds a form's named elements: of most elements it reads a word, the address of their name.
+const Walk = struct {
+    form: *runtime.Instance,
+    allocator: std.mem.Allocator,
+    reader: dom.element_data.NodeReader = undefined,
+    map: std.StringHashMapUnmanaged(Candidates) = .empty,
+    /// Some control of the tree has a form attribute: its owner is found by an ID.
+    by_id: bool = false,
+    failed: bool = false,
+
+    fn of(form: *runtime.Instance, allocator: std.mem.Allocator) error{OutOfMemory}!Walk {
+        var walk: Walk = .{ .form = form, .allocator = allocator };
+        // No element's data installed: a test's tree. The root itself is no
+        // control of the form: its owner would be an ancestor, or a form
+        // named by its ID in the tree of a document.
+        walk.reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(form)) orelse return walk;
+        const root = dom.instance_bridge.getNodeBase(@ptrCast(form_associated.rootOf(form))) orelse return walk;
+        dom.descendant_elements.forEach(root, &walk);
+        return if (walk.failed) error.OutOfMemory else walk;
+    }
+
+    pub inline fn visit(self: *Walk, node: *NodeBase) bool {
+        return if (dom.form_watch.nameMatters(self.reader.viewOf(node).name)) self.take(node) else true;
+    }
+
+    noinline fn take(self: *Walk, node: *NodeBase) bool {
+        const element = node.instance();
+        const image = element.stateAs(interfaces.HTMLImageElement.State) != null;
+        if (!image and !isNamedControl(element)) return true;
+        const data = self.reader.viewOf(node);
+        if (!image and dom.element_data.hasAttribute(data, "form")) self.by_id = true;
+        if (form_associated.formOwner(element) != self.form) return true;
+        const id = dom.element_data.getAttributeValue(data, "id", null);
+        const name = dom.element_data.getAttributeValue(data, "name", null);
+        addCandidate(&self.map, self.allocator, id, element, image) catch return self.fail();
+        // An element is one candidate, whichever of its names matches.
+        if (!std.mem.eql(u8, name, id)) addCandidate(&self.map, self.allocator, name, element, image) catch return self.fail();
+        return true;
+    }
+
+    fn fail(self: *Walk) bool {
+        self.failed = true;
+        return false;
+    }
+};
+
+/// Debug: what a form keeps under the forms' number is what a walk finds now, asked again whenever the page changed since: a
+/// mutation dom.form_watch says cannot touch a form, and does, fails the next read.
+fn checkNamed(form: *runtime.Instance, internal: *InternalState) void {
+    const named = &internal.named;
+    const document = dom.live_collections.nodeDocument(form) orelse return;
+    const version = dom.live_collections.treeVersion(document) orelse return;
+    if (named.checked_at == version) return;
+    named.checked_at = version;
+    var arena = std.heap.ArenaAllocator.init(form.ctx.allocator);
+    defer arena.deinit();
+    const walk = Walk.of(form, arena.allocator()) catch return;
+    invariant.assert(walk.map.count() == named.map.count(), @src());
+    var found = walk.map.iterator();
+    while (found.next()) |now| {
+        const kept = named.map.get(now.key_ptr.*) orelse invariant.fail(@src(), "a form's kept names have not one it has");
+        const same = std.meta.eql(kept, now.value_ptr.*);
+        invariant.assert(same, @src());
+    }
 }
 
 fn addCandidate(map: *std.StringHashMapUnmanaged(Candidates), allocator: std.mem.Allocator, value: []const u8, element: *runtime.Instance, image: bool) !void {

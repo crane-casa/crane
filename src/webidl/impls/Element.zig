@@ -1205,6 +1205,11 @@ fn handleAttributeChanges(
     var audit = dom.attribute_change_steps.Audit.begin(internal.data.name, namespace, local_name);
     defer audit.end();
     const node = internal.node();
+    // Where the parent's `children` collection found a name is no answer any
+    // more (NodeBase.ChildFacts.names_known).
+    if (own.id or own.name) if (node.parent_node) |parent| {
+        parent.child_facts.names_known = false;
+    };
     // Null for a document freed under its element.
     const document = node.getNodeDocument();
     // Without a document nothing is known: each step asks for itself.

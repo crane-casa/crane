@@ -5655,8 +5655,9 @@ pub fn writeDirectMembers(
     for (own_attributes) |attr| {
         if (direct_members.has(list, attr.mixin orelse definer, attr.name)) try writeDirectMember(writer, impl_name, attr.mixin, attr.name, &any);
     }
-    for (own_operations) |op| {
-        const name = op.name orelse continue;
+    var buffer: [32]u8 = undefined;
+    for (own_operations, 0..) |op, at| {
+        const name = direct_members.memberName(own_operations, at, &buffer) orelse continue;
         if (direct_members.has(list, op.mixin orelse definer, name)) try writeDirectMember(writer, impl_name, op.mixin, name, &any);
     }
     if (any) try writer.writeAll("\n");
@@ -7189,13 +7190,21 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
         .{ .name = "detail", .idlType = .{ .type = "any" }, .readonly = true },
     };
     var other = [_]types.Argument{.{ .name = "other", .idlType = .{ .type = "Node", .nullable = true } }};
+    var name = [_]types.Argument{.{ .name = "name", .idlType = .{ .type = "DOMString" } }};
+    var index = [_]types.Argument{.{ .name = "index", .idlType = .{ .type = "unsigned long" } }};
     const ops = [_]types.Operation{
         .{ .name = "contains", .idlType = .{ .type = "boolean" }, .arguments = &other },
         .{ .name = "normalize", .idlType = .{ .type = "undefined" } },
+        .{ .idlType = .{ .type = "DOMString" }, .special = .getter, .arguments = &name },
+        .{ .idlType = .{ .type = "undefined" }, .special = .deleter, .arguments = &name },
+        .{ .idlType = .{ .type = "Element" }, .special = .getter, .arguments = &index },
+        .{ .idlType = .{ .type = "Element" }, .special = .getter, .arguments = &index },
     };
     const list = [_]direct_members.Entry{
         .{ .definer = "Box", .member = "nodeType" },
         .{ .definer = "Box", .member = "contains" },
+        .{ .definer = "Box", .member = "getter" },
+        .{ .definer = "Box", .member = "getter__1" },
         .{ .definer = "ParentNode", .member = "childElementCount" },
     };
     var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
@@ -7205,6 +7214,11 @@ test "writeDirectMembers names the impl's function for a member of its own, and 
     try testing.expect(std.mem.indexOf(u8, output, "pub const direct_nodeType = BoxImpl.direct_nodeType;") != null);
     try testing.expect(std.mem.indexOf(u8, output, "pub const direct_contains = BoxImpl.direct_contains;") != null);
     try testing.expect(std.mem.indexOf(u8, output, "pub const direct_childElementCount = mixins.ParentNode.direct_childElementCount;") != null);
+    // `getter DOMString (DOMString name)`, by its delegate's name.
+    try testing.expect(std.mem.indexOf(u8, output, "pub const direct_getter = BoxImpl.direct_getter;") != null);
+    // The second of the keyword, declared twice.
+    try testing.expectEqual(1, std.mem.count(u8, output, "pub const direct_getter__1 = BoxImpl.direct_getter__1;"));
+    try testing.expect(std.mem.indexOf(u8, output, "direct_deleter") == null and std.mem.indexOf(u8, output, "getter__2") == null);
     try testing.expect(std.mem.indexOf(u8, output, "nodeName") == null);
     try testing.expect(std.mem.indexOf(u8, output, "normalize") == null);
 

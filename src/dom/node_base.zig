@@ -297,7 +297,17 @@ pub const NodeBase = extern struct {
         /// read of an element's node document (Element.tagName). False on
         /// every other node.
         html_document: bool = false,
-        _: u5 = 0,
+        /// Where this node's `children` collection found the names script
+        /// asked it for is where they are now (HTMLCollection's
+        /// `namesKnown`): since then no child was given, lost or changed an
+        /// id or a name attribute (Element's attribute change). What a child
+        /// that comes or goes changes, `elements_known` says.
+        names_known: bool = false,
+        /// On an element whose names script reads as its properties, a form:
+        /// script gave a wrapper of it a property of its own, which may hide
+        /// a name (the engine adapter's, at each write; never cleared).
+        own_names: bool = false,
+        _: u3 = 0,
 
         inline fn childrenChanged(self: *ChildFacts) void {
             self.elements_known = false;
@@ -786,7 +796,7 @@ pub const NodeBase = extern struct {
     /// of it before they read it, in every build ([ruling lean1-5]).
     pub inline fn ownerIsAddress(self: *const NodeBase) bool {
         self.checkBlockNotFreed();
-        return self.owner -% 1 < (1 << 48) - 1;
+        return (self.owner -% 1) >> 48 == 0;
     }
 
     // ========================================================================

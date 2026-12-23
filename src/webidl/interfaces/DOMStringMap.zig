@@ -193,6 +193,10 @@ pub const DOMStringMap = struct {
         }
     }
 
+    /// Direct members (codegen direct_members.zig): each reads its object and
+    /// nothing else, a function the binding answers with.
+    pub const direct_getter = DOMStringMapImpl.direct_getter;
+
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where
     /// engine.withPendingExceptionSetAside sets aside what the member leaves

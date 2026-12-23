@@ -79,11 +79,13 @@ pub const Words = extern struct {
 /// where the text was found and read back two at a time (lane sel667, GitHub #689; tests/dom/sel667_one_word_test.zig says
 /// what that costs). BORROWED for the call: a direct member runs nothing that could replace the text.
 pub const CallText = extern struct {
-    /// The text as a selector: the parse a document's cache keeps of it, and that cache's stamp when it was asked
-    /// (selector.SelectorQueryCache.stamp). Read only by a cache whose stamp is still that one: any other may have
-    /// freed the entry, or be a cache that never had it.
-    selector: ?*SelectorQueryCache.Entry = null,
-    selector_stamp: u64 = 0,
+    /// What the last one that was asked about the text found, and the stamp it had then: a document's cache, the parse it
+    /// keeps of the text as a selector (selector.SelectorQueryCache); an object with named properties, the place of the name
+    /// (name_answers.NameAnswers). A stamp is given once in an agent (agent_hosts.stampsOf) and its owner takes
+    /// another when what it found may be no more, so it says whose the other word is, and that it is so still: read by the
+    /// one whose stamp it is, and by nobody else. No owner has 0.
+    found_stamp: u64 = 0,
+    found: Found = .{ .place = 0 },
     /// The attribute value with these bytes, as it was found last: a guess, which only
     /// dom.attribute_values.Table.recall reads - its record may be gone and its number another's.
     value: ValueId = .empty,
@@ -92,6 +94,8 @@ pub const CallText = extern struct {
     case: Case = .unknown,
     /// The bytes of a text of `Words.most` or fewer again; zero for a longer one.
     words: Words = .{},
+
+    pub const Found = extern union { selector: *SelectorQueryCache.Entry, place: usize };
 
     pub const Case = enum(u8) { unknown, no_upper, has_upper };
     pub const Short = Words;

@@ -114,7 +114,12 @@ pub const ArenaAllocator = struct {
     /// InstanceRegistry.createIn) relies on the zero.
     ///
     ///   const state = try runtime.arenaOf(instance).create(FullState);
+    ///
+    /// A record lives past the call that makes it, so it cannot keep a callback
+    /// the binding lent for one: that does not compile (`keep` gives the value
+    /// a record keeps).
     pub fn create(self: *ArenaAllocator, comptime T: type) !*T {
+        comptime if (@import("engine_types.zig").holdsBorrowedCallback(T)) @compileError(@typeName(T) ++ " keeps a callback the binding lent for one call: keep a CallbackFunction, a CallbackInterface or a TracedCallback (BorrowedCallbackFunction.keep)");
         if (@sizeOf(T) == 0) return @ptrFromInt(@alignOf(T));
         const e = try self.engine();
         const target = comptime targetOf(T);

@@ -90,9 +90,9 @@ pub const SelectorQueryCache = struct {
     /// What a caller that keeps an entry beside its text checks before it
     /// reads the entry again (dom.CallText): no other cache of the
     /// Browser ever has this number, and the cache draws a new one when it
-    /// frees an entry. 0, the stamp of none, with no `stamps` to draw from:
+    /// frees an entry. `no_stamp`, which no text has, with no `stamps` to draw from:
     /// nobody may keep an entry then.
-    stamp: u64 = 0,
+    stamp: u64 = no_stamp,
     stamps: ?*Stamps = null,
     /// Debug builds: what the lookups did (`stats`); nothing in a release
     /// build.
@@ -149,21 +149,14 @@ pub const SelectorQueryCache = struct {
         max_probe: usize = 0,
     };
 
-    /// The stamps of a Browser's caches (`stamp`), each given once.
-    pub const Stamps = struct {
-        // atomic: documents of one Browser are made on its window agent's thread, but a supplement is any thread's to ask (runtime.BrowserScope)
-        last: std.atomic.Value(u64) = .init(0),
+    /// The last stamp an agent gave (dom.agent_hosts.stampsOf): this module knows no agent.
+    pub const Stamps = u64;
+    pub const no_stamp: u64 = std.math.maxInt(u64);
 
-        pub fn init(_: Allocator) Stamps {
-            return .{};
-        }
-
-        pub fn deinit(_: *Stamps) void {}
-
-        fn draw(self: *Stamps) u64 {
-            return self.last.fetchAdd(1, .monotonic) + 1;
-        }
-    };
+    fn draw(stamps: *Stamps) u64 {
+        stamps.* += 1;
+        return stamps.*;
+    }
 
     pub fn init(allocator: Allocator) SelectorQueryCache {
         return .{ .allocator = allocator };
@@ -171,8 +164,8 @@ pub const SelectorQueryCache = struct {
 
     /// `init` for a cache whose callers may keep an entry beside its text,
     /// checked by `stamp`. `stamps` outlives the cache's queries.
-    pub fn initStamped(allocator: Allocator, stamps: *Stamps) SelectorQueryCache {
-        return .{ .allocator = allocator, .stamps = stamps, .stamp = stamps.draw() };
+    pub fn initStamped(allocator: Allocator, stamps: ?*Stamps) SelectorQueryCache {
+        return .{ .allocator = allocator, .stamps = stamps, .stamp = if (stamps) |own| draw(own) else no_stamp };
     }
 
     pub fn deinit(self: *SelectorQueryCache) void {
@@ -351,7 +344,7 @@ pub const SelectorQueryCache = struct {
     fn removeAt(self: *SelectorQueryCache, i: usize) void {
         const entry = self.slots[i].entry.?;
         if (self.recent == entry) self.recent = null;
-        if (self.stamps) |stamps| self.stamp = stamps.draw();
+        if (self.stamps) |stamps| self.stamp = draw(stamps);
         const mask = self.slots.len - 1;
         self.slots[i] = .{};
         var gap = i;

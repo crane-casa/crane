@@ -178,6 +178,11 @@ has to end right before the samples.)
 | `dom.event-ctor-dict` | `new Event('x', {bubbles, cancelable})` (a dictionary argument) | dict-loop |
 | `dom.set-get-attribute` | `setAttribute` then `getAttribute` | |
 | `dom.class-list` | `classList.toggle` | |
+| `dom.node-type-kinds-used` | `el.nodeType` over elements of eight kinds in turn, which is what a walk of a page's tree gives a read: each kind is a shape of object of its own to the engine, and it compiles a read for a few shapes only. In a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, a form has a property of a script's own and a control elsewhere names it (GitHub #621; workloads/used-page-kinds.html) | |
+| `dom.first-child-kinds-used` | `el.firstChild`, over the same elements | |
+| `dom.get-attribute-kinds-used` | `el.getAttribute('role')`, over the same elements | |
+| `dom.walk-kinds-used` | a walk of a part of that page by `firstChild`, `nextSibling` and `parentNode`, eighteen kinds of elements and their texts, reading an element's name and two attributes and a text's length; one op is one node | |
+| `dom.form-named-used` | a form's controls by their names, while an attribute elsewhere in that page changes once in sixteen reads | |
 | `dom.document-read` | `document` alone: a Window attribute of the global object (GitHub #556; workloads/document-reads.html) | |
 | `dom.document-body` | `d.body` with `d = document` hoisted: a Document attribute read through Document's named-property handling (GitHub #559) | |
 | `dom.document-get-element-by-id` | `document.getElementById(id)`, 16 ids in turn: the global read, the method's lookup and the call (GitHub #551) | |

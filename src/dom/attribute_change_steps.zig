@@ -668,7 +668,7 @@ test "the comparison with the search by name covers which steps ran and their or
     installForSvgElement("x-test", &Test.of_type);
     installForAttribute(html_uri, "id", .{ .change = &Test.of_name });
     try std.testing.expectEqual(@as(usize, 1), entries.get().searched.html.len);
-    const element: element_name.ElementName = .{ .namespace_uri = html_uri, .prefix = null, .local_name = "x-test", .qualified_name = "x-test", .qualified_name_upper = "X-TEST", .namespace = .html, .is_static = false };
+    const element: element_name.ElementName = .{ .namespace_uri = html_uri, .prefix = null, .local_name = "x-test", .qualified_name = "x-test", .qualified_name_upper = "X-TEST", .namespace = .html, .is_static = false, .of_forms = true };
     var svg_element = element;
     svg_element.namespace_uri = svg_uri;
 

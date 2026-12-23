@@ -12,6 +12,8 @@
 //!     fn (node: *const NodeBase, other: ?*const NodeBase) T        an operation with one `Node?` argument
 //!     fn (node: *const NodeBase, text: *dom.CallText) T            an operation with one `DOMString` argument
 //!     fn (node: *const NodeBase, index: u32) T                     an operation with one `unsigned long` argument
+//!     fn (node: *NodeBase, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, flag: bool) void
+//!                                                                  addEventListener and removeEventListener
 //!
 //! - or, for an interface whose objects are no nodes, the same with `state: *const State`, its generated State, first.
 //!
@@ -23,12 +25,16 @@
 //!
 //! Codegen writes each entry beside the member's other delegates - in its definer's own module, and by alias in every
 //! interface that includes a mixin's - and refuses one whose IDL asks for a step the direct path leaves out (`refusal`).
+//! An anonymous getter is listed by its delegate's name, `getter`, `getter__1` (`memberName`). The direct member of an interface's
+//! indexed or named getter answers `list[i]` and `map.name` too (engines/v8 interface.zig): so it answers null where the
+//! object has no such property, and only there.
 //! An entry that names no member of its definer writes nothing: a generation over part of the IDL - every codegen test's
 //! - has a `Node` of its own. tests/html/bind621_direct_members_test.zig counts a call of each entry, over the whole.
 
 const std = @import("std");
 const types = @import("types.zig");
 const same_object_children = @import("same_object_children.zig");
+const special_operations = @import("special_operations.zig");
 
 pub const Entry = struct {
     /// The interface or mixin that declares the member.
@@ -76,9 +82,22 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "getElementsByClassName" },
     .{ .definer = "NodeList", .member = "length" },
     .{ .definer = "NodeList", .member = "item" },
+    .{ .definer = "HTMLCollection", .member = "length" },
+    .{ .definer = "HTMLCollection", .member = "item" },
+    .{ .definer = "HTMLCollection", .member = "namedItem" },
+    .{ .definer = "HTMLFormControlsCollection", .member = "namedItem" },
+    .{ .definer = "HTMLFormElement", .member = "length" },
+    .{ .definer = "HTMLFormElement", .member = "getter" },
+    .{ .definer = "HTMLFormElement", .member = "getter__1" },
+    .{ .definer = "NamedNodeMap", .member = "length" },
+    .{ .definer = "NamedNodeMap", .member = "item" },
+    .{ .definer = "NamedNodeMap", .member = "getNamedItem" },
+    .{ .definer = "DOMStringMap", .member = "getter" },
     .{ .definer = "DOMTokenList", .member = "length" },
     .{ .definer = "DOMTokenList", .member = "contains" },
     .{ .definer = "AbortSignal", .member = "aborted" },
+    .{ .definer = "EventTarget", .member = "addEventListener" },
+    .{ .definer = "EventTarget", .member = "removeEventListener" },
     .{ .definer = "Event", .member = "type" },
     .{ .definer = "Event", .member = "target" },
     .{ .definer = "Event", .member = "srcElement" },
@@ -101,6 +120,17 @@ pub const entries = [_]Entry{
 
 pub const CheckError = error{DirectMember};
 
+/// The name the delegate of `operations[at]` has after `call_`: its identifier, or an anonymous operation's keyword, with its
+/// number for one that is not the first of its keyword (special_operations.anonymousFunctions). `buffer` holds a numbered one.
+pub fn memberName(operations: []const types.Operation, at: usize, buffer: *[32]u8) ?[]const u8 {
+    const op = operations[at];
+    if (op.name) |name| return name;
+    if (!special_operations.isAnonymous(op)) return null;
+    const keyword = @tagName(op.special.?);
+    const number = special_operations.anonymousNumber(operations, at) orelse return null;
+    return if (number == 0) keyword else std.fmt.bufPrint(buffer, "{s}__{d}", .{ keyword, number }) catch null;
+}
+
 pub fn has(list: []const Entry, definer: []const u8, member: []const u8) bool {
     for (list) |entry| {
         if (std.mem.eql(u8, entry.definer, definer) and std.mem.eql(u8, entry.member, member)) return true;
@@ -113,7 +143,8 @@ const result_types = [_][]const u8{ "bool", "u8", "u16", "i16", "i32", "u32", "*
 
 /// An operation's. A list or a collection is one its object made before, for the same argument, and whose wrapper lives:
 /// one there is none of yet is the generic callback's to make.
-const operation_result_types = [_][]const u8{ "boolean", "DOMString", "Node", "Element", "NodeList", "HTMLCollection", "undefined" };
+/// The direct member of an operation that returns a union returns an object of it.
+const operation_result_types = [_][]const u8{ "boolean", "DOMString", "Node", "Element", "Attr", "NodeList", "HTMLCollection", "RadioNodeListOrElement", "undefined" };
 
 /// The extended attributes whose steps the direct path does not run. [CEReactions] is none of them: its steps (HTML
 /// 4.13.6) run the reactions the member enqueued, a direct member changes nothing that enqueues one, and a state in
@@ -147,7 +178,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (op.static) return "it is static";
     if (overloads != 1) return "it is overloaded";
     if (refusedAttribute(op.extAttrs) != null) return "its extended attribute asks for a step the direct path does not run";
-    if (op.arguments.len > 1) return "it takes more than one argument";
+    if (op.arguments.len > 1 and !changesListeners(op)) return "it takes more than one argument";
     if (op.arguments.len == 1) {
         const argument = op.arguments[0];
         const node = argument.idlType.nullable and std.mem.eql(u8, argument.idlType.type, "Node");
@@ -158,6 +189,19 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     }
     for (operation_result_types) |name| if (std.mem.eql(u8, name, op.idlType.type)) return null;
     return "its result is not a boolean, a string, a node, a NodeList, an HTMLCollection or nothing";
+}
+
+/// Whether `op`'s arguments are an event listener's (DOM 2.7): `DOMString type, EventListener? callback, optional (... or
+/// boolean) options = {}`. The direct member is given a callback that is an object and an `options` that is a boolean or not
+/// passed: a dictionary has getters to run.
+fn changesListeners(op: types.Operation) bool {
+    if (op.arguments.len != 3) return false;
+    const event_type = op.arguments[0];
+    const callback = op.arguments[1];
+    const options = op.arguments[2];
+    return !event_type.optional and !event_type.idlType.nullable and std.mem.eql(u8, event_type.idlType.type, "DOMString") and
+        !callback.optional and callback.idlType.nullable and std.mem.eql(u8, callback.idlType.type, "EventListener") and
+        options.optional and !options.variadic;
 }
 
 /// Every entry of `definer`, checked against its own members: each that names one names one `refusal` or
@@ -186,8 +230,9 @@ fn refusalOf(definer: []const u8, member: []const u8, own_attributes: []const ty
     }
     var found: ?types.Operation = null;
     var overloads: usize = 0;
-    for (every_operation) |op| {
-        if (op.mixin != null or op.name == null or !std.mem.eql(u8, op.name.?, member)) continue;
+    var buffer: [32]u8 = undefined;
+    for (every_operation, 0..) |op, at| {
+        if (op.mixin != null or !std.mem.eql(u8, memberName(every_operation, at, &buffer) orelse continue, member)) continue;
         if (found == null) found = op;
         overloads += 1;
     }
@@ -257,6 +302,16 @@ test "an operation can be a direct member with no argument or one required `Node
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &marked_string }, 1) != null);
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean, .arguments = &optional }, 1) != null);
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = boolean }, 2) != null);
+    // An event listener's three.
+    var listener = [_]types.Argument{
+        .{ .name = "type", .idlType = .{ .type = "DOMString" } },
+        .{ .name = "callback", .idlType = .{ .type = "EventListener", .nullable = true } },
+        .{ .name = "options", .idlType = .{ .type = "AddEventListenerOptionsOrBoolean" }, .optional = true },
+    };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &listener }, 1));
+    listener[1].idlType.type = "NodeFilter";
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &listener }, 1) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = listener[0..2] }, 1) != null);
     // A direct member enqueues no reaction, so it has none to run.
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .extAttrs = &reactions }, 1));
     var new_object = [_]types.ExtendedAttribute{.{ .name = "NewObject" }};

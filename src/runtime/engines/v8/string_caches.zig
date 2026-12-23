@@ -48,6 +48,7 @@ const CallText = @import("dom").CallText;
 const Short = CallText.Short;
 
 const FunctionCallbackInfo = ffi.FunctionCallbackInfo;
+const PropertyCallbackInfo = ffi.PropertyCallbackInfo;
 const Isolate = ffi.Isolate;
 
 pub const entry_count = 256;
@@ -146,7 +147,11 @@ pub const Arguments = struct {
     fn keep(self: *Arguments, info: *const FunctionCallbackInfo, index: c_int, text: *const [longest]u8, length: usize) ?*CallText {
         // Read again: reading a concatenation flattens it, which allocates, and a collection moves the String. The
         // frame's slot is what the collector updates.
-        const key: u32 = @truncate(layout.heapObjectArgument(info, index) orelse return null);
+        return self.keepAs(@truncate(layout.heapObjectArgument(info, index) orelse return null), text, length);
+    }
+
+    /// Keep `text`'s first `length` bytes as the text of the String at `key` now.
+    fn keepAs(self: *Arguments, key: u32, text: *const [longest]u8, length: usize) *CallText {
         const slot = slotOf(key);
         const kept = &self.short[slot];
         kept.room = text.*;
@@ -168,12 +173,22 @@ pub const Arguments = struct {
     ///
     /// Out of line: a page that builds its strings pays for the call, one that has them does not.
     noinline fn newText(self: *Arguments, info: *const FunctionCallbackInfo, index: c_int, object: usize, slot: Index) ?*CallText {
+        const text = self.flatText(object, slot, .{ .argument = @truncate(@as(u32, @bitCast(index))) }) orelse return null;
+        if (comptime layout.compared) compareArgument(info, index, text.bytes());
+        return text;
+    }
+
+    /// What a String is to a call.
+    const Use = union(enum) { argument: u1, property_name };
+
+    /// `newText` of the String `object`, whatever passed it. A property's name is a String V8 keeps, and gets its place at once.
+    inline fn flatText(self: *Arguments, object: usize, slot: Index, use: Use) ?*CallText {
         if (!layout.isFlatOneByte(object)) return null;
         const length = layout.flatLength(object);
         if (length > longest) return null;
         const key: u32 = @truncate(object);
-        const again = self.keys.keys[slot] == key | asked_once;
-        const kept = if (again) &self.short[slot] else &self.once[@as(u32, @bitCast(index)) & 1];
+        const again = use == .property_name or self.keys.keys[slot] == key | asked_once;
+        const kept = if (again) &self.short[slot] else &self.once[use.argument];
         const characters = layout.flatCharacters(object);
         const words: Short = if (length <= Short.most) short: {
             const words: Short = .copy(&kept.room, characters, length);
@@ -187,7 +202,6 @@ pub const Arguments = struct {
         if (again) self.texts[slot] = &kept.text;
         self.keys.keys[slot] = if (again) key else key | asked_once;
         self.keys.used = 1;
-        if (comptime layout.compared) compareArgument(info, index, kept.text.bytes());
         return &kept.text;
     }
 };
@@ -366,6 +380,46 @@ noinline fn makeLong(isolate: *Isolate, arguments: *Arguments) ?*LongTexts {
     return long;
 }
 
+/// The text of the name a named interceptor is asked about (named_members.zig), as `textArgument` gives an argument's and
+/// in the same table: V8 has one String for each name it looks up, so the property's next read finds it by its address,
+/// until a collection begins. BORROWED for the call. Null for a name of more than `longest` bytes no direct member was
+/// passed: the generic steps'.
+pub inline fn propertyText(isolate: *Isolate, name: *const ffi.Name) ?*CallText {
+    const key: u32 = @truncate(layout.nameString(name));
+    if (existing(isolate)) |caches| {
+        const arguments = &caches.arguments;
+        const slot = Arguments.slotOf(key);
+        if (arguments.keys.keys[slot] == key) {
+            const text = arguments.texts[slot];
+            if (comptime layout.compared) compareName(name, text.bytes());
+            return text;
+        }
+    }
+    return readPropertyText(isolate, name);
+}
+
+noinline fn readPropertyText(isolate: *Isolate, name: *const ffi.Name) ?*CallText {
+    const caches = existing(isolate) orelse make(isolate) orelse return null;
+    protocol_agents.countReadPath(isolate, "property_name_reads");
+    // V8 looks a property up by a String of its string table, which is flat.
+    const object = layout.nameString(name);
+    const text = caches.arguments.flatText(object, Arguments.slotOf(@truncate(object)), .property_name) orelse other: {
+        var buffer: [longest]u8 = undefined;
+        var length: c_int = 0;
+        if (ffi.v8_String_ReadWtf8_Raw(@ptrCast(name), &buffer, buffer.len, &length) != 1) return null;
+        // Where the String is now: the slot is V8's, which a collection updates.
+        break :other caches.arguments.keepAs(@truncate(layout.nameString(name)), &buffer, @intCast(length));
+    };
+    if (comptime layout.compared) compareName(name, text.bytes());
+    return text;
+}
+
+fn compareName(name: *const ffi.Name, text: []const u8) void {
+    var buffer: [longest_long]u8 = undefined;
+    var length: c_int = 0;
+    invariant.assert(ffi.v8_String_ReadWtf8_Raw(@ptrCast(name), &buffer, buffer.len, &length) == 1 and std.mem.eql(u8, buffer[0..@intCast(length)], text), @src());
+}
+
 fn compareArgument(info: *const FunctionCallbackInfo, index: c_int, text: []const u8) void {
     var read: ffi.ArgumentRead = undefined;
     var buffer: [longest_long]u8 = undefined;
@@ -454,8 +508,31 @@ pub inline fn returnKept(isolate: *Isolate, info: *const FunctionCallbackInfo, b
 
 /// The call's result was just made from `bytes`: keep it, if `bytes` was asked for before.
 pub fn keepResult(info: *const FunctionCallbackInfo, bytes: []const u8) void {
+    keepAny(layout.isolateOf(info), .{ .call = info }, bytes);
+}
+
+/// `returnKept` of an interceptor's call: the value of the property is `bytes`.
+pub inline fn returnKeptProperty(isolate: *Isolate, info: *const PropertyCallbackInfo, bytes: []const u8) bool {
+    if (bytes.len -% 1 >= longest) return false;
+    const results = &(existing(isolate) orelse return false).results;
+    const words = Words.of(bytes);
+    const slot = words.slot();
+    if (results.lengths[slot] != bytes.len or !words.same(&results.texts[slot], bytes.len)) return false;
+    layout.returnKeptPropertyString(info, results.strings, slot);
+    if (comptime layout.compared) invariant.assert(ffi.v8_PropertyCallbackInfo_DebugReturnIsText(info, bytes.ptr, @intCast(bytes.len)), @src());
+    protocol_agents.countReadPath(isolate, "result_string_hits");
+    return true;
+}
+
+/// `keepResult` of an interceptor's call.
+pub fn keepPropertyResult(isolate: *Isolate, info: *const PropertyCallbackInfo, bytes: []const u8) void {
+    keepAny(isolate, .{ .property = info }, bytes);
+}
+
+const AnyCall = union(enum) { call: *const FunctionCallbackInfo, property: *const PropertyCallbackInfo };
+
+fn keepAny(isolate: *Isolate, info: AnyCall, bytes: []const u8) void {
     if (bytes.len == 0 or bytes.len > longest) return;
-    const isolate = layout.isolateOf(info);
     const results = &(existing(isolate) orelse make(isolate) orelse return).results;
     const words = Words.of(bytes);
     const slot = words.slot();
@@ -465,7 +542,11 @@ pub fn keepResult(info: *const FunctionCallbackInfo, bytes: []const u8) void {
     }
     // Emptied first: a slot that says it has a text has that text's String.
     results.lengths[slot] = 0;
-    if (!ffi.v8_ResultStrings_Keep(results.strings, slot, info)) return;
+    const kept = switch (info) {
+        .call => |call| ffi.v8_ResultStrings_Keep(results.strings, slot, call),
+        .property => |property| ffi.v8_ResultStrings_KeepProperty(results.strings, slot, property),
+    };
+    if (!kept) return;
     results.texts[slot] = words.text;
     results.lengths[slot] = @intCast(bytes.len);
 }

@@ -10,6 +10,8 @@
 //!     fn (node: *const NodeBase, other: ?*const NodeBase) T     an operation with one `Node?` argument
 //!     fn (node: *const NodeBase, text: *dom.CallText) T         an operation with one `DOMString` argument
 //!     fn (node: *const NodeBase, index: u32) T                  an operation with one `unsigned long` argument
+//!     fn (node: *NodeBase, type: *dom.CallText, callback: runtime.BorrowedCallbackInterface, capture: bool) T
+//!                                                               addEventListener, removeEventListener (`answerListener`)
 //!
 //! or, for an interface whose objects are not nodes - a list, a signal, an event - of its generated State:
 //!
@@ -111,6 +113,41 @@ inline fn tryAnswer(comptime Interface: type, comptime read: anytype, info: *con
     protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 
+/// Answer the call `info` is, of addEventListener or removeEventListener, with `change`, the direct member that changes a
+/// node's listeners (EventTarget.direct_addEventListener). False with nothing done for any other receiver, for a callback
+/// that is no object - null adds nothing, and the rest throw - and for an `options` that is a dictionary.
+///
+/// The callback is lent from the call's frame (HandleOwner.frame), as the generic conversion lends it: the list makes the
+/// one hold it keeps. The conversions run no script here, whatever order they are asked in: a String is its text, an
+/// object is an object, a boolean is itself.
+pub inline fn answerListener(comptime change: anytype, info: *const ffi.FunctionCallbackInfo) bool {
+    const isolate = layout.isolateOf(info);
+    const node = nodeOfSlot(layout.receiverNodeSlot(isolate, info) orelse return false) catch return false;
+    const given = layout.argumentCount(info);
+    if (given < 2) return false;
+    const capture = given > 2 and (layout.booleanArgument(isolate, info, 2) orelse no: {
+        if (layout.nullishArgument(isolate, info, 2) != .undefined) return false;
+        break :no false;
+    });
+    if (!ffi.v8_FunctionCallbackInfo_ArgumentIsObject(info, 1)) return false;
+    const text = string_caches.textArgument(isolate, info, 0) orelse return false;
+    var word: usize = undefined;
+    const callback: runtime.BorrowedCallbackInterface = .{ .object = .{ .handle = .{ .ptr = @ptrCast(layout.argumentHandle(info, 1, &word)) } }, .owner = .frame };
+    // Past the call the word names nothing (interface.endBorrowedCallback).
+    defer if (comptime checks) {
+        word = 0;
+    };
+    change(@constCast(node), text, callback, capture) catch return false;
+    protocol_agents.countReadPath(isolate, "callback_frame_reads");
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    return true;
+}
+
+/// Whether `direct`, a direct member, changes a node's listeners (`answerListener`).
+pub fn changesListeners(comptime direct: anytype) bool {
+    return @typeInfo(@TypeOf(direct)).@"fn".param_types.len == 4;
+}
+
 /// Answer the call `info` is, of `Interface`'s [SameObject] attribute, with the child its object keeps - `kept`, codegen's
 /// `kept_<attribute>` of the node or of the State. False with nothing done when there is none yet, or when the child's
 /// main-world wrapper is not tied to this owner: the generic getter makes the one, and draws the other's edges
@@ -144,18 +181,36 @@ inline fn tryAnswerKept(comptime Interface: type, comptime node_interface: bool,
 /// What an indexed read of a list came to.
 pub const Indexed = enum { answered, no_such_index, ask_generic };
 
-/// Answer the indexed interceptor's read `info` is - WebIDL 3.9.1 [[GetOwnProperty]], for an index - with `read`, the
-/// direct member of `Interface`'s indexed getter (`item`): the item's own wrapper, or no such index. `list[i]` is the read
-/// `list.item(i)` is but for its null, so the one function answers both.
-pub inline fn answerIndexed(comptime Interface: type, comptime read: anytype, index: u32, info: *const ffi.PropertyCallbackInfo) Indexed {
+/// The interface whose direct member answers the special operation of `Interface` that its generated function `function` runs
+/// (webidl.SpecialOperations), or null for none: the nearest of `Interface` and its ancestors that declares the operation.
+/// `select.options[0]` is HTMLCollection's; `form.elements.email` HTMLFormControlsCollection's own.
+pub fn definerOf(comptime Interface: type, comptime function: []const u8) ?type {
+    if (!std.mem.startsWith(u8, function, "call_")) return null;
+    const member = function["call_".len..];
+    if (@hasDecl(Interface, declarationName(member))) return Interface;
+    // An operation of its own with no direct member shadows its ancestor's.
+    inline for (Interface.Meta.own_methods) |own| if (std.mem.eql(u8, own, member)) return null;
+    return if (@hasDecl(Interface.Meta, "ParentInterface")) definerOf(Interface.Meta.ParentInterface, function) else null;
+}
+
+/// The name of `definerOf`'s direct member.
+pub fn declarationOf(comptime function: []const u8) []const u8 {
+    return declarationName(function["call_".len..]);
+}
+
+/// `Definer`'s part of `state`, the State of an interface that is `Definer` or an heir of it: a State nests its parent's
+/// (runtime.FlattenedState).
+pub inline fn stateOfDefiner(comptime Definer: type, state: anytype) *const Definer.State {
+    return if (comptime @TypeOf(state) == *const Definer.State) state else stateOfDefiner(Definer, &state.base);
+}
+
+/// Answer the indexed interceptor's read `info` is - WebIDL 3.9.1 [[GetOwnProperty]], for an index - with `Definer`'s direct
+/// member of the operation that is `Interface`'s indexed getter (`item`; `definerOf`): the item's own wrapper, or no such
+/// index. `list[i]` is the read `list.item(i)` is but for its null, so the one function answers both.
+pub inline fn answerIndexed(comptime Interface: type, comptime Definer: type, comptime read: anytype, index: u32, info: *const ffi.PropertyCallbackInfo) Indexed {
     const isolate = layout.isolateOfProperty(info);
-    const link = switch (layout.holderWrapped(isolate, info)) {
-        .object => |link| link,
-        .none, .node => return .ask_generic,
-    };
-    const list = stateOfLink(Interface, link) catch return .ask_generic;
-    if (!isMainWorlds(link, list.instance)) return .ask_generic;
-    const item = (read(list.state, index) catch return .ask_generic) orelse return .no_such_index;
+    const list = holderState(Interface, isolate, info, true) catch return .ask_generic;
+    const item = (read(stateOfDefiner(Definer, list), index) catch return .ask_generic) orelse return .no_such_index;
     // A node, by its own slot; no other list's getter is a direct member's.
     comptime std.debug.assert(@TypeOf(item) == *const runtime.Instance);
     if (item.vtable.counted == null) return .ask_generic;
@@ -163,6 +218,27 @@ pub inline fn answerIndexed(comptime Interface: type, comptime read: anytype, in
     if (!layout.returnPropertyWrapper(info, @ptrCast(slot))) return .ask_generic;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return .answered;
+}
+
+/// `Interface`'s State of the object an interceptor's holder - a list, a form; for `heir[i]` too - is the own wrapper of; with
+/// `main_world`, only when the wrapper is the main world's, which a node's always is here (the module's comment).
+pub inline fn holderState(comptime Interface: type, isolate: *ffi.Isolate, info: *const ffi.PropertyCallbackInfo, comptime main_world: bool) AskGeneric!*const Interface.State {
+    switch (layout.holderWrapped(isolate, info)) {
+        .none => return error.AskGeneric,
+        .node => |slot| {
+            if (comptime Interface.vtable.counted == null) return error.AskGeneric;
+            const instance = (try nodeOfSlot(slot orelse return error.AskGeneric)).instance();
+            // The interceptor is the interface's own template's, and it has no heirs that are nodes.
+            if (instance.vtable != &Interface.vtable) return error.AskGeneric;
+            return @ptrCast(@alignCast(instance.state));
+        },
+        .object => |link| {
+            if (comptime Interface.vtable.counted != null) return error.AskGeneric;
+            const object = try stateOfLink(Interface, link);
+            if (comptime main_world) if (!isMainWorlds(link, object.instance)) return error.AskGeneric;
+            return object.state;
+        },
+    }
 }
 
 /// The node `this` is, when it is a node's own wrapper and the node implements `Interface`.
@@ -194,7 +270,8 @@ inline fn objectReceiver(comptime Interface: type, isolate: *ffi.Isolate, info: 
 inline fn stateOfLink(comptime Interface: type, link: layout.PlatformLink) AskGeneric!struct { instance: *const runtime.Instance, state: *const Interface.State } {
     const linked: *const runtime.Instance = @ptrCast(link.instance() orelse return error.AskGeneric);
     if (linked.vtable == &Interface.vtable) {
-        const state: *const Interface.State = @ptrCast(@alignCast(linked.state));
+        // The field read as what it is: a cast of its value would test its alignment at every read.
+        const state = @as(*const *const Interface.State, @ptrCast(&linked.state)).*;
         if (comptime checks) invariant.assert(state == linked.stateAs(Interface.State), @src());
         return .{ .instance = linked, .state = state };
     }
@@ -204,7 +281,9 @@ inline fn stateOfLink(comptime Interface: type, link: layout.PlatformLink) AskGe
 
 /// Whether `link` is what the object's main-world wrapper names.
 inline fn isMainWorlds(link: layout.PlatformLink, instance: *const runtime.Instance) bool {
-    return link.isRecord(wrapper_cache.mainRecordOf(instance) orelse return false);
+    const main = link.isMainWorlds();
+    if (comptime checks) invariant.assert(main == if (wrapper_cache.mainRecordOf(instance)) |record| link.isRecord(record) else false, @src());
+    return main;
 }
 
 /// The instance `link` reaches: null for no wrapper and for a severed one.
