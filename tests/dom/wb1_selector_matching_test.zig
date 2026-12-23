@@ -316,6 +316,11 @@ test "Matcher: :empty" {
     try tree.link(non_empty, &.{try tree.element("span")});
     try testing.expect(try matches(empty_elem, "div:empty"));
     try testing.expect(!try matches(non_empty, "div:empty"));
+    // A text counts by its data, a comment not at all (GitHub #850).
+    try tree.link(empty_elem, &.{ try tree.nodes.text(tree.document, ""), try tree.nodes.comment(tree.document, "c"), try tree.nodes.text(tree.document, "") });
+    try testing.expect(try matches(empty_elem, "div:empty"));
+    try tree.link(empty_elem, &.{try tree.nodes.text(tree.document, " ")});
+    try testing.expect(!try matches(empty_elem, "div:empty"));
 }
 
 test "Matcher: :nth-child(2)" {
