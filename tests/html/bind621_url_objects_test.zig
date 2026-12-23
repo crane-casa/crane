@@ -186,12 +186,12 @@ fn deadUrlsAreTheNextOnes() !void {
     const scope = runtime.BrowserScope.ofInstance((try page.node("document")).instance());
     // The first round's nobody counted; what the second's leave stays.
     for (0..2) |_| {
-        try page.run(round(a_url));
+        try page.run(comptime round(a_url));
         try page.run("TestUtils.gc();");
     }
     for (0..3) |_| {
         const before = scope.slab.stats().total_allocated;
-        try page.run(round(a_url));
+        try page.run(comptime round(a_url));
         const asked = scope.slab.stats().total_allocated - before;
         errdefer std.debug.print("{d} objects asked of the heap\n", .{asked});
         // The newest dead may not be issued yet.
@@ -199,9 +199,9 @@ fn deadUrlsAreTheNextOnes() !void {
         try page.run("TestUtils.gc();");
     }
     // Each is a url as any other, whatever the one before it in its place was.
-    try page.run("(function () { const u = new URL('https://u:p@example.test:81/a?b=c#d'); u.searchParams.append('e', 'f'); globalThis.kept = u; })(); " ++ round("const u = " ++ a_url ++ "; u.hash = i; if (u.searchParams.size !== 1 || u.href !== 'https://example.test/x?y=' + i + '#' + i) throw new Error(u.href)"));
+    try page.run(comptime "(function () { const u = new URL('https://u:p@example.test:81/a?b=c#d'); u.searchParams.append('e', 'f'); globalThis.kept = u; })(); " ++ round("const u = " ++ a_url ++ "; u.hash = i; if (u.searchParams.size !== 1 || u.href !== 'https://example.test/x?y=' + i + '#' + i) throw new Error(u.href)"));
     try page.run("TestUtils.gc();");
-    try page.run(round("const u = " ++ a_url ++ "; if (u.href !== 'https://example.test/x?y=' + i || u.hash !== '' || u.searchParams.get('y') !== String(i)) throw new Error(u.href)") ++ " if (kept.href !== 'https://u:p@example.test:81/a?b=c&e=f#d') throw new Error(kept.href);");
+    try page.run(comptime round("const u = " ++ a_url ++ "; if (u.href !== 'https://example.test/x?y=' + i || u.hash !== '' || u.searchParams.get('y') !== String(i)) throw new Error(u.href)") ++ " if (kept.href !== 'https://u:p@example.test:81/a?b=c&e=f#d') throw new Error(kept.href);");
 }
 
 test "the object of a dead URL is the realm's next one, and a URL as any other" {
@@ -212,14 +212,14 @@ fn oneCollectionsDeadWait() !void {
     const page = try h.Page.open();
     defer page.close();
     const waiting = try waitingOf(page);
-    const both = round(an_event ++ "; " ++ a_url);
+    const both = comptime round(an_event ++ "; " ++ a_url);
     for (0..2) |_| {
         try page.run(both);
         try page.run("TestUtils.gc();");
     }
     try testing.expect(waiting.resting() >= 2 * round_size - 200 and waiting.resting() <= 2 * round_size + 200);
     // The events' go with the first dead url of the next collection, although no event died: the kinds have no cap each.
-    try page.run(round(a_url));
+    try page.run(comptime round(a_url));
     try page.run("TestUtils.gc();");
     errdefer std.debug.print("{d} wait\n", .{waiting.resting()});
     try testing.expect(waiting.resting() >= round_size - 100 and waiting.resting() <= round_size + 100);
