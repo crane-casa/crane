@@ -86,7 +86,8 @@ test "the names of an object are answered in one list, with no handle for each" 
     var page = try Page.make();
     defer page.end();
     try page_mod.ok(page.realm, objects);
-    inline for (.{ "Object.keys(data)", "Object.keys({ ...data })", "Object.getOwnPropertyNames(data)" }) |names| {
+    // (A copy, `{ ...data }`, asks for each name's property as well.)
+    inline for (.{ "Object.keys(data)", "Reflect.ownKeys(data)", "Object.getOwnPropertyNames(data)" }) |names| {
         try page_mod.ok(page.realm, names ++ ".length === 3 ? 'ok' : 'no'");
         const before = try counterOf(&page, "globals_created");
         try page_mod.ok(page.realm, "(() => { let there = 0; for (let i = 0; i < 100; i++) there += " ++ names ++ ".length; return there === 300 ? 'ok' : 'no'; })()");
