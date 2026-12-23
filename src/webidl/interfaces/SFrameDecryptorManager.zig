@@ -98,6 +98,10 @@ pub const SFrameDecryptorManager = struct {
         return try SFrameDecryptorManagerImpl.call_removeDecryptionKey(instance, keyId);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(SFrameDecryptorManagerImpl, "set_onerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onerror"};
 

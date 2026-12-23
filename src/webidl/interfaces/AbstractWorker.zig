@@ -78,6 +78,10 @@ pub const AbstractWorker = struct {
         try event_handlers.setValue(EventHandler, instance, "onerror", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(AbstractWorkerImpl, "set_onerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onerror"};
 

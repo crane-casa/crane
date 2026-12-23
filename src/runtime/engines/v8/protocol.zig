@@ -874,8 +874,11 @@ pub fn releaseValue(value: Owned) void {
 pub fn throwValue(realm: Context, value: JSValue) Error!void {
     const entered = try enter(realm);
     defer entered.leave();
+    // An exception that the browser made and no script has seen has its stack from here (conversions.newDOMExceptionFromContext).
+    const is_new_exception = value == .instance and support.lentWrapper(value.instance) == null and value.instance.implements(@import("interfaces").DOMException.State);
     const relevant = try support.Relevant.of(entered.isolate, value);
     defer relevant.release();
+    if (is_new_exception) @import("interface.zig").captureDOMExceptionStack(@ptrCast(relevant.held.?), entered.isolate, entered.context());
     return value_operations.throwValue(realm, relevant.value) catch |err| protocolError(err);
 }
 
@@ -1680,6 +1683,15 @@ pub fn resumeTeardowns(realm: Context) void {
 /// (dom_algorithm.enterNative).
 pub fn beginNativeFrame(agent: *Agent) usize {
     return dom_algorithm.enterNative(@ptrCast(@alignCast(agent)));
+}
+
+/// engine.keepInNativeFrame: among the hand-offs of the agent's call roots
+/// (dom_algorithm.keepWrapper), which hold a wrapper of the main world. Where a
+/// world may be handed the object too, they may hold that world's.
+pub fn keepInNativeFrame(instance: *Instance) bool {
+    const isolate = realm_entry.agentOf(instance.ctx) orelse return false;
+    if (ffi.v8_Isolate_GetCurrent() != isolate or protocol_worlds.realmMayHaveWorlds(instance.ctx)) return false;
+    return dom_algorithm.keepWrapper(isolate, instance);
 }
 
 /// engine.endNativeFrame (engine.NativeFrame.leave; dom_algorithm.leaveNative).

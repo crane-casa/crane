@@ -80,6 +80,10 @@ pub const CharacteristicEventHandlers = struct {
         try event_handlers.setValue(EventHandler, instance, "oncharacteristicvaluechanged", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_oncharacteristicvaluechanged = event_handlers.directSetter("oncharacteristicvaluechanged", @hasDecl(CharacteristicEventHandlersImpl, "set_oncharacteristicvaluechanged"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_oncharacteristicvaluechanged"};
 

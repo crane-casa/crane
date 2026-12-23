@@ -5150,6 +5150,13 @@ fn newQuotaExceededError(isolate: *v8.Isolate, context: *v8.Context, message: []
     const Message = params[1].type.?;
     const Options = params[2].type.?;
     const instance = QuotaExceededError.call_constructor(realm, Message.passed(runtime.DOMString.initInterned(message)), Options.notPassed()) catch return null;
+    return newExceptionObject(isolate, context, instance);
+}
+
+/// `instance`, an exception just made in the realm of `context`, as its
+/// wrapper with the stack there is now: an OWNED Global. Null when it has none
+/// to give, and then the exception is gone.
+fn newExceptionObject(isolate: *v8.Isolate, context: *v8.Context, instance: *runtime.Instance) ?*v8.Value {
     v8.v8_Context_Enter(context);
     defer v8.v8_Context_Exit(context);
     // A wrap its cache could not record left the exception unwrapped: it is
@@ -5160,7 +5167,11 @@ fn newQuotaExceededError(isolate: *v8.Isolate, context: *v8.Context, message: []
         return null;
     };
     if (v8.v8_Value_IsUndefined(wrapper)) return null;
-    return v8.v8_Global_Clone(wrapper);
+    // Held before the stack is made, which allocates.
+    const exception = v8.v8_Global_Clone(wrapper);
+    // Blink: V8ThrowDOMException::CreateOrEmpty and AttachStackProperty.
+    interface_mod.captureDOMExceptionStack(@ptrCast(exception), isolate, context);
+    return exception;
 }
 
 /// WebIDL (whatwg/webidl#1421, 2024): a DOMException has an [[ErrorData]]
@@ -5219,10 +5230,21 @@ pub fn newDOMExceptionFromContext(
     name: []const u8,
     message: []const u8,
 ) ?*v8.Value {
-    if (@import("context_manager.zig").get(context) == null) return null;
+    const realm = @import("context_manager.zig").get(context) orelse return null;
     // The derived interface (WebIDL 2.8.3), not a DOMException named so.
     if (isQuotaExceededError(name)) {
         if (newQuotaExceededError(isolate, context, message)) |exception| return exception;
+    }
+    // Made as the binding's constructor makes one, but for the constructor: an
+    // object of the page's own realm needs no call into script's, whose two
+    // strings are made to be read again (GitHub #928). An isolated world's
+    // is made the way its scripts make theirs.
+    if (realm.world == protocol_engine.main_world) {
+        const DOMException = @import("interfaces").DOMException;
+        const params = zig017ParamsOf(@typeInfo(@TypeOf(DOMException.call_constructor)).@"fn");
+        const Text = params[1].type.?;
+        const instance = DOMException.call_constructor(realm, Text.passed(runtime.DOMString.initInterned(message)), Text.passed(runtime.DOMString.initInterned(name))) catch return null;
+        return newExceptionObject(isolate, context, instance);
     }
     const ctor = interface_mod.V8Interface(@import("interfaces").DOMException).materializeInterfaceObject(isolate, context, "DOMException") orelse return null;
     defer v8.v8_Function_Dispose(ctor);

@@ -258,6 +258,13 @@ pub const BatteryManager = struct {
         try event_handlers.setValue(EventHandler, instance, "onlevelchange", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onchargingchange = event_handlers.directSetter("onchargingchange", @hasDecl(BatteryManagerImpl, "set_onchargingchange"));
+    pub const direct_set_onchargingtimechange = event_handlers.directSetter("onchargingtimechange", @hasDecl(BatteryManagerImpl, "set_onchargingtimechange"));
+    pub const direct_set_ondischargingtimechange = event_handlers.directSetter("ondischargingtimechange", @hasDecl(BatteryManagerImpl, "set_ondischargingtimechange"));
+    pub const direct_set_onlevelchange = event_handlers.directSetter("onlevelchange", @hasDecl(BatteryManagerImpl, "set_onlevelchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onchargingchange", "set_onchargingtimechange", "set_ondischargingtimechange", "set_onlevelchange" };
 

@@ -184,6 +184,10 @@ pub const CreateMonitor = struct {
         try event_handlers.setValue(EventHandler, instance, "ondownloadprogress", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_ondownloadprogress = event_handlers.directSetter("ondownloadprogress", @hasDecl(CreateMonitorImpl, "set_ondownloadprogress"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_ondownloadprogress"};
 

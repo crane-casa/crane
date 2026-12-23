@@ -248,6 +248,10 @@ pub const SharedWorkerGlobalScope = struct {
         return try SharedWorkerGlobalScopeImpl.call_close(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onconnect = event_handlers.directSetter("onconnect", @hasDecl(SharedWorkerGlobalScopeImpl, "set_onconnect"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onconnect"};
 

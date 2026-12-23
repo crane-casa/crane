@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A controller's life, and the exceptions of failed calls</title>
+<!-- A page makes a controller for each request that it may cancel (GitHub #927). Most are never aborted with anybody
+     listening; one that is, tells it. The reason, unless the page gives one, is a DOMException, as the browser makes for every
+     call that fails (GitHub #928). -->
+<script src="../harness.js"></script>
+<body>
+<script>
+let heard = 0, last;
+const hear = () => { heard++; };
+
+perf.add('signals.controller-heard', {
+  ops: 20000,
+  run(n) {
+    for (let i = 0; i < n; i++) {
+      const controller = new AbortController();
+      controller.signal.addEventListener('abort', hear);
+      controller.abort(i);
+    }
+  },
+});
+// Nobody listens, and the reason is made by the browser.
+perf.add('signals.controller-unheard', {
+  ops: 20000,
+  run(n) { for (let i = 0; i < n; i++) { const controller = new AbortController(); last = controller.signal; controller.abort(); } },
+});
+perf.add('signals.any', {
+  ops: 20000,
+  setup() { this.sources = [new AbortController().signal, new AbortController().signal]; },
+  run(n) { const { sources } = this; for (let i = 0; i < n; i++) last = AbortSignal.any(sources); },
+});
+perf.add('exceptions.construct', {
+  ops: 20000,
+  run(n) { for (let i = 0; i < n; i++) last = new DOMException('stopped', 'AbortError'); },
+});
+perf.add('exceptions.failed-call', {
+  ops: 20000,
+  run(n) { for (let i = 0; i < n; i++) try { document.createElement(''); } catch (e) { last = e; } },
+});
+</script>

@@ -419,6 +419,11 @@ pub const AudioContext = struct {
         return try AudioContextImpl.call_createMediaStreamSource(instance, mediaStream);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onsinkchange = event_handlers.directSetter("onsinkchange", @hasDecl(AudioContextImpl, "set_onsinkchange"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(AudioContextImpl, "set_onerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onsinkchange", "set_onerror" };
 
