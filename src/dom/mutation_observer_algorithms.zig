@@ -293,20 +293,21 @@ fn forgetObserverIn(observer: *runtime.Instance, agent: *MutationObserverAgent) 
 ///
 /// Spec: https://dom.spec.whatwg.org/#signal-a-slot-change
 pub fn signalSlotChange(node: *NodeBase, state: *slot_helpers.SlotState) void {
+    // Step 1: "Append slot to slot's relevant agent's signal slots." A set:
+    // a slot already in it keeps its place. It leaves the set where the
+    // microtask of step 2 empties it, so that is queued still: a host that is
+    // filled signals its default slot once for each child.
+    if (state.signaled) return;
     const slot = node.registeredInstance() orelse return;
     const agent = agentOf(slot.ctx) orelse return;
-    // Step 1: "Append slot to slot's relevant agent's signal slots." A set:
-    // a slot already in it keeps its place.
-    if (!state.signaled) {
-        agent.signal_slots.ensureUnusedCapacity(agent.allocator, 1) catch return;
-        // Until its slotchange is fired, the slot stays alive whatever script
-        // holds - the event is pending activity.
-        var entry: SignalSlot = .{ .slot = slot, .generation = runtime.SlabAllocator.generationOf(slot) };
-        entry.ref.take(slot, node);
-        agent.signal_slots.appendAssumeCapacity(entry);
-        agent.signaled.follow(agent.signal_slots.items, slot);
-        state.signaled = true;
-    }
+    agent.signal_slots.ensureUnusedCapacity(agent.allocator, 1) catch return;
+    // Until its slotchange is fired, the slot stays alive whatever script
+    // holds - the event is pending activity.
+    var entry: SignalSlot = .{ .slot = slot, .generation = runtime.SlabAllocator.generationOf(slot) };
+    entry.ref.take(slot, node);
+    agent.signal_slots.appendAssumeCapacity(entry);
+    agent.signaled.follow(agent.signal_slots.items, slot);
+    state.signaled = true;
     // Step 2: "Queue a mutation observer microtask."
     queueMutationObserverMicrotask(agent, slot.ctx) catch |err| {
         std.log.scoped(.mutation_observer).warn("slotchange microtask not queued: {}", .{err});
