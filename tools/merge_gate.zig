@@ -9471,6 +9471,15 @@ test "the smoke: the release crane built as published on macOS, its dump of the 
         try testing.expect(items[0].shape != null);
     }
 
+    // A counting console (GitHub #805) counts a lane's own work; it is never
+    // the crane that ships.
+    for ([_][]const u8{ "-Dcounting-console", "-Dcounting-console=true" }) |counting| {
+        const cmd = try std.fmt.allocPrint(ar, "zig build crane-release -j2 -Dcpu=apple_m1 {s} --summary line && ./zig-out/bin/crane --dump-dom '{s}'", .{ counting, smoke_url });
+        const items = try itemsOf(ar, try remoteLogRt(ar, at, "macos", cmd, smoke_body, "0"));
+        try testing.expect(mem.indexOf(u8, items[0].problem orelse return error.TestUnexpectedResult, "counting console") != null);
+        try testing.expect(items[0].shape != null);
+    }
+
     // The line, exactly, after the build: nothing else is the page's dump.
     for ([_][]const u8{
         "Build Summary: 5/5 steps succeeded\nUncaught TypeError: Cannot set properties of null\n",
@@ -10250,6 +10259,22 @@ test "the check: everything at the lane's last tree before a docs commit and mai
     try testing.expect(reportHas(&report, "OK ruling lane1-1", "/css/p.html :: b"));
     try testing.expect(reportHas(&report, "OK A/B losses counted here", "1 file(s) lost or newly blocking; 2 subtest(s)"));
     try testing.expect(reportHas(&report, "OK cost pair", "src/dom/a.zig"));
+}
+
+test "the check: a window that names a counting console is no cost pair (#805)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    const files = try ar.dupe(EvidenceFile, try evidenceFiles(ar, sha_a));
+    for (files) |*f| if (mem.eql(u8, f.path, "cost/window.log")) {
+        f.text = "perf_bench: tip /w/tip: host=linux-2 kind=counting console v8=15.7.112.43 commit=" ++ sha_a ++ "\nWINDOW END 9:00 PM ET -> /w: exit 0 (within)\n";
+    };
+    const ev = try readEvidence(ar, files);
+    const report = try check(ar, g.git(), .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" }, ev, held_text, .{ .hot = "src/dom/**\twhy\n" });
+    try testing.expect(reportHas(&report, "MISSING cost pair", "counting console"));
+    try testing.expect(!reportHas(&report, "OK cost pair", ""));
 }
 
 test "the check: a subtest loss without a ruling, an unknown ruling id, a lane change after the evidence" {
