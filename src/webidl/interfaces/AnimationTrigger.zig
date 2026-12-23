@@ -132,7 +132,7 @@ pub const AnimationTrigger = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(AnimationTriggerImpl, "init") and @hasDecl(AnimationTriggerImpl, "initOwn")) @compileError("AnimationTriggerImpl defines both init and initOwn");
         if (comptime @hasDecl(AnimationTriggerImpl, "init")) return AnimationTriggerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(AnimationTriggerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

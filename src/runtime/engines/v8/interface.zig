@@ -3111,6 +3111,7 @@ pub fn V8Interface(comptime Interface: type) type {
             context: *v8.Context,
             global_name: []const u8,
         ) void {
+            // realm-global: the realm is being made: its WindowProxy is its own
             const global = v8.v8_Context_Global(context) orelse return;
             defer v8.v8_Object_Dispose(global);
             registerGlobalFast(isolate, context, global, global_name);

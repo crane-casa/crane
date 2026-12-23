@@ -12,7 +12,10 @@
 //!   safe point in eight at most;
 //! - a safe point that frees one collection's dead in slices, with objects made between them, is one: each slice's join the
 //!   first's, and none goes before the next collection's;
-//! - an object that is no node, whose State's block begins with the engine's word, is kept and issued alike.
+//! - an object that is no node, whose State's block begins with the engine's word, is kept and issued alike;
+//! - of a document's nodes (`openFor`): a few dead beside what waits take none of it away, and when the maker took nearly all
+//!   that could be issued the newest wait for the next period, each still a least age old when it is issued (lane ins653);
+//! - it waits for no collection longer than one that nobody took any before, or left any before (GitHub #680).
 
 const std = @import("std");
 const runtime = @import("runtime");
@@ -76,6 +79,17 @@ const Case = struct {
             state._embedded.words = @splat(@intFromPtr(inst.*));
         }
         return again;
+    }
+
+    /// `free` of a document's nodes, all of which script held.
+    fn freeNodes(self: *Case, dead: []const *runtime.Instance) usize {
+        self.dead.openFor(dead.len, plenty);
+        for (dead) |inst| {
+            SlabAllocator.markTornDown(inst);
+            if (!self.dead.keep(inst)) SlabAllocator.freeTornDown(&.{inst});
+        }
+        self.dead.close();
+        return self.dead.waiting();
     }
 
     /// The safe point where all of `dead` are freed. How many stayed.
@@ -500,4 +514,119 @@ test "node650: without memory for the list every dead object is the heap's" {
         SlabAllocator.freeTornDown(&.{inst});
     }
     dead.close();
+}
+
+test "ins653: a safe point that frees a few nodes takes nothing away of what waits, and one that frees many does" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
+        var case: Case = undefined;
+        try case.start(config);
+        defer case.end();
+        const before = case.live();
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        // As many as were made may stay, a hundred more than die.
+        try testing.expectEqual(@as(usize, plenty - 100), case.freeNodes(made[0 .. plenty - 100]));
+        // A few join them, as far as that goes.
+        try testing.expectEqual(@as(usize, plenty - 60), case.freeNodes(made[plenty - 100 .. plenty - 60]));
+        // The maker goes on, and a few die in the middle of it.
+        var some: [1000]*runtime.Instance = undefined;
+        var others: [1000]*runtime.Instance = undefined;
+        try testing.expectEqual(some.len, try case.make(&some));
+        try testing.expectEqual(@as(usize, plenty - 1000), case.freeNodes(made[plenty - 60 ..]));
+        try testing.expectEqual(others.len, try case.make(&others));
+        try testing.expectEqual(@as(usize, plenty - 2000), case.dead.waiting());
+        // Many, and the maker took less than was there: what it left goes.
+        try testing.expectEqual(some.len, case.freeNodes(&some));
+        case.dead.letGo();
+        for (others) |inst| SlabAllocator.freeWithState(inst, @sizeOf(State), @alignOf(State));
+        try testing.expectEqual(before, case.live());
+        try testing.expectEqual(null, case.engine.takeViolation());
+    }
+}
+
+test "ins653: when the maker took nearly all, the newest are the first of its next period, and a least age old when they are issued" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
+        var case: Case = undefined;
+        try case.start(config);
+        defer case.end();
+        const before = case.live();
+        const young = case.dead.leastAge();
+        var died: std.AutoHashMapUnmanaged(usize, usize) = .empty;
+        defer died.deinit(testing.allocator);
+        var deaths: usize = 0;
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        for (0..6) |round| {
+            for (made) |inst| {
+                try died.put(testing.allocator, @intFromPtr(inst), deaths);
+                deaths += 1;
+            }
+            const waiting = case.freeNodes(&made);
+            // What the period made, and the newest of the one before.
+            try testing.expect(waiting >= plenty and waiting <= plenty + young + DeadStorage.run_length);
+            var again: usize = 0;
+            for (&made) |*inst| {
+                inst.* = if (case.dead.take(State)) |taken| taken: {
+                    again += 1;
+                    try testing.expect(deaths - 1 - died.get(@intFromPtr(taken)).? >= young);
+                    break :taken taken;
+                } else try case.scope.slab.allocWithState(&vtable, State);
+            }
+            // The first has none before it.
+            try testing.expect(if (round == 0) again <= plenty - young else again > plenty - DeadStorage.run_length);
+        }
+        // A period in which nothing was made: all goes.
+        _ = case.freeNodes(made[0 .. plenty / 2]);
+        try testing.expect(case.dead.waiting() >= plenty / 2);
+        try testing.expectEqual(@as(usize, 0), case.freeNodes(made[plenty / 2 ..]));
+        try testing.expectEqual(before, case.live());
+        try testing.expectEqual(null, case.engine.takeViolation());
+    }
+}
+
+test "parse2: what waits goes at a collection when nobody took one or left one since the one before, and what was made still counts" {
+    for ([_]heap.Config{ heap.Config.production, heap.Config.debug_default }) |config| {
+        var case: Case = undefined;
+        try case.start(config);
+        defer case.end();
+        const before = case.live();
+        var busy: DeadStorage.Busy = .{};
+        case.dead.busy = &busy;
+        var made: [plenty]*runtime.Instance = undefined;
+        _ = try case.make(&made);
+        // A hundred stand: as many more may stay later.
+        const standing = made[plenty - 100 ..].*;
+        const died = plenty - 100;
+        try testing.expectEqual(@as(usize, died), case.freeNodes(made[0..died]));
+        // The collection that found them, and one in the middle of the maker's next ones, whenever that comes: one node is enough.
+        busy.collectionOver();
+        try testing.expectEqual(@as(usize, died), case.dead.waiting());
+        var kept: [40]*runtime.Instance = undefined;
+        for (&kept, 1..) |*inst, taken| {
+            try testing.expectEqual(@as(usize, 1), try case.make(inst[0..1]));
+            busy.collectionOver();
+            try testing.expectEqual(died - taken, case.dead.waiting());
+        }
+        // One that leaves some.
+        try testing.expectEqual(@as(usize, died - 40 + 10), case.freeNodes(kept[0..10]));
+        busy.collectionOver();
+        try testing.expectEqual(@as(usize, died - 40 + 10), case.dead.waiting());
+        // And one that nobody did either before: all of it goes, but the maker made some, and those count when they die.
+        busy.collectionOver();
+        try testing.expectEqual(@as(usize, 0), case.dead.waiting());
+        try testing.expectEqual(before + 30 + standing.len, case.live());
+        try testing.expectEqual(@as(?*DeadStorage, &case.dead), busy.first);
+        _ = try case.make(&made);
+        try testing.expectEqual(made.len, case.freeNodes(&made));
+        busy.collectionOver();
+        busy.collectionOver();
+        try testing.expectEqual(@as(usize, 0), case.dead.waiting());
+        // Nothing was made since: no safe point has to do with it, and the list's memory went too.
+        try testing.expectEqual(null, busy.first);
+        try testing.expectEqual(@as(usize, 0), case.dead.dead.capacity);
+        for (kept[10..]) |inst| SlabAllocator.freeWithState(inst, @sizeOf(State), @alignOf(State));
+        for (standing) |inst| SlabAllocator.freeWithState(inst, @sizeOf(State), @alignOf(State));
+        try testing.expectEqual(before, case.live());
+        try testing.expectEqual(null, case.engine.takeViolation());
+    }
 }

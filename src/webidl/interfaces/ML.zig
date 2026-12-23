@@ -114,7 +114,7 @@ pub const ML = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MLImpl, "init") and @hasDecl(MLImpl, "initOwn")) @compileError("MLImpl defines both init and initOwn");
         if (comptime @hasDecl(MLImpl, "init")) return MLImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MLImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

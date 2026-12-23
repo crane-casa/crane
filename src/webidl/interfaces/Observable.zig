@@ -177,7 +177,7 @@ pub const Observable = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ObservableImpl, "init") and @hasDecl(ObservableImpl, "initOwn")) @compileError("ObservableImpl defines both init and initOwn");
         if (comptime @hasDecl(ObservableImpl, "init")) return ObservableImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ObservableImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

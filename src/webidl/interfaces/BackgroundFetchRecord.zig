@@ -115,7 +115,7 @@ pub const BackgroundFetchRecord = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(BackgroundFetchRecordImpl, "init") and @hasDecl(BackgroundFetchRecordImpl, "initOwn")) @compileError("BackgroundFetchRecordImpl defines both init and initOwn");
         if (comptime @hasDecl(BackgroundFetchRecordImpl, "init")) return BackgroundFetchRecordImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(BackgroundFetchRecordImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

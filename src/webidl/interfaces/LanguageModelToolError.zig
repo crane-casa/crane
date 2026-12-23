@@ -116,7 +116,7 @@ pub const LanguageModelToolError = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(LanguageModelToolErrorImpl, "init") and @hasDecl(LanguageModelToolErrorImpl, "initOwn")) @compileError("LanguageModelToolErrorImpl defines both init and initOwn");
         if (comptime @hasDecl(LanguageModelToolErrorImpl, "init")) return LanguageModelToolErrorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(LanguageModelToolErrorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

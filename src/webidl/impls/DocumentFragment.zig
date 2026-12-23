@@ -36,6 +36,9 @@ pub const InternalState = struct {
     /// State's `_embedded`; lane perf2 batch 5, Z7): a node is one block.
     pub const embedded_in_state = true;
 
+    /// Nothing to end: a template's contents name their template and hold nothing of it (dom.plain_teardown).
+    pub const plain_teardown: dom.plain_teardown.Level = .fragment;
+
     // No allocator copy (lane perf2 batch 7): nothing read it - 16 bytes on
     // every fragment. What a node allocates is its Browser's
     // (runtime.allocatorOf), the allocator it was made with (asserted in

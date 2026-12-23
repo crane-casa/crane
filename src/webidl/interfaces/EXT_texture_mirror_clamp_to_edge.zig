@@ -122,7 +122,7 @@ pub const EXT_texture_mirror_clamp_to_edge = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(EXT_texture_mirror_clamp_to_edgeImpl, "init") and @hasDecl(EXT_texture_mirror_clamp_to_edgeImpl, "initOwn")) @compileError("EXT_texture_mirror_clamp_to_edgeImpl defines both init and initOwn");
         if (comptime @hasDecl(EXT_texture_mirror_clamp_to_edgeImpl, "init")) return EXT_texture_mirror_clamp_to_edgeImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(EXT_texture_mirror_clamp_to_edgeImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

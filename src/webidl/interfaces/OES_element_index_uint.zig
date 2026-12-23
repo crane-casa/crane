@@ -105,7 +105,7 @@ pub const OES_element_index_uint = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(OES_element_index_uintImpl, "init") and @hasDecl(OES_element_index_uintImpl, "initOwn")) @compileError("OES_element_index_uintImpl defines both init and initOwn");
         if (comptime @hasDecl(OES_element_index_uintImpl, "init")) return OES_element_index_uintImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(OES_element_index_uintImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

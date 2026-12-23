@@ -119,7 +119,7 @@ pub const WEBGL_draw_instanced_base_vertex_base_instance = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_draw_instanced_base_vertex_base_instanceImpl, "init") and @hasDecl(WEBGL_draw_instanced_base_vertex_base_instanceImpl, "initOwn")) @compileError("WEBGL_draw_instanced_base_vertex_base_instanceImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_draw_instanced_base_vertex_base_instanceImpl, "init")) return WEBGL_draw_instanced_base_vertex_base_instanceImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_draw_instanced_base_vertex_base_instanceImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -119,7 +119,7 @@ pub const ReportingObserver = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ReportingObserverImpl, "init") and @hasDecl(ReportingObserverImpl, "initOwn")) @compileError("ReportingObserverImpl defines both init and initOwn");
         if (comptime @hasDecl(ReportingObserverImpl, "init")) return ReportingObserverImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ReportingObserverImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

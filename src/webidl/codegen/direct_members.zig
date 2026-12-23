@@ -63,6 +63,9 @@
 //!     fn (node: *NodeBase, other: *NodeBase, child: *NodeBase) error{AskGeneric}!*NodeBase         ... and a `Node`
 //!     fn (node: *NodeBase, nodes: *const dom.CallNodes) error{AskGeneric}!void    any number of `(Node or DOMString)`s, of
 //!                                                                                 which the call has eight at most, or none
+//!     fn (node: *NodeBase, options: *const Options) error{AskGeneric}!*NodeBase   an options object, whose members are all
+//!                                                                                 data, of `made_with_options`: the answer is
+//!                                                                                 a node made for the object, which has it
 //!
 //! and, for an interface whose objects are no nodes, `state: *State` first, its generated State:
 //!
@@ -179,6 +182,9 @@ pub const entries = [_]Entry{
     .{ .definer = "Element", .member = "id", .setter = true },
     .{ .definer = "Element", .member = "className" },
     .{ .definer = "Element", .member = "className", .setter = true },
+    .{ .definer = "Element", .member = "slot" },
+    .{ .definer = "Element", .member = "slot", .setter = true },
+    .{ .definer = "Element", .member = "attachShadow" },
     .{ .definer = "Element", .member = "localName" },
     .{ .definer = "Element", .member = "tagName" },
     .{ .definer = "Element", .member = "namespaceURI" },
@@ -464,6 +470,7 @@ pub fn operationRefusal(op: types.Operation, overloads: usize) ?[]const u8 {
     if (overloads != 1) return "it is overloaded";
     // [NewObject] says of an array of bytes what the binding does with a `dom.NewBytes`.
     if (refusedAttribute(op.extAttrs)) |name| if (!std.mem.eql(u8, name, "NewObject") or !std.mem.eql(u8, op.idlType.type, "Uint8Array")) return "its extended attribute asks for a step the direct path does not run";
+    if (madeWithOptions(op)) return null;
     // A second one, optional, after a string: the member's is the call that leaves it out.
     const one_more = op.arguments.len == 2 and op.arguments[1].optional and !op.arguments[1].variadic;
     if (dispatches(op)) return null;
@@ -498,6 +505,15 @@ fn dispatches(op: types.Operation) bool {
     const event = op.arguments[0];
     return !event.optional and !event.variadic and !event.idlType.nullable and std.mem.eql(u8, event.idlType.type, "Event") and
         std.mem.eql(u8, op.idlType.type, "boolean");
+}
+
+/// The dictionaries a writer is given as its one argument, each with the interface of the node the call makes with it.
+const made_with_options = [_][2][]const u8{.{ "ShadowRootInit", "ShadowRoot" }};
+
+fn madeWithOptions(op: types.Operation) bool {
+    if (op.arguments.len != 1 or op.arguments[0].optional or op.arguments[0].variadic or op.idlType.nullable) return false;
+    for (made_with_options) |pair| if (takesPlain(op.arguments[0], pair[0]) and std.mem.eql(u8, op.idlType.type, pair[1])) return true;
+    return false;
 }
 
 /// Whether a string type, whose argument a direct member is given where it is a String: a USVString's and a ByteString's where it is ASCII
@@ -761,6 +777,18 @@ test "an operation can be a direct member with no argument, a `Node`, a string o
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "Element", .nullable = true } }, 1));
     try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "NodeList" } }, 1));
     try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "TreeWalker" } }, 1) != null);
+}
+
+test "an operation that makes a node with an options object can be a direct member where the pair of them is listed" {
+    var init = [_]types.Argument{.{ .name = "init", .idlType = .{ .type = "ShadowRootInit" } }};
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "attachShadow", .idlType = .{ .type = "ShadowRoot" }, .arguments = &init }, 1));
+    // Another result, and options that a call can leave out.
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "Element" }, .arguments = &init }, 1) != null);
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "ShadowRoot", .nullable = true }, .arguments = &init }, 1) != null);
+    init[0].optional = true;
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "ShadowRoot" }, .arguments = &init }, 1) != null);
+    var other = [_]types.Argument{.{ .name = "init", .idlType = .{ .type = "ScrollToOptions" } }};
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "ShadowRoot" }, .arguments = &other }, 1) != null);
 }
 
 test "any number of texts, or of nodes and texts, can be a direct member's argument: it is given a list" {

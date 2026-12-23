@@ -136,7 +136,7 @@ pub const History = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(HistoryImpl, "init") and @hasDecl(HistoryImpl, "initOwn")) @compileError("HistoryImpl defines both init and initOwn");
         if (comptime @hasDecl(HistoryImpl, "init")) return HistoryImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(HistoryImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

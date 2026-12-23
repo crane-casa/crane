@@ -128,7 +128,7 @@ pub const ImageTrackList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ImageTrackListImpl, "init") and @hasDecl(ImageTrackListImpl, "initOwn")) @compileError("ImageTrackListImpl defines both init and initOwn");
         if (comptime @hasDecl(ImageTrackListImpl, "init")) return ImageTrackListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ImageTrackListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

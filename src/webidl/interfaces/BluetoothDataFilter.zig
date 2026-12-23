@@ -112,7 +112,7 @@ pub const BluetoothDataFilter = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(BluetoothDataFilterImpl, "init") and @hasDecl(BluetoothDataFilterImpl, "initOwn")) @compileError("BluetoothDataFilterImpl defines both init and initOwn");
         if (comptime @hasDecl(BluetoothDataFilterImpl, "init")) return BluetoothDataFilterImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(BluetoothDataFilterImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

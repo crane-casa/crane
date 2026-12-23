@@ -359,7 +359,7 @@ pub const WEBGL_draw_buffers = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_draw_buffersImpl, "init") and @hasDecl(WEBGL_draw_buffersImpl, "initOwn")) @compileError("WEBGL_draw_buffersImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_draw_buffersImpl, "init")) return WEBGL_draw_buffersImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_draw_buffersImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -111,7 +111,7 @@ pub const MLGraph = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MLGraphImpl, "init") and @hasDecl(MLGraphImpl, "initOwn")) @compileError("MLGraphImpl defines both init and initOwn");
         if (comptime @hasDecl(MLGraphImpl, "init")) return MLGraphImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MLGraphImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -165,7 +165,7 @@ pub const Gamepad = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GamepadImpl, "init") and @hasDecl(GamepadImpl, "initOwn")) @compileError("GamepadImpl defines both init and initOwn");
         if (comptime @hasDecl(GamepadImpl, "init")) return GamepadImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GamepadImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

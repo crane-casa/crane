@@ -127,7 +127,7 @@ pub const XRTransientInputHitTestResult = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRTransientInputHitTestResultImpl, "init") and @hasDecl(XRTransientInputHitTestResultImpl, "initOwn")) @compileError("XRTransientInputHitTestResultImpl defines both init and initOwn");
         if (comptime @hasDecl(XRTransientInputHitTestResultImpl, "init")) return XRTransientInputHitTestResultImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRTransientInputHitTestResultImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

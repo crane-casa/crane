@@ -171,7 +171,7 @@ pub const Rewriter = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RewriterImpl, "init") and @hasDecl(RewriterImpl, "initOwn")) @compileError("RewriterImpl defines both init and initOwn");
         if (comptime @hasDecl(RewriterImpl, "init")) return RewriterImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RewriterImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

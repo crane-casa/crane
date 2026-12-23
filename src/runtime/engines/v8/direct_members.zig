@@ -397,18 +397,18 @@ fn makesNode(comptime Read: type) bool {
 /// `make`.
 ///
 /// Another argument than a node and a boolean is the generic callback's, whatever it is: its conversion can run script. So is a
-/// node of another realm than the function's, one of a realm that has ended or is detached (its table is closed), and a call
-/// with something owed at the agent's safe point. None of that is made any different by `make`, which runs no script and
-/// starts no collection; the wrapper's own allocation may, with the node whole and held.
+/// node of another realm than the function's, and one of a realm that has ended or is detached (its table is closed). None of
+/// that is made any different by `make`, which runs no script and starts no collection; the wrapper's own allocation may, with
+/// the node whole and held. What is owed at the agent's safe point the call pays when its answer is set.
 inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, comptime make: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     const isolate = layout.isolateOf(info);
     // A test gives every copy to the generic callback, to compare with what that makes.
     if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
     const receiver = try nodeReceiver(Interface, checked, isolate, info);
     const realm = receiver.instance().ctx;
     if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
     const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
-    if (dom_algorithm.owesAtReturn(isolate)) return error.AskGeneric;
     const node = try if (comptime @typeInfo(@TypeOf(make)).@"fn".param_types.len == 2)
         make(receiver, try optionalBoolean(isolate, info, 0) orelse false)
     else
@@ -425,6 +425,8 @@ inline fn tryAnswerAfter(comptime Interface: type, comptime checked: Receiver, c
     }
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     protocol_agents.countReadPath(isolate, "direct_makes");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    teardown.returnToScript();
 }
 
 /// Answer the call `info` is, of an operation of `Interface` that makes an element from a name, with `make`.
@@ -623,8 +625,48 @@ pub const Arguments = enum {
 /// Make the change the call `info` asks for with `change`, `Interface`'s direct member and a writer. False with nothing done
 /// when it cannot, as in an isolated world.
 pub inline fn write(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) bool {
-    tryWrite(Interface, checked, change, arguments, info) catch return false;
+    (if (comptime OptionsOf(@TypeOf(change)) != null) tryWriteWith(Interface, checked, change, info) else tryWrite(Interface, checked, change, arguments, info)) catch return false;
     return true;
+}
+
+/// The dictionary a writer is given its one argument as, for one that takes an options object; null for any other.
+fn OptionsOf(comptime Change: type) ?type {
+    const takes = @typeInfo(Change).@"fn".param_types;
+    if (takes.len != 2) return null;
+    const given = @typeInfo(takes[1].?);
+    if (given != .pointer or given.pointer.size != .one) return null;
+    return if (@import("interface.zig").isDictionaryType(given.pointer.child)) given.pointer.child else null;
+}
+
+/// `tryWrite` with an options object: one whose members are known, all data, and convert for certain with nothing of the page's
+/// run (conversions.plainDictionaryArgument). The answer is a node the member made for its object, which has it from then on
+/// (`attachShadow`), so everything that can say no is asked before the member is.
+inline fn tryWriteWith(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
+    const object = @constCast(try nodeReceiver(Interface, checked, isolate, info));
+    const realm = object.instance().ctx;
+    if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
+    const Options = OptionsOf(@TypeOf(change)).?;
+    // What `options` lends is here. The read may collect, and so it comes before anything the collector may move or end.
+    var reads: conversions.PlainReads(Options) = undefined;
+    const options = conversions.plainDictionaryArgument(Options, info, 0, &reads) orelse return error.AskGeneric;
+    const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
+    const node = try change(object, &options);
+    if (comptime checks) invariant.assert(node.instance().ctx == realm, @src());
+    // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
+    if (plain_node_wrap.wrapIn(table, isolate, node, node.instance(), .in_a_callback) != null) {
+        dom.instance_bridge.youngFromHere(node.instance());
+        invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
+    } else if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
+        // The change is made: with no memory for the wrapper the call throws, as the generic callback's does.
+        conversions.throwError(isolate, "OutOfMemory");
+    }
+    if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+    protocol_agents.countReadPath(isolate, "direct_writes");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    teardown.returnToScript();
 }
 
 inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
@@ -679,8 +721,9 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
         break :two change(object, first, second);
     };
     const value = try result;
-    // An object that is no node changed no tree. Asked before the answer is made: its wrapper's allocation may collect, and the
-    // collection queues the trees of what it finds dead (GitHub #923).
+    // An object that is no node changed no tree. Asked before the answer is made: one that has no wrapper yet gets it in a
+    // bracket of its own when something is owed (binding_plumbing.returnNewWrapper), and that bracket's end is a return to
+    // script, which queues the trees of what a collection found dead before (GitHub #923).
     if (comptime checks and takes[0].? != *NodeBase) invariant.assert(teardown.queued_total == queued, @src());
     if (comptime @TypeOf(value) == *NodeBase) {
         // The node an argument is, by the value that was passed.
@@ -710,14 +753,17 @@ pub inline fn leaveWriter(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredT
     if (teardown.owed.any()) leaveOwing(isolate, teardown);
 }
 
-/// The exit of a direct write with something owed. A change of an attribute that a custom element observes owes the
-/// element's reaction ([CEReactions] step 3, "pop the queue, and invoke"), whatever else is owed and however deep in script
-/// the call is: it runs in the bracket the generic callback would have run it in, whose exit pays the rest.
+/// The exit of a direct write with something owed. A change of an attribute that a custom element observes, or of its place in
+/// the tree, owes the element's reaction ([CEReactions] step 3, "pop the queue, and invoke"), whatever else is owed and however
+/// deep in script the call is: it runs in the bracket the generic callback would have run it in, whose exit pays the rest.
 noinline fn leaveOwing(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown) void {
-    const stack = teardown.takeReaction() orelse return teardown.returnToScript();
+    const owing = teardown.takeReaction() orelse return teardown.returnToScript();
     const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
-    runtime.CEReactions.settle(stack);
+    switch (owing) {
+        .change => |stack| runtime.CEReactions.settle(stack),
+        .scope => |scope| runtime.CEReactions.end(scope),
+    }
 }
 
 /// The agent's teardown queue; null for an isolate that is no agent's.

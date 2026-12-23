@@ -122,7 +122,7 @@ pub const SVGAnimatedLength = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGAnimatedLengthImpl, "init") and @hasDecl(SVGAnimatedLengthImpl, "initOwn")) @compileError("SVGAnimatedLengthImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGAnimatedLengthImpl, "init")) return SVGAnimatedLengthImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGAnimatedLengthImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

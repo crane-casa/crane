@@ -114,7 +114,7 @@ pub const TransformStream = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(TransformStreamImpl, "init") and @hasDecl(TransformStreamImpl, "initOwn")) @compileError("TransformStreamImpl defines both init and initOwn");
         if (comptime @hasDecl(TransformStreamImpl, "init")) return TransformStreamImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(TransformStreamImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

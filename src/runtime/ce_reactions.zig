@@ -68,7 +68,7 @@ fn endInOwner(scope: Scope) void {
 }
 
 /// [CEReactions] for a member that opened no scope: a direct writer, which runs no script, leaves the reaction of the attribute
-/// it changed to its exit (gc_integration.zig `oweReaction`), in the stack whose scopes are `stack`.
+/// it changed to its exit (gc_integration.zig `Owing.change`), in the stack whose scopes are `stack`.
 pub fn settle(stack: *infra.ReactionScopes) void {
     (hooks.get() orelse return).settle(stack);
 }

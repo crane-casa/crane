@@ -118,7 +118,7 @@ pub const MimeType = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(MimeTypeImpl, "init") and @hasDecl(MimeTypeImpl, "initOwn")) @compileError("MimeTypeImpl defines both init and initOwn");
         if (comptime @hasDecl(MimeTypeImpl, "init")) return MimeTypeImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(MimeTypeImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

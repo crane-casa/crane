@@ -285,6 +285,7 @@ pub fn registerAllInterfaces(
 
     // OPTIMIZATION: Cache global object - don't fetch it 1231 times. OWNED:
     // a handle to the global kept pins the realm (its proxy until detached).
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = v8.v8_Context_Global(context) orelse return;
     defer v8.v8_Object_Dispose(global);
 
@@ -647,6 +648,7 @@ pub fn installExposedConstructs(comptime scope: helpers.GlobalScope, global_temp
 /// them - nothing is installed and then hidden.
 pub fn installConditionalConstructs(comptime scope: helpers.GlobalScope, context: *v8.Context) void {
     if (!interface_mod.realmIsSecureContext(context)) return;
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = v8.v8_Context_Global(context) orelse return;
     defer v8.v8_Object_Dispose(global);
     const getter = global_constructor_handler.lazyConstructGetter;
@@ -889,6 +891,7 @@ pub fn initializeCoreBindingsForScope(
     comptime scope: helpers.GlobalScope,
 ) void {
     // Get the global object from context (OWNED)
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = v8.v8_Context_Global(context) orelse {
         log.debug("[CORE-BINDINGS] Failed to get global object from context\n", .{});
         return;
@@ -1022,6 +1025,7 @@ pub fn registerLegacyInterfaceAliases(
     // Every handle below is released: each points into `context`, and one
     // kept keeps the whole realm (docs/lessons/
     // debugging-find-what-keeps-a-page-alive-count-native.md).
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = v8.v8_Context_Global(context) orelse return;
     defer v8.v8_Object_Dispose(global);
 
@@ -1109,12 +1113,12 @@ pub fn registerNamespacesGeneric(
     const ns_decls = zig017DeclsOf(@typeInfo(namespaces_mod).@"struct".decl_names);
     const iface_decls = zig017DeclsOf(@typeInfo(interfaces).@"struct".decl_names);
 
-    // [inspector_protocol] (-Dcdp): V8's own console object, kept on the
-    // realm's global object before the Console Standard's namespace replaces
-    // it, so a host's inspector session hears the realm's console calls from
-    // V8 itself (protocol_inspector.consoleMessage). Its cost: one private
-    // property per realm, holding the object and the builtin functions V8
-    // already made with the context - nothing is allocated for it.
+    // [inspector_protocol] (-Dcdp): V8's own console object, kept in the
+    // realm's context before the Console Standard's namespace replaces it,
+    // so a host's inspector session hears the realm's console calls from V8
+    // itself (protocol_inspector.consoleMessage). Its cost: one slot of the
+    // context's embedder data, holding the object and the builtin functions
+    // V8 already made with the context - nothing is allocated for it.
     if (comptime build_options.cdp and @hasDecl(namespaces_mod, "console")) v8.v8_Context_KeepEngineConsole(context);
 
     inline for (ns_decls) |decl| {
@@ -1135,6 +1139,7 @@ pub fn registerNamespacesGeneric(
                 // Get the namespace object we just created. Every handle here is
                 // owned and released: each points into `context`, and one leaked
                 // per namespace kept every context alive.
+                // realm-global: the realm is being made: its WindowProxy is its own
                 const global_obj = v8.v8_Context_Global(context);
                 defer if (global_obj) |g| v8.v8_Object_Dispose(g);
                 // Note: This should always succeed for valid comptime string literals
@@ -1280,6 +1285,7 @@ pub fn setupConstructorInheritance(
     // ~5,000 this used to keep (a key string, a constructor and a prototype
     // per interface with a parent) held every realm made without the
     // snapshot alive for the life of the process.
+    // realm-global: the realm is being made: its WindowProxy is its own
     const global = v8.v8_Context_Global(context) orelse return;
     defer v8.v8_Object_Dispose(global);
 

@@ -173,7 +173,7 @@ pub const GPUCommandEncoder = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUCommandEncoderImpl, "init") and @hasDecl(GPUCommandEncoderImpl, "initOwn")) @compileError("GPUCommandEncoderImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUCommandEncoderImpl, "init")) return GPUCommandEncoderImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUCommandEncoderImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -148,7 +148,7 @@ pub const CSSStyleDeclaration = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CSSStyleDeclarationImpl, "init") and @hasDecl(CSSStyleDeclarationImpl, "initOwn")) @compileError("CSSStyleDeclarationImpl defines both init and initOwn");
         if (comptime @hasDecl(CSSStyleDeclarationImpl, "init")) return CSSStyleDeclarationImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CSSStyleDeclarationImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

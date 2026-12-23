@@ -110,7 +110,7 @@ pub const FencedFrameConfig = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(FencedFrameConfigImpl, "init") and @hasDecl(FencedFrameConfigImpl, "initOwn")) @compileError("FencedFrameConfigImpl defines both init and initOwn");
         if (comptime @hasDecl(FencedFrameConfigImpl, "init")) return FencedFrameConfigImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(FencedFrameConfigImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
