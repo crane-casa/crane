@@ -3843,10 +3843,13 @@ pub const FinalizerSliceStats = extern struct {
     /// collection (v8_wrapper.cpp `IsolateData::cleared_epoch`; lane
     /// finpile1).
     cleared_in_callback: u64,
+    /// Records a look at such a return took off their list, to run one or to
+    /// ask when its object was made (v8_Isolate_RunFreshFinalizers).
+    looked_in_callback: u64,
 };
 
 comptime {
-    std.debug.assert(@sizeOf(FinalizerSliceStats) == 11 * @sizeOf(u64));
+    std.debug.assert(@sizeOf(FinalizerSliceStats) == 12 * @sizeOf(u64));
 }
 
 /// `isolate`'s FinalizerSliceStats now; all 0 for an isolate with no record.

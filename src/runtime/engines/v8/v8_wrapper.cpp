@@ -667,7 +667,7 @@ struct WeakCallbackData {
 // `platformAnchorFirstPass`).
 static_assert(sizeof(WeakCallbackData) == 5 * sizeof(void*), "a weak arm's callback record is five words");
 
-/// Values of a few words, taken from either end, in one block whose size is a
+/// Values of a few words, first in, first out, in one block whose size is a
 /// power of two. (A std::deque's push and pop were 184 and 100 instructions of
 /// a queued finalizer, checked as this file is built.) A block a burst left is
 /// not kept: an emptied one of more than a page goes back.
@@ -677,6 +677,11 @@ class Ring {
     Ring() = default;
     Ring(const Ring&) = delete;
     Ring& operator=(const Ring&) = delete;
+    Ring(Ring&& other) noexcept { swap(other); }
+    Ring& operator=(Ring&& other) noexcept {
+        swap(other);
+        return *this;
+    }
 
     bool empty() const { return size_ == 0; }
     size_t size() const { return size_; }
@@ -689,12 +694,6 @@ class Ring {
     void push_back(const T& value) {
         if (size_ == room()) grow();
         items_[(head_ + size_) & mask_] = value;
-        size_ += 1;
-    }
-    void push_front(const T& value) {
-        if (size_ == room()) grow();
-        head_ = (head_ - 1) & mask_;
-        items_[head_] = value;
         size_ += 1;
     }
     void pop_front() { drop_front(1); }
@@ -778,18 +777,6 @@ class FinalizerList {
         }
         if (newest_.count != 0) earlier_.push_back(newest_);
         newest_ = {entry.epoch, 1};
-    }
-
-    /// Put `entry` back in front: one a look took off and kept.
-    void push_front(const Entry& entry) {
-        items_.push_front(wordOf(entry));
-        if (newest_.count == 0) {
-            newest_ = {entry.epoch, 1};
-        } else if (oldest().epoch == entry.epoch) {
-            oldest().count += 1;
-        } else {
-            earlier_.push_front({entry.epoch, 1});
-        }
     }
 
     /// The collection that queued the oldest, and how many of its there are.
@@ -5238,8 +5225,11 @@ struct CraneFinalizerSliceStats {
     /// because the agent had passed a depth-zero safe point since their
     /// collection (`IsolateData::cleared_epoch`; lane finpile1).
     uint64_t cleared_in_callback;
+    /// Records a look at such a return took off their list, to run one or to
+    /// ask when its object was made (`v8_Isolate_RunFreshFinalizers`).
+    uint64_t looked_in_callback;
 };
-static_assert(sizeof(CraneFinalizerSliceStats) == 11 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
+static_assert(sizeof(CraneFinalizerSliceStats) == 12 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
 
 /// The private keys of one [SameObject] attribute's edges (v8_Object_LinkSameObject),
 /// made once per isolate (GitHub #673; [ruling sop673-1]): "crane:SameObject:<attribute>",
@@ -5503,15 +5493,29 @@ struct IsolateData {
     /// Two lists, run in this order by every full drain: `queued_finalizers`
     /// holds the records a callback's exit has looked at and found must wait
     /// for depth zero (`v8_Isolate_RunFreshFinalizers`); the first pass puts
-    /// a record on `unjudged_finalizers`, where one that waits for an outer
-    /// callback also stays. An agent that never looks from inside a callback
-    /// keeps everything on the second list, in the first pass's order.
+    /// a record on `unjudged_finalizers`. An agent that never looks from
+    /// inside a callback keeps everything on the second list, in the first
+    /// pass's order. One a look kept for an outer callback is on neither until
+    /// script may be back there: `awaited_finalizers`, below.
     ///
     /// Each list knows which collection queued each record (FinalizerList:
     /// `collection_serial` at the push), for the bound of the finalizers'
     /// slices ("The finalizers' slices").
     FinalizerList queued_finalizers;
     FinalizerList unjudged_finalizers;
+    /// What looks kept for an outer callback, of one collection each, oldest
+    /// first. They were made before every callback that began since: none of
+    /// those looks at them again, and a native loop's callbacks are as many as
+    /// it has turns (GitHub #874). They go back in front of the unjudged
+    /// (`takeAwaited`) when script is in a callback that began at or before
+    /// their newest stamp, and for every drain at depth zero.
+    struct AwaitedFinalizers {
+        uint32_t epoch;
+        /// When the newest of their objects was made, at the latest.
+        uint32_t newest;
+        FinalizerList list;
+    };
+    std::vector<AwaitedFinalizers> awaited_finalizers;
     /// The isolate's collections so far, counted at each GC prologue
     /// (gcPausePrologue, gcMinorPrologue): the epoch a first pass stamps on
     /// what it queues. A full collection's prologue also sets
@@ -6603,7 +6607,8 @@ static inline void oweFinalizers(IsolateData* record, uint8_t bits) {
 /// Whether anything waits for the agent's safe point: a queued finalizer, or
 /// the node wrappers' releases.
 static inline bool finalizersWait(const IsolateData* record) {
-    return !record->queued_finalizers.empty() || !record->unjudged_finalizers.empty() || record->node_wrappers_collected;
+    return !record->queued_finalizers.empty() || !record->unjudged_finalizers.empty() || !record->awaited_finalizers.empty() ||
+           record->node_wrappers_collected;
 }
 
 /// Nothing waits any more - a drain ran every finalizer, at whichever safe
@@ -6797,11 +6802,45 @@ static void noteFinalizerSlice(IsolateData* record, bool in_script, int64_t ns, 
 }
 
 /// Whether a record of the last full collection, or of one before it, still
-/// waits on either list.
+/// waits on any list.
 static bool lastFullCollectionsRecordsWait(const IsolateData* record) {
     const uint32_t full = record->last_full_epoch;
     if (full == 0) return false;
+    if (!record->awaited_finalizers.empty() && record->awaited_finalizers.front().epoch <= full) return true;
     return record->queued_finalizers.anyAtOrBefore(full) || record->unjudged_finalizers.anyAtOrBefore(full);
+}
+
+/// A look keeps `entry`, whose object was made at `stamp` at the latest, for
+/// an outer callback (IsolateData::awaited_finalizers).
+static void awaitOuter(IsolateData* record, const FinalizerList::Entry& entry, uint32_t stamp) {
+    auto& awaited = record->awaited_finalizers;
+    if (awaited.empty() || awaited.back().epoch != entry.epoch) awaited.push_back({entry.epoch, stamp, {}});
+    IsolateData::AwaitedFinalizers& last = awaited.back();
+    if (stamp > last.newest) last.newest = stamp;
+    last.list.push_back(entry);
+}
+
+/// The newest stamp among the records looks kept, 0 for none.
+static uint32_t newestAwaited(const IsolateData* record) {
+    uint32_t newest = 0;
+    for (const auto& kept : record->awaited_finalizers) newest = std::max(newest, kept.newest);
+    return newest;
+}
+
+/// What looks kept goes back in front of the unjudged, in its order: from the
+/// first collection's on that has a record made at or after `innermost`; all
+/// of it for 0, a drain's.
+static void takeAwaited(IsolateData* record, uint32_t innermost) {
+    auto& awaited = record->awaited_finalizers;
+    size_t from = 0;
+    while (from < awaited.size() && awaited[from].newest < innermost) from += 1;
+    if (from == awaited.size()) return;
+    FinalizerList taken;
+    taken.swap(awaited[from].list);
+    for (size_t i = from + 1; i < awaited.size(); i++) awaited[i].list.forEach([&](const FinalizerList::Entry& entry) { taken.push_back(entry); });
+    record->unjudged_finalizers.forEach([&](const FinalizerList::Entry& entry) { taken.push_back(entry); });
+    record->unjudged_finalizers.swap(taken);
+    awaited.erase(awaited.begin() + static_cast<std::ptrdiff_t>(from), awaited.end());
 }
 
 /// A settle of the predictions was owed (v8_Isolate_PredictionSettleOpen
@@ -6836,9 +6875,11 @@ static bool takeNextFinalizer(IsolateData* record, FinalizerList::Entry* out) {
     return true;
 }
 
-/// Records of a collection before `epoch` that wait on either list.
+/// Records of a collection before `epoch` that wait on any list.
 static size_t finalizersBefore(const IsolateData* record, uint32_t epoch) {
-    return record->queued_finalizers.countBefore(epoch) + record->unjudged_finalizers.countBefore(epoch);
+    size_t awaited = 0;
+    for (const auto& kept : record->awaited_finalizers) if (kept.epoch < epoch) awaited += kept.list.size();
+    return awaited + record->queued_finalizers.countBefore(epoch) + record->unjudged_finalizers.countBefore(epoch);
 }
 
 /// A run of the queued finalizers is over, and nothing of it is on the stack.
@@ -6859,6 +6900,7 @@ static inline void finalizersRan(IsolateData* record) {
 static SliceResult drainFinalizers(Isolate* isolate, IsolateData* record, SliceBudget budget, bool in_script) {
     SliceResult result;
     HandleScope handle_scope(isolate);
+    takeAwaited(record, 0);
     const bool was_running = record->finalizers_running;
     record->finalizers_running = true;
     record->queue_noted = false;
@@ -7067,9 +7109,14 @@ static inline bool clearedAtFront(const IsolateData* record, const FinalizerList
     return record->cleared_epoch != 0 && !list.empty() && list.oldestEpoch() <= record->cleared_epoch;
 }
 
-/// Whether a cleared record waits on either list.
+/// Whether a cleared record is among those looks kept.
+static inline bool clearedAwaited(const IsolateData* record) {
+    return record->cleared_epoch != 0 && !record->awaited_finalizers.empty() && record->awaited_finalizers.front().epoch <= record->cleared_epoch;
+}
+
+/// Whether a cleared record waits on any list.
 static inline bool clearedWait(const IsolateData* record) {
-    return clearedAtFront(record, record->queued_finalizers) || clearedAtFront(record, record->unjudged_finalizers);
+    return clearedAtFront(record, record->queued_finalizers) || clearedAtFront(record, record->unjudged_finalizers) || clearedAwaited(record);
 }
 
 /// THE SAFE POINT INSIDE A CALLBACK: a binding returned into the script of
@@ -7091,12 +7138,14 @@ static inline bool clearedWait(const IsolateData* record) {
 /// waited for an outer callback, is looked at once, oldest first, for one
 /// slice (FinalizerSlicing::in_script_ns; the pacing of
 /// `runQueuedFinalizersInTask` holds here too, `*skip` as there): stamped
-/// at or after `innermost`, it runs; at or after `outermost`, it stays -
+/// at or after `innermost`, it runs; at or after `outermost`, it waits -
 /// script will be back in a callback it is fresh for (`*waiting` gets the
 /// newest such stamp, for DeferredTeardown.leaveCallback to owe the next
-/// look); anything else joins the records that wait for depth zero and is
-/// not looked at again. What the slice had no time to look at stays where it
-/// was, still owed a look. Nothing here touches the node wrappers' releases.
+/// look), and no look of a callback that began since asks about it again
+/// (IsolateData::awaited_finalizers); anything else joins the records that
+/// wait for depth zero and is not looked at again. What the slice had no time
+/// to look at stays where it was, still owed a look. Nothing here touches the
+/// node wrappers' releases.
 ///
 /// The two rules of `runQueuedFinalizersInTask` hold: not beneath a running
 /// finalizer, not while the returning binding's exception is pending - then
@@ -7113,9 +7162,12 @@ extern "C" bool v8_Isolate_RunFreshFinalizers(Isolate* isolate, uint32_t innermo
     // The node wrappers' fresh releases run after this answers done
     // (finalizer_safe_point.zig freshStep, lane mem1): with an exception
     // pending they wait too, as at depth zero (`runQueuedFinalizersInTask`).
-    if (isolate->HasPendingException()) return record->unjudged_finalizers.empty() && !clearedWait(record) && !record->node_wrappers_collected;
-    if (record->unjudged_finalizers.empty() && !clearedWait(record)) {
+    const uint32_t newest_awaited = newestAwaited(record);
+    const bool look_again = newest_awaited != 0 && newest_awaited >= innermost;
+    if (isolate->HasPendingException()) return record->unjudged_finalizers.empty() && !look_again && !clearedWait(record) && !record->node_wrappers_collected;
+    if (record->unjudged_finalizers.empty() && !look_again && !clearedWait(record)) {
         if (record->finalizers_owed) *record->finalizers_owed &= static_cast<uint8_t>(~record->fresh_owed_mask);
+        *waiting = newest_awaited;
         return true;
     }
     if (inScriptSlicePaced(record)) {
@@ -7135,13 +7187,11 @@ extern "C" bool v8_Isolate_RunFreshFinalizers(Isolate* isolate, uint32_t innermo
     // cost each slice a pass over everything that waits: 4-5 ms a slice with
     // 550,000 records waiting, lane finpace1's window, streams.enqueue-read.)
     // What a finalizer's own collection queues meanwhile joins the back, and
-    // this look stops before it (`to_look`).
+    // this look stops before it (`to_look`). Script may be back in a callback
+    // that earlier looks kept some for: those first.
+    takeAwaited(record, clearedAwaited(record) ? 0 : innermost);
     FinalizerList& unjudged = record->unjudged_finalizers;
     size_t to_look = unjudged.size();
-    // The records kept for an outer callback, in their order; they go back
-    // in front when the look ends.
-    std::vector<FinalizerList::Entry> kept;
-    uint32_t newest_kept = 0;
     uint32_t looked = 0;
     uint32_t ran = 0;
     bool out_of_time = false;
@@ -7198,23 +7248,26 @@ extern "C" bool v8_Isolate_RunFreshFinalizers(Isolate* isolate, uint32_t innermo
             runQueued(record, entry);
             ran += 1;
         } else if (stamp != 0 && stamp >= outermost) {
-            kept.push_back(entry);
-            if (stamp > newest_kept) newest_kept = stamp;
+            // The outermost's own stamp also says "somewhere below the
+            // innermost" (DeferredTeardown.freshSerialOf): in a callback
+            // between the two perhaps, which looks again when script is back
+            // in it. It began before this one.
+            awaitOuter(record, entry, stamp == outermost ? innermost - 1 : stamp);
         } else {
             record->queued_finalizers.push_back(entry);
         }
     }
     finalizersRan(record);
-    // Beyond what this look left unlooked and what it kept, records arrived.
+    // Beyond what this look left unlooked, records arrived.
     const bool arrived = unjudged.size() > to_look;
-    for (auto it = kept.rbegin(); it != kept.rend(); ++it) unjudged.push_front(*it);
     record->finalizers_running = false;
     record->finalizer_stats.cleared_in_callback += cleared_ran;
+    record->finalizer_stats.looked_in_callback += looked;
     reopenSettleIfDone(record);
     if (forced != 0) noteForcedFinish(record, forced);
     noteFinalizerSlice(record, true, finalizerClockNs() - started, 0);
     afterInScriptSlice(record, out_of_time, skip);
-    *waiting = newest_kept;
+    *waiting = newestAwaited(record);
     // Looked at, every one - unless the slice ran out of time, or a
     // finalizer's own collection queued more: then the next exit looks.
     if (out_of_time) {
@@ -7313,7 +7366,7 @@ extern "C" void v8_Isolate_SetFinalizersOwed(Isolate* isolate, uint8_t* word, ui
     record->fresh_owed_mask = word ? fresh_mask : 0;
     record->batch_owed_mask = word ? batch_mask : 0;
     if (!record->queued_finalizers.empty() || record->node_wrappers_collected) oweFinalizers(record, record->finalizers_owed_mask);
-    if (!record->unjudged_finalizers.empty()) oweFinalizers(record, record->finalizers_owed_mask | record->fresh_owed_mask);
+    if (!record->unjudged_finalizers.empty() || !record->awaited_finalizers.empty()) oweFinalizers(record, record->finalizers_owed_mask | record->fresh_owed_mask);
 }
 
 /// Finalizers on `isolate`'s queue that their owners have not cancelled: a
@@ -7327,6 +7380,7 @@ extern "C" size_t v8_Debug_QueuedFinalizers(Isolate* isolate) {
         if (finalizerOf(record, entry)) waiting++;
     };
     record->queued_finalizers.forEach(count);
+    for (const auto& kept : record->awaited_finalizers) kept.list.forEach(count);
     record->unjudged_finalizers.forEach(count);
     return waiting;
 }
@@ -7341,6 +7395,7 @@ extern "C" void v8_Debug_FinalizerSlices(Isolate* isolate, CraneFinalizerSliceSt
     *out = record->finalizer_stats;
     const uint32_t newest = record->latest_queue_epoch;
     out->latest_batch = record->queued_finalizers.countOf(newest) + record->unjudged_finalizers.countOf(newest);
+    for (const auto& kept : record->awaited_finalizers) if (kept.epoch == newest) out->latest_batch += kept.list.size();
     out->older_waiting = finalizersBefore(record, newest);
 }
 
@@ -9100,6 +9155,7 @@ extern "C" void v8_Isolate_TakeQueuedFinalizers(Isolate* isolate, ZigWeakCallbac
                                                 void (*taken)(void* user_data, void* context), void* context) {
     IsolateData* record = isolateData(isolate);
     if (!record || !finalize || !belongs || !taken) return;
+    takeAwaited(record, 0);
     std::vector<void*> claimed;
     for (FinalizerList* list : {&record->queued_finalizers, &record->unjudged_finalizers}) {
         // The rest keep their order and their collections (the slices'
@@ -10552,6 +10608,7 @@ void v8_Isolate_Dispose(Isolate* isolate) {
             // A dead wrapper's (v8_Isolate_QueueDeadWrapper) goes with the list. Its cache took it off the queue
             // at its own end; one left is a cache's that outlived its agent's
             // realms.
+            record->awaited_finalizers.clear();
             record->queued_finalizers.clear();
             record->unjudged_finalizers.clear();
             // No pass of V8's stores into the agent's queue from here on (the
