@@ -516,16 +516,29 @@ pub fn labeledControl(label: *Instance) ?*Instance {
     return null;
 }
 
+const LabelName = struct {
+    pub fn matches(_: *const LabelName, name: *const @import("dom").element_name.ElementName) bool {
+        return name.is(.html, "label");
+    }
+};
+
 /// The label elements in `element`'s tree whose labeled control is
 /// `element`, in tree order. The list is the caller's.
 pub fn labelsOf(allocator: std.mem.Allocator, element: *Instance) ![]*Instance {
+    const dom = @import("dom");
     var out: std.ArrayListUnmanaged(*Instance) = .empty;
     errdefer out.deinit(allocator);
-    const root = rootOf(element);
-    var node: ?*Instance = root;
-    while (node) |n| : (node = nextInTree(n, root, false)) {
-        if (n.stateAs(interfaces.HTMLLabelElement.State) == null) continue;
-        if (labeledControl(n) == element) try out.append(allocator, n);
+    const root = dom.instance_bridge.getNodeBase(rootOf(element)) orelse return &.{};
+    // Of most elements a word is read, the address of their name.
+    const reader = dom.element_data.NodeReader.of(runtime.BrowserScope.ofInstance(element)) orelse return &.{};
+    const wanted: LabelName = .{};
+    var names: dom.descendant_elements.Judged(LabelName) = .{ .filter = &wanted };
+    // The root is an element in a tree that is in no document.
+    var at = if (root.node_type == NodeBase.ELEMENT_NODE) root else dom.descendant_elements.elementAfter(root, root);
+    while (at) |node| : (at = dom.descendant_elements.elementAfter(node, root)) {
+        if (!names.passes(reader.viewOf(node).name)) continue;
+        const label = node.instance();
+        if (labeledControl(label) == element) try out.append(allocator, label);
     }
     return out.toOwnedSlice(allocator);
 }
