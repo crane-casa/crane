@@ -367,7 +367,10 @@ pub fn openStorage(scope: *runtime.BrowserScope, dead: usize) void {
     var at = firstOf(scope);
     while (at) |elements| : (at = elements.next) {
         var storage = elements.storage;
-        while (storage) |one| : (storage = one.next) one.dead.open(dead);
+        while (storage) |one| : (storage = one.next) {
+            if (comptime builtin.mode == .debug) elements.bridge.storages_opened += 1;
+            one.dead.open(dead);
+        }
     }
 }
 
@@ -405,6 +408,12 @@ pub fn resting(scope: *runtime.BrowserScope) usize {
         while (storage) |one| : (storage = one.next) count += one.dead.waiting();
     }
     return count;
+}
+
+/// How many storages the safe points of `scope`'s Browser opened so far, for tests: 0 but in a Debug build.
+pub fn opened(scope: *runtime.BrowserScope) usize {
+    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return 0;
+    return if (comptime builtin.mode == .debug) bridge.storages_opened else 0;
 }
 
 fn firstOf(scope: *runtime.BrowserScope) ?*PreparedElements {
