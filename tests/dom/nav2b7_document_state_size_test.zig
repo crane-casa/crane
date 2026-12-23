@@ -81,13 +81,14 @@ test "Document's state keeps none of what few Documents set: that is its rare da
 // Lane bind621 (GitHub #621) added the version of what a document's forms hold
 // (refcount.DocumentCounts.forms: a form's controls and names stand while it
 // is the same): 1,616 -> 1,624 bytes, a 1,632-byte block, 16 bytes more per
-// Document.
-test "Document's state is 1,624 bytes in a safe build (2,168 before its rare data; 1,704 before perf2 b8 kept its [SameObject] children once; 1,672 before the wrapper redesign's P6 listed its parsers on the native stack; 1,680 before lane core1 removed the stylesheet tracker nothing fed; 1,616 before lane keptchild1 dropped the DOMImplementation copy the generated cache already keeps; 1,608 before lane docfree1 counted a document's detached trees; 1,616 before lane small8 replaced a string nothing wrote with the parsed base URL; 1,608 before lane nrr2 added four service worker not restored reasons; 1,616 before lane bind621 kept what the forms hold)" {
+// Document. Lane sel667 made a hold of a node two words (dom.node_holds.Hold):
+// 1,624 -> 1,616 bytes, and the block of before.
+test "Document's state is 1,616 bytes in a safe build (2,168 before its rare data; 1,704 before perf2 b8 kept its [SameObject] children once; 1,672 before the wrapper redesign's P6 listed its parsers on the native stack; 1,680 before lane core1 removed the stylesheet tracker nothing fed; 1,616 before lane keptchild1 dropped the DOMImplementation copy the generated cache already keeps; 1,608 before lane docfree1 counted a document's detached trees; 1,616 before lane small8 replaced a string nothing wrote with the parsed base URL; 1,608 before lane nrr2 added four service worker not restored reasons; 1,616 before lane bind621 kept what the forms hold; 1,624 before lane sel667 made a hold two words)" {
     const T = document_state.InternalState;
     if (!std.debug.runtime_safety) return;
-    if (@sizeOf(T) != 1624) {
+    if (@sizeOf(T) != 1616) {
         printLayout(T);
-        std.debug.print("Document's state: {d} bytes, pinned 1624\n", .{@sizeOf(T)});
+        std.debug.print("Document's state: {d} bytes, pinned 1616\n", .{@sizeOf(T)});
         return error.SizePinMoved;
     }
 }

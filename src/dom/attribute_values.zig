@@ -32,7 +32,7 @@
 //! Crane copies every value it stores (V8's strings are not Crane's), so a
 //! long value pays the copy anyway, and interning adds only the hash (one
 //! pass over bytes just copied), an 8-byte record header, an 8-byte id slot
-//! and one map slot (5 bytes: a u32 key and its metadata byte) - while long
+//! and one place of the table (8 bytes: its slot and half its hash) - while long
 //! values repeat on the pages that matter: the class strings of
 //! framework-built pages ("btn btn-primary ...": 17-28 distinct `class`
 //! values in 2,011-3,010 on the React, Vue, Preact and jQuery pages,
@@ -65,11 +65,10 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
-const infra = @import("infra");
 const runtime = @import("runtime");
 const attribute_names = @import("attribute_names.zig");
 const element_name = @import("element_name.zig");
-const map_probe = @import("map_probe.zig");
+const PlaceTable = @import("place_table.zig").PlaceTable;
 const CallText = @import("call_text.zig").CallText;
 const Words = @import("call_text.zig").Words;
 
@@ -192,9 +191,9 @@ fn isAsciiWhitespace(c: u8) bool {
 pub const max_value_bytes: usize = (1 << 30) - 1;
 
 /// One value: this 8-byte header, then its bytes, in one block. Its id and
-/// hash are not kept: the map is keyed by slot and hashes a record's bytes
-/// when it grows or removes one (a long value's hash is one pass over bytes
-/// that were just copied); 8 bytes a record less matter more - most values
+/// hash are not kept: its place in the table has its slot and half its hash,
+/// and the table hashes a record's bytes again only to take it out (a long
+/// value's hash is one pass over them); 8 bytes a record less matter more - most values
 /// are short (crane-layout.md: 20-54% of them 1-8 bytes), and a record of up
 /// to 8 bytes fits malloc's 16-byte class.
 pub const Value = extern struct {
@@ -299,67 +298,67 @@ pub inline fn sameText(a: []const u8, b: []const u8) bool {
     return Words.of(a.ptr, a.len).same(.of(b.ptr, b.len));
 }
 
-/// The map's keys are slots (u32, 4 bytes a key); a slot's hash is its
-/// record's bytes'.
-const SlotContext = struct {
-    ids: *const attribute_names.IdSlots(Value),
-    pub fn hash(ctx: SlotContext, slot: u32) u64 {
-        return hashOf(ctx.ids.get(slot).bytes());
+/// A record's place in the table that finds it by its text (place_table.zig): the record's slot, beside the half of its
+/// text's hash that the place is chosen by. A look-up reads one line of these where std's map had it read two - a byte a
+/// place, then the slot - and reads a record only when the hashes are the same; and a table that grows, or that takes a key
+/// out, reads no record at all.
+const Place = extern struct {
+    slot: u32,
+    hash: u32,
+
+    pub const free: Place = .{ .slot = std.math.maxInt(u32), .hash = 0 };
+
+    pub inline fn isFree(self: Place) bool {
+        return self.slot == free.slot;
     }
-    pub fn eql(_: SlotContext, a: u32, b: u32) bool {
-        return a == b;
+
+    pub inline fn home(self: Place) u32 {
+        return self.hash;
     }
 };
 
-/// A lookup by bytes, with the hash computed once.
-const BytesKey = struct {
-    bytes: []const u8,
-    hash: u64,
-};
+/// The half of `hashOf` the table keeps.
+inline fn halfOf(hash: u64) u32 {
+    return @truncate(hash);
+}
 
-const KeyAdapter = struct {
-    table: *const Table,
-    /// Where `eql` leaves the record it found equal: the found path takes
-    /// its count and its id's flags from there, with no second read of the
-    /// slot (after eqlBytes the compiler must reload the slot array and
-    /// check it again: ~10 instructions an attribute write, the cost pair
-    /// 2026-11-11).
-    found: *?*Value,
-    pub fn hash(_: KeyAdapter, key: BytesKey) u64 {
-        return key.hash;
-    }
-    /// Inline: run on every probed slot of every attribute write; out of
-    /// line it cost a call, a frame and two reloads a probe (the cost pair,
-    /// 2026-11-11). Its read of the record is counted (`Table.recordAt`).
-    pub inline fn eql(adapter: KeyAdapter, key: BytesKey, slot: u32) bool {
-        const value = adapter.table.recordAt(slot);
-        if (!sameText(value.bytes(), key.bytes)) return false;
-        adapter.found.* = value;
-        return true;
-    }
-};
-
-/// What a look-up asks of a slot in its probe (map_probe.zig): whether its record's text is the wanted one, `Words` for a
+/// What a look-up asks of a place: whether its record's text is the wanted one, `Words` for a
 /// short one or its bytes. The record it found and its slot are its answer: they are read once.
 fn Wanted(comptime Text: type) type {
     return struct {
         table: *const Table,
+        hash: u32,
         length: usize,
         text: Text,
         found: *Found,
 
-        pub inline fn is(self: @This(), slot: *const u32) bool {
-            const value = self.table.recordAt(slot.*);
+        /// The wanted text, `Words` for one that has them.
+        inline fn of(table: *const Table, hash: u32, length: usize, text: Text, found: *Found) @This() {
+            return .{ .table = table, .hash = hash, .length = length, .text = text, .found = found };
+        }
+
+        pub inline fn is(self: @This(), place: *const Place) bool {
+            if (place.hash != self.hash) return false;
+            const value = self.table.recordAt(place.slot);
             if (value.len() != self.length) return false;
             const bytes = value.bytes();
             if (!(if (Text == Words) self.text.same(.of(bytes.ptr, self.length)) else std.mem.eql(u8, bytes, self.text))) return false;
-            self.found.* = .{ .slot = slot.*, .value = value };
+            self.found.* = .{ .slot = place.slot, .value = value };
             return true;
         }
     };
 }
 
-const Found = struct { slot: u32, value: *const Value };
+/// What a removal asks of a place: whether it is the slot's.
+const IsSlot = struct {
+    slot: u32,
+
+    pub inline fn is(self: IsSlot, place: *const Place) bool {
+        return place.slot == self.slot;
+    }
+};
+
+const Found = struct { slot: u32, value: *Value };
 
 /// A Browser's attribute values (its BrowserScope's `.attribute_values`
 /// table, made on first use): one COUNTED record per distinct non-empty
@@ -368,11 +367,9 @@ const Found = struct { slot: u32, value: *const Value };
 /// so no lock.
 pub const Table = struct {
     allocator: std.mem.Allocator,
-    // tombstones: guarded by the `tombstones` field, which counts every removal and checks after an insert, not before one: the walk that looks a value up places it (`Tombstones.afterInsert`)
-    records: Map = .empty,
+    /// Where each record is found by its text.
+    records: Records = .{},
     ids: attribute_names.IdSlots(Value) = .{},
-    /// When to drop the tombstones removals leave (infra.tombstones' rule).
-    tombstones: Tombstones = .{},
     /// The bytes of the records alive (headers included): a measurement.
     bytes_held: usize = 0,
     /// Its Browser's DOM memory (runtime.BrowserScope.dom_memory, what V8
@@ -446,48 +443,10 @@ pub const Table = struct {
         stamp: u64,
     };
 
-    const Map = std.HashMapUnmanaged(u32, void, SlotContext, 80);
+    const Records = PlaceTable(Place);
 
-    /// infra.tombstones.TombstoneGuard's rule - removals counted since the
-    /// map last had no tombstones; once they could take half its unused slots, it
-    /// is rehashed in place - for a map whose context has state,
-    /// which that guard cannot rehash (it makes a stateless context).
-    ///
-    /// Checked after an insert, not before it: a value is looked for and placed
-    /// in one walk (`Table.intern`), so before that walk nobody knows whether it
-    /// is an insert. The next insert finds half the unused slots free all the same.
-    const Tombstones = struct {
-        removals: usize = 0,
-        /// The capacity the count belongs to: a map that grew since has no
-        /// tombstones.
-        capacity: usize = 0,
-
-        fn noteRemoval(self: *Tombstones, map: *Map) void {
-            self.sync(map);
-            self.removals += 1;
-        }
-
-        fn afterInsert(self: *Tombstones, map: *Map, ctx: SlotContext) void {
-            self.sync(map);
-            if (self.removals == 0) return;
-            if (self.removals * 2 < map.capacity() - map.count()) return;
-            map.rehash(ctx);
-            self.removals = 0;
-        }
-
-        fn reset(self: *Tombstones) void {
-            self.removals = 0;
-        }
-
-        fn sync(self: *Tombstones, map: *Map) void {
-            if (map.capacity() == self.capacity) return;
-            self.capacity = map.capacity();
-            self.removals = 0;
-        }
-    };
-
-    /// Below this many slots an emptied map keeps its storage.
-    const kept_capacity = 64;
+    /// Up to this many places an emptied table keeps its storage.
+    const kept_places = 64;
 
     /// Where a record whose count reached zero waits, bounded, before it is
     /// freed (the integrator's ruling, 2026-11-10 21:41 UTC). A value an
@@ -510,7 +469,7 @@ pub const Table = struct {
         /// one after it. A full ring lets its oldest go at every release, and
         /// moved the other 255 down for it (lane sel667 round 7).
         slots: [max_records]u32 = undefined,
-        start: Place = 0,
+        start: At = 0,
         len: usize = 0,
         /// The parked records' bytes, headers included.
         bytes: usize = 0,
@@ -522,16 +481,16 @@ pub const Table = struct {
         pub const max_bytes = 16 * 1024;
         pub const max_record_bytes = 256;
 
-        /// A place in `slots`: it wraps where the circle does.
-        const Place = u8;
+        /// An index into `slots`: it wraps where the circle does.
+        const At = u8;
 
         comptime {
-            std.debug.assert(max_records == std.math.maxInt(Place) + 1);
+            std.debug.assert(max_records == std.math.maxInt(At) + 1);
         }
 
         /// The `index`th oldest record's slot.
         inline fn slotAt(self: *const Parking, index: usize) *u32 {
-            return @constCast(&self.slots[self.start +% @as(Place, @truncate(index))]);
+            return @constCast(&self.slots[self.start +% @as(At, @truncate(index))]);
         }
 
         fn indexOf(self: *const Parking, slot: u32) ?usize {
@@ -584,16 +543,11 @@ pub const Table = struct {
         if (self.memory) |memory| memory.sub(runtime.gc.ExternalMemory.blockBytes(bytes));
     }
 
-    fn context(self: *const Table) SlotContext {
-        return .{ .ids = &self.ids };
-    }
-
     /// The table's end, with its Browser's scope: every record still in it
     /// (an engine-less test's element no teardown reached), the map, the
     /// slots.
     pub fn deinit(self: *Table) void {
-        var keys = self.records.keyIterator();
-        while (keys.next()) |slot| destroy(self.allocator, self.ids.get(slot.*));
+        for (self.records.items()) |place| if (!place.isFree()) destroy(self.allocator, self.ids.get(place.slot));
         // Every record is gone: the lists' references with them.
         for (self.class_names.items) |names| if (names) |n| destroyClassNames(self.allocator, n);
         self.class_names.deinit(self.allocator);
@@ -605,12 +559,12 @@ pub const Table = struct {
 
     /// How many distinct values the table holds, the parked included.
     pub fn count(self: *const Table) usize {
-        return self.records.count();
+        return self.records.count;
     }
 
     /// How many records an attribute or a holder counts now.
     pub fn liveCount(self: *const Table) usize {
-        return self.records.count() - self.parked.len;
+        return self.records.count - self.parked.len;
     }
 
     /// The parked records and their bytes (headers included).
@@ -651,6 +605,16 @@ pub const Table = struct {
         return if (id == ValueId.none) null else id;
     }
 
+    /// `find` for a value an attribute has, or a holder: a parked record is none's. A query compares the values of
+    /// attributes with it to its end, and no attribute changes while it runs, so a value none has is no match. The id of
+    /// a parked record would be no number to compare with: a class name the query asks for next may push that record out
+    /// of the ring, and the tokens of a value it reads are records made in the slots that come free.
+    pub inline fn findCounted(self: *const Table, bytes: []const u8) ?ValueId {
+        const id = self.numberOf(bytes);
+        if (id == ValueId.none) return null;
+        return if (id == .empty or self.recordAt(id.slot()).references != 0) id else null;
+    }
+
     /// `find`, with `.none` for no record: one word, the answer of a function
     /// that is not in line.
     pub noinline fn numberOf(self: *const Table, bytes: []const u8) ValueId {
@@ -663,7 +627,8 @@ pub const Table = struct {
     /// `numberOf` in line, for the text `text` of `length` bytes whose hash is `hash`.
     inline fn numberOfText(self: *const Table, comptime Text: type, text: Text, length: usize, hash: u64) ValueId {
         var found: Found = undefined;
-        if (map_probe.placeOf(&self.records, hash, Wanted(Text){ .table = self, .length = length, .text = text, .found = &found }) == null) return .none;
+        const half = halfOf(hash);
+        if (self.records.find(half, Wanted(Text).of(self, half, length, text, &found)) == null) return .none;
         return ValueId.of(found.slot, self.ids.generation(found.slot), found.value.flags());
     }
 
@@ -764,27 +729,25 @@ pub const Table = struct {
     /// its store (lane ins653).
     fn numberFor(self: *Table, bytes: []const u8) ValueId {
         if (bytes.len == 0) return .empty;
-        const key: BytesKey = .{ .bytes = bytes, .hash = hashOf(bytes) };
-        var found: ?*Value = null;
-        if (debug_checks) self.map_walks += 1;
-        // One walk: it ends at the value's slot of the map, or at the one a new value takes.
-        const place = self.records.getOrPutContextAdapted(self.allocator, key, KeyAdapter{ .table = self, .found = &found }, self.context()) catch return .none;
-        if (place.found_existing) {
-            const slot = place.key_ptr.*;
-            // One read of the record - the compare's: its count and its id's
-            // flags.
-            const value: *Value = found.?;
-            return self.takeAgain(slot, value);
+        if (bytes.len <= Words.most) {
+            const words: Words = .of(bytes.ptr, bytes.len);
+            return self.numberForText(Words, words, bytes, halfOf(words.hash(bytes.len)));
         }
-        // The map has a place that names no record yet: nothing below reads the map before it does, or before it is
-        // given back.
-        const slot = self.recordOf(bytes) catch {
-            self.records.removeByPtr(place.key_ptr);
-            self.tombstones.noteRemoval(&self.records);
-            return .none;
-        };
-        place.key_ptr.* = slot;
-        self.tombstones.afterInsert(&self.records, self.context());
+        return self.numberForText([]const u8, bytes, bytes, halfOf(hashOf(bytes)));
+    }
+
+    /// `numberFor` for the text `text`, whose bytes are `bytes`.
+    inline fn numberForText(self: *Table, comptime Text: type, text: Text, bytes: []const u8, hash: u32) ValueId {
+        var found: Found = undefined;
+        if (debug_checks) self.map_walks += 1;
+        // One walk: it ends at the value's place, or at the one a new value takes.
+        const place = self.records.findOrFree(self.allocator, hash, Wanted(Text).of(self, hash, bytes.len, text, &found)) catch return .none;
+        // One read of the record - the compare's: its count and its id's flags.
+        if (!place.isFree()) return self.takeAgain(found.slot, found.value);
+        // The place stays free while the record is made: nothing in between asks the table.
+        const slot = self.recordOf(bytes) catch return .none;
+        place.* = .{ .slot = slot, .hash = hash };
+        self.records.took(place);
         const value = self.ids.get(slot);
         self.bytes_held += value.blockSize();
         self.noteMade(value.blockSize());
@@ -902,8 +865,8 @@ pub const Table = struct {
             self.operand_frees +%= 1;
         }
         if (debug_checks) self.map_walks += 1;
-        const removed = self.records.removeContext(slot, self.context());
-        if (debug_checks and !removed) @panic("a released attribute value record was not in its Browser's table");
+        const place = self.records.find(halfOf(hashOf(value.bytes())), IsSlot{ .slot = slot }) orelse @panic("a released attribute value record was not in its Browser's table");
+        self.records.remove(place);
         self.ids.give(slot);
         self.records_freed +%= 1;
         self.bytes_held -= value.blockSize();
@@ -1097,32 +1060,16 @@ pub const Table = struct {
         return id;
     }
 
-    /// The map after a removal (dom.element_name.Table's rule: WTF's
+    /// The table after a removal (dom.element_name.Table's rule: WTF's
     /// HashTable shrinks below a sixth full).
     fn afterRemove(self: *Table) void {
-        const capacity = self.records.capacity();
-        const live = self.records.count();
-        if (live == 0) {
-            if (capacity > kept_capacity) self.records.clearAndFree(self.allocator) else self.records.clearRetainingCapacity();
-            self.tombstones.reset();
-        } else if (capacity > kept_capacity and live * 6 < capacity) {
-            self.shrink();
-        } else {
-            self.tombstones.noteRemoval(&self.records);
+        const live = self.records.count;
+        if (self.records.len <= kept_places) return;
+        if (live == 0) return self.records.deinit(self.allocator);
+        if (live * 6 < self.records.len) {
+            // Half full; with no memory for it, it stays as it is.
+            self.records.resize(self.allocator, std.math.ceilPowerOfTwoAssert(u32, @max(live * 2, Records.least))) catch {};
         }
-    }
-
-    fn shrink(self: *Table) void {
-        var smaller: Map = .empty;
-        smaller.ensureTotalCapacityContext(self.allocator, self.records.count(), self.context()) catch {
-            self.tombstones.noteRemoval(&self.records);
-            return;
-        };
-        var keys = self.records.keyIterator();
-        while (keys.next()) |slot| smaller.putAssumeCapacityNoClobberContext(slot.*, {}, self.context());
-        self.records.deinit(self.allocator);
-        self.records = smaller;
-        self.tombstones.reset();
     }
 };
 
@@ -1366,16 +1313,6 @@ test "a found value is read by its slot once: no second read for its id's flags 
     table.release(back);
 }
 
-test "an attribute write's lookup compares keys inline: no call per probed slot" {
-    // The cost pair's setter and set/get rows (lane nd2 batch 3, 2026-11-11:
-    // +72 and +69 instructions an op against batch 2): once batch 3's class
-    // reads gave the adapted lookup more callers, the compiler kept
-    // KeyAdapter.eql out of line - a call, a frame and two reloads of the
-    // slot array on every probed slot. Batch 2's console inlined it.
-    const convention = @typeInfo(@TypeOf(KeyAdapter.eql)).@"fn".attrs.@"callconv";
-    try std.testing.expect(std.meta.activeTag(convention) == .@"inline");
-}
-
 test "a value that is its own classes and its own fold never looks for a token list" {
     if (!debug_checks) return error.SkipZigTest;
     var scope = runtime.BrowserScope.init(std.testing.allocator);
@@ -1489,7 +1426,7 @@ test "a new value is looked for and placed in one walk of the map" {
     defer release(&scope, kept);
     const table = classTable(&scope).?;
     var buffer: [24]u8 = undefined;
-    // Past the map's growths, and past the ring: each made, parked and, in
+    // Past the table's growths, and past the ring: each made, parked and, in
     // the end, freed by one walk each.
     for (0..2 * Table.Parking.max_records) |i| {
         const walks = table.map_walks;
@@ -1530,7 +1467,7 @@ test "the oldest parked record leaves a full ring and no other moves" {
 }
 
 test "a value there is no memory for leaves no place in the map" {
-    // The place is taken before the record is made: with none it is given back, whichever allocation failed.
+    // The place is found before the record is made, and stays free with none, whichever allocation failed.
     var failures: usize = 0;
     for (0..64) |fail_index| {
         var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{ .fail_index = fail_index });
@@ -1638,7 +1575,7 @@ test "a hold keeps a value's bytes across the release of its attribute's referen
     try std.testing.expectEqual(@as(usize, 0), tableOf(&scope).?.liveCount());
 }
 
-test "values that come and go keep ids dense and the map small" {
+test "values that come and go keep ids dense and the table small" {
     var scope = runtime.BrowserScope.init(std.testing.allocator);
     defer scope.deinit();
     var live: [64]ValueId = undefined;
@@ -1649,11 +1586,11 @@ test "values that come and go keep ids dense and the map small" {
         const at = i % live.len;
         release(&scope, live[at]);
         live[at] = try intern(&scope, try std.fmt.bufPrint(&buffer, "v{d}", .{i}));
-        const slots = infra.tombstones.slotCounts(&table.records);
-        if (slots.free * 4 < slots.capacity - slots.live) return error.TombstonesBuiltUp;
+        if (i % 1000 == 0 and !table.records.isSound()) return error.AValueIsOutOfPlace;
     }
     // The live values and, at most, the ring.
     try std.testing.expect(table.ids.len() <= 64 + Table.Parking.max_records + 1);
+    try std.testing.expect(table.records.len <= 512);
     for (live) |id| release(&scope, id);
     try std.testing.expectEqual(@as(usize, 0), table.liveCount());
     try expectParkingSound(table);

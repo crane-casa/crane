@@ -37,6 +37,8 @@
 //!                                                                                 has one
 //!     fn (state: *State, text: *dom.CallText, force: ?bool) error{AskGeneric}!bool        a `DOMString` and an optional
 //!                                                                                 `boolean`, null where the call has none
+//!     fn (state: *State) error{AskGeneric}!?*const NodeBase                       an operation with no argument that takes its
+//!                                                                                 object to another node (GitHub #785)
 //!
 //! A `*NodeBase` a writer answers with is an argument, whose value the binding hands back: the last of the two nodes a member
 //! takes, else the first. It is the one thing such a member returns, and nothing after the write can fail.
@@ -167,6 +169,13 @@ pub const entries = [_]Entry{
     .{ .definer = "MutationRecord", .member = "target" },
     .{ .definer = "TreeWalker", .member = "root" },
     .{ .definer = "TreeWalker", .member = "currentNode" },
+    .{ .definer = "TreeWalker", .member = "parentNode" },
+    .{ .definer = "TreeWalker", .member = "firstChild" },
+    .{ .definer = "TreeWalker", .member = "lastChild" },
+    .{ .definer = "TreeWalker", .member = "previousSibling" },
+    .{ .definer = "TreeWalker", .member = "nextSibling" },
+    .{ .definer = "TreeWalker", .member = "previousNode" },
+    .{ .definer = "TreeWalker", .member = "nextNode" },
     .{ .definer = "NodeIterator", .member = "root" },
     .{ .definer = "NodeIterator", .member = "referenceNode" },
     .{ .definer = "NodeIterator", .member = "pointerBeforeReferenceNode" },

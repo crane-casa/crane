@@ -254,6 +254,13 @@ pub const TreeWalker = struct {
     /// object alone, which the binding answers a call with.
     pub const direct_root = TreeWalkerImpl.direct_root;
     pub const direct_currentNode = TreeWalkerImpl.direct_currentNode;
+    pub const direct_parentNode = TreeWalkerImpl.direct_parentNode;
+    pub const direct_firstChild = TreeWalkerImpl.direct_firstChild;
+    pub const direct_lastChild = TreeWalkerImpl.direct_lastChild;
+    pub const direct_previousSibling = TreeWalkerImpl.direct_previousSibling;
+    pub const direct_nextSibling = TreeWalkerImpl.direct_nextSibling;
+    pub const direct_previousNode = TreeWalkerImpl.direct_previousNode;
+    pub const direct_nextNode = TreeWalkerImpl.direct_nextNode;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements

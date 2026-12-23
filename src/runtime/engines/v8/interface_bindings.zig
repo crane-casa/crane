@@ -1508,7 +1508,7 @@ pub const StateBlock = struct {
     traced_holds: ?*const fn (block: *const anyopaque) u32 = null,
     /// The bytes the fields of a block of this type keep NOW in storage of
     /// their own (`outsideCounter`), or null for a type with no field that
-    /// says so: a static NodeList's holds, three words for each node it lists
+    /// says so: a static NodeList's holds, two words for each node it lists
     /// (GitHub #784); a live collection's array of the elements it found, two
     /// words for each (GitHub #321).
     outside: ?*const fn (block: *const anyopaque) usize = null,

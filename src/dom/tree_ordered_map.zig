@@ -40,6 +40,9 @@
 //! trust: a link that no longer reads its element means the maps are not
 //! exact.
 //!
+//! Such a key is one place of the map, sixteen bytes: its number and its element (`Place`). A key with several elements, or
+//! whose element has it as a name, has an entry for each kind beside the map (`Entries`).
+//!
 //! A key is the NUMBER of the value's record (dom.attribute_values: one
 //! record a distinct value in a Browser, a number a record), never its bytes:
 //! an attribute has it at hand, so a changed ID hashes and copies no text
@@ -79,6 +82,7 @@ const NodeBase = @import("node_base.zig").NodeBase;
 const element_data = @import("element_data.zig");
 const attribute_values = @import("attribute_values.zig");
 const map_probe = @import("map_probe.zig");
+const PlaceTable = @import("place_table.zig").PlaceTable;
 const ValueId = attribute_values.ValueId;
 const instance_bridge = @import("instance_bridge.zig");
 const live_collections = @import("live_collections.zig");
@@ -270,25 +274,78 @@ const Entry = struct {
     }
 };
 
-const Slot = std.EnumArray(Kind, Entry);
+/// A key's entries, each kind's.
+const Entries = std.EnumArray(Kind, Entry);
 
-/// The map's keys are values' numbers, which count up from one: an odd multiplier keeps the numbers of a dense run in
-/// places of their own (the table takes the low bits), and spreads them over the top bits its fingerprint is.
-const KeyContext = struct {
-    pub fn hash(_: KeyContext, key: ValueId) u64 {
-        return @as(u64, @backingInt(key)) *% 0x9E3779B97F4A7C15;
+/// A key's place in a tree scope's map: the one element that has the key, and has it as its ID in no other kind than any
+/// element's ID is a key of (`Maps.kindsOfId`) - nearly every key's - or the key's entries. Sixteen bytes, which a look-up
+/// finds in one line of memory; three entries for every ID were 144 (lane sel667, GitHub #551).
+const Place = extern struct {
+    /// `.empty`: a free place.
+    key: ValueId = .empty,
+    /// Of the one element: the low half of its slab generation. The maps are exact, so its slot is its own for as long as it
+    /// is here; what this half catches when they are not is every slot given to another, but for one in four thousand million.
+    generation: u32 = 0,
+    /// The element's address, or that of the key's entries with the lowest bit set; 0 when no element has the key any more
+    /// (`Maps.remove` says how long such a place is kept).
+    holds: usize = 0,
+
+    pub const free: Place = .{};
+
+    comptime {
+        std.debug.assert(@sizeOf(Place) == 16);
+        std.debug.assert(@alignOf(runtime.Instance) > 1 and @alignOf(Entries) > 1);
     }
-    pub fn eql(_: KeyContext, a: ValueId, b: ValueId) bool {
-        return a == b;
+
+    pub inline fn isFree(self: Place) bool {
+        return self.key == .empty;
+    }
+
+    pub inline fn home(self: Place) u32 {
+        return homeOf(self.key);
+    }
+
+    /// The keys are values' numbers, which count up from one: an odd multiplier keeps the numbers of a dense run in places
+    /// of their own, whatever power of two there are.
+    inline fn homeOf(key: ValueId) u32 {
+        return @backingInt(key) *% 0x9E3779B1;
+    }
+
+    inline fn isEmptied(self: Place) bool {
+        return self.holds == 0;
+    }
+
+    inline fn entries(self: Place) ?*Entries {
+        return if (self.holds & 1 == 0) null else @ptrFromInt(self.holds - 1);
+    }
+
+    inline fn setEntries(self: *Place, to: *Entries) void {
+        self.holds = @intFromPtr(to) | 1;
+    }
+
+    inline fn setElement(self: *Place, link: Link) void {
+        self.generation = @truncate(link.generation);
+        self.holds = @intFromPtr(link.instance);
+    }
+
+    /// The one element (of a place that has one); null when it is gone, as `Link.get` says it.
+    inline fn element(self: Place) ?*runtime.Instance {
+        const link: Link = .to(@ptrFromInt(self.holds));
+        return if (@as(u32, @truncate(link.generation)) == self.generation) link.get() else null;
+    }
+
+    /// Whether the one element is `link`'s.
+    inline fn isOf(self: Place, link: Link) bool {
+        return self.holds == @intFromPtr(link.instance) and self.generation == @as(u32, @truncate(link.generation));
     }
 };
 
-/// What `Maps.slotOf` asks of a key in its probe (map_probe.zig).
+/// What a look-up asks of a place (place_table.zig).
 const IsKey = struct {
     key: ValueId,
 
-    pub inline fn is(self: IsKey, key: *const ValueId) bool {
-        return self.key == key.*;
+    pub inline fn is(self: IsKey, place: *const Place) bool {
+        return self.key == place.key;
     }
 };
 
@@ -318,18 +375,8 @@ const Collections = struct {
 pub const Maps = struct {
     allocator: std.mem.Allocator,
     scope: Scope,
-    /// Each key - a value's number, not counted (the file's comment) - and its entries.
-    ///
-    /// Every new ID or name may be a key the map never saw, and emptied keys
-    /// leave in batches, so std's map - which never grows while puts and
-    /// removes balance - kept every batch's tombstones (a 1,069-file runner
-    /// sample: starved in 44 of 4,082 samples; src/infra/tombstones.zig).
-    /// The batch is the only real source of removals, so the map is
-    /// rehashed in place right after it (`sweepEmptySlots`), rather than
-    /// carrying a TombstoneGuard: Maps is part of a Document's state, which
-    /// must stay in its allocation class (tests/html/af2_autofocus_test.zig).
-    // tombstones: rehashed in place after every batch of removals (sweepEmptySlots); nothing else removes
-    map: std.HashMapUnmanaged(ValueId, Slot, KeyContext, std.hash_map.default_max_load_percentage) = .empty,
+    /// Each key - a value's number, not counted (the file's comment) - and who has it.
+    map: PlaceTable(Place) = .{},
     /// How many registrations each kind holds: a kind with none answers
     /// every query without a lookup.
     totals: std.EnumArray(Kind, u32) = .initFill(0),
@@ -353,7 +400,7 @@ pub const Maps = struct {
     query_caches: ?*QueryCaches = null,
     /// How many of `map`'s keys no element has any more (kept for reuse;
     /// `remove` says how long).
-    empty_slots: u32 = 0,
+    emptied: u32 = 0,
     /// The most keys elements had at once since the last sweep of the
     /// emptied ones: what bounds how many emptied keys are kept.
     live_peak: u32 = 0,
@@ -375,7 +422,6 @@ pub const Maps = struct {
             self.allocator.destroy(caches);
             self.query_caches = null;
         }
-        self.map = .empty;
         self.ended = true;
         self.degraded = true;
     }
@@ -383,13 +429,10 @@ pub const Maps = struct {
     /// Every key and entry goes; the maps are empty (and exact for an empty
     /// tree).
     fn clear(self: *Maps) void {
-        var it = self.map.valueIterator();
-        while (it.next()) |slot| {
-            for (std.enums.values(Kind)) |kind| slot.getPtr(kind).forgetOrder(self.allocator);
-        }
-        self.map.clearRetainingCapacity();
+        for (self.map.items()) |place| if (place.entries()) |entries| self.free(entries);
+        self.map.clear(self.allocator, std.math.maxInt(u32));
         self.totals = .initFill(0);
-        self.empty_slots = 0;
+        self.emptied = 0;
         self.live_peak = 0;
     }
 
@@ -400,10 +443,35 @@ pub const Maps = struct {
         self.degraded = true;
     }
 
-    /// `key`'s entries, an emptied key's too.
-    inline fn slotOf(self: *const Maps, key: ValueId) ?*Slot {
-        const place = map_probe.placeOf(&self.map, KeyContext.hash(.{}, key), IsKey{ .key = key }) orelse return null;
-        return map_probe.valueAt(&self.map, place);
+    fn free(self: *Maps, entries: *Entries) void {
+        for (std.enums.values(Kind)) |kind| entries.getPtr(kind).forgetOrder(self.allocator);
+        self.allocator.destroy(entries);
+    }
+
+    /// `key`'s place, an emptied key's too.
+    inline fn placeOf(self: *const Maps, key: ValueId) ?*Place {
+        return self.map.find(Place.homeOf(key), IsKey{ .key = key });
+    }
+
+    /// `place`'s entries, made if it has none: a second element has its key, or one that has it as more than its ID.
+    fn entriesOf(self: *Maps, place: *Place) error{OutOfMemory}!*Entries {
+        if (place.entries()) |entries| return entries;
+        const entries = try self.allocator.create(Entries);
+        entries.* = .initFill(.{});
+        if (!place.isEmptied()) {
+            const element: *runtime.Instance = @ptrFromInt(place.holds);
+            var kinds = self.kindsOfId().iterator();
+            while (kinds.next()) |kind| entries.set(kind, .{ .count = 1, .first = Link.to(element) });
+        }
+        place.setEntries(entries);
+        return entries;
+    }
+
+    inline fn addToTotals(self: *Maps, kinds: std.EnumSet(Kind), comptime way: enum { more, fewer }) void {
+        inline for (comptime std.enums.values(Kind)) |kind| if (kinds.contains(kind)) switch (way) {
+            .more => self.totals.getPtr(kind).* += 1,
+            .fewer => self.totals.getPtr(kind).* -= 1,
+        };
     }
 
     /// The kinds `key` is one of `facts`'s keys of, in this scope.
@@ -419,25 +487,34 @@ pub const Maps = struct {
     /// when `key` became a document's named-property name (its
     /// `document_named` entry's first element).
     fn add(self: *Maps, kinds: std.EnumSet(Kind), key: ValueId, member: Link) error{OutOfMemory}!bool {
-        const gop = try self.map.getOrPut(self.allocator, key);
-        if (!gop.found_existing) {
-            gop.value_ptr.* = .initFill(.{});
-            self.live_peak = @max(self.live_peak, self.map.count() - self.empty_slots);
-        } else if (slotIsEmpty(gop.value_ptr)) {
-            self.empty_slots -= 1;
+        const place = try self.map.findOrFree(self.allocator, Place.homeOf(key), IsKey{ .key = key });
+        if (place.isFree()) {
+            place.* = .{ .key = key };
+            self.map.took(place);
+        } else if (place.isEmptied()) {
+            self.emptied -= 1;
         }
-        const became_named = kinds.contains(.document_named) and gop.value_ptr.getPtrConst(.document_named).count == 0;
+        if (place.isEmptied()) {
+            self.live_peak = @max(self.live_peak, self.map.count - self.emptied);
+            if (kinds.eql(self.kindsOfId())) {
+                place.setElement(member);
+                self.addToTotals(kinds, .more);
+                return false;
+            }
+        }
+        const entries = try self.entriesOf(place);
+        const became_named = kinds.contains(.document_named) and entries.getPtrConst(.document_named).count == 0;
         // A test a kind, where the set's iterator was a loop: an ID change is two of these and two `remove`s (lane sel667,
         // from ins653's trace).
         inline for (comptime std.enums.values(Kind)) |kind| if (kinds.contains(kind)) {
-            const entry = gop.value_ptr.getPtr(kind);
+            const entry = entries.getPtr(kind);
             // Blink TreeOrderedMap::Add: a second element may precede the
             // first.
             if (entry.count == 0) entry.first = member else entry.first = null;
             entry.forgetOrder(self.allocator);
             entry.count += 1;
-            self.totals.getPtr(kind).* += 1;
         };
+        self.addToTotals(kinds, .more);
         return became_named;
     }
 
@@ -445,58 +522,59 @@ pub const Maps = struct {
     /// no allocation. True when `key` stopped being a document's
     /// named-property name (its `document_named` entry's last element went).
     fn remove(self: *Maps, kinds: std.EnumSet(Kind), key: ValueId, member: Link) bool {
-        const slot = self.slotOf(key) orelse {
-            self.inexact("removed key not kept", key);
-            return false;
-        };
-        const stopped_named = kinds.contains(.document_named) and slot.getPtrConst(.document_named).count == 1;
-        inline for (comptime std.enums.values(Kind)) |kind| if (kinds.contains(kind)) {
-            const entry = slot.getPtr(kind);
-            if (entry.count == 0) {
-                self.inexact("removed key not kept", key);
-                return false;
-            }
-            if (entry.count == 1) {
-                entry.first = null;
-            } else if (entry.first) |*first| if (sameLink(first.*, member)) {
-                // Blink TreeOrderedMap::Remove: the second of a known order
-                // is the new first.
-                const next = if (entry.ordered) |list| list.len > 1 and sameLink(list[0], member) else false;
-                if (next) entry.first = entry.ordered.?[1] else entry.first = null;
+        const place = self.placeOf(key) orelse return self.inexact("removed key not kept", key);
+        var stopped_named = false;
+        if (place.entries()) |entries| {
+            stopped_named = kinds.contains(.document_named) and entries.getPtrConst(.document_named).count == 1;
+            inline for (comptime std.enums.values(Kind)) |kind| if (kinds.contains(kind)) {
+                const entry = entries.getPtr(kind);
+                if (entry.count == 0) return self.inexact("removed key not kept", key);
+                if (entry.count == 1) {
+                    entry.first = null;
+                } else if (entry.first) |*first| if (sameLink(first.*, member)) {
+                    // Blink TreeOrderedMap::Remove: the second of a known order
+                    // is the new first.
+                    const next = if (entry.ordered) |list| list.len > 1 and sameLink(list[0], member) else false;
+                    if (next) entry.first = entry.ordered.?[1] else entry.first = null;
+                };
+                entry.forgetOrder(self.allocator);
+                entry.count -= 1;
             };
-            entry.forgetOrder(self.allocator);
-            entry.count -= 1;
-            self.totals.getPtr(kind).* -= 1;
-        };
-        if (!slotIsEmpty(slot)) return stopped_named;
-        // Its key stays for the next element that has it - a churn of the
-        // same elements (all removed, then all put back) makes no hash insert
+            self.addToTotals(kinds, .fewer);
+            if (!areEmpty(entries)) return stopped_named;
+            self.free(entries);
+        } else {
+            if (!place.isOf(member) or !kinds.eql(self.kindsOfId())) return self.inexact("removed key not kept", key);
+            self.addToTotals(kinds, .fewer);
+        }
+        // Its place stays for the next element that has the key - a churn of the
+        // same elements (all removed, then all put back) moves no other key
         // - until the emptied keys outnumber the most the
         // scope had live at once since the last sweep (and 64), when they
         // all go: kept keys are bounded by twice the scope's peak, and each
         // sweep is paid for by at least as many removals as it visits.
-        self.empty_slots += 1;
-        if (self.empty_slots > @max(64, self.live_peak)) self.sweepEmptySlots();
+        place.holds = 0;
+        self.emptied += 1;
+        if (self.emptied > @max(64, self.live_peak)) self.sweepEmptied();
         return stopped_named;
     }
 
-    fn sweepEmptySlots(self: *Maps) void {
-        var it = self.map.iterator();
-        while (it.next()) |kv| {
-            if (slotIsEmpty(kv.value_ptr)) self.map.removeByPtr(kv.key_ptr);
+    fn sweepEmptied(self: *Maps) void {
+        var at: u32 = 0;
+        while (at < self.map.len) {
+            const place = &self.map.places[at];
+            // A place taken out may be another key's now: it is looked at again.
+            if (!place.isFree() and place.isEmptied()) self.map.remove(place) else at += 1;
         }
-        // The batch's tombstones go at once, after the walk: in place, no
-        // allocation. Nothing holds an *Entry across a removal (`remove` ends
-        // here; `entryOf`'s readers change no tree), and at least
-        // max(64, live_peak) removals pay for this pass over the table.
-        self.map.rehash(KeyContext{});
-        self.empty_slots = 0;
-        self.live_peak = self.map.count();
+        self.emptied = 0;
+        self.live_peak = self.map.count;
     }
 
-    fn inexact(self: *Maps, comptime what: []const u8, key: ValueId) void {
+    /// The maps are not exact: they are emptied, and readers walk. Always false, `remove`'s answer then.
+    fn inexact(self: *Maps, comptime what: []const u8, key: ValueId) bool {
         log.err(what ++ ": the tree scope's maps are not exact (value {x}); readers walk the tree", .{@backingInt(key)});
         self.degrade();
+        return false;
     }
 
     /// The kinds an element's ID is a key of when no kind reads its name - nearly every element
@@ -571,18 +649,28 @@ pub const Maps = struct {
         return true;
     }
 
-    /// `key`'s entry, or null for no element of `kind` with it.
-    fn entryOf(self: *Maps, kind: Kind, key: ValueId) ?*Entry {
-        if (self.totals.get(kind) == 0) return null;
-        const slot = self.slotOf(key) orelse return null;
-        const entry = slot.getPtr(kind);
-        return if (entry.count == 0) null else entry;
+    /// Who has `key` as a `kind`.
+    const Known = union(enum) {
+        nobody,
+        /// One element, in the key's own place.
+        one: *Place,
+        some: *Entry,
+    };
+
+    fn known(self: *const Maps, kind: Kind, key: ValueId) Known {
+        if (self.totals.get(kind) == 0) return .nobody;
+        const place = self.placeOf(key) orelse return .nobody;
+        if (place.entries()) |entries| {
+            const entry = entries.getPtr(kind);
+            return if (entry.count == 0) .nobody else .{ .some = entry };
+        }
+        return if (place.isEmptied() or !self.kindsOfId().contains(kind)) .nobody else .{ .one = place };
     }
 };
 
-inline fn slotIsEmpty(slot: *const Slot) bool {
+inline fn areEmpty(entries: *const Entries) bool {
     var counts: u32 = 0;
-    inline for (comptime std.enums.values(Kind)) |kind| counts |= slot.getPtrConst(kind).count;
+    inline for (comptime std.enums.values(Kind)) |kind| counts |= entries.getPtrConst(kind).count;
     return counts == 0;
 }
 
@@ -897,19 +985,28 @@ pub const Answer = struct {
 /// a walk to it (with `first_of_several` unset, none when there are several).
 /// Null when the maps were found inexact (the caller walks).
 fn answerFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: ValueId, first_of_several: bool) ?Answer {
-    return answerOf(maps, root, maps.entryOf(kind, key) orelse return .{}, kind, key, first_of_several);
+    return answerOf(maps, root, maps.known(kind, key), kind, key, first_of_several);
 }
 
-/// `answerFrom` for (`kind`, `key`)'s entry, found already.
-fn answerOf(maps: *Maps, root: *NodeBase, entry: *Entry, kind: Kind, key: ValueId, first_of_several: bool) ?Answer {
+/// `answerFrom` for what the maps know of (`kind`, `key`), found already.
+fn answerOf(maps: *Maps, root: *NodeBase, known: Maps.Known, kind: Kind, key: ValueId, first_of_several: bool) ?Answer {
+    const entry = switch (known) {
+        .nobody => return .{},
+        .one => |place| {
+            if (place.element()) |element| return .{ .count = 1, .first = element };
+            _ = maps.inexact("a remembered element is gone", key);
+            return null;
+        },
+        .some => |entry| entry,
+    };
     if (entry.count > 1 and !first_of_several) return .{ .count = entry.count };
     if (entry.first) |link| {
         if (link.get()) |element| return .{ .count = entry.count, .first = element };
-        maps.inexact("a remembered element is gone", key);
+        _ = maps.inexact("a remembered element is gone", key);
         return null;
     }
     const found = findFrom(root, null, kind, key) orelse {
-        maps.inexact("no element has a kept key", key);
+        _ = maps.inexact("no element has a kept key", key);
         return null;
     };
     const element = found.instance();
@@ -960,11 +1057,14 @@ pub inline fn knownElementById(root: *const NodeBase, id: *CallText) error{AskGe
     const values = valuesOf(@constCast(root)) orelse return null;
     const key = values.recallText(id);
     if (key == .empty) return null;
-    const slot = maps.slotOf(key) orelse return null;
-    const entry = slot.getPtr(.id);
-    if (entry.count == 0) return null;
-    const link = entry.first orelse return error.AskGeneric;
-    const element = link.get() orelse return error.AskGeneric;
+    const place = maps.placeOf(key) orelse return null;
+    // One element has it, as its ID, or `Entries` say who has: a place's one element has it as an ID in either scope.
+    const element = if (place.entries()) |entries| several: {
+        const entry = entries.getPtrConst(.id);
+        if (entry.count == 0) return null;
+        const link = entry.first orelse return error.AskGeneric;
+        break :several link.get() orelse return error.AskGeneric;
+    } else if (place.isEmptied()) return null else place.element() orelse return error.AskGeneric;
     // An element's, so a node's (the maps hold no other): where its state has it, with no hook asked.
     const node = @import("node_base.zig").ofState(element.state);
     if (builtin.mode == .debug) invariant.assert(node == instance_bridge.getNodeBase(element), @src());
@@ -994,12 +1094,15 @@ pub fn idElements(root: *NodeBase, id: []const u8, kept: *ValueId, all: bool) ?I
     if (!maps.rebuild(root)) return null;
     const key = (valuesOf(root) orelse return .{}).recall(id, kept);
     if (key == .empty) return .{};
-    const entry = maps.entryOf(.id, key) orelse return .{};
-    if (all and entry.count > 1) {
-        const list = orderedFrom(maps, root, .id, key) orelse return null;
-        return .{ .count = @intCast(list.len), .first = list[0].get(), .ordered = list };
-    }
-    const answer = answerOf(maps, root, entry, .id, key, true) orelse return null;
+    const known = maps.known(.id, key);
+    if (all) switch (known) {
+        .some => |entry| if (entry.count > 1) {
+            const list = orderedFrom(maps, root, .id, key) orelse return null;
+            return .{ .count = @intCast(list.len), .first = list[0].get(), .ordered = list };
+        },
+        .nobody, .one => {},
+    };
+    const answer = answerOf(maps, root, known, .id, key, true) orelse return null;
     return .{ .count = answer.count, .first = answer.first };
 }
 
@@ -1038,7 +1141,7 @@ pub fn isNamed(document: *runtime.Instance, kind: NamedKind, name: []const u8) b
     const map_kind = kind.kind() orelse return findAllFrom(root, null, valueOf(root, name) orelse return false) != null;
     const maps = if (readableMaps(document)) |readable| readable.maps else null;
     const key = keyOf(root, maps, map_kind, name) orelse return false;
-    return (maps orelse return findFrom(root, null, map_kind, key) != null).entryOf(map_kind, key) != null;
+    return (maps orelse return findFrom(root, null, map_kind, key) != null).known(map_kind, key) != .nobody;
 }
 
 /// Add each of `document`'s elements named `name` as a `kind`, in tree
@@ -1076,10 +1179,15 @@ pub fn collectNamed(
 /// memory, or the maps were found inexact) and the caller walks. Borrowed
 /// until the maps next change.
 fn orderedFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: ValueId) ?[]const Link {
-    const entry = maps.entryOf(kind, key) orelse return &.{};
+    const entry = switch (maps.known(kind, key)) {
+        .nobody => return &.{},
+        // A list has no room in a place.
+        .one => |place| (maps.entriesOf(place) catch return null).getPtr(kind),
+        .some => |entry| entry,
+    };
     if (entry.ordered) |list| {
         for (list) |link| if (link.get() == null) {
-            maps.inexact("a remembered element is gone", key);
+            _ = maps.inexact("a remembered element is gone", key);
             return null;
         };
         return list;
@@ -1099,7 +1207,7 @@ fn orderedFrom(maps: *Maps, root: *NodeBase, kind: Kind, key: ValueId) ?[]const 
     // the maps are not exact.
     if (filled != list.len or at != null) {
         maps.allocator.free(list);
-        maps.inexact("the tree's elements do not match a kept count", key);
+        _ = maps.inexact("the tree's elements do not match a kept count", key);
         return null;
     }
     entry.ordered = list;
@@ -1673,6 +1781,9 @@ pub const QueryStats = struct {
     /// the first simple selector of it (selector_matching.Matcher.
     /// anyBelowMatches).
     has_matches: usize = 0,
+    /// The attribute values a walk for one attribute selector compared with
+    /// the selector's by their bytes (selector_matching.ValueVerdicts).
+    values_compared: usize = 0,
     /// querySelector and querySelectorAll candidates whose combinators the
     /// query's chain walked (selector_matching.QueryChain), and those an
     /// ancestor's remembered answer decided.
@@ -1729,27 +1840,49 @@ pub const Inspection = struct {
 pub fn inspect(scope_root: *runtime.Instance, kind: Kind, key: []const u8) ?Inspection {
     const root = instance_bridge.getNodeBase(scope_root) orelse return null;
     const maps = mapsOfRoot(root) orelse return null;
-    const entry: ?*Entry = if (maps.degraded) null else maps.entryOf(kind, valueOf(root, key) orelse .empty);
+    const known: Maps.Known = if (maps.degraded) .nobody else maps.known(kind, valueOf(root, key) orelse .empty);
     return .{
         .degraded = maps.degraded,
-        .keys = maps.map.count() - maps.empty_slots,
-        .count = if (entry) |e| e.count else 0,
-        .first_known = if (entry) |e| e.first != null else false,
+        .keys = maps.map.count - maps.emptied,
+        .count = switch (known) {
+            .nobody => 0,
+            .one => 1,
+            .some => |entry| entry.count,
+        },
+        .first_known = switch (known) {
+            .nobody => false,
+            .one => true,
+            .some => |entry| entry.first != null,
+        },
     };
 }
 
-/// How `scope_root`'s key map stands as a hash table, for tests: its slot
-/// counts and the mean slots a miss walks (infra.tombstones); null when it
-/// is no tree scope's root.
+/// How `scope_root`'s key map stands as a hash table, for tests; null when it is no tree scope's root.
 pub const TableInspection = struct {
+    /// Its places, the used of them - the emptied keys' too - and the free ones.
     slots: tombstones.SlotCounts,
+    /// The mean number of places a miss passes before it meets a free one, over every first choice a key can have.
     mean_miss: usize,
+    /// The memory that keys with several elements or with a name have beside the map.
+    entries: usize,
 };
 
 pub fn inspectTable(scope_root: *runtime.Instance) ?TableInspection {
     const root = instance_bridge.getNodeBase(scope_root) orelse return null;
     const maps = mapsOfRoot(root) orelse return null;
-    return .{ .slots = tombstones.slotCounts(&maps.map), .mean_miss = tombstones.meanMissProbe(&maps.map) };
+    const table = &maps.map;
+    var inspection: TableInspection = .{
+        .slots = .{ .capacity = table.len, .live = table.count, .free = table.len - table.count },
+        .mean_miss = 0,
+        .entries = 0,
+    };
+    for (table.items(), 0..) |place, home| {
+        if (place.entries() != null) inspection.entries += 1;
+        var at: u32 = @intCast(home);
+        while (!table.places[at].isFree()) : (at = (at + 1) & (table.len - 1)) inspection.mean_miss += 1;
+    }
+    if (table.len != 0) inspection.mean_miss /= table.len;
+    return inspection;
 }
 
 /// Make `scope_root`'s maps - still empty - allocate from `allocator`, so a
@@ -1757,9 +1890,8 @@ pub fn inspectTable(scope_root: *runtime.Instance) ?TableInspection {
 pub fn useAllocatorForTest(scope_root: *runtime.Instance, allocator: std.mem.Allocator) void {
     const root = instance_bridge.getNodeBase(scope_root) orelse return;
     const maps = mapsOfRoot(root) orelse return;
-    invariant.assert(maps.map.count() == 0 and maps.collections.count() == 0 and maps.query_caches == null, @src());
+    invariant.assert(maps.map.count == 0 and maps.collections.count() == 0 and maps.query_caches == null, @src());
     maps.map.deinit(maps.allocator);
-    maps.map = .empty;
     maps.collections.deinit(maps.allocator);
     maps.collections = .empty;
     maps.allocator = allocator;
@@ -1812,7 +1944,7 @@ test "each number of a run has a place of its own in the map" {
     // The table's 256 places are taken by the hash's low bits.
     var taken: [256]bool = @splat(false);
     for (1..257) |number| {
-        const place: u8 = @truncate(KeyContext.hash(.{}, @fromBackingInt(@as(u32, @intCast(number)))));
+        const place: u8 = @truncate(Place.homeOf(@fromBackingInt(@as(u32, @intCast(number)))));
         try std.testing.expect(!taken[place]);
         taken[place] = true;
     }
