@@ -116,3 +116,36 @@ test "a DOMMatrix is made of what a DOMMatrixReadOnly is made of, and refuses th
         \\})()
     );
 }
+
+fn ownersAndTheirsEnd() !void {
+    const page = try h.Page.open();
+    defer page.close();
+    // An object that another keeps, and its owner: script had both, or one of them, and one collection finds both dead. Which ends first is
+    // the collector's: here are enough of each for both orders (GitHub #1002).
+    for ([_][]const u8{
+        "const q = new DOMQuad({ x: i }, {}, { y: i }); q.p1; if (i & 1) q.p3.x = 1;",
+        "const q = DOMQuad.fromRect(new DOMRect(0, 0, i, i)); q.p2; q.getBounds();",
+        "const c = new AbortController(); c.signal; if (i & 1) c.abort();",
+        "const c = new AbortController(); AbortSignal.any([c.signal]);",
+        "const u = new URL('https://a.test/?q=' + i); u.searchParams; if (i & 1) u.searchParams.append('b', 'c');",
+        "const r = new Response('x' + i, { headers: { a: 'b' } }); r.headers; if (i & 1) r.clone().headers;",
+        "const r = new Request('https://a.test/' + i, { headers: { a: 'b' } }); r.headers; if (i & 1) r.signal;",
+        "const f = new FormData(); f.append('a', new File(['x'], 'n')); f.get('a'); if (i & 1) [...f]; if (i % 3 === 0) f.delete('a');",
+        "const f = new FormData(); f.append('a', 'b'); new FormDataEvent('formdata', { formData: f }).formData; if (i & 1) f.entries().next();",
+        "const list = document.body.getClientRects(); if (i & 1) [...list];",
+    }) |make| {
+        errdefer std.debug.print("of {s}\n", .{make});
+        const loop = try std.mem.concat(testing.allocator, u8, &.{ "(function () { for (let i = 0; i < 200; i++) { ", make, " } })();" });
+        defer testing.allocator.free(loop);
+        try page.run(loop);
+        // What the collection found dead ends at the safe points after it.
+        for (0..3) |_| {
+            try page.run("TestUtils.gc();");
+            try loop_settle.settle(page.browser);
+        }
+    }
+}
+
+test "an object and the one that keeps it end in either order when one collection finds both dead" {
+    try h.onFreshThread(ownersAndTheirsEnd);
+}
