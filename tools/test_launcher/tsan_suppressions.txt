@@ -86,7 +86,11 @@ race:v8::internal::PageEvacuationJob::~PageEvacuationJob
 # mutex, which TSAN intercepts. So TSAN sees none of V8's own ordering, only V8's calls
 # into its interceptors (memcpy, operator new and delete, free), and reports V8-internal
 # handoffs between V8's threads as races: memcpy in Utf8Decoder and the Scavenger,
-# V8's worker vector, its CancelableTaskManager map (lane v8up b3e, b3f). An
+# V8's worker vector, its CancelableTaskManager map (lane v8up b3e, b3f), and mmap64 in
+# v8::base::AddressSpaceReservation::Free, which TSAN takes for a write: a worker gives
+# back pages where V8's pointer tables live, V8 makes its next table there, and Crane's
+# load of a wrapper's entry in it (v8_layout_reads.zig wrapperEntry, the load V8's own
+# header makes) is a race to that mmap64 (lane bind621, GitHub #886). An
 # uninstrumented caller leaves TSAN only the interceptor and the function that called it
 # (frame #1), so these entries name V8's code by namespace. They replace b3e's
 # TSAN_OPTIONS ignore_interceptors_accesses=1, which also dropped a Zig free or memcpy
