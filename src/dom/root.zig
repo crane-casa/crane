@@ -400,6 +400,8 @@ pub const refcount = @import("refcount.zig");
 /// The walk the engine's collector runs to keep node wrappers (the wrapper
 /// redesign's P5): runtime.lifetime's traceTree hook.
 pub const wrapper_tracing = @import("wrapper_tracing.zig");
+/// Tests: what one change of the tree asks and runs beside the change itself (lane ins653).
+pub const work_counts = @import("work_counts.zig");
 /// Refcount step 6, the zombie audit (CRANE_REFCOUNT_AUDIT; lane refcount7).
 pub const refcount_audit = @import("refcount_audit.zig");
 pub const refcount_teardown = @import("refcount_teardown.zig");

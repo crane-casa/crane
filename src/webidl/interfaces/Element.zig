@@ -1976,7 +1976,13 @@ pub const Element = struct {
     pub const direct_matches = ElementImpl.direct_matches;
     pub const direct_getElementsByTagName = ElementImpl.direct_getElementsByTagName;
     pub const direct_getElementsByClassName = ElementImpl.direct_getElementsByClassName;
+    pub const direct_prepend = mixins.ParentNode.direct_prepend;
+    pub const direct_append = mixins.ParentNode.direct_append;
+    pub const direct_replaceChildren = mixins.ParentNode.direct_replaceChildren;
     pub const direct_querySelector = mixins.ParentNode.direct_querySelector;
+    pub const direct_before = mixins.ChildNode.direct_before;
+    pub const direct_after = mixins.ChildNode.direct_after;
+    pub const direct_replaceWith = mixins.ChildNode.direct_replaceWith;
     pub const direct_remove = mixins.ChildNode.direct_remove;
 
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for

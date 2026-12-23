@@ -100,6 +100,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const work_counts = @import("../work_counts.zig");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -1954,8 +1955,11 @@ const engine_from_node: usize = @offsetOf(interfaces.Document.State, "_embedded"
 
 /// An attribute of a connected element of `document` changed, whose name can bring no style resource: the ones the document
 /// uses are looked for again at its next rendering turn (what resource_loading.attributeChanged does for such a name).
-pub inline fn usedResourcesStale(document: *const NodeBase) void {
-    if ((engineOfNode(document) orelse return).resourceState()) |state| state.invalidate();
+/// Whether the document ever had one.
+pub inline fn usedResourcesStale(document: *const NodeBase) bool {
+    const state = (engineOfNode(document) orelse return false).resourceState() orelse return false;
+    state.invalidate();
+    return true;
 }
 
 /// Whether the styles of the document whose own node is `document_base`, and whose engine is `engine`, take serials
@@ -2554,6 +2558,7 @@ const TextReaders = union(enum) {
 };
 
 fn textReaders(parent: *NodeBase) TextReaders {
+    work_counts.add(.text_readers);
     const found = textReadersByName(parent);
     if (audits and !std.meta.eql(found, textReadersByText(parent))) invariant.fail(@src(), "who reads the text under an element is not what the names of its ancestors as text say");
     return found;
@@ -3126,27 +3131,40 @@ fn childListInvalidation(features: *Features, document: *const NodeBase, parent:
 /// its own path). Blink's CharacterData::DidModifyData ->
 /// ContainerNode::ChildrenChanged(kTextChanged).
 pub fn characterDataChanged(node: *NodeBase) void {
-    const document = node.getNodeDocument() orelse return;
+    textChanged(node, node.getNodeDocument() orelse return, 1);
+}
+
+/// `characterDataChanged` in `document`, the node document's own node, for `moves` moves of its tree version. New data is
+/// one. Two are a Text that is the one child of its parent, in the place of a Text that was: `childListInvalidation` would
+/// look at the same elements for the one that went and for the one that came. It would find no more. A text child counts
+/// for :empty whatever its data, so no such state is another after both, a :has() argument reads a text by nothing else
+/// (`hasArgumentsReach`), and it is no element that has a position, a style or a style of others to reach.
+pub fn textChanged(node: *NodeBase, document: *NodeBase, comptime moves: u2) void {
     const engine = readEngine(document) orelse return;
-    const parent = node.parent_node orelse return handled(engine);
+    const parent = node.parent_node orelse return engine.domChangesHandled(moves);
     // Out of the document; or a comment's or a processing instruction's
     // data, which no style reads (an xml-stylesheet's moves the sheets by
     // its own path); or a shadow root's text, assigned nowhere and read by
     // no auto direction above the root (a Document has no text child).
     if (!parent.is_connected or (node.node_type != NodeBase.TEXT_NODE and node.node_type != NodeBase.CDATA_SECTION_NODE) or
-        parent.node_type != NodeBase.ELEMENT_NODE) return handled(engine);
+        parent.node_type != NodeBase.ELEMENT_NODE) return engine.domChangesHandled(moves);
     if (inUseShadowTreeOf(parent, document)) {
-        if (invalidateUseTree(parent)) handled(engine);
+        if (invalidateUseTree(parent)) engine.domChangesHandled(moves);
         return;
     }
+    // What a child of an option is to its select, as for any child that comes or goes.
+    if (moves == 2 and documentWideParent(parent)) return;
     switch (textReaders(parent)) {
         .none => {},
         // A style changed by a text may bring a resource; no other element's does.
-        .document_wide => return usedResourcesStale(document),
+        .document_wide => {
+            _ = usedResourcesStale(document);
+            return;
+        },
         .element => |reader| {
-            usedResourcesStale(document);
+            _ = usedResourcesStale(document);
             if (!invalidate(reader, false)) return;
         },
     }
-    handled(engine);
+    engine.domChangesHandled(moves);
 }

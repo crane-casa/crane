@@ -95,6 +95,20 @@ test "a write that nothing is told of is made by the direct path, once a call, o
     try testing.expect(!failed);
 }
 
+test "an attribute that comes and goes finds its name again: no record is made or freed for it" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    const document = fixture.browser.current_context.?.document_instance.?;
+    const scope = runtime.BrowserScope.ofInstance(document);
+    // Three names in turn, as a component's state goes on and off.
+    const turn = "for (const n of ['data-open', 'data-busy', 'data-turn']) { el.setAttribute(n, 'y'); el.removeAttribute(n); } if (el.attributes.length === 2) k++;";
+    try fixture.expectOk(comptime loopOf(turn));
+    const made_and_freed = dom.attribute_names.changesOf(scope);
+    try testing.expect(made_and_freed != 0);
+    try fixture.expectOk(comptime loopOf(turn));
+    try testing.expectEqual(made_and_freed, dom.attribute_names.changesOf(scope));
+}
+
 /// Whether the writes of `case` did what they should have, each a direct one outside the bracket: said, when not.
 fn isDirect(fixture: *Fixture, comptime case: Direct) !bool {
     const before = try fixture.counter("direct_writes");

@@ -302,6 +302,7 @@ pub fn installHooks() void {
         .change = &changeAttributeHook,
         .set = &setAttributeHook,
         .set_directly = &setDirectly,
+        .set_value_directly = &setValueDirectly,
         .remove = &removeAttributeHook,
         .node_at = &attrNodeAtHook,
         .existing_node_at = &existingAttrNodeAtHook,
@@ -853,6 +854,15 @@ fn setDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: *do
     return writeDirectly(element, attributes, attributes.indexOfStatic(name), name, dom.attribute_names.staticRecord(name), value);
 }
 
+/// `dom.element_attributes.setValueDirectly`: `setDirectly` for a value that has a number.
+fn setValueDirectly(element: *dom.NodeBase, name: dom.element_data.NameId, value: dom.attribute_values.ValueId) error{AskGeneric}!void {
+    const attributes = dom.element_data.ofElement(element);
+    const document = element.documentBase() orelse return error.AskGeneric;
+    const record = dom.attribute_names.staticRecord(name);
+    if (!tellsNobody(element, attributes, document, name, record)) return error.AskGeneric;
+    return storeDirectly(element, attributes, attributes.indexOfStatic(name), document, name, record, value);
+}
+
 /// DOM 4.9 setAttribute(qualifiedName, value).
 pub fn direct_setAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText, value: *dom.CallText) error{AskGeneric}!void {
     // Step 1 throws for a name that is none, and step 2 lowercases one for some elements.
@@ -885,25 +895,27 @@ pub fn direct_setAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText,
 inline fn writeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, value: *dom.CallText) error{AskGeneric}!void {
     const document = element.documentBase() orelse return error.AskGeneric;
     if (!tellsNobody(element, attributes, document, name, record)) return error.AskGeneric;
+    // Every byte the write needs, before its first store: the value's record, then the list's room (`storeDirectly`).
+    const new_value = dom.attribute_values.internText(attributes.scope, value) catch return error.AskGeneric;
+    storeDirectly(element, attributes, index, document, name, record, new_value) catch |err| {
+        dom.attribute_values.release(attributes.scope, new_value);
+        return err;
+    };
+}
+
+/// `writeDirectly` once all its questions are asked and the value has its record, whose reference the list takes: each of the
+/// two list writes allocates before it changes anything.
+inline fn storeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
-    // Every byte the write needs, before its first store: the value's record, then the list's room - each of the two
-    // list writes below allocates before it changes anything.
-    const new_value = dom.attribute_values.internText(scope, value) catch return error.AskGeneric;
     if (index) |at| {
-        const old_value = data.setValueAt(scope, at, new_value) catch {
-            dom.attribute_values.release(scope, new_value);
-            return error.AskGeneric;
-        };
+        const old_value = data.setValueAt(scope, at, new_value) catch return error.AskGeneric;
         changedDirectly(element, data, scope, document, name, record, old_value, new_value);
         // The value that went: the steps have read it. The new one needs no hold: no script ran that could end it.
         dom.attribute_values.release(scope, old_value);
         return;
     }
-    data.appendAttribute(scope, .{ .name = name, .value = new_value }) catch {
-        dom.attribute_values.release(scope, new_value);
-        return error.AskGeneric;
-    };
+    data.appendAttribute(scope, .{ .name = name, .value = new_value }) catch return error.AskGeneric;
     changedDirectly(element, data, scope, document, name, record, no_value, new_value);
 }
 
@@ -1470,7 +1482,7 @@ inline fn attributeChanges(
     if (own.resource) audit.ran(.resource, null);
     // The value is read for a name that can bring one alone.
     if (node.is_connected and (own.resource or if (seen) |bits| bits.style_resources_seen else true)) if (document) |d| {
-        if (own.resource) dom.style.engine.resource_loading.attributeChanged(instance, d, local_name, change.newValue(), true) else dom.style.invalidation.usedResourcesStale(d);
+        if (own.resource) dom.style.engine.resource_loading.attributeChanged(instance, d, local_name, change.newValue(), true) else _ = dom.style.invalidation.usedResourcesStale(d);
     };
     // The style invalidation (dom.style invalidation.zig): a class, id,
     // style, data-* or aria-* change invalidates the styles it reaches and
