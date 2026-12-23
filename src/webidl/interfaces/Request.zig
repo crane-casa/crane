@@ -305,6 +305,22 @@ pub const Request = struct {
         return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_headers_generation)) cached else null;
     }
 
+    pub const first_headers = struct {
+        pub const owner_field = 0;
+        pub const object_field: ?u8 = 0;
+        pub const how: @import("dom").same_object_cache.Made = .per_miss;
+
+        pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {
+            return RequestImpl.get_headers(instance);
+        }
+
+        pub inline fn name(instance: *runtime.Instance, object: *runtime.Instance) void {
+            const state = instance.getState(State);
+            state.own.cached_headers = object;
+            state.own.cached_headers_generation = runtime.SlabAllocator.generationOf(object);
+        }
+    };
+
     pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_headers) @compileError("RequestImpl declares no get_headers: Request.headers is not implemented");
         const state = instance.getState(State);

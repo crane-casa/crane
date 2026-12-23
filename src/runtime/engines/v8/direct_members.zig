@@ -126,7 +126,8 @@
 //!
 //! A [SameObject] attribute whose object is made is one more read of that kind (`answerKept`): codegen writes its
 //! getter's first step - "the owner keeps this child" - as a function of its own, `kept_<attribute>`, and the child's
-//! wrapper is the call's result when it is tied to this owner already.
+//! wrapper is the call's result when it is tied to this owner already. Where a field of each wrapper ties the two, the read
+//! that makes the object is one too (`answerFirst`).
 //!
 //! What one step hands the next is one word: a node, a State, a text's address (dom.CallText), an index. A struct, an
 //! optional of a number or an error union with a value goes through memory where it is made on more than one path, and is
@@ -1312,17 +1313,23 @@ pub fn changesListeners(comptime direct: anytype) bool {
 }
 
 /// Answer the call `info` is, of `Interface`'s [SameObject] attribute, with the child its object keeps - `kept`, codegen's
-/// `kept_<attribute>` of the node or of the State - and end it. `rest` is what there is to do when there is none yet, or when
-/// the child's main-world wrapper is not tied to this owner: the generic getter makes the one, and draws the other's edges
-/// (binding_plumbing.linkSameObject).
-pub inline fn answerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, info: *const ffi.FunctionCallbackInfo, comptime rest: Rest) void {
-    tryAnswerKept(Interface, checked, node_interface, kept, info) catch |why| switch (why) {
+/// `kept_<attribute>` of the node or of the State - and end it. With none yet, `first` makes it, where codegen or the impl says how
+/// (`answerFirst`); void where neither does. `rest` is what there is to do otherwise, and when the child's main-world wrapper is not tied to
+/// this owner: the generic getter makes the one, and draws the other's edges (binding_plumbing.linkSameObject).
+pub inline fn answerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, comptime first: type, info: *const ffi.FunctionCallbackInfo, comptime rest: Rest) void {
+    tryAnswerKept(Interface, checked, node_interface, kept, first, info) catch |why| switch (why) {
         error.AskGeneric => return rest(info),
         error.Elsewhere => return if (comptime checked == .signed) world_members.Kept(Interface, node_interface, kept, rest).call(info) else rest(info),
     };
 }
 
-inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
+/// How the first read of `Interface`'s [SameObject] attribute `attribute` makes its object: codegen's `first_<attribute>`, or void.
+pub fn firstOf(comptime Interface: type, comptime attribute: []const u8) type {
+    const name = "first_" ++ attribute;
+    return if (@hasDecl(Interface, name)) @field(Interface, name) else void;
+}
+
+inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, comptime node_interface: bool, comptime kept: anytype, comptime first: type, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
     const isolate = layout.isolateOf(info);
     const Reads = @typeInfo(@TypeOf(kept)).@"fn".param_types[0].?;
     var owner: *const runtime.Instance = undefined;
@@ -1335,7 +1342,7 @@ inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, co
         const object = try objectReceiver(Interface, checked, isolate, info, true);
         owner = object.instance;
         break :child kept(object.state);
-    } orelse return error.AskGeneric;
+    } orelse return if (comptime first != void) answerFirst(first, isolate, info, @constCast(owner)) else error.AskGeneric;
     const record = wrapper_cache.mainRecordOf(child) orelse return error.AskGeneric;
     // Both edges between the two wrappers are in place (Cell.same_object_owner; only a wrapper the cache holds by its anchor is
     // ever tied, so the record is not a boxed one).
@@ -1343,6 +1350,40 @@ inline fn tryAnswerKept(comptime Interface: type, comptime checked: Receiver, co
     if (comptime checks) invariant.assert(!record.bits.boxed and ffi.v8_Value_SameObjectLinkedTo(isolate, @ptrCast(record.handle()), owner), @src());
     if (!layout.returnNodeWrapper(info, @ptrCast(&record.wrapper))) return error.AskGeneric;
     protocol_agents.countReadPath(isolate, "direct_member_calls");
+}
+
+/// The first read of a [SameObject] attribute of `owner`, whose main-world wrapper the call `info` has for its receiver, where a field of
+/// that wrapper keeps the object's (GitHub #950): `first` makes the object, it gets its wrapper as any new object does (`tryAnswerNew`), the
+/// two are tied, and only then does the owner name it (dom.same_object_cache, "The edge is drawn FIRST"). A page reads such an attribute
+/// once, of an object that it just made - `new AbortController().signal`, `response.headers` - and the generic getter asked each of the two
+/// for its record, its cache and its realm three times over.
+///
+/// The generic getter does what is more than that: an object of a realm that has ended, is detached or is not the function's, the first
+/// wrapper of an interface in a realm, and an object that something waits for since before script saw it.
+fn answerFirst(comptime first: type, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, owner: *runtime.Instance) Unanswered!void {
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
+    const realm = owner.ctx;
+    // (A realm that has ended, or is detached, has no open table.)
+    if (plain_node_wrap.openTable(isolate, realm) == null) return error.AskGeneric;
+    if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
+    const object = first.make(owner) catch return error.AskGeneric;
+    // (One that has a wrapper though this owner did not hand it out.)
+    const wrapper = (if (wrapper_cache.mainRecordOf(object) == null) copyOfPrepared(isolate, object) else null) orelse {
+        // One that is made anew for each read that finds none is this call's to free; the owner has the other already.
+        if (comptime first.how == .per_miss) runtime.gc.releaseFreshResult(object);
+        return error.AskGeneric;
+    };
+    if (comptime checks) {
+        invariant.assert(owner.vtable.traced_fields > first.owner_field, @src());
+        if (first.object_field) |field| invariant.assert(object.vtable.traced_fields > field, @src());
+    }
+    ffi.v8_FunctionCallbackInfo_KeepInFields(info, first.owner_field, wrapper, if (first.object_field) |field| field else -1);
+    (wrapper_cache.mainRecordOf(object) orelse invariant.fail(@src(), "the object was given its wrapper above")).same_object_owner = owner;
+    first.name(owner, object);
+    invariant.assert(layout.returnNodeWrapper(info, wrapper), @src());
+    protocol_agents.countReadPath(isolate, "direct_member_calls");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    teardown.returnToScript();
 }
 
 /// What an indexed read of a list came to.

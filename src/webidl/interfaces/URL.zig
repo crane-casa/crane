@@ -351,6 +351,22 @@ pub const URL = struct {
         return if (@import("dom").same_object_cache.liveChild(cached, state.own.cached_searchParams_generation)) cached else null;
     }
 
+    pub const first_searchParams = struct {
+        pub const owner_field = 0;
+        pub const object_field: ?u8 = 0;
+        pub const how: @import("dom").same_object_cache.Made = .impl_keeps;
+
+        pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {
+            return URLImpl.get_searchParams(instance);
+        }
+
+        pub inline fn name(instance: *runtime.Instance, object: *runtime.Instance) void {
+            const state = instance.getState(State);
+            state.own.cached_searchParams = object;
+            state.own.cached_searchParams_generation = runtime.SlabAllocator.generationOf(object);
+        }
+    };
+
     pub fn get_searchParams(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_searchParams) @compileError("URLImpl declares no get_searchParams: URL.searchParams is not implemented");
         const state = instance.getState(State);

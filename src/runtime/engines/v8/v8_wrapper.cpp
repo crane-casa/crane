@@ -14592,6 +14592,17 @@ void v8_WrapperKeep_Leave(void* storage) {
     static_cast<WrapperKeep*>(storage)->~WrapperKeep();
 }
 
+/// The first read of a [SameObject] attribute (engines/v8 direct_members.zig `answerFirst`): `object`, the wrapper just made of the
+/// attribute's object, goes into the field `owner_field` of the receiver of the call `info`, which keeps it from here, and the receiver
+/// into `object_field` of the object's when it needs its owner (-1: it does not). Both interfaces' templates have the fields; the caller
+/// notes the pair as tied in the object's record. Nothing here allocates.
+void v8_FunctionCallbackInfo_KeepInFields(const FunctionCallbackInfo<Value>* info, int owner_field, Global<Object>* object, int object_field) {
+    Local<Object> owner = info->This();
+    Local<Object> kept = object->Get(info->GetIsolate());
+    owner->SetInternalField(owner_field, kept);
+    if (object_field >= 0) kept->SetInternalField(object_field, owner);
+}
+
 /// `same_object_owner`: `a`'s platform object, when `b` is the value of a [SameObject] attribute of its own; else null. The pair is then noted
 /// as tied (CraneWrapperCell::same_object_owner), so that no read of the attribute draws another edge.
 bool v8_Object_TraceEachOther(Isolate* isolate, Global<Object>* a, int a_field, Global<Object>* b, int b_field, void* same_object_owner) {

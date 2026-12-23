@@ -4476,7 +4476,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // answered from the node (direct_members.zig); what that
                     // cannot answer, the paths below do, from their first step.
                     if (comptime direct) return direct_members.answer(Interface, receiver, direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), info, indirect);
-                    if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), info, indirect);
+                    if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), comptime direct_members.firstOf(Interface, prop_name), info, indirect);
                     if (comptime reads_handler and signed) if (direct_members.answerNoHandler(info)) return;
                     return indirect(info);
                 }

@@ -43,9 +43,12 @@ test "the first read of an object that a page's own object keeps ties the two wi
         // What the realm makes once is made.
         try fixture.expectOk(read);
         const before = try fixture.counter("same_object_links");
+        const answered = try fixture.counter("direct_member_calls");
         try fixture.expectOk(read);
-        errdefer std.debug.print("{s}.{s}\n", .{ kind[0], kind[2] });
+        errdefer std.debug.print("{s}.{s}: {d} answered directly\n", .{ kind[0], kind[2], (fixture.counter("direct_member_calls") catch 0) - answered });
         try testing.expectEqual(before, try fixture.counter("same_object_links"));
+        // The first read as the second. (`request.signal` is no [SameObject] attribute; its getter answers.)
+        if (comptime !std.mem.eql(u8, kind[0] ++ kind[2], "Requestsignal")) try testing.expect(try fixture.counter("direct_member_calls") - answered >= 200);
     }
 }
 
