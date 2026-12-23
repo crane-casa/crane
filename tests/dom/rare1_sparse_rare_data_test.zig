@@ -306,13 +306,29 @@ test "el.style keeps working while every other field is added and the block grow
 // The module itself: grow, re-entrant construction, cleared fields
 // ============================================================================
 
-/// Stand-ins for the objects a slot names: the block stores their addresses
-/// and never reads through them.
+/// Stand-ins for the objects a slot names: Instances of a Browser's heap,
+/// whose stamps the block reads when it keeps one (keptSet) and asks for one
+/// (keptGet), and nothing else of them.
 const StandIns = struct {
-    words: [4]u64 align(16) = @splat(0),
+    scope: runtime.BrowserScope,
+    instances: [4]*runtime.Instance,
+
+    const vtable: runtime.VTable = .{ .name = "StandIn", .deinit = null, .methods_ptr = &.{}, .state_size = 8, .state_align = 8 };
+
+    /// Made before the holder that keeps them, ended after it.
+    fn init(self: *StandIns) !void {
+        self.scope = .init(testing.allocator);
+        errdefer self.scope.deinit();
+        for (&self.instances) |*instance| instance.* = try self.scope.slab.alloc(&vtable);
+    }
+
+    fn deinit(self: *StandIns) void {
+        for (self.instances) |instance| self.scope.slab.free(instance);
+        self.scope.deinit();
+    }
 
     fn at(self: *StandIns, i: usize) *runtime.Instance {
-        return @ptrCast(&self.words[i]);
+        return self.instances[i];
     }
 };
 
@@ -321,9 +337,11 @@ test "every field added one at a time: each one added before reads back after ev
     var debug: @import("root").poisoning.DebugAllocator(.{}) = .init;
     defer testing.expect(debug.deinit() == .ok) catch @panic("the block leaked");
     const ctx: rare_data.Context = .{ .allocator = debug.allocator() };
+    var objects: StandIns = undefined;
+    try objects.init();
+    defer objects.deinit();
     var holder: rare_data.Holder = .{};
     defer rare_data.destroy(ctx, &holder);
-    var objects: StandIns = .{};
 
     try rare_data.keptMade(ctx, &holder, .style, objects.at(0));
     try testing.expectEqual(@as(usize, 32), holder.blockBytes());
@@ -371,10 +389,12 @@ test "a field whose construction re-enters and adds other fields (Blink 601c5205
     var debug: @import("root").poisoning.DebugAllocator(.{}) = .init;
     defer testing.expect(debug.deinit() == .ok) catch @panic("the block leaked");
     const ctx: rare_data.Context = .{ .allocator = debug.allocator() };
+    var objects: StandIns = undefined;
+    try objects.init();
+    defer objects.deinit();
     var holder: rare_data.Holder = .{};
     defer rare_data.destroy(ctx, &holder);
 
-    var objects: StandIns = .{};
     try rare_data.putBytes(ctx, &holder, .is_value, "outer");
     const before = holder.blockBytes();
     var reentrant: Reentrant = .{ .ctx = ctx, .holder = &holder, .objects = &objects };
@@ -413,8 +433,10 @@ test "the DOM memory counts the block as allocated, through every grow, and none
     if (comptime !sparse) return error.NoSparseBlock;
     var memory: runtime.gc.ExternalMemory = .{};
     const ctx: rare_data.Context = .{ .allocator = testing.allocator, .memory = &memory };
+    var objects: StandIns = undefined;
+    try objects.init();
+    defer objects.deinit();
     var holder: rare_data.Holder = .{};
-    var objects: StandIns = .{};
     try rare_data.putBytes(ctx, &holder, .nonce, "abc");
     try testing.expect(memory.live >= 16);
     try rare_data.keptMade(ctx, &holder, .style, objects.at(0));

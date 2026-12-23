@@ -479,7 +479,7 @@ test "a registry's sweep gives the blocks it owns back to the heap, as its end d
     for (made) |instance| scope.slab.free(instance);
 }
 
-test "the final sweep's nodes are released by the scope's end: State block and slot" {
+test "the final sweep's nodes are released by the scope's end" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try engineOf(&scope);
@@ -495,7 +495,7 @@ test "the final sweep's nodes are released by the scope's end: State block and s
     const other = try scope.slab.alloc(&slot_vtable);
     const before = scope.arena.stats().live_blocks;
     const node = try scope.slab.alloc(&node_vtable);
-    node.state = try scope.arena.create(DivState);
+    try testing.expectEqual(before + 1, scope.arena.stats().live_blocks);
     try testing.expectEqual(@as(usize, 1), scope.releaseSweptNodes(engine));
     try testing.expectEqual(runtime.SlabAllocator.dead_generation, runtime.SlabAllocator.generationOf(node));
     try testing.expect(runtime.SlabAllocator.generationOf(other) != runtime.SlabAllocator.dead_generation);

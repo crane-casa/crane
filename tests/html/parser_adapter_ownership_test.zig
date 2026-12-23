@@ -147,17 +147,21 @@ test "DomTreeAdapter.deinit - does not follow a slab slot the GC recycled" {
     // to the slab and the adapter's map is left holding the address.
     const scope = runtime.BrowserScope.ofInstance(child);
     runtime.gc.onObjectFreed(child);
-    var next = try @import("freed_slot.zig").next(scope, child);
+    var next = try @import("freed_slot.zig").nextNode(scope, child, ctx, struct {
+        fn make(realm: runtime.Context) !*runtime.Instance {
+            return interfaces.HTMLSpanElement.init(testing.allocator, realm);
+        }
+    }.make);
     defer next.release();
 
-    // The next Instance lands on that slot. Give it a context whose wrapper-cache
+    // The next span lands on that slot. Give it a context whose wrapper-cache
     // slot reads 0xAA.. - the shape freed or never-initialised memory has, and the
     // shape markInstanceCleanedUp panics on with "incorrect alignment", because
     // 0xAAAA_AAAA_AAAA_AAAA is not null but is not 8-aligned either.
     var dead_ctx_data = try runtime.ContextData.init(allocator, .{});
     defer dead_ctx_data.deinit();
     dead_ctx_data.setV8WrapperCacheStorage(@ptrFromInt(0xAAAA_AAAA_AAAA_AAAA));
-    const recycled = try interfaces.Element.init(allocator, &dead_ctx_data);
+    const recycled = try interfaces.HTMLSpanElement.init(allocator, &dead_ctx_data);
     try testing.expectEqual(child, recycled);
 
     adapter.deinit();
