@@ -1212,6 +1212,7 @@ pub const NodeBase = extern struct {
         child_index.linked(self, child, before);
     }
 
+    /// What every link writes, and the one place that does (tools/lint_refcount.zig `link-write`).
     inline fn linkIn(self: *NodeBase, child: *NodeBase, before: ?*NodeBase) void {
         // In every build: a link written under a leaf would overwrite its
         // data's word. DOM refuses the insert long before (4.2.3 "ensure
@@ -1268,6 +1269,7 @@ pub const NodeBase = extern struct {
         self.unlinkOut(child, .stands);
     }
 
+    /// What every unlink writes, and the one place that does.
     inline fn unlinkOut(self: *NodeBase, child: *NodeBase, comptime then: enum { stands, last_and_freed }) void {
         // A leaf has no child to unlink (`linkIn` refuses one).
         const first = self.firstChild().?;
@@ -1287,7 +1289,11 @@ pub const NodeBase = extern struct {
                 first.previous_or_last = previous;
             }
         }
-        if (then == .last_and_freed) return;
+        if (then == .last_and_freed) {
+            // Its free is checked against its destruction chain, which finds it in no tree (dom.plain_teardown audits).
+            if (builtin.mode == .debug) child.previous_or_last = null;
+            return;
+        }
         child.previous_or_last = null;
         child.next_sibling = null;
     }
