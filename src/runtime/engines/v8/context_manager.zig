@@ -136,6 +136,9 @@ pub const ContextEntry = struct {
     /// still run, and a retired entry lives until its agent's end.
     registered: bool = false,
 
+    /// What the realm's static operations are handed for their `instance` (`staticCaller`).
+    static_caller: StaticCaller = .{},
+
     /// The realm's world (engine.WorldId; protocol_worlds.zig): 0 for every
     /// realm but a world realm, whose global wraps ANOTHER realm's Window -
     /// its main realm's, which frees it. A world realm's end takes the
@@ -738,6 +741,33 @@ pub fn getByKey(key: usize) ?runtime.Context {
     const state = currentRealms() orelse return null;
     const entry = state.contexts.get(key) orelse return null;
     return &entry.runtime_ctx;
+}
+
+/// An object of no interface, which names a realm: the interface's function of a static operation has the realm it runs in from its `instance`,
+/// as every other one of the interface's functions has. In the realm's entry, whose memory outlives the realm (`retireEntry`): a call may end
+/// the realm it runs in. It was made and freed for each call, two blocks of the heap, 770 instructions of the 6,400 of `URL.parse()` (lane
+/// bind621, GitHub #829). Blink hands a static operation its ScriptState or ExecutionContext, Gecko a GlobalObject on the stack.
+const StaticCaller = extern struct {
+    instance: [@sizeOf(runtime.Instance)]u8 align(@alignOf(runtime.Instance)) = undefined,
+    /// Where an object of the heap has its generation (runtime.SlabAllocator.generationOf): the first there is, and no lifecycle flag.
+    stamp: u64 = 1,
+
+    const vtable: runtime.VTable = .{
+        // Not a real interface: named so that if it ever does reach getInstanceInterfaceName the answer is honest rather than a
+        // plausible-looking lie.
+        .name = "<static-call-vehicle>",
+        .deinit = null,
+        .methods_ptr = &.{},
+    };
+};
+
+/// `realm`'s, a realm of this manager's.
+pub fn staticCaller(realm: runtime.Context) *runtime.Instance {
+    const entry: *ContextEntry = @fieldParentPtr("runtime_ctx", realm);
+    const instance: *runtime.Instance = @ptrCast(&entry.static_caller.instance);
+    // The same each time. It has no State: what asks for one reads this.
+    instance.* = .{ .vtable = &StaticCaller.vtable, .state = @ptrCast(&entry.static_caller), .ctx = realm };
+    return instance;
 }
 
 /// What `currentGlobal` found.

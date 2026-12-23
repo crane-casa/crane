@@ -391,6 +391,13 @@ pub fn Reads(comptime moved: ?Moved) type {
             return a_slot != 0 and b_slot != 0 and load(Tagged, a_slot, 0) == load(Tagged, b_slot, 0);
         }
 
+        /// Whether the handle `value`, which is not empty, holds undefined (`Value::IsUndefined`), by its root.
+        pub inline fn isUndefined(isolate: *Isolate, value: *const ffi.Value) bool {
+            const answer = load(Tagged, load(usize, @intFromPtr(value), 0), 0) == root(isolate, "undefined");
+            if (comptime compared) agree(ffi.v8_Value_IsUndefined(@constCast(value)) == answer, @src());
+            return answer;
+        }
+
         /// The characters of argument `index` when it is a flat String of one-byte characters - Latin-1, in the String itself:
         /// what `String::ValueView` answers of one that is flat already. IN V8's HEAP, and the length whatever the object says:
         /// a caller checks it against its room and copies at once, before anything that can collect. Null for every other value,

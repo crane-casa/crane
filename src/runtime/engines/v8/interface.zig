@@ -6323,7 +6323,7 @@ pub fn V8Interface(comptime Interface: type) type {
                             throwSpecialOperationError(isolate, err);
                             return .kYes;
                         };
-                        value_owned = v8.v8_Value_IsUndefined(v8_value.?);
+                        value_owned = v8.v8_layout.isUndefined(isolate, v8_value.?);
                     } else {
                         // A value the binding could not make is the [[Get]]'s
                         // error (lane traceerr1), never a property that is
@@ -6991,7 +6991,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // Its wrapper in its relevant realm, the wrapper cache's -
                     // or, with no template for it, a fresh undefined.
                     const wrapped = try conv.instanceToV8Checked(isolate, unwrapped);
-                    return .{ .value = wrapped, .owned = v8.v8_Value_IsUndefined(wrapped) };
+                    return .{ .value = wrapped, .owned = v8.v8_layout.isUndefined(isolate, wrapped) };
                 }
                 if (ChildType == runtime.DOMString) {
                     // WTF-8: its lone surrogates kept.
@@ -8042,7 +8042,7 @@ pub fn V8Interface(comptime Interface: type) type {
                         throwSpecialOperationError(isolate, err);
                         return null;
                     };
-                    if (v8.v8_Value_IsUndefined(wrapper)) return wrapper;
+                    if (v8.v8_layout.isUndefined(isolate, wrapper)) return wrapper;
                     return v8.v8_Global_Clone(wrapper);
                 },
                 .js_object, .data_view => {
@@ -9410,157 +9410,59 @@ pub fn V8Interface(comptime Interface: type) type {
             // Other types (primitives, etc.) don't need cleanup
         }
 
-        /// Generate a static method callback for a specific method at comptime
-        ///
-        /// Static methods don't operate on an existing instance - they create new
-        /// instances (factory methods) or perform class-level operations.
-        ///
-        /// This creates a callback that:
-        /// 1. Gets the runtime context from V8 context manager
-        /// 2. Creates a "template" instance to pass context to the method
-        /// 3. Parses arguments from V8
-        /// 4. Calls the Interface static method
-        /// 5. Converts and returns the result to V8
+        /// The callback of a static operation, and of a static attribute's getter and setter: they make new objects or say something of the
+        /// interface, and have no `this`. The steps are the operations' shared ones (binding_plumbing.staticBody), over the interface's function
+        /// `zig_name`, whose `instance` names the realm the call runs in.
         fn StaticMethodCallback(comptime zig_name: []const u8) type {
             return struct {
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
-                    // A DOM algorithm on the agent's stack until it returns
-                    // into script (dom_algorithm.zig; refcount design 9, risk 4).
-                    const algorithm = dom_algorithm.enter(info.getIsolate());
-                    defer dom_algorithm.leaveToScript(algorithm);
-                    if (comptime returnsPromise(Interface, zig_name)) return rejectOnThrow(info, scoped);
-                    scoped(info);
+                    binding_plumbing.operation(info, &plumbing);
                 }
 
-                /// A [CEReactions] operation is dispatched in a binding catch
-                /// scope (engine.withPendingExceptionSetAside).
-                fn scoped(info: *const v8.FunctionCallbackInfo) void {
-                    if (comptime !runsCEReactions(Interface, zig_name)) return body(info);
-                    var scope: CatchScope = undefined;
-                    scope.begin(info.getIsolate());
-                    defer scope.end();
-                    body(info);
-                }
+                const plumbing: binding_plumbing.Operation = .{
+                    .interface_name = interface_name,
+                    .operation_name = if (std.mem.startsWith(u8, zig_name, "call_static_")) zig_name["call_static_".len..] else zig_name,
+                    .returns_promise = returnsPromise(Interface, zig_name),
+                    .ce_reactions = runsCEReactions(Interface, zig_name),
+                    .checks_receiver = false,
+                    .forward_overload = null,
+                    .params_retain_context = for (zig017ParamsOf(function)) |param| {
+                        if ((param.type orelse break true) == *runtime.Instance) continue; // The realm, or an object that is lent.
+                        if (typeRetainsContext(param.type.?)) break true;
+                    } else false,
+                    .global_interface = false,
+                    .required_arguments = requiredArguments(zig_name),
+                    .implements = implementsOperationInterface,
+                    .invoke = invoke,
+                    .is_static = true,
+                };
 
-                fn body(info: *const v8.FunctionCallbackInfo) void {
-                    const isolate = info.getIsolate();
+                const function = @typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn";
 
-                    // Get V8 context
-                    const v8_context = v8.v8_Isolate_GetCurrentContext(isolate) orelse {
-                        conv.throwError(isolate, "No current V8 context");
-                        return;
-                    };
-                    // Ours to release (v8_Isolate_GetCurrentContext allocates a
-                    // Global per call), unless converting an argument makes the
-                    // engine keep it - the rule MethodCallback applies, by the
-                    // same allowlist (typeRetainsContext answers "retains" for
-                    // any type it does not know). getOrCreateWithIsolate below
-                    // keeps its own copy. Nothing released it: one Global
-                    // Context - a pin on the whole page - per `URL.canParse()`,
-                    // `AbortSignal.timeout()`, `Response.json()`.
-                    const params_retain = comptime blk: {
-                        const fi = @typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn";
-                        for (zig017ParamsOf(fi)) |prm| {
-                            const P = prm.type orelse break :blk true;
-                            if (P == *runtime.Instance) continue; // the call vehicle
-                            if (typeRetainsContext(P)) break :blk true;
-                        }
-                        break :blk false;
-                    };
-                    defer if (comptime !params_retain) v8.v8_Context_Dispose(v8_context);
-
-                    // WebIDL "create an operation function" step 3 (no `this`
-                    // to check for a static operation): too few arguments is
-                    // a TypeError before any is converted.
-                    if (throwIfTooFewArguments(zig_name, info, isolate, v8_context)) return;
-
-                    // Get allocator
-                    const isolate_alloc = @import("isolate_allocator.zig");
-                    const allocator = isolate_alloc.getOrInitAgentAllocator(isolate) catch {
-                        conv.throwError(isolate, "Failed to get isolate allocator");
-                        return;
-                    };
-
-                    // Get runtime context from context manager
-                    const context_manager = @import("context_manager.zig");
-                    const function_ctx = context_manager.getOrCreateWithIsolate(v8_context, isolate, allocator) catch {
-                        conv.throwError(isolate, "Failed to get runtime context");
-                        return;
-                    };
-                    // What a static operation of an isolated world makes is the
-                    // page's: its main realm's (protocol_worlds.zig), as for a
-                    // constructor (binding_plumbing.zig). Its result is wrapped
-                    // in the world all the same: the conversion asks the world
-                    // of the realm the operation runs in.
-                    const protocol_worlds = @import("protocol_worlds.zig");
-                    const runtime_ctx = if (protocol_worlds.realmMayHaveWorlds(function_ctx)) protocol_worlds.mainRealmOf(function_ctx) else function_ctx;
-
-                    // Create a template instance to carry context to the static method
-                    // This instance is just a vehicle for passing allocator/context
-                    const template_instance = runtime.Instance.init(allocator, struct {}, &runtime.VTable{
-                        // Not a real interface - a vehicle for handing the static
-                        // method an allocator and context. Named so that if it ever
-                        // does reach getInstanceInterfaceName the answer is honest
-                        // rather than a plausible-looking lie.
-                        .name = "<static-call-vehicle>",
-                        .deinit = null,
-                        .methods_ptr = &.{},
-                    }, runtime_ctx) catch {
-                        conv.throwError(isolate, "Failed to create template instance");
-                        return;
-                    };
-                    defer runtime.Instance.deinit(template_instance);
-
-                    // Get the static method function at comptime
-                    const method_fn = @field(Interface, zig_name);
-                    const fn_info = @typeInfo(@TypeOf(method_fn)).@"fn";
-                    const params = zig017ParamsOf(fn_info);
-                    const ReturnType = fn_info.return_type.?;
-
-                    // First parameter should be *runtime.Instance (template for context)
-                    if (params.len < 1) {
-                        @compileError("Static method must have at least instance parameter");
-                    }
-
-                    // Calculate number of WebIDL parameters (excluding instance)
-                    const webidl_param_count = params.len - 1;
-
-                    // Call the static method with appropriate arguments
-                    // For indexed callbacks, return_context is same as v8_context (no cross-realm)
-                    var result_owned = false;
-                    // The contexts this callback holds (and releases): the
-                    // caller's for both, as before.
-                    var frame = CallFrame.borrowing(info, v8_context, v8_context);
-                    const result = callMethodWithArgs(
-                        method_fn,
+                fn invoke(
+                    instance: *runtime.Instance,
+                    info: *const v8.FunctionCallbackInfo,
+                    allocator: std.mem.Allocator,
+                    isolate: *v8.Isolate,
+                    frame: *CallFrame,
+                    result_owned: *bool,
+                ) anyerror!?*v8.Value {
+                    const params = zig017ParamsOf(function);
+                    if (params.len < 1) @compileError("Static method must have at least instance parameter");
+                    return callMethodWithArgs(
+                        @field(Interface, zig_name),
                         params,
-                        webidl_param_count,
-                        ReturnType,
+                        params.len - 1,
+                        function.return_type.?,
                         comptime legacyNullToEmptyMask(Interface, zig_name),
                         comptime argModesOf(Interface, zig_name),
-                        template_instance,
+                        instance,
                         info,
                         allocator,
                         isolate,
-                        &frame,
-                        &result_owned,
-                    ) catch |err| {
-                        if (err == conv.ConversionError.ExceptionPending) {
-                            return;
-                        }
-                        conv.throwWebIDLErrorFromContext(isolate, v8_context, @errorName(err));
-                        return;
-                    };
-
-                    // Convert and set return value. setReturnValue copies, so a
-                    // handle the conversion made or the impl handed over is
-                    // released here - kept, a promise or an object pinned its
-                    // whole page.
-                    if (result) |v8_result| {
-                        info.setReturnValue(v8_result);
-                        if (result_owned) v8.v8_Global_Dispose(v8_result);
-                    }
-                    // If result is null, V8 will return undefined (correct for void methods)
+                        frame,
+                        result_owned,
+                    );
                 }
             };
         }

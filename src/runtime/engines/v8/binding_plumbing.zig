@@ -740,6 +740,9 @@ pub const Operation = struct {
     /// realm's report_window_access is told before the member's steps
     /// (protocol_realms.reportWindowAccess), or null for every other member.
     window_access: ?[]const u8 = null,
+    /// It is a static operation, or a static attribute's getter or setter, which are called as one (`staticBody`): `checks_receiver`,
+    /// `global_interface` and `implements` say nothing of it, for it has no `this`.
+    is_static: bool = false,
 };
 
 /// An operation function's steps (the generic MethodCallback's callback,
@@ -765,11 +768,15 @@ const OperationCall = struct {
     /// A [CEReactions] operation is dispatched in a binding catch
     /// scope (engine.withPendingExceptionSetAside).
     fn scoped(call: *OperationCall) void {
-        if (!call.operation.ce_reactions) return operationBody(call.info, call.operation, call.isolate);
+        if (!call.operation.ce_reactions) return call.body();
         var scope: CatchScope = undefined;
         scope.begin(call.isolate);
         defer scope.end();
-        operationBody(call.info, call.operation, call.isolate);
+        call.body();
+    }
+
+    fn body(call: *OperationCall) void {
+        return if (call.operation.is_static) staticBody(call.info, call.operation, call.isolate) else operationBody(call.info, call.operation, call.isolate);
     }
 };
 
@@ -796,6 +803,55 @@ fn rejectOnThrow(info: *const v8.FunctionCallbackInfo, data: anytype, comptime s
     const promise = v8.v8_PromiseResolver_GetPromise(resolver) orelse return;
     defer v8.v8_Promise_Dispose(promise);
     info.setReturnValue(@ptrCast(promise));
+}
+
+/// A static operation's steps ("create an operation function" step 2.1.2 asks nothing of `this` for one). The interface's function is handed the
+/// realm it runs in, the function's own, which V8 has entered for the call: by an object that the realm keeps for it
+/// (context_manager.staticCaller).
+fn staticBody(info: *const v8.FunctionCallbackInfo, self: *const Operation, isolate: *v8.Isolate) void {
+    const context_manager = @import("context_manager.zig");
+    const allocator = @import("isolate_allocator.zig").getOrInitAgentAllocator(isolate) catch {
+        conv.throwError(isolate, "Failed to get isolate allocator");
+        return;
+    };
+    var frame: CallFrame = undefined;
+    const realm = realm: {
+        if (context_manager.callRealm(info)) |entry| if (entry.runtime_ctx.engine_ctx) |own| {
+            // The realm's handle of its context, BORROWED, unless converting an argument may keep the one it is given
+            // (`params_retain_context`): that conversion gets one of its own.
+            frame = .borrowing(info, @ptrCast(@alignCast(own)), @ptrCast(@alignCast(own)));
+            if (self.params_retain_context) {
+                frame.current = null;
+                frame.owns_current = true;
+                frame.retain_current = true;
+            }
+            break :realm &entry.runtime_ctx;
+        };
+        break :realm realmOfContext(info, self, isolate, allocator, &frame) orelse return;
+    };
+    defer frame.release();
+    // What a static operation of an isolated world makes is the page's: its main realm's (protocol_worlds.zig), as for a constructor
+    // (`construct`). Its result is wrapped in the world all the same: the conversion asks the world of the realm the operation runs in.
+    const made_in = if (protocol_worlds.realmMayHaveWorlds(realm)) protocol_worlds.mainRealmOf(realm) else realm;
+    operationSteps(info, self, isolate, context_manager.staticCaller(made_in), &frame, allocator);
+}
+
+/// The realm of a static operation's call that runs in a context which names none: one that its agent hosts no longer, or whose realm is being
+/// made. `frame` has the context then, and lets go of it. Null when it threw.
+noinline fn realmOfContext(info: *const v8.FunctionCallbackInfo, self: *const Operation, isolate: *v8.Isolate, allocator: std.mem.Allocator, frame: *CallFrame) ?runtime.Context {
+    const context = v8.v8_Isolate_GetCurrentContext(isolate) orelse {
+        conv.throwError(isolate, "No current V8 context");
+        return null;
+    };
+    const realm = @import("context_manager.zig").getOrCreateWithIsolate(context, isolate, allocator) catch {
+        v8.v8_Context_Dispose(context);
+        conv.throwError(isolate, "Failed to get runtime context");
+        return null;
+    };
+    frame.* = .borrowing(info, context, context);
+    frame.owns_current = true;
+    frame.retain_current = self.params_retain_context;
+    return realm;
 }
 
 fn operationBody(info: *const v8.FunctionCallbackInfo, self: *const Operation, isolate: *v8.Isolate) void {
@@ -2603,7 +2659,7 @@ pub fn convertReturnValue(
             if (comptime fresh) releaseFailedFreshResult(result);
             return err;
         };
-        owned.* = v8.v8_Value_IsUndefined(wrapper);
+        owned.* = layout.isUndefined(isolate, wrapper);
         return wrapper;
     }
 
@@ -2693,7 +2749,7 @@ pub fn convertReturnValue(
                     if (comptime fresh) releaseFailedFreshResult(@ptrCast(@alignCast(i)));
                     return err;
                 };
-                owned.* = v8.v8_Value_IsUndefined(wrapper);
+                owned.* = layout.isUndefined(isolate, wrapper);
                 break :blk wrapper;
             },
         };
@@ -3002,7 +3058,7 @@ pub noinline fn returnNewWrapper(info: *const v8.FunctionCallbackInfo, instance:
     const wrapper = conv.instanceToV8Checked(isolate, instance) catch return false;
     info.setReturnValue(wrapper);
     // The cache's, but the undefined of an object that cannot be wrapped (`convertReturnValue`).
-    if (v8.v8_Value_IsUndefined(wrapper)) v8.v8_Global_Dispose(wrapper);
+    if (layout.isUndefined(isolate, wrapper)) v8.v8_Global_Dispose(wrapper);
     return true;
 }
 

@@ -33,6 +33,13 @@ const ParserState = @import("parser_state").ParserState;
 pub const State = URL.State;
 const Own = runtime.OwnState(State, InternalState);
 
+/// The longest text that a url has in its own State. A block of the heap for each was 700 of the 4,900 instructions that `new URL()` was with
+/// the end of what it made, and two lines of memory that nothing else of the url is in. With 96 bytes a url is 256 bytes of State, which was
+/// 224 and a block of 64 to 144; most that pages write are no longer: 'https://api.example.com/v1/users/123?include=posts' is 50. WebKit and
+/// Blink keep a url's text as a String, a block of its own beside the object (WTF::URL m_string, KURL string_), and Gecko in one it shares
+/// (nsStandardURL mSpec).
+const text_room = 96;
+
 /// Internal state for URL implementation
 pub const InternalState = struct {
     /// In the url's own State (runtime.OwnState): a page's code makes and drops many, and a block of its own for this was 550 instructions
@@ -41,10 +48,11 @@ pub const InternalState = struct {
     /// Its wrapper's place for its query object's (codegen same_object_children.zig, `in_fields`).
     pub const traced_fields: u8 = 1;
 
+    /// Its text is in `room`, if it is no longer.
     url_record: URLRecord,
     /// "A query object (a URLSearchParams object)", once script asked for it (`get_searchParams`).
     query_params_instance: ?*runtime.Instance = null,
-    allocator: std.mem.Allocator,
+    room: [text_room]u8,
 
     pub fn deinit(self: *InternalState) void {
         self.url_record.deinit();
@@ -73,26 +81,25 @@ pub const InternalState = struct {
     }
 
     /// runtime.VTable.ends_plainly: it has no query object, and no blob URL
-    /// entry to let go of; its record's one block is `letGo`'s.
+    /// entry to let go of; the block of a longer text is `letGo`'s.
     pub fn endsPlainly(state: anytype) bool {
         comptime {
             runtime.endKnowsFields(@TypeOf(state.own), &.{ "cached_searchParams", "cached_searchParams_generation" });
-            runtime.endKnowsFields(InternalState, &.{ "url_record", "query_params_instance", "allocator" });
-            runtime.endKnowsFields(URLRecord, &.{ "memory", "text", "at", "host", "port", "path", "has_query", "has_fragment", "blob_url_entry", "allocator" });
+            runtime.endKnowsFields(InternalState, &.{ "url_record", "query_params_instance", "room" });
+            runtime.endKnowsFields(URLRecord, &.{ "text", "at", "host", "port", "has_opaque_path", "has_query", "has_fragment", "owns_text", "blob_url_entry", "allocator" });
         }
         const internal = Own.ofState(state) orelse return false;
         return internal.query_params_instance == null and state.own.cached_searchParams == null and internal.url_record.blob_url_entry == null;
     }
 
     pub fn letGo(state: anytype) void {
-        const record = &state._embedded.url_record;
-        record.allocator.free(record.memory);
-        record.memory = &.{};
+        state._embedded.url_record.letGoOfText();
     }
 
-    /// The text was read last when the page used the url; the heap writes over it as it goes back.
+    /// The text was read last when the page used the url; the heap writes over a block as it goes back.
     pub fn askAhead(state: anytype) void {
-        @prefetch(state._embedded.url_record.memory.ptr, .{ .rw = .write });
+        const record = &state._embedded.url_record;
+        if (record.owns_text) @prefetch(record.text.ptr, .{ .rw = .write });
     }
 };
 
@@ -156,29 +163,22 @@ pub fn deinit(instance: *runtime.Instance) void {
 pub fn call_constructor(instance: *runtime.Instance, url: runtime.USVString, base: webidl.Opt(runtime.USVString)) !void {
     // Step 1: "Let parsedURL be the result of running the API URL parser on url with base, if given." Step 3: "Initialize this with
     // parsedURL": the parser writes the record where it stays, for it is large and each function that handed it on copied it.
+    //
+    // "Initialize a URL object url with a URL urlRecord": 1. "Let query be urlRecord's query, if that is non-null; otherwise the empty
+    // string." 3. "Set url's query object to a new URLSearchParams object." 4. "Initialize url's query object with query." 5. "Set url's query
+    // object's URL object to url." No script can tell when that object is made, and few pages ask a url for it: it is made when one does, of
+    // the query the url has then (`get_searchParams`), which each step that changes that query would have put there. Blink makes it so too
+    // (core/url/dom_url.cc, DOMURL::searchParams).
     const internal = Own.createFor(State, instance);
     errdefer Own.remove(instance);
     internal.query_params_instance = null;
-    internal.allocator = instance.ctx.allocator;
     // Step 2: "If parsedURL is failure, then throw a TypeError."
-    basic_parser.parseAgainst(&internal.url_record, internal.allocator, url, given(base)) catch return error.TypeError;
+    basic_parser.parseAgainst(&internal.url_record, .{ .allocator = instance.ctx.allocator, .room = &internal.room }, url, given(base)) catch return error.TypeError;
 }
 
 /// A base URL that script gave, or null.
 inline fn given(base: webidl.Opt(runtime.USVString)) ?[]const u8 {
     return if (base.was_passed) base.value else null;
-}
-
-/// "Initialize a URL object url with a URL urlRecord" (URL 6.1). `record` is given over.
-///
-/// 1. "Let query be urlRecord's query, if that is non-null; otherwise the empty string." 3. "Set url's query object to a new
-/// URLSearchParams object." 4. "Initialize url's query object with query." 5. "Set url's query object's URL object to url." No script
-/// can tell when that object is made, and few pages ask a url for it: it is made when one does, of the query the url has then
-/// (`get_searchParams`), which each step that changes that query would have put there. Blink makes it so too (core/url/dom_url.cc,
-/// DOMURL::searchParams).
-fn initialize(instance: *runtime.Instance, record: URLRecord) void {
-    // 2. "Set url's URL to urlRecord." From here the instance's teardown frees it.
-    Own.createFor(State, instance).* = .{ .url_record = record, .allocator = instance.ctx.allocator };
 }
 
 // ========================================================================
@@ -292,7 +292,7 @@ pub fn direct_hash(url: *const State) error{AskGeneric}![]const u8 {
 
 /// searchParams getter
 /// Spec: https://url.spec.whatwg.org/#dom-url-searchparams
-/// "Return this's query object", which is made here the first time (`initialize`).
+/// "Return this's query object", which is made here the first time (`call_constructor`).
 pub fn get_searchParams(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = try internalOf(instance);
     if (internal.query_params_instance) |params_instance| return params_instance;
@@ -318,7 +318,7 @@ pub fn set_href(instance: *runtime.Instance, value: runtime.USVString) anyerror!
     const internal = try internalOf(instance);
 
     // Parse the new URL
-    const parsed = api_parser.parseURL(internal.allocator, value, null) catch {
+    const parsed = api_parser.parseURL(internal.url_record.allocator, value, null) catch {
         return error.TypeError;
     };
 
@@ -337,12 +337,12 @@ pub fn set_protocol(instance: *runtime.Instance, value: runtime.USVString) anyer
     const internal = try internalOf(instance);
 
     // Append ":" to value per spec
-    const input = try std.fmt.allocPrint(internal.allocator, "{s}:", .{value});
-    defer internal.allocator.free(input);
+    const input = try std.fmt.allocPrint(internal.url_record.allocator, "{s}:", .{value});
+    defer internal.url_record.allocator.free(input);
 
     // Parse with scheme start state override
     _ = basic_parser.parseWithStateOverride(
-        internal.allocator,
+        internal.url_record.allocator,
         input,
         null,
         ParserState.scheme_start,
@@ -370,8 +370,8 @@ pub fn set_password(instance: *runtime.Instance, value: runtime.USVString) anyer
 fn setCredential(instance: *runtime.Instance, value: runtime.USVString, comptime which: enum { username, password }) !void {
     const internal = try internalOf(instance);
     if (internal.url_record.cannotHaveUsernamePasswordPort()) return;
-    const encoded = try percent_encoding.utf8PercentEncode(internal.allocator, value, EncodeSet.userinfo);
-    defer internal.allocator.free(encoded);
+    const encoded = try percent_encoding.utf8PercentEncode(internal.url_record.allocator, value, EncodeSet.userinfo);
+    defer internal.url_record.allocator.free(encoded);
     return switch (which) {
         .username => internal.url_record.setUsername(encoded),
         .password => internal.url_record.setPassword(encoded),
@@ -388,7 +388,7 @@ pub fn set_host(instance: *runtime.Instance, value: runtime.USVString) anyerror!
 
     // Step 2: Basic URL parse with host state override
     _ = basic_parser.parseWithStateOverride(
-        internal.allocator,
+        internal.url_record.allocator,
         value,
         null,
         ParserState.host,
@@ -409,7 +409,7 @@ pub fn set_hostname(instance: *runtime.Instance, value: runtime.USVString) anyer
     // Step 2: Basic URL parse with hostname state override
     // NOTE: Uses .hostname which rejects port (unlike .host which accepts port)
     _ = basic_parser.parseWithStateOverride(
-        internal.allocator,
+        internal.url_record.allocator,
         value,
         null,
         ParserState.hostname,
@@ -434,7 +434,7 @@ pub fn set_port(instance: *runtime.Instance, value: runtime.USVString) anyerror!
 
     // Step 3: Parse with port state override
     _ = basic_parser.parseWithStateOverride(
-        internal.allocator,
+        internal.url_record.allocator,
         value,
         null,
         ParserState.port,
@@ -521,21 +521,10 @@ pub fn set_hash(instance: *runtime.Instance, value: runtime.USVString) anyerror!
 /// Spec: https://url.spec.whatwg.org/#dom-url-parse (lines 1835-1845)
 /// Returns a URL instance on success, null on failure (does not throw)
 pub fn call_static_parse(instance: *runtime.Instance, url: runtime.USVString, base: webidl.Opt(runtime.USVString)) anyerror!?*runtime.Instance {
-    const ctx = instance.ctx;
-    const allocator = ctx.allocator;
-
-    // Step 1: "Let parsedURL be the result of running the API URL parser on url with base, if given." Step 2: "If parsedURL is failure, then
-    // return null."
-    var parsed_url: URLRecord = undefined;
-    basic_parser.parseAgainst(&parsed_url, allocator, url, given(base)) catch return null;
-    // Step 3: Create URL instance
-    const new_instance = init(allocator, State, &URL.vtable, ctx) catch |err| {
-        parsed_url.deinit();
-        return err;
-    };
-    // Step 4: Initialize url with parsedURL.
-    initialize(new_instance, parsed_url);
-    return new_instance;
+    // 1. "Let parsedURL be the result of running the API URL parser on url with base, if given." 2. "If parsedURL is failure, then return
+    // null." 3. "Let url be a new URL object." 4. "Initialize url with parsedURL." 5. "Return url." They are the constructor's steps, but for
+    // what a failure is, and no script can tell that the object was made before it: its record is written where it stays.
+    return URL.call_constructor(instance.ctx, url, base) catch |err| if (err == error.TypeError) null else err;
 }
 
 /// canParse static method
