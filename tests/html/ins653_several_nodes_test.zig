@@ -222,6 +222,72 @@ test "one to four arguments at every place of a small list, with a range at ever
     try fixture.expectOk("direct.length === 3840 && direct.every((d, at) => d === stepped[at]) ? 'ok' : direct.length + ': ' + direct.map((d, at) => [d, stepped[at]]).filter(([d, s]) => d !== s).slice(0, 4).join(' / ')");
 }
 
+test "what a parent has to say of its styles is asked once for all the nodes of a call" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(page_start);
+    try fixture.expectOk("const sheet = doc.head.appendChild(doc.createElement('style')); sheet.textContent = 'b:first-child { color: rgb(1, 2, 3) }'; doc.defaultView.getComputedStyle(el).color ? 'ok' : 'no style'");
+    // Who above a parent reads the text under it is a walk to the root, and part of what is asked.
+    for ([_]struct { change: []const u8, asked: u64 }{
+        .{ .change = "el.append('a', ...parts(), 5); 'ok'", .asked = 1 },
+        // Its three go with the five others, and come again.
+        .{ .change = "el.replaceChildren(...mine); is(el, ...mine) ? 'ok' : 'left over'", .asked = 2 },
+        .{ .change = "globalThis.box = doc.createElement('p'); box.innerHTML = '<b></b>text<i></i>'; el.append(box); 'ok'", .asked = 1 },
+        .{ .change = "box.textContent = ''; box.firstChild ? 'left' : 'ok'", .asked = 1 },
+        .{ .change = "const f = doc.createDocumentFragment(); f.append(...parts()); el.append(f); 'ok'", .asked = 1 },
+        // One node is one question, as ever.
+        .{ .change = "el.append('one'); 'ok'", .asked = 1 },
+    }) |case| {
+        var made: dom.work_counts.Counts = .{};
+        const counting = dom.work_counts.overrideForTest(&made);
+        defer counting.restore();
+        errdefer std.debug.print("of: {s}\n", .{case.change});
+        try fixture.expectOk(case.change);
+        try testing.expectEqual(case.asked, made.text_readers);
+    }
+}
+
+test "after any run of changes of several children the styles are what the generic members leave" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(
+        \\globalThis.styled = (d) => {
+        \\  const out = [], w = d.defaultView;
+        \\  d.head.appendChild(d.createElement('style')).textContent = '.s:empty { color: rgb(1, 0, 0) } .s > :first-child { margin-left: 1px } .s > :last-child { margin-right: 2px } .s > :nth-child(2n) { padding-left: 3px } .s > :nth-last-child(3n) { padding-right: 7px } .s > b + i { color: rgb(2, 0, 0) } .s > i ~ b { color: rgb(3, 0, 0) } .s:has(u) { top: 4px } .s:dir(rtl) { left: 5px } .s :only-child { right: 6px }';
+        \\  const box = d.body.appendChild(d.createElement('div')), below = d.body.appendChild(d.createElement('div')); box.className = below.className = 's'; box.dir = 'auto';
+        \\  let seed = 653; const pick = (n) => (seed = (seed * 48271) % 2147483647) % n;
+        \\  const make = [() => d.createElement('b'), () => d.createElement('i'), () => 'text', () => '\u05d0', () => { const p = d.createElement('p'); p.append(d.createElement('u')); return p; }, () => d.createComment('c')];
+        \\  const read = () => [box, below, ...box.querySelectorAll('*')].map((e) => { const c = w.getComputedStyle(e); return [e.localName, c.color, c.marginLeft, c.marginRight, c.paddingLeft, c.paddingRight, c.top, c.left, c.right, c.direction].join(); }).join(';');
+        \\  read();
+        \\  for (let turn = 0; turn < 240; turn++) {
+        \\    const nodes = Array.from({ length: pick(5) }, () => make[pick(make.length)]()), at = box.childNodes[pick(box.childNodes.length || 1)], what = pick(7);
+        \\    if (what === 0) box.append(...nodes);
+        \\    else if (what === 1) box.prepend(...nodes);
+        \\    else if (what === 2) at?.replaceWith(...nodes);
+        \\    else if (what === 3) at?.after(...nodes, box.firstChild);
+        \\    else if (what === 4) box.replaceChildren(...nodes);
+        \\    else if (what === 5) { const f = d.createDocumentFragment(); f.append(...nodes); box.insertBefore(f, at ?? null); }
+        \\    else box.textContent = '';
+        \\    // A change after a change that no style was read between is one more way.
+        \\    if (pick(4)) out.push(turn + ' ' + what + ' ' + box.innerHTML + ' ' + read());
+        \\  }
+        \\  return out;
+        \\};
+        \\globalThis.two = [1, 2].map(() => document.body.appendChild(document.createElement('iframe')).contentDocument);
+        \\'ok'
+    );
+    const before = if (counts) try fixture.counter("direct_writes") else 0;
+    try fixture.expectOk("globalThis.direct = styled(two[0]); 'ok'");
+    if (counts) try testing.expect(try fixture.counter("direct_writes") - before > 200);
+    {
+        const stepped = dom.node_steps.overrideDirectForTest(false);
+        defer stepped.restore();
+        try fixture.expectOk("globalThis.stepped = styled(two[1]); 'ok'");
+    }
+    try fixture.expectOk("direct.length > 150 && direct.every((d, at) => d === stepped[at]) ? 'ok' : direct.length + ': ' + direct.map((d, at) => [d, stepped[at]]).filter(([d, s]) => d !== s).slice(0, 2).join(' / ')");
+}
+
 test "children that nobody holds are queued for their teardown as they go, and one long script is not left with all of them" {
     var fixture = try Fixture.start();
     defer fixture.stop();

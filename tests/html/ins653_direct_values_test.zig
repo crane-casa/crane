@@ -121,6 +121,7 @@ test "a value whose text is made by script, or that has none, and a name to lowe
 const property_start =
     \\globalThis.link = el.appendChild(doc.createElement('a')); globalThis.box = el.appendChild(doc.createElement('input')); box.type = 'checkbox';
     \\globalThis.field = el.appendChild(doc.createElement('input')); globalThis.button = el.appendChild(doc.createElement('button')); globalThis.label = el.appendChild(doc.createElement('label'));
+    \\const group = el.appendChild(doc.createElement('form')); group.innerHTML = '<input type=radio name=g><input type=RADIO name=g><input name=g type=radio>'; globalThis.radios = [...group.children];
     \\globalThis.cell = doc.createElement('td'); globalThis.picture = doc.createElement('img'); globalThis.circle = doc.createElementNS('http://www.w3.org/2000/svg', 'circle');
     \\'ok'
 ;
@@ -131,6 +132,8 @@ const direct_properties = [_]Case{
     .{ "el.hidden = i % 2 === 0; if (el.hidden === (i % 2 === 0) && el.getAttribute('hidden') === (i % 2 ? null : '')) k++;", 1 },
     .{ "button.disabled = true; const there = button.getAttribute('disabled') === ''; button.disabled = true; button.disabled = false; button.disabled = false; if (there && !button.hasAttribute('disabled')) k++;", 4 },
     .{ "box.checked = i % 2 === 0; if (box.checked === (i % 2 === 0) && box.matches(':checked') === box.checked && !box.hasAttribute('checked')) k++;", 1 },
+    // A radio button that is checked unchecks the others of its group.
+    .{ "radios[i % 3].checked = true; if (radios.filter((r) => r.checked).length === 1 && radios[i % 3].checked) k++;", 1 },
     .{ "el.tabIndex = i - 50; if (el.tabIndex === i - 50 && el.getAttribute('tabindex') === String(i - 50)) k++;", 1 },
     .{ "circle.tabIndex = i; if (circle.getAttribute('tabindex') === '' + i) k++;", 1 },
     .{ "cell.colSpan = i + 1; cell.rowSpan = 0; if (cell.colSpan === i + 1 && cell.getAttribute('rowspan') === '0') k++;", 2 },
