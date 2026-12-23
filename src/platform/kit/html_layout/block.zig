@@ -306,7 +306,7 @@ pub const FloatContext = struct {
 
     /// The first position below `y`, which no float begins below, where there
     /// is more room; null when no float is beside it.
-    fn widerBelow(self: *const FloatContext, y: f64) ?f64 {
+    pub fn widerBelow(self: *const FloatContext, y: f64) ?f64 {
         var next: ?f64 = null;
         for ([_]*const Edge{ &self.left, &self.right }) |edge| {
             const index = edge.at(y);
@@ -489,6 +489,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     tree.fragment_garbage += box.fragment_count;
     box.fragment_count = 0;
     const style = box.style;
+    if (style.direction == .rtl and !tree.has_rtl) try tree.keepLefts(ctx.allocator);
     const cb_width = available.width;
     const border = box.border();
     box.padding = style_mod.paddings(style, cb_width);
@@ -633,6 +634,8 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
         }
         box.baseline = if (flow.first_baseline) |b| b + border[top] + box.padding[top] else std.math.nan(f64);
     }
+    // Where the content ends in the flow, whatever height the box gets.
+    const content_end = content_height;
     // CSS 2 10.6.7: a formatting context root's auto height contains its
     // floats.
     if (bfc and specified_height == null) if (own_floats.lowest()) |bottom_edge| {
@@ -651,6 +654,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     // Quirks Mode 3.6 and 3.7: the root fills the viewport, the body the
     // root - each at least its normal size.
     if (quirkFill(ctx, index, available)) |fill| content_height = @max(content_height, fill - frame_v);
+    try tree.setContentEnd(ctx.allocator, index, if (box.replaced == .no and content_end > content_height) content_end else null);
     box.height = content_height + frame_v;
     if (box.height > 0 or frame_v > 0) result.collapses_through = false;
     box.flags.placed_floats = shares and available.floats.?.count > floats_before;
