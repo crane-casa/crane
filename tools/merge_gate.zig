@@ -6833,9 +6833,12 @@ fn notGitsOwn(a: Allocator, git: Git, main_ref: []const u8, tree: []const u8) !?
             continue;
         };
         if (words.next() != null) return try std.fmt.allocPrint(a, "{s} merges more than two sides", .{shaHead(commit)});
-        const made = (try git.run(a, &.{ "merge-tree", "--write-tree", "--no-messages", first, second })) orelse
+        const answer = (try git.run(a, &.{ "merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", first, second })) orelse
             return try std.fmt.allocPrint(a, "git's own merge of {s} and {s} has a conflict", .{ shaHead(first), shaHead(second) });
-        for (try git.names(a, mem.trim(u8, made, " \r\n"), commit, null)) |p| {
+        var parts = mem.tokenizeScalar(u8, answer, 0);
+        const made = parts.next() orelse "";
+        if (parts.next() != null) return try std.fmt.allocPrint(a, "git's own merge of {s} and {s} has a conflict", .{ shaHead(first), shaHead(second) });
+        for (try git.names(a, made, commit, null)) |p| {
             if (isDocsPath(p) or mem.eql(u8, p, ab_dirs.gitlink) or isWptList(p)) continue;
             return try std.fmt.allocPrint(a, "{s} holds {s} otherwise than git's own merge of its two sides", .{ shaHead(commit), p });
         }
@@ -14919,7 +14922,7 @@ const sha_j = "7171717171717171717171717171717171717171";
 const share_tree1 = "7272727272727272727272727272727272727272";
 const share_tree2 = "7373737373737373737373737373737373737373";
 const share_list_key = "rev-list --first-parent --parents main.." ++ sha_t;
-const share_merge2_key = "merge-tree --write-tree --no-messages " ++ sha_j ++ " " ++ sha_c;
+const share_merge2_key = "merge-tree --write-tree -z --name-only --no-messages " ++ sha_j ++ " " ++ sha_c;
 const share_made2_key = "diff --name-only --no-renames -z " ++ share_tree2 ++ " " ++ sha_t;
 fn shareRepo(ar: Allocator, g: *FakeGit) !void {
     try trainRepo(ar, g);
@@ -14931,8 +14934,8 @@ fn shareRepo(ar: Allocator, g: *FakeGit) !void {
     // lane2 asks for a cost pair now, and reads lane1's: another lane's tree.
     try g.put(ar, "diff --name-only --no-renames -z " ++ sha_a ++ " " ++ sha_c, "src/css/c.zig\x00src/dom/a.zig\x00tests/dom/a_test.zig\x00");
     try g.put(ar, share_list_key, sha_t ++ " " ++ sha_j ++ " " ++ sha_c ++ "\n" ++ sha_j ++ " " ++ sha_n ++ " " ++ sha_b ++ "\n");
-    try g.put(ar, "merge-tree --write-tree --no-messages " ++ sha_n ++ " " ++ sha_b, share_tree1 ++ "\n");
-    try g.put(ar, share_merge2_key, share_tree2 ++ "\n");
+    try g.put(ar, "merge-tree --write-tree -z --name-only --no-messages " ++ sha_n ++ " " ++ sha_b, share_tree1 ++ "\x00");
+    try g.put(ar, share_merge2_key, share_tree2 ++ "\x00");
     try g.put(ar, "diff --name-only --no-renames -z " ++ share_tree1 ++ " " ++ sha_j, "");
     try g.put(ar, share_made2_key, "docs/lessons/README.md\x00");
 }
@@ -14969,7 +14972,11 @@ test "share1: a merge with a conflict, one that holds anything but git's own mer
     const files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
     const Case = struct { put: ?[2][]const u8 = null, drop: ?[]const u8 = null, needle: []const u8 };
     for ([_]Case{
-        .{ .drop = share_merge2_key, .needle = "git's own merge of 7171717171 and cccccccccc has a conflict" },
+        .{ .put = .{ share_merge2_key, share_tree2 ++ "\x00src/dom/a.zig\x00" }, .needle = "git's own merge of 7171717171 and cccccccccc has a conflict in src/dom/a.zig" },
+        // A document's conflict beside it (GitHub #912): the source file's is named all the same.
+        .{ .put = .{ share_merge2_key, share_tree2 ++ "\x00docs/deviations.md\x00src/dom/a.zig\x00" }, .needle = "git's own merge of 7171717171 and cccccccccc has a conflict in src/dom/a.zig" },
+        .{ .put = .{ share_merge2_key, share_tree2 ++ "\x00tests/wpt\x00" }, .needle = "has a conflict in tests/wpt" },
+        .{ .drop = share_merge2_key, .needle = "git does not merge 7171717171 and cccccccccc" },
         .{ .put = .{ share_made2_key, "src/dom/a.zig\x00" }, .needle = "3333333333 holds src/dom/a.zig otherwise than git's own merge of its two sides" },
         .{ .put = .{ share_list_key, sha_t ++ " " ++ sha_j ++ "\n" ++ sha_j ++ " " ++ sha_n ++ " " ++ sha_b ++ "\n" }, .needle = "3333333333 changes src/dom/a.zig and is no merge" },
         .{ .drop = share_list_key, .needle = "git does not list the train's commits" },
@@ -14986,6 +14993,30 @@ test "share1: a merge with a conflict, one that holds anything but git's own mer
             return error.TestUnexpectedResult;
         }
     }
+}
+
+test "a train whose merges have conflicts in documents alone is joined by git: every other file is still held to git's own merge (GitHub #912)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    const files = try withOwnCost(ar, try trainShared(ar, "train-3333333333", sha_t, train2_tests, train_text, abCompareAt(sha_n, sha_t), bug_text));
+    var g: FakeGit = .{};
+    try shareRepo(ar, &g);
+    // Two members added a line at one place of each document; the merge commit
+    // holds both lines, and everything else as git has it.
+    try g.put(ar, share_merge2_key, share_tree2 ++ "\x00docs/deviations.md\x00docs/lessons/README.md\x00");
+    try g.put(ar, share_made2_key, "docs/deviations.md\x00docs/lessons/README.md\x00");
+    for ([_]Options{ train_opts, train2_lane2_opts }) |opts| {
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, train_policy);
+        errdefer reportPrint(&r);
+        try testing.expect(reportHas(&r, "OK zig build test on linux", "the tree that merges"));
+        try testing.expect(reportHas(&r, "NOTE train 3333333333", "src/dom/a.zig (lane1, lane2)"));
+    }
+    // The hand that settled the documents changed a source file too.
+    try g.put(ar, share_made2_key, "docs/deviations.md\x00src/dom/a.zig\x00");
+    const r = try check(ar, g.git(), train_opts, try readEvidence(ar, files), held_text, train_policy);
+    errdefer reportPrint(&r);
+    try testing.expect(reportHas(&r, "MISSING zig build test on linux", "3333333333 holds src/dom/a.zig otherwise than git's own merge of its two sides"));
 }
 
 const train2_attrib_compare =
