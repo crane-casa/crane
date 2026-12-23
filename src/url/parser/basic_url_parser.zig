@@ -237,33 +237,7 @@ fn preprocessInput(parse_allocator: std.mem.Allocator, input: []const u8, skip_c
 /// Normal mode: Returns a new URLRecord
 /// State override mode: Modifies url_mut in-place, returns undefined (void return wrapped in error union)
 pub fn parse(allocator: std.mem.Allocator, input: []const u8, base: ?*const URLRecord) ParseError!URLRecord {
-    return parseWithStateOverride(allocator, input, base, null, null);
-}
-
-/// The API URL parser (6.1): `url`, against the base URL that `base` is, if it is given. Its record is `out`, which the caller deinits; an
-/// error for failure, and nothing is there to deinit.
-pub fn parseAgainst(out: *URLRecord, allocator: std.mem.Allocator, url: []const u8, base: ?[]const u8) ParseError!void {
-    // 1. "Let parsedBase be null." 2. "If base is non-null, then: Set parsedBase to the result of running the basic URL parser on base. If
-    // parsedBase is failure, then return failure."
-    var parsed_base: ?URLRecord = if (base) |text| try parse(allocator, text, null) else null;
-    defer if (parsed_base) |*record| record.deinit();
-    // 3. "Return the result of running the basic URL parser on url with parsedBase."
-    out.* = try parse(allocator, url, if (parsed_base) |*record| record else null);
-}
-
-/// URL's canParse() (6.1): whether `url` parses, against the base URL that `base` is, if it is given.
-pub fn canParse(allocator: std.mem.Allocator, url: []const u8, base: ?[]const u8) error{OutOfMemory}!bool {
-    var record: URLRecord = undefined;
-    parseAgainst(&record, allocator, url, base) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
-    record.deinit();
-    return true;
-}
-
-/// `input` parsed against `base` given `encoding`, and serialized: OWNED by `allocator`.
-pub fn parseToText(allocator: std.mem.Allocator, input: []const u8, base: ?*const URLRecord, encoding: *const encoding_mod.Encoding) ParseError![]u8 {
-    var record = try parseWithEncoding(allocator, input, base, encoding);
-    defer record.deinit();
-    return allocator.dupe(u8, record.text);
+    return parseWithEncoding(allocator, input, base, &encoding_mod.encoding.UTF_8);
 }
 
 /// The basic URL parser given `encoding`: the query is percent-encoded after
@@ -278,7 +252,115 @@ pub fn parseWithEncoding(
     base: ?*const URLRecord,
     encoding: *const encoding_mod.Encoding,
 ) ParseError!URLRecord {
-    return parseFull(allocator, input, base, null, null, encoding);
+    var record: URLRecord = undefined;
+    try parseInto(&record, allocator, input, base, encoding);
+    return record;
+}
+
+/// `parseWithEncoding`, the record written to `out`, which the caller deinits: a record is large, and each function that handed one on copied
+/// it. An error for failure, and nothing is there to deinit.
+pub fn parseInto(out: *URLRecord, allocator: std.mem.Allocator, input: []const u8, base: ?*const URLRecord, encoding: *const encoding_mod.Encoding) ParseError!void {
+    if (!try plain_url_parser.parseInto(out, allocator, input, base, isUtf8(encoding))) {
+        out.* = try parseByStates(allocator, input, base, null, null, encoding);
+    } else if (comptime builtin.mode == .debug) {
+        errdefer out.deinit();
+        try compareWithStates(input, base, encoding, out);
+    }
+}
+
+/// "Get an output encoding from encoding" (Encoding 4.3) is UTF-8.
+inline fn isUtf8(encoding: *const encoding_mod.Encoding) bool {
+    return encoding == &encoding_mod.encoding.UTF_8 or encoding_mod.getOutputEncoding(encoding) == &encoding_mod.encoding.UTF_8;
+}
+
+/// The API URL parser (6.1): `url`, against the base URL that `base` is, if it is given. Its record is `out`, which the caller deinits; an
+/// error for failure, and nothing is there to deinit.
+pub fn parseAgainst(out: *URLRecord, allocator: std.mem.Allocator, url: []const u8, base: ?[]const u8) ParseError!void {
+    const utf8 = &encoding_mod.encoding.UTF_8;
+    // 1. "Let parsedBase be null."
+    const text = base orelse return parseInto(out, allocator, url, null, utf8);
+    // As in plain_url_parser.zig `parseInto`: the list of the base URL's segments, without ReleaseSafe's fill of it.
+    @setRuntimeSafety(false);
+    var given: Base = undefined;
+    return parseAgainstIn(&given, out, allocator, url, text, utf8);
+}
+
+fn parseAgainstIn(given: *Base, out: *URLRecord, allocator: std.mem.Allocator, url: []const u8, base: []const u8, encoding: *const encoding_mod.Encoding) ParseError!void {
+    // 2. "If base is non-null, then: Set parsedBase to the result of running the basic URL parser on base. If parsedBase is failure, then
+    // return failure."
+    try given.init(allocator, base);
+    defer given.deinit();
+    // 3. "Return the result of running the basic URL parser on url with parsedBase."
+    return parseInto(out, allocator, url, given.record(), encoding);
+}
+
+/// A base URL parsed for one call: read off its text where it stands, if it is written as the serializer writes it, as nearly every one is.
+/// Else a record of its own.
+const Base = struct {
+    read: plain_url_parser.Borrowed,
+    made: ?URLRecord,
+
+    fn init(self: *Base, allocator: std.mem.Allocator, text: []const u8) ParseError!void {
+        self.made = null;
+        if (self.read.read(text)) {
+            if (comptime builtin.mode == .debug) try compareWithStates(text, null, &encoding_mod.encoding.UTF_8, &self.read.record);
+        } else self.made = try parse(allocator, text, null);
+    }
+
+    fn deinit(self: *Base) void {
+        if (self.made) |*made| made.deinit();
+    }
+
+    fn record(self: *const Base) *const URLRecord {
+        return if (self.made) |*made| made else &self.read.record;
+    }
+};
+
+/// URL's canParse() (6.1): whether `url` parses, against the base URL that `base` is, if it is given.
+pub fn canParse(allocator: std.mem.Allocator, url: []const u8, base: ?[]const u8) error{OutOfMemory}!bool {
+    const text = base orelse return parses(allocator, url, null);
+    // As in `parseAgainst`.
+    @setRuntimeSafety(false);
+    var given: Base = undefined;
+    return parsesAgainst(&given, allocator, url, text);
+}
+
+fn parsesAgainst(given: *Base, allocator: std.mem.Allocator, url: []const u8, base: []const u8) error{OutOfMemory}!bool {
+    given.init(allocator, base) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else false;
+    defer given.deinit();
+    return parses(allocator, url, given.record());
+}
+
+fn parses(allocator: std.mem.Allocator, url: []const u8, base: ?*const URLRecord) error{OutOfMemory}!bool {
+    const utf8 = &encoding_mod.encoding.UTF_8;
+    // A Debug build has the states say so too.
+    const is_one = plain_url_parser.isUrl(url, base, true);
+    if (is_one and comptime builtin.mode != .debug) return true;
+    // page-allocator: a Debug build's second parse beside the first, in memory that no test counts as the parser's
+    const own = if (is_one) std.heap.page_allocator else allocator;
+    var record = parseByStates(own, url, base, null, null, utf8) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (is_one) invariant.fail(@src(), "a URL was read off an input that the states fail");
+        return false;
+    };
+    record.deinit();
+    return true;
+}
+
+/// `input` parsed against `base` given `encoding`, and serialized: OWNED by `allocator`.
+pub fn parseToText(allocator: std.mem.Allocator, input: []const u8, base: ?*const URLRecord, encoding: *const encoding_mod.Encoding) ParseError![]u8 {
+    if (try plain_url_parser.textOf(allocator, input, base, isUtf8(encoding))) |text| {
+        if (comptime builtin.mode == .debug) {
+            errdefer allocator.free(text);
+            var record = try statesBeside(input, base, encoding);
+            defer record.deinit();
+            if (!std.mem.eql(u8, text, record.text)) invariant.fail(@src(), "the text of a URL read off its input in one pass is another than the states'");
+        }
+        return text;
+    }
+    var record = try parseByStates(allocator, input, base, null, null, encoding);
+    defer record.deinit();
+    return allocator.dupe(u8, record.text);
 }
 
 /// Basic URL Parser with state override support (spec lines 1030-1035)
@@ -297,7 +379,8 @@ pub fn parseWithStateOverride(
     state_override: ?ParserState,
     url_mut: ?*URLRecord,
 ) ParseError!URLRecord {
-    return parseFull(allocator, input, base, state_override, url_mut, &encoding_mod.encoding.UTF_8);
+    if (state_override == null) return parse(allocator, input, base);
+    return parseByStates(allocator, input, base, state_override, url_mut, &encoding_mod.encoding.UTF_8);
 }
 
 /// Basic URL parsing with both HTML's character encoding and an API's state
@@ -310,37 +393,25 @@ pub fn parseWithEncodingAndStateOverride(
     state_override: ParserState,
     encoding: *const encoding_mod.Encoding,
 ) ParseError!URLRecord {
-    return parseFull(allocator, input, null, state_override, url_mut, encoding);
+    return parseByStates(allocator, input, null, state_override, url_mut, encoding);
 }
 
-fn parseFull(
-    allocator: std.mem.Allocator,
-    input: []const u8,
-    base: ?*const URLRecord,
-    state_override: ?ParserState,
-    url_mut: ?*URLRecord,
-    encoding: *const encoding_mod.Encoding,
-) ParseError!URLRecord {
-    if (state_override == null) if (try plain_url_parser.parse(allocator, input, base, encoding_mod.getOutputEncoding(encoding) == &encoding_mod.encoding.UTF_8)) |record| {
-        if (comptime builtin.mode == .debug) try compareWithStates(input, base, encoding, &record);
-        return record;
-    };
-    return parseByStates(allocator, input, base, state_override, url_mut, encoding);
+/// Debug: `plain`, which was read off `input` in one pass, is what the states make of it.
+fn compareWithStates(input: []const u8, base: ?*const URLRecord, encoding: *const encoding_mod.Encoding, plain: *const URLRecord) error{OutOfMemory}!void {
+    var record = try statesBeside(input, base, encoding);
+    defer record.deinit();
+    if (!plain.same(&record)) invariant.fail(@src(), "a URL read off its input in one pass is another than the states'");
 }
 
-/// Debug: `plain`, which was read off `input` in one pass, is what the states make of it - in memory of their own, so that a test may count
-/// what the parse asked its allocator for.
-fn compareWithStates(input: []const u8, base: ?*const URLRecord, encoding: *const encoding_mod.Encoding, plain: *const URLRecord) ParseError!void {
+/// Debug: what the states make of an input that was read in one pass, in memory of their own, so that a test may count what the parse asked
+/// its allocator for.
+fn statesBeside(input: []const u8, base: ?*const URLRecord, encoding: *const encoding_mod.Encoding) error{OutOfMemory}!URLRecord {
     // page-allocator: a Debug build's second parse beside the first, in memory that no test counts as the parser's
     const own = std.heap.page_allocator;
-    var record = parseByStates(own, input, base, null, null, encoding) catch |err| {
-        var given = plain.*;
-        given.deinit();
+    return parseByStates(own, input, base, null, null, encoding) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
         invariant.fail(@src(), "a URL was read off an input that the states fail");
     };
-    defer record.deinit();
-    if (!plain.same(&record)) invariant.fail(@src(), "a URL read off its input in one pass is another than the states'");
 }
 
 /// The basic URL parser's state machine, for every input.

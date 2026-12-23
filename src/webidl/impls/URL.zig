@@ -129,29 +129,19 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// Constructor implementation
 /// Spec: https://url.spec.whatwg.org/#dom-url-url (lines 1794-1800)
 pub fn call_constructor(instance: *runtime.Instance, url: runtime.USVString, base: webidl.Opt(runtime.USVString)) !void {
-    const ctx = instance.ctx;
+    // Step 1: "Let parsedURL be the result of running the API URL parser on url with base, if given." Step 3: "Initialize this with
+    // parsedURL": the parser writes the record where it stays, for it is large and each function that handed it on copied it.
+    const internal = Own.createFor(State, instance);
+    errdefer Own.remove(instance);
+    internal.query_params_instance = null;
+    internal.allocator = instance.ctx.allocator;
+    // Step 2: "If parsedURL is failure, then throw a TypeError."
+    basic_parser.parseAgainst(&internal.url_record, internal.allocator, url, given(base)) catch return error.TypeError;
+}
 
-    // Step 1: Parse base URL if provided
-    var base_record: ?URLRecord = null;
-    const base_slice = if (base.was_passed) base.value else "";
-    if (base.was_passed) {
-        base_record = api_parser.parseURL(ctx.allocator, base_slice, null) catch {
-            return error.TypeError; // Base URL parse failed
-        };
-    }
-    defer if (base_record) |*br| br.deinit();
-
-    // Step 1: Parse URL with optional base
-    const parsed_url = api_parser.parseURL(
-        ctx.allocator,
-        url,
-        if (base_record) |*br| br else null,
-    ) catch {
-        // Step 2: If parsedURL is failure, throw TypeError
-        return error.TypeError;
-    };
-    // 3. Initialize this with parsedURL.
-    initialize(instance, parsed_url);
+/// A base URL that script gave, or null.
+inline fn given(base: webidl.Opt(runtime.USVString)) ?[]const u8 {
+    return if (base.was_passed) base.value else null;
 }
 
 /// "Initialize a URL object url with a URL urlRecord" (URL 6.1). `record` is given over.
@@ -536,26 +526,10 @@ pub fn call_static_parse(instance: *runtime.Instance, url: runtime.USVString, ba
     const ctx = instance.ctx;
     const allocator = ctx.allocator;
 
-    // Step 1: Parse base URL if provided
-    var base_record: ?URLRecord = null;
-    const base_slice = if (base.was_passed) base.value else "";
-    if (base.was_passed) {
-        base_record = api_parser.parseURL(allocator, base_slice, null) catch {
-            // Base URL parse failed - return null
-            return null;
-        };
-    }
-    defer if (base_record) |*br| br.deinit();
-
-    // Step 2: Parse URL with optional base
-    var parsed_url = api_parser.parseURL(
-        allocator,
-        url,
-        if (base_record) |*br| br else null,
-    ) catch {
-        // URL parse failed - return null (not throw)
-        return null;
-    };
+    // Step 1: "Let parsedURL be the result of running the API URL parser on url with base, if given." Step 2: "If parsedURL is failure, then
+    // return null."
+    var parsed_url: URLRecord = undefined;
+    basic_parser.parseAgainst(&parsed_url, allocator, url, given(base)) catch return null;
     // Step 3: Create URL instance
     const new_instance = init(allocator, State, &URL.vtable, ctx) catch |err| {
         parsed_url.deinit();
@@ -569,29 +543,11 @@ pub fn call_static_parse(instance: *runtime.Instance, url: runtime.USVString, ba
 /// canParse static method
 /// Spec: https://url.spec.whatwg.org/#dom-url-canparse (lines 1847-1853)
 pub fn call_static_canParse(instance: *runtime.Instance, url: runtime.USVString, base: webidl.Opt(runtime.USVString)) anyerror!bool {
-    // The realm's allocator, as URL.parse's: the records live for this call
-    // only (std.heap.page_allocator mapped a page for each of their
+    // The realm's allocator, as URL.parse's: what is made lives for this call
+    // only (std.heap.page_allocator mapped a page for each of its
     // allocations: docs/lessons/architecture-std-heap-page-allocator-maps-a-
     // page-per-allocation.md).
-    const allocator = instance.ctx.allocator;
-
-    // Parse base URL if provided
-    var base_record: ?URLRecord = null;
-    const base_slice = if (base.was_passed) base.value else "";
-    if (base.was_passed) {
-        base_record = api_parser.parseURL(allocator, base_slice, null) catch return false;
-    }
-    defer if (base_record) |*br| br.deinit();
-
-    // Try to parse URL
-    var parsed = api_parser.parseURL(
-        allocator,
-        url,
-        if (base_record) |*br| br else null,
-    ) catch return false;
-
-    parsed.deinit();
-    return true;
+    return basic_parser.canParse(instance.ctx.allocator, url, given(base)) catch false;
 }
 
 /// toJSON method

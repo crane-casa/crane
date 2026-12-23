@@ -437,6 +437,17 @@ test "a URL longer than its places can say is not made, and no memory is asked f
     const long = @as([*]const u8, "a")[0..std.math.maxInt(u32)];
     var none = testing.FailingAllocator.init(A, .{ .fail_index = 0 });
     try testing.expectError(error.OutOfMemory, URLRecord.make(none.allocator(), .{ .scheme = "data", .path = .{ .opaque_path = long } }));
-    try testing.expectError(error.OutOfMemory, URLRecord.join(none.allocator(), .{ .authority = .{ .scheme = "https", .domain = "a.test", .port = null } }, .{ .before = &.{""}, .query = long }, never));
+    var record: URLRecord = undefined;
+    try testing.expectError(error.OutOfMemory, record.join(none.allocator(), .{ .authority = .{ .scheme = "https", .domain = "a.test", .port = null } }, .{ .before = &.{""}, .query = long }, never));
+    try testing.expectError(error.OutOfMemory, record.copy(none.allocator(), .{
+        .head = "https://a.test/",
+        .tail = long,
+        .at = undefined,
+        .host = null,
+        .port = null,
+        .path = .opaque_path,
+        .has_query = false,
+        .has_fragment = false,
+    }));
     try testing.expect(!none.has_induced_failure);
 }
