@@ -11262,12 +11262,16 @@ size_t v8_Isolate_GetExternalMemory(Isolate* isolate) {
 
 // Native contexts alive in the heap - one per window, frame, worker and
 // ShadowRealm still reachable - and how many of them V8 counts as detached
-// (their global proxy was detached, yet something still retains them).
+// (their global proxy was detached, yet something still retains them). The
+// adapter's own context (utilityContext) is none of those and is not counted.
 void v8_Isolate_GetContextCounts(Isolate* isolate, size_t* native_contexts,
                                  size_t* detached_contexts) {
     HeapStatistics stats;
     isolate->GetHeapStatistics(&stats);
-    if (native_contexts) *native_contexts = stats.number_of_native_contexts();
+    if (native_contexts) {
+        const IsolateData* record = isolateData(isolate);
+        *native_contexts = stats.number_of_native_contexts() - (record && !record->utility_context.IsEmpty() ? 1 : 0);
+    }
     if (detached_contexts) *detached_contexts = stats.number_of_detached_contexts();
 }
 
