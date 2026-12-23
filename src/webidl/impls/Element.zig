@@ -4310,13 +4310,7 @@ pub fn direct_getBoundingClientRect(element: *const dom.NodeBase) error{AskGener
 
 /// The rect of steps 1-4, of an element whose style is up to date.
 fn boundingClientRect(instance: *runtime.Instance) !*runtime.Instance {
-    // Step 1: the list's rects, the DOMRectList object itself never made.
-    var room: [4]dom.client_rects.Rect = undefined;
-    var few: std.heap.BufferFirstAllocator = .init(std.mem.asBytes(&room), instance.ctx.allocator);
-    const list = try clientRectsOf(instance, few.allocator());
-    defer few.allocator().free(list);
-    // Steps 2-4.
-    const rect = dom.client_rects.boundingRect(list);
+    const rect = try boundingRect(instance);
     return interfaces.DOMRect.call_constructor(
         instance.ctx,
         webidl.Opt(f64).passed(rect.x),
@@ -4324,6 +4318,17 @@ fn boundingClientRect(instance: *runtime.Instance) !*runtime.Instance {
         webidl.Opt(f64).passed(rect.width),
         webidl.Opt(f64).passed(rect.height),
     ) catch return error.OutOfMemory;
+}
+
+/// Its four numbers.
+fn boundingRect(instance: *runtime.Instance) !dom.client_rects.Rect {
+    // Step 1: the list's rects, the DOMRectList object itself never made.
+    var room: [4]dom.client_rects.Rect = undefined;
+    var few: std.heap.BufferFirstAllocator = .init(std.mem.asBytes(&room), instance.ctx.allocator);
+    const list = try clientRectsOf(instance, few.allocator());
+    defer few.allocator().free(list);
+    // Steps 2-4.
+    return dom.client_rects.boundingRect(list);
 }
 
 /// Operation: setPointerCapture (Pointer Events 4 section 8.2, "Setting
