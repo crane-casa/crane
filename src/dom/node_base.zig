@@ -649,7 +649,7 @@ pub const NodeBase = extern struct {
         /// teardown runs whole while there is one (dom.plain_teardown). A
         /// count that reached the most it can say stays there. Kept by
         /// dom.intersection_targets.
-        observed: u3 = 0,
+        observed: u2 = 0,
         /// The node keeps an object for script that the engine alone has
         /// (node_rare_data's `style_object`), traced from it
         /// (dom.wrapper_tracing.keepsObject). Never cleared. The object keeps
@@ -657,6 +657,7 @@ pub const NodeBase = extern struct {
         /// wrapper one takes had no object that anything could tell from the
         /// next.
         objects: bool = false,
+        _: u1 = 0,
 
         /// Whether the walk asks the node for anything.
         pub inline fn any(self: TracesHeld) bool {
