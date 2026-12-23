@@ -284,12 +284,11 @@ pub const SlabAllocator = struct {
     }
 
     /// `issueAgain` for an object that is no node, which rested with `block`.
-    pub inline fn issueObjectAgain(self: *SlabAllocator, inst: *Instance, vtable: *const VTable, comptime StateType: type, block: [*]align(16) u8) void {
+    pub inline fn issueObjectAgain(inst: *Instance, vtable: *const VTable, comptime StateType: type, generation: u64, block: [*]align(16) u8) void {
         const head = comptime headFor(StateType);
         if (builtin.mode == .debug) invariant.assert(isResting(inst) and !isNode(vtable) and vtable.state_size == @sizeOf(StateType) and head == headOf(vtable.state_align), @src());
         const slot: *Slot = @ptrCast(inst);
         heap.Engine.of(browser_heap.heapOf(inst)).wakePair(@ptrCast(@alignCast(slot)), head + @sizeOf(StateType), block);
-        const generation = @atomicRmw(u64, &self.next_generation, .Add, 1, .monotonic);
         slot.storeStamp(generation & generation_mask);
         inst.* = .{
             .vtable = vtable,
@@ -322,16 +321,15 @@ pub const SlabAllocator = struct {
 
     /// `node`, which rested, is a node of `vtable` from here, whose State is a
     /// `StateType`: zeroed, and under a generation no earlier occupant of its
-    /// address carried, as `allocWithState` makes one. Its `ctx` is the caller's
-    /// to set, and null until then. `reads_zero`: its heap `freesToZero`, which
-    /// is asked once for all that rest there.
-    pub inline fn issueAgain(self: *SlabAllocator, node: *align(16) Instance, vtable: *const VTable, comptime StateType: type, reads_zero: bool) void {
+    /// address carried (`takeGenerations`), as `allocWithState` makes one. Its
+    /// `ctx` is the caller's to set, and null until then. `reads_zero`: its heap
+    /// `freesToZero`, which is asked once for all that rest there.
+    pub inline fn issueAgain(node: *align(16) Instance, vtable: *const VTable, comptime StateType: type, generation: u64, reads_zero: bool) void {
         comptime std.debug.assert(@import("lifetime.zig").countedOf(StateType) != null);
         if (builtin.mode == .debug) invariant.assert(isResting(node) and isNode(vtable) and vtable.state_size == @sizeOf(StateType), @src());
         const state = heap.nodeStateAt(StateType, node);
         heap.Engine.wakeNode(@sizeOf(StateType), @ptrCast(node), state, reads_zero);
         const slot: *Slot = @ptrCast(node);
-        const generation = @atomicRmw(u64, &self.next_generation, .Add, 1, .monotonic);
         slot.storeStamp(generation & generation_mask);
         node.vtable = vtable;
         node.state = @ptrCast(state);
@@ -385,9 +383,20 @@ pub const SlabAllocator = struct {
         _ = @atomicRmw(u64, &self.next_generation, .Max, seed, .monotonic);
     }
 
+    /// `count` generations that no other object gets, from the one answered on:
+    /// for who issues that many itself (dead_storage.zig). One add for all of
+    /// them: an add that other threads see waits for every store before it, and
+    /// for an object that is written where a dead one was those are stores into
+    /// memory last touched long ago - 65 of the 870 cycles of a `new Event()`.
+    pub fn takeGenerations(self: *SlabAllocator, count: u32) u64 {
+        return @atomicRmw(u64, &self.next_generation, .Add, count, .monotonic);
+    }
+
     /// The generation the next Instance this allocator issues will carry:
-    /// every one issued after this reading carries one at or above it, every
-    /// one issued before carries one below. An atomic load, for the agent's
+    /// every one issued before this reading carries one below it, and every
+    /// one issued after carries one at or above it - but one made with a
+    /// generation that its maker had taken before (`takeGenerations`), which
+    /// then passes for older than it is. An atomic load, for the agent's
     /// callback entry (dom_algorithm.enterCallback), the hottest place that
     /// asks. runtime.gc.DeferredTeardown's fresh rule reads it.
     pub fn generationNow(self: *const SlabAllocator) u64 {

@@ -184,9 +184,10 @@ pub inline fn enterCallback(realm: runtime.Context) Callback {
 
 /// Where the callback begins in its Browser's allocation order
 /// (DeferredTeardown.Callbacks.entry_generation): the realm's slab's next
-/// generation now - every object made from here on carries one at or above
-/// it - and that slab; nothing known, so nothing fresh, for a realm with no
-/// scope.
+/// generation now - an object that carries one at or above it was made from
+/// here on (SlabAllocator.generationNow says which were and carry a lower
+/// one) - and that slab; nothing known, so nothing fresh, for a realm with
+/// no scope.
 fn entryOf(realm: runtime.Context) DeferredTeardown.Entry {
     const scope = realm.browserScope() orelse return .{};
     return .{ .slab = &scope.slab, .generation = scope.slab.generationNow() };

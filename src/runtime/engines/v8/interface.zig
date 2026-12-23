@@ -1889,6 +1889,17 @@ fn isHeldView(comptime Interface: type) bool {
     return @hasDecl(Interface, "held_view") or @hasDecl(Interface, "kept_view");
 }
 
+/// The bindings of `Interface`'s views of kept objects (codegen's
+/// `kept_views`), in its order.
+fn keptViewsOf(comptime Interface: type) []const type {
+    comptime {
+        if (!@hasDecl(Interface, "kept_views")) return &.{};
+        var views: []const type = &.{};
+        for (Interface.kept_views) |View| views = views ++ .{V8Interface(View)};
+        return views;
+    }
+}
+
 /// The [SameObject] attribute whose getter is `getter_name`, when the engine
 /// keeps its object for the node (codegen's `kept_objects`); null for every
 /// other.
@@ -1900,7 +1911,8 @@ fn keptAttributeOf(comptime Interface: type, comptime getter_name: []const u8) ?
             .getter = getter_name,
             .Interface = conv.interfaceNamed(row[1]),
             .field = @field(@import("dom").node_rare_data.Field, row[2]),
-            .own = @field(@import("dom").node_rare_data.Kept, row[3]),
+            .own = if (row[3].len == 0) null else @field(@import("dom").node_rare_data.Kept, row[3]),
+            .number = row[4],
         };
         return null;
     }
@@ -2576,16 +2588,23 @@ pub fn specialBinding(comptime Interface: type) SpecialBinding {
         var binding: SpecialBinding = .{};
         binding.indexed_getter = boundSpecialOperation(Interface, ops.indexed_getter, .index);
         if (binding.indexed_getter != null) binding.indexed_setter = boundSpecialOperation(Interface, ops.indexed_setter, .index_value);
-        // A held object has no named properties (codegen's held_results.zig):
-        // its interface's are accessors of the prototype.
-        if (!isGlobalInterface(Meta) and !isHeldView(Interface)) {
+        // A held object of the CSS declarations has no named properties: they
+        // are accessors of the prototype, and codegen writes no function for one
+        // into such a view (held_results.zig).
+        //
+        // hasdecl: such a view has the function, pub, where the interface's impl
+        // has one for an object with no native half (codegen/writer.zig
+        // writeHeldMembers).
+        if (!isGlobalInterface(Meta) and !(isHeldView(Interface) and (ops.named_getter == null or !@hasDecl(Interface, ops.named_getter.?.function)))) {
             binding.named_getter = boundSpecialOperation(Interface, ops.named_getter, .name);
             if (binding.named_getter != null) {
                 if (!@hasDecl(Interface, "getSupportedPropertyNames"))
                     @compileError(@typeName(Interface) ++ " has a named getter and no getSupportedPropertyNames");
                 binding.named_setter = boundSpecialOperation(Interface, ops.named_setter, .name_value);
                 binding.named_deleter = boundSpecialOperation(Interface, ops.named_deleter, .name);
-                binding.supported_property_name = boundSpecialOperation(Interface, ops.supported_property_name, .name);
+                // hasdecl: a kept object's view has it only where the impl has one for such an object.
+                if (!isHeldView(Interface) or @hasDecl(Interface, ops.supported_property_name.?.function))
+                    binding.supported_property_name = boundSpecialOperation(Interface, ops.supported_property_name, .name);
                 binding.legacy_override_built_ins = ops.legacy_override_built_ins;
                 binding.legacy_unenumerable_named_properties = ops.legacy_unenumerable_named_properties;
                 binding.named_properties_in_own_keys = ops.named_properties_in_own_keys;
@@ -2650,9 +2669,16 @@ pub fn V8Interface(comptime Interface: type) type {
     // no direct member is. JSC's DOMAttributeGetterSetter names the class its
     // JIT checks, SpiderMonkey's JSJitInfo the prototype and its depth.
     //
-    // Not a [Global] interface's: `this` can be undefined there. Not
-    // EventTarget's: a global of any kind is one.
-    const signs_receivers = !comptime isGlobalInterface(Interface.Meta) and !std.mem.eql(u8, Interface.Meta.name, "EventTarget");
+    // Not a [Global] interface's: `this` can be undefined there. EventTarget's
+    // have one: a global that is an EventTarget is made from an heir of its
+    // template, and V8 gives a call with no receiver the global.
+    //
+    // Nor one's that has objects with no native half (held_objects.zig): theirs
+    // is another template, with the interface's prototype and not its heir - no
+    // template has both.
+    //
+    // hasdecl: codegen writes both, pub, into the interfaces of its held_results.zig alone
+    const signs_receivers = !isGlobalInterface(Interface.Meta) and !@hasDecl(Interface, "held") and !@hasDecl(Interface, "kept_views");
 
     // WebIDL 2.5.6: the special operations, from codegen's table
     // (specialBinding). The indexed getter is `call_item` for `getter T?
@@ -2705,12 +2731,14 @@ pub fn V8Interface(comptime Interface: type) type {
     const has_maplike = comptime @hasDecl(Meta, "maplike");
     // This interface's members for an object with no instance, whose members
     // are functions of the platform object it is of (held_objects.zig;
-    // codegen's `held`, and `kept` for one a node keeps) - or void.
+    // codegen's `held`), or void; and for those that a node keeps, a view for
+    // each kind (`kept_views`).
     const HeldView = if (@hasDecl(Interface, "held")) V8Interface(Interface.held) else void;
-    const KeptView = if (@hasDecl(Interface, "kept")) V8Interface(Interface.kept) else void;
-    const has_held_view = HeldView != void or KeptView != void;
+    const kept_views = keptViewsOf(Interface);
+    const has_held_view = HeldView != void or kept_views.len != 0;
     // This is such a view.
     const is_held_view = isHeldView(Interface);
+    const holder_kind: direct_members.Holder = if (@hasDecl(Interface, "kept_view")) .kept else .wrapper;
 
     // CSSOM 6.6.2: CSSStyleProperties' CSS property attributes, one accessor
     // each on the prototype, over the generated delegates.
@@ -3773,14 +3801,13 @@ pub fn V8Interface(comptime Interface: type) type {
 
         /// Core template creation logic
         /// The template of this interface's objects with no instance in
-        /// `isolate` (held_objects.zig): those a node keeps, or the others.
-        /// Its instances are the interface's to script: `own`, the
-        /// interface's template, provides their prototype - the realm's
-        /// interface prototype object itself. Of their own are the internal
-        /// fields and the indexed interceptors, which read the first. OWNED.
-        pub fn createHeldTemplate(isolate: *v8.Isolate, own: *v8.FunctionTemplate, comptime kept: bool) *v8.FunctionTemplate {
-            const View = if (kept) KeptView else HeldView;
-            const view = if (kept) Interface.kept else Interface.held;
+        /// `isolate` (held_objects.zig) of the kind numbered `number`: 0 for
+        /// those that no node keeps. Its instances are the interface's to
+        /// script: `own`, the interface's template, provides their prototype -
+        /// the realm's interface prototype object itself. Of their own are the
+        /// internal fields and the interceptors, which read the first. OWNED.
+        pub fn createHeldTemplate(isolate: *v8.Isolate, own: *v8.FunctionTemplate, comptime number: u8) *v8.FunctionTemplate {
+            const View = heldViewOf(number);
             const template = v8.v8_FunctionTemplate_New(isolate, nonConstructorCallback, null).?;
             const name_str = v8.v8_String_NewFromUtf8(isolate, name.ptr, @intCast(name.len)).?;
             defer v8.v8_String_Dispose(name_str);
@@ -3788,22 +3815,90 @@ pub fn V8Interface(comptime Interface: type) type {
             v8.v8_FunctionTemplate_SetPrototypeProviderTemplate(template, own);
             const instance_tmpl = v8.v8_FunctionTemplate_InstanceTemplate(template);
             defer v8.v8_ObjectTemplate_Dispose(instance_tmpl);
-            // A kept one's second is its hold's number.
-            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (kept) 2 else 1);
-            // Such an object has an interceptor whatever its interface has: V8
-            // gives its map the type held_objects.receiver asks for.
-            comptime std.debug.assert(specialBinding(view).indexed_getter != null and exposes(view, "get_length"));
-            v8.v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
-                instance_tmpl,
-                View.indexedPropertyGetter,
-                View.indexedPropertySetterReadOnly,
-                View.indexedPropertyQuery,
-                View.indexedPropertyDeleter,
-                View.indexedPropertyEnumerator,
-                View.indexedPropertyDefiner,
-                View.indexedPropertyDescriptor,
-            );
+            // A kept one's second is its hold's number and its kind's.
+            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (number == 0) 1 else 2);
+            View.setHeldInterceptors(instance_tmpl);
             return template;
+        }
+
+        /// This interface's view of its objects of the kind numbered `number`.
+        fn heldViewOf(comptime number: u8) type {
+            if (number == 0) return HeldView;
+            for (kept_views) |View| if (View.kept_number == number) return View;
+            @compileError(interface_name ++ " has no kept objects of that kind");
+        }
+
+        /// The number of the kind of objects that this is a view of, which a member of their interface asks its `this`
+        /// (held_objects.Receiver); 0 for any other interface.
+        const kept_number: u8 = if (@hasDecl(Interface, "kept_view")) Interface.kept_view else 0;
+
+        /// How a member's callback reaches its steps for the objects of the view `at` of `kept_views`: the first is what nearly
+        /// every such object is of, and the others are a call of their own, so that they add nothing to its frame.
+        fn viewCall(comptime at: usize) std.builtin.CallModifier {
+            return if (at == 0) .auto else .never_inline;
+        }
+
+        /// This view's interceptors on its objects' template, those of its interface's own (createTemplateCore). A held
+        /// object has one: V8 gives its map the type that held_objects.receiver asks for.
+        fn setHeldInterceptors(instance_tmpl: *v8.ObjectTemplate) void {
+            comptime std.debug.assert(is_held_view and (has_indexed_getter or has_named_getter));
+            if (comptime has_indexed_getter) {
+                comptime std.debug.assert(exposes(Interface, "get_length") and !has_indexed_setter);
+                v8.v8_ObjectTemplate_SetIndexedPropertyHandlerOfList(
+                    instance_tmpl,
+                    indexedPropertyGetter,
+                    indexedPropertySetterReadOnly,
+                    indexedPropertyQuery,
+                    indexedPropertyDeleter,
+                    indexedPropertyEnumerator,
+                    indexedPropertyDefiner,
+                    indexedPropertyDescriptor,
+                    if (comptime list_arrays_of) |Of| Of.index_of else null,
+                    if (comptime list_arrays_of) |Of| &Of.iterableToList else null,
+                );
+            }
+            if (comptime has_named_getter) setNamedInterceptors(instance_tmpl);
+        }
+
+        /// WebIDL 3.9: the named property handler of a legacy platform
+        /// object with a named getter (Meta.special_operations, through
+        /// specialBinding: never for a [Global] interface, whose named
+        /// properties are its named properties object's). Its names come
+        /// from the generated getSupportedPropertyNames. It masks the
+        /// prototype chain with [LegacyOverrideBuiltIns] (3.4.7) on the
+        /// interface or an ancestor, and with a named setter
+        /// (`named_setter_masks`).
+        fn setNamedInterceptors(instance_tmpl: *v8.ObjectTemplate) void {
+            if (comptime !shadows_as_own_properties) v8.v8_ObjectTemplate_SetNamedPropertyHandlerWithDefiner(
+                instance_tmpl,
+                namedPropertyGetter,
+                if (has_named_setter) namedPropertySetter else namedPropertySetterReadOnly,
+                namedPropertyQuery,
+                namedPropertyDeleter,
+                // [[OwnPropertyKeys]] lists the names unless every
+                // browser leaves them out (Blink: no enumerator for a
+                // [NotEnumerable] named getter).
+                if (special.named_properties_in_own_keys) namedPropertyEnumerator else null,
+                namedPropertyDefiner,
+                namedPropertyDescriptor,
+                if (masking_named_interceptor) .kOnlyInterceptStrings else .kNonMaskingAndOnlyInterceptStrings,
+            );
+            // Named properties and no indexed ones: an array index is a
+            // String P (3.9) that V8 hands to the indexed interceptors, which
+            // run the named steps with its text. No enumerator: the named
+            // one lists every supported name, an index-like key included.
+            if (forwards_indices) {
+                v8.v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
+                    instance_tmpl,
+                    forwardedIndexGetter,
+                    forwardedIndexSetter,
+                    forwardedIndexQuery,
+                    forwardedIndexDeleter,
+                    null,
+                    forwardedIndexDefiner,
+                    forwardedIndexDescriptor,
+                );
+            }
         }
 
         fn createTemplateCore(isolate: *v8.Isolate) *v8.FunctionTemplate {
@@ -4125,14 +4220,7 @@ pub fn V8Interface(comptime Interface: type) type {
                 v8.v8_ObjectTemplate_SetValueIteratorToArrayMethods(proto_tmpl);
             }
 
-            // WebIDL 3.9: the named property handler of a legacy platform
-            // object with a named getter (Meta.special_operations, through
-            // specialBinding: never for a [Global] interface, whose named
-            // properties are its named properties object's). Its names come
-            // from the generated getSupportedPropertyNames. It masks the
-            // prototype chain with [LegacyOverrideBuiltIns] (3.4.7) on the
-            // interface or an ancestor, and with a named setter
-            // (`named_setter_masks`).
+            // WebIDL 3.9, a legacy platform object's named properties.
             //
             // Not Document's (lane quick1, GitHub #654): every supported name
             // but an array index is an own property of its wrappers
@@ -4144,38 +4232,7 @@ pub fn V8Interface(comptime Interface: type) type {
             // Maglev and TurboFan from inlining any load of it
             // (compilation-dependencies: CanInlinePropertyAccess): a miss
             // read 112 instructions with one, Chrome's about 10.
-            if (has_named_getter and !shadows_as_own_properties) {
-                v8.v8_ObjectTemplate_SetNamedPropertyHandlerWithDefiner(
-                    instance_tmpl,
-                    namedPropertyGetter,
-                    if (has_named_setter) namedPropertySetter else namedPropertySetterReadOnly,
-                    namedPropertyQuery,
-                    namedPropertyDeleter,
-                    // [[OwnPropertyKeys]] lists the names unless every
-                    // browser leaves them out (Blink: no enumerator for a
-                    // [NotEnumerable] named getter).
-                    if (special.named_properties_in_own_keys) namedPropertyEnumerator else null,
-                    namedPropertyDefiner,
-                    namedPropertyDescriptor,
-                    if (masking_named_interceptor) .kOnlyInterceptStrings else .kNonMaskingAndOnlyInterceptStrings,
-                );
-            }
-            // Named properties and no indexed ones: an array index is a
-            // String P (3.9) that V8 hands to the indexed interceptors, which
-            // run the named steps with its text. No enumerator: the named
-            // one lists every supported name, an index-like key included.
-            if (forwards_indices) {
-                v8.v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
-                    instance_tmpl,
-                    forwardedIndexGetter,
-                    forwardedIndexSetter,
-                    forwardedIndexQuery,
-                    forwardedIndexDeleter,
-                    null,
-                    forwardedIndexDefiner,
-                    forwardedIndexDescriptor,
-                );
-            }
+            if (comptime has_named_getter) setNamedInterceptors(instance_tmpl);
 
             // Register only own methods on prototype (not inherited methods)
             // Inherited methods are accessible via V8's prototype chain
@@ -4457,9 +4514,8 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (comptime keptAttributeOf(Interface, getter_name)) |kept| if (held_objects.returnedKept(kept, info)) return;
                     // A member of an object with none.
                     if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
-                        if (comptime KeptView != void) if (held.kept)
-                            return binding_plumbing.heldGetter(info, &KeptView.PropertyGetterCallback(iface_name, getter_name).plumbing, held.of);
-                        if (comptime HeldView != void) return binding_plumbing.heldGetter(info, &HeldView.PropertyGetterCallback(iface_name, getter_name).plumbing, held.of);
+                        inline for (kept_views, 0..) |View, at| if (held.kind == View.kept_number) return @call(viewCall(at), View.PropertyGetterCallback(iface_name, getter_name).ofKept, .{ info, held.of });
+                        if (comptime HeldView != void) if (held.kind == 0) return binding_plumbing.heldGetter(info, &HeldView.PropertyGetterCallback(iface_name, getter_name).plumbing, held.of);
                     };
                     // Lane lean1 (GitHub #621): a simple node attribute on a
                     // node's own wrapper, its steps without the generic
@@ -4472,6 +4528,12 @@ pub fn V8Interface(comptime Interface: type) type {
                     if (comptime keeps_child) return direct_members.answerKept(Interface, receiver, node_interface, @field(Interface, "kept_" ++ prop_name), comptime direct_members.firstOf(Interface, prop_name), info, indirect);
                     if (comptime reads_handler and signed) if (direct_members.answerNoHandler(info)) return;
                     return indirect(info);
+                }
+
+                /// The attribute of an object that `of` keeps, a node (held_objects.zig): this is such objects' view.
+                fn ofKept(info: *const v8.FunctionCallbackInfo, of: *runtime.Instance) void {
+                    if (comptime direct) if (direct_members.answerOfKept(direct_members.ofResult(@field(Interface, direct_members.declarationName(prop_name)), returnsByteString(Interface, getter_name)), @import("dom").node_base.ofState(of.state), info)) return;
+                    binding_plumbing.heldGetter(info, &plumbing, of);
                 }
 
                 /// The attribute's steps when no direct member answered.
@@ -4844,6 +4906,11 @@ pub fn V8Interface(comptime Interface: type) type {
                     // the node it was passed, first (direct_members.zig).
                     // Lane ins653: one that writes it, where nobody is told of
                     // the change.
+                    // An object that its node keeps, with no native half, is
+                    // most often `this` where there is one: `el.classList.add()`.
+                    if (comptime kept_views.len != 0) if (held_objects.receiver(info)) |held| {
+                        inline for (kept_views, 0..) |View, at| if (held.kind == View.kept_number) return @call(viewCall(at), View.MethodCallback(zig_name).ofKept, .{ info, held.of });
+                    };
                     if (comptime direct) {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
                         const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
@@ -4867,13 +4934,22 @@ pub fn V8Interface(comptime Interface: type) type {
                         const arguments = comptime @typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn".param_types.len - 1;
                         if (held_objects.returnedAtOnce(held.Result, Of, info, held.argument, arguments)) return;
                     }
-                    if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
-                        if (comptime KeptView != void) if (held.kept)
-                            return binding_plumbing.heldOperation(info, &KeptView.MethodCallback(zig_name).plumbing, held.of);
-                        if (comptime HeldView != void) return binding_plumbing.heldOperation(info, &HeldView.MethodCallback(zig_name).plumbing, held.of);
-                    };
+                    if (comptime HeldView != void) if (held_objects.receiver(info)) |held| if (held.kind == 0)
+                        return binding_plumbing.heldOperation(info, &HeldView.MethodCallback(zig_name).plumbing, held.of);
                     if (comptime lean) return binding_plumbing.leanOperation(info, &plumbing);
                     binding_plumbing.operation(info, &plumbing);
+                }
+
+                /// The operation of an object that `of` keeps, a node (held_objects.zig): this is such objects' view.
+                fn ofKept(info: *const v8.FunctionCallbackInfo, of: *runtime.Instance) void {
+                    if (comptime direct) {
+                        const member = @field(Interface, direct_members.declarationName(operation_name));
+                        const node = @import("dom").node_base.ofState(of.state);
+                        if (comptime direct_members.isWriter(Interface, member)) {
+                            if (direct_members.writeOfKept(Interface, member, if (has_variadic_param) .any_number else .declared, node, info)) return;
+                        } else if (direct_members.answerOfKept(direct_members.ofResult(direct_members.ofArgument(member, FirstArgument), returnsByteString(Interface, zig_name)), node, info)) return;
+                    }
+                    binding_plumbing.heldOperation(info, &plumbing, of);
                 }
 
                 /// The operation is a `stringifier attribute`'s toString(), whose steps are the attribute's getter.
@@ -5875,9 +5951,9 @@ pub fn V8Interface(comptime Interface: type) type {
         const list_arrays_of: ?type = if (!has_indexed_getter or !exposes(Interface, "get_length") or is_global_interface or masking_named_interceptor)
             null
         else if (direct_item_of) |Definer|
-            list_arrays.Nodes(Interface, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), @field(Interface, indexed_getter_name.?))
+            list_arrays.Nodes(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), @field(Interface, indexed_getter_name.?))
         else
-            list_arrays.Items(Interface);
+            list_arrays.Items(Interface, is_held_view);
 
         /// Indexed property getter for array-like access (obj[0], obj[1], etc.)
         /// Called when JavaScript accesses an indexed property on objects with WebIDL "getter" operations.
@@ -5893,7 +5969,7 @@ pub fn V8Interface(comptime Interface: type) type {
             }
             // The getter's own direct member answers for a list and an item
             // whose main-world wrappers stand (direct_members.answerIndexed).
-            if (comptime direct_item_of) |Definer| switch (direct_members.answerIndexed(Interface, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), index, info)) {
+            if (comptime direct_item_of) |Definer| switch (direct_members.answerIndexed(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(indexed_getter_name.?)), index, info)) {
                 .answered => return .kYes,
                 .no_such_index => return .kNo,
                 .ask_generic => {},
@@ -6749,7 +6825,7 @@ pub fn V8Interface(comptime Interface: type) type {
             }
         };
 
-        /// O's instance, for an indexed interceptor: its holder's - or, in the
+        /// O's instance, for an interceptor: its holder's - or, in the
         /// view of held objects, that of the platform object the holder is of
         /// (held_objects.zig).
         inline fn holderPointer(info: *const v8.PropertyCallbackInfo) ?*anyopaque {
@@ -6775,7 +6851,7 @@ pub fn V8Interface(comptime Interface: type) type {
 
         /// O for a read: the interceptor's holder, without a handle.
         fn holderInstance(info: *const v8.PropertyCallbackInfo) ?*runtime.Instance {
-            return instanceOf(info.holderInstance());
+            return instanceOf(holderPointer(info));
         }
 
         /// O for a write: the holder, which is the receiver (V8 runs a setter
@@ -6783,7 +6859,7 @@ pub fn V8Interface(comptime Interface: type) type {
         fn receiverInstance(info: anytype) ?*runtime.Instance {
             const this_obj = info.getHolder() orelse return null;
             defer v8.v8_Object_Dispose(this_obj);
-            return instanceOf(platform_anchor.instanceOf(this_obj));
+            return instanceOf(objectPointer(info.getIsolate(), this_obj));
         }
 
         /// The named property visibility algorithm's step 1 (WebIDL 3.9.7):
@@ -7057,10 +7133,12 @@ pub fn V8Interface(comptime Interface: type) type {
             if (comptime !has_named_getter) return .kNo;
             const instance = holderInstance(info) orelse return .kNo;
             if (!isVisible(instance, info, key)) return .kNo;
-            const attributes: i32 = if (special.legacy_unenumerable_named_properties) v8.PropertyAttribute.DontEnum else 0;
-            info.setReturnValueInt32(attributes);
+            info.setReturnValueInt32(named_attributes);
             return .kYes;
         }
+
+        /// What `namedQuery` says of a visible named property.
+        const named_attributes: i32 = if (special.legacy_unenumerable_named_properties) v8.PropertyAttribute.DontEnum else 0;
 
         /// [[GetOwnProperty]] (3.9.1, LegacyPlatformObjectGetOwnProperty step
         /// 2): a visible named property's descriptor - {[[Value]]: the named
@@ -7297,7 +7375,7 @@ pub fn V8Interface(comptime Interface: type) type {
 
         fn namedPropertyGetter(property: *v8.Name, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
             // The object itself answers, first.
-            if (comptime direct_named_of) |Definer| switch (named_members.answer(Interface, Definer, @field(Definer, direct_members.declarationOf(special.named_getter.?)), direct_named_whole, property, info)) {
+            if (comptime direct_named_of) |Definer| switch (named_members.answer(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(special.named_getter.?)), direct_named_whole, property, info)) {
                 .answered => return .kYes,
                 .no_such_name => return .kNo,
                 .ask_generic => {},
@@ -7323,6 +7401,16 @@ pub fn V8Interface(comptime Interface: type) type {
         }
 
         fn namedPropertyQuery(property: *v8.Name, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
+            // The object itself answers, first.
+            if (comptime direct_named_of != null and named_properties_mask) switch (named_members.answerQuery(Interface, holder_kind, direct_named_of.?, @field(direct_named_of.?, direct_members.declarationOf(special.named_getter.?)), direct_named_whole, named_attributes, property, info)) {
+                .answered => return .kYes,
+                .no_such_name => return .kNo,
+                .ask_generic => {},
+            };
+            return namedPropertyQueryByName(property, info);
+        }
+
+        noinline fn namedPropertyQueryByName(property: *v8.Name, info: *const v8.PropertyCallbackInfo) v8.Intercepted {
             // The key's buffer, with ReleaseSafe's 0xAA fill off for its
             // declaration only (`keyBufferNote`).
             @setRuntimeSafety(false);
@@ -7355,7 +7443,7 @@ pub fn V8Interface(comptime Interface: type) type {
         fn namedPropertySetter(property: ?*v8.Name, value: ?*v8.Value, info: *const v8.PropertyCallbackInfo) callconv(.c) v8.Intercepted {
             // The object itself writes it, first.
             if (comptime direct_named_setter_of) |Definer| {
-                if (named_members.answerWrite(Interface, Definer, @field(Definer, direct_members.declarationOf(special.named_setter.?)), property orelse return .kNo, value orelse return .kNo, info)) return .kYes;
+                if (named_members.answerWrite(Interface, holder_kind, Definer, @field(Definer, direct_members.declarationOf(special.named_setter.?)), property orelse return .kNo, value orelse return .kNo, info)) return .kYes;
             }
             return namedPropertySetterByName(property, value, info);
         }
@@ -8604,16 +8692,16 @@ pub fn V8Interface(comptime Interface: type) type {
 
         fn cssPropertyAttributeGetter(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
-                if (comptime KeptView != void) if (held.kept) return binding_plumbing.heldGetter(info, &KeptView.css_getter_plumbing, held.of);
-                if (comptime HeldView != void) return binding_plumbing.heldGetter(info, &HeldView.css_getter_plumbing, held.of);
+                inline for (kept_views) |View| if (held.kind == View.kept_number) return binding_plumbing.heldGetter(info, &View.css_getter_plumbing, held.of);
+                if (comptime HeldView != void) if (held.kind == 0) return binding_plumbing.heldGetter(info, &HeldView.css_getter_plumbing, held.of);
             };
             binding_plumbing.attributeGetter(info, &css_getter_plumbing);
         }
 
         fn cssPropertyAttributeSetter(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
             if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
-                if (comptime KeptView != void) if (held.kept) return KeptView.keptCssPropertySetter(info, held.of);
-                if (comptime HeldView != void) return binding_plumbing.heldSetter(info, &HeldView.css_setter_plumbing, held.of);
+                inline for (kept_views) |View| if (held.kind == View.kept_number) return View.keptCssPropertySetter(info, held.of);
+                if (comptime HeldView != void) if (held.kind == 0) return binding_plumbing.heldSetter(info, &HeldView.css_setter_plumbing, held.of);
             };
             binding_plumbing.attributeSetter(info, &css_setter_plumbing);
         }
@@ -8639,7 +8727,7 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Whether the receiver is an object of the parent interface and not of
         /// this one. One that is of neither is the accessor's own to refuse
         /// (WebIDL 3.7.6), as is one with no native half to say (`held_objects`),
-        /// which is this one's.
+        /// which is this one's or no style object.
         fn isAnotherStyle(info: *const v8.FunctionCallbackInfo) bool {
             if (comptime has_held_view) if (held_objects.receiver(info) != null) return false;
             const receiver = binding_plumbing.receiverOf(info, v8.v8_layout.isolateOf(info));
@@ -8909,9 +8997,9 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// binding catch scope (engine.withPendingExceptionSetAside).
                 fn callback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
                     if (comptime has_held_view) if (held_objects.receiver(info)) |held| {
-                        if (comptime KeptView != void) if (held.kept)
-                            return binding_plumbing.heldSetter(info, &KeptView.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
-                        if (comptime HeldView != void) return binding_plumbing.heldSetter(info, &HeldView.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
+                        inline for (kept_views) |View| if (held.kind == View.kept_number)
+                            return binding_plumbing.heldSetter(info, &View.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
+                        if (comptime HeldView != void) if (held.kind == 0) return binding_plumbing.heldSetter(info, &HeldView.SetterCallback(iface_name, setter_name_param).plumbing, held.of);
                     };
                     // Lane ins653: a write that nothing is told of, by the
                     // direct member (direct_members.zig); any other from its

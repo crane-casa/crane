@@ -632,6 +632,10 @@ pub fn isArrayExoticObject(_: Context, _: JSValue) bool {
 pub fn objectKind(_: Context, _: JSValue) engine.ObjectKind {
     return .other;
 }
+/// Every platform object has an instance.
+pub fn keptInterface(_: Context, _: JSValue) ?[]const u8 {
+    return null;
+}
 /// JSC: the C API cannot read [[MapData]] or [[SetData]] without running
 /// %MapIteratorPrototype%.next.
 pub fn collectionEntries(_: Context, _: JSValue) Error!Owned {

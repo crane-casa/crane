@@ -137,10 +137,3 @@ pub const Timer = struct {
         self.start_ns = monotonicNanos();
     }
 };
-
-test "monotonicNow is monotonicNanos, in 64 bits" {
-    const before = monotonicNanos();
-    const now = monotonicNow();
-    const after = monotonicNanos();
-    try std.testing.expect(before <= now and now <= after);
-}

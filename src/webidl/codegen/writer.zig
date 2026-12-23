@@ -1973,9 +1973,10 @@ const node_rare_caches = [_]struct { interface: []const u8, attribute: []const u
 /// the element's rare data: `definer` is the interface or mixin that declares
 /// the attribute, `field` its dom.node_rare_data.Field. On the framework
 /// pages (tmp/redesign/nodedata/framework-pages.md, table E) only style and,
-/// in the grid, classList (58,137 reads in 20 screens) are read at all;
-/// classList is bit 0 and HTMLElement's style bit 1, so neither read needs
-/// a popcount. Blink: ElementRareDataVector's kClassList, kPart, kDataset,
+/// in the grid, classList (58,137 reads in 20 screens) are read at all. What
+/// the page reads of the attributes in held_results.zig's `kept` is no such
+/// object: it has fields of its own, the first ones, and these are the
+/// instances of its isolated worlds. Blink: ElementRareDataVector's kClassList, kPart, kDataset,
 /// kCssomWrapper and kCssomMapWrapper, and NodeListsNodeData's children
 /// collection; Ladybird's Node::RareData and Servo's ElementRareData the same.
 /// A leaf element's own [SameObject] attribute (an anchor's relList, an SVG
@@ -5807,8 +5808,10 @@ pub fn writeHeldResults(writer: anytype, impl_name: []const u8, interface_name: 
 /// The [SameObject] attributes of `interface_name` whose object the engine
 /// keeps for the node (held_results.zig, "Kept objects"): the table the binding
 /// reads - the getter, the object's interface, the word of the node's rare data
-/// that keeps the object, and where the attribute's own getter keeps its
-/// object, for the readers this one is not for.
+/// that keeps the object, where the attribute's own getter keeps its object, for
+/// the readers this one is not for, and the number of the object's kind. The
+/// getter keeps it in the rare data's word of that name, or - "" - in the
+/// interface's own State, which `kept_<attribute>` reads.
 pub fn writeKeptObjects(writer: anytype, owner: SameObjectOwner, attributes: []const types.Attribute, list: []const held_results.Kept) !void {
     var any = false;
     for (attributes) |attr| {
@@ -5818,14 +5821,16 @@ pub fn writeKeptObjects(writer: anytype, owner: SameObjectOwner, attributes: []c
             try writer.writeAll("    /// [SameObject] attributes whose object has no native half and is kept\n");
             try writer.writeAll("    /// by the engine for the node (codegen held_results.zig): the getter, the\n");
             try writer.writeAll("    /// object's interface, the word of the node's rare data that keeps it,\n");
-            try writer.writeAll("    /// and where the getter itself keeps the object it makes.\n");
+            try writer.writeAll("    /// where the getter itself keeps the object it makes, and the number of\n");
+            try writer.writeAll("    /// the object's kind.\n");
             try writer.writeAll("    pub const kept_objects = .{\n");
         }
-        const own = switch (sameObjectPlace(owner, attr)) {
-            .element_rare => |field| field,
-            else => attr.name,
+        const own = entry.own orelse switch (sameObjectPlace(owner, attr)) {
+            .element_rare, .node_rare => |field| field,
+            .state => "",
+            .impl, .held_node => attr.name,
         };
-        try writer.print("        .{{ \"get_{s}\", \"{s}\", \"{s}\", \"{s}\" }},\n", .{ attr.name, entry.chain[0], entry.field, own });
+        try writer.print("        .{{ \"get_{s}\", \"{s}\", \"{s}\", \"{s}\", {d} }},\n", .{ attr.name, entry.chain[0], entry.field, own, held_results.numberOf(list, entry) });
     }
     if (any) try writer.writeAll("    };\n\n");
 }
@@ -5835,17 +5840,10 @@ pub fn writeKeptObjects(writer: anytype, owner: SameObjectOwner, attributes: []c
 /// view of an interface and the prefix of the impl's functions.
 pub const HeldKind = enum { held, kept };
 
-/// `held` or `kept`, for an interface on such an object's chain
-/// (held_results.zig): its members for an object that is nothing but the
-/// platform object it is of, each the impl's `held_<function>` or
-/// `kept_<function>` with that object's instance in the receiver's place - and
-/// the tables the binding converts their arguments by. A computed style's
-/// change no tree, so none of its members has a [CEReactions] bracket; those
-/// of a kept object have the one their interface's have. `ancestors` are the
-/// rest of the chain.
+/// `held`, for an interface on the chain of an operation's result
+/// (`writeMembersOf`).
 pub fn writeHeldMembers(
     writer: anytype,
-    comptime kind: HeldKind,
     impl_name: []const u8,
     interface_name: []const u8,
     own_attributes: []const types.Attribute,
@@ -5854,7 +5852,59 @@ pub fn writeHeldMembers(
     model: ?*const ir.IR,
     ancestors: []const []const u8,
 ) !void {
+    return writeMembersOf(writer, .held, .{ .name = null, .number = 0, .ancestors = ancestors }, impl_name, impl_name, interface_name, own_attributes, overload_ops, type_registry, model);
+}
+
+/// `kept`, or `kept_<view>` for each view that has a name, for an interface on
+/// the chain of a kept object (`writeMembersOf`), and their list, `kept_views`.
+pub fn writeKeptMembers(
+    writer: anytype,
+    list: []const held_results.Kept,
+    impl_name: []const u8,
+    interface_name: []const u8,
+    own_attributes: []const types.Attribute,
+    overload_ops: []const types.Operation,
+    type_registry: ?*const ir.TypeRegistry,
+    model: ?*const ir.IR,
+) !void {
+    var views: usize = 0;
+    while (held_results.viewOf(list, interface_name, views)) |view| : (views += 1) {
+        var buffer: [256]u8 = undefined;
+        const scope = if (view.name) |name| try std.fmt.bufPrint(&buffer, "{s}.kept_{s}", .{ impl_name, name }) else impl_name;
+        try writeMembersOf(writer, .kept, view, scope, impl_name, interface_name, own_attributes, overload_ops, type_registry, model);
+    }
+    if (views == 0) return;
+    try writer.writeAll("    /// The views of kept objects above, each a kind of its own.\n");
+    try writer.writeAll("    pub const kept_views = .{");
+    for (0..views) |at| {
+        const name = held_results.viewOf(list, interface_name, at).?.name;
+        try writer.print("{s} kept{s}{s}", .{ if (at == 0) "" else ",", if (name == null) "" else "_", name orelse "" });
+    }
+    try writer.writeAll(" };\n\n");
+}
+
+/// The members of an interface for an object that is nothing but the platform
+/// object it is of, one that has it on its chain (held_results.zig): each the
+/// function `held_<function>` or `kept_<function>` of `scope`, the impl or the
+/// container it has for `view`, with that object's instance in the receiver's
+/// place - and the tables the binding converts their arguments by. A computed
+/// style's change no tree, so none of its members has a [CEReactions] bracket;
+/// those of a kept object have the one their interface's have.
+fn writeMembersOf(
+    writer: anytype,
+    comptime kind: HeldKind,
+    of: held_results.View,
+    scope: []const u8,
+    impl_name: []const u8,
+    interface_name: []const u8,
+    own_attributes: []const types.Attribute,
+    overload_ops: []const types.Operation,
+    type_registry: ?*const ir.TypeRegistry,
+    model: ?*const ir.IR,
+) !void {
     const view = @tagName(kind);
+    var name_buffer: [64]u8 = undefined;
+    const struct_name = if (of.name) |name| try std.fmt.bufPrint(&name_buffer, view ++ "_{s}", .{name}) else view;
     try writer.writeAll(comptime switch (kind) {
         .held => "    /// This interface's members for an object with no native half (codegen\n" ++
             "    /// held_results.zig; engines/v8 held_objects.zig): functions of the\n" ++
@@ -5863,51 +5913,78 @@ pub fn writeHeldMembers(
             "    /// keeps (codegen held_results.zig, \"Kept objects\"; engines/v8\n" ++
             "    /// held_objects.zig): functions of the node.\n",
     });
-    try writer.writeAll("    pub const " ++ view ++ " = struct {\n");
-    try writer.writeAll("        pub const " ++ view ++ "_view = true;\n");
+    try writer.print("    pub const {s} = struct {{\n", .{struct_name});
+    if (comptime kind == .kept) {
+        try writer.print("        /// The number of the kind of object this is a view of.\n        pub const kept_view = {d};\n", .{of.number});
+    } else try writer.writeAll("        pub const held_view = true;\n");
     try writer.print("        pub const Meta = {s}.Meta;\n", .{interface_name});
     try writer.print("        pub const State = {s}.State;\n", .{interface_name});
     try writer.print("        pub const implemented = {s}.implemented;\n", .{interface_name});
     var reacting: usize = 0;
     for (own_attributes) |attr| {
         if (attr.static) continue;
-        try writer.print("        pub const get_{s} = {s}." ++ view ++ "_get_{s};\n", .{ attr.name, impl_name, attr.name });
+        try writer.print("        pub const get_{s} = {s}." ++ view ++ "_get_{s};\n", .{ attr.name, scope, attr.name });
         if (attr.readonly) continue;
         const reacts = kind == .kept and setterRunsCEReactions(attr);
         reacting += @intFromBool(reacts);
-        try writeHeldMember(writer, reacts, "set_", attr.name, impl_name, view);
+        try writeHeldMember(writer, reacts, "set_", attr.name, scope, view);
     }
     for (overload_ops) |op| {
         const name = op.name orelse continue;
         if (op.static) continue;
         const reacts = kind == .kept and operationRunsCEReactions(op);
         reacting += @intFromBool(reacts);
-        try writeHeldMember(writer, reacts, "call_", name, impl_name, view);
+        try writeHeldMember(writer, reacts, "call_", name, scope, view);
+    }
+    // A legacy platform object's anonymous getter, setter and deleter, and the
+    // names its named one answers for; and its direct members.
+    const allocator = std.heap.page_allocator;
+    const anonymous = try special_operations.anonymousFunctions(allocator, if (kind == .kept) overload_ops else &.{});
+    defer special_operations.freeAnonymous(allocator, anonymous);
+    for (anonymous) |a| {
+        const reacts = operationRunsCEReactions(a.op);
+        reacting += @intFromBool(reacts);
+        try writeHeldMember(writer, reacts, "call_", a.function["call_".len..], scope, view);
+    }
+    if (comptime kind == .kept) {
+        for (overload_ops) |op| if (special_operations.kindOf(op) == .named_getter) {
+            try writer.print("        pub const getSupportedPropertyNames = {s}.kept_getSupportedPropertyNames;\n", .{scope});
+            break;
+        };
+        for (own_attributes) |attr| {
+            if (direct_members.has(&direct_members.entries, interface_name, attr.name)) try writeKeptDirectMember(writer, of, scope, "", attr.name);
+            if (direct_members.hasSetter(&direct_members.entries, interface_name, attr.name)) try writeKeptDirectMember(writer, of, scope, "set_", attr.name);
+        }
+        var buffer: [32]u8 = undefined;
+        for (overload_ops, 0..) |_, at| {
+            const name = direct_members.memberName(overload_ops, at, &buffer) orelse continue;
+            if (direct_members.has(&direct_members.entries, interface_name, name)) try writeKeptDirectMember(writer, of, scope, "", name);
+        }
     }
     // Its ancestors' members, which its own objects have too.
-    if (model) |m| for (ancestors) |ancestor| {
+    if (model) |m| for (of.ancestors) |ancestor| {
         const definition = m.interfaces.get(ancestor) orelse continue;
         for (definition.members.items) |member| {
             if (member.asAttribute()) |attr| {
                 if (attr.static) continue;
-                try writer.print("        pub const get_{s} = {s}." ++ view ++ ".get_{s};\n", .{ attr.name, ancestor, attr.name });
-                if (!attr.readonly) try writer.print("        pub const set_{s} = {s}." ++ view ++ ".set_{s};\n", .{ attr.name, ancestor, attr.name });
+                try writer.print("        pub const get_{s} = {s}.{s}.get_{s};\n", .{ attr.name, ancestor, struct_name, attr.name });
+                if (!attr.readonly) try writer.print("        pub const set_{s} = {s}.{s}.set_{s};\n", .{ attr.name, ancestor, struct_name, attr.name });
             } else if (member.asOperation()) |op| {
                 const name = op.name orelse continue;
-                if (!op.static) try writer.print("        pub const call_{s} = {s}." ++ view ++ ".call_{s};\n", .{ name, ancestor, name });
+                if (!op.static) try writer.print("        pub const call_{s} = {s}.{s}.call_{s};\n", .{ name, ancestor, struct_name, name });
             }
         }
     };
     if (isCSSPropertyAttributesInterface(interface_name)) {
         try writer.print("        pub const css_property_attributes = {s}.css_property_attributes;\n", .{impl_name});
-        try writer.print("        pub const getCssPropertyAttribute = {s}." ++ view ++ "_getCssPropertyAttribute;\n", .{impl_name});
+        try writer.print("        pub const getCssPropertyAttribute = {s}." ++ view ++ "_getCssPropertyAttribute;\n", .{scope});
         // Each is a [CEReactions] attribute (CSSOM 6.6.2).
         try writer.print(comptime if (kind == .kept)
             "        pub const setCssPropertyAttribute = runtime.CEReactions.reacting({s}." ++ view ++ "_setCssPropertyAttribute);\n"
         else
-            "        pub const setCssPropertyAttribute = {s}." ++ view ++ "_setCssPropertyAttribute;\n", .{impl_name});
+            "        pub const setCssPropertyAttribute = {s}." ++ view ++ "_setCssPropertyAttribute;\n", .{scope});
         // The same of a Number, or false and nothing done where its text has to say.
-        if (kind == .kept) try writer.print("        pub const setCssPropertyNumber = runtime.CEReactions.reacting({s}." ++ view ++ "_setCssPropertyNumber);\n", .{impl_name});
+        if (kind == .kept) try writer.print("        pub const setCssPropertyNumber = runtime.CEReactions.reacting({s}." ++ view ++ "_setCssPropertyNumber);\n", .{scope});
     }
     try writer.writeAll("\n");
     try writeLegacyNullToEmpty(writer, own_attributes, overload_ops);
@@ -5923,9 +6000,19 @@ pub fn writeHeldMembers(
         try writer.writeAll("        pub const ce_reactions = .{\n");
         for (own_attributes) |attr| if (!attr.static and !attr.readonly and setterRunsCEReactions(attr)) try writer.print("            \"set_{s}\",\n", .{attr.name});
         for (overload_ops) |op| if (!op.static and operationRunsCEReactions(op)) if (op.name) |name| try writer.print("            \"call_{s}\",\n", .{name});
+        for (anonymous) |a| if (operationRunsCEReactions(a.op)) try writer.print("            \"{s}\",\n", .{a.function});
         try writer.writeAll("        };\n");
     }
     try writer.writeAll("    };\n\n");
+}
+
+/// The direct member `member` of a kept object's view, a function of the node, where the impl has one. The container of a view with
+/// a name declares each of them, empty for one it has not: it can be what a function of the impl's makes, of which nobody who reads
+/// the source can tell whether it declares a name.
+fn writeKeptDirectMember(writer: anytype, of: held_results.View, scope: []const u8, comptime prefix: []const u8, member: []const u8) !void {
+    const name = "direct_" ++ prefix ++ "{s}";
+    if (of.name != null) return writer.print("        pub const " ++ name ++ " = {s}.kept_" ++ name ++ ";\n", .{ member, scope, member });
+    try writer.print("        pub const " ++ name ++ " = if (@hasDecl({s}, \"kept_" ++ name ++ "\")) {s}.kept_" ++ name ++ " else {{}};\n", .{ member, scope, member, scope, member });
 }
 
 /// One member of a view, the impl's function - inside the custom element

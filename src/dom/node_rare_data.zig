@@ -114,19 +114,32 @@ const hyperlink_url = @import("hyperlink_url.zig");
 
 /// The fields, one presence bit each, in the order of their use.
 pub const Field = enum(u6) {
-    /// classList's [SameObject] DOMTokenList (Blink's kClassList): the
-    /// generated getter's cache (dom.same_object_cache's element accessors;
-    /// lane cg1, N1). The grid reads it 58,137 times in 20 screens: bit 0,
-    /// no popcount.
-    class_list = 0,
-    /// ElementCSSInlineStyle's `style` as the page's script has it: the hold
-    /// (engine.TracedHold) of an object the engine alone keeps, with no
-    /// instance (webidl/codegen/held_results.zig "Kept objects", GitHub #764;
-    /// Blink's kCssomWrapper). Written by the engine at the attribute's first
-    /// read, traced from the node (dom.wrapper_tracing.keepsObject), ended with
-    /// the element (`releaseKeptObjects`). Empty once the collector took the object,
-    /// and its place the next one's.
+    // The objects that the engine alone keeps, with no instance
+    // (webidl/codegen/held_results.zig "Kept objects", GitHub #764, #945):
+    // each the hold (engine.TracedHold) of what an attribute answers the page's
+    // script. Written by the engine at the attribute's first read, traced from
+    // the node (dom.wrapper_tracing.keepsObject), ended with the element
+    // (`releaseKeptObjects`). Empty once the collector took the object, and its
+    // place the next one's. They are `object_holds`, below.
+    /// Element's classList (Blink's kClassList). A grid reads it 58,137 times in
+    /// 20 screens: bit 0, no popcount.
+    class_list_object = 0,
+    /// ElementCSSInlineStyle's `style` (Blink's kCssomWrapper).
     style_object = 1,
+    /// HTMLOrSVGOrMathMLElement's dataset (Blink's kDataset).
+    dataset_object,
+    /// Element's attributes (Blink's kAttributeMap).
+    attributes_object,
+    /// The relList of an HTML a, area, link or form and of an SVG a (a word of the
+    /// element's own in Blink: HTMLAnchorElement::rel_list_).
+    rel_list_object,
+    /// Element's part (Blink's kPart).
+    part_object,
+    /// classList's DOMTokenList with an instance ([SameObject]): an isolated
+    /// world's, and every reader's in an engine that keeps no
+    /// `class_list_object`. The generated getter's cache
+    /// (dom.same_object_cache's element accessors; lane cg1, N1).
+    class_list,
     /// An HTML element's element.style CSSStyleProperties with an instance
     /// ([SameObject]), with its generation below: an isolated world's, and
     /// every reader's in an engine that keeps no `style_object`. Made by the
@@ -136,9 +149,9 @@ pub const Field = enum(u6) {
     /// child a wrapper owns has one (`Kept`).
     class_list_generation,
     style_generation,
-    /// Element: the cached NamedNodeMap of `attributes` (Blink's
-    /// kAttributeMap), with the slab generation that proves at the element's
-    /// teardown that it is still that map.
+    /// Element: the NamedNodeMap of `attributes` with an instance, as
+    /// `class_list` is a list with one, with the slab generation that proves at
+    /// the element's teardown that it is still that map.
     named_node_map,
     named_node_map_generation,
     /// Element: its shadow root (Blink's kShadowRoot), a node its host holds
@@ -179,7 +192,8 @@ pub const Field = enum(u6) {
     // element (dom.same_object_cache): nothing here frees it. After rare1's
     // fields, by measured use (framework-pages.md table E: dataset on
     // load-app, none of the rest on any page).
-    /// HTMLOrSVGOrMathMLElement's dataset DOMStringMap (Blink's kDataset).
+    /// HTMLOrSVGOrMathMLElement's dataset DOMStringMap with an instance, as
+    /// `class_list` is a list with one.
     dataset,
     dataset_generation,
     /// ParentNode's children HTMLCollection of an element (Blink's
@@ -272,10 +286,22 @@ pub const NodeName = struct {
     allocated: bool = false,
 };
 
+/// The fields whose slot is the hold of an object that the engine alone keeps.
+/// Most elements ever get one of them and no other field, whose hold is then in
+/// the element's own word (`Holder`): the word has room for the number of eight.
+pub const object_holds = [_]Field{ .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object };
+
+/// `field`'s place among `object_holds`; null for any other field.
+fn holdNumber(comptime field: Field) ?comptime_int {
+    return comptime for (object_holds, 0..) |hold, number| {
+        if (hold == field) break number;
+    } else null;
+}
+
 /// What each field's slot holds.
 pub fn Value(comptime field: Field) type {
     return switch (field) {
-        .style_object => *anyopaque,
+        .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object => *anyopaque,
         .class_list, .style, .named_node_map, .shadow_root, .element_internals => *runtime.Instance,
         .dataset, .children, .part, .attribute_style_map, .inline_style, .svg_class_name, .child_nodes => *runtime.Instance,
         .class_list_generation, .style_generation, .named_node_map_generation, .shadow_root_generation => u64,
@@ -348,8 +374,6 @@ comptime {
     // directly, aligned.
     std.debug.assert(@typeInfo(Field).@"enum".field_names.len <= @bitSizeOf(Present));
     std.debug.assert(@sizeOf(Block) == 8 and @alignOf(Block) >= @alignOf(Slot));
-    // Neither address has a bit where the holder's word has its marks.
-    std.debug.assert(@alignOf(custom_elements.Definition) > (Holder.marks & ~Holder.lone) and @alignOf(event_listener_list.Header) > (Holder.marks & ~Holder.lone));
 }
 
 /// The block's capacity for `n` present fields: the slots that fill it to a
@@ -369,11 +393,12 @@ pub fn blockBytesFor(n: u32) usize {
 
 /// What the node keeps, in one word: its block, once a field was set. Or,
 /// with no block, what the one field that most nodes ever get would have in
-/// it, while the node has nothing else rare: the hold of `style_object`, of an
-/// element whose `style` script read; the block of `event_listeners`, of a node
-/// that is listened to; or the `custom_element_definition` of a custom element.
-/// Readers take the holder by value; writers pass its address, and a write that
-/// makes or moves the block updates it.
+/// it, while the node has nothing else rare: one of `object_holds`, of an
+/// element whose `classList`, `style` or other such attribute script read; the
+/// block of `event_listeners`, of a node that is listened to; or the
+/// `custom_element_definition` of a custom element. Readers take the holder by
+/// value; writers pass its address, and a write that makes or moves the block
+/// updates it.
 pub const Holder = extern struct {
     /// The block's address; or with `lone` that of what the one field has, and in
     /// its low bits which field that is (`markOf`); null for nothing. A pointer,
@@ -387,26 +412,45 @@ pub const Holder = extern struct {
     /// others and from nothing, is the word more than 0, where the child count of a parent,
     /// the `children` of an element and its listeners are each read through it.
     const lone: usize = 1 << (@bitSizeOf(usize) - 1);
-    /// Clear in each address that stands alone: it is aligned to a word at the least.
-    const is_definition: usize = 1;
-    const is_list: usize = 2;
-    const marks: usize = lone | is_definition | is_list;
+    /// Beside an address that is no hold's.
+    const no_hold: usize = 1;
+    /// With `no_hold`: it is a definition's, and with it clear a listener list's. Both are clear in an
+    /// address of either, which is aligned to a word at the least.
+    const is_definition: usize = 2;
+    /// Without `no_hold`: whose of `object_holds` the hold is. Clear in its address, for a hold is a cell of
+    /// two words (engines/v8 HoldCell), one after another from a place that is aligned to more
+    /// (`setWord` asserts it).
+    const whose: usize = 0b1110;
 
-    /// What stands beside the address of `field`'s value when it is alone; null
-    /// for a field whose value never is.
-    fn markOf(comptime field: Field) ?usize {
+    comptime {
+        std.debug.assert(object_holds.len <= (whose >> 1) + 1);
+        for (.{ custom_elements.Definition, event_listener_list.Header }) |T| std.debug.assert(@alignOf(T) > no_hold | is_definition);
+    }
+
+    /// What the word is beside the address of a value that stands alone in it, and the bits that say so.
+    const Mark = struct { bits: usize, is: usize };
+
+    /// The mark of `field`'s value; null for a field whose value never stands alone.
+    fn markOf(comptime field: Field) ?Mark {
+        if (holdNumber(field)) |number| return .{ .bits = lone | no_hold | whose, .is = lone | @as(usize, number) << 1 };
         return switch (field) {
-            .style_object => lone,
-            .custom_element_definition => lone | is_definition,
-            .event_listeners => lone | is_list,
+            .event_listeners => .{ .bits = lone | no_hold | is_definition, .is = lone | no_hold },
+            .custom_element_definition => .{ .bits = lone | no_hold | is_definition, .is = lone | no_hold | is_definition },
             else => null,
         };
     }
 
+    /// The bit of each of `object_holds`' fields, by its number.
+    const hold_present = bits: {
+        var all: [object_holds.len]Present = undefined;
+        for (object_holds, &all) |field, *each| each.* = bit(field);
+        break :bits all;
+    };
+
     /// The address of `field`'s value when it is all that the holder has.
     inline fn loneOf(self: Holder, comptime field: Field) ?usize {
         const mark = comptime markOf(field).?;
-        return if (self.address() & marks == mark) self.address() - mark else null;
+        return if (self.address() & mark.bits == mark.is) self.address() - mark.is else null;
     }
 
     /// Whether the element has nothing rare: no block, and no hold.
@@ -426,9 +470,9 @@ pub const Holder = extern struct {
         return (Word{ .word = self.word }).block;
     }
 
-    /// `style_object`'s hold of an element that has nothing else, or null.
+    /// The hold of whichever of `object_holds` is all that the element has, or null.
     inline fn loneHold(self: Holder) ?*anyopaque {
-        return @ptrFromInt(self.loneOf(.style_object) orelse return null);
+        return if (self.address() & (lone | no_hold) == lone) @ptrFromInt(self.address() & ~(lone | whose)) else null;
     }
 
     /// The definition of a custom element that has nothing else, or null.
@@ -443,15 +487,17 @@ pub const Holder = extern struct {
 
     /// The word of a holder whose element has `definition` and nothing else.
     pub inline fn ofDefinition(definition: *custom_elements.Definition) Holder {
-        return .{ .word = @ptrFromInt(@intFromPtr(definition) | comptime markOf(.custom_element_definition).?) };
+        return .{ .word = @ptrFromInt(@intFromPtr(definition) | comptime markOf(.custom_element_definition).?.is) };
     }
 
     /// The bit of the field whose value the word itself is, and what its slot
     /// in a block would have.
     const Alone = struct { present: Present = 0, value: Slot = 0 };
 
-    inline fn alone(self: Holder) Alone {
-        inline for (.{ .custom_element_definition, .event_listeners, .style_object }) |field| {
+    fn alone(self: Holder) Alone {
+        const word = self.address();
+        if (self.loneHold()) |hold| return .{ .present = hold_present[(word & whose) >> 1], .value = @intFromPtr(hold) };
+        inline for (.{ .event_listeners, .custom_element_definition }) |field| {
             if (self.loneOf(field)) |value| return .{ .present = comptime bit(field), .value = value };
         }
         return .{};
@@ -461,17 +507,19 @@ pub const Holder = extern struct {
     /// holder's word itself.
     inline fn isWordOf(self: Holder, comptime field: Field) bool {
         const mark = (comptime markOf(field)) orelse return false;
-        return self.isEmpty() or self.address() & marks == mark;
+        return self.isEmpty() or self.address() & mark.bits == mark.is;
     }
 
     /// `slot`, `field`'s value or 0, in the place of the block (`isWordOf`).
     fn setWord(self: *Holder, comptime field: Field, slot: Slot) void {
         const at: usize = @intCast(slot);
-        invariant.assert(at & marks == 0 and self.isWordOf(field), @src());
-        self.word = if (at == 0) null else @ptrFromInt(at | comptime markOf(field).?);
+        const mark = comptime markOf(field).?;
+        invariant.assert(at & mark.bits == 0 and self.isWordOf(field), @src());
+        self.word = if (at == 0) null else @ptrFromInt(at | mark.is);
     }
 
     fn setBlock(self: *Holder, b: *Block) void {
+        // The sign alone tells a block: what else its address has, as `whose` in a hold's word, is asked with it.
         invariant.assert(@intFromPtr(b) & lone == 0, @src());
         self.word = b;
     }
@@ -578,9 +626,7 @@ fn indexOf(present: Present, comptime field: Field) u32 {
 
 /// `field`'s value, or null when it has no bit or was cleared.
 pub fn get(holder: Holder, comptime field: Field) ?Value(field) {
-    if (comptime field == .style_object) if (holder.loneHold()) |hold| return hold;
-    if (comptime field == .custom_element_definition) if (holder.loneDefinition()) |definition| return definition;
-    if (comptime field == .event_listeners) if (holder.loneList()) |list| return list;
+    if (comptime Holder.markOf(field) != null) if (holder.loneOf(field)) |value| return fromSlot(field, value);
     const b = holder.block() orelse return null;
     if (b.head.present & bit(field) == 0) return null;
     return fromSlot(field, b.slots()[indexOf(b.head.present, field)]);
@@ -589,9 +635,8 @@ pub fn get(holder: Holder, comptime field: Field) ?Value(field) {
 /// Whether the block has `field` - which stays once it was put, removed (null) or not: one bit of
 /// the block, no slot found (dom.node_steps asks it of every node a mutation reaches).
 pub inline fn has(holder: Holder, comptime field: Field) bool {
-    comptime std.debug.assert(field != .style_object);
-    if (comptime field == .custom_element_definition) if (holder.loneDefinition() != null) return true;
-    if (comptime field == .event_listeners) if (holder.loneList() != null) return true;
+    comptime std.debug.assert(holdNumber(field) == null);
+    if (comptime Holder.markOf(field) != null) if (holder.loneOf(field) != null) return true;
     const b = holder.block() orelse return false;
     return b.head.present & bit(field) != 0;
 }
@@ -684,8 +729,8 @@ pub fn put(ctx: Context, holder: *Holder, comptime field: Field, value: ?Value(f
 
 /// Give `field` its bit (a cleared field) before its value is made, so that
 /// keeping the value after (`putReserved`) cannot fail. A holder with nothing
-/// in it has the place of a style object's hold already, or of a listener
-/// list, for as long as no other field is put there meanwhile.
+/// in it has the place of one whose value its word is alone (`Holder.isWordOf`)
+/// already, for as long as no other field is put there meanwhile.
 pub fn reserve(ctx: Context, holder: *Holder, comptime field: Field) error{OutOfMemory}!void {
     if (holder.isWordOf(field)) return;
     if (holder.block()) |b| if (b.head.present & bit(field) != 0) return;
@@ -987,7 +1032,7 @@ const element_fields_mask: Present = blk: {
 /// Whether the block has a bit for any field but the node's own: whether an
 /// element's teardown part has anything to do (`releaseElementFields`).
 pub fn hasElementFields(holder: Holder) bool {
-    const b = holder.block() orelse return holder.loneHold() != null;
+    const b = holder.block() orelse return !holder.isEmpty() and holder.loneList() == null;
     return b.head.present & element_fields_mask != 0;
 }
 
@@ -1016,11 +1061,11 @@ fn releaseField(ctx: Context, holder: *Holder, comptime field: Field) void {
             if (value.allocated) ctx.allocator.free(value.name);
             destroyOwn(ctx, field, value);
         },
-        .style_object => {
+        .class_list_object, .style_object, .dataset_object, .attributes_object, .rel_list_object, .part_object => {
             // Element's teardown ended the hold first (`releaseKeptObjects`):
             // what an engine keeps is not this step's to release. One still
             // here is that step skipped: a bug in every build's tests.
-            if (builtin.mode == .debug) @panic("an element's rare block is freed with the hold of its style object still in it (dom.node_rare_data.releaseKeptObjects must run first)");
+            if (builtin.mode == .debug) @panic("an element's rare data is freed with the hold of an object still in it that the engine alone keeps (dom.node_rare_data.releaseKeptObjects must run first)");
         },
         .event_listeners => {
             // The node's teardown had EventTarget release the list first
@@ -1037,20 +1082,34 @@ fn releaseField(ctx: Context, holder: *Holder, comptime field: Field) void {
     clear(holder, field);
 }
 
-/// `releaseField` of what a holder without a block has of an element's.
-fn releaseLone(ctx: Context, holder: *Holder) void {
-    inline for (.{ .style_object, .custom_element_definition }) |field| releaseField(ctx, holder, field);
-}
-
 /// The element is going, at either of its exits: the holds of the objects the
-/// engine keeps for it alone end (`style_object`; engine.TracedHold, which an
+/// engine keeps for it alone end (`object_holds`; engine.TracedHold, which an
 /// owner that outlives its agent ends all the same). Before
 /// `releaseElementFields`. A step of its own, because it is the one that needs
 /// an engine to link with.
 pub fn releaseKeptObjects(holder: *Holder) void {
-    const hold = get(holder.*, .style_object) orelse return;
-    clear(holder, .style_object);
-    (engine.TracedHold{ .handle = hold }).release();
+    const b = holder.block() orelse {
+        const hold = holder.loneHold() orelse return;
+        holder.* = .{};
+        return (engine.TracedHold{ .handle = hold }).release();
+    };
+    if (b.head.present & object_holds_mask == 0) return;
+    inline for (object_holds) |field| if (get(holder.*, field)) |hold| {
+        clear(holder, field);
+        (engine.TracedHold{ .handle = hold }).release();
+    };
+}
+
+/// The presence bits of `object_holds`.
+const object_holds_mask: Present = mask: {
+    var mask: Present = 0;
+    for (object_holds) |field| mask |= bit(field);
+    break :mask mask;
+};
+
+/// `releaseField` of what a holder without a block has of an element's: a definition, or a hold, which ended first.
+fn releaseLone(ctx: Context, holder: *Holder) void {
+    inline for (object_holds ++ [_]Field{.custom_element_definition}) |field| releaseField(ctx, holder, field);
 }
 
 /// An element's teardown part (Element's `end`, at both of its exits), once
@@ -1087,13 +1146,14 @@ pub fn destroy(ctx: Context, holder: *Holder) void {
 }
 
 /// Whether nothing is to end with `holder`: it has nothing, or no block and the
-/// hold of a style object that the collector took. Script read the style of an
-/// element and let both go, as a page does with nearly each element whose style
-/// it sets. A block is never spent: it was made for some other field. Nor is a
-/// definition, which counts its elements.
+/// hold of an object that the collector took. Script read the style or the class
+/// list of an element and let both go, as a page does with nearly each element it
+/// writes one to. A block is never spent: it was made for some other field, or
+/// for a second object. Nor is a list of listeners, or a definition, which counts
+/// its elements.
 pub inline fn isSpent(holder: Holder) bool {
-    if (!holder.isWordOf(.style_object)) return false;
-    return (engine.TracedHold{ .handle = holder.loneHold() }).isEmpty();
+    if (holder.isEmpty()) return true;
+    return (engine.TracedHold{ .handle = holder.loneHold() orelse return false }).isEmpty();
 }
 
 /// Whether a node's listeners are all that `holder` has.

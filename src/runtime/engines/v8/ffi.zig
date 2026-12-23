@@ -144,7 +144,9 @@ pub extern fn v8_PropertyCallbackInfo_DebugHolder(info: *const PropertyCallbackI
 pub extern fn v8_PropertyCallbackInfo_DebugReturnValue(info: *const PropertyCallbackInfo) usize;
 pub extern fn v8_Debug_NodeSlot(isolate: *Isolate, address: usize) ?*anyopaque;
 pub extern fn v8_Debug_PlatformLink(isolate: *Isolate, address: usize) usize;
-pub extern fn v8_Debug_HeldSlot(isolate: *Isolate, address: usize, kept: *bool) ?*anyopaque;
+pub extern fn v8_Debug_HeldSlot(isolate: *Isolate, address: usize, kind: *u32) ?*anyopaque;
+/// How many bits of a kept object's second field are the number of its kind (v8_wrapper.cpp kKeptKindBits).
+pub const kept_kind_bits = 4;
 /// Held objects (held_objects.zig): the call returns a copy of `prepared` that keeps its argument `argument`.
 pub extern fn v8_FunctionCallbackInfo_ReturnHeld(info: *const FunctionCallbackInfo, prepared: *Object, argument: c_int) void;
 /// `v8_FunctionCallbackInfo_ReturnHeld` for a call in `context` whose `this` is that context's global; false, and
@@ -152,7 +154,7 @@ pub extern fn v8_FunctionCallbackInfo_ReturnHeld(info: *const FunctionCallbackIn
 pub extern fn v8_FunctionCallbackInfo_ReturnHeldInRealm(info: *const FunctionCallbackInfo, context: *Context, prepared: *Object, argument: c_int) bool;
 /// The call returns a copy of `prepared` that keeps its `this`, held for that node by the traced hold `cell`, empty now,
 /// or by a new one: the hold, the node's; null, and nothing returned, without memory.
-pub extern fn v8_FunctionCallbackInfo_ReturnKept(info: *const FunctionCallbackInfo, prepared: *Object, cell: ?*anyopaque) ?*anyopaque;
+pub extern fn v8_FunctionCallbackInfo_ReturnKept(info: *const FunctionCallbackInfo, prepared: *Object, cell: ?*anyopaque, kind: u32) ?*anyopaque;
 /// A new held object of `prepared`'s kind, of the platform object whose wrapper `wrapper` is. OWNED.
 pub extern fn v8_Object_NewHeld(isolate: *Isolate, prepared: *Object, wrapper: *Object) ?*Object;
 /// The instance of the node that `object`, a held object, is of; null for any other object.
@@ -5929,6 +5931,9 @@ pub const InspectorHooks = extern struct {
     /// valueSubtype for a platform object's instance: STATIC NUL-terminated
     /// UTF-8, or null.
     value_subtype: ?*const fn (host: ?*anyopaque, instance: *anyopaque) callconv(.c) ?[*:0]const u8,
+    /// The same of `object`, BORROWED, a platform object with no instance
+    /// (held_objects.zig).
+    held_subtype: ?*const fn (host: ?*anyopaque, object: *Object) callconv(.c) ?[*:0]const u8,
     /// descriptionForValueSubtype: UTF-8 written into `buffer` (at most
     /// `capacity` bytes); its length, 0 for none.
     description: ?*const fn (host: ?*anyopaque, instance: *anyopaque, buffer: [*]u8, capacity: usize) callconv(.c) usize,
