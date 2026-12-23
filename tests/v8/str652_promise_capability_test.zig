@@ -133,7 +133,7 @@ test "a realm's detach makes its own capabilities weak in one go, and leaves ano
         const store = try evalOwned(w, "({})");
         defer store.release();
         const key = v8.context_manager.keyOf(@ptrCast(@alignCast(w.engine_ctx.?))).?;
-        v8.protocol_agents.weakenHandlesOf(isolate, @ptrCast(@alignCast(store.value.handle.ptr)), key, "crane:retained");
+        v8.protocol_agents.weakenHandlesOf(isolate, @ptrCast(@alignCast(store.value.handle.ptr)), key, "crane:retained", .go);
         try std.testing.expectEqual(listed0 + 3, v8.protocol_agents.strongCapabilities(isolate));
         ffi.v8_Isolate_RequestGarbageCollection(isolate);
         for (&own) |*c| try std.testing.expect(c.promiseValue() != null);

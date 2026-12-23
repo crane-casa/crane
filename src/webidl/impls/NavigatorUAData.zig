@@ -124,6 +124,7 @@ pub fn call_getHighEntropyValues(instance: *runtime.Instance, hints: []const run
     // 1. Let p be a new promise created in the current realm.
     var capability = try engine.createPromise(realm);
     errdefer engine.releasePromiseCapability(&capability);
+    engine.promiseAnswerComes(&capability);
     const promise = try engine.retainValue(realm, capability.promiseValue().?);
     errdefer promise.release();
     // 2-8 in a task (7.9: "queue a task on the permission task source to
@@ -132,7 +133,7 @@ pub fn call_getHighEntropyValues(instance: *runtime.Instance, hints: []const run
     // it builds uaData when it runs.
     const task = try allocator.create(ValuesTask);
     task.* = .{ .allocator = allocator, .realm = realm, .capability = capability, .wanted = wanted, .metadata = if (owned) |m| m else reported, .owned = owned };
-    runtime.global_tasks.queueRealmGlobalTask(realm, .permissions, ValuesTask.run, task, ValuesTask.drop) catch ValuesTask.run(task);
+    runtime.global_tasks.queueAnswer(realm, .permissions, ValuesTask.run, task, ValuesTask.drop) catch ValuesTask.run(task);
     return promise.take();
 }
 
@@ -193,8 +194,7 @@ const ValuesTask = struct {
     fn run(data: ?*anyopaque) void {
         const self: *ValuesTask = @ptrCast(@alignCast(data.?));
         defer self.finish();
-        if (!self.realm.hasEngine()) return;
-        engine.runTaskInRealm(self.realm, steps, self) catch {};
+        _ = runtime.global_tasks.answerInRealm(self.realm, steps, self);
     }
 
     fn drop(data: ?*anyopaque) void {

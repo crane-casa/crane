@@ -76,30 +76,6 @@ test "parser-held detached nodes survive GC until EOF and collect after completi
     try onFreshThread(detachedNodeUntilEOF);
 }
 
-const LoaderLifetime = struct {
-    references: usize = 1,
-    releases: usize = 0,
-
-    fn retain(data: ?*anyopaque) void {
-        const self: *LoaderLifetime = @ptrCast(@alignCast(data.?));
-        self.references += 1;
-    }
-
-    fn release(data: ?*anyopaque) void {
-        const self: *LoaderLifetime = @ptrCast(@alignCast(data.?));
-        self.references -= 1;
-        self.releases += 1;
-    }
-
-    fn load(_: ?*anyopaque, _: []const u8) ?[]const u8 {
-        return null;
-    }
-
-    fn descriptor(self: *LoaderLifetime) scripted_parser.ScriptLoader {
-        return .{ .context = self, .retain = retain, .release = release, .loadScript = load };
-    }
-};
-
 fn unreachableSuspendedCycle() !void {
     const browser = try browser_mod.Browser.init(testing.allocator, .{ .snapshot_path = "" });
     defer browser.deinit();
@@ -109,8 +85,7 @@ fn unreachableSuspendedCycle() !void {
     const realm = browser.getRealm() orelse return error.NoRealm;
     const document = engine.convertToPlatformObject(realm, document_owner.?.borrow()) orelse return error.NoDocument;
     const document_generation = runtime.SlabAllocator.generationOf(document);
-    var loader = LoaderLifetime{};
-    const parser = try scripted_parser.DocumentParser.createComplete(realm.allocator, realm, document, "<!doctype html><body><div>waiting", .{ .script_loader = loader.descriptor() });
+    const parser = try scripted_parser.DocumentParser.createComplete(realm.allocator, realm, document, "<!doctype html><body><div>waiting", .{});
     var initiating_owner = true;
     defer if (initiating_owner) parser.release();
     try testing.expect(dom.document_lifecycle.associateParser(document, parser));
@@ -132,10 +107,9 @@ fn unreachableSuspendedCycle() !void {
     document_owner = null;
     try collect(browser);
     // A permanent parser Owned would root this Document/parser/node cycle.
+    // The detached node goes with the parser alone, whose structures hold it.
     try testing.expect(document_generation != runtime.SlabAllocator.generationOf(document));
     try testing.expect(node_generation != runtime.SlabAllocator.generationOf(node));
-    try testing.expectEqual(@as(usize, 1), loader.references);
-    try testing.expectEqual(@as(usize, 1), loader.releases);
 }
 
 test "an unreachable suspended Document parser graph has no independent root" {
@@ -166,12 +140,15 @@ fn suspendedParserDetachesWhileAForeignHoldKeepsTheTree() !void {
     const realm = browser.getRealm() orelse return error.NoRealm;
     const document = engine.convertToPlatformObject(realm, document_owner.?.borrow()) orelse return error.NoDocument;
     const document_generation = runtime.SlabAllocator.generationOf(document);
-    var loader = LoaderLifetime{};
-    const parser = try scripted_parser.DocumentParser.createComplete(realm.allocator, realm, document, "<!doctype html><body><div>waiting", .{ .script_loader = loader.descriptor() });
+    const parser = try scripted_parser.DocumentParser.createComplete(realm.allocator, realm, document, "<!doctype html><body><div>waiting", .{});
     try testing.expect(dom.document_lifecycle.associateParser(document, parser));
     parser.input_stream.complete = false;
     parser.input_stream.processInserted();
     try testing.expect(!parser.input_stream.eof_processed);
+    // Out of the document's tree, held by the parser's open elements alone: it goes when the parser does.
+    const open = try currentNode(parser);
+    const open_generation = runtime.SlabAllocator.generationOf(open);
+    _ = try interfaces.Node.call_removeChild((try interfaces.Node.get_parentNode(open)) orelse return error.NoParent, open);
     parser.release();
     document_owner.?.release();
     document_owner = null;
@@ -181,7 +158,8 @@ fn suspendedParserDetachesWhileAForeignHoldKeepsTheTree() !void {
     // The adopted node, held, keeps its document's tree - and its document
     // (through its wrapper's edge), so the parser stays attached.
     try testing.expectEqual(document_generation, runtime.SlabAllocator.generationOf(document));
-    try testing.expectEqual(@as(usize, 0), loader.releases);
+    try testing.expect(dom.document_internals.getInternal(document).?.active_parser == parser);
+    try testing.expectEqual(open_generation, runtime.SlabAllocator.generationOf(open));
     try page.runScript("if (held.ownerDocument.body === null) throw new Error('the held node lost its document tree');");
     // Dropped: the document's last reference goes, its parser detaches, and
     // the document, its tree and the parser are all freed.
@@ -189,7 +167,7 @@ fn suspendedParserDetachesWhileAForeignHoldKeepsTheTree() !void {
     try collect(browser);
     _ = try browser.runEventLoopBlocking(20);
     try collect(browser);
-    try testing.expectEqual(@as(usize, 1), loader.releases);
+    try testing.expect(open_generation != runtime.SlabAllocator.generationOf(open));
     try testing.expect(document_generation != runtime.SlabAllocator.generationOf(document));
 }
 
@@ -207,12 +185,21 @@ const Reentry = struct {
     failure: ?anyerror = null,
     calls: usize = 0,
 
-    fn finished(document: *runtime.Instance, parser: *scripted_parser.DocumentParser) void {
-        const self: *Reentry = @ptrCast(@alignCast(parser.script_context.script_loader_ctx.?));
+    /// The parser's `on_finished`, which is given no word of its own: the page has a function that knows the test's.
+    fn finished(document: *runtime.Instance, _: *scripted_parser.DocumentParser) void {
+        const held = engine.evaluateClassicScript(document.ctx, .{ .utf8 = "replaceWhenFinished()" }, "", null, .{ .report = ignore }) catch return;
+        held.release();
+    }
+
+    fn ignore(_: ?*anyopaque, _: *const engine.ErrorInfo) void {}
+
+    fn steps(data: ?*anyopaque, _: []const runtime.JSValue) runtime.EngineError!runtime.JSValue {
+        const self: *Reentry = @ptrCast(@alignCast(data.?));
         self.calls += 1;
-        self.replace(document) catch |err| {
+        self.replace(self.page.document_instance orelse return error.OperationFailed) catch |err| {
             self.failure = err;
         };
+        return .undefined;
     }
 
     fn replace(self: *Reentry, document: *runtime.Instance) !void {
@@ -242,7 +229,8 @@ fn replacementDuringCompletion() !void {
     const parser = dom.document_internals.getInternal(document).?.active_parser orelse return error.NoParser;
     const node = try currentNode(parser);
     var reentry: Reentry = .{ .browser = browser, .page = page, .old_node = node, .old_generation = runtime.SlabAllocator.generationOf(node) };
-    parser.script_context.script_loader_ctx = &reentry;
+    const replace_when_finished: engine.BuiltinFunction = .{ .steps = Reentry.steps, .data = &reentry };
+    try engine.defineBuiltinFunction(document.ctx, "replaceWhenFinished", 0, &replace_when_finished);
     parser.on_finished = Reentry.finished;
     try page.runScript("document.getElementById('old-parser').remove(); document.close()");
     if (reentry.failure) |err| return err;
@@ -400,8 +388,10 @@ fn nativeCleanup() !void {
     defer context.deinit();
     const document = try interfaces.Document.initWith(testing.allocator, &context, .{ .ready_state = ._loading_ });
     defer interfaces.Document.deinit(document);
-    var loader = LoaderLifetime{};
-    const parser = try scripted_parser.DocumentParser.createComplete(testing.allocator, &context, document, "<!doctype html><body><div>native", .{ .script_loader = loader.descriptor() });
+    const parser = try scripted_parser.DocumentParser.createComplete(testing.allocator, &context, document, "<!doctype html><body><div>native", .{});
+    // The test's own reference, which sees the others go.
+    parser.retain();
+    defer parser.release();
     var initiating_owner = true;
     defer if (initiating_owner) parser.release();
     try testing.expect(dom.document_lifecycle.associateParser(document, parser));
@@ -413,8 +403,7 @@ fn nativeCleanup() !void {
     dom.document_lifecycle.discardParser(document, null);
     dom.document_lifecycle.discardParser(document, null);
     try testing.expect(dom.document_internals.getInternal(document).?.active_parser == null);
-    try testing.expectEqual(@as(usize, 1), loader.references);
-    try testing.expectEqual(@as(usize, 1), loader.releases);
+    try testing.expectEqual(@as(usize, 1), parser.references);
     const completed = try scripted_parser.parseHTMLWithScripting(testing.allocator, &context, "<p>implicit root", .{});
     defer interfaces.Document.deinit(completed);
     try testing.expect(dom.document_internals.getInternal(completed).?.active_parser == null);
@@ -427,11 +416,9 @@ test "engine-less parser cancellation and EOF release native ownership" {
 fn parserConstructionFailure(allocator: std.mem.Allocator, context: runtime.Context) !void {
     const document = try interfaces.Document.initWith(testing.allocator, context, .{ .ready_state = ._loading_ });
     defer interfaces.Document.deinit(document);
-    var loader = LoaderLifetime{};
-    const parser = try scripted_parser.DocumentParser.createComplete(allocator, context, document, "<!doctype html><body><div>allocation failure", .{ .script_loader = loader.descriptor() });
+    // What a stage left behind when a later one had no memory is a leak that the caller finds.
+    const parser = try scripted_parser.DocumentParser.createComplete(allocator, context, document, "<!doctype html><body><div>allocation failure", .{});
     parser.release();
-    try testing.expectEqual(@as(usize, 1), loader.references);
-    try testing.expectEqual(@as(usize, 1), loader.releases);
 }
 
 fn allocationFailureCleanup() !void {
@@ -443,6 +430,6 @@ fn allocationFailureCleanup() !void {
     try testing.checkAllAllocationFailures(testing.allocator, parserConstructionFailure, .{&context});
 }
 
-test "parser construction allocation failures release native stages and loader ownership" {
+test "parser construction allocation failures release native stages" {
     try onFreshThread(allocationFailureCleanup);
 }

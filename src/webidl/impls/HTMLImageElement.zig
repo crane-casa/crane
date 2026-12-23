@@ -315,6 +315,12 @@ pub const InternalState = struct {
         }
     }
 
+    /// Whether there is no image, and no update of the image data that could bring one: no fetch, none that waits for a lazy
+    /// load, and no source that changed with the update still to run.
+    fn hasNoneComing(self: *const InternalState) bool {
+        return self.current.state == .unavailable and self.pending == null and self.complete and !self.source_moved and self.lazy_fetch == null;
+    }
+
     /// Whether the current request's image is the one the element's source names, as far as is known (`sourceMoved`).
     fn showsItsSource(self: *const InternalState) bool {
         if (self.source_moved) return false;
@@ -820,6 +826,8 @@ fn abortDocument(document: *runtime.Instance) void {
         internal.source_moved = false;
         internal.event_pending = false;
         const instance: *runtime.Instance = @ptrCast(@alignCast(entry.instance));
+        // The image that decode()'s promises wait for does not come. (A task does it: the walk stands.)
+        settleDecodes(instance, internal, .reject_all);
         internal.releaseLoad(instance);
     }
 }
@@ -829,6 +837,7 @@ fn discardRealm(realm: runtime.Context) void {
         const instance: *runtime.Instance = @ptrCast(@alignCast(entry.instance));
         if (instance.ctx != realm) continue;
         entry.internal.cancelFetch();
+        settleDecodes(instance, entry.internal, .reject_all);
         entry.internal.forgetRequests(instance);
         entry.internal.load_generation +%= 1;
         entry.internal.complete = true;
@@ -1932,12 +1941,14 @@ pub fn set_fetchPriority(instance: *runtime.Instance, value: runtime.DOMString) 
 
 /// Operation: decode. HTML 4.8.4.1's decode() method steps.
 ///
-/// Not modelled, stated: the node document "stops being fully active"
-/// wait (a realm's end drops the waiting promises unsettled).
+/// The node document "stops being fully active": its destruction, and an
+/// abort of it, end the update that the promises wait for, and reject them
+/// (`discardRealm`, `abortDocument`).
 pub fn call_decode(instance: *runtime.Instance) anyerror!runtime.JSValue {
     // 1. Let promise be a new promise.
     var promise = try engine.createPromise(instance.ctx);
     errdefer engine.releasePromiseCapability(&promise);
+    engine.promiseAnswerComes(&promise);
     const result = try engine.retainValue(instance.ctx, promise.promiseValue().?);
     errdefer result.release();
     // 2. Queue a microtask - after update the image data's, which a src
@@ -1968,9 +1979,14 @@ const DecodeMicrotask = struct {
             engine.releasePromiseCapability(&self.capability);
             return;
         };
-        // 2.2. If the current request is broken, reject promise with an
-        //      "EncodingError" DOMException.
-        if (state.current.state == .broken) {
+        // 2.2. If the node document is not fully active, or the current
+        //      request is broken, reject promise with an "EncodingError"
+        //      DOMException. And so when there is no image and none is on
+        //      its way - an img that never had a source - which HTML leaves
+        //      waiting for good: Chrome 160, Firefox 162 and Safari 27.3
+        //      reject it, and html/semantics/embedded-content/
+        //      the-img-element/decode/image-decode.html asks for that.
+        if (state.current.state == .broken or !nodeDocumentIsActive(instance) or state.hasNoneComing()) {
             rejectEncodingError(instance.ctx, &self.capability);
             return;
         }
@@ -1991,6 +2007,11 @@ const DecodeMicrotask = struct {
         self.allocator.destroy(self);
     }
 };
+
+fn nodeDocumentIsActive(instance: *runtime.Instance) bool {
+    const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return false;
+    return dom.document_activity.activity(document, runtime.SlabAllocator.generationOf(document)) == .fully_active;
+}
 
 /// Reject `capability` with an "EncodingError" DOMException made in `realm`,
 /// and release it.
@@ -2133,9 +2154,10 @@ fn settleDecodes(instance: *runtime.Instance, internal: *InternalState, settleme
     const task = takeSettled(instance, internal, settlement) orelse return;
     // HTML 4.8.3 img decode() steps: "queue a global task on the DOM manipulation
     // task source with global" - step 1's "this's relevant global object",
-    // the img's own realm's (runtime.global_tasks). No loop (a context built
-    // for tests): the steps run now.
-    runtime.global_tasks.queueRealmGlobalTask(instance.ctx, .dom_manipulation, DecodeTask.run, task, DecodeTask.drop) catch DecodeTask.run(task);
+    // the img's own realm's - an answer, which a removed frame's gets too
+    // (runtime.global_tasks). No loop (a context built for tests): the steps
+    // run now.
+    runtime.global_tasks.queueAnswer(instance.ctx, .dom_manipulation, DecodeTask.run, task, DecodeTask.drop) catch DecodeTask.run(task);
 }
 
 /// The promises `settlement` ends, taken from the element's list into a
@@ -2180,7 +2202,7 @@ const DecodeTask = struct {
     fn run(data: ?*anyopaque) void {
         const self: *DecodeTask = @ptrCast(@alignCast(data.?));
         defer self.deinit();
-        engine.runTaskInRealm(self.realm, steps, self) catch {};
+        _ = runtime.global_tasks.answerInRealm(self.realm, steps, self);
     }
 
     fn steps(data: ?*anyopaque) void {

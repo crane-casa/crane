@@ -92,45 +92,25 @@ pub const ScriptExecutionError = error{
     OutOfMemory,
 };
 
-/// An embedder's loader for the external classic scripts a parser prepares:
-/// given the src attribute's value, their source (allocated with `allocator`),
-/// or null for a network error. The WPT runner has one, which serves
-/// testharness.js once. A parser passes it to its "prepare the script
-/// element" call (`prepareScriptElementWithLoader`), and prepare consults it
-/// at its fetch step - never before: prefetching at the end tag fetched
-/// scripts that prepare then declined to run (html/syntax/speculative-parsing/
-/// generated/document-write/script-src-unsupported-type).
-///
-/// It serves only the script the parser is preparing. Preparing that script
-/// can run script - a parser-inserted inline script executes inside its
-/// prepare - which inserts and prepares other script elements, and those are
-/// fetched as any script-inserted script is: relative to the document base
-/// URL, data: URLs included. A parameter of that one prepare gives them
-/// nothing; a thread-local set around the call gave it to all of them
-/// (docs/lessons/architecture-state-set-around-a-call-is-seen-by-everything-it-runs.md).
-pub const ParserScriptLoader = struct {
-    context: ?*anyopaque,
-    load: *const fn (context: ?*anyopaque, src: []const u8) ?[]const u8,
-    allocator: std.mem.Allocator,
-    /// The parser has an owned driver that can suspend on a blocking fetch.
-    can_suspend: bool = false,
+/// How the parser that prepares a script waits for one that blocks it.
+pub const ParserWait = enum {
+    /// The parser stops at the script's end tag and goes on from the task that hands the script over: a document's own
+    /// (scripted_parser.DocumentParser), which outlives the call.
+    waits,
+    /// The parser lives on the native stack (a fragment's, XML's), so its script is fetched before the call returns.
+    blocks,
 };
 
-/// "Prepare the script element" for a parser whose embedder loads its
-/// external classic scripts with `loader`.
-pub fn prepareScriptElementWithLoader(
+/// "Prepare the script element" for the parser whose end tag of the script this is.
+pub fn prepareParsersScriptElement(
     allocator: std.mem.Allocator,
     script_element: *runtime.Instance,
-    loader: ?ParserScriptLoader,
+    wait: ParserWait,
 ) ScriptExecutionError!bool {
-    return prepareScriptElementFor(allocator, script_element, loader);
+    return prepareScriptElementFor(allocator, script_element, wait);
 }
 
-/// An external classic script's source, owned by `allocator`: the
-/// embedder's loader for the parser preparing it, when it has one and it
-/// answers, else "fetch a classic script" for `url` - a data: URL, which the
-/// WPT runner's loader resolves as a path (html/semantics/scripting-1/
-/// the-script-element/data-url.html), is fetched. Null body: a network error.
+/// An external classic script's source, owned by `allocator`. Null body: a network error.
 const FetchedSource = struct {
     body: ?[]const u8,
     final_url: ?[]const u8 = null,
@@ -146,22 +126,8 @@ const FetchedSource = struct {
     }
 };
 
-fn fetchClassicScriptSource(allocator: std.mem.Allocator, loader: ?ParserScriptLoader, script_element: *runtime.Instance, document: ?*runtime.Instance, src: []const u8, url: []const u8, encoding: script_encodings.Encoding) FetchedSource {
-    if (embedderScriptSource(loader, src)) |answered| return answered;
-    return networkClassicScriptSource(allocator, script_element, document, url, encoding);
-}
-
-/// The answer for `src` of the embedder's loader of the parser preparing the
-/// script, when it has one and it answers.
-fn embedderScriptSource(loader_or_null: ?ParserScriptLoader, src: []const u8) ?FetchedSource {
-    const loader = loader_or_null orelse return null;
-    const body = loader.load(loader.context, src) orelse return null;
-    return .{ .body = body, .allocator = loader.allocator };
-}
-
-/// "Fetch a classic script" for `url`, synchronously, without asking the
-/// embedder's loader.
-fn networkClassicScriptSource(allocator: std.mem.Allocator, script_element: *runtime.Instance, document: ?*runtime.Instance, url: []const u8, encoding: script_encodings.Encoding) FetchedSource {
+/// "Fetch a classic script" for `url`, synchronously.
+fn fetchClassicScriptSource(allocator: std.mem.Allocator, script_element: *runtime.Instance, document: ?*runtime.Instance, url: []const u8, encoding: script_encodings.Encoding) FetchedSource {
     var fetch_result = fetchClassicScript(allocator, script_element, document, url, encoding);
     const body = fetch_result.body;
     const final_url = fetch_result.final_url;
@@ -184,15 +150,14 @@ pub fn prepareScriptElement(
     allocator: std.mem.Allocator,
     script_element: *runtime.Instance,
 ) ScriptExecutionError!bool {
-    return prepareScriptElementFor(allocator, script_element, null);
+    return prepareScriptElementFor(allocator, script_element, .blocks);
 }
 
-/// "Prepare the script element", with `loader` the embedder's loader of the
-/// parser preparing it, if any (ParserScriptLoader).
+/// "Prepare the script element", whose parser, if a parser prepares it, waits as `wait` says.
 fn prepareScriptElementFor(
     allocator: std.mem.Allocator,
     script_element: *runtime.Instance,
-    loader: ?ParserScriptLoader,
+    wait: ParserWait,
 ) ScriptExecutionError!bool {
     // Only an HTML script element has the state this algorithm runs on; its
     // callers - the element's insertion, children changed and attribute
@@ -486,48 +451,31 @@ fn prepareScriptElementFor(
         // step 23 and this external-classic branch.
         const encoding = classicScriptEncoding(script_element, node_document);
 
-        // Content already cached for the element is used as-is. Otherwise the
-        // embedder's loader for the parser preparing this script, when it has
-        // one, stands in for "fetch a classic script" - here, at the fetch
-        // step, so a script that prepare returns from earlier (a type that is
-        // no JavaScript MIME type, nomodule) is never fetched.
+        // Content already cached for the element is used as-is. The fetch is
+        // here, at its step, so a script that prepare returns from earlier (a
+        // type that is no JavaScript MIME type, nomodule) is never fetched.
         const cached = state.cached_source_text;
         if (cached == null) {
             // Step 35's parser-blocking case: a parser-inserted classic
             // script with neither async nor defer.
             const parser_blocking = parser_document != null and !hasAsyncAttribute(script_element) and !hasDeferAttribute(script_element);
-            // The embedder's answer comes first for a parser-blocking script:
-            // a result in hand, as cached source text is. Only the WPT runner
-            // has an embedder loader, and this order exists only because it
-            // runs testharness.js and testharnessreport.js before the page is
-            // parsed - fetching them again would make a second Tests object
-            // and lose the runner's completion callback. Without a loader (a
-            // production embedder) or when it declines, a parser that can
-            // suspend fetches asynchronously below.
-            const answered: ?FetchedSource = if (parser_blocking) embedderScriptSource(loader, src) else null;
-            if (answered == null) {
-                // onComplete - "mark as ready" - runs from the networking
-                // task that hands over the response (`ClassicScriptFetch`),
-                // so script, timers and the element's moves run meanwhile:
-                // for a parser-blocking script the parser waits at the
-                // script end tag while the event loop spins, and resumes
-                // from that task (parser_script_execution's
-                // resumeAfterBlockingScript). A temporary parser (fragment,
-                // XML) cannot survive a suspension, so its blocking scripts
-                // are still fetched here, synchronously.
-                const can_suspend = if (loader) |l| l.can_suspend else false;
-                if (!parser_blocking or can_suspend) {
-                    if (node_document) |doc| {
-                        if (startClassicScriptFetch(script_element, doc, script_url, credentials_mode, encoding)) {
-                            return handleScriptSchedulingOf(allocator, script_element, parser_document, script_type, .fetching);
-                        }
+            // onComplete - "mark as ready" - runs from the networking
+            // task that hands over the response (`ClassicScriptFetch`),
+            // so script, timers and the element's moves run meanwhile:
+            // for a parser-blocking script the parser waits at the
+            // script end tag while the event loop spins, and resumes
+            // from that task (parser_script_execution's
+            // resumeAfterBlockingScript). A temporary parser (fragment,
+            // XML) cannot survive a suspension, so its blocking scripts
+            // are still fetched here, synchronously.
+            if (!parser_blocking or wait == .waits) {
+                if (node_document) |doc| {
+                    if (startClassicScriptFetch(script_element, doc, script_url, credentials_mode, encoding)) {
+                        return handleScriptSchedulingOf(allocator, script_element, parser_document, script_type, .fetching);
                     }
                 }
             }
-            var fetched = answered orelse if (parser_blocking)
-                networkClassicScriptSource(allocator, script_element, node_document, script_url, encoding)
-            else
-                fetchClassicScriptSource(allocator, loader, script_element, node_document, src, script_url, encoding);
+            var fetched = fetchClassicScriptSource(allocator, script_element, node_document, script_url, encoding);
             defer fetched.deinit();
             // Fetch-classic step 5.6 uses the response URL after redirects.
             // Keep it through the element's existing owned URL, which is also
@@ -1790,7 +1738,7 @@ pub fn svgScriptInsertionOrChildrenChanged(allocator: std.mem.Allocator, element
     const state = svgScriptState(element) orelse return;
     if (state.parser_inserted or state.already_started) return;
     if (!isConnected(element)) return;
-    prepareSvgScriptElement(allocator, element, false, null);
+    prepareSvgScriptElement(allocator, element, false);
 }
 
 /// "Process the SVG script element according to the SVG rules" - the parser's
@@ -1800,18 +1748,7 @@ pub fn svgScriptInsertionOrChildrenChanged(allocator: std.mem.Allocator, element
 /// ("An end tag whose tag name is "script", if the current node is an SVG
 /// script element")
 pub fn processSvgScriptElement(allocator: std.mem.Allocator, element: *runtime.Instance) void {
-    processSvgScriptElementWithLoader(allocator, element, null);
-}
-
-/// XML's parser uses the same embedder fetch hook for SVG and XHTML
-/// scripts. Only this element may use it: scripts inserted while it runs
-/// retain the ordinary network path, as prepareScriptElementWithLoader does.
-pub fn processSvgScriptElementWithLoader(
-    allocator: std.mem.Allocator,
-    element: *runtime.Instance,
-    loader: ?ParserScriptLoader,
-) void {
-    prepareSvgScriptElement(allocator, element, true, loader);
+    prepareSvgScriptElement(allocator, element, true);
 }
 
 /// "Prepare the script element" for an SVG script.
@@ -1829,7 +1766,7 @@ pub fn processSvgScriptElementWithLoader(
 /// type="importmap" is (step 34.2), as in Chrome 157, Firefox 160 and Safari
 /// 27.2 (trusted-types/script-enforcement-007.html and -009.https.html's
 /// SVGScriptElement importmap cases).
-fn prepareSvgScriptElement(allocator: std.mem.Allocator, element: *runtime.Instance, from_parser_end_tag: bool, loader: ?ParserScriptLoader) void {
+fn prepareSvgScriptElement(allocator: std.mem.Allocator, element: *runtime.Instance, from_parser_end_tag: bool) void {
     const state = svgScriptState(element) orelse return;
     // Step 1.
     if (state.already_started) return;
@@ -1944,11 +1881,11 @@ fn prepareSvgScriptElement(allocator: std.mem.Allocator, element: *runtime.Insta
         // 1/1). It was fetched synchronously at insertion and queued from
         // there, so it ran first. Blink and WebKit run SVG scripts through
         // the HTML script loader (SVGScriptElement's ScriptLoader).
-        if (!from_parser_end_tag and loader == null) {
+        if (!from_parser_end_tag) {
             if (startSvgScriptFetch(element, document, url, credentials_mode, documentEncoding(document))) return;
         }
 
-        var fetched = fetchClassicScriptSource(allocator, loader, element, document, raw, url, documentEncoding(document));
+        var fetched = fetchClassicScriptSource(allocator, element, document, url, documentEncoding(document));
         defer fetched.deinit();
         const response_url = fetched.final_url orelse url;
         if (from_parser_end_tag) {
@@ -2374,6 +2311,12 @@ fn loadImport(realm: runtime.Context, base: ImportBase, specifier: []const u8, t
     // principal realm's (its synthetic realm settings object's API base URL
     // and fetch client are that realm's).
     const window = windowOfRealm(principalRealm(realm)) orelse return finishImportWithTypeError(realm, request, "import() is not supported here");
+    // A removed frame's: its document fetches nothing more, and the task that
+    // finishes the import would go with it, so the import would never end.
+    // Chrome 160, Firefox 162 and Safari 27.3 reject at once (GitHub #156). One
+    // that was under way when the frame went is discarded, as before
+    // (engine.discardDynamicImport; [ruling conf5-2]).
+    if (dom.document_activity.isGone(window.ctx)) return finishImportWithTypeError(realm, request, "import() was called in a window whose document is gone");
     const document = interfaces.Window.get_document(window) catch
         return finishImportWithTypeError(realm, request, "import() has no document to load for");
     var shadow_realm_map: ShadowRealmModuleMap = undefined;
