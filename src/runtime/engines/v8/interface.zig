@@ -4868,7 +4868,7 @@ pub fn V8Interface(comptime Interface: type) type {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
                         const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
                         if (comptime direct_members.changesListeners(member)) {
-                            if (direct_members.answerListener(member, info)) return;
+                            if (direct_members.answerListener(Interface, member, info)) return;
                         } else if (comptime direct_members.dispatches(member)) {
                             if (direct_members.answerDispatch(Interface, argumentInterface(Interface, zig_name, 0).?, member, info)) return;
                         } else if (comptime direct_members.isWriter(Interface, member)) {

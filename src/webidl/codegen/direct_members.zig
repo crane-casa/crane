@@ -19,8 +19,9 @@
 //!                                                                  T writes itself where the binding has room (dom.CallCharacters)
 //!     fn (node: *const NodeBase, list: *dom.TextList) void         an operation with no argument whose result is a
 //!                                                                  `sequence<DOMString>`, which the member writes
-//!     fn (node: *NodeBase, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, options: *const Dictionary) void
-//!                                                                  addEventListener and removeEventListener
+//!     fn (target: anytype, text: *dom.CallText, callback: runtime.BorrowedCallbackInterface, options: *const Dictionary) void
+//!                                                                  addEventListener and removeEventListener, of a node or of
+//!                                                                  an object with its State
 //!     fn (target: *runtime.Instance, own: ?*const State, event: dom.WithState(Event.State), script: anytype) error{AskGeneric}!bool
 //!                                                                  dispatchEvent, which runs script, in the bracket of
 //!                                                                  the generic callback, `script` (`dispatches`)

@@ -14,8 +14,9 @@
 //!     fn (node: *const NodeBase, text: *dom.CallText, options: dom.Omitted) T   one with an optional argument after its text
 //!     fn (node: *const NodeBase, list: *dom.TextList) T         an operation with no argument and a list of texts for its result,
 //!                                                               which the member writes; T is nothing
-//!     fn (node: *NodeBase, type: *dom.CallText, callback: runtime.BorrowedCallbackInterface, options: *const Dictionary) T
-//!                                                               addEventListener, removeEventListener (`answerListener`)
+//!     fn (target: anytype, type: *dom.CallText, callback: runtime.BorrowedCallbackInterface, options: *const Dictionary) T
+//!                                                               addEventListener, removeEventListener (`answerListener`), whose
+//!                                                               target is a *NodeBase or a dom.WithState(EventTarget.State)
 //!     fn (target: *runtime.Instance, own: ?*const EventTarget.State, event: dom.WithState(Event.State), script: anytype) AskGeneric!bool
 //!                                                               dispatchEvent, the one that runs script (`answerDispatch`)
 //!
@@ -917,9 +918,32 @@ noinline fn elsewhere(link: layout.PlatformLink) ?*const NodeBase {
 /// The callback is lent from the call's frame (HandleOwner.frame), as the generic conversion lends it: the list makes the
 /// one hold it keeps. The conversions run no script here, whatever order they are asked in: a String is its text, an
 /// object is an object, a boolean is itself.
-pub inline fn answerListener(comptime change: anytype, info: *const ffi.FunctionCallbackInfo) bool {
+pub inline fn answerListener(comptime Target: type, comptime change: anytype, info: *const ffi.FunctionCallbackInfo) bool {
     const isolate = layout.isolateOf(info);
-    const node = nodeOfSlot(layout.receiverNodeSlot(isolate, info) orelse return false) catch return false;
+    const slot = layout.receiverNodeSlot(isolate, info) orelse return answerObjectsListener(Target, change, isolate, info);
+    return changeListener(change, @constCast(nodeOfSlot(slot) catch return false), isolate, info);
+}
+
+/// `answerListener` for a receiver that is no node's wrapper: an EventTarget of the page's own, a signal, a request, by its
+/// main-world wrapper, or the global object of the realm the call runs in. An isolated world's script has a global of its own
+/// for the same Window, and its listeners are its own: with such a world anywhere, the generic callback finds the global.
+noinline fn answerObjectsListener(comptime Target: type, comptime change: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) bool {
+    const target: dom.WithState(Target.State) = switch (layout.receiverWrapped(isolate, info)) {
+        .node => return false,
+        .object => |link| object: {
+            const object = mainWorldsObject(Target, link) catch return false;
+            break :object .{ .instance = object.instance, .state = object.state };
+        },
+        .none => global: {
+            const instance = context_manager.currentGlobalObject(info) orelse return false;
+            if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return false;
+            break :global .{ .instance = instance, .state = instance.stateAs(Target.State) orelse return false };
+        },
+    };
+    return changeListener(change, target, isolate, info);
+}
+
+inline fn changeListener(comptime change: anytype, target: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) bool {
     const given = layout.argumentCount(info);
     if (given < 2) return false;
     const Options = @typeInfo(@typeInfo(@TypeOf(change)).@"fn".param_types[3].?).pointer.child;
@@ -940,7 +964,7 @@ pub inline fn answerListener(comptime change: anytype, info: *const ffi.Function
     defer if (comptime checks) {
         word = 0;
     };
-    change(@constCast(node), text, callback, &options) catch return false;
+    change(target, text, callback, &options) catch return false;
     protocol_agents.countReadPath(isolate, "callback_frame_reads");
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return true;
@@ -1022,10 +1046,10 @@ pub fn dispatches(comptime direct: anytype) bool {
     return takes.len == 4 and takes[3] == null;
 }
 
-/// Whether `direct`, a direct member, changes a node's listeners (`answerListener`).
+/// Whether `direct`, a direct member, changes a target's listeners (`answerListener`): its target is of either kind.
 pub fn changesListeners(comptime direct: anytype) bool {
     const takes = @typeInfo(@TypeOf(direct)).@"fn".param_types;
-    return takes.len == 4 and takes[3] != null;
+    return takes.len == 4 and takes[0] == null;
 }
 
 /// Answer the call `info` is, of `Interface`'s [SameObject] attribute, with the child its object keeps - `kept`, codegen's
