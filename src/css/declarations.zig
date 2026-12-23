@@ -1644,6 +1644,9 @@ test "a value is written over where it stands, unless somebody else has it or it
         .{ .scale, "scale", .{ "1.5", "2 3", "4" }, "none" },
         .{ .left, "left", .{ "calc(100% - 10px)", "calc(50% + 2.5px)", "calc(0% + 1px)" }, "calc(100% - 1em)" },
         .{ .width, "width", .{ "calc(4px)", "calc(5px)", "calc(0px)" }, "4px" },
+        .{ .font_family, "font-family", .{ "Helvetica Neue, Arial, sans-serif", "Arial, \"A.B\"", "serif" }, "A Family Whose Name Needs More Room, Arial, Georgia, serif" },
+        .{ .box_shadow, "box-shadow", .{ "rgb(1, 2, 3) 1px 2px", "red 1px 2px 3px 4px inset", "0px 0px" }, "none" },
+        .{ .text_shadow, "text-shadow", .{ "red 1px 2px", "blue 1px 2px 3px", "0px 0px" }, "none" },
     }) |row| {
         const l, const name, const texts, const other = row;
         errdefer std.debug.print("{s}\n", .{name});

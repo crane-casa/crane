@@ -32,6 +32,9 @@ const animation_values = @import("animation_values.zig");
 const gradient_values = @import("gradient_values.zig");
 const image_values = @import("image_values.zig");
 const border_radius = @import("border_radius.zig");
+const box_shadow_values = @import("box_shadow_values.zig");
+const text_shadow_values = @import("text_shadow_values.zig");
+const owned_room = @import("owned_room.zig");
 
 const Longhand = properties.Longhand;
 const Shorthand = properties.Shorthand;
@@ -155,12 +158,25 @@ pub fn readOver(allocator: std.mem.Allocator, l: Longhand, text: []const u8, was
             .{ .new = .{ .filter = try filter_values.readPlain(allocator, text) orelse return null } }
         else
             return newOf(read(l, text)),
-        .font_family => .{ .new = .{ .font_family = try font_family.readPlain(allocator, text) orelse return null } },
+        .font_family => overOf(.font_family, try font_family.readPlain(allocator, text, if (was) |value| if (value == .font_family) value.font_family else null else null) orelse return null),
         .background_image => if (text.len != 0 and text[text.len - 1] == ')')
             .{ .new = try gradient(allocator, text) orelse return null }
         else
             return newOf(read(l, text)),
         .border_top_left_radius, .border_top_right_radius, .border_bottom_right_radius, .border_bottom_left_radius => .{ .new = try radius(allocator, text) orelse return null },
+        // A shadow has two lengths, and so a space.
+        .box_shadow => if (std.mem.indexOfScalar(u8, text, ' ') != null) shadow: {
+            var room = owned_room.unfilled([4]box_shadow_values.Shadow);
+            const items = shadows(box_shadow_values.Shadow, text, &room) orelse return null;
+            if (was) |value| if (value == .box_shadow) if (value.box_shadow.writeOver(items)) |changed| break :shadow if (changed) .written else .same;
+            break :shadow .{ .new = .{ .box_shadow = try box_shadow_values.BoxShadow.create(allocator, items) } };
+        } else return newOf(read(l, text)),
+        .text_shadow => if (std.mem.indexOfScalar(u8, text, ' ') != null) shadow: {
+            var room = owned_room.unfilled([4]text_shadow_values.Shadow);
+            const items = shadows(text_shadow_values.Shadow, text, &room) orelse return null;
+            if (was) |value| if (value == .text_shadow) if (value.text_shadow.writeOver(items)) |changed| break :shadow if (changed) .written else .same;
+            break :shadow .{ .new = .{ .text_shadow = try text_shadow_values.Shadows.create(allocator, items, false) } };
+        } else return newOf(read(l, text)),
         else => if (calculationsOf(l, text)) |grammar|
             overOf(.calculation, try math_values.readPlain(allocator, text, grammar, if (was) |value| if (value == .calculation) value.calculation else null else null) orelse return null)
         else
@@ -284,6 +300,49 @@ fn corners(allocator: std.mem.Allocator, text: []const u8) std.mem.Allocator.Err
 fn radius(allocator: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error!?Value {
     const length = look(.padding_top, text) orelse return null;
     return .{ .corner_radius = try border_radius.Corner.create(allocator, length, length) };
+}
+
+/// The shadows that `text` is a list of, `room`'s: each two lengths or more behind one
+/// another, the third no less than 0, with a color before or behind them, if any, and
+/// a box's with `inset` so too (box_shadow_values.parse, text_shadow_values.parse).
+fn shadows(comptime Shadow: type, text: []const u8, room: *[4]Shadow) ?[]Shadow {
+    const of_box = @hasField(Shadow, "inset");
+    var parts: gradient_values.Parts = .{ .text = text };
+    var count: usize = 0;
+    while (count < room.len) {
+        const item = &room[count];
+        item.* = .{};
+        // Something else stood behind the lengths.
+        var ended = false;
+        while (true) {
+            const part = parts.next() orelse return null;
+            switch (part[0]) {
+                '0'...'9', '.', '-', '+' => {
+                    const value = look(.outline_offset, part) orelse return null;
+                    if (value != .length or ended or item.count == item.lengths.len or (item.count == 2 and value.length.value < 0)) return null;
+                    // A text's of another unit is a calculation (numeric_values.Number.consume).
+                    if (!of_box and value.length.unit != .px) return null;
+                    item.lengths[item.count] = value;
+                    item.count += 1;
+                },
+                else => {
+                    ended = item.count != 0;
+                    if (of_box and std.mem.eql(u8, part, "inset")) {
+                        if (item.inset) return null;
+                        item.inset = true;
+                    } else {
+                        if (item.color != null) return null;
+                        item.color = (look(.color, part) orelse return null).color;
+                    }
+                },
+            }
+            if (parts.ends != .space) break;
+        }
+        if (item.count < 2) return null;
+        count += 1;
+        if (parts.ends == .last) return room[0..count];
+    }
+    return null;
 }
 
 fn gradient(allocator: std.mem.Allocator, text: []const u8) std.mem.Allocator.Error!?Value {
@@ -991,6 +1050,45 @@ test "a transition, the radius of corners and a background's gradient are read a
         errdefer std.debug.print("{s}: {s}\n", .{ row[0].name(), row[2] });
         try expectReadSet(row[1], row[0], row[2], row[3]);
     }
+}
+
+test "shadows read at one look are their grammars', and take one block of memory" {
+    const both = [_]Row{
+        .{ "1px 2px", "1px 2px" },
+        .{ "0 1px 2px rgba(0, 0, 0, 0.5)", "rgba(0, 0, 0, 0.5) 0px 1px 2px" },
+        .{ "red -1px .5px", "red -1px 0.5px" },
+        .{ "1px 1px 2px black, 0 0 1px  #0af ,2px 2px", "black 1px 1px 2px, rgb(0, 170, 255) 0px 0px 1px, 2px 2px" },
+        .{ " 1px 1px currentcolor ", "currentcolor 1px 1px" },
+        // The grammar's to read, or to refuse.
+        .{ "1px", null },
+        .{ "1px red", null },
+        .{ "1px red 2px", null },
+        .{ "red 1px 2px red", null },
+        .{ "1px 2px -1px", null },
+        .{ "1px 50%", null },
+        .{ "1px 2px,", null },
+        .{ ", 1px 2px", null },
+        .{ "1px 2px none", null },
+        .{ "none, 1px 2px", null },
+        .{ "calc(1px) 2px", null },
+        .{ "1px 2px / 3px", null },
+        .{ "1px 1px, 1px 1px, 1px 1px, 1px 1px, 1px 1px", null },
+        .{ "1px 5", null },
+    };
+    for ([_]Longhand{ .box_shadow, .text_shadow }) |l| {
+        try expectReadIn(l, 1, &both);
+        try testing.expect((try readIn(testing.failing_allocator, l, "none")).?.isKeyword(.none));
+    }
+    try expectReadIn(.box_shadow, 1, &.{
+        .{ "inset 1px 2px 3px 4px red", "red 1px 2px 3px 4px inset" },
+        .{ "1px 2px 3px -4px inset", "1px 2px 3px -4px inset" },
+        .{ "red inset 1px 2px", "red 1px 2px inset" },
+        .{ "red -1px 2em", "red -1px 2em" },
+        .{ "inset 1px 2px inset", null },
+        .{ "1px inset 2px", null },
+        .{ "1px 2px 3px 4px 5px", null },
+    });
+    try expectReadIn(.text_shadow, 1, &.{ .{ "1px 2px 3px 4px", null }, .{ "inset 1px 2px", null }, .{ "red -1px 2em", null } });
 }
 
 test "a gradient read at one look is its grammar's, and takes one block of memory" {
