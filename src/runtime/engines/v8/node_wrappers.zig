@@ -511,10 +511,10 @@ pub const Registry = struct {
     /// invocation were suspended before the node existed, so none holds it,
     /// the argument by which the invocation's fresh finalizers run here too
     /// (finalizer_safe_point.zig). They go together, as at any safe point
-    /// (GitHub #680): a node by itself is freed there and then, and leaves
-    /// its storage to its document's next one; a tree a release leaves with
-    /// no hold is QUEUED (dom.refcount_teardown.settle) and freed by the
-    /// queue's rules - inside a callback, only a tree made inside it
+    /// (GitHub #680): a node by itself, or a tree made inside the invocation,
+    /// is freed there and then, and leaves its storage to its document's next
+    /// ones; any other tree a release leaves with no hold is QUEUED
+    /// (dom.refcount_teardown.settle) and freed by the queue's rules
     /// (DeferredTeardown.runFreshTrees). One made inside an outer
     /// invocation waits for script to be back there (its stamp in
     /// `waiting`); anything older waits for the drain (`judged_old`).
@@ -541,8 +541,9 @@ pub const Registry = struct {
         var room: usize = most_in_callback;
         while (room != 0 and self.judged.fresh < self.released.items.len) {
             const before = self.released.items.len;
-            _ = self.letGoOf(before - @min(before - self.judged.fresh, room), before, queue, .callback);
+            const waits = self.letGoOf(before - @min(before - self.judged.fresh, room), before, queue, .callback);
             self.fresh_released += before - self.left_by_step;
+            if (waits) break;
             room -= before - self.left_by_step;
             // One that went by itself collected, and there are others in the list.
             if (self.released.items.len != self.left_by_step) self.judgeFresh(queue, innermost, outermost);
@@ -555,7 +556,8 @@ pub const Registry = struct {
     }
 
     /// What a return into a callback's script lets go of at most, as the queue of dead trees frees at one (DeferredTeardown.
-    /// small_slice): a callback that dropped a hundred thousand nodes does not stop for all of them in one place.
+    /// small_slice), and as many nodes below them (dom.refcount_teardown.releaseDead): a callback that dropped a hundred
+    /// thousand nodes does not stop for all of them in one place.
     pub const most_in_callback = runtime.gc.DeferredTeardown.small_slice;
 
     const Judged = struct {

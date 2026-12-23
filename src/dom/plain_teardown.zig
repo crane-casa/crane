@@ -498,6 +498,9 @@ pub const Slice = struct {
     trees: usize = 0,
     /// How many nodes `freeTree` may still free beside the roots.
     below: usize = most_below,
+    /// The least generation of a node that `freeTree` may free: in a callback, of what was made inside it
+    /// (DeferredTeardown.firstOfCallback). A frame below it may have an older one in its hand, counted or not.
+    oldest: u64 = 0,
     /// The nodes freed whose storage is still to go back to the heap, `waiting` of them.
     storage: [16]*runtime.Instance = undefined,
     waiting: usize = 0,
@@ -605,11 +608,12 @@ pub const Slice = struct {
     ///
     /// So is a component: a host, what is in it, and its shadow tree, which goes before it.
     ///
-    /// False when there is more of it than goes in one go, or a node that takes its chain: the nodes freed by then have left
-    /// the tree, and the rest, `root` among it, is the caller's to queue.
+    /// False when there is more of it than goes in one go, a node that takes its chain, or one that is too old to go here
+    /// (`oldest`): the nodes freed by then have left the tree, and the rest, `root` among it, is the caller's to queue.
     pub noinline fn freeTree(self: *Slice, root: *NodeBase) bool {
         if (!self.allowed) return false;
         const instance = root.registeredInstance() orelse return false;
+        if (SlabAllocator.generationOf(instance) < self.oldest) return false;
         if (if (root.is_shadow_host) !isPlainHost(root, instance) else plainOf(root, instance, root_mask) == null and self.withoutItsLists(root, instance, root_mask) == null) return false;
         var left: usize = @min(most_of_a_tree, self.below);
         var at = root;
@@ -623,7 +627,7 @@ pub const Slice = struct {
                     at = child;
                     continue;
                 }
-                if (left == 0 or !self.freeShadowRoot(at, .all_of_the_tree)) return false;
+                if (left == 0 or SlabAllocator.generationOf(shadow.instance()) < self.oldest or !self.freeShadowRoot(at, .all_of_the_tree)) return false;
                 left -= 1;
                 self.below -= 1;
                 continue;
@@ -635,7 +639,7 @@ pub const Slice = struct {
                 continue;
             };
             const of_node = at.registeredInstance() orelse return false;
-            if (left == 0) return false;
+            if (left == 0 or SlabAllocator.generationOf(of_node) < self.oldest) return false;
             at = self.free(parent, at, of_node) orelse return false;
             left -= 1;
             self.below -= 1;

@@ -1088,6 +1088,14 @@ pub const DeferredTeardown = struct {
         return self.algorithm_depth != 0 and self.algorithm_depth == self.callback.depth and !self.slicing and !self.closed;
     }
 
+    /// The least generation of an object of `slab`'s that was made inside the innermost callback on the stack, after every native
+    /// frame below it was suspended (`madeInCallback`); above any object's where that is not known.
+    pub fn firstOfCallback(self: *const DeferredTeardown, slab: *const SlabAllocator) u64 {
+        const callback = &self.callback;
+        const known = callback.entry_generation != 0 and callback.active != 0 and callback.serial != std.math.maxInt(u32) and slab == callback.entry_slab;
+        return if (known) callback.entry_generation else std.math.maxInt(u64);
+    }
+
     /// Whether `instance`, whose generation is `generation`, was made inside the innermost callback on the stack, after every
     /// native frame below it was suspended: when `freshSerialOf` answers that callback's serial.
     pub inline fn madeInCallback(self: *const DeferredTeardown, instance: *const Instance, generation: u64) bool {
