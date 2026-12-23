@@ -210,9 +210,13 @@ pub const InternalState = struct {
             rare_data.releaseKeptObjects(rare);
 
             // The attributes' Attr nodes go before the list with the names.
-            const attributes = self.data.view(scope);
-            var index: usize = 0;
-            while (attributes.nameAt(index)) |name| : (index += 1) detachAttrNode(allocator, null, self, name, attributes.attributeAt(index).?.value);
+            // With none, no value is asked for: a style attribute's may be one
+            // that nobody has read (`styleSetHook`), and is made for no reader.
+            if (attrNodesOf(self) != null) {
+                const attributes = self.data.view(scope);
+                var index: usize = 0;
+                while (attributes.nameAt(index)) |name| : (index += 1) detachAttrNode(allocator, null, self, name, attributes.attributeAt(index).?.value);
+            }
             // Then what the element's fields still own (the Attr node list,
             // the element references, the slottable state, the registry
             // association, the is value's and nonce's bytes), each cleared.

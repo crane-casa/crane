@@ -51,8 +51,13 @@ inline fn blockIn(element: *runtime.Instance, state: *element_style.ElementStyle
         .blocked => {},
         .unparsed => {
             const data = element_data.of(element) orelse return null;
-            const value = if (data.findAttribute(null, "style")) |entry| entry.value else "";
-            try engine.reparseInline(element, state, value, quirksOf(element));
+            if (data.findAttribute(null, "style")) |entry| {
+                try engine.reparseInline(element, state, entry.value, quirksOf(element));
+            } else {
+                // No attribute, as every element that script makes begins.
+                state.inline_state = .parsed;
+                if (state.inline_block) |*block| block.clear();
+            }
         },
     }
     if (state.inline_block == null) state.inline_block = DeclarationBlock.init(state.allocator);
