@@ -7,6 +7,8 @@
 
 **What Happened**: GitHub #970. A release crane took 30 GB of its host, 16 for the compile and 14 for the link beside it, where 16 at a time are enough. The first two-step crane had the same 142,583 functions with the same sizes and was not the same program: nghttp2, which only libcurl links, stood after Crane's code. Two wrong turns before that: a root file for the link step, however small, adds debug information of its own, and `.bc` as an object's name makes the compiler compile it again.
 
+And one after it was handed in. Zig keeps the graph that it reads first of a program's modules (`std.Build.Module.getGraph`). The two-step program is read when it is made, and the production WPT runner got its options module after that: its build stopped within a minute with "attempt to use null value" from Zig's build runner. The crane, whose bytes had been compared, has no such module; the runner itself had not been built once. `checkLateModules` finds it in every configuration now. A change that says "for each of these programs" is shown on each of them.
+
 **Fix**: `build.zig` `addProgram` and `addLinkOf`. `tests/wpt_runner/build_mode.zig` `checkLinkTimeOptimization` fails the configuration when a program is optimized at its link by the process that compiled it.
 
 To say why two programs differ, compare the names and sizes of their functions first, then the order (`readelf -sW`): the same set in another order is the link line. And two builds made on two hosts are not the same file even then: Zig compiles its libunwind once for a host, and its debug information names the directory of the build that asked first. Without debug information and build ID (`objcopy --strip-debug --remove-section .note.gnu.build-id`) the two were equal, all 133,259,656 bytes.
