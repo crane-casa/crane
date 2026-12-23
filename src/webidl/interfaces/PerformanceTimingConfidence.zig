@@ -117,7 +117,7 @@ pub const PerformanceTimingConfidence = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PerformanceTimingConfidenceImpl, "init") and @hasDecl(PerformanceTimingConfidenceImpl, "initOwn")) @compileError("PerformanceTimingConfidenceImpl defines both init and initOwn");
         if (comptime @hasDecl(PerformanceTimingConfidenceImpl, "init")) return PerformanceTimingConfidenceImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PerformanceTimingConfidenceImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

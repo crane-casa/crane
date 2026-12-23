@@ -117,7 +117,7 @@ pub const GPUPipelineLayout = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUPipelineLayoutImpl, "init") and @hasDecl(GPUPipelineLayoutImpl, "initOwn")) @compileError("GPUPipelineLayoutImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUPipelineLayoutImpl, "init")) return GPUPipelineLayoutImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUPipelineLayoutImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

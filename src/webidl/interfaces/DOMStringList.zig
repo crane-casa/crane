@@ -127,7 +127,7 @@ pub const DOMStringList = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(DOMStringListImpl, "init") and @hasDecl(DOMStringListImpl, "initOwn")) @compileError("DOMStringListImpl defines both init and initOwn");
         if (comptime @hasDecl(DOMStringListImpl, "init")) return DOMStringListImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(DOMStringListImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

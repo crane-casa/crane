@@ -51,6 +51,7 @@ const interfaces = @import("interfaces");
 const mutation = @import("mutation.zig");
 const node_base = @import("node_base.zig");
 const node_steps = @import("node_steps.zig");
+const prepared_elements = @import("prepared_elements.zig");
 const refcount = @import("refcount.zig");
 const work_counts = @import("work_counts.zig");
 const NodeBase = node_base.NodeBase;
@@ -81,6 +82,12 @@ pub const Birth = struct {
     pub inline fn sourceData(self: Birth) *element_data.ElementData {
         return self.destination.dataOf(self.source);
     }
+
+    /// Where the copy is written: into the storage of a dead node of the document's, of the interface whose vtable is `vtable`
+    /// and whose State is a `State`; null for the heap's (runtime.Instance.initFor).
+    pub inline fn deadStorage(self: Birth, vtable: *const runtime.VTable, comptime State: type) ?*runtime.Instance {
+        return self.destination.takeDead(vtable, State);
+    }
 };
 
 /// What a node of a parser's list is born with (html.parser_construction.Births): an element HTML
@@ -102,40 +109,43 @@ pub const ScannedBirth = struct {
     }
 };
 
-/// What a Text is born with that comes into a parent at once (mutation.putText): the parent's document, as the parent names
-/// it, and what counts the document's nodes and its Browser's. A Text made by itself finds its Browser's tables, and then its
-/// document, each through a type check and a look-up.
-pub const NewText = struct {
+/// What a Text, a Comment, a fragment or a shadow root is born with that script asks for: its document, as the document's nodes
+/// name it, the storage of a dead node of its kind there (dom.prepared_elements), and what counts the document's nodes and its Browser's.
+/// One made by itself asks the heap for its storage, finds its Browser's tables, and then its document, each through a type
+/// check and a look-up.
+pub const NewNode = struct {
     scope: *runtime.BrowserScope,
     bridge: *instance_bridge.Bridge,
     counts: *refcount.DocumentCounts,
     word: usize,
     generation: u64,
+    dead: ?*runtime.DeadStorage,
 
-    /// Of a Text that comes into `parent`, whose document's counts are `counts`. Null where a DOM agent records something of
-    /// each new node.
-    pub inline fn under(parent: *const NodeBase, counts: *refcount.DocumentCounts) ?NewText {
-        const instance = parent.instance();
+    /// Of a node of the interface whose vtable is `vtable` in `document`, a live Document's node whose counts are `counts`.
+    /// Null where a DOM agent records something of each new node.
+    inline fn in(document: *const NodeBase, counts: *refcount.DocumentCounts, vtable: *const runtime.VTable) ?NewNode {
+        const instance = document.instance();
         if (inspector_probes.recordsNewNodes(instance)) return null;
         const scope = runtime.BrowserScope.ofInstance(instance);
         return .{
             .scope = scope,
             .bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return null,
             .counts = counts,
-            .word = parent.document_word,
-            .generation = parent.document_generation,
+            .word = @intFromPtr(instance),
+            .generation = runtime.SlabAllocator.generationOf(instance),
+            .dead = prepared_elements.storageForCopies(document, vtable),
         };
     }
 
-    /// `Text.initWith`'s construction argument.
-    pub inline fn birth(self: *NewText) TextBirth {
+    /// Its interface's construction argument `scanned`.
+    inline fn birth(self: *NewNode) NodeBirth {
         return .{ .destination = self };
     }
 
-    const TextBirth = struct {
-        destination: *NewText,
+    const NodeBirth = struct {
+        destination: *NewNode,
 
-        pub inline fn nodeBase(self: TextBirth, node_type: u16, live: u8) NodeBase {
+        pub inline fn nodeBase(self: NodeBirth, node_type: u16, live: u8) NodeBase {
             return .{
                 .node_type = @intCast(node_type),
                 .live = live,
@@ -143,21 +153,50 @@ pub const NewText = struct {
                 .document_generation = self.destination.generation,
             };
         }
+
+        /// Where it is written, as `Birth.deadStorage` says it of a copy.
+        pub inline fn deadStorage(self: NodeBirth, vtable: *const runtime.VTable, comptime State: type) ?*runtime.Instance {
+            const dead = self.destination.dead orelse return null;
+            if (builtin.mode == .debug) invariant.assert(dead.vtable == vtable, @src());
+            return dead.take(State);
+        }
     };
 
     /// The node is made and holds `bytes`. Its teardown gives both figures back, that of a birth whose data failed too.
-    pub inline fn count(self: *NewText, bytes: usize) void {
+    pub inline fn count(self: *NewNode, bytes: usize) void {
         instance_bridge.registerCopies(self.bridge, self.scope, 1, bytes);
         refcount.copiesMade(self.counts, 1);
     }
 };
 
-/// A new Text node with `string` in `parent`'s document, whose counts are `counts`, for a place within `parent`.
-pub fn newTextUnder(parent: *const NodeBase, counts: *refcount.DocumentCounts, string: []const u8) !*NodeBase {
+/// A new node of `Interface` - a Text or a Comment, whose data is `given.data`, or a DocumentFragment - in `document`, a live
+/// Document's node, and nobody's child: what `createTextNode`, `createComment` and `createDocumentFragment` answer. Null, and
+/// nothing made, where the caller has to take its steps one by one.
+pub fn newIn(comptime Interface: type, document: *NodeBase, given: anytype) ?*NodeBase {
+    const node = newUnplaced(Interface, document, document.instance().ctx, given) orelse return null;
+    refcount.copyStandsAlone(node, refcount.countsOfDocumentNode(document).?);
+    return node;
+}
+
+/// `newIn` of a node made in the realm `ctx` that gets a place at once - a shadow root its host's (refcount.hostAttached): it
+/// is none of its document's detached trees.
+pub fn newUnplaced(comptime Interface: type, document: *NodeBase, ctx: runtime.Context, given: anytype) ?*NodeBase {
+    const counts = refcount.countsOfDocumentNode(document) orelse return null;
+    var in = NewNode.in(document, counts, &Interface.vtable) orelse return null;
+    const made = (if (comptime @hasField(@TypeOf(given), "data"))
+        Interface.initWith(ctx.allocator, ctx, .{ .scanned = in.birth(), .data = given.data })
+    else
+        Interface.initWith(ctx.allocator, ctx, .{ .scanned = in.birth() })) catch return null;
+    return node_base.ofState(made.state);
+}
+
+/// A new Text node with `string` in `document`, `parent`'s, whose counts are `counts`, for a place within `parent`.
+pub fn newTextUnder(parent: *const NodeBase, document: *const NodeBase, counts: *refcount.DocumentCounts, string: []const u8) !*NodeBase {
     const ctx = parent.instance().ctx;
-    if (NewText.under(parent, counts)) |found| {
+    if (NewNode.in(document, counts, &interfaces.Text.vtable)) |found| {
         var in = found;
         const text = try interfaces.Text.initWith(ctx.allocator, ctx, .{ .scanned = in.birth(), .data = string });
+        if (builtin.mode == .debug) invariant.assert(node_base.ofState(text.state).documentWordEquals(parent), @src());
         return node_base.ofState(text.state);
     }
     const text = node_base.ofState((try interfaces.Text.initWith(ctx.allocator, ctx, .{ .data = string })).state);
@@ -205,6 +244,11 @@ pub const Destination = struct {
     plain_cloning_steps: bool,
     /// What the attribute change steps of the copies ask of the document.
     copies: attribute_change_steps.Copies,
+    /// The document whose dead nodes' storage the copies are written into (dom.prepared_elements.keeperOf), and that storage of
+    /// the interface a copy was made of last, for the clone under way.
+    keeper: *const NodeBase,
+    dead_of: ?*const runtime.VTable = null,
+    dead: ?*runtime.DeadStorage = null,
     /// Why the last maker failed.
     failure: anyerror = error.OutOfMemory,
     /// The copies made and their bytes, not settled yet.
@@ -238,7 +282,18 @@ pub const Destination = struct {
             .sources_have_registry = has_registry,
             .plain_cloning_steps = node_steps.cloningMayActOnPlain(base),
             .copies = .{ .document = document },
+            .keeper = prepared_elements.keeperOf(base),
         };
+    }
+
+    /// `Birth.deadStorage`.
+    inline fn takeDead(self: *Destination, vtable: *const runtime.VTable, comptime State: type) ?*runtime.Instance {
+        if (self.dead_of != vtable) {
+            self.dead = prepared_elements.storageForCopies(self.keeper, vtable);
+            self.dead_of = vtable;
+        }
+        const dead = self.dead orelse return null;
+        return dead.take(State);
     }
 
     /// `of` for the copies that "clone a node" makes in `document` of `source` and of the nodes under
@@ -410,6 +465,9 @@ pub const Last = struct {
         const last = &bridge.last_clone;
         if (!last.stands(document, source, fallback_registry)) return last.read(document, source, fallback_registry);
         last.destination.copies.base_is_blob = null;
+        // What the document kept for the last clone may be gone, and so may the document that keeps it for an inert one.
+        last.destination.dead_of = null;
+        last.destination.keeper = prepared_elements.keeperOf(last.document.?);
         return last;
     }
 

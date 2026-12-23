@@ -144,7 +144,7 @@ const Walk = struct {
 fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *const fn (*runtime.Instance) void) Walk {
     var at = start;
     // The most common tree is one node.
-    if (at == root and root.firstChild() == null) at = treeInside(root) orelse return .{ .at = root };
+    if (at == root and root.firstChild() == null and !root.is_shadow_host) at = treeInside(root) orelse return .{ .at = root };
     // A tree scope that ends with the tree names its elements by their addresses.
     tree_ordered_map.scopeEnds(root);
     var slice = plain_teardown.Slice.begin(root);
@@ -152,7 +152,11 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
     while (freed < budget) {
         while (at.lastChild()) |child| at = child;
         if (at == root) {
-            at = treeInside(root) orelse break;
+            at = treeInside(root) orelse {
+                // A host's shadow root goes as the last of its tree, where nothing else hangs from it.
+                if (root.is_shadow_host and slice.freeShadowRoot(root, .ask)) freed += 1;
+                break;
+            };
             continue;
         }
         const parent = at.parent_node orelse {
@@ -166,10 +170,16 @@ fn freeLeavesFirst(root: *NodeBase, start: *NodeBase, budget: usize, free: *cons
             at = next;
             continue;
         };
-        if (instance != null) if (treeInside(at)) |inside| {
-            at = inside;
-            continue;
-        };
+        if (instance != null) {
+            if (treeInside(at)) |inside| {
+                at = inside;
+                continue;
+            }
+            if (at.is_shadow_host and slice.freeShadowRoot(at, .ask)) {
+                freed += 1;
+                continue;
+            }
+        }
         unlinkLastChild(parent, at);
         if (instance) |chained| {
             slice.settle();

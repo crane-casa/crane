@@ -123,7 +123,7 @@ pub const Fence = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(FenceImpl, "init") and @hasDecl(FenceImpl, "initOwn")) @compileError("FenceImpl defines both init and initOwn");
         if (comptime @hasDecl(FenceImpl, "init")) return FenceImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(FenceImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

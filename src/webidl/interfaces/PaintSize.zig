@@ -110,7 +110,7 @@ pub const PaintSize = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PaintSizeImpl, "init") and @hasDecl(PaintSizeImpl, "initOwn")) @compileError("PaintSizeImpl defines both init and initOwn");
         if (comptime @hasDecl(PaintSizeImpl, "init")) return PaintSizeImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PaintSizeImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

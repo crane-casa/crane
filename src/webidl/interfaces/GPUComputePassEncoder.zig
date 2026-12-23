@@ -161,7 +161,7 @@ pub const GPUComputePassEncoder = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUComputePassEncoderImpl, "init") and @hasDecl(GPUComputePassEncoderImpl, "initOwn")) @compileError("GPUComputePassEncoderImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUComputePassEncoderImpl, "init")) return GPUComputePassEncoderImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUComputePassEncoderImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

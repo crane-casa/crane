@@ -171,7 +171,7 @@ pub const Writer = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WriterImpl, "init") and @hasDecl(WriterImpl, "initOwn")) @compileError("WriterImpl defines both init and initOwn");
         if (comptime @hasDecl(WriterImpl, "init")) return WriterImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WriterImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

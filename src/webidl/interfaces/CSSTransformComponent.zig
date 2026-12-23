@@ -124,7 +124,7 @@ pub const CSSTransformComponent = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CSSTransformComponentImpl, "init") and @hasDecl(CSSTransformComponentImpl, "initOwn")) @compileError("CSSTransformComponentImpl defines both init and initOwn");
         if (comptime @hasDecl(CSSTransformComponentImpl, "init")) return CSSTransformComponentImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CSSTransformComponentImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

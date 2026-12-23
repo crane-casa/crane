@@ -115,7 +115,7 @@ pub const HandwritingStroke = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(HandwritingStrokeImpl, "init") and @hasDecl(HandwritingStrokeImpl, "initOwn")) @compileError("HandwritingStrokeImpl defines both init and initOwn");
         if (comptime @hasDecl(HandwritingStrokeImpl, "init")) return HandwritingStrokeImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(HandwritingStrokeImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -215,7 +215,7 @@ pub const SVGLength = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGLengthImpl, "init") and @hasDecl(SVGLengthImpl, "initOwn")) @compileError("SVGLengthImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGLengthImpl, "init")) return SVGLengthImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGLengthImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

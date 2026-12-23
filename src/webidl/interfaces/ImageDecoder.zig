@@ -143,7 +143,7 @@ pub const ImageDecoder = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(ImageDecoderImpl, "init") and @hasDecl(ImageDecoderImpl, "initOwn")) @compileError("ImageDecoderImpl defines both init and initOwn");
         if (comptime @hasDecl(ImageDecoderImpl, "init")) return ImageDecoderImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(ImageDecoderImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

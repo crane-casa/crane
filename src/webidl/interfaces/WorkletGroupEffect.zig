@@ -108,7 +108,7 @@ pub const WorkletGroupEffect = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WorkletGroupEffectImpl, "init") and @hasDecl(WorkletGroupEffectImpl, "initOwn")) @compileError("WorkletGroupEffectImpl defines both init and initOwn");
         if (comptime @hasDecl(WorkletGroupEffectImpl, "init")) return WorkletGroupEffectImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WorkletGroupEffectImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

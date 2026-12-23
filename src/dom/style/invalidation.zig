@@ -2477,6 +2477,19 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     return true;
 }
 
+/// `slotAssignmentChanged` in its two parts (engine.SlotChange): this is `slot`'s own, whose node document is `document`.
+pub fn slotChanged(slot: *NodeBase, document: *NodeBase) bool {
+    if (refcount.countsOfDocumentNode(document)) |counts| if (counts.version.layout_watch) layout_source.changedNode(slot, .tree);
+    _ = styledDocument(document) orelse return false;
+    return invalidateIn(slot, document, !slot.is_shadow_host);
+}
+
+/// ... and this the part of `node`, which came to the slot or went from it.
+pub fn slottedMoved(node: *NodeBase, document: *NodeBase) bool {
+    if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return true;
+    return invalidateIn(node, document, !node.is_shadow_host);
+}
+
 fn listHolds(list: []const slot_helpers.NodeRef, node: *NodeBase) bool {
     for (list) |ref| if (ref.is(node)) return true;
     return false;

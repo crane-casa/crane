@@ -122,7 +122,7 @@ pub const SVGAnimatedAngle = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SVGAnimatedAngleImpl, "init") and @hasDecl(SVGAnimatedAngleImpl, "initOwn")) @compileError("SVGAnimatedAngleImpl defines both init and initOwn");
         if (comptime @hasDecl(SVGAnimatedAngleImpl, "init")) return SVGAnimatedAngleImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SVGAnimatedAngleImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

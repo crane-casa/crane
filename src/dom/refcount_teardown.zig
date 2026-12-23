@@ -297,15 +297,17 @@ pub fn resurrect(root: *NodeBase) void {
 /// sweeps such a node with its page; WebKit frees it at its last deref, which
 /// is its wrapper's destructor's. The time is bounded as the releases
 /// themselves are, by what one collection found dead, and less than they took.
+/// So is a tree of up to a thousand nodes that a dead wrapper was the last hold of,
+/// whichever of its nodes that wrapper was (dom.plain_teardown Slice.freeTree).
 pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*DeferredTeardown) usize {
     if (dead.len == 0) return 0;
     const refcount = @import("refcount.zig");
     const plain_teardown = @import("plain_teardown.zig");
     const frees = if (queue) |q| q.freesHere() else false;
     var slice: plain_teardown.Slice = if (frees) .beginLone(dead[dead.len - 1].instance) else undefined;
-    // Elements among them leave their storage with their document, for its next ones.
+    // They, and what is in the trees they held, leave their storage with their document, for its next ones.
     const prepared_elements = @import("prepared_elements.zig");
-    if (frees) prepared_elements.openStorage(slice.scope, dead.len);
+    if (frees) prepared_elements.openStorage(slice.scope, dead.len, dead.len +| @min(plain_teardown.Slice.most_below, dead.len *| plain_teardown.Slice.most_of_a_tree));
     var left = dead.len;
     while (left != 0) : (left -= 1) {
         if (frees and slice.alike) {
@@ -325,15 +327,19 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
         // No wrapper since ([wrap_tracking]): nothing in script reaches the
         // node now, so its teardown may return its storage.
         if (node.wrapper.isEmpty()) runtime.instance_lifecycle.markWrapperGone(wrapper.instance);
-        refcount.wrapperRelease(node);
+        if (!frees) {
+            refcount.wrapperRelease(node);
+        } else if (refcount.wrapperReleaseHere(node)) |root| {
+            if (!slice.freeTree(root)) refcount.treeHeldNoMore(root);
+        }
     }
     if (frees) prepared_elements.closeStorage(slice.scope);
     if (frees and slice.plain != 0) {
         const books = &queue.?.books;
-        books.freed_trees += slice.plain;
+        books.freed_trees += slice.trees;
         books.freed_nodes += slice.plain;
         books.freed_plain += slice.plain;
-        books.freed_lone += slice.plain;
+        books.freed_lone += slice.trees;
         books.freed_alike += slice.in_a_loop;
         slice.settle();
     }

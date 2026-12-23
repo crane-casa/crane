@@ -147,7 +147,7 @@ pub const URLPattern = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(URLPatternImpl, "init") and @hasDecl(URLPatternImpl, "initOwn")) @compileError("URLPatternImpl defines both init and initOwn");
         if (comptime @hasDecl(URLPatternImpl, "init")) return URLPatternImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(URLPatternImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

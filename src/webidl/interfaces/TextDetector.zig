@@ -123,7 +123,7 @@ pub const TextDetector = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(TextDetectorImpl, "init") and @hasDecl(TextDetectorImpl, "initOwn")) @compileError("TextDetectorImpl defines both init and initOwn");
         if (comptime @hasDecl(TextDetectorImpl, "init")) return TextDetectorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(TextDetectorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

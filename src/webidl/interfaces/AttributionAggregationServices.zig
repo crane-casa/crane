@@ -106,7 +106,7 @@ pub const AttributionAggregationServices = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(AttributionAggregationServicesImpl, "init") and @hasDecl(AttributionAggregationServicesImpl, "initOwn")) @compileError("AttributionAggregationServicesImpl defines both init and initOwn");
         if (comptime @hasDecl(AttributionAggregationServicesImpl, "init")) return AttributionAggregationServicesImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(AttributionAggregationServicesImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

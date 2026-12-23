@@ -112,7 +112,7 @@ pub const SpeechRecognitionPhrase = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(SpeechRecognitionPhraseImpl, "init") and @hasDecl(SpeechRecognitionPhraseImpl, "initOwn")) @compileError("SpeechRecognitionPhraseImpl defines both init and initOwn");
         if (comptime @hasDecl(SpeechRecognitionPhraseImpl, "init")) return SpeechRecognitionPhraseImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(SpeechRecognitionPhraseImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
