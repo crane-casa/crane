@@ -1326,8 +1326,9 @@ const FullRead = struct {
     /// "Fully read a body" steps 2-3, successSteps and errorSteps: queue a
     /// fetch task for the steps that settle the promise - a global task on
     /// the networking task source given the object's relevant global object
-    /// ("consume body" step 6), dropped with a document that is destroyed
-    /// first. Not run in the microtask the read ended in: Blink posts a task
+    /// ("consume body" step 6), in an answer's form: a removed frame's body
+    /// that is here is given too, as Safari and Firefox give one (GitHub
+    /// #156). Not run in the microtask the read ended in: Blink posts a task
     /// (core/fetch/body.cc BodyConsumerBase::ResolveLater), as the
     /// specification says; WebKit settles a body in memory inside the call
     /// (FetchBody::consumeText).
@@ -1335,7 +1336,7 @@ const FullRead = struct {
         self.keep.hold(self.instance) catch return self.destroy();
         self.settling = true;
         // A bare realm with no event loop (a unit test's) has no task.
-        runtime.global_tasks.queueRealmGlobalTask(self.ctx, .networking, runSettling, self, dropSettling) catch
+        runtime.global_tasks.queueAnswer(self.ctx, .networking, runSettling, self, dropSettling) catch
             engine.runInRealm(self.ctx, settlingSteps, self) catch self.destroy();
     }
 
@@ -1344,7 +1345,7 @@ const FullRead = struct {
         // In the realm, which ends the task (its microtask checkpoint, a
         // worker's end of task). An error means the steps never ran: the
         // realm is gone, and nobody is left to be told.
-        engine.runTaskInRealm(self.ctx, settlingSteps, self) catch self.destroy();
+        if (!runtime.global_tasks.answerInRealm(self.ctx, settlingSteps, self)) self.destroy();
     }
 
     fn dropSettling(context: ?*anyopaque) void {

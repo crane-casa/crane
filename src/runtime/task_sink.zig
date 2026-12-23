@@ -70,6 +70,9 @@ pub const CrossThreadTask = struct {
     /// thread (runtime.SlabAllocator.generationOf): a Window freed since,
     /// its slot reissued, compares unequal and its task is dropped.
     global_generation: u64 = 0,
+    /// It settles a promise and does nothing else (`Task.settles`): it runs
+    /// though that Window can show no fully active document again.
+    settles: bool = false,
     /// The bytes `data` holds beyond the task itself - a message's
     /// serialization - for the hold budget of a suspended worker's sink
     /// (`TaskSink.chargeHeld`): 0 for a task that carries no payload.

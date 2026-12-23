@@ -85,6 +85,52 @@ test "an element in more boxes than a box can be in has none, nor has anything u
     }
 }
 
+test "a details element's contents are in a box that counts too: a chain of them is as many boxes deep as any other" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = test_tree.block();
+    style.details = true;
+    style.details_open = true;
+    const first = try chain(&f, body, max_depth, style);
+    // Each is in two boxes for each one above it.
+    const last_box = first + (max_depth - 1 - above) / 2;
+    try f.start();
+    _ = try f.rect(last_box);
+    try expectNoBox(&f, last_box + 1);
+    try expectNoBox(&f, first + max_depth - 1);
+    // The same from a report: one more in the middle, and none.
+    const full = f.layout.full_passes;
+    const more = try f.tree.create(.{ .kind = .element, .name = "div", .style = test_tree.block() });
+    const middle = first + 100;
+    f.tree.remove(middle);
+    f.removed(middle - 1, middle);
+    try f.tree.insertBefore(more, middle, 0);
+    try f.tree.insertBefore(middle - 1, more, 0);
+    f.inserted(middle - 1, more);
+    try f.expectWhole();
+    try expectNoBox(&f, last_box + 1);
+    f.tree.remove(more);
+    f.removed(middle - 1, more);
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
+test "details elements with display: contents in one another are a list, and their contents' boxes a chain with an end" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = test_tree.contents();
+    style.details = true;
+    style.details_open = true;
+    const first = try chain(&f, body, 50_000, style);
+    const near = try f.tree.element(first + 4, "p", test_tree.block());
+    const far = try f.tree.element(first + 49_999, "p", test_tree.block());
+    try f.start();
+    _ = try f.rect(near);
+    try expectNoBox(&f, far);
+}
+
 test "a page that grows past the bound loses its deepest boxes, and has them again when it shrinks" {
     var f = try Fixture.init();
     defer f.deinit();

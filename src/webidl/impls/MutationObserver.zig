@@ -848,6 +848,27 @@ pub fn call_takeRecords(instance: *runtime.Instance) anyerror!runtime.JSValue {
     return array.take();
 }
 
+/// takeRecords(), a direct member (codegen direct_members.zig). The records are wrapped where they are, in the queue, which
+/// traces them until the Array holds each; then it is emptied (`recordsTaken`). No script runs in between, so none joins them.
+pub fn direct_takeRecords(object: dom_module.WithState(State), list: *dom_module.CallObjects) error{AskGeneric}!void {
+    const internal = Registry.ofState(object.state) orelse return error.AskGeneric;
+    // An observer that observes nothing and has no record.
+    const observing = internal.observing orelse return;
+    list.items = observing.record_queue.records.constItems();
+    list.owner = @constCast(object.instance);
+    list.taken = &recordsTaken;
+}
+
+/// Steps 1 and 2 of takeRecords() by `instance`, whose records are script's now: the wrapper cache owns them.
+fn recordsTaken(instance: *runtime.Instance) void {
+    const internal = getInternal(instance);
+    const observing = internal.observing orelse return;
+    // The list's memory alone.
+    observing.record_queue.records.clearAndFree(observing.record_queue.allocator);
+    // An observer no node lists needs its block no more.
+    endObservingIfIdle(instance, internal);
+}
+
 // ============================================================================
 // Internal methods (for mutation algorithms)
 // ============================================================================

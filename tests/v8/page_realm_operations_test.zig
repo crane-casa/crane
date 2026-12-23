@@ -10,6 +10,7 @@
 //! depends on it.
 
 const std = @import("std");
+const give_up = @import("give_up");
 const test_process = @import("test_process.zig");
 const runtime = @import("runtime");
 const v8 = @import("v8");
@@ -374,7 +375,7 @@ test "clearTimeout and clearInterval convert the id with ToInt32" {
     try std.testing.expectEqual(@as(?i32, 6), seen.cleared);
 }
 
-test "requestAnimationFrame takes a callable; cancelAnimationFrame a handle in range" {
+test "requestAnimationFrame takes a callable; cancelAnimationFrame a handle, an unsigned long" {
     defer test_agent.close();
     const ctx = try installed();
     _ = try run("globalThis.handle = requestAnimationFrame(function () {});");
@@ -393,10 +394,17 @@ test "requestAnimationFrame takes a callable; cancelAnimationFrame a handle in r
     }
     try std.testing.expectEqual(@as(usize, 1), seen.frames);
 
-    _ = try run("cancelAnimationFrame(0); cancelAnimationFrame(NaN); cancelAnimationFrame('9');");
+    // The handle is required, and converted as in Chrome, Firefox and Safari (GitHub #925): whatever the host is given names a callback of its
+    // map or none.
+    const reports = try run("cancelAnimationFrame();");
+    try std.testing.expectEqual(@as(usize, 1), reports.count);
+    try std.testing.expect(std.mem.indexOf(u8, reports.messageText(), "TypeError") != null);
     try std.testing.expectEqual(@as(?u32, null), seen.cancelled);
-    _ = try run("cancelAnimationFrame(9);");
-    try std.testing.expectEqual(@as(?u32, 9), seen.cancelled);
+    for ([_]struct { []const u8, u32 }{ .{ "NaN", 0 }, .{ "'9'", 9 }, .{ "8.9", 8 }, .{ "-1", 4294967295 }, .{ "4294967303", 7 } }) |handle| {
+        var source: [64]u8 = undefined;
+        _ = try run(try std.fmt.bufPrint(&source, "cancelAnimationFrame({s});", .{handle[0]}));
+        try std.testing.expectEqual(@as(?u32, handle[1]), seen.cancelled);
+    }
 }
 
 // ============================================================================
@@ -3016,12 +3024,12 @@ test "protocol: notifyMemoryPressure moderate starts a collection the loop's nex
     try std.testing.expectEqual(before, fullCollections());
 
     // The loop turns: V8's own tasks run, as the event loop runs them.
-    var turns: usize = 0;
-    while (fullCollections() == before and turns < 2_000_000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (fullCollections() == before and waiting.on("a full collection")) {
         if (!ffi.v8_Platform_PumpMessageLoop(isolate)) std.Thread.yield() catch {};
     }
     if (fullCollections() == before) {
-        std.debug.print("no full collection {d} loop turns after a moderate memory-pressure notice\n", .{turns});
+        std.debug.print("no full collection after a moderate memory-pressure notice\n", .{});
         return error.ModeratePressureStartedNoCollection;
     }
 }
@@ -3525,8 +3533,8 @@ test "protocol: a page that ends does not abort another page's WebAssembly compi
     protocol.destroyWindowRealm(old, .global_detached);
 
     // The loop turns: V8's tasks, then the microtask checkpoint.
-    var turns: usize = 0;
-    while (turns < 200_000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the compilation's outcome")) {
         while (ffi.v8_Platform_PumpMessageLoop(test_isolate.?)) {}
         try protocol.performMicrotaskCheckpoint(agent);
         const outcome = try evalString(live, "outcome");

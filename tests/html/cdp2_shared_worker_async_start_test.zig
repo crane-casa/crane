@@ -160,7 +160,8 @@ const Page = struct {
 
     /// Run the event loop until `counter` reaches `n`, at most 2 s.
     fn awaitRequests(self: *Page, counter: *std.atomic.Value(u32), n: u32) !void {
-        for (0..200) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("counter.load(.acquire) >= n")) {
             if (counter.load(.acquire) >= n) return;
             _ = try self.browser.runEventLoopBlocking(10);
         }
@@ -170,7 +171,8 @@ const Page = struct {
     /// Run the event loop until `state` (a JSON array in the page) is
     /// `expected`, at most 3 s; then expect it.
     fn expectState(self: *Page, expected: []const u8) !void {
-        for (0..300) |_| {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(expected)) {
             const state = try self.eval("JSON.stringify(state)");
             defer testing.allocator.free(state);
             if (std.mem.eql(u8, state, expected)) return;

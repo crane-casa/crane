@@ -615,8 +615,10 @@ const ReadTask = struct {
         // page's task: a removed frame's text() called on the page's blob
         // still reads, as in Chrome, Firefox and Safari (FileAPI/Blob-methods-
         // from-detached-frame.html, 5/5 in each at wpt.fyi 67903cd58b) - the
-        // current realm, the frame's, only owns the promise.
-        runtime.global_tasks.queueRealmGlobalTask(self.blob_realm, .file_reading, run, self, drop) catch drop(self);
+        // current realm, the frame's, only owns the promise. The bytes are
+        // in memory, so a removed frame's own blob answers too (GitHub #156).
+        engine.promiseAnswerComes(&self.capability);
+        runtime.global_tasks.queueAnswer(self.blob_realm, .file_reading, run, self, drop) catch drop(self);
     }
 
     fn run(data: ?*anyopaque) void {
@@ -627,8 +629,7 @@ const ReadTask = struct {
         // of them. The promise, the current realm's, is settled from here -
         // also when that realm's document is no longer fully active (a
         // removed frame's method called on the page's blob).
-        if (!self.blob_realm.hasEngine()) return;
-        engine.runTaskInRealm(self.blob_realm, steps, self) catch {};
+        _ = runtime.global_tasks.answerInRealm(self.blob_realm, steps, self);
     }
 
     fn drop(data: ?*anyopaque) void {

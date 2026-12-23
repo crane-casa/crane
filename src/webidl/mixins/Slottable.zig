@@ -24,14 +24,17 @@ pub fn installHooks() void {
 }
 
 pub fn get_assignedSlot(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    if (comptime !implemented.get_assignedSlot) @compileError("SlottableImpl declares no get_assignedSlot: Slottable.assignedSlot is not implemented");
-    return try SlottableImpl.get_assignedSlot(instance);
+    return if (comptime @hasDecl(SlottableImpl, "get_assignedSlot")) try SlottableImpl.get_assignedSlot(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_assignedSlot);
 }
+
+/// Direct members (codegen direct_members.zig): each is a function of its
+/// object alone, which the binding answers a call with.
+pub const direct_assignedSlot = SlottableImpl.direct_assignedSlot;
 
 /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
 /// each member function has steps - the impl's function, or steps this file
 /// writes itself. A member is exposed if and only if it does: the Meta
 /// tables keep only these rows (webidl.exposure).
 pub const implemented = .{
-    .get_assignedSlot = @hasDecl(SlottableImpl, "get_assignedSlot"),
+    .get_assignedSlot = true,
 };

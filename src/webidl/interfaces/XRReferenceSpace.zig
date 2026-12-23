@@ -199,6 +199,10 @@ pub const XRReferenceSpace = struct {
         return try XRReferenceSpaceImpl.call_getOffsetReferenceSpace(instance, originOffset);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onreset = event_handlers.directSetter("onreset", @hasDecl(XRReferenceSpaceImpl, "set_onreset"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onreset"};
 

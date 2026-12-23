@@ -25,6 +25,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const engine = @import("engine");
@@ -86,7 +87,8 @@ fn collectedFrameRealm(page: h.Page) !runtime.Context {
 
 /// Turn the page's event loop until `realm`'s end has run: its wrapper cache is gone.
 fn endOf(page: h.Page, realm: runtime.Context) !void {
-    for (0..100) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the realm's end")) {
         if (realm.getV8WrapperCacheStorage() == null) return;
         try page.turn(10);
     }

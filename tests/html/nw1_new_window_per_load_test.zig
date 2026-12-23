@@ -9,6 +9,7 @@
 //! follow-up, NEW WINDOW PER REPLACING LOAD).
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const dom = @import("dom");
 const engine = @import("engine");
@@ -53,8 +54,8 @@ fn expectEval(page: *browser_mod.Context, source: []const u8, expected: []const 
 
 /// Run the page's tasks until its document has loaded (bounded at 5 s).
 fn untilLoaded(browser: *browser_mod.Browser, page: *browser_mod.Context) !void {
-    var waited: usize = 0;
-    while (waited < 5_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("document.readyState")) {
         const state = try page.evaluateScriptToString("document.readyState", testing.allocator);
         defer testing.allocator.free(state);
         if (std.mem.eql(u8, state, "complete")) return;
@@ -186,8 +187,8 @@ fn initialDocumentWithDomain() !void {
         \\// Same origin, no domain set: step 6 keeps the initial Window.
         \\f.srcdoc = '<p>one</p>';
     );
-    var waited: usize = 0;
-    while (waited < 3_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(pending === 0)")) {
         _ = try browser.runEventLoopBlocking(10);
         const done = try page.evaluateScriptToString("String(pending === 0)", testing.allocator);
         defer testing.allocator.free(done);
@@ -219,8 +220,8 @@ fn initialDocumentDomainSet() !void {
         \\frames[0].marker = 'initial window';
         \\f.srcdoc = '<p>one</p>';
     );
-    var waited: usize = 0;
-    while (waited < 3_000) : (waited += 10) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(pending === 0)")) {
         _ = try browser.runEventLoopBlocking(10);
         const done = try page.evaluateScriptToString("String(pending === 0)", testing.allocator);
         defer testing.allocator.free(done);

@@ -230,7 +230,6 @@ pub fn fromV8String(
     context: *v8.Context,
     value: *v8.String,
 ) ConversionError!runtime.DOMString {
-    _ = isolate;
     _ = context;
 
     // Get UTF-8 length (excludes null terminator)
@@ -245,6 +244,7 @@ pub fn fromV8String(
     }
 
     // Allocate buffer for UTF-8 data
+    @import("protocol_agents.zig").countReadPath(isolate, "argument_text_copies");
     const buffer = try allocator.alloc(u8, @intCast(length));
     errdefer allocator.free(buffer);
 
@@ -554,9 +554,8 @@ fn encodeValidatedByteString(comptime T: type, allocator: std.mem.Allocator, val
 /// `.handle` refers to an object, a function or a Symbol - not an Object; an
 /// `.instance` is a platform object; every other arm is a primitive. `value`
 /// is a JSValue, its nullable form (null passes: `object?`), an optional
-/// argument (`webidl.Opt`), or a sequence of them (each element: a
-/// `sequence<object>`'s are converted first and checked after, so a later
-/// element's iteration runs before an earlier one's TypeError).
+/// argument (`webidl.Opt`), or a sequence of them. (An argument's or a
+/// member's sequence is asked element by element: `ElementChecks`.)
 pub fn requireObject(comptime T: type, value: T) ConversionError!void {
     if (comptime T == runtime.JSValue) {
         switch (value) {
@@ -600,6 +599,43 @@ fn isByteStringMember(comptime T: type, comptime name: []const u8) bool {
     }
 }
 
+/// What each element of a sequence is asked as it is converted, beside its type's own conversion, for codegen's tables name it: a
+/// restricted `double` or `float` for its finiteness, a ByteString for its code units, an `object` for being one, an integer by its
+/// [EnforceRange] or [Clamp]. It stands where the conversions below take the interface that an element converts to: an element has the
+/// one or the other. Part of the element's conversion, so the iterator is asked for no other when one is refused (WebIDL 3.2.21.1 step
+/// 3; GitHub #607), as in Chrome 159, Firefox 161 and Safari 27.3.
+pub const ElementChecks = struct {
+    restricted: bool = false,
+    byte_string: bool = false,
+    object: bool = false,
+    integer: IntegerConversion = .modulo,
+
+    fn any(comptime checks: ElementChecks) bool {
+        return checks.restricted or checks.byte_string or checks.object or checks.integer != .modulo;
+    }
+};
+
+pub fn ElementOf(comptime checks: ElementChecks) type {
+    return struct {
+        pub const element_checks = checks;
+    };
+}
+
+fn elementChecksOf(comptime Interface: ?type) ?ElementChecks {
+    comptime {
+        const Element = Interface orelse return null;
+        // hasdecl: an interface type declares no `element_checks`; ElementOf's type is told from one by it.
+        return if (@hasDecl(Element, "element_checks")) Element.element_checks else null;
+    }
+}
+
+/// Whether `T` is a sequence, nullable or an optional argument included, whose elements `checks` are for.
+pub fn elementsHaveChecks(comptime T: type, comptime checks: ElementChecks) bool {
+    comptime {
+        return checks.any() and isSequenceShape(T);
+    }
+}
+
 /// The interface member `name` of struct `T` converts to. A dictionary's
 /// members name their own (`memberInterface`). A struct converted with an
 /// interface is a record's entry - codegen writes record<K, V> as a slice of
@@ -616,6 +652,25 @@ fn structMemberInterface(comptime T: type, comptime Interface: ?type, comptime n
             return if (std.mem.eql(u8, name, "value")) I else null;
         }
         return memberInterface(T, name);
+    }
+}
+
+/// What the elements of dictionary `T`'s member `name` are asked, when it is a sequence.
+fn memberChecks(comptime T: type, comptime name: []const u8) ElementChecks {
+    return .{
+        .restricted = isRestrictedMember(T, name),
+        .byte_string = isByteStringMember(T, name),
+        .object = isObjectMember(T, name),
+        .integer = memberIntegerConversion(T, name),
+    };
+}
+
+/// What stands for the element in member `field`'s conversion: its interface (`structMemberInterface`), or its checks.
+fn memberElement(comptime T: type, comptime Interface: ?type, comptime field: Zig017Field) ?type {
+    comptime {
+        if (structMemberInterface(T, Interface, field.name)) |I| return I;
+        const checks = memberChecks(T, field.name);
+        return if (elementsHaveChecks(field.type, checks)) ElementOf(checks) else null;
     }
 }
 
@@ -1048,11 +1103,29 @@ fn sequenceFromIterable(
     return items.toOwnedSlice(allocator);
 }
 
-/// `fromV8ValueAs` as a conversion `sequenceFromIterable` can call per item.
+/// `fromV8ValueAs` as a conversion `sequenceFromIterable` can call per item,
+/// with what codegen's tables ask of the element (`ElementChecks`).
 fn ItemConversion(comptime T: type, comptime Interface: ?type) type {
     return struct {
         fn convert(allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value) ConversionError!T {
-            return fromV8ValueAs(T, Interface, allocator, isolate, context, value);
+            // A sequence of sequences: the inner ones' elements are asked.
+            if (comptime elementChecksOf(Interface) == null or isSequenceShape(T)) return fromV8ValueAs(T, Interface, allocator, isolate, context, value);
+            const checks = comptime elementChecksOf(Interface).?;
+            var converted = try fromV8ValueInteger(T, checks.integer, allocator, isolate, context, value);
+            look(checks, allocator, &converted) catch |err| {
+                // The caller releases the element's own handle; what the conversion made beside it goes here.
+                if (comptime interface_mod.argHandleIsCopied(T)) {
+                    interface_mod.freeSequenceElement(T, allocator, converted);
+                } else if (interface_mod.conversionLeavesInputHandle(T, converted, value)) interface_mod.freeSequenceElement(T, allocator, converted);
+                return err;
+            };
+            return converted;
+        }
+
+        fn look(comptime checks: ElementChecks, allocator: std.mem.Allocator, converted: *T) ConversionError!void {
+            if (comptime checks.restricted) try requireFinite(T, converted.*);
+            if (comptime checks.byte_string) try encodeByteStringOwned(T, allocator, converted);
+            if (comptime checks.object) try requireObject(T, converted.*);
         }
     };
 }
@@ -1076,10 +1149,31 @@ fn ItemConversion(comptime T: type, comptime Interface: ?type) type {
 /// the blobParts array" would have been lost.
 ///
 /// `Interface` is the interface each element converts to, for a sequence of
-/// an interface type (`fromV8ValueAs`); null for any other element type.
+/// an interface type (`fromV8ValueAs`), or what each is asked (`ElementOf`);
+/// null for any other element type.
 fn sequenceFromMethod(comptime S: type, comptime Interface: ?type, allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value, method: *v8.Value) ConversionError!S {
     const Elem = @typeInfo(S).pointer.child;
     return sequenceFromIterable(Elem, allocator, isolate, context, value, method, ItemConversion(Elem, Interface).convert);
+}
+
+/// Whether `T` is a sequence, nullable or an optional argument included.
+pub fn isSequenceShape(comptime T: type) bool {
+    comptime {
+        if (isOptValue(T)) return isSequenceShape(@FieldType(T, "value"));
+        return switch (@typeInfo(T)) {
+            .optional => |optional| isSequenceShape(optional.child),
+            .pointer => |pointer| pointer.size == .slice and pointer.child != u8 and !interface_mod.isRecordEntryType(pointer.child),
+            else => false,
+        };
+    }
+}
+
+/// `value` as the sequence `T` (`isSequenceShape`) by `method`, its
+/// @@iterator (BORROWED): overload resolution's step 14.
+pub fn sequenceByMethod(comptime T: type, comptime Interface: ?type, allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value, method: *v8.Value) ConversionError!T {
+    if (comptime isOptValue(T)) return T.passed(try sequenceByMethod(@FieldType(T, "value"), Interface, allocator, isolate, context, value, method));
+    if (comptime @typeInfo(T) == .optional) return try sequenceByMethod(@typeInfo(T).optional.child, Interface, allocator, isolate, context, value, method);
+    return sequenceFromMethod(T, Interface, allocator, isolate, context, value, method);
 }
 
 /// WebIDL 3.2.21, converting V to sequence<ByteString> - HeadersInit's
@@ -1678,11 +1772,9 @@ pub fn fromArgumentRead(
     // [LegacyNullToEmptyString]: null is "" before anything else, as the
     // binding's ArgView makes it (interface.nullToEmptyString).
     if (null_to_empty and read.kind == .null) {
-        const S = comptime if (type_info == .optional) type_info.optional.child else T;
-        if (comptime S == runtime.DOMString) return @as(T, runtime.DOMString.empty);
-        if (comptime S == []const u8) return @as(T, &[_]u8{});
-        // A non-string type under the attribute: the general conversion
-        // converts the "" nullToEmptyString makes.
+        if (comptime isText(T)) return comptime emptyText(T);
+        // A union with such a text: the general conversion converts the ""
+        // nullToEmptyString makes.
         return null;
     }
     if (comptime type_info == .optional) {
@@ -1879,6 +1971,60 @@ pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []u
         return @unionInit(T, arm, converted);
     }
     @compileError("borrowedArgument: not an argReadBorrows type: " ++ @typeName(T));
+}
+
+/// Whether `T` is a text and nothing else: a DOMString or a USVString, nullable or optional.
+pub fn isText(comptime T: type) bool {
+    comptime {
+        if (T == runtime.DOMString or T == []const u8) return true;
+        return switch (@typeInfo(T)) {
+            .optional => |info| isText(info.child),
+            // webidl.Opt here (`argReadBorrows`).
+            .@"struct" => @hasField(T, "was_passed") and isText(@FieldType(T, "value")),
+            else => false,
+        };
+    }
+}
+
+/// An argument of type `T` (`isText`) that is no String, from what `read` says of it: "the result of ToString(V)" (WebIDL 3.2.10 step 2,
+/// 3.2.12), read as a String's text is, into `buffer` where it fits - `borrowedArgument` then - and else into a block of its own. A URL
+/// object given for a url, and a number for an attribute's value, were a handle, a length, a copy on the heap and its release each
+/// (GitHub #829). Null, with nothing done, for a Symbol or a BigInt: the general conversion's. A null that is the empty string is not
+/// asked here: `fromArgumentRead` has answered it.
+pub fn textOfArgument(comptime T: type, allocator: std.mem.Allocator, info: *const v8.FunctionCallbackInfo, index: c_int, read: *ArgumentRead, buffer: []u8) ConversionError!?T {
+    switch (read.kind) {
+        .undefined, .null, .boolean, .number, .object => {},
+        else => return null,
+    }
+    const long = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgumentToString(info, index, read, buffer.ptr, @intCast(buffer.len));
+    // "Per WebIDL 3.2.1": what script threw stays pending, with its own throw site.
+    if (read.kind != .string) return ConversionError.ExceptionPending;
+    const string = long orelse return borrowedArgument(T, read, buffer);
+    defer v8.v8_String_Dispose(string);
+    @import("protocol_agents.zig").countReadPath(@import("v8_layout.zig").isolateOf(info), "argument_text_copies");
+    const bytes = try allocator.alloc(u8, @intCast(read.length));
+    errdefer allocator.free(bytes);
+    if (v8.v8_String_WriteUtf8(string, bytes.ptr, read.length) != read.length) return ConversionError.StringError;
+    return ownedText(T, bytes);
+}
+
+/// The empty string as a value of type `T` (`isText`): an optional argument that was passed, a nullable one that is not null.
+fn emptyText(comptime T: type) T {
+    if (T == runtime.DOMString) return runtime.DOMString.empty;
+    if (T == []const u8) return &[_]u8{};
+    if (@typeInfo(T) == .optional) return emptyText(@typeInfo(T).optional.child);
+    return T.passed(emptyText(@FieldType(T, "value")));
+}
+
+/// `bytes`, WTF-8 that is given over, as a value of type `T` (`isText`).
+fn ownedText(comptime T: type, bytes: []u8) T {
+    if (comptime T == runtime.DOMString) return runtime.DOMString.initOwned(bytes);
+    if (comptime T == []const u8) {
+        if (mayHoldSurrogate(bytes)) replaceLoneSurrogates(bytes);
+        return bytes;
+    }
+    if (comptime @typeInfo(T) == .optional) return ownedText(@typeInfo(T).optional.child, bytes);
+    return T.passed(ownedText(@FieldType(T, "value"), bytes));
 }
 
 /// Whether the WTF-8 `text` has the byte that a surrogate begins with, as few texts have: Hangul does too, and some more.
@@ -2199,7 +2345,7 @@ fn sequenceUnionMember(
                 .sequence, .frozen_array => |name| name,
                 else => unreachable,
             };
-            const Element = comptime if (element_interface) |name| interfaceNamed(name) else null;
+            const Element: ?type = comptime if (element_interface) |name| interfaceNamed(name) else if (isRestrictedArm(T, arm.field)) ElementOf(.{ .restricted = true }) else null;
             return @unionInit(T, arm.field, try sequenceFromMethod(Field, Element, allocator, isolate, context, value, method));
         }
         if (comptime arm.kind == .@"union" and unionIncludes(Field, tag)) {
@@ -2851,10 +2997,11 @@ fn dictionaryFrom(
             if (comptime isRestrictedMember(T, field.name)) try requireFinite(field.type, @field(result, field.name));
             // A ByteString member (`byte_string_members`, RequestInit's
             // method): a code unit above 0xFF is a TypeError, likewise.
-            if (comptime isByteStringMember(T, field.name)) try encodeByteStringOwned(field.type, allocator, &@field(result, field.name));
+            // A sequence's elements were asked one by one (`memberElement`).
+            if (comptime isByteStringMember(T, field.name) and !elementsHaveChecks(field.type, memberChecks(T, field.name))) try encodeByteStringOwned(field.type, allocator, &@field(result, field.name));
             // An `object` member (`object_members`, StructuredSerializeOptions'
             // `transfer`): a value that is not an Object is a TypeError.
-            if (comptime isObjectMember(T, field.name)) try requireObject(field.type, @field(result, field.name));
+            if (comptime isObjectMember(T, field.name) and !elementsHaveChecks(field.type, memberChecks(T, field.name))) try requireObject(field.type, @field(result, field.name));
         }
     }
     return result;
@@ -2937,7 +3084,7 @@ fn memberFrom(
         // handle. An [EnforceRange] or [Clamp] member's null is
         // ToNumber's 0 - in range, and clamped to itself.
         const Payload = @typeInfo(field.type).optional.child;
-        const converted_null = fromV8ValueAs(Payload, comptime structMemberInterface(T, Interface, field.name), allocator, isolate, context, field_v8);
+        const converted_null = fromV8ValueAs(Payload, comptime memberElement(T, Interface, field), allocator, isolate, context, field_v8);
         if (!member_handle_released) v8.v8_Value_Dispose(field_v8);
         out.* = try converted_null;
     } else if (comptime interface_mod.argumentHandleIsKeptInValue(field.type)) {
@@ -2954,7 +3101,7 @@ fn memberFrom(
         out.* = member;
         // A union's platform object arm keeps it for the call.
         if (interface_mod.keptArgumentHandle(field.type, member) != @as(?*anyopaque, @ptrCast(field_v8))) try releaseOrKeepForCall(field.type, member, isolate, field_v8);
-    } else if (comptime memberIntegerConversion(T, field.name) != .modulo) {
+    } else if (comptime memberIntegerConversion(T, field.name) != .modulo and !elementsHaveChecks(field.type, memberChecks(T, field.name))) {
         // An [EnforceRange] or [Clamp] member: its branch of
         // ConvertToInt, on the number before it wraps.
         out.* = try fromV8ValueInteger(
@@ -2970,7 +3117,7 @@ fn memberFrom(
         // interface `interface_members` names.
         const member = fromV8ValueAs(
             field.type,
-            comptime structMemberInterface(T, Interface, field.name),
+            comptime memberElement(T, Interface, field),
             allocator,
             isolate,
             context,
@@ -3188,6 +3335,7 @@ fn convertValueAs(
             if (length < 0) return ConversionError.StringError;
             if (length == 0) return &[_]u8{};
 
+            @import("protocol_agents.zig").countReadPath(isolate, "argument_text_copies");
             const buffer = try allocator.alloc(u8, @intCast(length));
             const written = v8.v8_String_WriteUtf8(string, buffer.ptr, @intCast(length));
             if (written != length) {
@@ -5097,6 +5245,13 @@ fn newQuotaExceededError(isolate: *v8.Isolate, context: *v8.Context, message: []
     const Message = params[1].type.?;
     const Options = params[2].type.?;
     const instance = QuotaExceededError.call_constructor(realm, Message.passed(runtime.DOMString.initInterned(message)), Options.notPassed()) catch return null;
+    return newExceptionObject(isolate, context, instance);
+}
+
+/// `instance`, an exception just made in the realm of `context`, as its
+/// wrapper with the stack there is now: an OWNED Global. Null when it has none
+/// to give, and then the exception is gone.
+fn newExceptionObject(isolate: *v8.Isolate, context: *v8.Context, instance: *runtime.Instance) ?*v8.Value {
     v8.v8_Context_Enter(context);
     defer v8.v8_Context_Exit(context);
     // A wrap its cache could not record left the exception unwrapped: it is
@@ -5107,7 +5262,11 @@ fn newQuotaExceededError(isolate: *v8.Isolate, context: *v8.Context, message: []
         return null;
     };
     if (v8.v8_Value_IsUndefined(wrapper)) return null;
-    return v8.v8_Global_Clone(wrapper);
+    // Held before the stack is made, which allocates.
+    const exception = v8.v8_Global_Clone(wrapper);
+    // Blink: V8ThrowDOMException::CreateOrEmpty and AttachStackProperty.
+    interface_mod.captureDOMExceptionStack(@ptrCast(exception), isolate, context);
+    return exception;
 }
 
 /// WebIDL (whatwg/webidl#1421, 2024): a DOMException has an [[ErrorData]]
@@ -5166,10 +5325,21 @@ pub fn newDOMExceptionFromContext(
     name: []const u8,
     message: []const u8,
 ) ?*v8.Value {
-    if (@import("context_manager.zig").get(context) == null) return null;
+    const realm = @import("context_manager.zig").get(context) orelse return null;
     // The derived interface (WebIDL 2.8.3), not a DOMException named so.
     if (isQuotaExceededError(name)) {
         if (newQuotaExceededError(isolate, context, message)) |exception| return exception;
+    }
+    // Made as the binding's constructor makes one, but for the constructor: an
+    // object of the page's own realm needs no call into script's, whose two
+    // strings are made to be read again (GitHub #928). An isolated world's
+    // is made the way its scripts make theirs.
+    if (realm.world == protocol_engine.main_world) {
+        const DOMException = @import("interfaces").DOMException;
+        const params = zig017ParamsOf(@typeInfo(@TypeOf(DOMException.call_constructor)).@"fn");
+        const Text = params[1].type.?;
+        const instance = DOMException.call_constructor(realm, Text.passed(runtime.DOMString.initInterned(message)), Text.passed(runtime.DOMString.initInterned(name))) catch return null;
+        return newExceptionObject(isolate, context, instance);
     }
     const ctor = interface_mod.V8Interface(@import("interfaces").DOMException).materializeInterfaceObject(isolate, context, "DOMException") orelse return null;
     defer v8.v8_Function_Dispose(ctor);

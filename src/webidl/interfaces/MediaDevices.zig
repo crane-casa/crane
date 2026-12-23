@@ -287,6 +287,11 @@ pub const MediaDevices = struct {
         return try MediaDevicesImpl.call_getSupportedConstraints(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_ondevicechange = event_handlers.directSetter("ondevicechange", @hasDecl(MediaDevicesImpl, "set_ondevicechange"));
+    pub const direct_set_oncaptureaction = event_handlers.directSetter("oncaptureaction", @hasDecl(MediaDevicesImpl, "set_oncaptureaction"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_ondevicechange", "set_oncaptureaction" };
 

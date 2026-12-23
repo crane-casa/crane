@@ -530,6 +530,20 @@ pub const SpeechRecognition = struct {
         } },
     };
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onaudiostart = event_handlers.directSetter("onaudiostart", @hasDecl(SpeechRecognitionImpl, "set_onaudiostart"));
+    pub const direct_set_onsoundstart = event_handlers.directSetter("onsoundstart", @hasDecl(SpeechRecognitionImpl, "set_onsoundstart"));
+    pub const direct_set_onspeechstart = event_handlers.directSetter("onspeechstart", @hasDecl(SpeechRecognitionImpl, "set_onspeechstart"));
+    pub const direct_set_onspeechend = event_handlers.directSetter("onspeechend", @hasDecl(SpeechRecognitionImpl, "set_onspeechend"));
+    pub const direct_set_onsoundend = event_handlers.directSetter("onsoundend", @hasDecl(SpeechRecognitionImpl, "set_onsoundend"));
+    pub const direct_set_onaudioend = event_handlers.directSetter("onaudioend", @hasDecl(SpeechRecognitionImpl, "set_onaudioend"));
+    pub const direct_set_onresult = event_handlers.directSetter("onresult", @hasDecl(SpeechRecognitionImpl, "set_onresult"));
+    pub const direct_set_onnomatch = event_handlers.directSetter("onnomatch", @hasDecl(SpeechRecognitionImpl, "set_onnomatch"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(SpeechRecognitionImpl, "set_onerror"));
+    pub const direct_set_onstart = event_handlers.directSetter("onstart", @hasDecl(SpeechRecognitionImpl, "set_onstart"));
+    pub const direct_set_onend = event_handlers.directSetter("onend", @hasDecl(SpeechRecognitionImpl, "set_onend"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onaudiostart", "set_onsoundstart", "set_onspeechstart", "set_onspeechend", "set_onsoundend", "set_onaudioend", "set_onresult", "set_onnomatch", "set_onerror", "set_onstart", "set_onend" };
 

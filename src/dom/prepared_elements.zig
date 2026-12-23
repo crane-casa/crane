@@ -1,7 +1,8 @@
 //! An element made the way the document's last one of its tag was (GitHub #650, lane node650).
 //!
 //! DOM "create an element", for a name HTML defines, in an HTML document, with no options, gives the same element each
-//! time. The interface, the name record, the custom element state "uncustomized", where the registry is, the node
+//! time; so it does for a name of SVG's or MathML's with no prefix, in any document, for what `createElementNS` is asked (lane
+//! bind621, GitHub #926). The interface, the name record, the custom element state "uncustomized", where the registry is, the node
 //! document: each is the tag's or the document's. Every other word of a new element is what its type's construction
 //! writes. Crane looked each of them up again for every element - 1,543 instructions of `document.createElement('div')`,
 //! of which the element's storage took 126.
@@ -27,8 +28,9 @@
 //!
 //! WHEN it ends: with the document; when the document's custom element registry changes, which moves where a new element's
 //! registry is (`forget`); and with every other document's of its Browser when the event loop is idle or the system is
-//! short of memory (`forgetAll`; the storage at the first idle turn, `letGoOfStorage`). Nothing else a prepared State says can change while the document stands. A document has
-//! one for each name of HTML's it made an element of, at most.
+//! short of memory (`forgetAll`; the storage at the first idle turn, `letGoOfStorage`, or when nobody used it for several
+//! collections, runtime.DeadStorage.Busy.collectionOver). Nothing else a prepared State says can change while the
+//! document stands. A document has one for each name of the three namespaces it made an element of, at most.
 //!
 //! The browsers run the constructors: Blink's Document::CreateElementForBinding finds the tag's factory by the address of
 //! its AtomicString and calls MakeGarbageCollected<HTMLDivElement>, whose constructor chain is inlined (core/dom/
@@ -64,8 +66,10 @@ pub const PreparedElements = struct {
     /// The document's.
     realm: runtime.Context,
     /// By the tag's place among HTML's tag names (html_core.tag_name_intern.html_tag_names): null for one the document
-    /// made no element of, or whose elements are more than their State. Empty before the first (`learn`).
+    /// made no element of, or whose elements are more than their State. Empty before the first (`slotOf`).
     of_tag: []?*const Prepared = &.{},
+    /// The same by the place among SVG's names and then MathML's (`Place`).
+    others: []?*const Prepared = &.{},
     /// The storage of dead nodes, one for each interface the document prepared elements of, or made copies of
     /// (`storageForCopies`). OWNED.
     storage: ?*Storage = null,
@@ -101,8 +105,10 @@ pub const PreparedElements = struct {
         self.field.* = null;
         if (self.next) |next| next.previous = self.previous;
         if (self.previous) |previous| previous.next = self.next else self.bridge.prepared = self.next;
-        for (self.of_tag) |prepared| if (prepared) |one| one.destroy(self.allocator, one);
-        self.allocator.free(self.of_tag);
+        for ([_][]?*const Prepared{ self.of_tag, self.others }) |list| {
+            for (list) |prepared| if (prepared) |one| one.destroy(self.allocator, one);
+            self.allocator.free(list);
+        }
         while (self.storage) |storage| {
             self.storage = storage.next;
             storage.dead.letGo();
@@ -344,42 +350,103 @@ pub inline fn of(document: *const NodeBase) ?*const PreparedElements {
 
 /// The tag `name` is, or null when it is none of HTML's tag names, exactly as written.
 pub inline fn tagOf(name: *CallText) ?CallText.HtmlTag {
-    return @fromBackingInt(name.htmlTag(@import("html_core").tag_name_intern.htmlTagPlace) orelse return null);
+    return @fromBackingInt(name.tagOf(.html, names.htmlTagPlace) orelse return null);
 }
 
-/// What an element of the tag whose place is `tag` is copied from, or null when the document has made none of it, or its
+const names = @import("html_core").tag_name_intern;
+const namespaces = @import("infra").namespaces;
+
+/// The name of an element that a document prepares: its place in HTML's tag names, or behind them in SVG's, or behind those in
+/// MathML's.
+pub const Place = CallText.ElementPlace;
+const svg_starts: u16 = names.html_tag_names.len;
+const mathml_starts: u16 = svg_starts + names.svg_tag_names.len;
+const place_count = mathml_starts + names.mathml_tag_names.len;
+
+inline fn placeAmong(comptime namespace: CallText.Tabled, tag: u8) Place {
+    return @fromBackingInt(@as(u16, tag) + switch (namespace) {
+        .html => 0,
+        .svg => svg_starts,
+        .mathml => mathml_starts,
+    });
+}
+
+/// Which of the three namespaces `uri` is, or null.
+pub fn namespaceOf(uri: *const CallText) ?CallText.Tabled {
+    if (uri.is(namespaces.SVG_NAMESPACE)) return .svg;
+    if (uri.is(namespaces.HTML_NAMESPACE)) return .html;
+    return if (uri.is(namespaces.MATHML_NAMESPACE)) .mathml else null;
+}
+
+fn tableOf(comptime namespace: CallText.Tabled) fn ([]const u8) ?u8 {
+    return switch (namespace) {
+        .html => names.htmlTagPlace,
+        .svg => names.svgTagPlace,
+        .mathml => names.mathmlTagPlace,
+    };
+}
+
+/// The place of the element name `name` of `namespace`, exactly as written; null when it is none of the namespace's names: one with a prefix,
+/// one of script's own, one that is not valid.
+pub fn placeOf(namespace: CallText.Tabled, name: *CallText) ?Place {
+    return switch (namespace) {
+        inline else => |which| placeAmong(which, name.tagOf(which, tableOf(which)) orelse return null),
+    };
+}
+
+/// `placeOf` of a name that is no call's.
+pub fn placeIn(namespace: CallText.Tabled, name: []const u8) ?Place {
+    return switch (namespace) {
+        inline else => |which| placeAmong(which, tableOf(which)(name) orelse return null),
+    };
+}
+
+/// What an element of the name whose place is `place` is copied from, or null when the document has made none of it, or its
 /// elements are more than their State.
-pub inline fn forTag(elements: *const PreparedElements, tag: u8) ?*const Prepared {
-    return if (tag < elements.of_tag.len) elements.of_tag[tag] else null;
+pub inline fn forPlace(elements: *const PreparedElements, place: u16) ?*const Prepared {
+    if (place < elements.of_tag.len) return elements.of_tag[place];
+    // None of HTML's names before the first element of one.
+    if (place < svg_starts) return null;
+    const other = place - svg_starts;
+    return if (other < elements.others.len) elements.others[other] else null;
 }
 
-/// Another element of the tag whose place is `tag`, as "create an element" makes it in `document`, a live Document's node:
-/// the root of a detached tree, held by its creator's reference, in every figure. Null, with nothing done, when nothing is
+/// Where that is kept, its list made for its first; null without memory.
+fn slotOf(elements: *PreparedElements, place: Place) ?*?*const Prepared {
+    const at: usize = @backingInt(place);
+    const html = at < svg_starts;
+    const list = if (html) &elements.of_tag else &elements.others;
+    if (list.len == 0) {
+        const made = elements.allocator.alloc(?*const Prepared, if (html) svg_starts else place_count - svg_starts) catch return null;
+        @memset(made, null);
+        list.* = made;
+    }
+    return &list.*[if (html) at else at - svg_starts];
+}
+
+/// Another element of the name whose place is `place` (`Place`; a `HtmlTag` is one), as "create an element" makes it in `document`, a live
+/// Document's node: the root of a detached tree, held by its creator's reference, in every figure. Null, with nothing done, when nothing is
 /// prepared for it, and without memory: the steps themselves are the caller's then.
-pub inline fn make(document: *const NodeBase, tag: u8) ?*NodeBase {
+pub inline fn make(document: *const NodeBase, place: u16) ?*NodeBase {
     const elements = of(document) orelse return null;
-    const prepared = forTag(elements, tag) orelse return null;
+    const prepared = forPlace(elements, place) orelse return null;
     const node = (if (prepared.state_bytes == @sizeOf(MostStates)) another(MostStates, prepared, elements, document) else prepared.copy(prepared, elements, document)) orelse return null;
     instance_bridge.registerMade(elements.bridge, elements.scope, prepared.bytes);
     refcount.detachedNodeMade(elements.counts);
     return node;
 }
 
-/// "Create an element" just made `element`, an `Interface`, in `document` for the tag whose place is `tag` of `tags`, with
-/// no options, and nothing has touched it: the next one is made like it, if its State is all there is of it. Without
-/// memory, the one after.
-pub fn learn(document: *runtime.Instance, tag: u8, tags: usize, comptime Interface: type, element: *const runtime.Instance) void {
+/// "Create an element" just made `element`, an `Interface`, in `document` for the name whose place is `place`, with no options, and
+/// nothing has touched it: the next one is made like it, if its State is all there is of it. Without memory, the one after. (One of HTML's in
+/// a document that is not HTML is not learned: `createElement` asks here by the tag alone.)
+pub fn learn(document: *runtime.Instance, place: Place, comptime Interface: type, element: *const runtime.Instance) void {
     if (comptime !prepares(Interface)) return;
-    invariant.assert(element.vtable == &Interface.vtable and tag < tags, @src());
+    invariant.assert(element.vtable == &Interface.vtable and @backingInt(place) < place_count, @src());
     if (!allNull(element.state, comptime nullsOf(Interface.State, 0).?) or !plain_teardown.isAsMade(node_base.ofState(element.state))) return;
     const field = fieldOf(node_base.ofState(document.state));
     const elements = field.* orelse PreparedElements.create(document, field) orelse return;
-    if (elements.of_tag.len == 0) {
-        const of_tag = elements.allocator.alloc(?*const Prepared, tags) catch return;
-        @memset(of_tag, null);
-        elements.of_tag = of_tag;
-    }
-    if (elements.of_tag[tag] == null) elements.of_tag[tag] = Like(Interface).keep(elements, element);
+    const slot = slotOf(elements, place) orelse return;
+    if (slot.* == null) slot.* = Like(Interface).keep(elements, element);
 }
 
 /// `document`'s custom element registry is about to change: what it prepared is let go of.
@@ -394,29 +461,28 @@ pub fn forgetAll(scope: *runtime.BrowserScope) void {
     while (bridge.prepared) |elements| elements.destroy();
 }
 
-/// Another step of what `openStorage` began (runtime.lifetime.Step).
-pub fn openStorageAgain(scope: *runtime.BrowserScope) void {
+/// A safe point is about to free nodes of `scope`'s Browser that script held, those of `step`, and what hangs from them, up to
+/// `most` in all: every document that made nodes since the last one or keeps some storage (DeadStorage.Busy) gives the heap what
+/// it did not use, unless they are few beside it, and may be left some of theirs until `closeStorage`. When some of these went
+/// in a step before, what these leave joins what those left.
+pub fn openStorage(scope: *runtime.BrowserScope, step: *const runtime.lifetime.ReleaseStep, most: usize) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
-    bridge.busy_storages.openMore();
-}
-
-/// A safe point is about to free `dead` nodes of `scope`'s Browser that script held, and what hangs from them, up to `most` in
-/// all: every document that made nodes since the last one or keeps some storage (DeadStorage.Busy) gives the heap what it did
-/// not use, unless they are few beside it, and may be left some of theirs until `closeStorage`.
-pub fn openStorage(scope: *runtime.BrowserScope, dead: usize, most: usize) void {
-    const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
+    // Whose storage it is that the end of each collection is told of from here.
+    if (step.queue) |queue| queue.dead_nodes = &bridge.busy_storages;
+    if (step.goes_on) return bridge.busy_storages.openMore();
     if (comptime builtin.mode == .debug) {
         var at = bridge.busy_storages.first;
         while (at) |one| : (at = one.next_busy) bridge.storages_opened += 1;
     }
-    bridge.busy_storages.openFor(dead, most);
+    bridge.busy_storages.openFor(step.of, most);
 }
 
-/// `more`: there is more to free, at the next step, which the first document to use up what it was left asks for.
-pub fn closeStorage(scope: *runtime.BrowserScope, more: bool) void {
+/// `goes_on`: some of the dead that `openStorage` was told of go in a later step. `waits`: the first document to use up what this
+/// one left it asks for that step (runtime.lifetime.LetGo).
+pub fn closeStorage(scope: *runtime.BrowserScope, goes_on: bool, waits: bool) void {
     const bridge = scope.existingTable(.node_bases, instance_bridge.Bridge) orelse return;
-    bridge.busy_storages.close(more);
-    bridge.busy_storages.wakes = if (more) &scope.dom_memory else null;
+    if (goes_on) bridge.busy_storages.closeForNow() else bridge.busy_storages.close();
+    bridge.busy_storages.wakes = if (waits) &scope.dom_memory else null;
 }
 
 /// The document in whose storage the copies made in `document`, a live Document's node, are written: itself, but for the inert
@@ -497,7 +563,7 @@ fn audit(node: *const NodeBase, document: *const NodeBase) void {
     const place = node.element.registry_place;
     invariant.assert(place == custom_elements.RegistryPlace.of(registry, registry) or (registry == null and place == .node_document), @src());
     const name = @import("element_data.zig").ofNode(node).?.name;
-    invariant.assert(name.namespace == .html and custom_elements.lookup(registry, name.namespace_uri, name.local_name, null) == null, @src());
+    invariant.assert(name.is_static and custom_elements.lookup(registry, name.namespace_uri, name.local_name, null) == null, @src());
 }
 
-// Tests: tests/html/node650_prepared_elements_test.zig, tests/html/node650_direct_create_test.zig.
+// Tests: tests/html/node650_prepared_elements_test.zig, tests/html/node650_direct_create_test.zig, tests/html/bind621_named_elements_test.zig.

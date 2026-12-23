@@ -29,6 +29,7 @@ const runtime = @import("runtime");
 const engine = @import("engine");
 const interfaces = @import("interfaces");
 const Hook = @import("hook.zig").Hook;
+const EventTypeKey = @import("event_listener_list.zig").Key;
 
 /// An event handler IDL attribute's value (EventHandler, OnErrorEventHandler,
 /// OnBeforeUnloadEventHandler: nullable callback function types), as the
@@ -40,6 +41,8 @@ pub const HandlerValue = ?runtime.BorrowedCallbackFunction;
 pub const Implementation = struct {
     get: *const fn (*runtime.Instance, []const u8) HandlerValue,
     set: *const fn (*runtime.Instance, []const u8, HandlerValue) anyerror!void,
+    /// `set` for a direct member (`DirectSetter`), or error.AskGeneric with nothing done.
+    set_directly: ?*const fn (*runtime.Instance, EventTypeKey, HandlerValue) error{AskGeneric}!void = null,
     /// Make the handler for the event type an internal raw uncompiled
     /// handler, and activate it.
     set_raw: ?*const fn (*runtime.Instance, []const u8, RawSource) anyerror!void = null,
@@ -196,6 +199,27 @@ pub inline fn setValue(comptime Handler: type, this: *runtime.Instance, comptime
     try set(Handler, target, eventType(name), handler);
 }
 
+/// An event handler IDL attribute's setter as a direct member (codegen writer.zig writeHandlerSetters): `setValue`'s steps are the same
+/// for every attribute but for these two facts of its name, so the binding has one function for all of them (engines/v8
+/// direct_members.zig setHandler).
+pub const DirectSetter = struct {
+    event_type: EventTypeKey,
+    window_reflecting: bool,
+
+    /// `setValue` on `this`, or error.AskGeneric with nothing done: a body's handler that is its Window's is the generic setter's.
+    pub fn set(self: *const DirectSetter, this: *runtime.Instance, handler: HandlerValue) error{AskGeneric}!void {
+        if (self.window_reflecting and isBodyOrFrameset(this)) return error.AskGeneric;
+        const steps = implementation.get() orelse return error.AskGeneric;
+        const set_directly = steps.set_directly orelse return error.AskGeneric;
+        return set_directly(this, self.event_type, handler);
+    }
+};
+
+/// The `DirectSetter` of the attribute `name`; none where the impl has a setter of its `own`.
+pub fn directSetter(comptime name: []const u8, comptime own: bool) if (own) void else DirectSetter {
+    return if (own) {} else comptime .{ .event_type = .of(eventType(name)), .window_reflecting = isWindowReflecting(name) };
+}
+
 /// The event type from HTML 8.1.8.2's event handler table. The four legacy
 /// WebKit-prefixed attributes use lowercase names but mixed-case event types.
 fn eventType(comptime name: []const u8) []const u8 {
@@ -251,9 +275,7 @@ pub fn isWindowReflecting(name: []const u8) bool {
 pub fn determineTarget(this: *runtime.Instance, name: []const u8) ?*runtime.Instance {
     // Step 1: "If eventTarget is not a body element or a frameset element,
     // then return eventTarget."
-    const body_or_frameset = this.stateAs(interfaces.HTMLBodyElement.State) != null or
-        this.stateAs(interfaces.HTMLFrameSetElement.State) != null;
-    if (!body_or_frameset) return this;
+    if (!isBodyOrFrameset(this)) return this;
 
     // Step 2: "If name is not the name of an attribute member of the
     // WindowEventHandlers interface mixin and the Window-reflecting body
@@ -270,6 +292,10 @@ pub fn determineTarget(this: *runtime.Instance, name: []const u8) ?*runtime.Inst
 
     // Step 4: "Return eventTarget's node document's relevant global object."
     return window;
+}
+
+fn isBodyOrFrameset(this: *runtime.Instance) bool {
+    return this.stateAs(interfaces.HTMLBodyElement.State) != null or this.stateAs(interfaces.HTMLFrameSetElement.State) != null;
 }
 
 /// Borrow the handler: the map's own hold, or null.
@@ -342,6 +368,17 @@ test "legacy WebKit handler attributes use mixed-case event types" {
     try std.testing.expectEqualStrings("webkitTransitionEnd", eventType("onwebkittransitionend"));
 }
 
+test "a handler attribute's direct setter has its type's key, and is none where the impl sets it" {
+    const click = directSetter("onclick", false);
+    try std.testing.expectEqualStrings("click", click.event_type.bytes);
+    try std.testing.expectEqual(EventTypeKey.of("click").static_bits, click.event_type.static_bits);
+    try std.testing.expect(!click.window_reflecting);
+    const load = directSetter("onload", false);
+    try std.testing.expect(load.window_reflecting);
+    try std.testing.expectEqualStrings("webkitAnimationEnd", directSetter("onwebkitanimationend", false).event_type.bytes);
+    try std.testing.expect(@TypeOf(directSetter("onmessage", true)) == void);
+}
+
 test "without an installed implementation a handler reads null and cannot be set" {
     const override = implementation.overrideForTest(null);
     defer override.restore();
@@ -349,4 +386,5 @@ test "without an installed implementation a handler reads null and cannot be set
     var target: runtime.Instance = undefined;
     try std.testing.expect(get(HandlerValue, &target, "click") == null);
     try std.testing.expectError(error.NotSupported, set(HandlerValue, &target, "click", null));
+    try std.testing.expectError(error.AskGeneric, directSetter("onclick", false).set(&target, null));
 }

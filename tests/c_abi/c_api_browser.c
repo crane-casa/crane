@@ -348,7 +348,7 @@ CRANE_C_CASE(browser_js_memory_limit_crashes) {
     crane_tab_id tab = 0;
     CHECK_OK(crane_tab_create(b, NULL, false, &tab));
     /* A clean-up checkpoint that runs away. */
-    const char *runaway = "function step() { return Promise.resolve().then(step) } step(); 1";
+    const char *runaway = "function step() { const next = Promise.resolve().then(step); next.held = new Array(8192).fill(0); return next; } step(); 1";
     crane_evaluate_result_t result;
     memset(&result, 0, sizeof result);
     crane_tab_evaluate(b, tab, runaway, strlen(runaway), 0, &result);

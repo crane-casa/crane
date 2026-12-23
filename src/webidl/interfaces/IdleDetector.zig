@@ -258,6 +258,10 @@ pub const IdleDetector = struct {
         return try IdleDetectorImpl.call_static_requestPermission(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onchange = event_handlers.directSetter("onchange", @hasDecl(IdleDetectorImpl, "set_onchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onchange"};
 

@@ -19,6 +19,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const engine = @import("engine");
 const html_mod = @import("html");
@@ -103,8 +104,8 @@ fn expectOn(host: *BrowserHost, source: []const u8) !void {
 
 /// `source` on `host` until it answers true, for up to 5 s.
 fn waitOn(host: *BrowserHost, source: []const u8) !void {
-    var tries: usize = 0;
-    while (tries < 250) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(source)) {
         if (try truthy(host, source)) return;
         std.Io.sleep(testing.io, .fromMilliseconds(20), .awake) catch {};
     }
@@ -232,6 +233,7 @@ test "one task's localStorage writes reach the shared area when the task ends: a
 
 test "a Browser started during another's task, its copy loaded before that task ended, converges on the task's coalesced writes with no storage event" {
     var attempt: usize = 0;
+    // counted wait: a round is an attempt at an interleaving.
     while (attempt < 3) : (attempt += 1) {
         var mid = try MidTask.init("true");
         defer mid.deinit();
@@ -303,9 +305,9 @@ const Reader = struct {
     }
 
     fn steps(self: *Reader) !void {
-        var waited: usize = 0;
-        while (!self.ready(self.context)) : (waited += 1) {
-            if (waited == 2000) return error.WriterNeverHeld;
+        const waiting: give_up.Deadline = .default();
+        while (!self.ready(self.context)) {
+            if (!waiting.on("the writer to hold")) return error.WriterNeverHeld;
             std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
         }
         const reader = if (self.proxy) |proxy| try BrowserHost.start(testing.allocator, .{

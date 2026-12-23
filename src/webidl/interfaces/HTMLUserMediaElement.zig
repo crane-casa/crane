@@ -442,6 +442,12 @@ pub const HTMLUserMediaElement = struct {
         return try HTMLUserMediaElementImpl.call_setConstraints(instance, constraints);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onstream = event_handlers.directSetter("onstream", @hasDecl(HTMLUserMediaElementImpl, "set_onstream"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(HTMLUserMediaElementImpl, "set_onerror"));
+    pub const direct_set_oncancel = event_handlers.directSetter("oncancel", @hasDecl(HTMLUserMediaElementImpl, "set_oncancel"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onstream", "set_onerror", "set_oncancel" };
 

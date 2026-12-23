@@ -24,6 +24,7 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -140,8 +141,8 @@ const Fixture = struct {
     fn openPopup(self: *Fixture, comptime path: []const u8) !*html.BrowsingContext {
         const opened = try self.browser.evaluateScript("window.open('http://nav4.test" ++ path ++ "', '_blank', 'noopener')");
         opened.release();
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             if (self.popup()) |bc| {
                 if (try popupIs(bc, path)) return bc;
             }
@@ -170,8 +171,8 @@ const Fixture = struct {
         const realm = activeRealm(bc) orelse return error.NoRealm;
         const ran = try evaluateIn(realm, source);
         testing.allocator.free(ran);
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             try self.turn(10);
             if (try popupIs(bc, path)) {
                 // The commit's own tasks (pageshow and the like) run first.
@@ -184,9 +185,9 @@ const Fixture = struct {
 
     /// Turn the loop until the server has had `n` requests for `path`.
     fn awaitRequests(self: *Fixture, comptime path: []const u8, n: u32) !void {
-        var turns: usize = 0;
-        while (self.server.count(path) < n) : (turns += 1) {
-            if (turns >= 500) return error.TimedOut;
+        const waiting: give_up.Deadline = .default();
+        while (self.server.count(path) < n) {
+            if (!waiting.on(path)) return error.TimedOut;
             try self.turn(10);
         }
     }
@@ -194,8 +195,8 @@ const Fixture = struct {
     /// Turn the loop until `realm`'s `outcome` is no longer "pending": what
     /// it is then, owned by testing.allocator.
     fn awaitOutcome(self: *Fixture, realm: runtime.Context) ![]u8 {
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("outcome")) {
             const outcome = try evaluateIn(realm, "outcome");
             if (!std.mem.eql(u8, outcome, "pending")) return outcome;
             testing.allocator.free(outcome);
@@ -312,8 +313,8 @@ test "a navigation's start cancels the page's fetch, which rejects with a TypeEr
 
     fixture.server.release("/held.txt");
     fixture.server.release("/held-nav.html");
-    var turns: usize = 0;
-    while (turns < 500) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("/held-nav.html")) {
         if (try popupIs(bc, "/held-nav.html")) break;
         try fixture.turn(10);
     }

@@ -12,6 +12,7 @@
 //! started the second fetch. Each Browser allocates from a leak-checking
 //! DebugAllocator of its own.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("hc1_http_server.zig");
 
@@ -25,7 +26,8 @@ fn evaluate(browser: *Browser, source: []const u8) ![]u8 {
 }
 
 fn waitForAnswer(browser: *Browser) ![]u8 {
-    for (0..3000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("globalThis.answer")) {
         const answer = try evaluate(browser, "globalThis.answer");
         if (!std.mem.eql(u8, answer, "pending")) return answer;
         browser.allocator.free(answer);
@@ -99,7 +101,8 @@ test "net10 validator wait Browser: with no validator the second fetch still goe
     defer browser.deinit();
     try expectInPage(browser, "const a = await fetch('/bare'); globalThis.a = a.text();" ++
         "globalThis.b = fetch('/bare').then(r => r.text());" ++ settle_turns ++ "return 'started';", "started");
-    for (0..500) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("a second request for /bare")) {
         if (server.count("/bare") >= 2) break;
         _ = try browser.runEventLoopBlocking(10);
     }

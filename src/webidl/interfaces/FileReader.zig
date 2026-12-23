@@ -382,6 +382,15 @@ pub const FileReader = struct {
         return try FileReaderImpl.call_readAsText(instance, blob, encoding);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onloadstart = event_handlers.directSetter("onloadstart", @hasDecl(FileReaderImpl, "set_onloadstart"));
+    pub const direct_set_onprogress = event_handlers.directSetter("onprogress", @hasDecl(FileReaderImpl, "set_onprogress"));
+    pub const direct_set_onload = event_handlers.directSetter("onload", @hasDecl(FileReaderImpl, "set_onload"));
+    pub const direct_set_onabort = event_handlers.directSetter("onabort", @hasDecl(FileReaderImpl, "set_onabort"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(FileReaderImpl, "set_onerror"));
+    pub const direct_set_onloadend = event_handlers.directSetter("onloadend", @hasDecl(FileReaderImpl, "set_onloadend"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onloadstart", "set_onprogress", "set_onload", "set_onabort", "set_onerror", "set_onloadend" };
 

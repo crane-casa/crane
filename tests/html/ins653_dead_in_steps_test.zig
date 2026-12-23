@@ -1,5 +1,5 @@
 //! ins653 (GitHub #758): what a collection finds dead goes in steps while script goes on, as the page makes its next nodes
-//! (dom.refcount_teardown.releaseDead, runtime.lifetime.Step), and all of it at the next turn of the event loop.
+//! (dom.refcount_teardown.releaseDead, runtime.lifetime.LetGo.waits), and all of it at the next turn of the event loop.
 //!
 //! All of it went at the first return to script, or was weighed and queued: tens of megabytes read from main memory to be
 //! freed, and written again when the cache had forgotten them. What this file pins:

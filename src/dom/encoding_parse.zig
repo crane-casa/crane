@@ -33,7 +33,7 @@ pub fn encodingParseAndSerializeWithAllocator(allocator: std.mem.Allocator, node
     // document state to read it from).
     const base = try parsedBaseUrl(document);
     // Steps 1-2 and 5.
-    return api_parser.encodingParseAndSerializeAgainstRecord(allocator, input, base, documentEncoding(node));
+    return api_parser.encodingParseAndSerializeAgainstRecord(allocator, input, base, documentEncoding(document));
 }
 
 /// HTML "encoding-parse a URL" given `input`, relative to `node`'s node
@@ -54,7 +54,7 @@ pub fn encodingParse(allocator: std.mem.Allocator, node: *runtime.Instance, inpu
         @import("infra").string.replaceLoneSurrogatesWtf8(scalar.?);
     }
     // Steps 1-2 and 5: the document's character encoding, and the parse.
-    return api_parser.parseURLWithEncoding(allocator, scalar orelse input, base, documentEncoding(node)) catch |err| switch (err) {
+    return api_parser.parseURLWithEncoding(allocator, scalar orelse input, base, documentEncoding(document)) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return null,
     };
@@ -84,6 +84,34 @@ fn parsedBaseUrl(document: *runtime.Instance) error{OutOfMemory}!?*const api_par
     return if (parsed.record) |*record| record else null;
 }
 
+/// `input` parsed against `base`, a serialized URL (empty: none), and
+/// serialized: a url() of a style, whose base is its sheet's or its document's
+/// base URL and in which no document's encoding has a say (CSS Values 4 4.5.1).
+/// The base URL of the document of `of`, which nearly every style's base is, is
+/// kept parsed. Native from end to end: a URL object was made for each url() of
+/// a sheet, and its base parsed (GitHub #918). OWNED by `allocator`; null for
+/// failure.
+pub fn parseAndSerializeAgainst(allocator: std.mem.Allocator, of: *runtime.Instance, input: []const u8, base: []const u8) error{OutOfMemory}!?[]const u8 {
+    var parsed: ?api_parser.URLRecord = null;
+    defer if (parsed) |*record| record.deinit();
+    const against: ?*const api_parser.URLRecord = against: {
+        // An embedded image is absolute, and often long: it asks for no base.
+        if (base.len == 0 or std.ascii.startsWithIgnoreCase(input, "data:")) break :against null;
+        if (nodeDocumentOf(of)) |document| if (document_internals.documentBaseURL(document)) |kept| {
+            if (std.mem.eql(u8, kept, base)) break :against try parsedBaseUrl(document);
+        };
+        parsed = try api_parser.parseBase(allocator, base);
+        break :against if (parsed) |*record| record else null;
+    };
+    return api_parser.encodingParseAndSerializeAgainstRecord(allocator, input, against, sniffing.utf_8);
+}
+
+/// The document of `object` when that is a node (a Document its own), null for any other object.
+pub fn nodeDocumentOf(object: *runtime.Instance) ?*runtime.Instance {
+    const node = @import("instance_bridge.zig").getNodeBase(object) orelse return null;
+    return if (node.node_type == @TypeOf(node.*).DOCUMENT_NODE) object else node.documentInstance();
+}
+
 /// `node`'s node document, or `node` when it is a Document.
 fn nodeDocument(node: *runtime.Instance) *runtime.Instance {
     return (interfaces.Node.get_ownerDocument(node) catch null) orelse node;
@@ -95,7 +123,7 @@ fn nodeDocument(node: *runtime.Instance) *runtime.Instance {
 /// predicted base URL (HTML 13.2.8: a base element it met acts on its later
 /// speculative fetches). OWNED by `allocator`; null for failure.
 pub fn encodingParseAndSerializeAgainst(allocator: std.mem.Allocator, node: *runtime.Instance, input: []const u8, base: ?[]const u8) error{OutOfMemory}!?[]const u8 {
-    return api_parser.encodingParseAndSerialize(allocator, input, base, documentEncoding(node));
+    return api_parser.encodingParseAndSerialize(allocator, input, base, documentEncoding(nodeDocument(node)));
 }
 
 /// "Encoding-parse-and-serialize a URL" given `input`, relative to a worker's
@@ -111,9 +139,13 @@ pub fn encodingParseAndSerializeUtf8(allocator: std.mem.Allocator, input: []cons
 
 /// Steps 1-2: the character encoding of `node`'s node document, UTF-8 when
 /// its name is not an encoding's.
-fn documentEncoding(node: *runtime.Instance) sniffing.Encoding {
-    const document = nodeDocument(node);
-    var name = interfaces.Document.get_characterSet(document) catch return sniffing.utf_8;
-    defer name.deinit(document.ctx.allocator);
-    return sniffing.lookup(name.asSlice()) orelse sniffing.utf_8;
+fn documentEncoding(document: *runtime.Instance) sniffing.Encoding {
+    // BORROWED from the document, and read before anything can run that
+    // changes it. It was the characterSet getter's copy, 724 of the 4,600
+    // instructions of a read of `script.src` (lane bind621, GitHub #829).
+    const name = document_internals.getEncoding(document) orelse return sniffing.utf_8;
+    // As nearly every document's is, and as its name is written
+    // (sniffing.canonicalName).
+    if (std.mem.eql(u8, name, "UTF-8")) return sniffing.utf_8;
+    return sniffing.lookup(name) orelse sniffing.utf_8;
 }

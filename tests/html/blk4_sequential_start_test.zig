@@ -10,6 +10,7 @@
 //!   focusable element, not the one after the element focused before the
 //!   navigation (navigation-api/focus-reset/basic.html, which Chrome passes).
 const std = @import("std");
+const give_up = @import("give_up");
 const html = @import("html");
 const helpers = @import("edges_node_holders_helpers.zig");
 
@@ -64,10 +65,8 @@ fn tabAfterAFocusReset() !void {
         \\first.focus();
         \\navigation.navigate('#reset').finished.then(() => { done = true; }, () => { done = true; });
     );
-    // Bounded by turns, not by the clock: each turn returns once nothing is
-    // pending.
-    var turns: usize = 0;
-    while (turns < 50) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the navigation to finish")) {
         const finished = try page.evaluate("String(done)");
         defer std.testing.allocator.free(finished);
         if (std.mem.eql(u8, finished, "true")) break;

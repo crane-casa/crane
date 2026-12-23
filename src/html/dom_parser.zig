@@ -329,66 +329,6 @@ fn siteError(err: anyerror) ParseError {
     };
 }
 
-/// Type-safe script loader for external script loading.
-///
-/// This generic provides compile-time type safety for script loader implementations.
-/// Use `makeTypedLoader` to create a typed wrapper function that can be used with
-/// the legacy ScriptLoader interface while maintaining type safety in implementation.
-///
-/// ## Example Usage
-///
-/// ```zig
-/// const BrowserContext = struct {
-///     allocator: std.mem.Allocator,
-///     // ...
-/// };
-///
-/// // Type-safe loader implementation - no anyopaque casts needed!
-/// fn loadScript(ctx: *BrowserContext, url: []const u8) ?[]const u8 {
-///     if (std.mem.endsWith(u8, url, "special.js")) {
-///         return ctx.allocator.dupe(u8, "// special") catch null;
-///     }
-///     return null;
-/// }
-///
-/// // Create legacy-compatible wrapper
-/// const typedLoader = TypedScriptLoader(BrowserContext).makeTypedLoader(loadScript);
-///
-/// // Use with ScriptLoader interface
-/// const loader = ScriptLoader{
-///     .context = &my_context,
-///     .loadScript = typedLoader,
-///     .retain = &retainContext,
-///     .release = &releaseContext,
-/// };
-/// ```
-pub fn TypedScriptLoader(comptime Context: type) type {
-    return struct {
-        /// Create a legacy-compatible wrapper function from a typed callback.
-        ///
-        /// The returned function pointer can be used with ScriptLoader.loadScript
-        /// while the actual implementation receives a properly typed context.
-        pub fn makeTypedLoader(
-            comptime typedFn: *const fn (*Context, []const u8) ?[]const u8,
-        ) *const fn (?*anyopaque, []const u8) ?[]const u8 {
-            return struct {
-                fn wrapper(ctx: ?*anyopaque, url: []const u8) ?[]const u8 {
-                    const typed: *Context = @ptrCast(@alignCast(ctx orelse return null));
-                    return typedFn(typed, url);
-                }
-            }.wrapper;
-        }
-    };
-}
-
-/// Script loader interface for external script loading
-/// Used during HTML parsing to load external scripts synchronously
-///
-/// For type-safe loading, prefer TypedScriptLoader(Context) which provides
-/// compile-time type checking. This legacy interface is kept for compatibility
-/// and for cases where the context type cannot be known at compile time.
-pub const ScriptLoader = html_mod.scripted_parser.ScriptLoader;
-
 /// Options for HTML parsing with scripting support
 pub const ScriptingParseOptions = struct {
     /// Set when parser callbacks cancel the parse. The caller must skip
@@ -398,8 +338,6 @@ pub const ScriptingParseOptions = struct {
     scripting_enabled: bool = true,
     /// Base URL for resolving relative URLs
     base_url: []const u8 = "",
-    /// Script loader for external scripts (null = no external script loading)
-    script_loader: ?ScriptLoader = null,
     /// The document to parse into, which navigation made for this load and
     /// already made its window's (HTML "create and initialize a Document
     /// object" steps 9-10) - so the page's scripts, run by this parser, see
@@ -419,8 +357,7 @@ pub const ScriptingParseOptions = struct {
 /// document with scripting uses, with the input stream document.write()
 /// inserts into. This adds what is the top-level page's own: the document
 /// navigation made for the load (registered in V8 before parsing, so the
-/// page's scripts see it), the embedder's script loader for external scripts,
-/// and "the end" when the parser has stopped.
+/// page's scripts see it), and "the end" when the parser has stopped.
 ///
 /// @param allocator Memory allocator for DOM nodes
 /// @param ctx Runtime context for DOM instances
@@ -443,7 +380,6 @@ pub fn parseHTMLWithScripting(
         .scripting_enabled = options.scripting_enabled,
         .parser_canceled = &parser_canceled,
         .document = options.document,
-        .script_loader = options.script_loader,
         .base_url = options.base_url,
         .byte_stream = options.byte_stream,
     }) catch |err| return switch (err) {

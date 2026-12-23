@@ -4239,6 +4239,20 @@ pub inline fn createPromise(realm: Context) Error!PromiseCapability {
     return impl.createPromise(realm);
 }
 
+/// The host has the answer to `capability`'s promise on its way: a task that
+/// settles it is queued (runtime.global_tasks.queueAnswer), or a thread works
+/// that will queue one. It counts when the realm's navigable is destroyed
+/// (`detachWindowRealm`), which leaves no strong handle into the realm: a
+/// promise that somebody waits for - it has a reaction - stays strong until
+/// its capability is released, so that the answer finds it whatever the
+/// collector did meanwhile. One that nobody waits for keeps nothing. A promise
+/// of which this is not said may never settle, as a navigation API method's
+/// does not on a document that a navigation left, and keeps no realm
+/// (GitHub #156). JavaScriptCore and QuickJS: nothing.
+pub inline fn promiseAnswerComes(capability: *PromiseCapability) void {
+    impl.promiseAnswerComes(capability);
+}
+
 /// WebIDL "resolve" with `value` (BORROWED; a platform object resolves with
 /// its wrapper in the promise's realm).
 pub inline fn resolvePromise(capability: *PromiseCapability, value: JSValue) Error!void {
@@ -4997,6 +5011,22 @@ pub inline fn endNativeFrame(agent: *Agent, mark: usize) void {
 pub fn enterNativeFrame(agent: ?*Agent) NativeFrame {
     const a = agent orelse return .{ .agent = null };
     return .{ .agent = a, .mark = beginNativeFrame(a) };
+}
+
+/// Keep `instance`'s wrapper in its relevant realm, made now if script has not
+/// seen the object, for the native algorithm under way - as handing the object
+/// to script would (`enterNativeFrame`), and as long: until the binding call
+/// that runs the algorithm returns, or the host's native frame leaves. For an
+/// algorithm that hands one object to script again and again, so that it can
+/// say of each call that the wrapper is kept (CallbackInterface.this_rooted,
+/// arguments_rooted): DOM dispatch's event, when the browser made it, and a
+/// target that is no node. A second keep of the same object in one algorithm
+/// adds nothing. False, with nothing kept that was not, outside any frame, for
+/// an object that cannot be wrapped, and where an isolated world may be handed
+/// the object: the caller says nothing then, and each call keeps what it hands
+/// over. An engine whose wrappers a frame need not keep says false.
+pub inline fn keepInNativeFrame(instance: *Instance) bool {
+    return impl.keepInNativeFrame(instance);
 }
 
 /// Which of its children an owner keeps through `traceChild`: the member that

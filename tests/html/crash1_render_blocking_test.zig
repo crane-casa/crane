@@ -25,14 +25,15 @@
 //! No newer spec is involved: golden rule 2, the browsers; Crane takes
 //! Gecko's condition, which keeps the spec's rule while the document loads.
 const std = @import("std");
+const give_up = @import("give_up");
 const helpers = @import("edges_node_holders_helpers.zig");
 
 /// Pump the page's loop until `condition` evaluates to "true": at most
 /// `turns` loop turns of at most 5 ms each. A false condition at the end
 /// fails the test.
-fn pumpUntil(page: helpers.Page, condition: []const u8, turns: usize) !void {
-    var turn: usize = 0;
-    while (turn < turns) : (turn += 1) {
+fn pumpUntil(page: helpers.Page, condition: []const u8) !void {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         _ = try page.browser.runEventLoopBlocking(5);
         const value = try page.evaluate(condition);
         defer std.testing.allocator.free(value);
@@ -54,7 +55,7 @@ fn framesRunAfter(comptime mutation: []const u8) fn () anyerror!void {
             try page.run("globalThis.frames = 0;" ++ mutation ++
                 "requestAnimationFrame(() => { frames++; requestAnimationFrame(() => { frames++; }); });");
             // 400 turns: about 2 s, far below the 30 s timeout.
-            try pumpUntil(page, "frames === 2", 400);
+            try pumpUntil(page, "frames === 2");
         }
     }.run;
 }
@@ -93,7 +94,7 @@ test "no animation frame runs while a body-less document is loading (document.op
             try std.testing.expectEqualStrings("0", loading_frames);
             // The body arrives: no longer render-blocked.
             try page.run("document.write('<body>'); document.close();");
-            try pumpUntil(page, "seen.length >= 1", 400);
+            try pumpUntil(page, "seen.length >= 1");
             const after = try page.evaluate("seen.filter(s => s === 'loading true').length");
             defer std.testing.allocator.free(after);
             try std.testing.expectEqualStrings("0", after);

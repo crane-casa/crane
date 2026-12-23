@@ -199,7 +199,8 @@ pub extern fn v8_Context_KeepEndedOrigin(context: *Context, origin: ?[*]const u8
 /// that realm's own global (currentGlobal) - apart, as a Window member's context is its realm's own and another call's is
 /// often a function's; and one member's that made an element of a tag's name, all its frame says: its receiver, its context
 /// and the name, with the node the receiver is the wrapper of, that node's realm's open table and the tag
-/// (direct_members.Made). Objects by their compressed addresses, 0 for none. The isolate's; emptied as each collection begins,
+/// (direct_members.Made); and beside those what the last namespace and name came to (`Named`). Objects by their compressed addresses, 0
+/// for none; an argument, which may be a small integer, `no_object` for none. The isolate's; emptied as each collection begins,
 /// a young one too, and when a context of the isolate is given its realm, is detached from its global or takes over
 /// another's. Null for an isolate createAgent did not make.
 pub const LastCall = extern struct {
@@ -209,11 +210,24 @@ pub const LastCall = extern struct {
     global_entry: ?*anyopaque = null,
     global_context: u32 = 0,
     made: Made = .{},
+    named: Named = .{},
+
+    /// What no argument's word is: a heap object's address has more bits than this one, and a small integer's word has not this one.
+    pub const no_object: u32 = 1;
+
+    /// The two Strings a member that makes an element of a namespace and a name was given last, and the place of that name
+    /// (dom.CallText.ElementPlace).
+    pub const Named = extern struct {
+        space: u32 = no_object,
+        name: u32 = no_object,
+        place: u32 = 0,
+        unused: u32 = 0,
+    };
 
     pub const Made = extern struct {
         receiver: u32 = 0,
         context: u32 = 0,
-        name: u32 = 0,
+        name: u32 = no_object,
         tag: u32 = 0,
         /// BORROWED, both: `receiver` is 0 from before either goes (node_wrappers.nodeDestroyed, plain_node_wrap.Table.leave).
         node: ?*const anyopaque = null,
@@ -222,7 +236,7 @@ pub const LastCall = extern struct {
 
     comptime {
         // v8_wrapper.cpp says the same of its side.
-        if (@sizeOf(LastCall) != 64 or @offsetOf(LastCall, "made") != 32) @compileError("ffi.LastCall is not laid out as v8_wrapper.cpp's");
+        if (@sizeOf(LastCall) != 80 or @offsetOf(LastCall, "made") != 32 or @offsetOf(LastCall, "named") != 64) @compileError("ffi.LastCall is not laid out as v8_wrapper.cpp's");
     }
 };
 pub extern fn v8_Isolate_LastCall(isolate: *Isolate) ?*LastCall;
@@ -420,6 +434,13 @@ pub const FunctionCallbackInfo = opaque {
     /// Argument `index`, read with no handle (`ArgumentRead`): a String's
     /// WTF-8 into `buffer` when it fits.
     pub extern fn v8_FunctionCallbackInfo_ReadArgument(self: *const FunctionCallbackInfo, index: c_int, out: *ArgumentRead, buffer: [*]u8, capacity: c_int) void;
+
+    /// Argument `index`, which is no String, converted to one by ToString,
+    /// which may run script, and read as `ReadArgument` reads a String. Null
+    /// where it fit `buffer`; else the String, OWNED by the caller
+    /// (v8_String_Dispose), whose length `out` says. Null with `out.kind`
+    /// `.missing` where ToString threw: the exception is pending.
+    pub extern fn v8_FunctionCallbackInfo_ReadArgumentToString(self: *const FunctionCallbackInfo, index: c_int, out: *ArgumentRead, buffer: [*]u8, capacity: c_int) ?*String;
 
     /// Argument `index`'s length in code units when it is a String, else -1.
     pub extern fn v8_FunctionCallbackInfo_ArgumentStringLength(self: *const FunctionCallbackInfo, index: c_int) c_int;
@@ -986,7 +1007,7 @@ pub const IndexedPropertyIterableToListCallback = *const fn (info: *const Proper
 
 /// The return value is an Array of the call's realm with the `length` items of the holder; of as many as its `length` says for
 /// `length` -1. `wrappers` names where the wrappers of items from an index on are, at most `room` of them, and stops before one it
-/// has none for: that item is read as script reads it. It makes nothing.
+/// has none for: that item is read as script reads it. It may make the first one's, and names that one alone then.
 pub extern fn v8_PropertyCallbackInfo_ReturnList(
     info: *const PropertyCallbackInfo,
     length: i64,
@@ -1839,11 +1860,14 @@ pub const ValueDeserializer = opaque {};
 /// (its wrapper, BORROWED), its deserializer delegate calls `read` where one
 /// was written. `write` returns false, and `read` null, with an exception
 /// pending. `read` returns the new object's wrapper as a Global the caller
-/// disposes. `data` is handed back to both.
+/// disposes. `refuse` throws the "DataCloneError" DOMException for a value that
+/// V8 itself cannot clone, `length` bytes of UTF-8 its message (BORROWED).
+/// `data` is handed back to all three.
 pub const HostObjectSteps = extern struct {
     write: *const fn (data: ?*anyopaque, object: *Value, serializer: *ValueSerializer) callconv(.c) bool,
     read: *const fn (data: ?*anyopaque, deserializer: *ValueDeserializer) callconv(.c) ?*Value,
     data: ?*anyopaque,
+    refuse: *const fn (data: ?*anyopaque, message: [*]const u8, length: usize) callconv(.c) void,
 };
 
 // The primitives HostObjectSteps write and read a record with - only inside
@@ -1862,9 +1886,6 @@ pub extern fn v8_ValueDeserializer_ReadUint64(deserializer: *ValueDeserializer, 
 pub extern fn v8_ValueDeserializer_ReadDouble(deserializer: *ValueDeserializer, value: *f64) bool;
 pub extern fn v8_ValueDeserializer_ReadRawBytes(deserializer: *ValueDeserializer, length: usize, data: *?*const anyopaque) bool;
 pub extern fn v8_ValueDeserializer_ReadValue(deserializer: *ValueDeserializer) ?*Value;
-/// Throw a "DataCloneError" DOMException with `message` in the current
-/// context. Serialization only: it runs the DOMException constructor.
-pub extern fn v8_ThrowDataCloneError(message: [*]const u8, length: usize) void;
 /// Abort a deserialization with `message`, running no script (V8
 /// deserializes inside a DisallowJavascriptExecutionScope); the caller of the
 /// deserialization reports the failure.
@@ -1983,6 +2004,10 @@ pub extern fn v8_FunctionCallbackInfo_ArgumentBytes(info: *const FunctionCallbac
 pub extern fn v8_FunctionCallbackInfo_ArgumentCharacters(info: *const FunctionCallbackInfo, index: c_int, length: *usize) ?[*]const u8;
 pub extern fn v8_FunctionCallbackInfo_SetReturnUint8Array(info: *const FunctionCallbackInfo, bytes: [*]const u8, length: usize) bool;
 pub extern fn v8_FunctionCallbackInfo_SetReturnList(info: *const FunctionCallbackInfo, items: [*]const ListItem, count: usize) bool;
+/// A new Array of `count` objects as the call's result, of the function's realm: `wrap(data, i)` gives the wrapper of each in turn,
+/// BORROWED until the next is asked for. False, with nothing set, where one is null: the wrappers it was given are kept for the rest of
+/// the callback, by handles of the callback's own scope.
+pub extern fn v8_FunctionCallbackInfo_SetReturnObjects(info: *const FunctionCallbackInfo, count: i32, wrap: *const fn (data: ?*anyopaque, index: i32) callconv(.c) ?*Value, data: ?*anyopaque) bool;
 
 /// Create an array [] in a specific context (for cross-realm support).
 /// The array's prototype will be the target context's Array.prototype.
@@ -3271,6 +3296,10 @@ pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, contex
 /// interface it wraps an object of (tests). 0 for an isolate the adapter did
 /// not make.
 pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
+/// The Uint8Arrays of a few bytes that the binding made on V8's own heap in
+/// `isolate` (v8_FunctionCallbackInfo_SetReturnUint8Array), in the builds that
+/// test alone.
+pub extern fn v8_Debug_ArraysOnHeap(isolate: ?*Isolate) u64;
 
 pub extern fn v8_FunctionTemplate_Inherit(tpl: *FunctionTemplate, parent: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetPrototypeProviderTemplate(self: *FunctionTemplate, provider: *FunctionTemplate) void;

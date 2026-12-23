@@ -21,6 +21,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const http = @import("module1_http_server.zig");
 
@@ -77,20 +78,18 @@ test "removing a frame ends the navigation in flight in the frame inside it: not
     // network thread); its container's container goes, and only then does
     // the server answer.
     try page.runScript("inner.src = '/held-late.html';");
-    var turns: usize = 0;
-    while (turns < 100 and server.count("/held-late.html") == 0) : (turns += 1) _ = try browser.runEventLoopBlocking(10);
+    const waiting: give_up.Deadline = .default();
+    while (server.count("/held-late.html") == 0 and waiting.on("a request for /held-late.html")) _ = try browser.runEventLoopBlocking(10);
     try testing.expectEqual(@as(u32, 1), server.count("/held-late.html"));
     try page.runScript("outer.remove();");
     // The removed frame's realm-end task runs.
-    turns = 0;
-    while (turns < 10) : (turns += 1) _ = try browser.runEventLoopBlocking(10);
+    for (0..10) |_| _ = try browser.runEventLoopBlocking(10);
     server.release("/held-late.html");
     // Time for the response to arrive and, before the fix, to commit: the
     // committed document's service worker client is what testing.allocator
     // reports when the Browser ends (5 blocks: the client, its origin,
     // storage key and creation URL, and the task sink it retains).
-    turns = 0;
-    while (turns < 40) : (turns += 1) _ = try browser.runEventLoopBlocking(10);
+    for (0..40) |_| _ = try browser.runEventLoopBlocking(10);
 }
 
 test "a frame removed in the same task that set its inner frame's src: nothing is left behind, whether or not the request was sent" {

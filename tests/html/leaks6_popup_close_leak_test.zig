@@ -19,6 +19,7 @@
 //! runs several times, since the leak was intermittent. The two-thread
 //! variant runs two Browsers that open and close popups at once.
 const std = @import("std");
+const give_up = @import("give_up");
 const Browser = @import("browser").Browser;
 const http = @import("hc1_http_server.zig");
 
@@ -138,7 +139,8 @@ fn runInPage(browser: *Browser, body: []const u8) ![]u8 {
     defer browser.allocator.free(launch);
     const started = try evaluate(browser, launch);
     browser.allocator.free(started);
-    for (0..2000) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("globalThis.answer")) {
         const answer = try evaluate(browser, "globalThis.answer");
         if (!std.mem.eql(u8, answer, "pending")) return answer;
         browser.allocator.free(answer);

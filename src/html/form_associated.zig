@@ -343,15 +343,25 @@ fn isInclusiveDescendant(node: *Instance, ancestor: *Instance) bool {
 /// descendant of a fieldset element whose disabled attribute is specified,
 /// and is not a descendant of that fieldset element's first legend element
 /// child, if any."
+///
+/// Every click() of a control asks it, twice for a button, and :disabled of
+/// each control it meets: an ancestor is asked for its kind alone, and only a
+/// fieldset for its attribute.
 pub fn isDisabled(field: *Instance) bool {
-    if (hasAttribute(field, "disabled")) return true;
-    var ancestor = parentOf(field);
-    while (ancestor) |a| : (ancestor = parentOf(a)) {
-        if (!isElementNamed(a, "fieldset") or !hasAttribute(a, "disabled")) continue;
-        const legend = firstLegendChild(a) orelse return true;
+    if (hasDisabledAttribute(field)) return true;
+    var ancestor = nodeOf(field).parent_node;
+    while (ancestor) |a| : (ancestor = a.parent_node) {
+        const fieldset = a.instance();
+        if (fieldset.vtable != &interfaces.HTMLFieldSetElement.vtable or !hasDisabledAttribute(fieldset)) continue;
+        const legend = firstLegendChild(fieldset) orelse return true;
         if (!isInclusiveDescendant(field, legend)) return true;
     }
     return false;
+}
+
+inline fn hasDisabledAttribute(element: *Instance) bool {
+    const data = @import("dom").element_data.of(element) orelse return false;
+    return data.indexOfLocal("disabled") != null;
 }
 
 // ============================================================================
@@ -1015,15 +1025,7 @@ fn queueControlEvent(element: *Instance, pending: PendingSelectTasks, comptime e
 /// DOM "fire an event" named `event_type` at `target`: a trusted Event with
 /// `init`, made in the target's realm.
 pub fn fireSimpleEvent(target: *Instance, comptime event_type: []const u8, init: dictionaries.EventInit) !void {
-    const event = try interfaces.Event.call_constructor(
-        target.ctx,
-        runtime.DOMString.initInterned(event_type),
-        webidl.Opt(dictionaries.EventInit).passed(init),
-    );
-    // A listener can keep the event; only one nothing wrapped is freed here.
-    const generation = runtime.SlabAllocator.generationOf(event);
-    defer event.releaseIfUnwrapped(generation);
-    _ = try @import("dom").fire_event.dispatchTrusted(target, event);
+    _ = try @import("dom").fire_event.fire(target, event_type, init);
 }
 
 // ============================================================================

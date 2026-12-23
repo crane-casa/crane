@@ -8,6 +8,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const Harness = @import("mcp1_harness.zig").Harness;
 
 fn expectResult(text: []const u8, json: []const u8) !void {
@@ -78,8 +79,8 @@ test "a dialog left open: shown with the pages, refused by evaluate_script, hand
     r = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { window.later = () => alert('later'); }\"}");
     try testing.expect(!r.is_error);
     try h.evaluateBetweenCalls("setTimeout(later)");
-    var tries: u32 = 0;
-    while (tries < 100) : (tries += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("an open dialog")) {
         try h.settle(50);
         r = try h.tool("list_pages", "{}");
         if (std.mem.startsWith(u8, r.text, "# Open dialog")) break;

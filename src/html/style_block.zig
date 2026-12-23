@@ -179,7 +179,7 @@ fn createSheet(element: *runtime.Instance, internal: *StyleBlock, document: *run
     internal.sheet = record;
     internal.sheet_document = document;
     internal.sheet_document_generation = runtime.SlabAllocator.generationOf(document);
-    if (dom_module.style.engine.engineOf(document)) |engine| try engine.addOwner(element);
+    if (dom_module.style.engine.engineOf(document)) |engine| try engine.addOwner(document, element);
 }
 
 /// HTML step 2, "remove the CSS style sheet in question" (CSSOM "remove a
@@ -189,7 +189,7 @@ pub fn removeSheet(element: *runtime.Instance, internal: *StyleBlock) void {
     internal.sheet = null;
     if (internal.sheet_document) |document| {
         if (runtime.SlabAllocator.generationOf(document) == internal.sheet_document_generation) {
-            if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(element);
+            if (dom_module.style.engine.engineOf(document)) |engine| engine.removeOwner(document, element);
         }
     }
     internal.sheet_document = null;

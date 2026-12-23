@@ -13,6 +13,7 @@
 //! tests/html is one executable: the engine may already be started.
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const runtime = @import("runtime");
 const engine = @import("engine");
 const dom = @import("dom");
@@ -170,8 +171,8 @@ const Fixture = struct {
     fn openPopupShowing(self: *Fixture, comptime origin: []const u8, comptime path: []const u8, comptime shown: []const u8) !*html.BrowsingContext {
         const opened = try self.browser.evaluateScript("window.open('" ++ origin ++ path ++ "', '_blank', 'noopener')");
         opened.release();
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("try self.popupIs(bc, shown)")) {
             if (self.popup()) |bc| {
                 if (try self.popupIs(bc, shown)) return bc;
             }
@@ -209,8 +210,8 @@ const Fixture = struct {
         const realm = activeRealm(bc) orelse return error.NoRealm;
         const ran = try evaluateIn(realm, source);
         testing.allocator.free(ran);
-        var turns: usize = 0;
-        while (turns < 500) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on(path)) {
             try self.turn(10);
             if (try self.popupIs(bc, path)) {
                 // The commit's own tasks (pageshow and the like) run first.
@@ -311,8 +312,8 @@ fn keptPageTimerWaits() !void {
     try fixture.advance(500);
     try fixture.turn(20);
     try fixture.goTo(bc, "history.back()", "/timer.html");
-    var turns: usize = 0;
-    while (turns < 5000) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("String(fired > 0)")) {
         const fired = try evaluateIn(realm, "String(fired > 0)");
         defer testing.allocator.free(fired);
         if (std.mem.eql(u8, fired, "true")) break;
@@ -443,11 +444,11 @@ test "the eligibility matrix: a 404 is kept, a POST's response and a page still 
         defer fixture.stop();
         const opened = try fixture.browser.evaluateScript("window.open('http://bfb.test/missing.html', '_blank', 'noopener')");
         opened.release();
-        var turns: usize = 0;
-        while (fixture.popup() == null and turns < 200) : (turns += 1) try fixture.turn(10);
+        const waiting_on: give_up.Deadline = .default();
+        while (fixture.popup() == null and waiting_on.on("the popup")) try fixture.turn(10);
         const bc = fixture.popup() orelse return error.NoPopup;
-        var settled: usize = 0;
-        while (settled < 200) : (settled += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("location.pathname === '/missing.html' && document.readyState === 'complete'")) {
             const realm = activeRealm(bc) orelse break;
             if (try isTrue(realm, "location.pathname === '/missing.html' && document.readyState === 'complete'")) break;
             try fixture.turn(10);
@@ -474,8 +475,8 @@ test "the eligibility matrix: a 404 is kept, a POST's response and a page still 
         defer fixture.stop();
         const opened = try fixture.browser.evaluateScript("window.open('http://bfb.test/loading.html', '_blank', 'noopener')");
         opened.release();
-        var turns: usize = 0;
-        while (turns < 300) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the popup to be on its way to /loading.html")) {
             if (fixture.popup()) |bc| if (activeRealm(bc)) |realm| {
                 if (try isTrue(realm, "location.pathname === '/loading.html' && document.readyState !== 'complete'")) break;
             };
@@ -492,8 +493,8 @@ test "a popup with an opener is not kept" {
     defer fixture.stop();
     const opened = try fixture.browser.evaluateScript("globalThis.bfbPopup = window.open('http://bfb.test/a.html', 'bfb')");
     opened.release();
-    var turns: usize = 0;
-    while (turns < 300) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the popup to show /a.html")) {
         if (try isTrue(fixture.browser.getRealm().?, "bfbPopup.document?.readyState === 'complete' && bfbPopup.location.pathname === '/a.html'")) break;
         try fixture.turn(10);
     }
@@ -525,8 +526,8 @@ const ThreadRun = struct {
             // Tasks and timers, while the other thread caches pages.
             const busy = try fixture.browser.evaluateScript("globalThis.done = 0; for (let i = 0; i < 200; i++) { setTimeout(() => done++, i % 7); postMessage('x', '*'); } 'ok'");
             busy.release();
-            var turns: usize = 0;
-            while (turns < 500) : (turns += 1) {
+            const waiting: give_up.Deadline = .default();
+            while (waiting.on("done === 200")) {
                 if (try isTrue(fixture.browser.getRealm().?, "done === 200")) return;
                 try fixture.turn(5);
             }
@@ -620,8 +621,8 @@ test "an owner's restore step runs once per restore, for the restored page, and 
 
 /// Turn `fixture`'s loop until `realm` answers `condition` with true.
 fn waitFor(fixture: *Fixture, realm: runtime.Context, condition: []const u8) !void {
-    var turns: usize = 0;
-    while (turns < 300) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(condition)) {
         if (try isTrue(realm, condition)) return;
         try fixture.turn(10);
     }
@@ -630,8 +631,8 @@ fn waitFor(fixture: *Fixture, realm: runtime.Context, condition: []const u8) !vo
 
 /// Turn `fixture`'s loop until the cache holds no page.
 fn waitForEmptyCache(fixture: *Fixture) !void {
-    var turns: usize = 0;
-    while (turns < 300) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("fixture.cached() == 0")) {
         if (fixture.cached() == 0) return;
         try fixture.turn(10);
     }

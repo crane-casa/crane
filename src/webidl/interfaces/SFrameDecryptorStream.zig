@@ -233,6 +233,10 @@ pub const SFrameDecryptorStream = struct {
 
     pub const call_removeDecryptionKey = mixins.SFrameDecryptorManager.call_removeDecryptionKey;
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onerror = mixins.SFrameDecryptorManager.direct_set_onerror;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onerror"};
 

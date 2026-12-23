@@ -80,9 +80,9 @@ const Claimer = struct {
 /// Wait (5 s) until `claimer` has heard a dialog open - its listener wakes
 /// the count it bumps, no polling - then the open dialog's info.
 fn waitForPrompt(host: *BrowserHost, claimer: *Claimer, allocator: std.mem.Allocator) !host_events.UserPromptInfo {
-    var tries: u32 = 0;
-    while (claimer.opened.load(.acquire) == 0) : (tries += 1) {
-        if (tries == 50) return error.Timeout;
+    const waiting: give_up.Deadline = .default();
+    while (claimer.opened.load(.acquire) == 0) {
+        if (!waiting.on("the prompt")) return error.Timeout;
         const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } };
         testing.io.futexWaitTimeout(u32, &claimer.opened.raw, 0, timeout) catch {};
     }
@@ -308,6 +308,92 @@ test "a traversal that takes two frames to other documents prompts to unload onc
     defer back.deinit(allocator);
     try testing.expectEqualStrings("{\"type\":\"string\",\"value\":\"restored\"}", back.json);
     try testing.expectEqual(@as(u32, 1), answerer.beforeunload.load(.acquire));
+}
+
+/// A host that gives the tab an address while the first prompt to unload is
+/// open, and answers each of them "leave".
+const Wanderer = struct {
+    browser: *Browser = undefined,
+    tab: Browser.TabId = 0,
+    asked: std.atomic.Value(u32) = .init(0),
+    begun: std.atomic.Value(bool) = .init(false),
+
+    fn listener(self: *Wanderer) host_events.Listener {
+        return .{ .context = self, .on_event = onEvent };
+    }
+
+    fn onEvent(context: *anyopaque, event: *const host_events.Event) void {
+        const self: *Wanderer = @ptrCast(@alignCast(context));
+        switch (event.*) {
+            .dialog_opening => |opening| {
+                opening.claim.* = true;
+                if (self.asked.fetchAdd(1, .acq_rel) == 0) {
+                    const outcome = self.browser.navigateNavigable(self.tab, "data:text/html,<title>the address</title>", .{}) catch .none;
+                    self.begun.store(outcome == .started, .release);
+                }
+                _ = opening.answer.call(true, "");
+            },
+            else => {},
+        }
+    }
+
+    fn add(ctx: ?*anyopaque, b: *Browser) void {
+        const self: *Wanderer = @ptrCast(@alignCast(ctx.?));
+        self.browser = b;
+        b.addListener(self.listener()) catch {};
+    }
+
+    fn remove(ctx: ?*anyopaque, b: *Browser) void {
+        const self: *Wanderer = @ptrCast(@alignCast(ctx.?));
+        b.removeListener(self.listener());
+    }
+};
+
+test "an address that the host gives while a Back asks whether to leave comes before the Back (GitHub #933)" {
+    var gpa: LeakChecked = .init;
+    defer testing.expect(gpa.deinit() == .ok) catch @panic("leak");
+    const allocator = gpa.allocator();
+    const host = try BrowserHost.start(allocator, .{});
+    defer host.stop();
+    const tab = try host.createTab(.{});
+    var wanderer: Wanderer = .{ .tab = tab };
+    try host.call(&wanderer, Wanderer.add);
+    defer host.call(&wanderer, Wanderer.remove) catch {};
+
+    // A frame with two pages, the second of which asks.
+    const built = try host.evaluate(allocator, tab,
+        \\(async () => {
+        \\  const f = document.createElement('iframe');
+        \\  const loaded = () => new Promise((resolve) => { f.onload = resolve; });
+        \\  f.srcdoc = '<p>1</p>'; const first = loaded(); document.body.append(f); await first;
+        \\  // Past its load event: a navigation inside it takes the entry's place.
+        \\  await new Promise((resolve) => setTimeout(resolve));
+        \\  const second = loaded(); f.contentWindow.location.href = 'about:blank#2'; await second;
+        \\  f.contentWindow.addEventListener('beforeunload', (e) => e.preventDefault());
+        \\  return history.length;
+        \\})()
+    , .{ .await_promise = true }, give_up.hostCall(give_up.default_ms));
+    defer built.deinit(allocator);
+    try testing.expectEqualStrings("{\"type\":\"number\",\"value\":2}", built.json);
+    const activated = try host.evaluate(allocator, tab, "1", .{ .user_activation = true }, give_up.hostCall(give_up.default_ms));
+    defer activated.deinit(allocator);
+
+    try testing.expectError(error.UserPromptOpen, host.evaluate(allocator, tab, "history.back(); new Promise(() => {})", .{ .await_promise = true }, give_up.hostCall(give_up.default_ms)));
+    // The Back was given up, or the tab would show the page that it had. (The
+    // evaluation is for as long as the page takes to come. The prompt's
+    // listener may still be at its work: the evaluation above ended as the
+    // prompt opened.)
+    const waiting = give_up.Deadline.default();
+    while (waiting.on("the address to be shown")) {
+        const at = try host.evaluate(allocator, tab, "document.readyState === 'complete' ? document.title : ''", .{}, give_up.hostCall(give_up.default_ms));
+        defer at.deinit(allocator);
+        if (std.mem.indexOf(u8, at.json, "the address") == null) {
+            std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
+            continue;
+        }
+        return testing.expect(wanderer.begun.load(.acquire));
+    }
+    return error.AddressNeverShown;
 }
 
 test "a beforeunload handler with sticky activation asks the user; a claimed prompt answered 'stay' cancels the close" {

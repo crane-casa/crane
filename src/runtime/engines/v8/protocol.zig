@@ -874,8 +874,11 @@ pub fn releaseValue(value: Owned) void {
 pub fn throwValue(realm: Context, value: JSValue) Error!void {
     const entered = try enter(realm);
     defer entered.leave();
+    // An exception that the browser made and no script has seen has its stack from here (conversions.newDOMExceptionFromContext).
+    const is_new_exception = value == .instance and support.lentWrapper(value.instance) == null and value.instance.implements(@import("interfaces").DOMException.State);
     const relevant = try support.Relevant.of(entered.isolate, value);
     defer relevant.release();
+    if (is_new_exception) @import("interface.zig").captureDOMExceptionStack(@ptrCast(relevant.held.?), entered.isolate, entered.context());
     return value_operations.throwValue(realm, relevant.value) catch |err| protocolError(err);
 }
 
@@ -1119,6 +1122,13 @@ pub fn createPromise(realm: Context) Error!engine.PromiseCapability {
     // The capability owns the promise's Global; capabilityPromise reads it
     // from the state, which every copy of the capability shares.
     return .{ .state = state };
+}
+
+/// engine.promiseAnswerComes on V8: what the realm's detach asks of each of
+/// its capabilities (protocol_agents.weakenHandlesOf).
+pub fn promiseAnswerComes(capability: *engine.PromiseCapability) void {
+    const handle: *v8_engine.V8PromiseHandle = @ptrCast(@alignCast(capability.state));
+    handle.answer_comes = true;
 }
 
 pub fn resolvePromise(capability: *engine.PromiseCapability, value: JSValue) Error!void {
@@ -1675,6 +1685,15 @@ pub fn beginNativeFrame(agent: *Agent) usize {
     return dom_algorithm.enterNative(@ptrCast(@alignCast(agent)));
 }
 
+/// engine.keepInNativeFrame: among the hand-offs of the agent's call roots
+/// (dom_algorithm.keepWrapper), which hold a wrapper of the main world. Where a
+/// world may be handed the object too, they may hold that world's.
+pub fn keepInNativeFrame(instance: *Instance) bool {
+    const isolate = realm_entry.agentOf(instance.ctx) orelse return false;
+    if (ffi.v8_Isolate_GetCurrent() != isolate or protocol_worlds.realmMayHaveWorlds(instance.ctx)) return false;
+    return dom_algorithm.keepWrapper(isolate, instance);
+}
+
 /// engine.endNativeFrame (engine.NativeFrame.leave; dom_algorithm.leaveNative).
 pub fn endNativeFrame(agent: *Agent, mark: usize) void {
     dom_algorithm.leaveNative(@ptrCast(@alignCast(agent)), mark);
@@ -1793,6 +1812,9 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   freed without their destruction chain so far (wrapper_cache.zig), and
 ///   `plain_object_runs`, the runs of them that were ended together, counted
 ///   in the builds that test alone;
+/// - `arrays_on_engine_heap`: the Uint8Arrays of a few bytes that the binding
+///   made on V8's own heap so far (v8_FunctionCallbackInfo_SetReturnUint8Array),
+///   counted in the builds that test alone;
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the
 ///   registry's slots, and the slots (v8_wrapper.cpp GCPhaseStats);
@@ -1881,6 +1903,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "plain_object_wraps", .value = @intCast(anchors.plain_object_wraps) },
         .{ .name = "plain_object_ends", .value = @intCast(anchors.plain_object_ends) },
         .{ .name = "plain_object_runs", .value = @intCast(anchors.plain_object_runs) },
+        .{ .name = "arrays_on_engine_heap", .value = @intCast(ffi.v8_Debug_ArraysOnHeap(ffi.v8_Isolate_GetCurrent())) },
         .{ .name = "node_anchor_weak_ns_max", .value = @intCast(anchors.weak_ns_max) },
         .{ .name = "node_anchor_weak_slots_max", .value = @intCast(anchors.weak_slots_max) },
         .{ .name = "gc_atomic_us_max", .value = anchors.atomic_us_max },
@@ -1938,6 +1961,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "kept_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_reads) },
         .{ .name = "kept_objects_made", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_objects_made) },
         .{ .name = "kept_property_writes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_property_writes) },
+        .{ .name = "kept_property_numbers", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().kept_property_numbers) },
         .{ .name = "argument_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().argument_string_hits) },
         .{ .name = "result_string_hits", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().result_string_hits) },
         .{ .name = "receiver_api_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_api_reads) },

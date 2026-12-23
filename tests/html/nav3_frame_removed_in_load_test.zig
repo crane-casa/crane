@@ -22,6 +22,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const give_up = @import("give_up");
 const browser_mod = @import("browser");
 const http = @import("module1_http_server.zig");
 
@@ -49,8 +50,8 @@ fn run(browser: *Browser, script: []const u8) !void {
 
 /// Turn the event loop until `script` answers "true", or fail.
 fn waitFor(browser: *Browser, script: []const u8) !void {
-    var turn: usize = 0;
-    while (turn < 400) : (turn += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(script)) {
         const now = try answer(browser, script);
         defer testing.allocator.free(now);
         if (std.mem.eql(u8, now, "true")) return;

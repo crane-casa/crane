@@ -27,7 +27,7 @@ fn mouseProducers() !void {
     // test_driver's selectable-option path calls fireMouseEvent directly;
     // pointerMove/Down/Up use the same producer for compatibility events.
     const modifiers: input.Modifiers = .{ .ctrl = true, .shift = true, .alt = true, .meta = true };
-    try std.testing.expect(!input.fireMouseEvent(target, "mousedown", modifiers, 2, 5, 3, related));
+    try std.testing.expect(!input.fireMouseEvent(target, "mousedown", modifiers, 2, &.{ .buttons = 5 }, 3, related));
     const result = try page.evaluate("sc1MouseLog.join(',')");
     defer std.testing.allocator.free(result);
     try std.testing.expectEqualStrings("mousedown|true|true|true|true|true|true|2|5|3|true|true|true|true|sc1-related", result);

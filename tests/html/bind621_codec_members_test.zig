@@ -110,6 +110,51 @@ test "an encoder's answer is the text's UTF-8 in an array of its own" {
     );
 }
 
+test "the array of a short text is on the engine's own heap, as script's own short arrays are" {
+    if (!counts) return error.SkipZigTest;
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(objects);
+    // What it is made by is the realm's own, whatever the page does with the names.
+    for ([_][]const u8{ "'ok'", "globalThis.own = Uint8Array; globalThis.Uint8Array = class extends own { constructor(...given) { super(...given); this.mine = true; } }; own.prototype.constructor = Uint8Array; Object.setPrototypeOf(own, null); 'ok'" }) |before| {
+        try fixture.expectOk(before);
+        for ([_]struct { []const u8, i64 }{ .{ "''", 100 }, .{ "'hello world'", 100 }, .{ "'x'.repeat(64)", 100 }, .{ "'\\u00e9'.repeat(32)", 100 }, .{ "'x'.repeat(65)", 0 }, .{ "'x'.repeat(1000)", 0 } }) |row| {
+            const made = try fixture.counter("arrays_on_engine_heap");
+            const loop = try std.mem.concat(testing.allocator, u8, &.{ "(() => { const text = ", row[0], "; for (let i = 0; i < 100; i++) if (encoder.encode(text).mine) return 'the page made it'; return 'ok'; })()" });
+            defer testing.allocator.free(loop);
+            try fixture.expectOk(loop);
+            errdefer std.debug.print("encode({s}) after {s}\n", .{ row[0], before });
+            try testing.expectEqual(row[1], try fixture.counter("arrays_on_engine_heap") - made);
+        }
+    }
+}
+
+test "a short text's array is one as any other, whatever is done with it" {
+    var fixture = try Fixture.start();
+    defer fixture.stop();
+    try fixture.expectOk(objects);
+    try fixture.expectOk(
+        \\(() => {
+        \\  const bad = [], is = (what, got, want) => { if (got !== want) bad.push(what + ': ' + got + ', not ' + want); };
+        \\  for (const text of ['', 'a', 'hello world', '\u4e2d\u6587', 'x'.repeat(63), 'x'.repeat(64), 'x'.repeat(65)]) {
+        \\    const size = new Blob([text]).size, make = () => encoder.encode(text), plain = new Uint8Array(size);
+        \\    for (const name of ['length', 'byteLength', 'byteOffset', 'BYTES_PER_ELEMENT']) is(size + ' ' + name, make()[name], plain[name]);
+        \\    const one = make(), buffer = one.buffer; is(size + ' its buffer', one.buffer, buffer); is(size + ' its length', buffer.byteLength, size); is(size + ' resizable', buffer.resizable, false); is(size + ' says the same', decoder.decode(one), text);
+        \\    if (size) { new Uint8Array(buffer)[0] = 65; is(size + ' written through the buffer', one[0], 65); one[0] = 66; is(size + ' and the other way', new DataView(buffer).getUint8(0), 66); }
+        \\    const moved = structuredClone(make(), {}); is(size + ' cloned', decoder.decode(moved), text);
+        \\    const given = make(), there = structuredClone(given, { transfer: [given.buffer] }); is(size + ' transferred', decoder.decode(there), text); is(size + ' and gone', given.length, 0);
+        \\    const memory = new WebAssembly.Memory({ initial: 1 }), heap = new Uint8Array(memory.buffer); heap.set(make(), 8); is(size + ' set', decoder.decode(heap.subarray(8, 8 + size)), text);
+        \\    is(size + ' sliced', decoder.decode(make().slice()), text); is(size + ' subarray', decoder.decode(make().subarray(0)), text); is(size + ' its class', Object.prototype.toString.call(make()), '[object Uint8Array]'); is(size + ' its prototype', Object.getPrototypeOf(make()), Uint8Array.prototype);
+        \\    is(size + ' its keys', Object.keys(make()).length, size); is(size + ' extensible', Object.isExtensible(make()), true);
+        \\  }
+        \\  // Where there is no stack for a call it throws as before, or answers.
+        \\  let deep = 0; const down = () => { deep++; const got = encoder.encode('hello'); if (got.length !== 5) bad.push('deep'); down(); }; try { down(); } catch (e) { is('at the end of the stack', e instanceof RangeError, true); }
+        \\  is('after it', decoder.decode(encoder.encode('hello')), 'hello');
+        \\  return bad.length ? bad.slice(0, 8).join('\n') : 'ok';
+        \\})()
+    );
+}
+
 test "what decode() and encode() answer outlives the collections between the calls" {
     var fixture = try Fixture.start();
     defer fixture.stop();

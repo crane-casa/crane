@@ -18,6 +18,9 @@ const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 
 const runtime = @import("runtime");
+const interfaces = @import("interfaces");
+const html_core = @import("html_core");
+const browser_state = @import("browser_state.zig");
 
 /// What the navigable containers supply.
 pub const Implementation = struct {
@@ -78,10 +81,19 @@ pub fn stopLoading(document: *runtime.Instance) void {
 }
 
 /// The document open steps, step 8: stop only if this document's node
-/// navigable has an ongoing navigation ID. Ordinary open preserves fetches.
+/// navigable has an ongoing navigation ID, or a reload that waits, which is an
+/// attempt to navigate from the moment it is asked for (html_core.navigation
+/// .apply_history_step.reload; Chrome 160 and Safari 27.3 show what is written
+/// then, Firefox 162 the page again). Ordinary open preserves fetches.
 pub fn stopLoadingIfNavigating(document: *runtime.Instance) void {
     const impl = implementation.get() orelse return;
-    if (impl.is_navigating(document)) impl.stop_loading(document);
+    if (impl.is_navigating(document) or reloadWaits(document)) impl.stop_loading(document);
+}
+
+fn reloadWaits(document: *runtime.Instance) bool {
+    const window = (interfaces.Document.get_defaultView(document) catch null) orelse return false;
+    const navigable = browser_state.browsingContextOf(window) orelse return false;
+    return html_core.navigation.apply_history_step.reloadPendingFor(navigable);
 }
 
 /// Whether `document`'s node navigable has an ongoing navigation ID - a

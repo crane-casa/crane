@@ -433,6 +433,13 @@ pub const Notification = struct {
         return try NotificationImpl.call_close(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onclick = event_handlers.directSetter("onclick", @hasDecl(NotificationImpl, "set_onclick"));
+    pub const direct_set_onshow = event_handlers.directSetter("onshow", @hasDecl(NotificationImpl, "set_onshow"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(NotificationImpl, "set_onerror"));
+    pub const direct_set_onclose = event_handlers.directSetter("onclose", @hasDecl(NotificationImpl, "set_onclose"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onclick", "set_onshow", "set_onerror", "set_onclose" };
 

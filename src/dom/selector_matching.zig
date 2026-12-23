@@ -3152,6 +3152,12 @@ pub const StyleMatcher = struct {
         const node = instance_bridge.getNodeBase(element) orelse return null;
         var root = node;
         while (root.parent_node) |parent| root = parent;
+        return .in(root, reads, has_cache);
+    }
+
+    /// `init` for an element of the tree of `root`, which the caller has
+    /// found: the way up to it is a step for each level of the page.
+    pub fn in(root: *NodeBase, reads: *StateReads, has_cache: ?*HasCache) ?StyleMatcher {
         const root_instance = instanceOf(root) orelse return null;
         var matcher = Matcher.init(root, root_instance);
         matcher.state_reads = reads;

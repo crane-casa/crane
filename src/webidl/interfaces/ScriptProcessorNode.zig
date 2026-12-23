@@ -204,6 +204,10 @@ pub const ScriptProcessorNode = struct {
         return try ScriptProcessorNodeImpl.get_bufferSize(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onaudioprocess = event_handlers.directSetter("onaudioprocess", @hasDecl(ScriptProcessorNodeImpl, "set_onaudioprocess"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onaudioprocess"};
 

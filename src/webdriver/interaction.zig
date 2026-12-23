@@ -371,9 +371,13 @@ pub const ActionsRun = struct {
         if (form_associated.isElementNamed(container, "optgroup")) container = form_associated.parentOf(container) orelse return null;
         // 8.2-8.5: mouseOver, mouseMove and mouseDown at it, then the
         // focusing steps.
-        _ = user_input.fireMouseEvent(container, "mouseover", modifiers, 0, 0, 0, null);
-        _ = user_input.fireMouseEvent(container, "mousemove", modifiers, 0, 0, 0, null);
-        _ = user_input.fireMouseEvent(container, "mousedown", modifiers, 0, 1, 1, null);
+        var mouse: user_input.Pointer = .{};
+        mouse.place(.{ .origin = Weak.of(container), .x = 0, .y = 0 });
+        _ = user_input.fireMouseEvent(container, "mouseover", modifiers, 0, &mouse, 0, null);
+        _ = user_input.fireMouseEvent(container, "mousemove", modifiers, 0, &mouse, 0, null);
+        mouse.buttons = 1;
+        _ = user_input.fireMouseEvent(container, "mousedown", modifiers, 0, &mouse, 1, null);
+        mouse.buttons = 0;
         focus.focusingSteps(container, null, .click);
         // 8.6: "If element is not disabled": input, the selectedness, change.
         if (!(interfaces.HTMLOptionElement.get_disabled(option) catch true)) {
@@ -384,8 +388,8 @@ pub const ActionsRun = struct {
             if (!previous) form_associated.fireSimpleEvent(container, "change", .{ .bubbles = true }) catch {};
         }
         // 8.7-8.8: mouseUp and click at it.
-        _ = user_input.fireMouseEvent(container, "mouseup", modifiers, 0, 0, 1, null);
-        _ = user_input.fireMouseEvent(container, "click", modifiers, 0, 0, 1, null);
+        _ = user_input.fireMouseEvent(container, "mouseup", modifiers, 0, &mouse, 1, null);
+        _ = user_input.fireMouseEvent(container, "click", modifiers, 0, &mouse, 1, null);
         return null;
     }
 
