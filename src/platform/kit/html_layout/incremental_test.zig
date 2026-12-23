@@ -151,6 +151,15 @@ pub const Fixture = struct {
             std.debug.print("after: {s}\nincremental layout differs: {s}\n", .{ self.log.items, difference });
             return error.TestUnexpectedResult;
         }
+        // Neither an end kept for a box that holds its content now or is gone,
+        // nor one missing.
+        if (fresh.tree.content_ends.count() != self.doc().tree.content_ends.count()) {
+            std.debug.print("after: {s}\nthe ends kept:\n", .{self.log.items});
+            dumpContentEnds(&self.doc().tree);
+            std.debug.print("the whole layout's:\n", .{});
+            dumpContentEnds(&fresh.tree);
+            return error.TestUnexpectedResult;
+        }
     }
 
     /// Every style the layout keeps has one reference for each box that holds
@@ -167,6 +176,14 @@ pub const Fixture = struct {
         for (tree.styles.set.keys()) |kept| try testing.expectEqual(holders.get(&kept.style) orelse 0, kept.refs);
     }
 };
+
+/// The boxes whose content's end the tree keeps, one a line.
+fn dumpContentEnds(tree: *root.box_tree.Tree) void {
+    for (tree.content_ends.keys(), tree.content_ends.values()) |index, end| {
+        const box = tree.get(index);
+        std.debug.print("  box {d}, node {d}, {s}{s}, {d}x{d}, laid out {}: its content ends at {d}\n", .{ index, box.node.id, @tagName(box.kind), if (box.flags.promoted) " (an inline box)" else if (box.flags.free) " (free)" else "", box.width, box.height, box.flags.laid_out, end });
+    }
+}
 
 /// A box tree, one box a line: its node, kind, position (relative and
 /// absolute), size and first fragment.
@@ -1552,6 +1569,27 @@ test "how far a scroll container scrolls follows its last child, its lines and i
     try testing.expectEqual(@as(f64, 45), height(&f, other));
 }
 
+test "where the content ends is kept for the boxes that are lower than it, and for no other: one of 3,000 rows in a scroller (GitHub #839)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    var style = sized(test_tree.block(), 200, 100);
+    style.overflow_x = .auto;
+    style.overflow_y = .auto;
+    const box = try f.tree.element(body, "div", style);
+    for (0..3000) |_| {
+        const row = try f.tree.element(box, "div", test_tree.block());
+        _ = try f.tree.text(row, "X");
+    }
+    try f.start();
+    try testing.expectEqual(@as(usize, 1), f.doc().tree.content_ends.count());
+    try testing.expectEqual(@as(f64, 30000), f.layout.layoutBox(TestTree.document, .{ .id = box }).?.scroll_height);
+    f.tree.at(box).style.height = .{};
+    f.restyled(box);
+    try f.expectWhole();
+    try testing.expectEqual(@as(usize, 0), f.doc().tree.content_ends.count());
+}
+
 test "a <br>'s clear changed moves the lines after it, and its block's height, in place (GitHub #709)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -2100,6 +2138,10 @@ fn movedBySide(style: LayoutStyle) LayoutStyle {
     s.inset[3] = LayoutLength.fixed(10);
     s.inset[1] = LayoutLength.fixed(30);
     return s;
+}
+
+test "a fuzz round that once differed (version 9): an inline box that was laid out as a block and is an inline box again keeps no end of its content (GitHub #839)" {
+    try fuzzRound(0x85eadef650e342f8, 9);
 }
 
 test "a relatively positioned inline-block with both sides set, in an inline box, is moved by the other one when its block's direction changes (GitHub #647)" {

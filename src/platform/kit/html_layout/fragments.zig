@@ -325,7 +325,12 @@ const nowhere: Reach = .{ nothing, nothing };
 /// How far right and down the contents of `index`'s box reach, from its
 /// border box's origin (CSS Overflow 3 3.3): its descendants' border boxes
 /// where they are (`reach`), and what counts where the flow put it, whatever
-/// relative positioning moves it to (`inFlowReach`). Kept in the box
+/// relative positioning moves it to: its lines (`inFlowReach`,
+/// `Tree.content_ends`) and, for a scroll container, its in-flow and floated
+/// content with its margins and then the container's own end padding - "as
+/// necessary to enable scroll positions that satisfy the requirements of both
+/// place-content: start and place-content: end alignment" (3.3's last item;
+/// `flowEnd`; GitHub #839). Kept in the box
 /// (`extent_right`/`extent_bottom`) until a layout moves something in its
 /// subtree (Tree.invalidateOverflow), so a read after a change computes the
 /// boxes on the changed path only.
@@ -343,7 +348,11 @@ pub fn extent(tree: *Tree, index: Index) Reach {
     var max_right, var max_bottom = nowhere;
     // Those of the children with no area (`flatReach`).
     var flat_right, var flat_bottom = nowhere;
-    const scrolls = isScrollContainer(tree, index);
+    const scrolls = takesOverflow(box) and isScrollContainer(tree, index);
+    // The end of a scroll container's content, which its end padding follows.
+    var end_right, var end_bottom = nowhere;
+    // Line boxes are in this box itself, not in an anonymous one.
+    var holds_lines = false;
     // The root's is the initial containing block's.
     const contains = box.style.position != .static or box.parent == box_tree.none;
     var escapes = false;
@@ -359,9 +368,15 @@ pub fn extent(tree: *Tree, index: Index) Reach {
             escapes = true;
         } else if (c.out_of_flow != .fixed) {
             const own_right, const own_bottom = reach(tree, child, contents);
-            const flow_right, const flow_bottom = inFlowReach(c, contents, scrolls);
+            const flow_right, const flow_bottom = inFlowReach(tree, c, contents);
             max_right = @max(max_right, x + @max(moved.x + own_right, flow_right));
             max_bottom = @max(max_bottom, y + @max(moved.y + own_bottom, flow_bottom));
+            if (c.out_of_flow == .no and c.isInlineLevel()) holds_lines = true;
+            if (scrolls) {
+                const flow_end_right, const flow_end_bottom = flowEnd(tree, box, child);
+                end_right = @max(end_right, x + flow_end_right);
+                end_bottom = @max(end_bottom, y + flow_end_bottom);
+            }
         }
         if (c.flags.escapes) {
             if (contains) {
@@ -375,6 +390,16 @@ pub fn extent(tree: *Tree, index: Index) Reach {
             flat_bottom = @max(flat_bottom, y + c.height);
         }
         child = c.next_sibling;
+    }
+    if ((scrolls or holds_lines) and takesOverflow(box)) if (tree.contentEnd(index)) |below| {
+        // Of a box that is no scroll container, the margins under the last
+        // child are no content; its lines are.
+        if (holds_lines) max_bottom = @max(max_bottom, child_y + below);
+        end_bottom = @max(end_bottom, child_y + below);
+    };
+    if (scrolls) {
+        max_right = @max(max_right, end_right + box.padding[right]);
+        max_bottom = @max(max_bottom, end_bottom + box.padding[bottom]);
     }
     const kept = tree.get(index);
     kept.extent_right = max_right;
@@ -419,7 +444,9 @@ fn escaped(tree: *Tree, index: Index) Reach {
 
 /// What `index`'s box adds to its containing block's scrollable overflow
 /// where it is, from its border box's origin: its border box and its
-/// `contents` (its `extent`) - a scroll container's stop at its own box.
+/// `contents` (its `extent`) - a scroll container's stop at its own box, and
+/// those of a box that clips on an axis at that box's edge there
+/// (`clippedContents`).
 /// "Border boxes with zero area do not affect the scrollable overflow
 /// area", but the overflow of what is in them does, and the box's own edges
 /// with it, as in Chrome, Firefox and Safari. An inline box laid out as a
@@ -427,38 +454,121 @@ fn escaped(tree: *Tree, index: Index) Reach {
 /// sibling of the anonymous boxes around the inline box's pieces (CSS 2
 /// 9.2.1.1).
 inline fn reach(tree: *const Tree, index: Index, contents: Reach) Reach {
-    const in_right, const in_bottom = if (isScrollContainer(tree, index)) nowhere else contents;
     const box = tree.get(index);
+    const shows = box.style.overflow_x == .visible and box.style.overflow_y == .visible;
+    const in_right, const in_bottom = if (shows) contents else clippedContents(tree, index, contents);
     const holds = in_right != nothing and in_bottom != nothing;
     if (box.flags.promoted) return if (holds) .{ in_right, in_bottom } else nowhere;
     if (!holds and !hasArea(box)) return nowhere;
     return .{ @max(box.width, in_right), @max(box.height, in_bottom) };
 }
 
+/// Whether `overflow` applies to `box`: to "block containers, flex containers,
+/// and grid containers" (CSS Overflow 3 3.1), so to no text and no inline box,
+/// one that is laid out as a block for the block it holds neither.
+inline fn takesOverflow(box: *const Box) bool {
+    return box.isFrame() and !box.flags.promoted;
+}
+
+/// What `index`'s box, whose overflow is not visible on both axes, lets out of
+/// its `contents`: nothing when it is a scroll container, and from a box with
+/// `overflow: clip` on an axis nothing past its padding box there ("clipped to
+/// their overflow clip edge if overflow is not visible", 3.3). A padding box
+/// with no width clips all of what is in it away on that axis, and what is left
+/// has no area. (APPROXIMATION: overflow-clip-margin, which LayoutStyle does
+/// not have, is 0.)
+noinline fn clippedContents(tree: *const Tree, index: Index, contents: Reach) Reach {
+    const box = tree.get(index);
+    // The viewport has the overflow of the root and of its body then.
+    if (!takesOverflow(box) or propagatesToViewport(tree, index)) return contents;
+    if (style_mod.isScrollContainer(box.style)) return nowhere;
+    var in_right, var in_bottom = contents;
+    const border = box.border();
+    if (box.style.overflow_x == .clip) {
+        if (box.width <= border[left] + border[right]) return nowhere;
+        in_right = @min(in_right, box.width - border[right]);
+    }
+    if (box.style.overflow_y == .clip) {
+        if (box.height <= border[top] + border[bottom]) return nowhere;
+        in_bottom = @min(in_bottom, box.height - border[bottom]);
+    }
+    return .{ in_right, in_bottom };
+}
+
 /// What a child box adds where the flow put it, from its border box's
 /// origin, wherever relative positioning moves it (`contents`: its
-/// `extent`):
-/// - "All line boxes it directly contains": what stands on a line, as far
-///   as it makes the line there (an inline box with nothing on it makes
-///   none, CSS 2 9.4.2; a <br> makes one as high as its font), and what an
-///   inline box holds, a block too.
-/// - `scrolls`, in a scroll container: every in-flow (or floated) child, its
-///   area or not - scrolled to its end, the container shows the end of its
-///   "in-flow (or floated) content" (3.3's last item). No ancestor reads it:
-///   a scroll container's overflow stops at its own box. (Another box's own
-///   scroll size counts those with no area: `overflow`.)
-inline fn inFlowReach(box: *const Box, contents: Reach, scrolls: bool) Reach {
+/// `extent`). "All line boxes it directly contains": what stands on a line, as
+/// far as it makes the line there, its end margin with it (an inline box with
+/// nothing on it makes none, CSS 2 9.4.2; a <br> makes one as high as its
+/// font), and what an inline box holds, a block too. How far down the last line
+/// reaches past what stands on it, `Tree.content_ends` says.
+inline fn inFlowReach(tree: *const Tree, box: *const Box, contents: Reach) Reach {
     if (box.out_of_flow == .absolute or box.out_of_flow == .fixed) return nowhere;
     switch (box.kind) {
         .text => return if (hasArea(box)) .{ box.width, box.height } else nowhere,
         .line_break => return .{ nothing, box.height },
-        .atomic_inline => return .{ if (box.margin[left] + box.width + box.margin[right] > 0) box.width else nothing, box.height },
-        .inline_box, .block, .anonymous_block => {
-            const on_line = box.kind == .inline_box;
-            const in_right, const in_bottom = if (on_line or box.flags.promoted) contents else nowhere;
-            const own = if (on_line) hasArea(box) else scrolls;
-            return if (own) .{ @max(box.width, in_right), @max(box.height, in_bottom) } else .{ in_right, in_bottom };
+        .atomic_inline => return .{ if (box.margin[left] + box.width + box.margin[right] > 0) box.width + box.margin[right] else nothing, box.height },
+        .inline_box => {
+            const in_right, const in_bottom = contents;
+            return if (hasArea(box)) .{ @max(inlineEnd(tree, box), in_right), @max(box.height, in_bottom) } else contents;
         },
+        .block, .anonymous_block => return if (box.flags.promoted) contents else nowhere,
+    }
+}
+
+/// Where inline box `box` ends on its lines, from its own origin: its last
+/// fragment has its end margin, which those before it have not.
+fn inlineEnd(tree: *const Tree, box: *const Box) f64 {
+    const own = tree.fragmentsOf(box);
+    if (own.len == 0) return box.width;
+    const last = own[own.len - 1];
+    return @max(box.width, last.x - box.x + last.width + box.margin[right]);
+}
+
+/// Where `child` ends the content of `container`, a scroll container, from the
+/// child's border box's origin: a block or a float at its margin edge, area or
+/// not, and what stands on a line where the line ends (`inFlowReach` gives that
+/// to any box; this one's end padding follows it). Down, a float alone: where
+/// the flow ends, `Tree.content_ends` says. The margin is the one asked for,
+/// not the used one, which gives the block what is left of its container's
+/// width (CSS 2 10.3.3): the three browsers add the one asked for.
+///
+/// What is in a child ends nothing, its floats neither, as in Chrome and
+/// Firefox (Safari counts a float in a child with its margin). A float among
+/// lines is Firefox's: the same float ends the content wherever it stands in
+/// the container (Chrome leaves out its margins and the padding after them,
+/// Safari its end margin).
+fn flowEnd(tree: *const Tree, container: *const Box, child: Index) Reach {
+    const box = tree.get(child);
+    switch (box.out_of_flow) {
+        .absolute, .fixed => return nowhere,
+        .float_left, .float_right => return .{ box.width + box.margin[right], box.height + box.margin[bottom] },
+        .no => {},
+    }
+    if (box.isInlineLevel()) return .{ lineEnd(tree, child), nothing };
+    if (box.flags.promoted) return .{ box.width, nothing };
+    const border = container.border();
+    const room = container.width - border[left] - border[right] - container.padding[left] - container.padding[right];
+    return .{ box.width + style_mod.resolveOr(box.style.margin[right], room, 0), nothing };
+}
+
+/// How far right a line reaches that `index`'s inline-level box stands on, from
+/// the box's origin: to its own end, or to that of an inline box in it.
+fn lineEnd(tree: *const Tree, index: Index) f64 {
+    const box = tree.get(index);
+    switch (box.kind) {
+        .text => return if (hasArea(box)) box.width else nothing,
+        .atomic_inline => return box.width + box.margin[right],
+        .inline_box => {
+            var end = if (hasArea(box)) inlineEnd(tree, box) else nothing;
+            var it = tree.children(index);
+            while (it.next()) |child| {
+                const c = tree.get(child);
+                if (c.out_of_flow == .no and c.kind == .inline_box) end = @max(end, c.x - box.x + lineEnd(tree, child));
+            }
+            return end;
+        },
+        .line_break, .block, .anonymous_block => return nothing,
     }
 }
 

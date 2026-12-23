@@ -342,6 +342,14 @@ pub const Tree = struct {
     /// offsets. Beside the boxes, as `naturals`: few boxes are moved. A box
     /// that has one has `Flags.offset`.
     offsets: std.AutoArrayHashMapUnmanaged(Index, platform.Point) = .empty,
+    /// Where the content ends of each box whose content is higher than its
+    /// content box, from that box's top: below its last line, or below the
+    /// margins under its last child. A box with an auto height is that high; of
+    /// one with a height of its own no box says it, and a scroll container is
+    /// scrolled to there (fragments.extent; CSS Overflow 3 3.3). Beside the
+    /// boxes, as `offsets`: few boxes are lower than what is in them. Each
+    /// layout of the box sets it or drops it (`setContentEnd`).
+    content_ends: std.AutoArrayHashMapUnmanaged(Index, f64) = .empty,
     /// The root element's box; `none` when the document has no box at all.
     root: Index = none,
     /// Each node's box.
@@ -382,6 +390,7 @@ pub const Tree = struct {
     pub fn deinit(self: *Tree, allocator: Allocator) void {
         self.naturals.deinit(allocator);
         self.offsets.deinit(allocator);
+        self.content_ends.deinit(allocator);
         self.boxes.deinit(allocator);
         self.free.deinit(allocator);
         self.fragments.deinit(allocator);
@@ -402,6 +411,7 @@ pub const Tree = struct {
         }
         self.naturals.clearRetainingCapacity();
         self.offsets.clearRetainingCapacity();
+        self.content_ends.clearRetainingCapacity();
         self.boxes.clearRetainingCapacity();
         self.free.clearRetainingCapacity();
         self.fragments.clearRetainingCapacity();
@@ -546,6 +556,7 @@ pub const Tree = struct {
         if (box.flags.free) return;
         if (box.replaced != .no) _ = self.naturals.swapRemove(index);
         if (box.flags.offset) _ = self.offsets.swapRemove(index);
+        self.dropContentEnd(index);
         self.styles.release(allocator, box.style);
         if (box.node.id != 0) if (self.by_node.get(box.node.id)) |at| {
             if (at == index) _ = self.by_node.swapRemove(box.node.id);
@@ -705,6 +716,24 @@ pub const Tree = struct {
         const box = self.get(index);
         box.flags.offset = offset.x != 0 or offset.y != 0;
         if (box.parent != none) self.invalidateOverflow(box.parent);
+    }
+
+    /// `content_ends` of `index`, which is laid out: `end` when its content is
+    /// higher than its content box, else null. A box that never was laid out
+    /// has none to drop.
+    pub fn setContentEnd(self: *Tree, allocator: Allocator, index: Index, end: ?f64) Allocator.Error!void {
+        if (end) |below| return self.content_ends.put(allocator, index, below);
+        if (self.get(index).flags.laid_out) self.dropContentEnd(index);
+    }
+
+    fn dropContentEnd(self: *Tree, index: Index) void {
+        if (self.content_ends.count() != 0) _ = self.content_ends.swapRemove(index);
+    }
+
+    /// `content_ends` of `index`; null when its content box holds its content.
+    pub fn contentEnd(self: *const Tree, index: Index) ?f64 {
+        if (self.content_ends.count() == 0) return null;
+        return self.content_ends.get(index);
     }
 
     /// The absolute position of frame `frame`'s content box: (0, 0) for
@@ -1427,6 +1456,11 @@ pub const Builder = struct {
             box.flags.promoted = promote;
             box.kind = if (promote) .block else .inline_box;
             if (!promote) {
+                // Its content is on its block's lines from now on: what it was
+                // laid out as is gone, and a change in it is its block's to lay
+                // out (incremental.zig `climb`).
+                box.flags.laid_out = false;
+                tree.dropContentEnd(index);
                 setLevelShape(tree, index);
                 return moved;
             }
