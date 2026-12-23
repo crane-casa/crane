@@ -55,13 +55,13 @@ test "a node's listener added or removed with a callback and at most a boolean i
     try fixture.expectOk("el.dispatchEvent(new Event('ping')); calls === 1 ? 'ok' : 'calls ' + calls");
 }
 
-/// What the operations' own steps are for: a dictionary, whose getters run; a callback that is null or no object; a type with
-/// a conversion to run; a target that is no node.
+/// What the operations' own steps are for: a dictionary whose getters run, or that a proxy or a class of the page's answers for;
+/// a callback that is null or no object; a type with a conversion to run. (A plain dictionary, and a target that is no node:
+/// evt657_r15_event_calls_test.zig.)
 const generic_calls = [_][]const u8{
-    "el.addEventListener('ping', g, {}); k++;",
-    "el.removeEventListener('ping', g, {}); k++;",
-    "el.addEventListener('ping', g, { once: true }); k++;",
-    "el.addEventListener('ping', g, null); k++;",
+    "el.addEventListener('ping', g, { get once() { return false; } }); k++;",
+    "el.removeEventListener('ping', g, { get capture() { return false; } }); k++;",
+    "el.addEventListener('ping', g, new Proxy({}, {})); k++;",
     "el.addEventListener('ping', g, 1); k++;",
     "el.addEventListener('ping', null); k++;",
     "el.removeEventListener('ping', undefined); k++;",
@@ -70,8 +70,6 @@ const generic_calls = [_][]const u8{
     "try { el.addEventListener('ping', 5); } catch (e) { if (e instanceof TypeError) k++; }",
     "try { el.addEventListener('ping', 'f', true); } catch (e) { if (e instanceof TypeError) k++; }",
     "try { el.addEventListener.call({}, 'ping', f); } catch (e) { if (e instanceof TypeError) k++; }",
-    "addEventListener('ping', f); k++;",
-    "target.addEventListener('ping', f); k++;",
 };
 
 test "any other listener change is the operation's own" {
@@ -79,7 +77,6 @@ test "any other listener change is the operation's own" {
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(objects);
-    try fixture.expectOk("globalThis.target = new EventTarget(); 'ok'");
     inline for (generic_calls) |body| {
         const before = try fixture.counter("direct_member_calls");
         errdefer std.debug.print("call: {s}\n", .{body});

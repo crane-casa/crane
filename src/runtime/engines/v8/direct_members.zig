@@ -14,9 +14,10 @@
 //!     fn (node: *const NodeBase, text: *dom.CallText, options: dom.Omitted) T   one with an optional argument after its text
 //!     fn (node: *const NodeBase, list: *dom.TextList) T         an operation with no argument and a list of texts for its result,
 //!                                                               which the member writes; T is nothing
-//!     fn (node: *NodeBase, type: *dom.CallText, callback: runtime.BorrowedCallbackInterface, capture: bool) T
-//!                                                               addEventListener, removeEventListener (`answerListener`)
-//!     fn (target: *runtime.Instance, event: *runtime.Instance) AskGeneric!bool
+//!     fn (target: anytype, type: *dom.CallText, callback: runtime.BorrowedCallbackInterface, options: *const Dictionary) T
+//!                                                               addEventListener, removeEventListener (`answerListener`), whose
+//!                                                               target is a *NodeBase or a dom.WithState(EventTarget.State)
+//!     fn (target: *runtime.Instance, own: ?*const EventTarget.State, event: dom.WithState(Event.State), script: anytype) AskGeneric!bool
 //!                                                               dispatchEvent, the one that runs script (`answerDispatch`)
 //!
 //! or, for an interface whose objects are not nodes - a list, a signal, an event - of its generated State:
@@ -713,10 +714,10 @@ pub inline fn leaveWriter(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredT
 /// element's reaction ([CEReactions] step 3, "pop the queue, and invoke"), whatever else is owed and however deep in script
 /// the call is: it runs in the bracket the generic callback would have run it in, whose exit pays the rest.
 noinline fn leaveOwing(isolate: *ffi.Isolate, teardown: *runtime.gc.DeferredTeardown) void {
-    const scope = teardown.takeReactions() orelse return teardown.returnToScript();
+    const stack = teardown.takeReaction() orelse return teardown.returnToScript();
     const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
-    runtime.CEReactions.end(scope);
+    runtime.CEReactions.settle(stack);
 }
 
 /// The agent's teardown queue; null for an isolate that is no agent's.
@@ -910,20 +911,51 @@ noinline fn elsewhere(link: layout.PlatformLink) ?*const NodeBase {
 
 /// Answer the call `info` is, of addEventListener or removeEventListener, with `change`, the direct member that changes a
 /// node's listeners (EventTarget.direct_addEventListener). False with nothing done for any other receiver, for a callback
-/// that is no object - null adds nothing, and the rest throw - and for an `options` that is a dictionary.
+/// that is no object - null adds nothing, and the rest throw - and for an `options` that the page's script may run for, or
+/// that may be refused: a dictionary is read here of a plain object alone (conversions.plainDictionaryArgument). That read may
+/// collect, so it comes before the type's text, which lies in a table a collection empties, and before the callback's word.
 ///
 /// The callback is lent from the call's frame (HandleOwner.frame), as the generic conversion lends it: the list makes the
 /// one hold it keeps. The conversions run no script here, whatever order they are asked in: a String is its text, an
 /// object is an object, a boolean is itself.
-pub inline fn answerListener(comptime change: anytype, info: *const ffi.FunctionCallbackInfo) bool {
+pub inline fn answerListener(comptime Target: type, comptime change: anytype, info: *const ffi.FunctionCallbackInfo) bool {
     const isolate = layout.isolateOf(info);
-    const node = nodeOfSlot(layout.receiverNodeSlot(isolate, info) orelse return false) catch return false;
+    const slot = layout.receiverNodeSlot(isolate, info) orelse return answerObjectsListener(Target, change, isolate, info);
+    return changeListener(change, @constCast(nodeOfSlot(slot) catch return false), isolate, info);
+}
+
+/// `answerListener` for a receiver that is no node's wrapper: an EventTarget of the page's own, a signal, a request, by its
+/// main-world wrapper, or the global object of the realm the call runs in. An isolated world's script has a global of its own
+/// for the same Window, and its listeners are its own: with such a world anywhere, the generic callback finds the global.
+noinline fn answerObjectsListener(comptime Target: type, comptime change: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) bool {
+    const target: dom.WithState(Target.State) = switch (layout.receiverWrapped(isolate, info)) {
+        .node => return false,
+        .object => |link| object: {
+            const object = mainWorldsObject(Target, link) catch return false;
+            break :object .{ .instance = object.instance, .state = object.state };
+        },
+        .none => global: {
+            const instance = context_manager.currentGlobalObject(info) orelse return false;
+            if (protocol_worlds.realmMayHaveWorlds(instance.ctx)) return false;
+            break :global .{ .instance = instance, .state = instance.stateAs(Target.State) orelse return false };
+        },
+    };
+    return changeListener(change, target, isolate, info);
+}
+
+inline fn changeListener(comptime change: anytype, target: anytype, isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo) bool {
     const given = layout.argumentCount(info);
     if (given < 2) return false;
-    const capture = given > 2 and (layout.booleanArgument(isolate, info, 2) orelse no: {
-        if (layout.nullishArgument(isolate, info, 2) != .undefined) return false;
-        break :no false;
-    });
+    const Options = @typeInfo(@typeInfo(@TypeOf(change)).@"fn".param_types[3].?).pointer.child;
+    const options: Options = if (given < 3)
+        listenerOptions(Options, false)
+    else if (layout.booleanArgument(isolate, info, 2)) |capture|
+        listenerOptions(Options, capture)
+    else switch (layout.nullishArgument(isolate, info, 2)) {
+        // Null is the dictionary, as undefined (WebIDL 3.2.25 step 3), and it has no member.
+        .undefined, .null => listenerOptions(Options, false),
+        .missing, .other => plainListenerOptions(Options, info) orelse return false,
+    };
     if (!ffi.v8_FunctionCallbackInfo_ArgumentIsObject(info, 1)) return false;
     const text = string_caches.textArgument(isolate, info, 0) orelse return false;
     var word: usize = undefined;
@@ -932,16 +964,31 @@ pub inline fn answerListener(comptime change: anytype, info: *const ffi.Function
     defer if (comptime checks) {
         word = 0;
     };
-    change(@constCast(node), text, callback, capture) catch return false;
+    change(target, text, callback, &options) catch return false;
     protocol_agents.countReadPath(isolate, "callback_frame_reads");
     protocol_agents.countReadPath(isolate, "direct_member_calls");
     return true;
 }
 
+/// Argument 2 of the call as the listener's options, or null for the generic callback's to read. They lend nothing: a boolean is
+/// itself, and the signal's wrapper is held by the object that is the argument.
+noinline fn plainListenerOptions(comptime Options: type, info: *const ffi.FunctionCallbackInfo) ?Options {
+    // A test gives a listener with an options object to the generic callback, to compare with what that does.
+    if (!dom.node_steps.directWritesNow()) return null;
+    var reads: conversions.PlainReads(Options) = undefined;
+    return conversions.plainDictionaryArgument(Options, info, 2, &reads);
+}
+
+/// addEventListener's options dictionary, or removeEventListener's, which it inherits, with `capture` alone.
+inline fn listenerOptions(comptime Options: type, capture: bool) Options {
+    return if (comptime @hasField(Options, "base")) .{ .base = .{ .capture = capture } } else .{ .capture = capture };
+}
+
 /// Answer the call `info` is, of dispatchEvent, with `dispatch` (EventTarget.direct_dispatchEvent). The one member here that
-/// runs script, so it runs in the bracket the generic callback would have run it in (dom_algorithm.zig). What it saves is what
-/// comes before that - its target and its event are the instances two wrappers name - and the questions these two answer: script
-/// passed the event's main-world wrapper, on the target's, so both are in the calling frame until it returns.
+/// runs script, so it is given the bracket the generic callback would have run it in (`Bracket`), to open when somebody may hear
+/// the event. What it saves is what comes before that - its target and its event are the instances two wrappers name, and their
+/// States are at hand - and the questions these two answer: script passed the event's main-world wrapper, on the target's, so
+/// both are in the calling frame until it returns.
 ///
 /// False, with no listener called, for a receiver that is no such wrapper nor the global object of the realm the call runs in,
 /// for an argument that is no Event's, and for an event that cannot be dispatched now: the generic callback throws.
@@ -956,36 +1003,53 @@ inline fn tryDispatch(comptime Target: type, comptime Event: type, comptime disp
     const isolate = layout.isolateOf(info);
     if (layout.argumentCount(info) == 0) return error.AskGeneric;
     const event = switch (layout.wrappedArgument(isolate, info, 0)) {
-        .object => |link| try mainWorldsInstance(Event, link),
+        .object => |link| try mainWorldsObject(Event, link),
         .node, .none => return error.AskGeneric,
     };
+    var own: ?*const Target.State = null;
     const target = switch (layout.receiverWrapped(isolate, info)) {
         .node => |slot| @constCast((try nodeOfSlot(slot orelse return error.AskGeneric)).instance()),
-        .object => |link| try mainWorldsInstance(Target, link),
+        .object => |link| object: {
+            const object = try mainWorldsObject(Target, link);
+            own = object.state;
+            break :object @constCast(object.instance);
+        },
         // A WindowProxy wraps nothing: its Window is the current realm's, or the generic callback's to find.
         .none => context_manager.currentGlobalObject(info) orelse return error.AskGeneric,
     };
-    const algorithm = dom_algorithm.enter(isolate);
-    defer dom_algorithm.leaveToScript(algorithm);
-    layout.returnBool(isolate, info, try dispatch(target, event));
+    layout.returnBool(isolate, info, try dispatch(target, own, .{ .instance = event.instance, .state = event.state }, Bracket{ .isolate = isolate }));
     protocol_agents.countReadPath(isolate, "direct_member_calls");
 }
 
-/// The instance whose main-world wrapper `link` is of, one that implements `Interface`.
-inline fn mainWorldsInstance(comptime Interface: type, link: layout.PlatformLink) AskGeneric!*runtime.Instance {
+/// The bracket of a DOM algorithm that a direct member opens itself, for what runs script (dom_algorithm.zig).
+const Bracket = struct {
+    isolate: *ffi.Isolate,
+
+    pub inline fn enter(self: Bracket) dom_algorithm.Frame {
+        return dom_algorithm.enter(self.isolate);
+    }
+
+    pub inline fn leave(_: Bracket, frame: dom_algorithm.Frame) void {
+        dom_algorithm.leaveToScript(frame);
+    }
+};
+
+/// The object whose main-world wrapper `link` is of, one that implements `Interface`, and its State.
+inline fn mainWorldsObject(comptime Interface: type, link: layout.PlatformLink) AskGeneric!Linked(Interface) {
     const object = try stateOfLink(Interface, link);
-    return if (isMainWorlds(link, object.instance)) @constCast(object.instance) else error.AskGeneric;
+    return if (isMainWorlds(link, object.instance)) object else error.AskGeneric;
 }
 
-/// Whether `direct`, a direct member, dispatches an event (`answerDispatch`): it is given two instances.
+/// Whether `direct`, a direct member, dispatches an event (`answerDispatch`): it is given a bracket to open.
 pub fn dispatches(comptime direct: anytype) bool {
     const takes = @typeInfo(@TypeOf(direct)).@"fn".param_types;
-    return takes.len == 2 and takes[0].? == *runtime.Instance and takes[1].? == *runtime.Instance;
+    return takes.len == 4 and takes[3] == null;
 }
 
-/// Whether `direct`, a direct member, changes a node's listeners (`answerListener`).
+/// Whether `direct`, a direct member, changes a target's listeners (`answerListener`): its target is of either kind.
 pub fn changesListeners(comptime direct: anytype) bool {
-    return @typeInfo(@TypeOf(direct)).@"fn".param_types.len == 4;
+    const takes = @typeInfo(@TypeOf(direct)).@"fn".param_types;
+    return takes.len == 4 and takes[0] == null;
 }
 
 /// Answer the call `info` is, of `Interface`'s [SameObject] attribute, with the child its object keeps - `kept`, codegen's

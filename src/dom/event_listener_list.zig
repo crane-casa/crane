@@ -334,7 +334,7 @@ pub const Key = struct {
     /// What each of its listeners has of it (`Bits.tag`).
     tag: Tag,
 
-    pub fn of(bytes: []const u8) Key {
+    pub inline fn of(bytes: []const u8) Key {
         const first = firstWord(bytes);
         const last = lastWord(bytes);
         const slot = static_ids.slotOf(bytes.len, first, last);
@@ -934,39 +934,45 @@ pub const List = struct {
         self.appendAssumeCapacity(listener, numbers);
     }
 
-    pub fn appendAssumeCapacity(self: *List, listener: Listener, numbers: anytype) void {
+    pub inline fn appendAssumeCapacity(self: *List, listener: Listener, numbers: anytype) void {
         const header = self.header.?;
         if (builtin.mode == .debug) {
             invariant.assert(listener.bits.tag == Key.of(listener.type.slice()).tag, @src());
             invariant.assert(header.len < header.capacity, @src());
             if (header.len > 0) invariant.assert(entries(header)[header.len - 1].bits.id < listener.bits.id, @src());
         }
-        const place = header.len;
-        entries(header)[place] = listener;
+        entries(header)[header.len] = listener;
         header.len += 1;
-        if (header.capacity < long_from) return;
+        if (header.capacity >= long_from) nameLast(header, numbers);
+    }
+
+    /// The last listener of a long list has just come: the index has it too.
+    noinline fn nameLast(header: *Header, numbers: anytype) void {
         const index: Index = .of(header);
-        index.name(place, numbers);
-        index.put(place);
+        index.name(header.len - 1, numbers);
+        index.put(header.len - 1);
     }
 
     /// Take the listener at `index` out of the list, keeping the order of
     /// the rest. Returns it, BY VALUE: what it owns is the caller's.
-    pub fn removeAt(self: *List, index: usize) Listener {
+    ///
+    /// In line, as `appendAssumeCapacity`, and what a long list does out of
+    /// line in both: a target with one listener or two, which gains and loses
+    /// it with every render of a page, paid for the calls (GitHub #891).
+    pub inline fn removeAt(self: *List, index: usize) Listener {
         const header = self.header.?;
-        const items = entries(header)[0..header.len];
-        const removed = items[index];
-        if (header.capacity >= long_from) {
-            takeFromLong(header, index);
-            return removed;
+        const removed = entries(header)[index];
+        if (header.capacity >= long_from) takeFromLong(header, index) else {
+            // Those behind it move up; most often there is none.
+            const items = entries(header)[0..header.len];
+            for (index + 1..items.len) |from| items[from - 1] = items[from];
+            header.len -= 1;
         }
-        std.mem.copyForwards(Listener, items[index .. items.len - 1], items[index + 1 ..]);
-        header.len -= 1;
         return removed;
     }
 
     /// `removeAt` of a long list: the others stay where they are.
-    fn takeFromLong(header: *Header, place: usize) void {
+    noinline fn takeFromLong(header: *Header, place: usize) void {
         const index: Index = .of(header);
         index.take(place);
         index.items[place] = .{ .type = .none, .object = null, .context = null, .bits = .{ .id = index.items[place].bits.id, .tag = 0 } };
