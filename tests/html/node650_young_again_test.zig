@@ -6,6 +6,7 @@
 //! collections and no young one, and cost 2,114 instructions each instead of 1,480. Every page people have open has had a full
 //! collection. What this file pins, on a real page (the figure itself: tests/runtime/node650_untold_memory_test.zig):
 //! - the same loop has as many young collections after a full one as before it, and no more full ones than one;
+//! - so has a loop of any other node script makes by itself;
 //! - what a page KEEPS is told: at a collection, or as soon as more than ExternalMemory.untold_most waits - in one long
 //!   callback too, which has no safe point but the returns of its own bindings.
 
@@ -61,6 +62,42 @@ fn youngAgain() !void {
 
 test "gh837: a page that makes and drops elements has young collections after a full one, as before it" {
     try h.onFreshThread(youngAgain);
+}
+
+/// What else script makes by itself, each with a wrapper that is as young as the node.
+const other_nodes = .{
+    "document.createTextNode('x')",
+    "document.createComment('x')",
+    "document.createDocumentFragment()",
+    "document.createElementNS('http://www.w3.org/2000/svg', 'g')",
+    "document.createElement('unknown-element')",
+    "row.cloneNode(false)",
+    "text.cloneNode(false)",
+};
+
+fn otherNodesToo() !void {
+    if (engine.capabilities.external_memory == .unsupported) return error.SkipZigTest;
+    const page = try h.Page.open();
+    defer page.close();
+    var probes: Probes = .{};
+    try probes.define(page.browser.getRealm() orelse return error.NoRealm);
+    try page.run("globalThis.row = document.createElement('div'); row.id = 'row'; globalThis.text = document.createTextNode('text');");
+    var wrong = false;
+    inline for (other_nodes) |made| {
+        try page.run("TestUtils.gc(); TestUtils.gc();");
+        try page.run("{ const full = fullCollections(), young = minorCollections(); for (let i = 0; i < 140000; i++) { " ++ made ++ "; } globalThis.full = fullCollections() - full; globalThis.young = minorCollections() - young; }");
+        const young = try number(page, "String(young)");
+        const full = try number(page, "String(full)");
+        // Two young rounds; V8 may owe one full one to what else the page holds.
+        if (young >= 1 and full <= 1) continue;
+        std.debug.print("{s}: {d} young and {d} full collections in 140,000\n", .{ made, young, full });
+        wrong = true;
+    }
+    try testing.expect(!wrong);
+}
+
+test "gh837: so has one that makes texts, comments, fragments, copies and elements of any kind" {
+    try h.onFreshThread(otherNodesToo);
 }
 
 /// How far what the engine was told of the DOM is below what is alive of it.

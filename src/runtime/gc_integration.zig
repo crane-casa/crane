@@ -1696,6 +1696,13 @@ pub const ExternalMemory = struct {
         if (self.made > untold_most) self.checkRise();
     }
 
+    /// A node of `bytes`, counted by `add`, has its first wrapper and is in no
+    /// tree. (Stubbed: told as it was.)
+    pub inline fn youngFromHere(self: *ExternalMemory, bytes: usize) void {
+        _ = self;
+        _ = bytes;
+    }
+
     /// What the engine is told is alive: `live`, less what waits.
     pub inline fn told(self: *const ExternalMemory) usize {
         return self.live - @min(self.made, untold_most);

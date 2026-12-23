@@ -50,6 +50,33 @@ test "gh837: more of them than waits is told at once" {
     try testing.expect(memory.due);
 }
 
+test "gh837: a node counted like any other waits from its first wrapper on" {
+    var memory: ExternalMemory = .{};
+    memory.claim(null);
+    defer memory.release();
+    // A text, a comment, a copy: made by the steps, which know nothing of who asks, and wrapped at once.
+    for (0..10_000) |_| {
+        memory.add(144);
+        memory.youngFromHere(144);
+    }
+    try testing.expectEqual(@as(usize, 1_440_000), memory.live);
+    try testing.expectEqual(@as(usize, 0), memory.told());
+    try testing.expect(!memory.due);
+    memory.collected();
+    try testing.expectEqual(@as(usize, 1_440_000), memory.told());
+    memory.markReported(memory.told());
+    // One the engine was told of long ago is taken back until the next collection has looked at its wrapper.
+    memory.youngFromHere(4 * step);
+    try testing.expectEqual(@as(usize, 1_440_000 - 4 * step), memory.told());
+    try testing.expect(memory.due);
+    memory.markReported(memory.told());
+    memory.collected();
+    try testing.expectEqual(@as(usize, 1_440_000), memory.told());
+    // Never more than lives.
+    memory.youngFromHere(2 * mega);
+    try testing.expectEqual(@as(usize, 0), memory.told());
+}
+
 test "gh837: all other memory is told as it comes and goes, whatever waits" {
     var memory: ExternalMemory = .{};
     memory.claim(null);
@@ -73,7 +100,8 @@ test "gh837: what is told is never below nothing, never more than is alive, and 
     for (0..200_000) |_| {
         const bytes = random.intRangeAtMost(usize, 1, 64 * 1024);
         switch (random.intRangeAtMost(u8, 0, 99)) {
-            0...44 => memory.addMade(bytes),
+            0...29 => memory.addMade(bytes),
+            30...44 => memory.youngFromHere(@min(bytes, memory.live)),
             45...59 => memory.add(bytes),
             60...96 => memory.sub(@min(bytes, memory.live)),
             // A tree is decided dead, and freed later.
