@@ -897,6 +897,16 @@ pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*c
     return dom.node_base.ofState((elements[index].get() orelse return error.AskGeneric).state);
 }
 
+/// NodeList.direct_item_run's of a collection: none of one that has to be filled first.
+pub fn direct_item_run(state: *const State, from: u32, nodes: []*const dom.NodeBase) u32 {
+    return live_collections.runOf(unchangedElements(state) catch return 0, from, nodes);
+}
+
+/// NodeList.direct_item_place's.
+pub fn direct_item_place(state: *const State, node: *const dom.NodeBase, from: u32) error{AskGeneric}!?u32 {
+    return live_collections.placeOf(try unchangedElements(state), node, from);
+}
+
 /// `namedItem(name)`, and `collection[name]`. Of the controls of a form more than one may have the name, and then
 /// HTMLFormControlsCollection's answer is a list of them and HTMLCollection's the first: the generic callback's.
 pub inline fn direct_namedItem(state: *const State, name: *dom.CallText) error{AskGeneric}!?*const dom.NodeBase {

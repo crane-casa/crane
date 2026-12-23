@@ -94,6 +94,18 @@
 //! to a text runs no script, so an argument that is any other is the generic callback's (`(TrustedType or DOMString)`'s first
 //! half too).
 //!
+//! An interface's indexed getter that gives nodes may answer for the WHOLE list too (`Entry.whole`; GitHub #864), which script asks for when it
+//! makes an Array of the list or looks a node up in it (engines/v8 list_arrays.zig). Beside `direct_<member>` its impl declares
+//!
+//!     fn (state: *const State, from: u32, nodes: []*const NodeBase) u32           `direct_<member>_run`: the items from an index on, as many
+//!                                                                                 as there is room for, and how many it wrote
+//!     fn (state: *const State, node: *const NodeBase, from: u32) error{AskGeneric}!?u32
+//!                                                                                 `direct_<member>_place`: the first index from one on
+//!                                                                                 whose item is the node, null for none
+//!
+//! which say what the member says of each index, in order. A run ends where the member would answer `error.AskGeneric` or null: the binding
+//! asks for the item after it as script does.
+//!
 //! A CONSTRUCTOR whose one required argument is a string is answered so too when its interface is in `constructors`: its impl
 //! declares
 //!
@@ -130,6 +142,8 @@ pub const Entry = struct {
     makes: bool = false,
     /// The attribute's setter, `direct_set_<member>`; its getter is an entry of its own.
     setter: bool = false,
+    /// The member is an indexed getter whose impl answers for its whole list as well: `direct_<member>_run` and `direct_<member>_place`.
+    whole: bool = false,
 };
 
 /// Several members of `definer`.
@@ -229,9 +243,9 @@ pub const entries = [_]Entry{
     .{ .definer = "Document", .member = "getElementsByTagName" },
     .{ .definer = "Document", .member = "getElementsByClassName" },
     .{ .definer = "NodeList", .member = "length" },
-    .{ .definer = "NodeList", .member = "item" },
+    .{ .definer = "NodeList", .member = "item", .whole = true },
     .{ .definer = "HTMLCollection", .member = "length" },
-    .{ .definer = "HTMLCollection", .member = "item" },
+    .{ .definer = "HTMLCollection", .member = "item", .whole = true },
     .{ .definer = "HTMLCollection", .member = "namedItem" },
     .{ .definer = "HTMLFormControlsCollection", .member = "namedItem" },
     .{ .definer = "HTMLFormElement", .member = "length" },
@@ -662,7 +676,12 @@ fn refusalOf(entry: Entry, own_attributes: []const types.Attribute, every_operat
     }
     if (entry.setter and found != null) return "it is no attribute";
     const op = found orelse return null;
+    if (entry.whole and !isIndexedGetter(op)) return "only an indexed getter answers for its whole list";
     return if (entry.makes) makerRefusal(op, overloads) else operationRefusal(op, overloads);
+}
+
+fn isIndexedGetter(op: types.Operation) bool {
+    return op.special == .getter and op.arguments.len == 1 and takesPlain(op.arguments[0], "unsigned long");
 }
 
 // ============================================================================
@@ -691,6 +710,22 @@ test "an attribute that is a boolean, an integer, a node or a string can be a di
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "DOMString" }, .extAttrs = &reflect }, "runtime.DOMString"));
     // A getter enqueues no reaction.
     try testing.expectEqual(@as(?[]const u8, null), refusal(.{ .name = "a", .idlType = .{ .type = "Node" }, .extAttrs = &reactions }, "*runtime.Instance"));
+}
+
+test "an indexed getter's impl may answer for the whole of its list, and no other operation's" {
+    var index = [_]types.Argument{.{ .name = "index", .idlType = .{ .type = "unsigned long" } }};
+    var name = [_]types.Argument{.{ .name = "name", .idlType = .{ .type = "DOMString" } }};
+    const ops = [_]types.Operation{
+        .{ .name = "item", .idlType = .{ .type = "Node", .nullable = true }, .special = .getter, .arguments = &index },
+        .{ .name = "namedItem", .idlType = .{ .type = "Node", .nullable = true }, .special = .getter, .arguments = &name },
+        .{ .name = "at", .idlType = .{ .type = "Node", .nullable = true }, .arguments = &index },
+    };
+    const node: Typed = .{ .answer = "*runtime.Instance" };
+    try check("Box", &.{}, &ops, &.{.{ .definer = "Box", .member = "item", .whole = true }}, node);
+    for ([_][]const u8{ "namedItem", "at" }) |member| {
+        try check("Box", &.{}, &ops, &.{.{ .definer = "Box", .member = member }}, node);
+        try testing.expectError(error.DirectMember, check("Box", &.{}, &ops, &.{.{ .definer = "Box", .member = member, .whole = true }}, node));
+    }
 }
 
 test "a [SameObject] attribute can be a direct member where its value is a node the object holds, and nowhere else" {

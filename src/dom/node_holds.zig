@@ -987,6 +987,25 @@ pub const Holder = struct {
         return Hold.treeNodeOf(self.holds[index].get() orelse return null);
     }
 
+    /// The tree nodes of the holds from `from` on, in order: as many as `nodes` has room for, and how many there were before one that
+    /// `get` has no node of.
+    pub fn run(self: *const Holder, from: usize, nodes: []*const NodeBase) u32 {
+        const holds = self.holds[@min(from, self.holds.len)..];
+        const count = @min(holds.len, nodes.len);
+        for (holds[0..count], nodes[0..count], 0..) |*held, *node, at| node.* = Hold.treeNodeOf(held.get() orelse return @intCast(at));
+        return @intCast(count);
+    }
+
+    /// The first place from `from` on whose hold is of `node`.
+    pub fn placeOf(self: *const Holder, node: *const NodeBase, from: usize) ?u32 {
+        const wanted = node.registeredInstance() orelse return null;
+        const start = @min(from, self.holds.len);
+        for (self.holds[start..], start..) |*held, at| {
+            if (held.node == wanted and held.get() != null) return @intCast(at);
+        }
+        return null;
+    }
+
     /// Let every node go: the holder is cleared or going. No engine call, so
     /// safe in any teardown.
     pub fn release(self: *Holder) void {

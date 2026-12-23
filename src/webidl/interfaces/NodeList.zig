@@ -187,6 +187,8 @@ pub const NodeList = struct {
     /// object alone, which the binding answers a call with.
     pub const direct_length = NodeListImpl.direct_length;
     pub const direct_item = NodeListImpl.direct_item;
+    pub const direct_item_run = NodeListImpl.direct_item_run;
+    pub const direct_item_place = NodeListImpl.direct_item_place;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file

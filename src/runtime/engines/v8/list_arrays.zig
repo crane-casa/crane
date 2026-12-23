@@ -14,6 +14,9 @@
 //! The Array is of the realm the call was made in, whose context V8 calls with, and its items are the list's in the list's world.
 //! Neither callback runs script, so the list is the same from the first item to the last.
 //!
+//! A list whose getter answers for the whole of it (codegen direct_members.zig `Entry.whole`) gives its nodes in runs, and says where a
+//! node is; another is asked for one item after the other.
+//!
 //! The browsers: Blink gives both callbacks to NodeList alone, [V8EnableIterableToList] and [V8EnableIndexOf], and asks
 //! `item(i)` for each item (bind_gen/interface.py make_indexed_property_iterable_to_list_callback). Gecko's proxies hand any list with
 //! indexed properties to SpiderMonkey in one call too, for `Array.prototype.slice` (dom/bindings/Codegen.py
@@ -50,6 +53,9 @@ pub fn Nodes(comptime Interface: type, comptime Definer: type, comptime read: an
     return struct {
         pub const index_of: ?ffi.IndexedPropertyIndexOfCallback = &indexOf;
 
+        /// Whether the getter answers for the whole list.
+        const whole = direct_members.declares(Definer, "item_run");
+
         pub fn iterableToList(info: *const ffi.PropertyCallbackInfo) callconv(.c) void {
             protocol_agents.countReadPath(layout.isolateOfProperty(info), "direct_member_calls");
             ffi.v8_PropertyCallbackInfo_ReturnList(info, lengthOf(Interface, info), &wrappers);
@@ -58,12 +64,25 @@ pub fn Nodes(comptime Interface: type, comptime Definer: type, comptime read: an
         /// Where the wrappers are of the items from `from` on: at most `room` of them, and none from the first on that has no
         /// wrapper in the list's world yet, which its getter makes.
         ///
-        /// Nothing here makes anything, so no wrapper goes between its place being read and V8 holding it.
+        /// Nothing here makes anything while it has read the place of a wrapper, so none goes before V8 holds it. A node that script
+        /// never saw gets its wrapper here when it is the first asked for, and is the only one of its run.
         fn wrappers(info: *const ffi.PropertyCallbackInfo, from: u32, places: [*]*const anyopaque, room: u32) callconv(.c) u32 {
-            const list = direct_members.holderState(Interface, layout.isolateOfProperty(info), info, true) catch |why| switch (why) {
+            const isolate = layout.isolateOfProperty(info);
+            const list = direct_members.holderState(Interface, isolate, info, true) catch |why| switch (why) {
                 error.AskGeneric => return 0,
                 error.Elsewhere => return world_members.wrappersOf(Interface, Definer, read, info, from, places[0..room]),
             };
+            if (comptime whole) {
+                // The nodes, and then in the place of each where its wrapper is.
+                const nodes = run(Definer, list, from, places[0..room]);
+                for (nodes, places, 0..) |node, *place, index| {
+                    const made = !layout.hasWrapper(&node.wrapper);
+                    if (made and (index > 0 or !direct_members.giveWrapper(isolate, node))) return @intCast(index);
+                    place.* = &node.wrapper;
+                    if (made) return 1;
+                }
+                return @intCast(nodes.len);
+            }
             for (places[0..room], from..) |*place, index| {
                 const item = (direct_members.askIndexed(.auto, Definer, read, list, @intCast(index)) catch null) orelse return @intCast(index - from);
                 if (!layout.hasWrapper(&item.wrapper)) return @intCast(index - from);
@@ -85,6 +104,10 @@ pub fn Nodes(comptime Interface: type, comptime Definer: type, comptime read: an
             const wanted = nodeOf(isolate, value) orelse return not_found;
             protocol_agents.countReadPath(isolate, "direct_member_calls");
             const list: *const Interface.State = instance.stateAs(Interface.State) orelse return not_found;
+            if (comptime whole) if (Definer.direct_item_place(direct_members.stateOfDefiner(Definer, list), wanted, start)) |found| {
+                const place = found orelse return not_found;
+                return if (place < end) place else not_found;
+            } else |_| {};
             for (start..@max(start, @min(end, length.*))) |index| {
                 const item = direct_members.askIndexed(.auto, Definer, read, list, @intCast(index)) catch
                     dom.instance_bridge.getNodeBase((getter(instance, @intCast(index)) catch return not_found) orelse return not_found);
@@ -93,6 +116,12 @@ pub fn Nodes(comptime Interface: type, comptime Definer: type, comptime read: an
             return not_found;
         }
     };
+}
+
+/// The nodes of `list`, whose getter answers for the whole of it, from `from` on, written where `places` are: a pointer each.
+pub fn run(comptime Definer: type, list: anytype, from: u32, places: []*const anyopaque) []const *const NodeBase {
+    const nodes: []*const NodeBase = @ptrCast(places);
+    return nodes[0..Definer.direct_item_run(direct_members.stateOfDefiner(Definer, list), from, nodes)];
 }
 
 /// The list `info`'s holder is the wrapper of; null for one its realm's end took it from.

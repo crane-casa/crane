@@ -369,6 +369,29 @@ pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*c
     return error.AskGeneric;
 }
 
+/// The items from `from` on, for who takes them all (codegen direct_members.zig `Entry.whole`): as many as `nodes` has room for, and how
+/// many there were; none past the end, and none of a list that is to be asked for each.
+pub fn direct_item_run(state: *const State, from: u32, nodes: []*const dom.NodeBase) u32 {
+    const internal = state.own._internal orelse return 0;
+    if (!internal.is_live) return internal.held.run(from, nodes);
+    if (internal.live_type == .children) return dom.child_index.run(internal.root_hold.liveBase() orelse return 0, from, nodes);
+    return live_collections.runOf((countedItems(internal) orelse return 0).items.items, from, nodes);
+}
+
+/// The first index from `from` on whose item is `node`, or null where the list has none (`Entry.whole`). A child of the list's parent
+/// knows its own place there, so nothing is compared with the items before it.
+pub fn direct_item_place(state: *const State, node: *const dom.NodeBase, from: u32) error{AskGeneric}!?u32 {
+    const internal = state.own._internal orelse return error.AskGeneric;
+    if (!internal.is_live) return internal.held.placeOf(node, from);
+    if (internal.live_type == .children) {
+        const parent = internal.root_hold.liveBase() orelse return null;
+        if (node.parent_node != parent) return null;
+        const place = dom.child_index.indexOf(parent, @constCast(node));
+        return if (place < from) null else place;
+    }
+    return live_collections.placeOf((countedItems(internal) orelse return error.AskGeneric).items.items, node, from);
+}
+
 /// The items of a getElementsByName list as its count walked them, when they are the tree's still: `prepareCache`'s first
 /// test, `getLiveItem`'s kept list. Null: the generic callback walks.
 inline fn countedItems(internal: *const InternalState) ?*const live_collections.ItemList {

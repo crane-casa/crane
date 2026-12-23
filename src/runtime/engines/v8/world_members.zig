@@ -30,6 +30,7 @@ const dom = @import("dom");
 const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const direct_members = @import("direct_members.zig");
+const list_arrays = @import("list_arrays.zig");
 const named_members = @import("named_members.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const string_caches = @import("string_caches.zig");
@@ -121,13 +122,22 @@ pub noinline fn indexed(comptime Interface: type, comptime Definer: type, compti
 pub noinline fn wrappersOf(comptime Interface: type, comptime Definer: type, comptime read: anytype, info: *const ffi.PropertyCallbackInfo, from: u32, places: []*const anyopaque) u32 {
     const link = layout.holderPlatformLink(layout.isolateOfProperty(info), info);
     const list = stateOfHolder(Interface, link) catch return 0;
+    if (comptime direct_members.declares(Definer, "item_run")) {
+        const nodes = list_arrays.run(Definer, list, from, places);
+        for (nodes, places[0..nodes.len], 0..) |node, *place, index| place.* = wrapperThere(link, node.instance()) orelse return @intCast(index);
+        return @intCast(nodes.len);
+    }
     for (places, from..) |*place, index| {
         const item = (direct_members.askIndexed(.auto, Definer, read, list, @intCast(index)) catch null) orelse return @intCast(index - from);
-        const wrapper = wrapperBeside(link, instanceOf(item)) orelse return @intCast(index - from);
-        if (!layout.hasWrapper(wrapper)) return @intCast(index - from);
-        place.* = wrapper;
+        place.* = wrapperThere(link, instanceOf(item)) orelse return @intCast(index - from);
     }
     return @intCast(places.len);
+}
+
+/// `wrapperBeside` where the place has a wrapper.
+fn wrapperThere(link: layout.PlatformLink, object: *const runtime.Instance) ?*const anyopaque {
+    const wrapper = wrapperBeside(link, object) orelse return null;
+    return if (layout.hasWrapper(wrapper)) wrapper else null;
 }
 
 /// `named_members.answer` for a holder that is an isolated world's wrapper, of a name whose value is an object.

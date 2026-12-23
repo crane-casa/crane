@@ -327,6 +327,12 @@ const out_of_line = struct {
     }
 };
 
+/// Give `node`, which has no wrapper in the main world, the one its getter would, or say that the generic callback has to. A collection
+/// may run in it, so a wrapper that nothing holds yet may go.
+pub fn giveWrapper(isolate: *ffi.Isolate, node: *const NodeBase) bool {
+    return out_of_line.wrap(isolate, node.registeredInstance() orelse return false);
+}
+
 /// Whether a direct member makes the object it answers, and is given no tag: its result is one it may write, and never null, of a
 /// receiver it only reads. (One that writes its receiver answers with a node it was given.)
 fn makes(comptime Read: type) bool {
@@ -1002,7 +1008,7 @@ pub inline fn answerIndexed(comptime Interface: type, comptime Definer: type, co
     // A node, by its own slot; no other list's getter is a direct member's.
     comptime std.debug.assert(@TypeOf(item) == *const NodeBase);
     if (!layout.returnPropertyWrapper(info, &item.wrapper)) {
-        if (!out_of_line.wrap(isolate, item.registeredInstance() orelse return .ask_generic)) return .ask_generic;
+        if (!giveWrapper(isolate, item)) return .ask_generic;
         invariant.assert(layout.returnPropertyWrapper(info, &item.wrapper), @src());
     }
     protocol_agents.countReadPath(isolate, "direct_member_calls");
