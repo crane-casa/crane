@@ -101,6 +101,9 @@ fn removedFrameLeaves() !void {
     const target = try element(frame_document, "#f");
     var pointer = user_input.Pointer{};
     user_input.pointerMove(&pointer, target, .{});
+    // What the page around the frame heard of it, that the pointer is over the frame, is dispatched.
+    try page.settle();
+    try testing.expectEqual(@as(usize, 0), listed(document));
     pointer.click_count = 1;
     user_input.pointerDown(&pointer, 0, .{});
     try testing.expectEqual(@as(usize, 1), listed(document));

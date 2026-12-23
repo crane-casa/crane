@@ -594,6 +594,15 @@ pub const Node = struct {
         return false;
     }
 
+    fn needsContainer(self: *const Node) bool {
+        if (self.tag == .numeric) return switch (self.numeric.unit) {
+            .cqw, .cqh, .cqi, .cqb, .cqmin, .cqmax => true,
+            else => false,
+        };
+        for (self.children) |child| if (child.needsContainer()) return true;
+        return false;
+    }
+
     fn needsTreeCounts(self: *const Node) bool {
         if (self.tag == .sibling_index or self.tag == .sibling_count) return true;
         for (self.children) |child| if (child.needsTreeCounts()) return true;
@@ -653,6 +662,12 @@ pub const Expression = struct {
 
     pub fn needsTreeCounts(self: *const Expression) bool {
         return self.root.needsTreeCounts();
+    }
+
+    /// Whether a length in it is of a query container's size, which no style
+    /// knows (CSS Conditional 5 5.4).
+    pub fn needsContainer(self: *const Expression) bool {
+        return self.root.needsContainer();
     }
 
     /// Q17/Q23–25 interim capability rule. Only a geometry length may keep
