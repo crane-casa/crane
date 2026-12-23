@@ -1,0 +1,12 @@
+# Architecture: What leaves the list that names it to the collector needs another name until its use is over
+
+**Date**: 2026-12-22
+**Lesson**: An object kept by a traced edge is kept by whoever holds the edge. A step that takes the object out of that holder and uses it afterwards has let go of it before the use, and nothing in the code says so: the pointer is still there and still works, until a full collection starts in between.
+
+**Why**: A counted hold belongs to the code that made it, and lasts as long as the variable that has it. A traced edge belongs to a place in the graph. Turning counted holds into traced edges (one hold for a callback instead of one for each call) moves the question "who keeps it now?" from the using function to the data structure, and every step that edits the structure becomes a place where the answer changes.
+
+**What Happened**: DOM's inner invoke takes a `once` listener out of its target's list (step 2.5) before it calls it (step 2.11). 28eeb7dbd made the list's traced edge the only hold of a listener's callback, and dropped the hold each call took for itself. From then on an inline once listener was held by nobody between the two steps, and an event the browser fires itself makes its wrapper there, an allocation that can start a full collection. The listener was lost without a sound (GitHub #826). Nobody saw it: 20 million rounds in a page with garbage of its own lost none, since an ordinary collection starts elsewhere. It was found by reading the dispatch for another reason.
+
+**Fix**: The dispatch's stack root (`dom.event_dispatch.ActiveDispatch`) names the callback to the collector from its removal to the end of its call. The test collects at that very moment (`TeardownProbe.on_callback`; `tests/v8/evt657_r9_once_callback_test.zig`): before the repair nothing was called. All three browsers hold the listener at the same place: WebKit keeps the wrapper and the function alive for this case (`EventTarget::innerInvokeEventListeners`), Gecko moves the listener to the stack (`EventListenerManager::HandleEventWithListenerArray`), and Blink walks a snapshot whose entries hold their callbacks (`EventTarget::FireEventListeners`).
+
+**Takeaway**: **When a traced edge replaces a counted hold, list every step that removes the edge's holder and read what is still used after it. Give that object a name in a stack root, and test it with a collection forced at that point, because a page's own collections will not find it for you.**

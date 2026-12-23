@@ -5091,6 +5091,18 @@ struct IsolateData {
     /// holder's Persistent: the host's checkpoint gate asks them all in one
     /// call (v8_Isolate_HostCheckpointAllowed). Isolate's thread only.
     std::vector<MicrotaskQueue*> window_agent_queues;
+    /// Where the agent's message listener is
+    /// (v8_Isolate_AddProtocolPromiseJobExceptionListener). Up to kAdded, a
+    /// checkpoint has nothing to do for it. Isolate's thread only.
+    enum class MessageListener : uint8_t {
+        /// The host hears no promise jobs, or the agent's end took it off.
+        kNone,
+        kAdded,
+        /// Added from ProtocolBeforeCallEntered, which V8 still calls.
+        kAddedInACall,
+        /// V8 gets it before a microtask runs.
+        kDue,
+    } message_listener = MessageListener::kNone;
     /// The isolate's own queue, V8's default, which its API gives nobody:
     /// read off the first context made with no other queue (noteOwnQueue),
     /// null until then. V8 keeps it for the isolate's life. Isolate's thread
@@ -16792,6 +16804,27 @@ void v8_Isolate_EnqueueMicrotask(
     isolate->EnqueueMicrotask(callback, data);
 }
 
+/// One of the two counts V8 keeps in `queue`, a word (intptr_t) at `offset`.
+static uintptr_t queueCount(const MicrotaskQueue* queue, size_t offset) {
+    uintptr_t count;
+    memcpy(&count, reinterpret_cast<const char*>(queue) + offset, sizeof(count));
+    return count;
+}
+
+static void settleMessageListener(Isolate* isolate, IsolateData* record, bool something_to_hear);
+
+/// Before a checkpoint of `queue` - null: the isolate's own - in which a
+/// promise job may end with an exception of its own: V8 gets the message
+/// listener due to it, if a microtask waits there at all.
+static inline void beforeCheckpointOf(Isolate* isolate, MicrotaskQueue* queue) {
+    IsolateData* record = isolateData(isolate);
+    if (V8_LIKELY(!record || record->message_listener <= IsolateData::MessageListener::kAdded)) return;
+    // The isolate's own queue is known from its first realm on, and a promise
+    // job has a realm.
+    if (!queue) queue = record->own_queue;
+    settleMessageListener(isolate, record, queue && queueCount(queue, v8::internal::MicrotaskQueue::kSizeOffset) != 0);
+}
+
 /// Perform a microtask checkpoint
 ///
 /// This runs all pending microtasks to completion. If microtasks enqueue
@@ -16800,6 +16833,7 @@ void v8_Isolate_EnqueueMicrotask(
 /// This implements "perform a microtask checkpoint" from HTML spec:
 /// https://html.spec.whatwg.org/#perform-a-microtask-checkpoint
 void v8_Isolate_PerformMicrotaskCheckpoint(Isolate* isolate) {
+    beforeCheckpointOf(isolate, nullptr);
     isolate->PerformMicrotaskCheckpoint();
 }
 
@@ -16917,6 +16951,7 @@ void v8_WindowAgentQueue_Delete(WindowAgentQueueHolder* holder) {
 /// run. The host checks its own gate first (v8_Isolate_HostCheckpointAllowed).
 void v8_MicrotaskQueue_PerformCheckpoint(Isolate* isolate, MicrotaskQueue* queue) {
     if (!isolate || !queue) return;
+    beforeCheckpointOf(isolate, queue);
     queue->PerformCheckpoint(isolate);
 }
 
@@ -16942,13 +16977,6 @@ struct HostMicrotaskRun {
 
 /// ffi.HostMicrotaskQueued.
 enum HostMicrotaskQueued : int { kHostMicrotaskRefused = 0, kHostMicrotaskJoined = 1, kHostMicrotaskStarted = 2 };
-
-/// One of the two counts V8 keeps in `queue`, a word (intptr_t) at `offset`.
-static uintptr_t queueCount(const MicrotaskQueue* queue, size_t offset) {
-    uintptr_t count;
-    memcpy(&count, reinterpret_cast<const char*>(queue) + offset, sizeof(count));
-    return count;
-}
 
 /// How many microtasks have entered `queue` since it was made, less the ones a
 /// termination deleted: those that wait in it, those it finished, and the one
@@ -22781,17 +22809,86 @@ static void ProtocolMessageListener(Local<Message> message, Local<Value> excepti
     if (terminated) isolate->TerminateExecution();
 }
 
+/// V8 gets the listener now. With the isolate entered: V8 keeps the listeners
+/// in an array on its heap, and writes to a heap only on the thread's current
+/// isolate (Check failed: isolate_ == isolate) - which is another agent's when
+/// a second Browser starts on a thread that has one.
+static void addMessageListener(Isolate* isolate, IsolateData* record) {
+    record->message_listener = IsolateData::MessageListener::kAdded;
+    Isolate::Scope isolate_scope(isolate);
+    isolate->AddMessageListener(ProtocolMessageListener);
+}
+
+/// V8 enters a call of the adapter's, in an agent whose listener is due. V8
+/// performs a checkpoint of its own (kAuto) at the end of such a call where it
+/// is the outermost and none of the adapter's scopes is open
+/// (SuppressHostMicrotasks), so there the listener goes in first: the calls it
+/// ends so are the ones it announces (15.7.112.43 src/api/api-inl.h
+/// CallDepthScope's do_callback). V8 is walking the list this function is in,
+/// so it is taken off later (settleMessageListener).
+static void ProtocolBeforeCallEntered(Isolate* isolate) {
+    using MessageListener = IsolateData::MessageListener;
+    IsolateData* record = isolateData(isolate);
+    if (record->message_listener != MessageListener::kDue || record->host_microtask_suppressions != 0) return;
+    addMessageListener(isolate, record);
+    record->message_listener = MessageListener::kAddedInACall;
+}
+
+/// Between two calls of V8's, in an agent whose listener is due or was added
+/// in one: V8 calls ProtocolBeforeCallEntered no more once it has the listener.
+static void settleMessageListener(Isolate* isolate, IsolateData* record, bool something_to_hear) {
+    using MessageListener = IsolateData::MessageListener;
+    if (record->message_listener == MessageListener::kAddedInACall) {
+        record->message_listener = MessageListener::kAdded;
+    } else if (something_to_hear) {
+        addMessageListener(isolate, record);
+    } else {
+        return;
+    }
+    isolate->RemoveBeforeCallEnteredCallback(ProtocolBeforeCallEntered);
+}
+
 /// Hand `isolate`'s promise jobs' own exceptions to the process's
 /// dispatcher, until its agent's end takes the listener off
 /// (v8_Isolate_RemoveProtocolPromiseJobExceptionListener).
 ///
-/// With the isolate entered: V8 keeps the listeners in an array on its heap,
-/// and writes to a heap only on the thread's current isolate (Check failed:
-/// isolate_ == isolate) - which is another agent's when a second Browser
-/// starts on a thread that has one.
-void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate) {
+/// `when_due`: not now, but before the first microtask that may be a promise
+/// job runs, in the host's checkpoint (beforeCheckpointOf) or in one of V8's
+/// own (ProtocolBeforeCallEntered); outside a checkpoint the listener hears
+/// nothing. For an agent that may end with no such microtask, as many workers
+/// do. V8 makes the listener's Foreign in the young generation, whose external
+/// pointers have a space of their own in the isolate's table: in a worker's
+/// isolate it is the only one there, so V8 makes that space's first segment
+/// for it, 8,192 entries, and the first full collection sweeps the segment and
+/// frees it - 485,000 of the 12.8 million instructions of a worker started and
+/// stopped. A window's isolate has young external pointers of its own, its
+/// WindowProxy templates' access checks, so a window agent has nothing to
+/// gain, and V8 calls nothing before its calls. (Blink gives each isolate its
+/// listeners as it starts: V8Initializer::InitializeMainThread,
+/// InitializeWorker.)
+///
+/// Until then a listener with no function, for messages of no level, has the
+/// place: V8 calls nobody, prints nothing - it prints for a list with no place
+/// in it - and makes no Foreign for a null pointer (15.7.112.43 src/api/
+/// api-inl.h FromCData; src/execution/messages.cc MessageHandler::
+/// ReportMessageNoExceptions).
+void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate, bool when_due) {
+    IsolateData* record = isolateData(isolate);
+    if (!when_due) {
+        addMessageListener(isolate, record);
+        return;
+    }
+    record->message_listener = IsolateData::MessageListener::kDue;
+    isolate->AddBeforeCallEnteredCallback(ProtocolBeforeCallEntered);
     Isolate::Scope isolate_scope(isolate);
-    isolate->AddMessageListener(ProtocolMessageListener);
+    isolate->AddMessageListenerWithErrorLevel(nullptr, 0);
+}
+
+/// Whether V8 has `isolate`'s message listener now - for tests.
+bool v8_Debug_HasMessageListener(Isolate* isolate) {
+    using MessageListener = IsolateData::MessageListener;
+    const IsolateData* record = isolateData(isolate);
+    return record && (record->message_listener == MessageListener::kAdded || record->message_listener == MessageListener::kAddedInACall);
 }
 
 /// Take that listener off, with the isolate entered as above. What a promise
@@ -22803,11 +22900,15 @@ void v8_Isolate_AddProtocolPromiseJobExceptionListener(Isolate* isolate) {
 ///
 /// Not left for the isolate's end to drop: V8 keeps the listener's address in
 /// a Foreign, whose entry holds a segment of the isolate's external pointer
-/// table - 8,192 entries, about 120,000 instructions for every full
-/// collection to sweep - and an agent's end makes eight of those
+/// table - 8,192 entries, about 240,000 instructions for every full
+/// collection to sweep - and an agent's end makes four of those
 /// (protocol_agents.endAgent): 1.09 million of the 13.7 million instructions
 /// of a worker started and stopped.
 void v8_Isolate_RemoveProtocolPromiseJobExceptionListener(Isolate* isolate) {
+    using MessageListener = IsolateData::MessageListener;
+    IsolateData* record = isolateData(isolate);
+    if (record->message_listener > MessageListener::kAdded) isolate->RemoveBeforeCallEnteredCallback(ProtocolBeforeCallEntered);
+    record->message_listener = MessageListener::kNone;
     Isolate::Scope isolate_scope(isolate);
     isolate->RemoveMessageListeners(ProtocolMessageListener);
 }
@@ -24007,6 +24108,60 @@ void v8_Callback_CallScriptFunction(CraneCallbackCall* call) {
         return;
     }
     scriptFunctionCallIn(call, context, function);
+}
+
+/// v8_Callback_CallKnownFunction's call: a script function, `this` and the one
+/// argument, each a handle the caller keeps, and the function's realm. What a
+/// CraneCallbackCall says beside these says nothing there: twenty-two fields,
+/// written and read for every listener of a dispatch, where seven are enough
+/// (lane evt657 round 9, GitHub #657).
+struct CraneKnownCall {
+    Isolate* isolate;
+    Global<Value>* function;
+    Global<Context>* context;
+    Global<Value>* receiver;
+    Global<Value>* argument;
+    /// Out, written for status 1 alone: the exception, a new Global of the
+    /// caller's, and where it was thrown (v8_FreeErrorInfo; may be null).
+    Global<Value>* thrown;
+    V8ErrorInfo* site;
+    /// Out: 1 when `context` was the entered and the current one already.
+    int32_t context_was_entered;
+};
+
+/// v8_Callback_CallScriptFunction for the call most listeners get: made below
+/// other script, so with no clean up after it and no backup incumbent anyone
+/// could see (protocol_callbacks.callKnownFunction), for a callback that
+/// returns nothing. Its steps are that function's, in its order. The answer is
+/// its status: 0 a normal return, 1 thrown, 2 ended by the host's abort, -1
+/// nothing ran (a handle a collection emptied).
+int32_t v8_Callback_CallKnownFunction(CraneKnownCall* call) {
+    Isolate* isolate = call->isolate;
+    if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
+    HandleScope handle_scope(isolate);
+    // Every handle read before anything runs.
+    Local<Function> function = call->function->Get(isolate).As<Function>();
+    Local<Value> receiver = call->receiver->Get(isolate);
+    Local<Value> argument = call->argument->Get(isolate);
+    Local<Context> context = call->context->Get(isolate);
+    const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
+    call->context_was_entered = already ? 1 : 0;
+    MaybeContextScope context_scope(context, already);
+    TryCatch try_catch(isolate);
+    MaybeLocal<Value> result;
+    const IsolateData* record = isolateData(isolate);
+    if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
+        // As scriptFunctionCallIn: a scope is open further out on this stack.
+        result = function->Call(isolate, context, receiver, 1, &argument);
+    } else {
+        SuppressHostMicrotasks hold_call_depth(isolate);
+        result = function->Call(isolate, context, receiver, 1, &argument);
+    }
+    if (V8_LIKELY(!try_catch.HasCaught() && !result.IsEmpty())) return 0;
+    if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
+    call->thrown = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
+    call->site = errorInfoAtThrowSite(isolate, context, try_catch);
+    return 1;
 }
 
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site

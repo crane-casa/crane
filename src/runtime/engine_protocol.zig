@@ -348,6 +348,13 @@ pub const CallbackInterface = struct {
     /// engine then passes the wrapper the object has, and keeps none itself
     /// for the algorithm that made the call (V8: dom_algorithm.keepHandedOff).
     this_rooted: bool = false,
+    /// `this_rooted`, for every platform object among the call's arguments:
+    /// the caller keeps the main-world wrapper each has. DOM dispatch's event,
+    /// when script dispatched it: an argument of that script's own call, which
+    /// the engine keeps in the calling frame until dispatchEvent() returns
+    /// (lane evt657 round 9). A callback of an isolated world is handed that
+    /// world's wrappers, which this says nothing of.
+    arguments_rooted: bool = false,
 
     pub fn release(self: CallbackInterface) void {
         self.object.release();

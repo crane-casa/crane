@@ -4853,12 +4853,15 @@ pub extern fn v8_Isolate_SetNativeErrorInstancePredicate(isolate: *Isolate, pred
 /// Remove HostPromiseRejectionTracker from `isolate` alone.
 pub extern fn v8_Isolate_ClearProtocolPromiseRejectCallback(isolate: *Isolate) void;
 /// Hand `isolate`'s promise jobs' own exceptions to the process's dispatcher,
-/// until v8_Isolate_RemoveProtocolPromiseJobExceptionListener; the isolate is
-/// entered.
-pub extern fn v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate: *Isolate) void;
+/// until v8_Isolate_RemoveProtocolPromiseJobExceptionListener. `when_due`: V8
+/// gets the listener only before the first microtask runs, which an agent may
+/// never have, and prints nothing meanwhile; else now.
+pub extern fn v8_Isolate_AddProtocolPromiseJobExceptionListener(isolate: *Isolate, when_due: bool) void;
 /// Take that listener off: what a promise job ends with from here on is
 /// dropped, and V8 prints nothing of it. The isolate is entered.
 pub extern fn v8_Isolate_RemoveProtocolPromiseJobExceptionListener(isolate: *Isolate) void;
+/// Whether V8 has `isolate`'s message listener now: for tests.
+pub extern fn v8_Debug_HasMessageListener(isolate: *Isolate) bool;
 
 /// ECMAScript ParseModule: compile `source` as a module whose ScriptOrigin
 /// names `resource_name` (null: ""), puts it at the 0-based `line_offset` /
@@ -5028,6 +5031,24 @@ pub extern fn v8_Callback_Call(call: *CallbackCall) void;
 /// operation to Get, and Long Animation Frames is the caller's. `clean_up`
 /// runs when it is given.
 pub extern fn v8_Callback_CallScriptFunction(call: *CallbackCall) void;
+
+/// `v8_Callback_CallKnownFunction`'s call (v8_wrapper.cpp CraneKnownCall):
+/// each handle BORROWED, read before anything runs.
+pub const KnownCall = extern struct {
+    isolate: *Isolate,
+    function: *Value,
+    context: *Context,
+    receiver: *Value,
+    argument: *Value,
+    /// Written for status 1 alone: OWNED, and where it was thrown.
+    thrown: ?*Value = null,
+    site: ?*V8ErrorInfo = null,
+    context_was_entered: i32 = 0,
+};
+/// `v8_Callback_CallScriptFunction` below other script, with one argument and
+/// a callback that returns nothing: 0 a normal return, 1 thrown, 2 ended by
+/// the host's abort, -1 nothing ran.
+pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
 
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,
