@@ -65,6 +65,35 @@ test "while an apply runs, a changing navigable's current entry is its target an
     try testing.expectEqual(f0, h.currentEntry(frame).?.id);
 }
 
+test "an apply that is given up leaves the step, the current entries and what the documents read as they were (GitHub #933)" {
+    var h = joint.JointHistory.init(testing.allocator);
+    defer h.deinit();
+    try twoFrames(&h);
+    const f0 = h.entryAt(frame, 0).?.id;
+    const f1 = h.entryAt(frame, 1).?.id;
+
+    h.beginApply(7, 0);
+    h.setCurrentEntry(frame, f0);
+    h.holdAllViews();
+    // Another apply's end changes nothing.
+    h.abandonApply(8);
+    try testing.expect(h.isApplying(7));
+
+    h.abandonApply(7);
+    try testing.expect(!h.isApplying(7));
+    try testing.expectEqual(@as(u32, 1), h.current_step);
+    try testing.expectEqual(f1, h.currentEntry(frame).?.id);
+    try testing.expectEqual(f1, h.apiCurrentView(frame).?.id);
+    try testing.expect(!h.isViewHeld(top));
+    // Its item's end, step 20, comes too late.
+    h.endApply(7);
+    try testing.expectEqual(@as(u32, 1), h.current_step);
+    // The next page of the frame comes after the one that it shows.
+    try h.commitDocument(frame, "http://x.test/f2", null, "http://x.test", .push);
+    try testing.expectEqual(@as(u32, 2), h.current_step);
+    try testing.expectEqual(@as(u32, 3), h.historyView(top).length);
+}
+
 test "views written while an apply runs are computed given its target step, and so is a navigable made meanwhile" {
     var h = joint.JointHistory.init(testing.allocator);
     defer h.deinit();
