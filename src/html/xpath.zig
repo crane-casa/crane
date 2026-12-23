@@ -82,6 +82,19 @@ const Type = struct {
     const last = 9;
 };
 
+/// evaluate() of a document or an XPathEvaluator: `source` at `node`. `node`'s document keeps the expression, compiled, for the next node
+/// that a script asks it at. `owner` is the realm of the object that was asked, `realm` the result's.
+pub fn evaluateSource(owner: runtime.Context, realm: runtime.Context, source: []const u8, resolver: ?runtime.BorrowedCallbackInterface, node: *Instance, kind: u16) anyerror!*Instance {
+    const allocator = owner.allocator;
+    const keeper = if (dom.live_collections.nodeDocument(node)) |document| dom.tree_ordered_map.keptExpressions(document) else null;
+    if (keeper) |kept| if (kept[0].find(source)) |known| return evaluate(allocator, realm, known, node, kind);
+    var compiled = try compile(allocator, owner, source, resolver);
+    // The keeper is read again only where the page's resolver, which can do anything, was not asked.
+    if (!compiled.asked_resolver) if (keeper) |kept| if (kept[0].keep(kept[1], compiled)) |known| return evaluate(allocator, realm, known, node, kind);
+    defer compiled.deinit();
+    return evaluate(allocator, realm, &compiled, node, kind);
+}
+
 /// evaluate(): `compiled` at `node`, converted to the type `kind`, as an XPathResult of `realm`.
 pub fn evaluate(allocator: Allocator, realm: runtime.Context, compiled: *const Compiled, node: *Instance, kind: u16) anyerror!*Instance {
     const item = try itemOf(node);

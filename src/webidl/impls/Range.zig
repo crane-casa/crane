@@ -24,6 +24,7 @@ const Range = interfaces.Range;
 const range_boundaries = @import("dom").range_boundaries;
 const boundary_points = @import("dom").boundary_points;
 const dom = @import("dom");
+const NodeBase = dom.NodeBase;
 const NodeMemberHold = dom.node_holds.NodeMemberHold;
 const Link = @import("dom").same_object.Link;
 const document_internals = @import("dom").document_internals;
@@ -57,19 +58,17 @@ pub const InternalState = struct {
     /// each piece of it, and a block of its own for this was 390 instructions of each.
     pub const embedded_in_state = true;
 
-    allocator: std.mem.Allocator,
-
     /// Start boundary point - node
-    start_container: ?*runtime.Instance,
+    start_container: ?*runtime.Instance = null,
     /// Start boundary point - offset
-    start_offset: u32,
-    /// End boundary point - node
-    end_container: ?*runtime.Instance,
+    start_offset: u32 = 0,
     /// End boundary point - offset
-    end_offset: u32,
+    end_offset: u32 = 0,
+    /// End boundary point - node
+    end_container: ?*runtime.Instance = null,
 
     /// Owner document - needed for per-document range tracking
-    owner_document: ?*runtime.Instance,
+    owner_document: ?*runtime.Instance = null,
     /// The owner document's slab generation when this range registered with
     /// it. The document lists its live ranges, by `link`, and walks them on
     /// every mutation, so a range must leave the list when it is freed - but
@@ -104,15 +103,33 @@ pub const InternalState = struct {
     /// generation check is the weak-link behavior, not a substitute for a hold.
     selection: ?Link = null,
 
-    pub fn init(allocator: std.mem.Allocator) InternalState {
-        return .{
-            .allocator = allocator,
-            .start_container = null,
-            .start_offset = 0,
-            .end_container = null,
-            .end_offset = 0,
-            .owner_document = null,
-        };
+    /// runtime.VTable.ends_plainly: it lets go of no node that something else does not hold: `deinit` would find its two holds and its
+    /// place in its document's list and nothing else (`letGo`).
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "start_container", "start_offset", "end_offset", "end_container", "owner_document", "owner_generation", "link", "start_hold", "end_hold", "selection" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return NodeMemberHold.endPlainly(&.{ &self.start_hold, &self.end_hold });
+    }
+
+    pub fn letGo(state: anytype) void {
+        const self: *InternalState = &state._embedded;
+        self.leaveDocument();
+        self.start_hold.letGo();
+        self.end_hold.letGo();
+    }
+
+    /// Leave the document's live-range list, which mutation.zig walks on
+    /// every insert and remove. Blink holds that list weakly
+    /// (HeapHashSet<WeakMember<Range>>); here the range removes itself.
+    /// Teardown can free the document first, and the slab reissues its
+    /// address, so check it is still the document the range joined.
+    fn leaveDocument(self: *InternalState) void {
+        const document = self.owner_document orelse return;
+        self.owner_document = null;
+        if (self.owner_generation != 0 and runtime.SlabAllocator.generationOf(document) == self.owner_generation) document_internals.unregisterRange(document, &self.link);
     }
 
     /// VTable.trace_held_nodes: what the range's wrapper keeps, its two
@@ -212,7 +229,7 @@ pub fn init(
     ctx: runtime.Context,
 ) !*runtime.Instance {
     const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    Own.createFor(StateType, instance).* = .init(allocator);
+    Own.createFor(StateType, instance).* = .{};
     return instance;
 }
 
@@ -233,18 +250,7 @@ pub fn deinit(instance: *runtime.Instance) void {
     const internal = getInternal(instance) orelse return;
     internal.start_hold.release(instance, start_slot);
     internal.end_hold.release(instance, end_slot);
-    // Leave the document's live-range list, which mutation.zig walks on
-    // every insert and remove. Blink holds that list weakly
-    // (HeapHashSet<WeakMember<Range>>); here the range removes itself.
-    // Teardown can free the document first, and the slab reissues its
-    // address, so check it is still the document the range joined.
-    if (internal.owner_document) |doc| {
-        if (internal.owner_generation != 0 and
-            runtime.SlabAllocator.generationOf(doc) == internal.owner_generation)
-        {
-            document_internals.unregisterRange(doc, &internal.link);
-        }
-    }
+    internal.leaveDocument();
     Own.remove(instance);
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
@@ -277,23 +283,13 @@ fn collapseLive(range: *runtime.Instance, node: *runtime.Instance, offset: u32) 
     internal.end_container = node;
     internal.end_offset = offset;
     // A live range is registered with its node document so mutations move it.
-    // A document is its own node document.
-    const node_type = interfaces.Node.get_nodeType(node) catch return error.InvalidStateError;
-    const document = if (node_type == interfaces.Node.get_DOCUMENT_NODE())
-        node
-    else
-        (interfaces.Node.get_ownerDocument(node) catch null) orelse return;
-    try joinDocument(internal, range, document);
+    try joinDocument(internal, range, documentOf(node) orelse return);
 }
 
 /// `collapseLive` of a range that has just been made: it has no boundary point, no document and no selection.
 fn startLive(internal: *InternalState, range: *runtime.Instance, container: *runtime.Instance, offset: u32) anyerror!void {
     const node = dom.instance_bridge.getNodeBase(@ptrCast(container)) orelse return error.InvalidStateError;
-    const document = if (node.node_type == dom.NodeBase.DOCUMENT_NODE)
-        container
-    else
-        (interfaces.Node.get_ownerDocument(container) catch null);
-    if (document) |of| try joinDocument(internal, range, of);
+    if (documentOf(container)) |document| try joinDocument(internal, range, document);
     internal.start_container = container;
     internal.start_offset = offset;
     internal.end_container = container;
@@ -312,11 +308,7 @@ fn startLive(internal: *InternalState, range: *runtime.Instance, container: *run
 fn updateOwnerDocument(range: *runtime.Instance) anyerror!void {
     const internal = getInternal(range) orelse return;
     const start = internal.start_container orelse return;
-    const node_type = interfaces.Node.get_nodeType(start) catch return;
-    const document = if (node_type == interfaces.Node.get_DOCUMENT_NODE())
-        start
-    else
-        (interfaces.Node.get_ownerDocument(start) catch null) orelse return;
+    const document = documentOf(start) orelse return;
 
     const joined_live = if (internal.owner_document) |old|
         internal.owner_generation != 0 and runtime.SlabAllocator.generationOf(old) == internal.owner_generation
@@ -325,6 +317,11 @@ fn updateOwnerDocument(range: *runtime.Instance) anyerror!void {
     if (joined_live and internal.owner_document.? == document) return;
     if (joined_live) document_internals.unregisterRange(internal.owner_document.?, &internal.link);
     try joinDocument(internal, range, document);
+}
+
+/// `node`'s node document (DOM 4.4); a document is its own.
+fn documentOf(node: *runtime.Instance) ?*runtime.Instance {
+    return (baseOf(node).getNodeDocument() orelse return null).registeredInstance();
 }
 
 /// Register `range` as one of `document`'s live ranges, remembering which
@@ -369,17 +366,33 @@ pub fn get_commonAncestorContainer(instance: *runtime.Instance) anyerror!*runtim
 // Range Mutation Methods
 // =============================================================================
 
+/// The tree node of a boundary point's node, which the range holds, or of an argument.
+inline fn baseOf(node: *runtime.Instance) *NodeBase {
+    return dom.instance_bridge.getNodeBase(node) orelse invariant.fail(@src(), "a boundary point's node is a live node");
+}
+
 /// A node's length (DOM 4.2): 0 for a DocumentType or Attr node, the number
 /// of code units of a CharacterData node's data, and otherwise the number of
 /// its children.
 fn getNodeLength(node: *runtime.Instance) u32 {
-    const node_type = interfaces.Node.get_nodeType(node) catch return 0;
-    if (node_type == interfaces.Node.get_DOCUMENT_TYPE_NODE() or node_type == interfaces.Node.get_ATTRIBUTE_NODE()) return 0;
-    if (isCharacterData(node)) return interfaces.CharacterData.get_length(node) catch 0;
-    var count: u32 = 0;
-    var child = interfaces.Node.get_firstChild(node) catch null;
-    while (child) |c| : (child = interfaces.Node.get_nextSibling(c) catch null) count += 1;
-    return count;
+    return lengthOf(baseOf(node));
+}
+
+fn lengthOf(node: *const NodeBase) u32 {
+    return switch (node.node_type) {
+        NodeBase.DOCUMENT_TYPE_NODE, NodeBase.ATTRIBUTE_NODE => 0,
+        NodeBase.TEXT_NODE, NodeBase.CDATA_SECTION_NODE, NodeBase.PROCESSING_INSTRUCTION_NODE, NodeBase.COMMENT_NODE => dom.character_data.Data.ofLeaf(node).getLength(),
+        else => @intCast(node.childCount()),
+    };
+}
+
+/// Whether `offset` is no greater than `node`'s length: its children are counted no further.
+fn reaches(node: *const NodeBase, offset: u32) bool {
+    if (offset == 0) return true;
+    if (node.firstChild() == null) return offset <= lengthOf(node);
+    var at = node.firstChild();
+    for (1..offset) |_| at = (at orelse return false).next_sibling;
+    return at != null;
 }
 
 /// Is `node` a CharacterData node: Text, CDATASection, ProcessingInstruction
@@ -408,142 +421,203 @@ const DomTree = struct {
     }
 };
 
+/// `DomTree` over the tree's own nodes, for the comparisons (`positionOf`).
+const Links = struct {
+    pub const Node = *const NodeBase;
+    pub fn parent(node: Node) ?Node {
+        return node.parent_node;
+    }
+    pub fn previous(node: Node) ?Node {
+        return node.previousSibling();
+    }
+    pub fn next(node: Node) ?Node {
+        return node.next_sibling;
+    }
+};
+
 /// Helper: Get the index of a child node within its parent
 fn getChildIndex(parent: *runtime.Instance, child: *runtime.Instance) ?u32 {
-    var current = interfaces.Node.get_firstChild(parent) catch null;
-    var index: u32 = 0;
-
-    while (current) |node| {
-        if (node == child) return index;
-        index += 1;
-        current = interfaces.Node.get_nextSibling(node) catch null;
-    }
-
-    return null;
-}
-
-/// "A boundary point is after another boundary point, if its position
-/// relative to it is after." Both nodes have the same root.
-fn isAfter(nodeA: *runtime.Instance, offsetA: u32, nodeB: *runtime.Instance, offsetB: u32) bool {
-    return compareBoundaryPoints(nodeA, offsetA, nodeB, offsetB) == .after;
+    const node = baseOf(child);
+    return if (node.parent_node == baseOf(parent)) @intCast(node.index()) else null;
 }
 
 /// A node's root: "the object's parent's root if it has a parent, and the
 /// object itself otherwise."
 fn getRoot(node: *runtime.Instance) *runtime.Instance {
-    var current = node;
-    while (DomTree.parent(current)) |parent| current = parent;
-    return current;
+    var at = baseOf(node);
+    while (at.parent_node) |parent| at = parent;
+    return at.instance();
 }
 
-/// Boundary point position comparison result
-const BoundaryPointPosition = boundary_points.Position;
-
 /// DOM 5.2: the position of the boundary point (node, offset) relative to
-/// (otherNode, otherOffset). The nodes have the same root.
-fn compareBoundaryPoints(
-    node: *runtime.Instance,
-    offset: u32,
-    otherNode: *runtime.Instance,
-    otherOffset: u32,
-) BoundaryPointPosition {
-    return boundary_points.position(DomTree, node, offset, otherNode, otherOffset);
+/// (other, other_offset); null when the nodes have different roots.
+fn positionOf(node: *runtime.Instance, offset: u32, other: *runtime.Instance, other_offset: u32) ?boundary_points.Position {
+    return boundary_points.positionInTree(Links, baseOf(node), offset, baseOf(other), other_offset);
 }
 
 /// DOM §5.3 - Range.setStart(node, offset)
 /// Sets the start of the range to the given boundary point
 pub fn call_setStart(instance: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const previous_start = internal.start_container;
+    return setBoundary(.start, instance, node, offset);
+}
+
+/// DOM §5.3 - Range.setEnd(node, offset)
+/// Sets the end of the range to the given boundary point
+pub fn call_setEnd(instance: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void {
+    return setBoundary(.end, instance, node, offset);
+}
+
+const Boundary = enum { start, end };
+
+/// DOM 5.5 "To set the start or end of a range to a boundary point (node, offset)".
+fn setBoundary(comptime which: Boundary, range: *runtime.Instance, container: *runtime.Instance, offset: u32) anyerror!void {
+    const internal = getInternal(range) orelse return error.InvalidStateError;
+    const node = dom.instance_bridge.getNodeBase(container) orelse return error.InvalidStateError;
+    // Step 1: "If node is a doctype, then throw an "InvalidNodeTypeError" DOMException."
+    if (node.node_type == NodeBase.DOCUMENT_TYPE_NODE) return error.InvalidNodeTypeError;
+    // Step 2: "If offset is greater than node's length, then throw an "IndexSizeError" DOMException."
+    if (!reaches(node, offset)) return error.IndexSizeError;
     const before = selectedBoundaries(internal);
-    defer notifySelection(instance, internal, before);
-    defer keepContainers(instance, internal);
-
-    // Step 1: If node is a doctype, throw InvalidNodeTypeError
-    if (interfaces.Node.get_nodeType(node) catch null) |nt| {
-        if (nt == interfaces.Node.get_DOCUMENT_TYPE_NODE()) {
-            return error.InvalidNodeTypeError;
-        }
-    }
-
-    // Step 2: If offset > node's length, throw IndexSizeError
-    const nodeLength = getNodeLength(node);
-    if (offset > nodeLength) {
-        return error.IndexSizeError;
-    }
-
-    // Step 4.1: If range's root is not equal to node's root, or if bp is after range's end
-    const nodeRoot = getRoot(node);
-    const end_container = internal.end_container orelse {
-        // No end container yet, just set start
-        internal.start_container = node;
+    const previous_start = internal.start_container;
+    // Steps 3 and 4, for the start: "If range's root is not node's root or boundaryPoint is after range's end, then set range's end to
+    // boundaryPoint. Set range's start to boundaryPoint." For the end the same, where it is before the range's start.
+    const other = if (which == .start) internal.end_container else internal.start_container;
+    const other_offset = if (which == .start) internal.end_offset else internal.start_offset;
+    const both = if (other) |there| both: {
+        const position = positionOf(container, offset, there, other_offset) orelse break :both true;
+        break :both position == (if (which == .start) .after else .before);
+    } else false;
+    if (which == .start or both) {
+        internal.start_container = container;
         internal.start_offset = offset;
-        if (internal.start_container != previous_start) try updateOwnerDocument(instance);
-        return;
-    };
-    const rangeRoot = getRoot(end_container);
-
-    if (nodeRoot != rangeRoot or isAfter(node, offset, end_container, internal.end_offset)) {
-        // Set range's end to bp
-        internal.end_container = node;
+    }
+    if (which == .end or both) {
+        internal.end_container = container;
         internal.end_offset = offset;
     }
-
-    // Step 4.2: Set range's start to bp
-    internal.start_container = node;
-    internal.start_offset = offset;
+    defer notifySelection(range, internal, before);
+    keepContainers(range, internal);
     // Only a changed container can change the node document during this
     // synchronous setter. Adoption already calls updateOwnerDocument through
     // range_boundaries. Avoid its lookup on offset-only changes (Q19).
     // A moved boundary must join the new live-range list so removals find it.
     // Blink Range::setStart/SetDocument:
     // https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/dom/range.cc
-    if (internal.start_container != previous_start) try updateOwnerDocument(instance);
+    if (internal.start_container != previous_start) try updateOwnerDocument(range);
 }
 
-/// DOM §5.3 - Range.setEnd(node, offset)
-/// Sets the end of the range to the given boundary point
-pub fn call_setEnd(instance: *runtime.Instance, node: *runtime.Instance, offset: u32) anyerror!void {
-    const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const previous_start = internal.start_container;
-    const before = selectedBoundaries(internal);
-    defer notifySelection(instance, internal, before);
-    defer keepContainers(instance, internal);
+// The boundaries, as direct members (codegen direct_members.zig), GitHub #785.
 
-    // Step 1: If node is a doctype, throw InvalidNodeTypeError
-    if (interfaces.Node.get_nodeType(node) catch null) |nt| {
-        if (nt == interfaces.Node.get_DOCUMENT_TYPE_NODE()) {
-            return error.InvalidNodeTypeError;
-        }
+const Point = struct { node: *NodeBase, offset: u32 };
+
+fn movable(state: *State) error{AskGeneric}!*InternalState {
+    return @constCast(Own.ofState(state) orelse return error.AskGeneric);
+}
+
+/// `range`'s start and end are these from now on: where nothing ends with it, nobody is told of it, and the range stays on the list
+/// of the document it is on. Everything that can say no is asked before the first write.
+fn place(internal: *InternalState, start: Point, end: Point) error{AskGeneric}!void {
+    // A selected range tells its Selection.
+    if (internal.selection != null) return error.AskGeneric;
+    const from = internal.start_hold.treeNode() orelse return error.AskGeneric;
+    const to = internal.end_hold.treeNode() orelse return error.AskGeneric;
+    const start_node = start.node.registeredInstance() orelse return error.AskGeneric;
+    const end_node = end.node.registeredInstance() orelse return error.AskGeneric;
+    if (from != start.node) {
+        const owner = internal.owner_document orelse return error.AskGeneric;
+        if (documentOf(start_node) != owner or runtime.SlabAllocator.generationOf(owner) != internal.owner_generation) return error.AskGeneric;
     }
-
-    // Step 2: If offset > node's length, throw IndexSizeError
-    const nodeLength = getNodeLength(node);
-    if (offset > nodeLength) {
-        return error.IndexSizeError;
+    var ending: [2]*const NodeMemberHold = undefined;
+    var ends: usize = 0;
+    if (from != start.node) {
+        ending[ends] = &internal.start_hold;
+        ends += 1;
     }
+    if (to != end.node) {
+        ending[ends] = &internal.end_hold;
+        ends += 1;
+    }
+    if (!NodeMemberHold.endPlainly(ending[0..ends])) return error.AskGeneric;
+    if (from != start.node) {
+        invariant.assert(internal.start_hold.moveTo(start.node), @src());
+        internal.start_container = start_node;
+        range_boundaries.noteContainer(start_node);
+    }
+    if (to != end.node) {
+        invariant.assert(internal.end_hold.moveTo(end.node), @src());
+        internal.end_container = end_node;
+        range_boundaries.noteContainer(end_node);
+    }
+    internal.start_offset = start.offset;
+    internal.end_offset = end.offset;
+}
 
-    // Step 5.1: If range's root is not equal to node's root, or if bp is before range's start
-    const nodeRoot = getRoot(node);
-    const start_container = internal.start_container orelse {
-        // No start container yet, just set end
-        internal.end_container = node;
-        internal.end_offset = offset;
-        if (internal.start_container != previous_start) try updateOwnerDocument(instance);
-        return;
+/// `setBoundary`, by `place`: what it throws, the generic callback throws.
+fn moveBoundary(comptime which: Boundary, state: *State, node: *NodeBase, offset: u32) error{AskGeneric}!void {
+    const internal = try movable(state);
+    if (node.node_type == NodeBase.DOCUMENT_TYPE_NODE or !reaches(node, offset)) return error.AskGeneric;
+    const start: Point = .{ .node = internal.start_hold.treeNode() orelse return error.AskGeneric, .offset = internal.start_offset };
+    const end: Point = .{ .node = internal.end_hold.treeNode() orelse return error.AskGeneric, .offset = internal.end_offset };
+    const point: Point = .{ .node = node, .offset = offset };
+    const other = if (which == .start) end else start;
+    const both = both: {
+        const position = boundary_points.positionInTree(Links, node, offset, other.node, other.offset) orelse break :both true;
+        break :both position == (if (which == .start) .after else .before);
     };
-    const rangeRoot = getRoot(start_container);
+    return place(internal, if (which == .start or both) point else start, if (which == .end or both) point else end);
+}
 
-    if (nodeRoot != rangeRoot or isAfter(start_container, internal.start_offset, node, offset)) {
-        // Set range's start to bp
-        internal.start_container = node;
-        internal.start_offset = offset;
-    }
+/// `moveBoundary` to the point before `node`, or after it, in its parent. With no parent the generic callback throws.
+fn moveBeside(comptime which: Boundary, state: *State, node: *NodeBase, comptime side: enum { before, after }) error{AskGeneric}!void {
+    const parent = node.parent_node orelse return error.AskGeneric;
+    const index: u32 = @intCast(node.index());
+    return moveBoundary(which, state, parent, if (side == .after) index + 1 else index);
+}
 
-    // Step 5.2: Set range's end to bp
-    internal.end_container = node;
-    internal.end_offset = offset;
-    if (internal.start_container != previous_start) try updateOwnerDocument(instance);
+pub fn direct_setStart(state: *State, node: *NodeBase, offset: u32) error{AskGeneric}!void {
+    return moveBoundary(.start, state, node, offset);
+}
+
+pub fn direct_setEnd(state: *State, node: *NodeBase, offset: u32) error{AskGeneric}!void {
+    return moveBoundary(.end, state, node, offset);
+}
+
+pub fn direct_setStartBefore(state: *State, node: *NodeBase) error{AskGeneric}!void {
+    return moveBeside(.start, state, node, .before);
+}
+
+pub fn direct_setStartAfter(state: *State, node: *NodeBase) error{AskGeneric}!void {
+    return moveBeside(.start, state, node, .after);
+}
+
+pub fn direct_setEndBefore(state: *State, node: *NodeBase) error{AskGeneric}!void {
+    return moveBeside(.end, state, node, .before);
+}
+
+pub fn direct_setEndAfter(state: *State, node: *NodeBase) error{AskGeneric}!void {
+    return moveBeside(.end, state, node, .after);
+}
+
+pub fn direct_selectNode(state: *State, node: *NodeBase) error{AskGeneric}!void {
+    const internal = try movable(state);
+    const parent = node.parent_node orelse return error.AskGeneric;
+    const index: u32 = @intCast(node.index());
+    return place(internal, .{ .node = parent, .offset = index }, .{ .node = parent, .offset = index + 1 });
+}
+
+pub fn direct_selectNodeContents(state: *State, node: *NodeBase) error{AskGeneric}!void {
+    const internal = try movable(state);
+    if (node.node_type == NodeBase.DOCUMENT_TYPE_NODE) return error.AskGeneric;
+    return place(internal, .{ .node = node, .offset = 0 }, .{ .node = node, .offset = lengthOf(node) });
+}
+
+pub fn direct_collapse(state: *State, to_start: ?bool) error{AskGeneric}!void {
+    const internal = try movable(state);
+    const at: Point = if (to_start orelse false)
+        .{ .node = internal.start_hold.treeNode() orelse return error.AskGeneric, .offset = internal.start_offset }
+    else
+        .{ .node = internal.end_hold.treeNode() orelse return error.AskGeneric, .offset = internal.end_offset };
+    return place(internal, at, at);
 }
 
 /// DOM §5.3 - Range.setStartBefore(node)
@@ -642,11 +716,7 @@ pub fn call_selectNodeContents(instance: *runtime.Instance, node: *runtime.Insta
     defer keepContainers(instance, internal);
 
     // If node is a doctype, throw InvalidNodeTypeError
-    if (interfaces.Node.get_nodeType(node) catch null) |nt| {
-        if (nt == interfaces.Node.get_DOCUMENT_TYPE_NODE()) {
-            return error.InvalidNodeTypeError;
-        }
-    }
+    if (baseOf(node).node_type == NodeBase.DOCUMENT_TYPE_NODE) return error.InvalidNodeTypeError;
 
     const length = getNodeLength(node);
     internal.start_container = node;
@@ -669,12 +739,6 @@ pub fn call_compareBoundaryPoints(instance: *runtime.Instance, how: u16, sourceR
     // Step 2: Check same root
     const start = internal.start_container orelse return error.InvalidStateError;
     const sourceStart = sourceInternal.start_container orelse return error.InvalidStateError;
-    const thisRoot = getRoot(start);
-    const sourceRoot = getRoot(sourceStart);
-
-    if (thisRoot != sourceRoot) {
-        return error.WrongDocumentError;
-    }
 
     // Step 3: Determine boundary points based on 'how'
     const end = internal.end_container orelse return error.InvalidStateError;
@@ -696,15 +760,9 @@ pub fn call_compareBoundaryPoints(instance: *runtime.Instance, how: u16, sourceR
         else => return error.NotSupportedError,
     };
 
-    // Step 4: Compare positions
-    const position = compareBoundaryPoints(
-        thisPoint.node,
-        thisPoint.offset,
-        otherPoint.node,
-        otherPoint.offset,
-    );
-
-    return switch (position) {
+    // Steps 2 and 4: a range's two nodes have one root, so the two points
+    // compared have different ones exactly where the two ranges do.
+    return switch (positionOf(thisPoint.node, thisPoint.offset, otherPoint.node, otherPoint.offset) orelse return error.WrongDocumentError) {
         .before => -1,
         .equal => 0,
         .after => 1,
@@ -1459,7 +1517,7 @@ pub fn call_cloneRange(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
 
     // Create new range with same boundary points
-    const newRange = init(internal.allocator, State, &Range.vtable, instance.ctx) catch return error.OutOfMemory;
+    const newRange = init(runtime.allocatorOf(instance), State, &Range.vtable, instance.ctx) catch return error.OutOfMemory;
     errdefer deinit(newRange);
 
     const newInternal = getInternal(newRange) orelse return error.InvalidStateError;
@@ -1496,31 +1554,17 @@ pub fn call_isPointInRange(instance: *runtime.Instance, node: *runtime.Instance,
 
     // Step 1: Check if node's root is different from this's root
     const start = internal.start_container orelse return error.InvalidStateError;
-    const nodeRoot = getRoot(node);
-    const thisRoot = getRoot(start);
-    if (nodeRoot != thisRoot) {
-        return false;
-    }
+    const positionVsStart = positionOf(node, offset, start, internal.start_offset) orelse return false;
 
     // Step 2: If node is a doctype, throw error
-    if (interfaces.Node.get_nodeType(node) catch null) |nt| {
-        if (nt == interfaces.Node.get_DOCUMENT_TYPE_NODE()) {
-            return error.InvalidNodeTypeError;
-        }
-    }
+    if (baseOf(node).node_type == NodeBase.DOCUMENT_TYPE_NODE) return error.InvalidNodeTypeError;
 
     // Step 3: If offset is greater than node's length, throw error
-    const nodeLength = getNodeLength(node);
-    if (offset > nodeLength) {
-        return error.IndexSizeError;
-    }
+    if (!reaches(baseOf(node), offset)) return error.IndexSizeError;
 
     // Step 4: Check if (node, offset) is before start or after end
     const end = internal.end_container orelse return error.InvalidStateError;
-    const positionVsStart = compareBoundaryPoints(node, offset, start, internal.start_offset);
-    const positionVsEnd = compareBoundaryPoints(node, offset, end, internal.end_offset);
-
-    if (positionVsStart == .before or positionVsEnd == .after) {
+    if (positionVsStart == .before or (positionOf(node, offset, end, internal.end_offset) orelse return false) == .after) {
         return false;
     }
 
@@ -1533,34 +1577,22 @@ pub fn call_comparePoint(instance: *runtime.Instance, node: *runtime.Instance, o
 
     // Step 1: Check if node's root is different from this's root
     const start = internal.start_container orelse return error.InvalidStateError;
-    const nodeRoot = getRoot(node);
-    const thisRoot = getRoot(start);
-    if (nodeRoot != thisRoot) {
-        return error.WrongDocumentError;
-    }
+    const positionVsStart = positionOf(node, offset, start, internal.start_offset) orelse return error.WrongDocumentError;
 
     // Step 2: If node is a doctype, throw error
-    if (interfaces.Node.get_nodeType(node) catch null) |nt| {
-        if (nt == interfaces.Node.get_DOCUMENT_TYPE_NODE()) {
-            return error.InvalidNodeTypeError;
-        }
-    }
+    if (baseOf(node).node_type == NodeBase.DOCUMENT_TYPE_NODE) return error.InvalidNodeTypeError;
 
     // Step 3: If offset is greater than node's length, throw error
-    const nodeLength = getNodeLength(node);
-    if (offset > nodeLength) {
-        return error.IndexSizeError;
-    }
+    if (!reaches(baseOf(node), offset)) return error.IndexSizeError;
 
     // Step 4: If (node, offset) is before start, return -1
-    const positionVsStart = compareBoundaryPoints(node, offset, start, internal.start_offset);
     if (positionVsStart == .before) {
         return -1;
     }
 
     // Step 5: If (node, offset) is after end, return 1
     const end = internal.end_container orelse return error.InvalidStateError;
-    const positionVsEnd = compareBoundaryPoints(node, offset, end, internal.end_offset);
+    const positionVsEnd = positionOf(node, offset, end, internal.end_offset) orelse return error.WrongDocumentError;
     if (positionVsEnd == .after) {
         return 1;
     }
@@ -1575,11 +1607,7 @@ pub fn call_intersectsNode(instance: *runtime.Instance, node: *runtime.Instance)
 
     // Step 1: Check if node's root is different from this's root
     const start = internal.start_container orelse return error.InvalidStateError;
-    const nodeRoot = getRoot(node);
-    const thisRoot = getRoot(start);
-    if (nodeRoot != thisRoot) {
-        return false;
-    }
+    if (getRoot(node) != getRoot(start)) return false;
 
     // Step 2: Let parent be node's parent
     const parent = (interfaces.Node.get_parentNode(node) catch null) orelse {
@@ -1593,8 +1621,8 @@ pub fn call_intersectsNode(instance: *runtime.Instance, node: *runtime.Instance)
     // Step 5: Check if (parent, offset) is before end AND (parent, offset+1) is after start
     const end = internal.end_container orelse return error.InvalidStateError;
 
-    const beforeEnd = compareBoundaryPoints(parent, offset, end, internal.end_offset);
-    const afterStart = compareBoundaryPoints(parent, offset + 1, start, internal.start_offset);
+    const beforeEnd = positionOf(parent, offset, end, internal.end_offset) orelse return false;
+    const afterStart = positionOf(parent, offset + 1, start, internal.start_offset) orelse return false;
 
     // Step 5: If (parent, offset) is before end and (parent, offset + 1)
     // is after start, then return true. Both comparisons are strict.

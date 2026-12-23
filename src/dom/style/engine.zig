@@ -6661,9 +6661,9 @@ fn collectMatchedWith(comptime recording: bool, scratch: *KeyScratch, res: *Reso
         .class_scans = if (comptime builtin.mode == .debug) (if (attribute_values.classTable(data.scope)) |table| &table.class_scans else null) else null,
     };
 
-    var matcher = selector_matching.StyleMatcher.init(element, reads, res.has_cache) orelse return;
     var root = node;
     while (root.parent_node) |p| root = p;
+    var matcher = selector_matching.StyleMatcher.in(root, reads, res.has_cache) orelse return;
     const own_scope = scopeSerial(root);
 
     // The UA origin, and HTML's presentational hints.

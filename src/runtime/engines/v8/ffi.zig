@@ -986,7 +986,7 @@ pub const IndexedPropertyIterableToListCallback = *const fn (info: *const Proper
 
 /// The return value is an Array of the call's realm with the `length` items of the holder; of as many as its `length` says for
 /// `length` -1. `wrappers` names where the wrappers of items from an index on are, at most `room` of them, and stops before one it
-/// has none for: that item is read as script reads it. It makes nothing.
+/// has none for: that item is read as script reads it. It may make the first one's, and names that one alone then.
 pub extern fn v8_PropertyCallbackInfo_ReturnList(
     info: *const PropertyCallbackInfo,
     length: i64,
