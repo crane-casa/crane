@@ -619,15 +619,15 @@ test "parse2: what waits goes after some collections in a row in which nobody to
         case.dead.busy = &busy;
         var made: [plenty]*runtime.Instance = undefined;
         _ = try case.make(&made);
-        // A hundred stand: as many more may stay later.
-        const standing = made[plenty - 100 ..].*;
-        const died = plenty - 100;
+        const rounds = 2 * DeadStorage.unused_most;
+        const run = DeadStorage.run_length;
+        // Some stand: as many more may stay later.
+        const standing = made[plenty - rounds * run ..].*;
+        const died = plenty - rounds * run;
         try testing.expectEqual(@as(usize, died), case.freeNodes(made[0..died]));
         // The collection that found them, and many in the middle of the maker's next ones: a run between two is enough.
         busy.collectionOver();
         try testing.expectEqual(@as(usize, died), case.dead.waiting());
-        const rounds = 2 * DeadStorage.unused_most;
-        const run = DeadStorage.run_length;
         var kept: [rounds * run]*runtime.Instance = undefined;
         for (1..rounds + 1) |taken| {
             try testing.expectEqual(@as(usize, run), try case.make(kept[(taken - 1) * run ..][0..run]));
