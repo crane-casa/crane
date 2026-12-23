@@ -2119,9 +2119,10 @@ pub fn parseLonghandDeclaration(options: ParseOptions, l: Longhand, text: []cons
         if (builtin.mode == .debug) checkOneToken(options, l, text, set);
         return set;
     }
-    // A longhand sets itself alone.
-    var set: std.ArrayList(Assignment) = .empty;
-    defer set.deinit(options.allocator);
+    // A longhand sets itself alone: the list has its one place here, and never
+    // asks for another.
+    var one: [1]Assignment = undefined;
+    var set: std.ArrayList(Assignment) = .initBuffer(&one);
     if (!try parseTokens(options, .{ .longhand = l }, text, null, &set)) return null;
     invariant.assert(set.items.len == 1 and set.items[0].longhand == l, @src());
     return set.items[0].value;
