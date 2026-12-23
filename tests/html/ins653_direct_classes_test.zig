@@ -112,8 +112,8 @@ const generic_documents = [_]Generic{
         .what = "an observer of attributes",
         .setup = "globalThis.watch = new MutationObserver(() => {}); watch.observe(el, { attributes: true, attributeOldValue: true });",
         .change = "list.add('on'); list.add('on'); list.toggle('on'); list.toggle('on', false); const r = watch.takeRecords(); if (r.length === 3 && r.map((m) => m.oldValue).join() === 'x,x on,x on') k++;",
-        // The last asks for nothing, so nobody is to be told.
-        .direct = 1,
+        // Each is told by a record in the observer's queue; the last asks for nothing.
+        .direct = 4,
     },
     .{
         .what = "a custom element that hears of its class",
