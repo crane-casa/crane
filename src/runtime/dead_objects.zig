@@ -31,7 +31,7 @@ const Instance = @import("instance.zig").Instance;
 const VTable = @import("instance.zig").VTable;
 
 /// The interfaces whose dead objects leave their storage with their realm.
-pub const interfaces = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver", "URL", "AbortController", "AbortSignal", "Headers", "Response" };
+pub const interfaces = [_][]const u8{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver", "URL", "AbortController", "AbortSignal", "Headers", "Response", "MouseEvent", "PointerEvent", "MutationRecord", "EventTarget" };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0
 /// for one that is not there.
