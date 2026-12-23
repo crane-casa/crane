@@ -662,10 +662,15 @@ static_assert(sizeof(WeakCallbackData) == 5 * sizeof(void*), "a weak arm's callb
 /// Values of a few words, first in, first out, in one block whose size is a
 /// power of two. (A std::deque's push and pop were 184 and 100 instructions of
 /// a queued finalizer, checked as this file is built.) A block a burst left is
-/// not kept: an emptied one of more than a page goes back.
+/// not kept: an emptied one of more than a page goes back, and the next one is
+/// made as long as the last burst needed it, for a page that drops a hundred
+/// thousand objects between two collections does so again. It has no values
+/// where none was put: they were written twice over, once for each doubling,
+/// 28 of the 2,550 instructions of an event.
 template <typename T>
 class Ring {
  public:
+    static_assert(std::is_trivially_copyable_v<T>);
     Ring() = default;
     Ring(const Ring&) = delete;
     Ring& operator=(const Ring&) = delete;
@@ -684,63 +689,75 @@ class Ring {
     T& back() { return (*this)[size_ - 1]; }
 
     void push_back(const T& value) {
-        if (size_ == room()) grow();
+        if (size_ == room_) grow(size_ + 1);
         items_[(head_ + size_) & mask_] = value;
         size_ += 1;
+        most_ = std::max(most_, size_);
     }
     /// `n` at once, from where `values` lie one after another: a T each, byte for byte.
     void push_run(const void* values, size_t n) {
-        static_assert(std::is_trivially_copyable_v<T>);
         if (n == 0) return;
-        while (room() - size_ < n) grow();
+        if (room_ - size_ < n) grow(size_ + n);
         const size_t at = (head_ + size_) & mask_;
-        const size_t first = std::min(n, room() - at);
-        std::memcpy(items_.data() + at, values, first * sizeof(T));
-        if (first != n) std::memcpy(items_.data(), static_cast<const char*>(values) + first * sizeof(T), (n - first) * sizeof(T));
+        const size_t first = std::min(n, room_ - at);
+        std::memcpy(items_.get() + at, values, first * sizeof(T));
+        if (first != n) std::memcpy(items_.get(), static_cast<const char*>(values) + first * sizeof(T), (n - first) * sizeof(T));
         size_ += n;
+        most_ = std::max(most_, size_);
     }
     void pop_front() { drop_front(1); }
     /// The first `n` go: there are as many.
     void drop_front(size_t n) {
         head_ = (head_ + n) & mask_;
         size_ -= n;
-        if (size_ == 0 && room() * sizeof(T) > 4096) clear();
+        if (size_ == 0 && room_ * sizeof(T) > 4096) clear();
     }
     /// The values from the front on that lie one after another in the block, at most `most` of them.
     const T* front_run(size_t most, size_t* n) const {
-        *n = std::min(most, std::min(size_, room() - head_));
-        return items_.data() + head_;
+        *n = std::min(most, std::min(size_, room_ - head_));
+        return items_.get() + head_;
     }
     void clear() {
-        std::vector<T>().swap(items_);
-        head_ = size_ = mask_ = 0;
+        items_.reset();
+        last_ = most_;
+        room_ = head_ = size_ = mask_ = most_ = 0;
     }
     void swap(Ring& other) {
         items_.swap(other.items_);
         std::swap(head_, other.head_);
         std::swap(size_, other.size_);
+        std::swap(room_, other.room_);
         std::swap(mask_, other.mask_);
+        std::swap(most_, other.most_);
+        std::swap(last_, other.last_);
     }
 
  private:
-    size_t room() const { return items_.size(); }
-    __attribute__((noinline)) void grow() {
-        const size_t next = items_.empty() ? 16 : items_.size() * 2;
-        std::vector<T> items(next);
+    /// Room for `least` of them.
+    __attribute__((noinline)) void grow(size_t least) {
+        size_t next = room_ ? room_ * 2 : 16;
+        const size_t wanted = std::max(least, room_ ? 0 : last_);
+        while (next < wanted) next *= 2;
+        std::unique_ptr<T[]> items(new T[next]);
         // The two parts of the ring, each at once. A collection queues a hundred thousand words, and all of them move at each
         // doubling: one by one that was 72 of the 3,580 instructions of an event.
-        const size_t first = std::min(size_, room() - head_);
-        std::copy_n(items_.begin() + head_, first, items.begin());
-        std::copy_n(items_.begin(), size_ - first, items.begin() + first);
-        items_.swap(items);
+        const size_t first = std::min(size_, room_ - head_);
+        std::copy_n(items_.get() + head_, first, items.get());
+        std::copy_n(items_.get(), size_ - first, items.get() + first);
+        items_ = std::move(items);
+        room_ = next;
         head_ = 0;
         mask_ = next - 1;
     }
-    std::vector<T> items_;
+    std::unique_ptr<T[]> items_;
     size_t head_ = 0;
     size_t size_ = 0;
-    /// The block's length less one; 0 with no block.
+    /// The block's length, 0 with no block; and less one, 0 with none too.
+    size_t room_ = 0;
     size_t mask_ = 0;
+    /// The most there were at once since the last block went back, and before it.
+    size_t most_ = 0;
+    size_t last_ = 0;
 };
 
 struct CraneWrapperCell;
@@ -4666,6 +4683,11 @@ struct SpareAnchors {
     /// How many wait, of every kind: the builds that test count them
     /// (COUNT_FOR_TESTS).
     size_t count = 0;
+    /// The kind of the last platform anchor that was added, by the word that
+    /// says so (its vptr), and the list of that kind: a page drops one kind by
+    /// the thousand, and each was asked by a virtual call.
+    const void* last_kind = nullptr;
+    PlatformAnchor** last_list = nullptr;
 
     void add(NodeAnchor* anchor) {
         anchor->slot_ = nullptr;
@@ -4675,9 +4697,14 @@ struct SpareAnchors {
     }
 
     void add(PlatformAnchor* anchor) {
-        PlatformAnchor*& head = anchor->holdsNodes() ? holders : platforms;
-        anchor->setNextSpare(head);
-        head = anchor;
+        const void* kind;
+        std::memcpy(&kind, static_cast<const void*>(anchor), sizeof kind);
+        if (kind != last_kind) [[unlikely]] {
+            last_kind = kind;
+            last_list = anchor->holdsNodes() ? &holders : &platforms;
+        }
+        anchor->setNextSpare(*last_list);
+        *last_list = anchor;
         COUNT_FOR_TESTS(count, 1);
     }
 

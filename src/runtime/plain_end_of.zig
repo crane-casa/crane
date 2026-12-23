@@ -108,7 +108,8 @@ inline fn levelsLetGo(comptime State: type, state: *State, queue: ?*DeferredTear
     const Internal = State.internal_state.?;
     // hasdecl: a level's impl InternalState (CustomEvent's) - one that holds something of the engine's, or a node, declares letGo pub, every other one has none
     if (comptime @hasDecl(Internal, "letGo")) {
-        if (comptime @typeInfo(@TypeOf(Internal.letGo)).@"fn".param_types.len == 2) Internal.letGo(state, queue) else Internal.letGo(state);
+        // In line: a call of its own for each level was a quarter of what an event's two answers take.
+        if (comptime @typeInfo(@TypeOf(Internal.letGo)).@"fn".param_types.len == 2) @call(.always_inline, Internal.letGo, .{ state, queue }) else @call(.always_inline, Internal.letGo, .{state});
     }
     if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base, queue);
 }
