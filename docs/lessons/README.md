@@ -2190,6 +2190,7 @@ A lane brief now carries the lessons chosen for its batch.
 - [Build the page where every object is the exception](performance-build-the-page-where-every-object-is-the-exception.md) - count a short way on the page that switches it off for everything, not on the page that has one exception.
 - [Read the end of an object as you read its making](performance-read-the-end-of-an-object-as-you-read-its-making.md) - subtract the exact trace of a call from its counted loop: what is left is the object's end; sample the loop, and ask the debugger who calls what should not be there.
 - [A step that writes into a kept value ends every comparison with it](debugging-a-step-that-writes-into-a-kept-value-ends-every-comparison-with-it.md) - **A kept value that two readers compare with is not yours to edit. Clear a field of it, and tell the other reader that it knows nothing.**
+- [A crash after a failed assertion is a finding of its own](debugging-a-crash-after-a-failed-assertion-is-a-finding-of-its-own.md) - A failed test that also crashes has found two things: repair the assertion, then ask who else can leave at that moment.
 
 ### Workflow
 - [A tool that starts a process per question grows with every lane - ask once, and test the count](workflow-a-tool-that-starts-a-process-per-question-grows-with-every-lane.md) - When a tool shells out, the number of processes is its cost: pin that number in a test, and make sure it does not grow with the input.

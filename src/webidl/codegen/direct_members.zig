@@ -84,10 +84,12 @@
 //! A CONSTRUCTOR whose one required argument is a string is answered so too when its interface is in `constructors`: its impl
 //! declares
 //!
-//!     fn (realm: runtime.Context, text: *dom.CallText) error{AskGeneric}!*runtime.Instance
+//!     fn (realm: runtime.Context, text: *dom.CallText, init: ?*const Init) error{AskGeneric}!*runtime.Instance
 //!
 //! `direct_constructor`, which makes the object the constructor steps make with no other argument passed, or answers
-//! `error.AskGeneric` with nothing made. The binding ties the object V8 made to it as the call's last step.
+//! `error.AskGeneric` with nothing made. The binding ties the object V8 made to it as the call's last step. `Init` is the
+//! dictionary its second, optional argument converts to, all of whose members are booleans, numbers and `any`s; null when it
+//! was not passed. What an `any` holds is lent for the call.
 //!
 //! T is a boolean, an integer, `?*const NodeBase`, `?*const runtime.Instance`, `[]const u8` (or null for `DOMString?`),
 //! `dom.NewBytes`, of which the binding makes a new Uint8Array, a `runtime.JSValue` that the object holds - an event's `detail`, a custom element's constructor, or undefined - or
