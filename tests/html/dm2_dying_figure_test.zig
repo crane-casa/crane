@@ -516,3 +516,93 @@ test "a script that replaces a list of 4,200 nodes 32 times in one task: the fig
         }
     }.run);
 }
+
+/// `n` shadow hosts in the document, each with `rows` paragraphs and their texts, and three nodes in its shadow tree, which
+/// the queue does not count. A host's wrapper stays for as long as its tree is reached, since it has a shadow root to keep.
+const make_hosts =
+    \\globalThis.root = document.body.appendChild(document.createElement('section'));
+    \\globalThis.fill = (n, rows) => { for (let i = 0; i < n; i++) {
+    \\  const host = document.createElement('div');
+    \\  host.attachShadow({ mode: 'open' }).innerHTML = '<header><slot></slot></header>';
+    \\  host.innerHTML = '<p>x</p>'.repeat(rows);
+    \\  root.append(host);
+    \\} };
+;
+
+/// Runs script that makes no node and never lets the event loop turn until the collector, of its own accord, has let go of
+/// `trees` dead trees more than `from`; answers the most nodes that waited after any of it. (TestUtils.gc() would not do: a
+/// collection that script asks for frees all it finds, there and then.)
+fn untilLetGo(page: h.Page, from: usize, trees: usize) !usize {
+    const queue = queueOf(page);
+    var most: usize = 0;
+    for (0..4000) |_| {
+        if (queue.queued_total - from >= trees and !queue.finalizersWaiting()) return most;
+        try page.run("globalThis.last = new ArrayBuffer(8 << 20); " ++ a_binding_exit);
+        most = @max(most, queue.pendingNodes());
+    }
+    return error.NothingLetGo;
+}
+
+fn aCostlyTreeWaits(page: h.Page) !void {
+    const queue = queueOf(page);
+    const hosts = 700;
+    // Rows the parser made, that no script ever had: a return frees them, but for the last 64 KiB.
+    try page.run(std.fmt.comptimePrint("globalThis.box = document.body.appendChild(document.createElement('div')); box.innerHTML = '<p>x</p>'.repeat({d});", .{4 * hosts}));
+    try page.run("box.textContent = '';");
+    for (0..4) |_| try page.run(a_binding_exit);
+    try testing.expect(queue.small_waiting <= DeferredTeardown.small_floor);
+    try testing.expect(queue.pendingNodes() < hosts);
+    try turnUntilFreed(page);
+
+    // Shadow hosts, whose own frees each take ten times the work: none goes at a return.
+    try page.run(make_hosts);
+    try page.run(std.fmt.comptimePrint("fill({d}, 1);", .{hosts}));
+    try page.collect();
+    try turnUntilFreed(page);
+    const nodes_before = dom.instance_bridge.entryCount(page.browser.scope);
+    const queued_before = queue.queued_total;
+    try page.run("root.textContent = '';");
+    _ = try untilLetGo(page, queued_before, hosts);
+    for (0..8) |_| try page.run(a_binding_exit);
+    // A host, its paragraph and the text in it.
+    const counted = 3 * hosts;
+    if (queue.pendingNodes() < counted) std.debug.print("{d} of the {d} nodes of dead shadow hosts wait\n", .{ queue.pendingNodes(), counted });
+    try testing.expect(queue.pendingNodes() >= counted);
+    try testing.expect(queue.small_waiting <= DeferredTeardown.small_floor);
+
+    // The event loop frees them, all of them.
+    try turnUntilFreed(page);
+    try testing.expect(dom.instance_bridge.entryCount(page.browser.scope) + 6 * hosts <= nodes_before);
+}
+
+test "small dead trees whose nodes take their whole destruction chains wait for the event loop, and plain ones go at a return" {
+    try h.onFreshThread(struct {
+        fn exercise() !void {
+            try onChurnPage("shadow hosts that wait", aCostlyTreeWaits);
+        }
+    }.exercise);
+}
+
+/// 3,000 shadow hosts of 41 nodes that the queue counts, more than its bound, die in one task that never lets the event loop
+/// turn.
+fn costlyTreesAreBounded(page: h.Page) !void {
+    const queue = queueOf(page);
+    const hosts = 3000;
+    try page.run(make_hosts);
+    try page.run(std.fmt.comptimePrint("fill({d}, 20);", .{hosts}));
+    const queued_before = queue.queued_total;
+    try page.run("root.textContent = '';");
+    const most = try untilLetGo(page, queued_before, hosts);
+    // The bound every tree has: what waits past it is freed at the return that finds it so.
+    if (most > DeferredTeardown.high_water or most < DeferredTeardown.high_water / 4) std.debug.print("at most {d} nodes of dead shadow hosts waited in one task\n", .{most});
+    try testing.expect(most <= DeferredTeardown.high_water);
+    try testing.expect(most >= DeferredTeardown.high_water / 4);
+}
+
+test "dead shadow hosts of a script that never lets the event loop turn wait up to the queue's own bound, and no further" {
+    try h.onFreshThread(struct {
+        fn exercise() !void {
+            try onChurnPage("shadow hosts dropped in one task", costlyTreesAreBounded);
+        }
+    }.exercise);
+}
