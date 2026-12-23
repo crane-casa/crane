@@ -350,6 +350,23 @@ has to end right before the samples.)
 | `events.dispatch` | `dispatchEvent` to a target 10 deep, a capture and a bubble listener per level | |
 | `events.add-remove-listener` | `addEventListener` + `removeEventListener` | |
 | `events.custom-event` | `new CustomEvent` with a detail, dispatched to one listener | |
+| `events.unheard` | one event, used again, dispatched at an element ten deep in a page where nobody listens (GitHub #873; this row to `events.add-remove-once`: workloads/event-kinds.html) | |
+| `events.listener` | the same event at an element in no document, with one listener | |
+| `events.listener-object` | the same, the listener an object with a `handleEvent` | |
+| `events.target-unheard` | the event at a `new EventTarget()` that has no listener | |
+| `events.target-listener` | at one with one listener | |
+| `events.target-listener-object` | at one whose listener is an object | |
+| `events.window-listener` | at the window, with one listener | |
+| `events.signal-handler` | `abort` at an AbortSignal with an `onabort`, dispatched by script | |
+| `events.listener-once` | a listener added with `{ once: true }`, and one dispatch that calls it | |
+| `events.add-remove-once` | the same listener added and removed | |
+| `dom.tree-walker-next` | a TreeWalker's `nextNode()` over 1,000 elements that script holds, round and round (GitHub #785; this row to `dom.node-iterator-next`: workloads/traversal.html) | |
+| `dom.tree-walker-filter-function` | the same with a filter function that accepts (GitHub #881) | |
+| `dom.tree-walker-filter-object` | the same with a filter object, whose `acceptNode` is read at each call | |
+| `dom.tree-walker-set-current` | `walker.currentNode = node` | |
+| `dom.node-iterator-next` | a NodeIterator's `nextNode()` | |
+| `dom.attribute-observed` | `setAttribute()` of an attribute that the custom element observes, with its `attributeChangedCallback` (GitHub #880; workloads/reactions.html) | |
+| `dom.attribute-unobserved` | `setAttribute()` of one that it does not | |
 | `dom.dialog-modal` | `showModal()` then `close()` of one `<dialog>`: the top layer, inertness and `:modal` (from crane/dl1-modal-cost.html, lane perfmove1, 2026-12-03) | |
 | `dom.slot-assignment` | 1,000 shadow hosts built from a template with a named and a default slot, filled, a child moved between slots by renaming, a slot removed and re-inserted, the hosts removed; time per host (from crane/sl-shadow-heavy-1000-hosts.html) | |
 | `observers.mutation-construct` | `new MutationObserver(fn)`, `observe` and `disconnect`: a callback converted and kept per op (from lane bind1, 2026-11-23) | |
