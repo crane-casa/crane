@@ -845,6 +845,7 @@ pub fn direct_hasAttribute(element: *const dom.NodeBase, qualifiedName: *dom.Cal
 // ----------------------------------------------------------------------------
 
 const id_attribute = dom.attribute_names.comptimeLocalId("id");
+const style_attribute = dom.attribute_names.comptimeLocalId("style");
 
 /// Whether a change of the attribute `name`, in no namespace, of `element` tells nobody but its tree: every question a
 /// direct writer asks of the element, its document and the name, and all of them before it writes. A no is
@@ -859,8 +860,10 @@ inline fn tellsNobody(element: *const dom.NodeBase, attributes: dom.element_data
     // Step 2, attributeChangedCallback.
     if (element.element.customElementState() == .custom) return false;
     // Step 3, the attribute change steps of the name: Element's own but the ID map's, a form owner that is kept, those
-    // installed for every element of a namespace. (heading_offsets' fact of the document with them.)
-    if (dom.attribute_change_steps.mayTell(name, attributes.data.name, seen)) return false;
+    // installed for every element of a namespace. (heading_offsets' fact of the document with them.) The style attribute's
+    // is the direct writer's too (`declarationsChanged`), where no policy has a say in it.
+    if (dom.attribute_change_steps.mayTell(name, attributes.data.name, seen) and (name != style_attribute or
+        !isStyledNamespace(attributes.data.name.namespace) or dom.csp_violations.checksStyleAttributes(document.instance()))) return false;
     // ... and of the element's type.
     if (dom.node_steps.ofInstance(element.instance())) |steps| if (steps.attribute_changed) |*own| if (own.takes(.inNoNamespace(name))) return false;
     // The document's named properties, which the engine keeps: an ID or a name of one of five kinds of element.
@@ -934,11 +937,13 @@ inline fn writeDirectly(element: *dom.NodeBase, attributes: dom.element_data.Vie
 }
 
 /// `writeDirectly` once all its questions are asked and the value has its record, whose reference the list takes: each of the
-/// two list writes allocates before it changes anything.
+/// two list writes allocates before it changes anything. A style attribute's value that CSSOM left for its first reader
+/// (`styleSetHook`) is left to the generic call, which makes the text that the steps are given.
 inline fn storeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View, index: ?usize, document: *dom.NodeBase, name: dom.element_data.NameId, record: *const dom.attribute_names.QualifiedName, new_value: dom.attribute_values.ValueId) error{AskGeneric}!void {
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
     if (index) |at| {
+        if (name == style_attribute and data.storedAt(at).?.value == .unwritten) return error.AskGeneric;
         const old_value = data.setValueAt(scope, at, new_value) catch return error.AskGeneric;
         changedDirectly(element, data, scope, document, name, record, old_value, new_value);
         // The value that went: the steps have read it. The new one needs no hold: no script ran that could end it.
@@ -992,6 +997,7 @@ inline fn takeDirectly(element: *dom.NodeBase, attributes: dom.element_data.View
     if (!tellsNobody(element, attributes, document, name, record)) return error.AskGeneric;
     const scope = attributes.scope;
     const data: *ElementData = @constCast(attributes.data);
+    if (name == style_attribute and data.storedAt(index).?.value == .unwritten) return error.AskGeneric;
     // A shared list is copied first, or nothing is removed.
     const entry = data.takeAttributeAt(scope, index) catch return error.AskGeneric;
     changedDirectly(element, data, scope, document, name, record, entry.value, no_value);
@@ -1565,10 +1571,15 @@ inline fn attributeChanges(
     if (own.style or if (seen) |bits| bits.styles_read else false) dom.style.engine.attributeChanged(node, document, id, name, change.old, change.newId(instance), change);
 
     if (hearers == .nobody) {
-        // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the installed
-        // steps that say so, a use element's shadow tree that shows the element (SVG 2 5.5.1), which a task builds again,
-        // and CDP's DOM agents, one of which is enabled for as long as an agent drives a page.
+        // Of the steps below, those that are left and run no script: the ID's place in its tree scope's map, the style
+        // attribute's declarations, the installed steps that say so, a use element's shadow tree that shows the element
+        // (SVG 2 5.5.1), which a task builds again, and CDP's DOM agents, one of which is enabled for as long as an agent
+        // drives a page.
         if (own.id) idChanged(node, internal, instance, change.old, &audit);
+        if (own.style) {
+            audit.ran(.style, null);
+            declarationsChanged(internal);
+        }
         if (own.installed_quiet) dom.attribute_change_steps.runQuiet(instance, internal.data.name, key, local_name, change.oldValue(), change.newValue(), &audit);
         if (node.is_connected and if (seen) |bits| bits.use_trees_seen else true) dom.svg_use_shadow.attributeChanged(instance, local_name, namespace);
         if (dom.inspector_probes.active()) tellAgents(instance, internal, own, name, change.oldValue(), change.newValue());
@@ -3666,13 +3677,8 @@ fn styleAttributeChangeSteps(instance: *runtime.Instance, internal: *InternalSta
         .html, .svg, .mathml => {},
         else => return,
     }
-    // CSSOM "update style attribute for" sets the attribute with the
-    // block's updating flag set: the block already holds the value.
     if (internal.style) |style_state| if (style_state.updating) return;
-    const v = value orelse {
-        if (internal.style) |style_state| style_state.inline_state = .unparsed;
-        return;
-    };
+    const v = value orelse return declarationsChanged(internal);
     const by_cloning = internal.bits().appending_clone;
     internal.bits().appending_clone = false;
     if (!by_cloning and dom.csp_violations.shouldBlockInline(instance, .style_attribute, v, .{})) {
@@ -3681,7 +3687,17 @@ fn styleAttributeChangeSteps(instance: *runtime.Instance, internal: *InternalSta
         style_state.inline_state = .blocked;
         return;
     }
-    if (internal.style) |style_state| style_state.inline_state = .unparsed;
+    declarationsChanged(internal);
+}
+
+/// The style attribute has another value that applies, or went: the element's
+/// declarations are parsed again when they are read. CSSOM "update style
+/// attribute for" sets the attribute with the block's updating flag set: the
+/// block already holds the value.
+inline fn declarationsChanged(internal: *InternalState) void {
+    if (internal.style) |state| if (!state.updating) {
+        state.inline_state = .unparsed;
+    };
 }
 
 /// dom.style's `element_style_slot`: where this element keeps its style

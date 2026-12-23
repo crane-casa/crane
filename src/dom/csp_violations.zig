@@ -130,6 +130,13 @@ pub fn shouldBlockInline(
     return blocked;
 }
 
+/// Whether a policy could have a say in the style attribute of an element of
+/// `document` (`shouldBlockInline` of one): none has where there is no policy,
+/// as on most pages.
+pub fn checksStyleAttributes(document: *runtime.Instance) bool {
+    return !inlineCheckScope(document, .style_attribute).list.isEmpty();
+}
+
 /// What §4.2.3 reads of an element's node document `document`: "element's
 /// Document's global object" - to which its violations go - and that
 /// global's CSP list.
