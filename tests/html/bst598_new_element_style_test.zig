@@ -52,6 +52,13 @@ const Page = struct {
         try testing.expectEqualStrings(expected, text);
     }
 
+    /// The style state of the element `source` evaluates to; null for none.
+    fn styleOf(self: Page, source: []const u8) !?*const dom.style.ElementStyle {
+        const held = try self.browser.evaluateScript(source);
+        defer held.release();
+        return dom.style.element_style.existingOf(engine.convertToPlatformObject(self.browser.getRealm() orelse return error.NoRealm, held.borrow()) orelse return error.NoElement);
+    }
+
     /// The attribute list of the element `source` evaluates to; null for none.
     fn listOf(self: Page, source: []const u8) !?*const dom.element_data.AttributeList {
         const held = try self.browser.evaluateScript(source);
@@ -135,6 +142,37 @@ fn noListForOneDeclaration() !void {
 
 test "bst598 new element: its first style property takes no list for one declaration" {
     try helpers.onFreshThread(noListForOneDeclaration);
+}
+
+fn noListForAnAttributesOneDeclaration() !void {
+    var counting: Counting = .{};
+    const page = try Page.open(counting.allocator());
+    defer page.close();
+    const set = try allocationsOf(page, &counting, "e.setAttribute('style', 'color: red');");
+    const read = try allocationsOf(page, &counting, "e.setAttribute('style', 'color: red'); globalThis.k = e.style.color;");
+    const resolved = try allocationsOf(page, &counting, "e.setAttribute('style', 'color: red'); main.append(e); globalThis.k = getComputedStyle(e).color;");
+    const unstyled = try allocationsOf(page, &counting, "e.title = 'x'; main.append(e); globalThis.k = getComputedStyle(e).color;");
+    const both = try allocationsOf(page, &counting, "e.setAttribute('style', 'color: red'); main.append(e); globalThis.k = getComputedStyle(e).color + e.style.color;");
+    errdefer std.debug.print("400 elements with a style attribute: {d} allocations; its declarations read: {d}; its style resolved: {d}, {d} without the attribute; both: {d}\n", .{ set, read, resolved, unstyled, both });
+    // The one declaration is in the element's style state.
+    try testing.expect(read <= set + 40);
+    try testing.expect(both <= resolved + 40);
+}
+
+test "bst598 new element: the declaration of its style attribute takes no list either" {
+    try helpers.onFreshThread(noListForAnAttributesOneDeclaration);
+}
+
+test "bst598 new element: its style object read with nothing declared makes no style state" {
+    const page = try Page.open(testing.allocator);
+    defer page.close();
+    try page.expectText("globalThis.e = document.createElement('i'); const s = e.style; [s.color, s.cssText, s.length, s[0], s.item(0), s.getPropertyValue('left'), s.getPropertyPriority('left'), s['margin-left'], s.cssFloat].join('|')", "||0||||||");
+    try testing.expectEqual(null, try page.styleOf("e"));
+    // ... and one with declarations, or that is written, has one.
+    try page.expectText("e.setAttribute('style', 'left: 1px'); e.style.left", "1px");
+    try testing.expect(try page.styleOf("e") != null);
+    try page.expectText("e = document.createElement('i'); e.style.color = 'red'; e.style.color", "red");
+    try testing.expect(try page.styleOf("e") != null);
 }
 
 /// An allocator that counts what it is asked for, over the C one.

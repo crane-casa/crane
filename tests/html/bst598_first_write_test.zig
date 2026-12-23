@@ -265,6 +265,27 @@ fn stepsAreGivenTheText() !void {
     try page.expectText("seen.join('|')", "style:color: blue;>null|style:color: blue; left: 1px;>null|style:left: 1px;>null");
 }
 
+test "bst598 first write: a style attribute that script sets is its declarations each time, and a policy that has a say is asked each time" {
+    const writes =
+        \\const out = []; const say = (e) => out.push(e.getAttribute('style') + '>' + e.style.cssText + '>' + getComputedStyle(e).color);
+        \\const e = document.createElement('p'); main.append(e);
+        \\for (const v of ['color: red', 'color: blue; left: 1px', '', 'nonsense', 'color: RED']) { e.setAttribute('style', v); say(e); }
+        \\e.style.color = 'green'; e.setAttribute('style', 'top: 1px'); say(e);
+        \\e.toggleAttribute('style'); say(e); e.toggleAttribute('style'); say(e);
+        \\e.setAttribute('STYLE', 'color: blue'); say(e); e.removeAttribute('style'); say(e);
+        \\out.join('|')
+    ;
+    {
+        const page = try Page.open(testing.allocator, markup);
+        defer page.close();
+        try page.expectText(writes, "color: red>color: red;>rgb(255, 0, 0)|color: blue; left: 1px>color: blue; left: 1px;>rgb(0, 0, 255)|>>rgb(0, 0, 0)|nonsense>>rgb(0, 0, 0)|color: RED>color: red;>rgb(255, 0, 0)|top: 1px>top: 1px;>rgb(0, 0, 0)|null>>rgb(0, 0, 0)|>>rgb(0, 0, 0)|color: blue>color: blue;>rgb(0, 0, 255)|null>>rgb(0, 0, 0)");
+    }
+    const page = try Page.open(testing.allocator, "<!doctype html><meta http-equiv=content-security-policy content=\"style-src 'none'\">" ++ markup);
+    defer page.close();
+    // The attribute has each value, and none of them applies.
+    try page.expectText(writes, "color: red>>rgb(0, 0, 0)|color: blue; left: 1px>>rgb(0, 0, 0)|>>rgb(0, 0, 0)|nonsense>>rgb(0, 0, 0)|color: RED>>rgb(0, 0, 0)|top: 1px>>rgb(0, 0, 0)|null>>rgb(0, 0, 0)|>>rgb(0, 0, 0)|color: blue>>rgb(0, 0, 0)|null>>rgb(0, 0, 0)");
+}
+
 test "bst598 first write: a mutation record has the value a write nobody had read left" {
     try helpers.onFreshThread(stepsAreGivenTheText);
 }
