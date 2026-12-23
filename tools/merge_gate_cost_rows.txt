@@ -76,8 +76,8 @@ src/webidl/impls/Writable*.zig	streams.*	streams
 src/webidl/impls/Transform*.zig	streams.*	streams
 src/webidl/impls/ByteLengthQueuingStrategy.zig	streams.*	streams
 src/webidl/impls/CountQueuingStrategy.zig	streams.*	streams
-src/webidl/impls/TextDecoder*.zig	streams.*,fetch.*,blob.*	decoding
-src/webidl/impls/TextEncoder*.zig	streams.*,fetch.*	encoding
+src/webidl/impls/TextDecoder*.zig	encoding.*,streams.*,fetch.*,blob.*	decoding
+src/webidl/impls/TextEncoder*.zig	encoding.*,streams.*,fetch.*	encoding
 src/webidl/impls/Compression*.zig	streams.*	compression streams
 src/webidl/impls/Decompression*.zig	streams.*	compression streams
 src/webidl/impls/URL.zig	url.*,fetch.*,frames.*	URL objects
