@@ -14,16 +14,11 @@ const testing = std.testing;
 const harness = @import("cdpd1_harness.zig");
 const Harness = harness.Harness;
 
-/// What `source` comes to in the page, as JSON: through the browser, with no session.
-fn ask(h: *Harness, source: []const u8) ![]u8 {
-    const answer = try h.host.evaluate(testing.allocator, h.tab, source, .{}, give_up.hostCall(give_up.default_ms));
-    return answer.json;
-}
-
+/// `source` comes to the string `want` in the page: asked through the browser, with no session.
 fn expect(h: *Harness, source: []const u8, want: []const u8) !void {
-    const got = try ask(h, source);
-    defer testing.allocator.free(got);
-    try testing.expectEqualStrings(want, got);
+    const answer = try h.host.evaluate(testing.allocator, h.tab, source, .{}, give_up.hostCall(give_up.default_ms));
+    defer testing.allocator.free(answer.json);
+    try testing.expectEqualStrings(try std.fmt.allocPrint(h.arena(), "{{\"type\":\"string\",\"value\":\"{s}\"}}", .{want}), answer.json);
 }
 
 /// Session `index` runs `expression`, which pauses the page, and hears of the pause.
@@ -56,7 +51,7 @@ test "#890: a client that leaves while its own command is paused: the page goes 
         _ = try h.call("Debugger.enable", "{}");
         const command = try pauseIn(&h, 0, try std.fmt.allocPrint(h.arena(), "globalThis.at = '{s} begins'; debugger; globalThis.at = '{s} ends'; at", .{ round, round }));
         h.detach(0);
-        try expect(&h, "at", try std.fmt.allocPrint(h.arena(), "\"{s} ends\"", .{round}));
+        try expect(&h, "at", try std.fmt.allocPrint(h.arena(), "{s} ends", .{round}));
         try testing.expect(!answered(&h, command));
     }
 }
@@ -78,7 +73,7 @@ test "#890: a client that leaves two pauses deep, and one that leaves at a step"
     _ = try h.sendOn(0, "Debugger.stepOver", "{}");
     _ = try h.waitEvent("Debugger.paused", again);
     h.detach(0);
-    try expect(&h, "[outer, inner]", "[7,7]");
+    try expect(&h, "String([outer, inner])", "7,7");
 }
 
 test "#890: a page another client debugs stays paused when the one whose command it is leaves, and goes on when that one says" {
@@ -95,7 +90,7 @@ test "#890: a page another client debugs stays paused when the one whose command
     const seen = try h.callOn(1, "Runtime.evaluate", "{\"expression\":\"at\",\"returnByValue\":true}");
     try testing.expectEqualStrings("before", seen.object.get("result").?.object.get("value").?.string);
     _ = try h.callOn(1, "Debugger.resume", "{}");
-    try expect(&h, "at", "\"after\"");
+    try expect(&h, "at", "after");
     const after = try h.callOn(1, "Runtime.evaluate", "{\"expression\":\"at + '!'\",\"returnByValue\":true}");
     try testing.expectEqualStrings("after!", after.object.get("result").?.object.get("value").?.string);
 }
