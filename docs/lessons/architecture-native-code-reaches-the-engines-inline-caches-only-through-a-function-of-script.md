@@ -1,6 +1,7 @@
 # Architecture: Native code reaches the engine's inline caches only through a function of script
 
 **Date**: 2026-12-22
+**Status** (2026-12-23, the same lane): superseded for options objects. The takeaway holds - ask about the shape, not about the name - but the function of script is gone: an object's map is one word to read, it fixes the object's own names and their kinds, and native code can keep what a map says as V8's own caches do (v8_wrapper.cpp "WHAT AN OPTIONS OBJECT GIVES"). That serves the first objects of a page and one with a debugger, which the function could not, and costs a third as much: the call into script and back out was most of what was left.
 **Lesson**: To ask one object for thirty names, call one small function of script that asks for them, not the engine's API thirty times.
 
 **Why**: `v8::Object::Get` looks a name up on the object and on each prototype, some 750 instructions when it is on neither. Script's own `'name' in object` is one compare once the engine has seen the object's shape: its inline cache knows that the shape has no such name and that no prototype has gained one. V8 has no API that uses those caches; a function of script is the one way in.

@@ -114,11 +114,11 @@ pub fn initializeEventState(event: *runtime.Instance) !void {
 }
 
 /// The Event part of `event`, just made in `realm` as an object of the interface whose State is `Made`, by a constructor that
-/// was given `event_type` and nothing else (engines/v8 direct_members.zig `tryConstruct`): "inner event creation steps" 2
-/// and 3 with an empty dictionary, and the type. Every other attribute is as the heap gave the State: false, null, 0.
+/// was given `event_type` and perhaps `init` (engines/v8 direct_members.zig `tryConstruct`): "inner event creation steps" 2
+/// to 4, and the type. Every other attribute is as the heap gave the State: false, null, 0.
 /// `EventPart` is Event's own State, a level of `Made`; the type is no longer than an event has room for
 /// (`event_dispatch.inline_type_capacity`), which the caller asked.
-pub inline fn startPlainly(comptime EventPart: type, comptime Made: type, realm: runtime.Context, event: *runtime.Instance, event_type: *const CallText) void {
+pub inline fn startPlainly(comptime EventPart: type, comptime Made: type, realm: runtime.Context, event: *runtime.Instance, event_type: *const CallText, init: ?EventInit) void {
     const internal = runtime.OwnState(EventPart, event_dispatch.EventState).createFor(Made, event);
     internal.* = .init(realm.allocator);
     internal.initialized_flag = true;
@@ -129,6 +129,11 @@ pub inline fn startPlainly(comptime EventPart: type, comptime Made: type, realm:
     // !canceled_flag
     state.own.returnValue = true;
     takeTimeStamp(state, internal, realm);
+    if (init) |given| {
+        state.own.bubbles = given.bubbles;
+        state.own.cancelable = given.cancelable;
+        state.own.composed = given.composed;
+    }
 }
 
 /// "Inner event creation steps" 3, now: "Initialize event's timeStamp attribute to the relative high resolution coarse time

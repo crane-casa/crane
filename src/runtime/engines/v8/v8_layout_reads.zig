@@ -401,6 +401,26 @@ pub fn Reads(comptime moved: ?Moved) type {
             return characters[0..length];
         }
 
+        /// `oneByteArgument` of the value in the slot at `slot`: a place of the call's HandleScope that a read lent
+        /// (ffi.MemberRead `.lent`).
+        pub inline fn oneByteText(slot: usize) ?[]const u8 {
+            const value = load(Tagged, slot, 0);
+            if (!isHeapObject(value) or !isFlatOneByte(value)) return null;
+            const characters = flatCharacters(value)[0..flatLength(value)];
+            if (comptime compared) agree(debugIsText(slot, characters), @src());
+            return characters;
+        }
+
+        /// The String in the slot at `slot` is `text`, one byte a character: past ASCII the API writes two, which nothing here compares.
+        fn debugIsText(slot: usize, text: []const u8) bool {
+            var word = slot;
+            const string: *ffi.String = @ptrCast(&word);
+            var buffer: [512]u8 = undefined;
+            const length = ffi.v8_String_Utf8Length(string);
+            if (length > buffer.len or length != text.len) return length >= text.len;
+            return ffi.v8_String_WriteUtf8(string, &buffer, length) == length and std.mem.eql(u8, buffer[0..text.len], text);
+        }
+
         /// `oneByteArgument`'s test of the heap object `value`, for a caller that has it (`heapObjectArgument`), and the two
         /// halves of its answer: of a String that passed, before anything that can collect.
         pub inline fn isFlatOneByte(value: Tagged) bool {
@@ -458,6 +478,11 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// The platform object `value`, what `receiverField` read, is the own wrapper of.
         pub inline fn wrappedValue(isolate: *Isolate, value: Tagged) Wrapped {
             return if (isHeapObject(value)) wrappedOf(isolate, value) else .none;
+        }
+
+        /// The platform object the value in the slot at `slot` is the own wrapper of (`oneByteText` says which slot).
+        pub inline fn lentWrapped(isolate: *Isolate, slot: usize) Wrapped {
+            return wrappedValue(isolate, load(Tagged, slot, 0));
         }
 
         /// Argument `index`, for a parameter of type `Node?`.

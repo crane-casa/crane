@@ -2694,6 +2694,65 @@ pub fn dictionaryArgument(
     return dictionaryFrom(D, Interface, allocator, &reader, 0);
 }
 
+/// Room for what `plainDictionaryArgument` reads of a dictionary of type `T`.
+pub fn PlainReads(comptime T: type) type {
+    return [dictionaryMemberCount(T)]v8.MemberRead;
+}
+
+/// Argument `index` of the call as its dictionary type `T`, for a caller that has done nothing yet: null, and nothing done,
+/// for an argument the page's script may run for, or that may be refused (v8_FunctionCallbackInfo_ReadPlainDictionary).
+/// Booleans, numbers, `any`s, enumerations and members of an interface type convert here; an object that gives a member of
+/// another type - a text, a list, a function - is answered null, as is one that gives a string that is none of an
+/// enumeration's values, a number out of its range, an object of another interface or an isolated world's, or that lacks a
+/// required member. An `any` member's value is lent, its handle's word in `reads`: good as long as both the call and `reads`.
+pub fn plainDictionaryArgument(comptime T: type, info: *const v8.FunctionCallbackInfo, index: c_int, reads: *PlainReads(T)) ?T {
+    if (!v8.v8_FunctionCallbackInfo_ReadPlainDictionary(info, index, &DictionaryTable(T).dictionary, reads)) return null;
+    return plainDictionaryFrom(T, v8.v8_layout.isolateOf(info), reads, 0) catch null;
+}
+
+/// The enumeration that dictionary member `field` is of, or null: a nullable one is none, whose null is a value.
+fn enumerationOf(comptime T: type, comptime field: Zig017Field) ?type {
+    const Payload = if (@typeInfo(field.type) == .optional) @typeInfo(field.type).optional.child else field.type;
+    return if (@typeInfo(Payload) == .@"enum" and !isNullableMember(T, field.name)) Payload else null;
+}
+
+inline fn plainDictionaryFrom(comptime T: type, isolate: *v8.Isolate, reads: [*]v8.MemberRead, comptime first: usize) error{AskGeneric}!T {
+    var result: T = undefined;
+    inline for (comptime dictionaryMemberOrder(T), 0..) |field, field_index| {
+        const at = first + comptime dictionaryMemberOffset(T, field_index);
+        if (comptime isInheritedDictionaryField(field)) {
+            @field(result, field.name) = try plainDictionaryFrom(field.type, isolate, reads, at);
+            continue;
+        }
+        const read = &reads[at];
+        const out = &@field(result, field.name);
+        if (read.state == .undefined) {
+            if (comptime isRequiredMember(field)) return error.AskGeneric;
+            if (comptime !isRequiredMember(field)) out.* = comptime memberDefault(field);
+        } else if (comptime scalarMemberRead(T, field) != .none) {
+            // A state of its kind: what refuses it is its range alone.
+            out.* = scalarMemberFrom(T, field, read.*) catch return error.AskGeneric;
+            if (comptime isRestrictedMember(T, field.name)) requireFinite(field.type, out.*) catch return error.AskGeneric;
+        } else if (comptime isAnyMember(T, field.name)) {
+            out.* = switch (read.state) {
+                .null => runtime.JSValue.jsNull,
+                .false, .true => runtime.JSValue.fromBoolean(read.state == .true),
+                .number => runtime.JSValue.fromNumber(read.value.number),
+                else => .{ .handle = .{ .ptr = @ptrCast(&read.value.lent) } },
+            };
+        } else if (comptime enumerationOf(T, field)) |E| {
+            if (read.state != .lent) return error.AskGeneric;
+            const text = v8.v8_layout.oneByteText(read.value.lent) orelse return error.AskGeneric;
+            out.* = enumFromIdlValue(E, text) orelse return error.AskGeneric;
+        } else if (comptime memberInterface(T, field.name)) |Interface| {
+            if (read.state != .lent) return error.AskGeneric;
+            const object = @import("direct_members.zig").lentObject(Interface, isolate, read.value.lent) orelse return error.AskGeneric;
+            out.* = if (comptime isOptValue(field.type)) .passed(object) else object;
+        } else return error.AskGeneric;
+    }
+    return result;
+}
+
 /// WebIDL 3.2.18 step 4: dictionary `T` from the members `reader` reads, its
 /// own first member being the reader's `first`th (an inherited dictionary's
 /// come before those of the dictionary that inherits it, and `reader` reads

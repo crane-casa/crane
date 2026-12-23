@@ -1,6 +1,5 @@
-//! A debugger is never led into a dictionary reader (GitHub #843; v8_wrapper.cpp "DICTIONARY READERS"): it is script of the
-//! engine's own, and a step into `new MouseEvent(type, init)` would enter it and lose the page. An agent whose debugger was
-//! enabled reads its dictionaries member by member.
+//! A debugger and the options objects a page gives (GitHub #843): stepping into `new MouseEvent(type, init)` stays in the page's
+//! script, whatever the binding does to read `init`, and an agent that has a debugger reads them as cheaply as any other.
 const std = @import("std");
 const builtin = @import("builtin");
 const testing = std.testing;
@@ -34,17 +33,12 @@ fn counter(h: *Harness, name: []const u8) !i64 {
     return if (read.value < 0) error.CounterMissing else read.value;
 }
 
-const often = "for (let i = 0; i < 2000; i++) new MouseEvent('x', { button: 1 });";
-
-test "#843: stepping into a constructor that has a reader stays in the page's script" {
-    // Counted in Debug builds (engine.diagnosticCounters).
-    if (builtin.mode != .debug) return error.SkipZigTest;
+test "#843: stepping into a constructor that is given options stays in the page's script" {
     var h: Harness = undefined;
     try h.init(testing.allocator);
     defer h.deinit();
     try harness.setUp(&h, harness.page, null);
-    try h.run(often);
-    try testing.expectEqual(@as(i64, 1), try counter(&h, "dictionary_readers_made"));
+    try h.run("for (let i = 0; i < 2000; i++) new MouseEvent('x', { button: 1 });");
     _ = try h.call("Debugger.enable", "{}");
     // A page left paused would be ended under the command that waits in the pause: this lets it go on.
     errdefer _ = h.call("Debugger.disable", "{}") catch {};
@@ -63,19 +57,19 @@ test "#843: stepping into a constructor that has a reader stays in the page's sc
         _ = try h.sendOn(0, if (line < 2) "Debugger.stepInto" else "Debugger.resume", "{}");
     }
     _ = try h.result(run);
-    // Read member by member from here on: some thirty a conversion.
-    const before = try counter(&h, "dictionary_member_gets");
-    try h.run("for (let i = 0; i < 10; i++) new MouseEvent('x', { button: 1 });");
-    try testing.expect(try counter(&h, "dictionary_member_gets") - before >= 200);
 }
 
-test "#843: an agent with a debugger makes no reader" {
+test "#843: an agent with a debugger asks a plain object for nothing it has not" {
+    // Counted in Debug builds (engine.diagnosticCounters).
     if (builtin.mode != .debug) return error.SkipZigTest;
     var h: Harness = undefined;
     try h.init(testing.allocator);
     defer h.deinit();
     try harness.setUp(&h, harness.page, null);
     _ = try h.call("Debugger.enable", "{}");
-    try h.run(often);
-    try testing.expectEqual(@as(i64, 0), try counter(&h, "dictionary_readers_made"));
+    const before = try counter(&h, "dictionary_member_gets");
+    try h.run("for (let i = 0; i < 100; i++) new MouseEvent('x', { button: 1 });");
+    const asked = try counter(&h, "dictionary_member_gets") - before;
+    errdefer std.debug.print("{d} members asked one by one\n", .{asked});
+    try testing.expect(asked <= 40);
 }
