@@ -306,7 +306,7 @@ pub const FloatContext = struct {
 
     /// The first position below `y`, which no float begins below, where there
     /// is more room; null when no float is beside it.
-    fn widerBelow(self: *const FloatContext, y: f64) ?f64 {
+    pub fn widerBelow(self: *const FloatContext, y: f64) ?f64 {
         var next: ?f64 = null;
         for ([_]*const Edge{ &self.left, &self.right }) |edge| {
             const index = edge.at(y);
