@@ -242,7 +242,8 @@ fn readForDirect(state: *const State, set: *TokenSet) error{AskGeneric}!void {
 pub fn direct_value(state: *const State) error{AskGeneric}![]const u8 {
     const internal = state.own._internal orelse return error.AskGeneric;
     const data = dom.element_data.of(internal.element orelse return error.AskGeneric) orelse return error.AskGeneric;
-    if (internal.of_class) return data.classValue();
+    // Not the class that selectors see: an SVG animation may give the element another.
+    if (internal.of_class) return data.classAttributeValue();
     const name = (internal.attr_name orelse return error.AskGeneric).asSlice();
     return if (data.findAttribute(null, name)) |attribute| attribute.value else "";
 }
