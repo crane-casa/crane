@@ -70,13 +70,14 @@ pub fn noteWrite(info: anytype) void {
 
 /// Answer the named interceptor's read of `name` that `info` is, with `read`, `Definer`'s direct member of the operation that
 /// is `Interface`'s named getter (direct_members.definerOf). Nothing is done when the generic steps are to run.
-pub inline fn answer(comptime Interface: type, comptime Definer: type, comptime read: anytype, comptime whole: Whole, name: *const ffi.Name, info: *const ffi.PropertyCallbackInfo) Named {
+pub inline fn answer(comptime Interface: type, comptime holder: direct_members.Holder, comptime Definer: type, comptime read: anytype, comptime whole: Whole, name: *const ffi.Name, info: *const ffi.PropertyCallbackInfo) Named {
     const isolate = layout.isolateOfProperty(info);
     const Value = @typeInfo(@typeInfo(@TypeOf(read)).@"fn".return_type.?).error_union.payload;
     // A text is every world's; a wrapper is one world's.
-    const state = direct_members.holderState(Interface, isolate, info, Value != ?[]const u8) catch |why| switch (why) {
+    const state = direct_members.holderState(Interface, holder, isolate, info, Value != ?[]const u8) catch |why| switch (why) {
         error.AskGeneric => return .ask_generic,
-        error.Elsewhere => return if (comptime Value != ?[]const u8) world_members.named(Interface, Definer, read, whole, name, info) else .ask_generic,
+        // A kept object is the page's.
+        error.Elsewhere => return if (comptime Value != ?[]const u8 and holder != .kept) world_members.named(Interface, Definer, read, whole, name, info) else .ask_generic,
     };
     const text = string_caches.propertyText(isolate, name) orelse return .ask_generic;
     const value = (@call(direct_members.page_call, read, .{ direct_members.stateOfDefiner(Definer, state), text }) catch return .ask_generic) orelse {
@@ -104,12 +105,12 @@ pub inline fn isHidden(comptime whole: Whole, state: anytype, name: *const ffi.N
 /// name the setter throws for, a change that somebody is told of.
 ///
 /// It is a direct write (direct_members.zig): it queues no tree to tear down, and pays at its end what the agent's queue owes.
-pub inline fn answerWrite(comptime Interface: type, comptime Definer: type, comptime set: anytype, name: *const ffi.Name, value: *const ffi.Value, info: *const ffi.PropertyCallbackInfo) bool {
+pub inline fn answerWrite(comptime Interface: type, comptime holder: direct_members.Holder, comptime Definer: type, comptime set: anytype, name: *const ffi.Name, value: *const ffi.Value, info: *const ffi.PropertyCallbackInfo) bool {
     const isolate = layout.isolateOfProperty(info);
     if (!dom.node_steps.directWritesNow()) return false;
     const teardown = direct_members.teardownQueue(isolate) orelse return false;
     // What is written is a text, every world's.
-    const state = direct_members.holderState(Interface, isolate, info, false) catch return false;
+    const state = direct_members.holderState(Interface, holder, isolate, info, false) catch return false;
     const name_text = string_caches.propertyText(isolate, name) orelse return false;
     const value_text = string_caches.writtenText(isolate, value) orelse return false;
     // Each where the table has it: when the value took the name's place, the name is gone.

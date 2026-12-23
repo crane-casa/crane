@@ -588,6 +588,9 @@ pub fn convertToUnrestrictedDouble(_: Context, _: JSValue) Error!f64 {
 pub fn convertToPlatformObject(_: Context, _: JSValue) ?*Instance {
     return null;
 }
+pub fn keptInterface(_: Context, _: JSValue) ?[]const u8 {
+    return null;
+}
 pub fn convertToSequenceOfPlatformObjects(_: Context, _: JSValue, _: Allocator) Error![]*Instance {
     return error.NotSupported;
 }

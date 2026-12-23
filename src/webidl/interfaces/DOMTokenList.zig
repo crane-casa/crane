@@ -314,4 +314,118 @@ pub const DOMTokenList = struct {
         .call_supports = @hasDecl(DOMTokenListImpl, "call_supports"),
         .call_add = @hasDecl(DOMTokenListImpl, "call_add"),
     };
+
+    /// This interface's members for an object with no native half that a node
+    /// keeps (codegen held_results.zig, "Kept objects"; engines/v8
+    /// held_objects.zig): functions of the node.
+    pub const kept_class = struct {
+        /// The number of the kind of object this is a view of.
+        pub const kept_view = 2;
+        pub const Meta = DOMTokenList.Meta;
+        pub const State = DOMTokenList.State;
+        pub const implemented = DOMTokenList.implemented;
+        pub const get_length = DOMTokenListImpl.kept_class.kept_get_length;
+        pub const get_value = DOMTokenListImpl.kept_class.kept_get_value;
+        pub const set_value = runtime.CEReactions.reacting(DOMTokenListImpl.kept_class.kept_set_value);
+        pub const call_item = DOMTokenListImpl.kept_class.kept_call_item;
+        pub const call_contains = DOMTokenListImpl.kept_class.kept_call_contains;
+        pub const call_add = runtime.CEReactions.reacting(DOMTokenListImpl.kept_class.kept_call_add);
+        pub const call_remove = runtime.CEReactions.reacting(DOMTokenListImpl.kept_class.kept_call_remove);
+        pub const call_toggle = runtime.CEReactions.reacting(DOMTokenListImpl.kept_class.kept_call_toggle);
+        pub const call_replace = runtime.CEReactions.reacting(DOMTokenListImpl.kept_class.kept_call_replace);
+        pub const call_supports = DOMTokenListImpl.kept_class.kept_call_supports;
+        pub const direct_length = DOMTokenListImpl.kept_class.kept_direct_length;
+        pub const direct_value = DOMTokenListImpl.kept_class.kept_direct_value;
+        pub const direct_contains = DOMTokenListImpl.kept_class.kept_direct_contains;
+        pub const direct_add = DOMTokenListImpl.kept_class.kept_direct_add;
+        pub const direct_remove = DOMTokenListImpl.kept_class.kept_direct_remove;
+        pub const direct_toggle = DOMTokenListImpl.kept_class.kept_direct_toggle;
+        pub const direct_replace = DOMTokenListImpl.kept_class.kept_direct_replace;
+
+        /// HTML [CEReactions]: as the interface's `ce_reactions`.
+        pub const ce_reactions = .{
+            "set_value",
+            "call_add",
+            "call_remove",
+            "call_toggle",
+            "call_replace",
+        };
+    };
+
+    /// This interface's members for an object with no native half that a node
+    /// keeps (codegen held_results.zig, "Kept objects"; engines/v8
+    /// held_objects.zig): functions of the node.
+    pub const kept_rel = struct {
+        /// The number of the kind of object this is a view of.
+        pub const kept_view = 5;
+        pub const Meta = DOMTokenList.Meta;
+        pub const State = DOMTokenList.State;
+        pub const implemented = DOMTokenList.implemented;
+        pub const get_length = DOMTokenListImpl.kept_rel.kept_get_length;
+        pub const get_value = DOMTokenListImpl.kept_rel.kept_get_value;
+        pub const set_value = runtime.CEReactions.reacting(DOMTokenListImpl.kept_rel.kept_set_value);
+        pub const call_item = DOMTokenListImpl.kept_rel.kept_call_item;
+        pub const call_contains = DOMTokenListImpl.kept_rel.kept_call_contains;
+        pub const call_add = runtime.CEReactions.reacting(DOMTokenListImpl.kept_rel.kept_call_add);
+        pub const call_remove = runtime.CEReactions.reacting(DOMTokenListImpl.kept_rel.kept_call_remove);
+        pub const call_toggle = runtime.CEReactions.reacting(DOMTokenListImpl.kept_rel.kept_call_toggle);
+        pub const call_replace = runtime.CEReactions.reacting(DOMTokenListImpl.kept_rel.kept_call_replace);
+        pub const call_supports = DOMTokenListImpl.kept_rel.kept_call_supports;
+        pub const direct_length = DOMTokenListImpl.kept_rel.kept_direct_length;
+        pub const direct_value = DOMTokenListImpl.kept_rel.kept_direct_value;
+        pub const direct_contains = DOMTokenListImpl.kept_rel.kept_direct_contains;
+        pub const direct_add = DOMTokenListImpl.kept_rel.kept_direct_add;
+        pub const direct_remove = DOMTokenListImpl.kept_rel.kept_direct_remove;
+        pub const direct_toggle = DOMTokenListImpl.kept_rel.kept_direct_toggle;
+        pub const direct_replace = DOMTokenListImpl.kept_rel.kept_direct_replace;
+
+        /// HTML [CEReactions]: as the interface's `ce_reactions`.
+        pub const ce_reactions = .{
+            "set_value",
+            "call_add",
+            "call_remove",
+            "call_toggle",
+            "call_replace",
+        };
+    };
+
+    /// This interface's members for an object with no native half that a node
+    /// keeps (codegen held_results.zig, "Kept objects"; engines/v8
+    /// held_objects.zig): functions of the node.
+    pub const kept_part = struct {
+        /// The number of the kind of object this is a view of.
+        pub const kept_view = 6;
+        pub const Meta = DOMTokenList.Meta;
+        pub const State = DOMTokenList.State;
+        pub const implemented = DOMTokenList.implemented;
+        pub const get_length = DOMTokenListImpl.kept_part.kept_get_length;
+        pub const get_value = DOMTokenListImpl.kept_part.kept_get_value;
+        pub const set_value = runtime.CEReactions.reacting(DOMTokenListImpl.kept_part.kept_set_value);
+        pub const call_item = DOMTokenListImpl.kept_part.kept_call_item;
+        pub const call_contains = DOMTokenListImpl.kept_part.kept_call_contains;
+        pub const call_add = runtime.CEReactions.reacting(DOMTokenListImpl.kept_part.kept_call_add);
+        pub const call_remove = runtime.CEReactions.reacting(DOMTokenListImpl.kept_part.kept_call_remove);
+        pub const call_toggle = runtime.CEReactions.reacting(DOMTokenListImpl.kept_part.kept_call_toggle);
+        pub const call_replace = runtime.CEReactions.reacting(DOMTokenListImpl.kept_part.kept_call_replace);
+        pub const call_supports = DOMTokenListImpl.kept_part.kept_call_supports;
+        pub const direct_length = DOMTokenListImpl.kept_part.kept_direct_length;
+        pub const direct_value = DOMTokenListImpl.kept_part.kept_direct_value;
+        pub const direct_contains = DOMTokenListImpl.kept_part.kept_direct_contains;
+        pub const direct_add = DOMTokenListImpl.kept_part.kept_direct_add;
+        pub const direct_remove = DOMTokenListImpl.kept_part.kept_direct_remove;
+        pub const direct_toggle = DOMTokenListImpl.kept_part.kept_direct_toggle;
+        pub const direct_replace = DOMTokenListImpl.kept_part.kept_direct_replace;
+
+        /// HTML [CEReactions]: as the interface's `ce_reactions`.
+        pub const ce_reactions = .{
+            "set_value",
+            "call_add",
+            "call_remove",
+            "call_toggle",
+            "call_replace",
+        };
+    };
+
+    /// The views of kept objects above, each a kind of its own.
+    pub const kept_views = .{ kept_class, kept_rel, kept_part };
 };

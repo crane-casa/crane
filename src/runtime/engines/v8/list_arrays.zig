@@ -37,19 +37,22 @@ const NodeBase = dom.NodeBase;
 /// `index_of`'s "no": V8's kMaxUInt32.
 const not_found = std.math.maxInt(u32);
 
-/// `iterable_to_list` of a list whose items only its indexed getter gives: V8 reads each through it.
-pub fn Items(comptime Interface: type) type {
+/// `iterable_to_list` of a list whose items only its indexed getter gives: V8 reads each through it. With `held`, `Interface` is the view
+/// of lists that have no instance (held_objects.zig), whose members are functions of the node they are of.
+pub fn Items(comptime Interface: type, comptime held: bool) type {
     return struct {
         pub const index_of: ?ffi.IndexedPropertyIndexOfCallback = null;
 
         pub fn iterableToList(info: *const ffi.PropertyCallbackInfo) callconv(.c) void {
-            ffi.v8_PropertyCallbackInfo_ReturnList(info, lengthOf(Interface, info), null);
+            const of: ?*anyopaque = if (comptime held) ffi.v8_PropertyCallbackInfo_HolderHeldInstance(info) else info.holderInstance();
+            ffi.v8_PropertyCallbackInfo_ReturnList(info, lengthOf(Interface, @ptrCast(@alignCast(of))), null);
         }
     };
 }
 
-/// Both callbacks of a list of nodes, whose indexed getter is `getter` and is answered by `read`, a direct member of `Definer`'s.
-pub fn Nodes(comptime Interface: type, comptime Definer: type, comptime read: anytype, comptime getter: anytype) type {
+/// Both callbacks of a list of nodes, whose indexed getter is `getter` and is answered by `read`, a direct member of `Definer`'s. A `kept`
+/// list has no instance (held_objects.zig): its members, and `read`, are functions of the node it is of.
+pub fn Nodes(comptime Interface: type, comptime holder: direct_members.Holder, comptime Definer: type, comptime read: anytype, comptime getter: anytype) type {
     return struct {
         pub const index_of: ?ffi.IndexedPropertyIndexOfCallback = &indexOf;
 
@@ -58,7 +61,7 @@ pub fn Nodes(comptime Interface: type, comptime Definer: type, comptime read: an
 
         pub fn iterableToList(info: *const ffi.PropertyCallbackInfo) callconv(.c) void {
             protocol_agents.countReadPath(layout.isolateOfProperty(info), "direct_member_calls");
-            ffi.v8_PropertyCallbackInfo_ReturnList(info, lengthOf(Interface, info), &wrappers);
+            ffi.v8_PropertyCallbackInfo_ReturnList(info, lengthOf(Interface, listOf(holder, info)), &wrappers);
         }
 
         /// Where the wrappers are of the items from `from` on: at most `room` of them, and none from the first on that has no
@@ -68,9 +71,10 @@ pub fn Nodes(comptime Interface: type, comptime Definer: type, comptime read: an
         /// never saw gets its wrapper here when it is the first asked for, and is the only one of its run.
         fn wrappers(info: *const ffi.PropertyCallbackInfo, from: u32, places: [*]*const anyopaque, room: u32) callconv(.c) u32 {
             const isolate = layout.isolateOfProperty(info);
-            const list = direct_members.holderState(Interface, isolate, info, true) catch |why| switch (why) {
+            const list = direct_members.holderState(Interface, holder, isolate, info, true) catch |why| switch (why) {
                 error.AskGeneric => return 0,
-                error.Elsewhere => return world_members.wrappersOf(Interface, Definer, read, info, from, places[0..room]),
+                // A kept list is the page's.
+                error.Elsewhere => return if (comptime holder == .kept) 0 else world_members.wrappersOf(Interface, Definer, read, info, from, places[0..room]),
             };
             if (comptime whole) {
                 // The nodes, and then in the place of each where its wrapper is.
@@ -96,14 +100,14 @@ pub fn Nodes(comptime Interface: type, comptime Definer: type, comptime read: an
         /// is `value` when it is its node.
         fn indexOf(value: *const ffi.Value, start: u32, end: u32, length: *u32, info: *const ffi.PropertyCallbackInfo) callconv(.c) u32 {
             const isolate = layout.isolateOfProperty(info);
-            const instance = listOf(info) orelse {
+            const instance = listOf(holder, info) orelse {
                 length.* = 0;
                 return not_found;
             };
             length.* = Interface.get_length(instance) catch 0;
             const wanted = nodeOf(isolate, value) orelse return not_found;
             protocol_agents.countReadPath(isolate, "direct_member_calls");
-            const list: *const Interface.State = instance.stateAs(Interface.State) orelse return not_found;
+            const list = if (comptime holder == .kept) @as(*const NodeBase, dom.node_base.ofState(instance.state)) else @as(*const Interface.State, instance.stateAs(Interface.State) orelse return not_found);
             if (comptime whole) if (Definer.direct_item_place(direct_members.stateOfDefiner(Definer, list), wanted, start)) |found| {
                 const place = found orelse return not_found;
                 return if (place < end) place else not_found;
@@ -124,14 +128,15 @@ pub fn run(comptime Definer: type, list: anytype, from: u32, places: []*const an
     return nodes[0..Definer.direct_item_run(direct_members.stateOfDefiner(Definer, list), from, nodes)];
 }
 
-/// The list `info`'s holder is the wrapper of; null for one its realm's end took it from.
-fn listOf(info: *const ffi.PropertyCallbackInfo) ?*runtime.Instance {
-    return @ptrCast(@alignCast(info.holderInstance() orelse return null));
+/// The list `info`'s holder is the wrapper of, or the node that a `kept` one is of; null for one its realm's end took it from.
+fn listOf(comptime holder: direct_members.Holder, info: *const ffi.PropertyCallbackInfo) ?*runtime.Instance {
+    const of: ?*anyopaque = if (comptime holder == .kept) ffi.v8_PropertyCallbackInfo_HolderHeldInstance(info) else info.holderInstance();
+    return @ptrCast(@alignCast(of));
 }
 
-/// How many items the list has, or -1 for V8 to read `length` as script does: that read throws what script is to catch.
-fn lengthOf(comptime Interface: type, info: *const ffi.PropertyCallbackInfo) i64 {
-    return Interface.get_length(listOf(info) orelse return -1) catch -1;
+/// How many items `list` has, or -1 for V8 to read `length` as script does: that read throws what script is to catch.
+fn lengthOf(comptime Interface: type, list: ?*runtime.Instance) i64 {
+    return Interface.get_length(list orelse return -1) catch -1;
 }
 
 /// The node `value` is a wrapper of, in whichever world.

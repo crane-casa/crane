@@ -20,9 +20,9 @@
 //!                or world, or its teardown has begun. One that was bound and is gone left
 //!                nothing (below).
 //!     `rare`   - its rare block: event listeners, registered and transient observers, an Attr
-//!                node, a shadow root, a custom element definition. Not the hold of an inline
-//!                style object that the engine alone kept and the collector took
-//!                (dom.node_rare_data.isSpent): it ends with the node.
+//!                node, a shadow root, a custom element definition. Not the hold of an object
+//!                that the engine alone kept for it - its style, class list, attributes or data
+//!                set - and the collector took (dom.node_rare_data.isSpent): it ends with the node.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
 //!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a

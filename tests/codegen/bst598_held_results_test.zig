@@ -26,6 +26,11 @@ const kept_list = [_]held_results.Kept{.{
     .spec = "\"Return the View whose page is this\"",
 }};
 
+/// The kept objects of one attribute of an interface `Page`, whose own interface is `interface` with no parent.
+fn keptOf(comptime interface: []const u8) [1]held_results.Kept {
+    return .{.{ .definer = "Page", .attribute = "of", .field = "of_object", .chain = &.{interface}, .spec = "" }};
+}
+
 const Parsed = struct {
     arena: std.heap.ArenaAllocator,
     model: codegen.ir.IR,
@@ -88,7 +93,7 @@ test "each interface of the result's chain gets its own members as functions of 
     var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
     defer buffer.deinit();
     try testing.expectEqual(@as(usize, 0), held_results.ancestorsOnChain(&list, "BaseView").?.len);
-    try writer.writeHeldMembers(&buffer.writer, .held, "BaseViewImpl", "BaseView", base.attributes, base.operations, null, &parsed.model, &.{});
+    try writer.writeHeldMembers(&buffer.writer, "BaseViewImpl", "BaseView", base.attributes, base.operations, null, &parsed.model, &.{});
     const written = buffer.written();
     for ([_][]const u8{
         "pub const held = struct {",
@@ -113,7 +118,7 @@ test "each interface of the result's chain gets its own members as functions of 
     var heir: std.Io.Writer.Allocating = .init(testing.allocator);
     defer heir.deinit();
     const view = try parsed.members("View");
-    try writer.writeHeldMembers(&heir.writer, .held, "ViewImpl", "View", view.attributes, view.operations, null, &parsed.model, held_results.ancestorsOnChain(&list, "View").?);
+    try writer.writeHeldMembers(&heir.writer, "ViewImpl", "View", view.attributes, view.operations, null, &parsed.model, held_results.ancestorsOnChain(&list, "View").?);
     for ([_][]const u8{ "pub const get_side = ViewImpl.held_get_side;", "pub const get_text = BaseView.held.get_text;", "pub const call_put = BaseView.held.call_put;" }) |wanted| {
         errdefer std.debug.print("missing: {s}\nin:\n{s}\n", .{ wanted, heir.written() });
         try testing.expect(std.mem.indexOf(u8, heir.written(), wanted) != null);
@@ -134,7 +139,7 @@ test "a kept attribute is a row of kept_objects wherever its mixin is included, 
     defer buffer.deinit();
     try writer.writeKeptObjects(&buffer.writer, .{ .interface_name = "Sheet" }, sheet.attributes, &kept_list);
     errdefer std.debug.print("{s}\n", .{buffer.written()});
-    try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const kept_objects = .{\n        .{ \"get_view\", \"View\", \"view_object\", \"view\" },\n    };\n") != null);
+    try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const kept_objects = .{\n        .{ \"get_view\", \"View\", \"view_object\", \"\", 1 },\n    };\n") != null);
     var none: std.Io.Writer.Allocating = .init(testing.allocator);
     defer none.deinit();
     const page = try parsed.members("Page");
@@ -144,10 +149,11 @@ test "a kept attribute is a row of kept_objects wherever its mixin is included, 
     const base = try parsed.members("BaseView");
     var view: std.Io.Writer.Allocating = .init(testing.allocator);
     defer view.deinit();
-    try writer.writeHeldMembers(&view.writer, .kept, "BaseViewImpl", "BaseView", base.attributes, base.operations, null, &parsed.model, &.{});
+    try writer.writeKeptMembers(&view.writer, &kept_list, "BaseViewImpl", "BaseView", base.attributes, base.operations, null, &parsed.model);
     for ([_][]const u8{
         "pub const kept = struct {",
-        "pub const kept_view = true;",
+        "pub const kept_view = 1;",
+        "    pub const kept_views = .{ kept };\n",
         "pub const get_text = BaseViewImpl.kept_get_text;",
         "pub const set_text = runtime.CEReactions.reacting(BaseViewImpl.kept_set_text);",
         "pub const call_item = BaseViewImpl.kept_call_item;",
@@ -157,6 +163,177 @@ test "a kept attribute is a row of kept_objects wherever its mixin is included, 
         errdefer std.debug.print("missing: {s}\nin:\n{s}\n", .{ wanted, view.written() });
         try testing.expect(std.mem.indexOf(u8, view.written(), wanted) != null);
     }
+}
+
+/// A legacy platform object (WebIDL 3.9), as DOMStringMap is.
+const named =
+    \\interface Table { getter DOMString (DOMString name); [CEReactions] setter undefined (DOMString name, DOMString value);
+    \\  [CEReactions] deleter undefined (DOMString name); };
+    \\
+;
+
+test "a kept legacy platform object has its anonymous operations, with their reactions, and the names it answers for" {
+    var parsed = try Parsed.of(named);
+    defer parsed.deinit();
+    const table = try parsed.members("Table");
+    var kept: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer kept.deinit();
+    try writer.writeKeptMembers(&kept.writer, &keptOf("Table"), "TableImpl", "Table", table.attributes, table.operations, null, &parsed.model);
+    for ([_][]const u8{
+        "pub const call_getter = TableImpl.kept_call_getter;",
+        "pub const call_setter = runtime.CEReactions.reacting(TableImpl.kept_call_setter);",
+        "pub const call_deleter = runtime.CEReactions.reacting(TableImpl.kept_call_deleter);",
+        "pub const getSupportedPropertyNames = TableImpl.kept_getSupportedPropertyNames;",
+        "pub const ce_reactions = .{\n            \"call_setter\",\n            \"call_deleter\",\n        };",
+    }) |wanted| {
+        errdefer std.debug.print("missing: {s}\nin:\n{s}\n", .{ wanted, kept.written() });
+        try testing.expect(std.mem.indexOf(u8, kept.written(), wanted) != null);
+    }
+    // What an operation answers has none: a held object's named properties are its prototype's.
+    var held: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer held.deinit();
+    try writer.writeHeldMembers(&held.writer, "TableImpl", "Table", table.attributes, table.operations, null, &parsed.model, &.{});
+    for ([_][]const u8{ "call_getter", "getSupportedPropertyNames", "direct_" }) |unwanted| {
+        errdefer std.debug.print("not wanted: {s}\nin:\n{s}\n", .{ unwanted, held.written() });
+        try testing.expect(std.mem.indexOf(u8, held.written(), unwanted) == null);
+    }
+}
+
+test "a kept object's view has the direct members of its interface where its impl has them for one" {
+    var parsed = try Parsed.of("interface DOMTokenList { readonly attribute unsigned long length; attribute DOMString value; [CEReactions] undefined add(DOMString... tokens); boolean supports(DOMString token); };");
+    defer parsed.deinit();
+    const list_members = try parsed.members("DOMTokenList");
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    try writer.writeKeptMembers(&buffer.writer, &keptOf("DOMTokenList"), "DOMTokenListImpl", "DOMTokenList", list_members.attributes, list_members.operations, null, &parsed.model);
+    errdefer std.debug.print("{s}\n", .{buffer.written()});
+    for ([_][]const u8{
+        "pub const direct_length = if (@hasDecl(DOMTokenListImpl, \"kept_direct_length\")) DOMTokenListImpl.kept_direct_length else {};",
+        "pub const direct_add = if (@hasDecl(DOMTokenListImpl, \"kept_direct_add\")) DOMTokenListImpl.kept_direct_add else {};",
+    }) |wanted| try testing.expect(std.mem.indexOf(u8, buffer.written(), wanted) != null);
+    // `value` and `supports` have no direct member on any object.
+    try testing.expect(std.mem.indexOf(u8, buffer.written(), "direct_value") == null and std.mem.indexOf(u8, buffer.written(), "direct_supports") == null);
+}
+
+/// Tabs of a page, and of a page's side: one interface, which reads another thing of the page for each.
+const views = [_]held_results.Kept{
+    .{ .definer = "Page", .attribute = "view", .field = "view_object", .chain = &.{ "View", "BaseView" }, .spec = "" },
+    .{ .definer = "Page", .attribute = "tabs", .view = "top", .field = "tabs_object", .chain = &.{ "SideTabs", "Tabs" }, .spec = "" },
+    .{ .definer = "Page", .attribute = "sideTabs", .view = "side", .field = "side_tabs_object", .chain = &.{ "SideTabs", "Tabs" }, .spec = "" },
+    .{ .definer = "Sheet", .attribute = "sideTabs", .view = "side", .field = "side_tabs_object", .chain = &.{ "SideTabs", "Tabs" }, .spec = "" },
+};
+
+const tabs =
+    \\interface BaseView { };
+    \\interface View : BaseView { };
+    \\interface Tabs { readonly attribute unsigned long length; [CEReactions] undefined add(DOMString tab); };
+    \\interface SideTabs : Tabs { };
+    \\interface Page { [SameObject] readonly attribute View view; [SameObject] readonly attribute SideTabs tabs; [SameObject] readonly attribute SideTabs sideTabs; };
+    \\interface Sheet { [SameObject] readonly attribute SideTabs sideTabs; };
+    \\
+;
+
+test "an interface whose kept objects are of more than one attribute has a view for each, and every kind has its number" {
+    for ([_]u8{ 1, 2, 3, 3 }, &views) |number, *entry| try testing.expectEqual(number, held_results.numberOf(&views, entry));
+    var parsed = try Parsed.of(tabs);
+    defer parsed.deinit();
+    try held_results.checkKept(&parsed.model, &views, .every);
+    const sheet = try parsed.members("Sheet");
+    var row: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer row.deinit();
+    try writer.writeKeptObjects(&row.writer, .{ .interface_name = "Sheet" }, sheet.attributes, &views);
+    errdefer std.debug.print("{s}\n", .{row.written()});
+    try testing.expect(std.mem.indexOf(u8, row.written(), ".{ \"get_sideTabs\", \"SideTabs\", \"side_tabs_object\", \"\", 3 },") != null);
+
+    const base = try parsed.members("Tabs");
+    var own: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer own.deinit();
+    try writer.writeKeptMembers(&own.writer, &views, "TabsImpl", "Tabs", base.attributes, base.operations, null, &parsed.model);
+    for ([_][]const u8{
+        "    pub const kept_top = struct {",
+        "        pub const kept_view = 2;",
+        "        pub const get_length = TabsImpl.kept_top.kept_get_length;",
+        "        pub const call_add = runtime.CEReactions.reacting(TabsImpl.kept_top.kept_call_add);",
+        "    pub const kept_side = struct {",
+        "        pub const kept_view = 3;",
+        "        pub const get_length = TabsImpl.kept_side.kept_get_length;",
+        "    pub const kept_views = .{ kept_top, kept_side };\n",
+    }) |wanted| {
+        errdefer std.debug.print("missing: {s}\nin:\n{s}\n", .{ wanted, own.written() });
+        try testing.expect(std.mem.indexOf(u8, own.written(), wanted) != null);
+    }
+    // An heir's members are its ancestors' of the same view.
+    var heir: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer heir.deinit();
+    try writer.writeKeptMembers(&heir.writer, &views, "SideTabsImpl", "SideTabs", &.{}, &.{}, null, &parsed.model);
+    for ([_][]const u8{ "pub const get_length = Tabs.kept_top.get_length;", "pub const call_add = Tabs.kept_side.call_add;" }) |wanted| {
+        errdefer std.debug.print("missing: {s}\nin:\n{s}\n", .{ wanted, heir.written() });
+        try testing.expect(std.mem.indexOf(u8, heir.written(), wanted) != null);
+    }
+    // One on no chain has none.
+    var none: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer none.deinit();
+    try writer.writeKeptMembers(&none.writer, &views, "SheetImpl", "Sheet", sheet.attributes, &.{}, null, &parsed.model);
+    try testing.expectEqualStrings("", none.written());
+}
+
+test "a view's direct members are its container's own, which declares each" {
+    var parsed = try Parsed.of("interface DOMTokenList { readonly attribute unsigned long length; [CEReactions] undefined add(DOMString... tokens); };");
+    defer parsed.deinit();
+    const list_members = try parsed.members("DOMTokenList");
+    var entry = keptOf("DOMTokenList");
+    entry[0].view = "class";
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    try writer.writeKeptMembers(&buffer.writer, &entry, "DOMTokenListImpl", "DOMTokenList", list_members.attributes, list_members.operations, null, &parsed.model);
+    errdefer std.debug.print("{s}\n", .{buffer.written()});
+    for ([_][]const u8{
+        "pub const direct_length = DOMTokenListImpl.kept_class.kept_direct_length;",
+        "pub const direct_add = DOMTokenListImpl.kept_class.kept_direct_add;",
+    }) |wanted| try testing.expect(std.mem.indexOf(u8, buffer.written(), wanted) != null);
+}
+
+test "kinds of kept objects are refused that share a word of the rare data, or a view's name in one interface, or are too many" {
+    var parsed = try Parsed.of(tabs);
+    defer parsed.deinit();
+    var bad = views;
+    // Two kinds in one word.
+    bad[2].field = "tabs_object";
+    bad[3].field = "tabs_object";
+    try testing.expectError(error.HeldResult, held_results.checkKept(&parsed.model, &bad, .every));
+    // One kind in two.
+    bad = views;
+    bad[3].field = "another_object";
+    try testing.expectError(error.HeldResult, held_results.checkKept(&parsed.model, &bad, .every));
+    // A view of the ancestor that two heirs share.
+    bad = views;
+    bad[1].chain = &.{ "View", "BaseView" };
+    bad[1].view = null;
+    bad[0].chain = &.{"BaseView"};
+    try testing.expectError(error.HeldResult, held_results.checkKept(&parsed.model, &bad, .every));
+    // One more than an object can say.
+    var many: [held_results.most_kinds + 1]held_results.Kept = @splat(views[1]);
+    var names: [many.len][2]u8 = undefined;
+    for (&many, &names, 0..) |*entry, *name, i| {
+        name.* = .{ 'v', 'a' + @as(u8, @intCast(i)) };
+        entry.view = name;
+        entry.field = name;
+    }
+    try testing.expectError(error.HeldResult, held_results.checkKept(&parsed.model, &many, .every));
+}
+
+test "an attribute whose impl keeps the object under another name than its own says so in its row" {
+    var parsed = try Parsed.of(plain ++ "interface Sheet { [SameObject] readonly attribute View view; };");
+    defer parsed.deinit();
+    var entry = kept_list[0];
+    entry.definer = "Sheet";
+    entry.own = "wide_view";
+    const sheet = try parsed.members("Sheet");
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    try writer.writeKeptObjects(&buffer.writer, .{ .interface_name = "Sheet" }, sheet.attributes, &.{entry});
+    errdefer std.debug.print("{s}\n", .{buffer.written()});
+    try testing.expect(std.mem.indexOf(u8, buffer.written(), ".{ \"get_view\", \"View\", \"view_object\", \"wide_view\", 1 },") != null);
 }
 
 test "a kept object is refused when its attribute can change, or can be another object, or its chain is not the IDL's" {
