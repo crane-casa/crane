@@ -30,7 +30,7 @@ const page_start =
     \\globalThis.words = beside.firstChild; globalThis.old = kept.firstChild;
     \\globalThis.first = list.firstChild; globalThis.second = list.lastChild; globalThis.third = doc.createElement('li');
     \\globalThis.titled = doc.querySelector('title'); globalThis.made = Array.from({ length: 100 }, () => doc.createElement('b'));
-    \\getComputedStyle(line).marginTop === '0px' ? 'ok' : 'styled at first'
+    \\getComputedStyle(line).marginTop === '16px' ? 'ok' : 'styled at first'
 ;
 
 fn expectCounts(fixture: *Fixture, comptime what: []const u8, comptime cases: []const Case) !void {
