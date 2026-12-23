@@ -178,6 +178,8 @@ has to end right before the samples.)
 | `dom.event-ctor-dict` | `new Event('x', {bubbles, cancelable})` (a dictionary argument) | dict-loop |
 | `dom.set-get-attribute` | `setAttribute` then `getAttribute` | |
 | `dom.class-list` | `classList.toggle` | |
+| `dom.first-class-list`, `dom.first-dataset`, `dom.first-attributes`, `dom.first-style`, `dom.first-child-nodes`, `dom.first-children`, `dom.first-by-tag`, `dom.first-by-class` | the first read of an object that an element keeps, on an element just made, with the end of both: `classList`, `dataset`, `attributes`, `style`, `childNodes`, `children`, `getElementsByTagName('b')`, `getElementsByClassName('x')` (GitHub #945; workloads/first-reads.html) | |
+| `dom.first-class-add`, `dom.first-dataset-set`, `dom.first-style-set` | the same with what the first read is mostly for: `classList.add('x')`, `dataset.x = '1'`, `style.color = 'red'` | |
 | `dom.create-element-used` | `dom.create-element` in a page somebody has used: an element was focused, a popover and a dialog were shown, styles were read, an observer watches another subtree, and dropped objects wait for their end all the time (GitHub #650; workloads/used-page-nodes.html) | |
 | `dom.create-element-kinds-used` | the same with forty kinds of elements in turn | |
 | `dom.parse-walk-used` | an `innerHTML` of 1,000 elements and script's first look at each by `nextSibling`, in that page | |
