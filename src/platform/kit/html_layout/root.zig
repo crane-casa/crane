@@ -410,7 +410,9 @@ pub const Layout = struct {
                 return doc;
             } else |err| switch (err) {
                 // What the pass met is the whole document's to lay out.
-                error.Whole => {},
+                error.Whole => if (doc.reports_overflowed) {
+                    self.outgrown_passes += 1;
+                },
                 error.OutOfMemory => return self.failed(doc),
             }
         }

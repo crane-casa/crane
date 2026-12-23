@@ -71,12 +71,13 @@ pub fn relayout(doc: *root_mod.DocumentLayout, allocator: Allocator, src: platfo
     };
     // The reports, in order; reading a style again may report more (a
     // resolution whose values its children inherit moved: `.inherited`),
-    // read in the same pass.
+    // read in the same pass - or one more than are kept (`allKept`).
     try pass.planChildChanges();
     var i: usize = 0;
     while (i < doc.reports.items.len) : (i += 1) {
-        if (doc.reports_overflowed) return error.Whole;
-        try pass.process(doc.reports.items[i], i);
+        const report = doc.reports.items[i];
+        try pass.process(report, i);
+        try pass.allKept();
     }
     // The fragments of the boxes that went, before the new ones' are added.
     try pass.tree.compactFragments(allocator);
@@ -132,6 +133,15 @@ const Pass = struct {
             .attribute => try self.attributeChanged(report.node),
             .inherited => try self.inheritedChanged(report.node),
         }
+    }
+
+    /// `error.Whole` once a report was not kept: the source resolved a style
+    /// the pass asked for and reported it, one more than there is room for
+    /// (`DocumentLayout.reportLimit`), and every report was let go with it,
+    /// read or not. Asked after each report, and wherever the pass would read
+    /// or make much more: none of that would stand.
+    inline fn allKept(self: *const Pass) error{Whole}!void {
+        if (self.doc.reports_overflowed) return error.Whole;
     }
 
     fn isAlone(self: *const Pass, index: usize) bool {
@@ -574,7 +584,9 @@ const Pass = struct {
         // RenderElement::setStyle do at their style recalc - a colour lays
         // nothing out and reads nothing. Debug builds read it in full anyway
         // and check that nothing moved.
-        if (!self.reader.styleChanged(node)) {
+        const changed = self.reader.styleChanged(node);
+        try self.allKept();
+        if (!changed) {
             self.rechecks.skipped += 1;
             if (builtin.mode == .debug) try self.verifyUnchanged(index);
             return;
