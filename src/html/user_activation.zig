@@ -132,6 +132,13 @@ pub fn hasTransientActivation(window: *Instance) bool {
     return isTransient(state.get(window), state.currentTime(window));
 }
 
+/// When the user last acted on `window`'s page, by an activation that is a
+/// transient one still: on dom.user_activation_state.currentTime's clock.
+pub fn transientActivationTime(window: *Instance) ?f64 {
+    const timestamps = state.get(window);
+    return if (isTransient(timestamps, state.currentTime(window))) timestamps.last_activation else null;
+}
+
 /// A Window handling user input (GitHub #560, [ruling net10-3]): from
 /// `beginHandlingUserInput` to `end`, around the dispatch of a trusted
 /// user-input event and its default action (src/html/user_input.zig), its
