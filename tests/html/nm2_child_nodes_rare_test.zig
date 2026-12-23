@@ -97,7 +97,7 @@ fn freedListLetsTheCacheGo() !void {
     const div = try page.element("div");
 
     const first = try interfaces.Node.get_childNodes(div);
-    const block = dom.instance_bridge.getNodeBase(div).?.rare.block;
+    const block = dom.instance_bridge.getNodeBase(div).?.rare.block();
     const generation = runtime.SlabAllocator.generationOf(first);
     // The list before its node: with the node's edge to it gone, nothing
     // reaches the list's wrapper, and the collector frees the list while
@@ -112,7 +112,7 @@ fn freedListLetsTheCacheGo() !void {
     try testing.expect(cached(div).? == second);
     try testing.expect((try interfaces.Node.get_childNodes(div)) == second);
     // The field kept its bit: the same block, no new allocation for it.
-    try testing.expect(dom.instance_bridge.getNodeBase(div).?.rare.block == block);
+    try testing.expect(dom.instance_bridge.getNodeBase(div).?.rare.block() == block);
     try testing.expectEqual(@as(usize, 16), blockBytes(div));
 }
 

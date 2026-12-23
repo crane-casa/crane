@@ -305,7 +305,7 @@ inline fn countedBytes(node: *const NodeBase, instance: *const runtime.Instance)
     // A plain type's is a constant of the type.
     var bytes = if (plain_teardown.Plain.of(instance)) |plain| plain.storage_bytes else instance_bridge.storageBytes(instance);
     if (node.child_facts.leaf) bytes += character_data.Data.ofLeaf(node).countedBytes();
-    if (node.rare.block != null) {
+    if (node.rare.block() != null) {
         bytes += node_rare_data.nodeFieldsOwnBytes(node.rare);
         var observers = node.registeredObservers();
         while (observers.next()) |_| bytes += @sizeOf(node_base.ObserverRegistration);

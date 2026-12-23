@@ -195,7 +195,7 @@ const Page = struct {
 /// `element`'s rare block, or null when it has none (or D2 is not in).
 fn rareOf(element: *runtime.Instance) ?*anyopaque {
     if (comptime !has_rare) return null;
-    return @ptrCast(dom.node_rare_data.of(element).block orelse return null);
+    return @ptrCast(dom.node_rare_data.of(element).block() orelse return null);
 }
 
 // ============================================================================

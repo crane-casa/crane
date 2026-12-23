@@ -297,7 +297,7 @@ pub const Memo = struct {
     /// The path of the element `view` under `parent`, made when new;
     /// `untracked` past the cap.
     pub fn pathOf(self: *Memo, allocator: Allocator, parent: Path, view: element_data.View, mentions: *Mentions, quirks: bool) Allocator.Error!Path {
-        const entries = view.data.stored();
+        var entries = view.data.stored();
         const tables = view.tables();
         if (self.dynamic_names.len == 0) {
             self.dynamic_names = try allocator.alloc(DynamicName, dynamic_kept);
@@ -309,9 +309,13 @@ pub const Memo = struct {
             var kept: u32 = std.math.maxInt(u32);
             if (self.keptValue(mentions, tables, entry, quirks)) |value| {
                 // A style attribute nobody has read has its value made for the
-                // selector that names it: in `entries`, which the paths keep.
-                kept = @backingInt(if (value == .unwritten) view.entryAt(index).value else value);
-                if (entries[index].value == .unwritten) return error.OutOfMemory;
+                // selector that names it, in the entries the paths keep: a list
+                // of the element's own from here, if it was everybody's
+                // (element_data.AttributeList.styled), which has no other entry.
+                if (value == .unwritten) {
+                    kept = @backingInt((try view.writtenAt(index)).value);
+                    entries = view.data.stored();
+                } else kept = @backingInt(value);
             }
             h ^= h >> 32;
             h = (h ^ (@as(u64, @backingInt(entry.name)) << 32 | kept)) *% 0xff51afd7ed558ccd;

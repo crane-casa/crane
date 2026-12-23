@@ -450,7 +450,7 @@ pub const ElementCache = struct {
 /// goes with the element. Never makes a wrapper.
 pub fn endElement(owner: *runtime.Instance, comptime caches: []const ElementCache) void {
     const holder = node_rare_data.of(owner);
-    if (holder.block == null) return;
+    if (holder.block() == null) return;
     inline for (caches) |cache| if (comptime !holdsItsOwner(cache.field)) {
         if (node_rare_data.get(holder, cache.field) != null) engine.forgetTracedChild(owner, slotOf(cache.attribute));
     };
@@ -499,7 +499,7 @@ pub fn nodeMade(owner: *runtime.Instance, comptime field: node_rare_data.Field, 
 /// Never makes a wrapper.
 pub fn endNode(owner: *runtime.Instance, comptime caches: []const ElementCache) void {
     const node = instance_bridge.getNodeBase(owner) orelse return;
-    if (node.rare.block == null) return;
+    if (node.rare.block() == null) return;
     inline for (caches) |cache| if (comptime !holdsItsOwner(cache.field)) {
         if (node_rare_data.get(node.rare, cache.field) != null) engine.forgetTracedChild(owner, slotOf(cache.attribute));
     };

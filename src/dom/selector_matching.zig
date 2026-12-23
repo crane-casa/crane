@@ -520,6 +520,8 @@ const AttributeTest = packed struct(u64) {
 
     inline fn of(matcher: *const Matcher, attribute: *const AttributeSelector, scope: *runtime.BrowserScope) AttributeTest {
         if (attribute.namespace != .none) return by_matcher;
+        // The one attribute whose value may wait for its text, which the matcher's read of it has made.
+        if (attribute.matcher != .Presence and namesStyle(attribute)) return by_matcher;
         // One name for an HTML element, and another for the rest.
         if (matcher.html_document and attribute.lower_name.ptr != attribute.name.ptr) return by_matcher;
         const operands = matcher.attribute_operands orelse return by_matcher;
@@ -542,7 +544,7 @@ const AttributeTest = packed struct(u64) {
         const index = data.indexOfNameId(@fromBackingInt(self.name)) orelse return false;
         if (as == .presence) return true;
         if (as == .compared) return verdicts.of(matcher, attribute, data, index);
-        return data.valueIdAt(index) == @as(attribute_values.ValueId, @fromBackingInt(self.value));
+        return data.recordedValueIdAt(index) == @as(attribute_values.ValueId, @fromBackingInt(self.value));
     }
 };
 
@@ -558,7 +560,7 @@ const ValueVerdicts = struct {
     passed: @Int(.unsigned, places) = 0,
 
     inline fn of(self: *ValueVerdicts, matcher: *const Matcher, attribute: *const AttributeSelector, data: ElementData, index: usize) bool {
-        const id = data.valueIdAt(index) orelse return false;
+        const id = data.recordedValueIdAt(index);
         const place: std.math.Log2Int(@FieldType(ValueVerdicts, "passed")) = @truncate(@backingInt(id));
         if (self.ids[place] != id) self.compare(matcher, attribute, data, index, id, place);
         return self.passed >> place & 1 != 0;
@@ -4814,7 +4816,7 @@ const Matcher = struct {
         const value_html = name_html or (attribute.html_case_insensitive_value and attribute.case == .default and
             self.html_document and isHtml(data));
         // No attribute's value is `.none`.
-        if (operands.exact and !valueIsInsensitive(attribute, value_html, null)) return data.valueIdAt(index) == operands.value;
+        if (operands.exact and !valueIsInsensitive(attribute, value_html, null)) return data.recordedValueIdAt(index) == operands.value;
         const entry: AttributeEntry = .{
             .namespace_uri = null,
             .prefix = null,

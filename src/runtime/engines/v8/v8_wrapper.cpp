@@ -16750,6 +16750,20 @@ void v8_PropertyCallbackInfo_SetReturnString(const PropertyCallbackInfo<Value>* 
     info->GetReturnValue().Set(newResultString(info->GetIsolate(), bytes, length, one_byte));
 }
 
+/// For a setter that a prototype has for some of the objects under it, called
+/// on another of them: the receiver is given what an assignment to a name that
+/// is nowhere on its prototype chain gives it, a property of its own (ECMAScript
+/// OrdinarySetWithOwnDescriptor, CreateDataProperty). `name` is one-byte.
+/// Nothing for an object that takes no new property.
+void v8_FunctionCallbackInfo_CreateOnReceiver(const FunctionCallbackInfo<Value>* info, const uint8_t* name, size_t length) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope handle_scope(isolate);
+    Local<String> key;
+    if (!String::NewFromOneByte(isolate, name, NewStringType::kInternalized, static_cast<int>(length)).ToLocal(&key)) return;
+    Local<Value> value = (*info)[0];
+    (void)info->This()->CreateDataProperty(isolate->GetCurrentContext(), key, value);
+}
+
 /// A null result: the root, no handle.
 void v8_FunctionCallbackInfo_SetReturnNull(const FunctionCallbackInfo<Value>* info) {
     info->GetReturnValue().SetNull();
@@ -17591,8 +17605,8 @@ void v8_ObjectTemplate_SetMemberAccessor(
 /// CSSOM 6.6.2's CSS property attributes: `count` accessor properties on
 /// `tpl`, the i-th named names[i] (lengths[i] bytes, one-byte), with one
 /// getter FunctionTemplate of `getter` and one setter FunctionTemplate of
-/// `setter` each, whose data is the Integer i - the callbacks are shared, and
-/// read which attribute they run for from it. As every attribute: the
+/// `setter` each, whose data is the Integer first + i - the callbacks are
+/// shared, and read which attribute they run for from it. As every attribute: the
 /// functions are named "get <name>" and "set <name>", of lengths 0 and 1,
 /// and the property is enumerable and configurable. The templates are the
 /// isolate's; V8 makes a function from one only when script reads it from
@@ -17601,6 +17615,7 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
     Global<ObjectTemplate>* tpl,
     const char* const* names,
     const size_t* lengths,
+    size_t first,
     size_t count,
     FunctionCallback getter,
     FunctionCallback setter
@@ -17624,7 +17639,7 @@ void v8_ObjectTemplate_SetIndexedAccessorProperties(
         HandleScope item_scope(isolate);
         std::string name(names[i], lengths[i]);
         Local<String> key = String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(name.data()), NewStringType::kInternalized, static_cast<int>(name.size())).ToLocalChecked();
-        Local<Integer> data = Integer::NewFromUnsigned(isolate, static_cast<uint32_t>(i));
+        Local<Integer> data = Integer::NewFromUnsigned(isolate, static_cast<uint32_t>(first + i));
         Local<FunctionTemplate> getter_tpl = FunctionTemplate::New(isolate, getter, data);
         std::string getter_name = std::string("get ") + name;
         getter_tpl->SetClassName(String::NewFromOneByte(isolate, reinterpret_cast<const uint8_t*>(getter_name.data()), NewStringType::kNormal, static_cast<int>(getter_name.size())).ToLocalChecked());

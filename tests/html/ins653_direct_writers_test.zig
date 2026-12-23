@@ -311,9 +311,9 @@ test "DevTools hears of a direct write as of the generic callback's, and a direc
     defer for (said) |text| testing.allocator.free(text);
     try testing.expectEqualStrings(said[1], said[0]);
     try testing.expectEqualStrings("id=probed data-x=1 data-x=2 style! style=top: 1px data-x gone style! style gone id=first ", said[0]);
-    // The style attribute has steps of its own, which a direct write leaves to the generic callback.
-    try testing.expectEqual(before + 6, try fixture.counter("direct_writes"));
-    before += 6;
+    // The style attribute's are direct too, with the steps it has of its own (GitHub #766).
+    try testing.expectEqual(before + 8, try fixture.counter("direct_writes"));
+    before += 8;
 
     // A direct write's own exit pays, as every binding's does: a hook that the report runs sees the write done.
     const queue = engine.deferredTeardownOf(fixture.browser.getAgent().?).?;

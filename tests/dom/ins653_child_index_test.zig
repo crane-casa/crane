@@ -197,7 +197,7 @@ test "a parent of a few children is walked, and its block holds nothing for it" 
     defer model.close();
     try testing.expectEqual(@as(u32, child_index.keep_above), child_index.length(model.parent));
     for (0..child_index.keep_above + 2) |i| try model.expectItem(@intCast(i));
-    try testing.expect(model.parent.rare.block == null);
+    try testing.expect(model.parent.rare.block() == null);
     // One more child, and the count is kept.
     model.insert(3, try nodes.bare(.text));
     try testing.expectEqual(@as(u32, child_index.keep_above + 1), child_index.length(model.parent));

@@ -782,7 +782,7 @@ fn familyDescriptor(allocator: Allocator, text: []const u8) Allocator.Error!?[]u
     var stream = Stream.init(text);
     const value = (try css.properties.parseLonghand(.{ .allocator = allocator }, .font_family, &stream)) orelse return null;
     defer value.release();
-    return try allocator.dupe(u8, value.font_family.text.bytes);
+    return try allocator.dupe(u8, value.font_family.text);
 }
 
 /// CSSWG #6236 (2026-03-11): the FontFace API accepts a family name as
