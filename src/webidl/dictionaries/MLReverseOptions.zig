@@ -12,4 +12,7 @@ pub const MLReverseOptions = struct {
     base: MLOperatorOptions,
 
     axes: ?[]const runtime.JSValue = null,
+
+    /// [EnforceRange] members: converted with that branch of ConvertToInt.
+    pub const enforce_range_members = .{"axes"};
 };
