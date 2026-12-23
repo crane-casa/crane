@@ -110,6 +110,22 @@ sufficient — see the regression protocol above.
 - **Known debt only goes down:** the baselines in `tools/` never rise, and a change that touches an impl reference or a direct V8 call converts it; a baseline is never edited by hand, and the impls baseline reaches zero before Crane 0.1 (tools/AGENTS.md).
 - **Upstream WPT:** never edit a test in `tests/wpt/` outside `crane/` to make it pass; Crane's own tests live in `tests/wpt/crane/`.
 
+## GitHub issues
+
+GitHub issues are the to-do list for this repository's code. The `github-issues` skill says how to call GitHub (its `gh api` forms: no GitHub MCP server is connected here), this section what an issue of Crane's is, and [docs/agents/github-issues.md](docs/agents/github-issues.md) has the body forms, the commands and the reasons. Only the integrator writes to GitHub; a lane hands main the text.
+
+- **An issue before the work** (the user, 2026-12-15): every bug, finding and queued piece of work has its issue before anyone starts on it, searched for first, open and closed. One issue is one thing that a merge can close.
+- **Its metadata is complete in the call that makes it:** the type (Bug: a wrong answer, a crash, a leak, a flaky test; Feature: a new capability; Task: speed, refactoring, tooling, docs), the finer kind as a label (`crash`, `leak`, `flake`, `conformance`, `perf`, `refactor`, `tooling`, `docs`), an area label (`tooling` and `docs` need none), `os:*` only where the problem or its fix is that system's, the Priority field and the milestone.
+- **Milestone:** the version being worked on. A feature may go where docs/roadmap.toml places it; performance stays in the current version (the user, 2026-12-19). Always an open milestone; an `upstream` issue has none.
+- **Priority decides what a lane takes next:** Urgent - a page or a client can crash the browser, make it read freed memory or lose data, or a flake stops merges; High - real pages, agents or a whole benchmark area get a wrong or a slow answer; Medium - the rest; Low - nobody has met it.
+- **Title:** what is wrong or wanted, in plain words, at most 72 characters, with the figures left to the body and no `Perf:` or `Crash:` in front (the type and the label say it).
+- **Body:** what happens, with the smallest page or command, and whether it was reproduced or only read in the code; what the specification says and what Chrome, Firefox and Safari do, with their versions; **Done when**, a list anyone can check.
+- **It is public:** it names the problem, never a build host, a local path, a lane, a ruling or a competing browser (the user, 2026-12-21).
+- **A large area is a parent issue**, and each piece that can land by itself is its sub-issue, so the parent shows how far it is. What has to land first is a `blocked by` link.
+- **Status follows the work:** Backlog; In progress the moment a lane starts; closed by `Fixes #N` in the merge commit (`Refs #N` for a part of it). After a landing the integrator checks each one it named.
+- **Old issues are work too** (the user, 2026-12-22): a performance lane whose area is at or below Chrome closes old issues instead of opening a new area, and every progress report gives opened against closed.
+- **Elsewhere:** what only our build machines run is tracked outside GitHub; a filing with another project gets a tracking issue here, label `upstream`; the public reports in Discussions, and the integrator opens the issue and links both.
+
 ## WPT and the 0.1 gate
 
 - **The 0.1 gate: no file in the worklist blocks.** A file blocks when it times out, errors or crashes, or finishes OK with none of its subtests passing. The only exemptions are the user's six kinds - all-three-intentional, test-bug (filed upstream), `needs-renderer`, `needs-decoder`, `follows-majority` (Crane equals the browser majority subtest by subtest, or a recorded ruling) and `single-shipper` - each with its evidence in `tools/wpt_gate_exemptions.txt`; never self-ruled (definitions and dates: .claude/rules/wpt-workflow.md "The 0.1 gate").
@@ -185,4 +201,5 @@ Every section moved out of this file kept its heading there: a comment citing `A
 | `build.zig`, caches, `-j`, the toolchain | [.claude/rules/build-and-toolchain.md](.claude/rules/build-and-toolchain.md) | `crane-check` and the merge check; Local builds use `--cache-dir`; Never run a bare `zig build`; The toolchain is Zig 0.17; The release crane runs before every merge |
 | a lesson: using or writing one | [docs/lessons/AGENTS.md](docs/lessons/AGENTS.md) | Record what you learn: the format; Lessons index: using them |
 | how to work here | [docs/agents/working-on-crane.md](docs/agents/working-on-crane.md) | What Crane is: the details (Stuck on HOW; Other engines' code: what the license allows); Engine work; Batch the expensive gates; Generated files go in `tmp/`; Clean up as you go: the details; When in doubt |
+| a GitHub issue: filing, sorting, closing | [docs/agents/github-issues.md](docs/agents/github-issues.md) | Filing one; The body forms; Parents and blockers; From start to closed; Labels; Why these rules |
 | a release, a version, a dependency pin | [docs/releasing.md](docs/releasing.md) | The release, step by step; Versions; Dependencies and their tags; Signing; Patch releases; Rolling back |
