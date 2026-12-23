@@ -191,6 +191,8 @@ pub const AbortController = struct {
     /// Extended attributes: [SameObject]
     pub const kept_signal = if (@hasDecl(AbortControllerImpl, "kept_signal")) AbortControllerImpl.kept_signal else {};
 
+    pub const first_signal = if (@hasDecl(AbortControllerImpl, "first_signal")) AbortControllerImpl.first_signal else void;
+
     pub fn get_signal(instance: *runtime.Instance) anyerror!*runtime.Instance {
         if (comptime !implemented.get_signal) @compileError("AbortControllerImpl declares no get_signal: AbortController.signal is not implemented");
         return try AbortControllerImpl.get_signal(instance);

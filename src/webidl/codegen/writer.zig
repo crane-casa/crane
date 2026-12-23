@@ -6533,6 +6533,7 @@ pub fn writeDelegateFunctions(
         const keeps = caches and !is_nullable and std.mem.eql(u8, return_type, "*runtime.Instance");
         // One its impl keeps itself: the impl says where, or a read of it is the getter's whole.
         if (place == .impl) try writer.print("    pub const kept_{s} = if (@hasDecl({s}, \"kept_{s}\")) {s}.kept_{s} else {{}};\n\n", .{ sanitized_name, member_impl, sanitized_name, member_impl, sanitized_name });
+        if (place == .impl and !options.owner.element) try writer.print("    pub const first_{s} = if (@hasDecl({s}, \"first_{s}\")) {s}.first_{s} else void;\n\n", .{ sanitized_name, member_impl, sanitized_name, member_impl, sanitized_name });
         if (keeps) {
             if (rare_field) |field| {
                 try writer.print("    pub inline fn kept_{s}(node: *const @import(\"dom\").NodeBase) ?*runtime.Instance {{\n", .{sanitized_name});
@@ -6545,6 +6546,16 @@ pub fn writeDelegateFunctions(
                 try writer.print("        return if (@import(\"dom\").same_object_cache.liveChild(cached, state.own.cached_{s}_generation)) cached else null;\n", .{sanitized_name});
             }
             try writer.writeAll("    }\n\n");
+        }
+        // Its first read, where the two are tied by a field of each one's wrapper (`in_fields`): the binding makes the object, gives it its
+        // wrapper and ties it in one go (engines/v8 direct_members.zig `answerFirst`), where a native reader's getter does it below.
+        if (same_object_children.inFieldsOf(attr.mixin orelse options.owner.interface_name, attr.name)) |fields| {
+            try writer.print("    pub const first_{s} = struct {{\n", .{sanitized_name});
+            try writer.print("        pub const owner_field = {d};\n        pub const object_field: ?u8 = {d};\n        pub const how: @import(\"dom\").same_object_cache.Made = ", .{ fields.owner, fields.object });
+            try writeSameObjectHow(writer, same_object_children.lookup(attr.mixin orelse options.owner.interface_name, attr.name), false, member_impl, sanitized_name);
+            try writer.print(";\n\n        pub inline fn make(instance: *runtime.Instance) anyerror!*runtime.Instance {{\n            return {s}.get_{s}(instance);\n        }}\n\n", .{ member_impl, sanitized_name });
+            try writer.writeAll("        pub inline fn name(instance: *runtime.Instance, object: *runtime.Instance) void {\n            const state = instance.getState(State);\n");
+            try writer.print("            state.own.cached_{s} = object;\n            state.own.cached_{s}_generation = runtime.SlabAllocator.generationOf(object);\n        }}\n    }};\n\n", .{ sanitized_name, sanitized_name });
         }
 
         // For nullable types, return ?T instead of T (allows returning null instead of error)
@@ -6627,7 +6638,9 @@ pub fn writeDelegateFunctions(
             // same_object_children.zig).
             if (std.mem.eql(u8, return_type, "*runtime.Instance")) {
                 const keep = if (collection) "madeCollection" else "made";
-                if (is_nullable) {
+                if (same_object_children.inFieldsOf(attr.mixin orelse options.owner.interface_name, attr.name)) |fields| {
+                    try writer.print("        try @import(\"dom\").same_object_cache.madeInFields(instance, value, \"{s}\", {d}, {d}, ", .{ sanitized_name, fields.owner, fields.object });
+                } else if (is_nullable) {
                     try writer.print("        if (value) |child| try @import(\"dom\").same_object_cache.{s}(instance, child, \"{s}\", ", .{ keep, sanitized_name });
                 } else {
                     try writer.print("        try @import(\"dom\").same_object_cache.{s}(instance, value, \"{s}\", ", .{ keep, sanitized_name });

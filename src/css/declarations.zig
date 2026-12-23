@@ -314,6 +314,17 @@ pub const DeclarationBlock = struct {
         return true;
     }
 
+    /// The block of a style rule whose body is `plain` (rules.PlainRule): what
+    /// `fromDeclarations` makes of its tokens. Null for one whose text is the
+    /// token stream's to write (`declarePlain`).
+    pub fn ofPlain(options: properties.ParseOptions, plain: rules.PlainDeclarations) Allocator.Error!?DeclarationBlock {
+        var block = DeclarationBlock.init(options.allocator);
+        errdefer block.deinit();
+        if (try block.declarePlain(options, plain)) return block;
+        block.deinit();
+        return null;
+    }
+
     /// Whether a plain text declares what its token stream does: the same
     /// names, values and importance, in the same order. In memory of its own
     /// where that is enough, so that what a page allocates for its styles is
@@ -324,6 +335,11 @@ pub const DeclarationBlock = struct {
         const allocator = room_first.allocator();
         const parsed = try rules.parseDeclarationList(allocator, plain.text);
         defer rules.freeDeclarationList(allocator, parsed);
+        return declaresAll(plain, parsed);
+    }
+
+    /// Whether a plain text declares `parsed`, and nothing else.
+    pub fn declaresAll(plain: rules.PlainDeclarations, parsed: []const rules.Declaration) bool {
         var declarations = plain;
         for (parsed) |want| {
             const got = declarations.next() orelse return false;

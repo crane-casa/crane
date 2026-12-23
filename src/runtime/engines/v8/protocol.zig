@@ -772,6 +772,22 @@ pub fn constructCallbackFunctionAs(comptime R: type, comptime return_options: en
     return protocol_callbacks.constructCallbackFunctionAs(R, return_options, realm, callback, args, allocator);
 }
 
+/// engine.constructsPlainly: whatever `value` is, nothing of a page's runs (protocol_callbacks.constructsPlainly).
+pub fn constructsPlainly(realm: Context, value: JSValue) bool {
+    const entered = enter(realm) catch return false;
+    defer entered.leave();
+    return protocol_callbacks.constructsPlainly(entered, realm, value);
+}
+
+/// engine.constructElement: the one entry into V8 where it covers the call, or the general way.
+pub fn constructElement(comptime return_options: engine.ReturnOptions, realm: Context, constructor: *const engine.CallbackFunction, maker: *engine.ElementMaker, keeper: engine.ElementKeeper, allocator: std.mem.Allocator) Error!engine.ConstructedElement {
+    forbidScriptInHold(realm);
+    const algorithm = dom_algorithm.enterCallback(realm);
+    defer dom_algorithm.leaveCallback(algorithm);
+    if (try protocol_callbacks.constructElement(return_options, realm, constructor, maker, keeper, allocator)) |constructed| return constructed;
+    return .{ .returned = try protocol_callbacks.constructCallbackFunctionAs(*Instance, return_options, realm, constructor, .{}, allocator) };
+}
+
 /// In line, as invokeCallbackFunctionAs.
 pub inline fn callUserObjectOperationAs(comptime R: type, comptime return_options: engine.ReturnOptions, realm: Context, callback: *const engine.CallbackInterface, operation: []const u8, this_arg: engine.CallbackThis, args: anytype, behavior: engine.ExceptionBehavior, allocator: std.mem.Allocator) Error!engine.Returned(R) {
     forbidScriptInHold(realm);
@@ -1695,6 +1711,15 @@ pub fn keepInNativeFrame(instance: *Instance) bool {
     return dom_algorithm.keepWrapper(isolate, instance);
 }
 
+/// engine.keepForCall: one of the agent's call roots (dom_algorithm.keepForCall). What is no handle has nothing to keep.
+pub fn keepForCall(realm: Context, value: Owned) Error!bool {
+    const handle = support.handleOf(value.value) orelse return true;
+    const isolate = realm_entry.agentOf(realm) orelse return false;
+    if (ffi.v8_Isolate_GetCurrent() != isolate or !dom_algorithm.hasFrame(isolate)) return false;
+    try dom_algorithm.keepForCall(isolate, handle);
+    return true;
+}
+
 /// engine.endNativeFrame (engine.NativeFrame.leave; dom_algorithm.leaveNative).
 pub fn endNativeFrame(agent: *Agent, mark: usize) void {
     dom_algorithm.leaveNative(@ptrCast(@alignCast(agent)), mark);
@@ -1814,7 +1839,7 @@ pub fn writeHeapSnapshot(agent: *Agent, path: [:0]const u8) bool {
 ///   `plain_object_runs`, the runs of them that were ended together, counted
 ///   in the builds that test alone;
 /// - `arrays_on_engine_heap`: the Uint8Arrays of a few bytes that the binding
-///   made on V8's own heap so far (v8_FunctionCallbackInfo_SetReturnUint8Array),
+///   made on V8's own heap so far (v8_FunctionCallbackInfo_SetReturnUtf8),
 ///   counted in the builds that test alone;
 /// - `node_anchor_weak_ns_max`, `node_anchor_weak_slots_max`: the anchors'
 ///   weak processing in one full collection at most - its walk over the
@@ -1949,6 +1974,7 @@ pub fn diagnosticCounters(allocator: Allocator) Error![]engine.Counter {
         .{ .name = "receiver_type_checks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().receiver_type_checks) },
         .{ .name = "direct_writes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_writes) },
         .{ .name = "direct_makes", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_makes) },
+        .{ .name = "known_element_constructions", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().known_element_constructions) },
         .{ .name = "direct_named_misses", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().direct_named_misses) },
         .{ .name = "property_name_reads", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().property_name_reads) },
         .{ .name = "incumbent_realm_asks", .value = protocol_agents.ReadPathCounts.valueOf(protocol_agents.readPathCountsOfCurrent().incumbent_realm_asks) },

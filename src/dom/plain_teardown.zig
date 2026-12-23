@@ -19,10 +19,12 @@
 //!     `slot`   - its slab slot's lifecycle flags. An engine object is bound to it in some realm
 //!                or world, or its teardown has begun. One that was bound and is gone left
 //!                nothing (below).
-//!     `rare`   - its rare block: event listeners, registered and transient observers, an Attr
-//!                node, a shadow root, a custom element definition. Not the hold of an object
-//!                that the engine alone kept for it - its style, class list, attributes or data
-//!                set - and the collector took (dom.node_rare_data.isSpent): it ends with the node.
+//!     `rare`   - its rare block: registered and transient observers, an Attr node, a shadow
+//!                root, a custom element definition. Not its event listeners where it has nothing
+//!                rare beside them (dom.node_rare_data.hasListenersAlone), which are its content,
+//!                as its attributes are; nor the hold of an object that the engine alone kept for
+//!                it - its style, class list, attributes or data set - and the collector took
+//!                (dom.node_rare_data.isSpent): it ends with the node.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
 //!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a
@@ -43,8 +45,9 @@
 //!       they hold it weakly, and only script gives them one - `flags`, a mark its own
 //!       (NodeBase.TracesHeld.observed), never cleared;
 //!     mutation observers registered on it, and transient ones: in the rare block - `rare`;
-//!     its event listeners and event handlers: `rare`;
-//!     its custom element reactions are cancelled: its flags say one was ever enqueued - `flags`;
+//!     its event listeners and event handlers: `rare`, or its content (`releaseContent`);
+//!     its custom element reactions are cancelled: its flags say one was ever enqueued - `flags`. A custom element that none was
+//!       enqueued for lets go of its definition and is an element like another (`customPlainOf`, GitHub #951);
 //!     its scoped registry, its shadow root's back link, its element references, the edges of its
 //!       NamedNodeMap, inline style and ElementInternals objects: `rare`;
 //!     the object of a [SameObject] attribute in its State: `object`;
@@ -294,6 +297,9 @@ fn isWordOf(comptime Packed: type, comptime first: []const u8) void {
 /// An element that is no custom element, its registry its node document's or none.
 const uncustomized: u8 = @bitCast(NodeBase.ElementBits{ .custom_element_state = @backingInt(custom_elements.State.uncustomized) });
 
+/// What sets a custom element apart from another in its flags: its state. A reaction of its was never enqueued: that is a flag of its own.
+const customized: u64 = @bitCast(Flags{ .element = uncustomized ^ @as(u8, @bitCast(NodeBase.ElementBits{ .custom_element_state = @backingInt(custom_elements.State.custom) })) });
+
 /// A node whose first-child word is its own data's.
 const a_leaf: u8 = @bitCast(NodeBase.ChildFacts{ .leaf = true });
 
@@ -381,7 +387,7 @@ pub fn refusedBy(node: *const NodeBase) Words {
         if (plain.keepsObject(node)) words.insert(.object);
     } else words.insert(.type);
     if (!nothingBound(SlabAllocator.lifecycleBitsOf(instance))) words.insert(.slot);
-    if (!rare_data.isSpent(node.rare)) words.insert(.rare);
+    if (!rare_data.endsPlainly(node.rare)) words.insert(.rare);
     if (countsOf(node) & counts_mask != 0) words.insert(.counts);
     return words;
 }
@@ -396,9 +402,27 @@ inline fn plainOf(node: *const NodeBase, instance: *const runtime.Instance, comp
 /// All that `refusedBy` asks but the flags.
 inline fn hasNothingElse(node: *const NodeBase, instance: *const runtime.Instance, plain: *const Plain) bool {
     if (plain.keepsObject(node)) return false;
-    if (!rare_data.isSpent(node.rare)) return false;
+    if (!rare_data.endsPlainly(node.rare)) return false;
     if (countsOf(node) & counts_mask != 0) return false;
     return nothingBound(SlabAllocator.lifecycleBitsOf(instance));
+}
+
+/// How `node`, a custom element that is a detached tree of its own, is freed when its definition is all that sets it apart from an
+/// element that goes the plain way (GitHub #951): the definition is let go of first (`definitionGoes`), as Element's own teardown
+/// does, and it is an element like another from there on. Null for any other: one that a reaction was ever enqueued for, or that has
+/// listeners, a shadow root, an is value or ElementInternals, whose rare data has a block.
+fn customPlainOf(node: *const NodeBase, instance: *const runtime.Instance) ?*const Plain {
+    if (node.rare.loneDefinition() == null) return null;
+    const plain = Plain.of(instance) orelse return null;
+    if (flagsOf(node) & root_mask != plain.flags ^ customized or plain.keepsObject(node)) return null;
+    return if (countsOf(node) & counts_mask == 0 and nothingBound(SlabAllocator.lifecycleBitsOf(instance))) plain else null;
+}
+
+fn definitionGoes(node: *NodeBase) void {
+    const definition = node.rare.loneDefinition().?;
+    node.rare = .{};
+    node.element.setCustomElementState(.uncustomized);
+    definition.deinit();
 }
 
 /// How `shadow`, a shadow root whose host goes with it, is freed when nothing hangs from it but its tree, which goes before it,
@@ -427,23 +451,36 @@ fn isPlainHost(host: *NodeBase, instance: *const runtime.Instance) bool {
 /// its creator alone holds, with no child, no attribute and no style, and nothing of it anywhere but in its State. A copy
 /// of that State is another one like it (dom.prepared_elements).
 pub fn isAsMade(node: *const NodeBase) bool {
-    const instance = node.registeredInstance() orelse return false;
-    const plain = Plain.of(instance) orelse return false;
+    // An interned name counts its elements; a static one is every element's (dom.element_name).
+    const name = nameOfNew(node, 0) orelse return false;
+    return node.rare.isEmpty() and name.is_static;
+}
+
+/// `isAsMade` for the custom element that the HTML element constructors made for a definition, which it names beside its name: a copy
+/// counts in both.
+pub fn isAsConstructed(node: *const NodeBase) bool {
+    const name = nameOfNew(node, customized) orelse return false;
+    return node.rare.loneDefinition() != null and !name.is_static;
+}
+
+/// The name of `node` when it is a new element, whose flags are its type's but for `apart`, and has nothing beside its rare data.
+fn nameOfNew(node: *const NodeBase, apart: u64) ?*const element_name.ElementName {
+    const instance = node.registeredInstance() orelse return null;
+    const plain = Plain.of(instance) orelse return null;
     const fields = switch (plain.content) {
         .element => |fields| fields,
-        .text, .fragment, .shadow_root => return false,
+        .text, .fragment, .shadow_root => return null,
     };
     const made: NodeBase.RcFlags = .{ .creator = true, .foreign = true };
     const flags = flagsOf(node);
     const own_flags: u64 = comptime @bitCast(Flags{ .rc_flags = 0xff });
-    if (flags & flags_mask & ~own_flags != plain.flags or @as(u8, @bitCast(node.rc_flags)) != @as(u8, @bitCast(made))) return false;
-    if (node.traces_held.values or node.traces_held.waits or node.is_connected or plain.keepsObject(node)) return false;
-    if (countsOf(node) != lone_counts or !node.rare.isEmpty() or node.firstChild() != null) return false;
-    if (SlabAllocator.lifecycleBitsOf(instance) != 0 or !node.wrapper.isEmpty()) return false;
+    if (flags & flags_mask & ~own_flags != plain.flags ^ apart or @as(u8, @bitCast(node.rc_flags)) != @as(u8, @bitCast(made))) return null;
+    if (node.traces_held.values or node.traces_held.waits or node.is_connected or plain.keepsObject(node)) return null;
+    if (countsOf(node) != lone_counts or node.firstChild() != null) return null;
+    if (SlabAllocator.lifecycleBitsOf(instance) != 0 or !node.wrapper.isEmpty()) return null;
     const style: *const ?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
     const data: *const ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
-    // An interned name counts its elements; a static one is every element's (dom.element_name).
-    return style.* == null and data.attrs == null and data.name.is_static;
+    return if (style.* == null and data.attrs == null) data.name else null;
 }
 
 /// How `node`, whose Instance is `instance`, below the root of a tree, is freed when nothing was ever added to it: when it
@@ -451,6 +488,7 @@ pub fn isAsMade(node: *const NodeBase) bool {
 /// to or observed. So nobody can tell its removal from its never having been there (dom.mutation dropChildren). Null for
 /// any other.
 pub inline fn untouched(node: *const NodeBase, instance: *const runtime.Instance) ?*const Plain {
+    if (rare_data.hasListenersAlone(node.rare)) return null;
     return plainOf(node, instance, flags_mask);
 }
 
@@ -539,7 +577,11 @@ pub const Slice = struct {
         // The rest is asked of the node with that reference gone.
         const holds = countsOf(node);
         setCounts(node, 0);
-        const plain = plainOf(node, instance, root_mask) orelse self.withoutItsLists(node, instance, root_mask) orelse {
+        const plain = plainOf(node, instance, root_mask) orelse custom: {
+            const plain = customPlainOf(node, instance) orelse break :custom null;
+            definitionGoes(node);
+            break :custom plain;
+        } orelse self.withoutItsLists(node, instance, root_mask) orelse {
             setCounts(node, holds);
             return false;
         };
@@ -872,11 +914,11 @@ pub const Slice = struct {
 };
 
 /// Whether `root`, the root of a garbage tree whose children are still there, is a node `freeRoot` frees: what the frees of
-/// its tree cost, by one of its nodes. A node with listeners, or one that a wrapper still keeps, takes its whole destruction
+/// its tree cost, by one of its nodes. A node with an observer, or one that a wrapper still keeps, takes its whole destruction
 /// chain, and so does a shadow host from which, or from whose shadow root, more hangs than the one of the other.
 pub fn rootIsPlain(root: *NodeBase, instance: *const runtime.Instance) bool {
     if (!allowed() or Plain.of(instance) == null or !nothingBound(SlabAllocator.lifecycleBitsOf(instance))) return false;
-    if (!root.is_shadow_host) return rare_data.isSpent(root.rare);
+    if (!root.is_shadow_host) return rare_data.endsPlainly(root.rare);
     const shadow = tree_helpers.shadowRootForHost(root) orelse return false;
     return rare_data.holdsShadowRootAlone(root.rare) and hostedPlainOf(shadow) != null;
 }
@@ -909,6 +951,7 @@ fn documentCountsOf(node: *const NodeBase) ?*refcount.DocumentCounts {
 /// counts of it still: a text's block. The words that name what went go with the node's storage, so they are written for the
 /// audit alone.
 inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.BrowserScope) usize {
+    if (rare_data.hasListenersAlone(node.rare)) @import("event_handlers.zig").releaseNodeListeners(node.instance());
     var held: usize = 0;
     switch (plain.content) {
         .text => {

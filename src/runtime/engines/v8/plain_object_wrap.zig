@@ -51,12 +51,36 @@ const WrapperCache = wrapper_cache.WrapperCache;
 
 /// What a wrap needs to know of an interface beside the realm's prepared object of it (wrapper_cache.plainFactsOf).
 pub const Facts = struct {
-    /// What an object of it puts into its agent's figure (`Cell.Stamp.held`); 0 when its State decides.
-    held: u8,
+    /// What an object of it puts into its agent's figure; `code` 0 when its State decides.
+    held: Held,
+    /// How its State decides, where one block of it does: `fixed` bytes that every object of the interface holds, and what this says
+    /// of the block, which is `at` bytes into the State: a list's array. Null: `wrapper_cache.heldNow` goes over all of them.
+    outside: ?*const fn (block: *const anyopaque) usize = null,
+    at: u32 = 0,
+    fixed: u32 = 0,
     /// Its wrapper is held by a weak handle: V8 would keep it through a young collection.
     weak: bool,
     /// Its anchor traces the nodes it holds (VTable.trace_held_nodes).
     holds_nodes: bool,
+
+    /// A share of the figure as its record keeps it (`Cell.Stamp.held`), and in the bytes that V8 is told of.
+    pub const Held = struct {
+        code: u8,
+        bytes: u32,
+
+        pub fn of(code: u8) Held {
+            return .{ .code = code, .bytes = @intCast(wrapper_cache.heldOf(code)) };
+        }
+    };
+
+    /// `held` of `instance`, an object of the interface.
+    inline fn heldOf(self: *const Facts, instance: *const runtime.Instance) Held {
+        if (self.held.code != 0) return self.held;
+        const outside = self.outside orelse return .of(wrapper_cache.heldNow(instance));
+        const held = wrapper_cache.heldCode(self.fixed + outside(@as([*]const u8, @ptrCast(instance.state)) + self.at));
+        if (comptime builtin.mode == .debug) invariant.assert(held == wrapper_cache.heldNow(instance), @src());
+        return .of(held);
+    }
 };
 
 /// A realm's interfaces whose objects are no nodes and whose wrapper is a copy: a field of the realm's WrapperCache.
@@ -145,18 +169,27 @@ pub const Constructors = struct {
 /// for it. On an error nothing was done. On `isolate`'s thread, in the call.
 pub inline fn takeReceiver(isolate: *ffi.Isolate, info: *const ffi.FunctionCallbackInfo, known: *const Constructor, instance: *runtime.Instance) error{OutOfMemory}!void {
     const cache = known.cache;
-    const facts = known.facts;
+    const facts = &known.facts;
     if (comptime builtin.mode == .debug) {
         audit(isolate, cache, instance, facts);
         invariant.assert(!cache.constructedWaits(instance), @src());
     }
-    const held = if (facts.held != 0) facts.held else wrapper_cache.heldNow(instance);
+    const held = facts.heldOf(instance);
+    const record = try cache.takeCell(instance, held.code);
     // Made by this call, for script: fresh inside a callback (finalizer_safe_point.zig).
-    const record = try cache.allocCell(instance, dom_algorithm.freshStamp(isolate));
-    ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), facts.holds_nodes, facts.weak, wrapper_cache.heldOf(held));
-    cache.takePlain(record, facts.weak, held);
+    const made = dom_algorithm.freshStamp(isolate);
+    if (facts.weak) {
+        ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, comptime newBits(true), facts.holds_nodes, held.bytes);
+        cache.tookPlain(record, true);
+    } else {
+        ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, comptime newBits(false), facts.holds_nodes, held.bytes);
+        cache.tookPlain(record, false);
+    }
     cache.tracedByWrapper(instance);
-    runtime.instance_lifecycle.markWrapped(instance);
+}
+
+fn newBits(comptime weak: bool) u32 {
+    return @bitCast(WrapperCache.newPlainBits(weak));
 }
 
 /// The generic callback answered the construct call `info` is with `instance`: when nothing was special about it, the next
@@ -204,24 +237,28 @@ pub inline fn wrap(isolate: *ffi.Isolate, instance: *runtime.Instance) ?*ffi.Obj
 
 fn wrapNew(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entry, instance: *runtime.Instance) ?*ffi.Object {
     if (cache.wrapWaits(instance)) return null;
-    const facts = known.facts;
+    const facts = &known.facts;
     if (comptime builtin.mode == .debug) audit(isolate, cache, instance, facts);
-    const held = if (facts.held != 0) facts.held else wrapper_cache.heldNow(instance);
+    const held = facts.heldOf(instance);
     // Its cache's weak processing passes the record by until it has the wrapper: the copy may collect.
-    const record = cache.allocCell(instance, 0) catch return null;
-    ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), facts.holds_nodes, facts.weak, wrapper_cache.heldOf(held));
-    cache.takePlain(record, facts.weak, held);
+    const record = cache.takeCell(instance, held.code) catch return null;
+    if (facts.weak) {
+        ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), comptime newBits(true), facts.holds_nodes, held.bytes);
+        cache.tookPlain(record, true);
+    } else {
+        ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), comptime newBits(false), facts.holds_nodes, held.bytes);
+        cache.tookPlain(record, false);
+    }
     cache.tracedByWrapper(instance);
-    runtime.instance_lifecycle.markWrapped(instance);
     return record.handle();
 }
 
 /// Debug builds: what the long way would have found.
-fn audit(isolate: *ffi.Isolate, cache: *WrapperCache, instance: *runtime.Instance, facts: Facts) void {
+fn audit(isolate: *ffi.Isolate, cache: *WrapperCache, instance: *runtime.Instance, facts: *const Facts) void {
     invariant.assert(ffi.v8_Isolate_GetCurrent() == isolate, @src());
     invariant.assert(cache.in_realm_map and !cache.is_tearing_down and !cache.world and cache.detached_holder == null and cache.registered and cache.anchors, @src());
     invariant.assert(!cache.hasDeferredEdges(instance), @src());
-    invariant.assert(std.meta.eql(facts, wrapper_cache.plainFactsOf(instance)), @src());
+    invariant.assert(std.meta.eql(facts.*, wrapper_cache.plainFactsOf(instance)), @src());
     @import("isolate_templates.zig").checkNotWrappedAgain(isolate, instance);
 }
 

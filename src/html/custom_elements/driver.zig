@@ -38,27 +38,14 @@ pub fn hasDefinitions(realm: runtime.Context) bool {
     return (stateForRealm(realm) orelse return false).definition_count != 0;
 }
 
-pub fn pushConstructor(realm: runtime.Context, definition: *Definition) !*AgentState {
-    const state = stateForRealm(realm) orelse return error.InvalidStateError;
-    // A definition that outlived its registry has none to construct with
-    // (Definition.setRegistry: teardown order only).
-    const registry = definition.liveRegistry() orelse return error.InvalidStateError;
-    const constructor = try engine.retainValue(realm, definition.constructorValue());
-    errdefer constructor.release();
-    const registry_root = try engine.retainValue(realm, .{ .instance = registry });
-    errdefer registry_root.release();
-    try state.pushConstructor(.{ .constructor = constructor, .registry = registry, .registry_root = registry_root, .realm = realm });
-    return state;
-}
-
-pub fn activeRegistry(realm: runtime.Context, constructor: runtime.JSValue) ?*runtime.Instance {
+/// The entry of the agent's active custom element constructor map whose key is `constructor`: the newest construction of that class
+/// under way (construction.zig), with its definition and its registry. Null without one.
+pub fn activeConstruction(realm: runtime.Context, constructor: runtime.JSValue) ?*const AgentState.ActiveConstructor {
     const state = stateForRealm(realm) orelse return null;
-    var index = state.active_constructors.len;
-    while (index != 0) {
-        index -= 1;
-        const entry = state.active_constructors.get(index).?;
-        const held = entry.constructor orelse continue;
-        if (engine.sameValue(realm, held.value, constructor)) return entry.registry;
+    var at = state.active_constructors;
+    while (at) |entry| : (at = entry.outer) {
+        const definition = entry.definition orelse continue;
+        if (engine.sameValue(realm, definition.constructorValue(), constructor)) return entry;
     }
     return null;
 }
@@ -169,9 +156,17 @@ fn runBackup(data: ?*anyopaque) void {
 }
 
 /// An Instance return is not a wrapper root. Bridge the owned constructor
-/// result across CEReactions.end and the binding's return conversion. Takes
-/// value on EVERY exit. A separate Owned cannot end a built-in's activity hold.
-pub fn takeReturnedValue(realm: runtime.Context, value: engine.Owned) !void {
+/// result across CEReactions.end and the binding's return conversion: the call
+/// that asked for the element keeps it until it returns (engine.keepForCall).
+/// Takes value on EVERY exit.
+pub fn keepReturned(realm: runtime.Context, value: engine.Owned) !void {
+    if (try engine.keepForCall(realm, value)) return;
+    return takeReturnedValue(realm, value);
+}
+
+/// `keepReturned` where no call is on the stack: until the agent's next
+/// microtask. A separate Owned cannot end a built-in's activity hold.
+fn takeReturnedValue(realm: runtime.Context, value: engine.Owned) !void {
     var accepted = false;
     defer if (!accepted) value.release();
     const state = stateForRealm(realm) orelse return error.InvalidStateError;
