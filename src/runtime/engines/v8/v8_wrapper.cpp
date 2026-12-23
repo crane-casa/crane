@@ -11596,10 +11596,12 @@ enum CraneContextSlot : int {
     /// characters are the host's bytes, or true for every origin.
     kEndedOriginIndex,
     /// The realm's WebAssembly record, two Arrays the WebAssembly JS API
-    /// adaptation reads and writes (wasmRecordOf): what it is made from, until
-    /// the realm first needs it, and the originals it keeps from then on.
+    /// adaptation reads and writes: what it is made from, until the realm first
+    /// needs it, and the originals it keeps from then on.
     kWasmPreparationIndex,
     kWasmIntrinsicsIndex,
+    /// V8's own console object of the context (v8_Context_KeepEngineConsole).
+    kEngineConsoleIndex,
     /// The first of the realm's prepared objects, one slot an interface to the
     /// array's end (v8_FunctionTemplate_NewWrapper): THE LAST USER, whose
     /// slots grow. Any other goes above it.
@@ -11607,8 +11609,20 @@ enum CraneContextSlot : int {
 };
 static_assert(kCrossOriginFunctionsIndex == 2 && kAsyncIteratorPrototypeIndex == 3 &&
                   kRealmEntryIndex == 4 && kEndedOriginIndex == 5 && kWasmPreparationIndex == 6 &&
-                  kWasmIntrinsicsIndex == 7 && kPreparedObjectsIndex == 8,
-              "a context's embedder-data slots are 1..7, one user each, and the prepared objects from 8");
+                  kWasmIntrinsicsIndex == 7 && kEngineConsoleIndex == 8 && kPreparedObjectsIndex == 9,
+              "a context's embedder-data slots are 1..8, one user each, and the prepared objects from 9");
+
+/// The value `context` keeps in `slot`, undefined before one is set.
+///
+/// THIS IS WHERE A REALM KEEPS WHAT IS ITS OWN: the context's embedder data
+/// goes with the context. A property of Context::Global() does not: that object
+/// is the WindowProxy, and a property set or read through it is the global
+/// object's of the document shown now (LookupIterator::GetStoreTarget,
+/// src/objects/lookup-inl.h:395 at 15.7.112.43).
+static Local<Value> valueInSlot(Isolate* isolate, Local<Context> context, CraneContextSlot slot) {
+    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(slot)) return Undefined(isolate);
+    return context->GetEmbedderDataV2(slot).As<Value>();
+}
 
 // Get the raw internal address of a context (for stable identity)
 // Returns a unique identifier for the context that stays constant across Global/Local conversions
@@ -27709,17 +27723,6 @@ bool v8_Context_IsCodeGenerationFromStringsAllowed(Global<Context>* context) {
 // "resolves through the promising realm's intrinsics": the evidence).
 extern "C" {
 
-/// A realm's WebAssembly record is the realm's own: one of its two parts,
-/// undefined before it is set. It is in the context's embedder data because
-/// that goes with the context. A property of Context::Global() does not: that
-/// object is the WindowProxy, and a property set or read through it is the
-/// global object's of the document shown now (LookupIterator::GetStoreTarget,
-/// src/objects/lookup-inl.h:395 at 15.7.112.43).
-static Local<Value> wasmRecordOf(Isolate* isolate, Local<Context> context, CraneContextSlot part) {
-    if (context->GetNumberOfEmbedderDataFields() <= static_cast<uint32_t>(part)) return Undefined(isolate);
-    return context->GetEmbedderDataV2(part).As<Value>();
-}
-
 // Only traced references are retained before first use. The private constructor
 // factory below reads these same slots into its original constant bindings.
 enum WasmPreparationSlot : uint32_t {
@@ -27917,7 +27920,7 @@ static MaybeLocal<Value> wasmConstructorPrototype(Isolate* isolate, Local<Contex
     Local<Context> target_realm;
     if (!constructorFunctionRealm(isolate, new_target).ToLocal(&target_realm)) return {};
     if (!ensureWasmAdapters(target_realm)) return {};
-    Local<Value> intrinsics = wasmRecordOf(isolate, target_realm, kWasmIntrinsicsIndex);
+    Local<Value> intrinsics = valueInSlot(isolate, target_realm, kWasmIntrinsicsIndex);
     if (!intrinsics->IsArray()) {
         isolate->ThrowException(Exception::TypeError(
             String::NewFromUtf8Literal(isolate, "WebAssembly constructor realm is not initialized")));
@@ -28142,8 +28145,8 @@ static bool initializeWasmAdapters(Local<Context> context, Local<Array> preparat
 
 static bool ensureWasmAdapters(Local<Context> context) {
     Isolate* isolate = Isolate::GetCurrent();  // V8 >= 14: no Context::GetIsolate (98282b9b8fa); a callback runs on its isolate
-    if (wasmRecordOf(isolate, context, kWasmIntrinsicsIndex)->IsArray()) return true;
-    Local<Value> preparation = wasmRecordOf(isolate, context, kWasmPreparationIndex);
+    if (valueInSlot(isolate, context, kWasmIntrinsicsIndex)->IsArray()) return true;
+    Local<Value> preparation = valueInSlot(isolate, context, kWasmPreparationIndex);
     // Unprepared contexts retain the caller's existing missing-intrinsics
     // check. Do not recreate a deleted or overwritten public namespace.
     if (!preparation->IsArray()) return true;
@@ -28172,7 +28175,7 @@ static void WasmPrototypeConstructorGet(const PropertyCallbackInfo<Value>& info,
     if (!preparation->GetCreationContext(isolate).ToLocal(&context)) return;
     Context::Scope context_scope(context);
     if (!ensureWasmAdapters(context)) return;
-    Local<Value> intrinsics = wasmRecordOf(isolate, context, kWasmIntrinsicsIndex), constructor;
+    Local<Value> intrinsics = valueInSlot(isolate, context, kWasmIntrinsicsIndex), constructor;
     if (!intrinsics->IsArray()) return;
     if (intrinsics.As<Array>()->Get(context, intrinsic_index).ToLocal(&constructor)) info.GetReturnValue().Set(constructor);
 }
@@ -28189,7 +28192,7 @@ static void WasmMemoryConstructorGet(Local<Name>, const PropertyCallbackInfo<Val
 /// namespace does (for tests: nothing asks that must not make them).
 bool v8_Debug_WebAssemblyAdaptersMade(Isolate* isolate, Global<Context>* context) {
     HandleScope handle_scope(isolate);
-    return wasmRecordOf(isolate, context->Get(isolate), kWasmIntrinsicsIndex)->IsArray();
+    return valueInSlot(isolate, context->Get(isolate), kWasmIntrinsicsIndex)->IsArray();
 }
 
 /// Prepare once before script in every Window, worker, worklet and ShadowRealm.
@@ -28286,7 +28289,7 @@ bool v8_Isolate_RunningScriptLocation(Isolate* isolate, char** url, size_t* url_
     if (frame.IsEmpty()) return false;
     Local<Context> context = isolate->GetCurrentContext();
     Local<Value> intrinsics, script_id;
-    if (!context.IsEmpty()) intrinsics = wasmRecordOf(isolate, context, kWasmIntrinsicsIndex);
+    if (!context.IsEmpty()) intrinsics = valueInSlot(isolate, context, kWasmIntrinsicsIndex);
     if (!intrinsics.IsEmpty() && intrinsics->IsArray() &&
         intrinsics.As<Array>()->Get(context, 9).ToLocal(&script_id) && script_id->IsInt32() &&
         frame->GetScriptId() == script_id.As<Int32>()->Value()) {
@@ -30693,15 +30696,6 @@ private:
     std::shared_ptr<v8_inspector::V8InspectorSession> session_;
 };
 
-/// The object V8's own console is kept on: `context`'s global object - the
-/// global proxy's [[Prototype]] - or the proxy where there is none.
-static Local<Object> CraneEngineConsoleHolder(Local<Context> context) {
-    Local<Object> proxy = context->Global();
-    Local<Value> prototype = proxy->GetPrototype();
-    if (!prototype.IsEmpty() && prototype->IsObject()) return prototype.As<Object>();
-    return proxy;
-}
-
 extern "C" {
 
 /// The agent's inspector for `isolate` (entered): null when V8 could not make
@@ -31059,12 +31053,12 @@ void v8_InspectorSession_ReleaseObjectGroup(CraneInspectorSession* session, cons
 }
 
 /// V8's own console object of `context` (BORROWED): the one V8 puts on every
-/// context's global, kept on the global object (not its proxy) under a
-/// private key before the Console Standard's namespace replaces it -
-/// engine.inspectorConsoleMessage calls its methods, so V8's inspector itself
-/// reports Runtime.consoleAPICalled (its delegate, V8Console). One property
-/// per realm: the object and its builtin functions V8 made with the context
-/// are retained, nothing is made.
+/// context's global, kept in the context (kEngineConsoleIndex) before the
+/// Console Standard's namespace replaces it - engine.inspectorConsoleMessage
+/// calls its methods, so V8's inspector itself reports
+/// Runtime.consoleAPICalled (its delegate, V8Console). One slot per realm: the
+/// object and its builtin functions V8 made with the context are retained,
+/// nothing is made.
 void v8_Context_KeepEngineConsole(Global<Context>* context) {
     if (!context || context->IsEmpty()) return;
     Isolate* isolate = Isolate::GetCurrent();
@@ -31075,12 +31069,7 @@ void v8_Context_KeepEngineConsole(Global<Context>* context) {
     Local<Object> global = local->Global();
     Local<Value> console;
     if (!global->Get(local, String::NewFromUtf8Literal(isolate, "console")).ToLocal(&console) || !console->IsObject()) return;
-    // On the global OBJECT (the proxy's [[Prototype]]), never the proxy,
-    // which a navigation hands on to the next realm.
-    Local<Object> holder = CraneEngineConsoleHolder(local);
-    if (holder.IsEmpty()) return;
-    Local<Private> key = Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane:engine-console"));
-    (void)holder->SetPrivate(local, key, console);
+    local->SetEmbedderDataV2(kEngineConsoleIndex, console);
 }
 
 /// engine.inspectorConsoleMessage: V8's own console[`method`](...args) in
@@ -31093,11 +31082,8 @@ void v8_Context_EngineConsoleCall(Global<Context>* context, const uint8_t* metho
     Local<Context> local = context->Get(isolate);
     Context::Scope context_scope(local);
     TryCatch try_catch(isolate);
-    Local<Object> holder = CraneEngineConsoleHolder(local);
-    if (holder.IsEmpty()) return;
-    Local<Private> key = Private::ForApi(isolate, String::NewFromUtf8Literal(isolate, "crane:engine-console"));
-    Local<Value> console;
-    if (!holder->GetPrivate(local, key).ToLocal(&console) || !console->IsObject()) return;
+    Local<Value> console = valueInSlot(isolate, local, kEngineConsoleIndex);
+    if (!console->IsObject()) return;
     Local<String> name;
     if (!String::NewFromUtf8(isolate, reinterpret_cast<const char*>(method), NewStringType::kNormal, static_cast<int>(method_length)).ToLocal(&name)) return;
     Local<Value> function;
