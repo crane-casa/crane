@@ -49,7 +49,7 @@ fn constant(comptime name: []const u8) comptime_int {
         const at = std.mem.indexOf(u8, source, key) orelse @compileError("v8_layout.h has no constant " ++ name);
         const rest = source[at + key.len ..];
         const end = std.mem.indexOfScalar(u8, rest, ',') orelse @compileError("v8_layout.h: no value for " ++ name);
-        return std.fmt.parseInt(u64, rest[0..end], 0) catch @compileError("v8_layout.h: " ++ name ++ "'s value is not an integer");
+        return std.fmt.parseInt(i128, rest[0..end], 0) catch @compileError("v8_layout.h: " ++ name ++ "'s value is not an integer");
     }
 }
 
@@ -258,6 +258,16 @@ pub fn Reads(comptime moved: ?Moved) type {
             const construct = frameOf(info)[placed("frame_type_index")] == placed("construct_frame_type") << smi_shift;
             if (comptime compared) agree(info.isConstructCall() == construct, @src());
             return if (construct) frameOf(info)[receiver_index] else null;
+        }
+
+        /// Whether NewTarget of the construct call `info` (`constructed`) is the object that `handle` holds: `FunctionCallbackInfo::
+        /// NewTarget`, which is in the slot before the first of the frame's others. False for an empty handle.
+        pub inline fn newTargetIs(info: *const FunctionCallbackInfo, handle: *const anyopaque) bool {
+            const location = load(usize, @intFromPtr(handle), 0);
+            const target = load(Tagged, @intFromPtr(info), @bitCast(@as(isize, placed("new_target_index") * @sizeOf(Tagged))));
+            const same = location != 0 and target == load(Tagged, location, 0);
+            if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_DebugNewTargetIs(info, handle) == same, @src());
+            return same;
         }
 
         /// The map of the heap object `object`, compressed (`Internals::kHeapObjectMapOffset`): the same number for two objects

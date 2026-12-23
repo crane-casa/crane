@@ -4759,6 +4759,12 @@ uintptr_t v8_FunctionCallbackInfo_DebugReceiver(const FunctionCallbackInfo<Value
     return *reinterpret_cast<const uintptr_t*>(*info->This());
 }
 
+/// Whether NewTarget of a construct call is the object `handle` holds, as
+/// `NewTarget()` reads it. Debug comparisons only.
+bool v8_FunctionCallbackInfo_DebugNewTargetIs(const FunctionCallbackInfo<Value>* info, const Global<Value>* handle) {
+    return !handle->IsEmpty() && info->NewTarget() == *handle;
+}
+
 /// Internal field `index` of `this`, as `GetInternalField` reads it. Debug
 /// comparisons only.
 uintptr_t v8_FunctionCallbackInfo_DebugReceiverField(const FunctionCallbackInfo<Value>* info, uint32_t index) {
@@ -9788,6 +9794,27 @@ extern "C" void v8_NodeWrapper_MakePlain(Isolate* isolate, const Global<Object>*
 /// In a callback V8 called: its handle scope has the one handle.
 extern "C" void v8_NodeWrapper_MakePlainInCallback(Isolate* isolate, const Global<Object>* prepared, void* slot) {
     makePlainNodeWrapper(isolate, prepared, slot);
+}
+
+/// The object V8 made for the construct call `info` is the wrapper of the node
+/// whose empty slot `slot` is from here (plain_node_wrap.takeReceiver): the
+/// receiver of a custom element's class, made from the interface's template for
+/// NewTarget. The call's frame holds it.
+extern "C" void v8_NodeWrapper_TakeReceiver(const FunctionCallbackInfo<Value>* info, void* slot) {
+    Isolate* isolate = info->GetIsolate();
+    linkNodeWrapper(isolate, isolateData(isolate), info->This(), slot, true);
+}
+
+/// HTML 3.2.3 "HTML element constructors" steps 14 and 16 for the construct
+/// call `info` of an element that has its wrapper, which `slot` holds: the
+/// wrapper takes the prototype of the receiver, NewTarget's, and is the call's
+/// result. An ordinary object that takes none answers false and throws nothing.
+extern "C" void v8_NodeWrapper_ReturnWithReceiversPrototype(const FunctionCallbackInfo<Value>* info, const void* slot) {
+    Isolate* isolate = info->GetIsolate();
+    HandleScope scope(isolate);
+    Local<Object> wrapper = static_cast<const TracedReference<Object>*>(slot)->Get(isolate);
+    (void)wrapper->SetPrototypeV2(isolate->GetCurrentContext(), info->This()->GetPrototypeV2()).FromMaybe(false);
+    info->GetReturnValue().Set(wrapper);
 }
 
 /// A kept node's wrapper becomes a traced root (design 7 P4: "Kept nodes are
@@ -26788,6 +26815,104 @@ __attribute__((always_inline)) static inline int32_t callKnownObject(CraneKnownO
 int32_t v8_Callback_CallKnownObject(CraneKnownObjectCall* known) { return callKnownObject(known, KnownAnswer::kNone); }
 
 int32_t v8_Callback_CallKnownObjectFilter(CraneKnownObjectCall* known) { return callKnownObject(known, KnownAnswer::kInteger); }
+
+/// v8_Callback_ConstructKnown's call (protocol_callbacks.constructElement): a
+/// class that a script wrote, and the realm it is of.
+struct CraneKnownConstruct {
+    Isolate* isolate;
+    Global<Value>* function;
+    Global<Context>* context;
+    /// The caller runs in a callback V8 called, with V8's own handle scope for
+    /// it: a node's wrapper is left in that, as a local, until it returns.
+    int32_t in_callback;
+    /// Out: 1 when `context` was the entered and the current one already.
+    int32_t context_was_entered;
+    /// Out, for status 0: the slot of the node whose wrapper the result is, or
+    /// null for any other object.
+    void* slot;
+    /// Out: the result, for status 0 - null for one left in the caller's scope -
+    /// or the exception, for status 1. A new Global of the caller's.
+    Global<Value>* value;
+    /// Out, for status 1: where it was thrown (v8_FreeErrorInfo; may be null).
+    V8ErrorInfo* site;
+};
+
+/// Its steps, WebIDL 3.12 "construct a callback function" as callKnown has
+/// them, with no arguments; the result escapes `scope` where there is another
+/// around it.
+extern "C++" {
+template <typename Scope>
+__attribute__((always_inline)) static inline int32_t constructKnown(CraneKnownConstruct* call) {
+    constexpr bool in_callback = std::is_same_v<Scope, EscapableHandleScope>;
+    Isolate* isolate = call->isolate;
+    if (call->function->IsEmpty() || call->context->IsEmpty()) return -1;
+    Scope scope(isolate);
+    Local<Function> function = call->function->Get(isolate).template As<Function>();
+    Local<Context> context = call->context->Get(isolate);
+    const bool already = isolate->GetEnteredOrMicrotaskContext() == context && isolate->GetCurrentContext() == context;
+    call->context_was_entered = already ? 1 : 0;
+    MaybeContextScope context_scope(context, already);
+    TryCatch try_catch(isolate);
+    MaybeLocal<Object> made;
+    const IsolateData* record = isolateData(isolate);
+    if (V8_LIKELY(record && record->host_microtask_suppressions != 0)) {
+        // As scriptFunctionCallIn: a scope is open further out on this stack.
+        made = function->NewInstance(context);
+    } else {
+        SuppressHostMicrotasks hold_call_depth(isolate);
+        made = function->NewInstance(context);
+    }
+    Local<Object> object;
+    if (V8_LIKELY(!try_catch.HasCaught() && made.ToLocal(&object))) {
+        {
+            NODE_ANCHOR_IN_FRAME(isolate);
+            NodeAnchor* anchor = nodeAnchorOf(isolate, object);
+            call->slot = anchor ? anchor->slot_ : nullptr;
+        }
+        if constexpr (in_callback) {
+            if (call->slot) {
+                (void)scope.Escape(object);
+                return 0;
+            }
+        }
+        call->value = trackHandle(new Global<Value>(isolate, object));
+        return 0;
+    }
+    if (!try_catch.HasCaught() || !try_catch.CanContinue()) return 2;
+    call->value = trackHandle(new Global<Value>(isolate, try_catch.Exception()));
+    call->site = errorInfoAtThrowSite(isolate, context, try_catch);
+    return 1;
+}
+}  // extern "C++"
+
+/// Construct a class that a script wrote, below other script: the answer is
+/// callKnown's status.
+int32_t v8_Callback_ConstructKnown(CraneKnownConstruct* call) {
+    return call->in_callback ? constructKnown<EscapableHandleScope>(call) : constructKnown<HandleScope>(call);
+}
+
+/// Whether `function`, one that a script wrote, has a `prototype` for good: a
+/// data property of its own whose value is an object, neither writable nor
+/// configurable, as a class's is (ECMA-262 15.7.14, step 14.a). Its own
+/// properties are ordinary ones, whose descriptors no script makes.
+bool v8_Function_HasFixedPrototype(Global<Context>* context, Global<Value>* function) {
+    Isolate* isolate = Isolate::GetCurrent();
+    HandleScope scope(isolate);
+    Local<Context> ctx = context->Get(isolate);
+    Local<Value> value = function->Get(isolate);
+    if (!value->IsFunction()) return false;
+    TryCatch try_catch(isolate);
+    Local<Value> found;
+    if (!value.As<Function>()->GetOwnPropertyDescriptor(ctx, String::NewFromUtf8Literal(isolate, "prototype", NewStringType::kInternalized)).ToLocal(&found) || !found->IsObject()) return false;
+    Local<Object> descriptor = found.As<Object>();
+    const auto own = [&](const char* name, Local<Value>* out) {
+        Local<String> key = String::NewFromUtf8(isolate, name, NewStringType::kInternalized).ToLocalChecked();
+        return descriptor->HasOwnProperty(ctx, key).FromMaybe(false) && descriptor->Get(ctx, key).ToLocal(out);
+    };
+    Local<Value> object, writable, configurable;
+    if (!own("value", &object) || !own("writable", &writable) || !own("configurable", &configurable)) return false;
+    return object->IsObject() && writable->IsFalse() && configurable->IsFalse();
+}
 
 /// Run `body(data)` in `context` under a TryCatch capturing the throw site
 /// (`errorInfoAtThrowSite`). Returns true iff `body` threw a catchable

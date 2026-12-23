@@ -393,6 +393,10 @@ pub const IsolateTemplates = struct {
     /// (binding_plumbing.Construction), on that call's own stack; null with
     /// none.
     construction: ?*@import("binding_plumbing.zig").Construction = null,
+    /// The innermost construction of a custom element's class that
+    /// `engine.constructElement` runs (protocol_callbacks.zig), on that call's
+    /// own stack; null with none.
+    element_construction: ?*@import("protocol_callbacks.zig").ElementConstruction = null,
     /// The short Strings the agent passes to DOM members and is given back
     /// (string_caches.zig): made at the first.
     strings: ?*@import("string_caches.zig").StringCaches = null,

@@ -245,6 +245,9 @@ pub const ReadPathCounts = struct {
     direct_writes: DebugCount = debug_zero,
     /// Those of the direct members' calls that made a node (`tryAnswerMade`; GitHub #758).
     direct_makes: DebugCount = debug_zero,
+    /// GitHub #951: the calls of super() in a custom element's class that the one who constructs it answered
+    /// (binding_plumbing.constructKnownElement).
+    known_element_constructions: DebugCount = debug_zero,
     /// GitHub #621: the reads of a named property the object said it has not
     /// (named_members.zig), and the property names read out of V8 for the
     /// table the next read finds them in (string_caches.zig propertyText).
