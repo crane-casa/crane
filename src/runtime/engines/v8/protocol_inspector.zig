@@ -472,15 +472,15 @@ fn connect(agent: *engine.Agent, group: engine.InspectorGroup, channel: engine.I
     errdefer allocator.destroy(session);
     try inspector.sessions.ensureUnusedCapacity(allocator, 1);
     const v8_group = try inspector.v8Group(group);
-    const state, var breakpoints = if (saved) |bytes| blk: {
-        const parts = Breakpoints.split(allocator, bytes) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.OperationFailed;
-        break :blk .{ parts.state, parts.breakpoints };
-    } else .{ @as([]const u8, inspector_json.session_state), Breakpoints{} };
-    errdefer breakpoints.deinit(allocator);
-    const natives = try breakpoints.natives(allocator);
+    var from: Breakpoints.Saved = if (saved) |bytes|
+        Breakpoints.split(allocator, bytes) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.OperationFailed
+    else
+        .{ .state = inspector_json.session_state, .breakpoints = .{} };
+    errdefer from.breakpoints.deinit(allocator);
+    const natives = try from.breakpoints.natives(allocator);
     defer allocator.free(natives);
-    session.* = .{ .inspector = inspector, .native = null, .channel = channel, .group = v8_group, .breakpoints = breakpoints };
-    session.native = ffi.v8_InspectorSession_New(inspector.native, v8_group, onSend, session, state.ptr, state.len, natives.ptr, natives.len) orelse return error.OperationFailed;
+    session.* = .{ .inspector = inspector, .native = null, .channel = channel, .group = v8_group, .breakpoints = from.breakpoints };
+    session.native = ffi.v8_InspectorSession_New(inspector.native, v8_group, onSend, session, from.state.ptr, from.state.len, natives.ptr, natives.len) orelse return error.OperationFailed;
     inspector.sessions.appendAssumeCapacity(session);
     return session;
 }
