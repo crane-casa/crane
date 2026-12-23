@@ -1269,14 +1269,14 @@ fn crossDocumentDelta(item: *Item, navigable: ?u64) ?*ApplyItem {
     return apply;
 }
 
-/// The child navigable rule: `pending`, a delta traversal of the same
-/// navigable that takes a document elsewhere, is replaced by one to its
-/// target plus `delta`. Queued, its delta grows; running - its documents
-/// read its target step (JointHistory.viewStep), its population in flight -
-/// it is finished now, and a traversal by `delta` from there is put first:
-/// it runs next, and its population supersedes the pending one's
-/// (HTMLIFrameElement's navigation for a traversal ends the ongoing one), so
-/// one document loads.
+/// A delta that counts on from `pending`, a traversal that takes a document
+/// elsewhere: it goes to its target plus `delta` now. One that waits for its turn
+/// goes there itself. One that runs - its documents read its target step
+/// (JointHistory.viewStep), its page is on its way - ends, the history at the step
+/// that is shown, and one to the new target takes its place: one document loads, or
+/// none when the target is what is shown (WPT's cross-document-traversal-
+/// cross-document-traversal.html, a child navigable's own History; the page's Back
+/// that the user presses while the tab goes back, GitHub #975).
 pub fn coalesceDelta(top: *BrowsingContext, pending: *ApplyItem, delta: i32) void {
     const history = top.jointHistory() catch return;
     const queue = top.traversal_queue orelse return;
@@ -1290,25 +1290,23 @@ pub fn coalesceDelta(top: *BrowsingContext, pending: *ApplyItem, delta: i32) voi
                 pending.target = .{ .step = step };
             },
         }
+        pending.asked_at = timeOf(top);
         return;
     }
-    if (history.stepByDelta(delta) == null) return;
-    const self = ApplyItem.make(top, pending.allocator, .traverse) orelse return;
-    self.target = .{ .delta = delta };
-    // Whether it takes a document elsewhere, from the pending one's target
-    // (the step its documents read meanwhile).
-    self.cross_document_delta = if (history.stepByDelta(delta)) |step| changesDocument(top, history, step) else false;
-    self.delta_navigable = pending.delta_navigable;
+    const target = history.stepByDelta(delta) orelse return;
+    const allocator = pending.allocator;
+    const delta_navigable = pending.delta_navigable;
+    var ended: std.ArrayListUnmanaged(u64) = .empty;
+    defer ended.deinit(allocator);
+    abandonInto(queue, top, &pending.item, allocator, &ended);
+    if (history.usedStepAtOrBefore(history.viewStep()) == target) return tellStopped(top, ended.items);
+    const self = ApplyItem.make(top, allocator, .traverse) orelse return;
+    self.target = .{ .step = target };
+    self.cross_document_delta = changesDocument(top, history, target);
+    self.delta_navigable = delta_navigable;
+    self.asked_at = timeOf(top);
     // Ahead of anything queued after the pending one: it replaces it.
-    queue.items.insert(queue.allocator, 0, &self.item) catch {
-        self.item.destroy(&self.item);
-        return;
-    };
-    self.item.token = queue.next_token;
-    queue.next_token += 1;
-    // The pending one's step 20 (its destroy) comes first: the new delta
-    // counts from its target.
-    TraversalQueue.completeById(pending.navigables, top.id, pending.item.token);
+    if (queue.append(&self.item)) queue.items.insertAssumeCapacity(0, queue.items.pop().?);
 }
 
 /// Who asks for what may take the place of a traversal or a reload that is on its
@@ -1513,11 +1511,7 @@ pub fn goToStep(top: *BrowsingContext, allocator: Allocator, step: u32) void {
     defer ended.deinit(allocator);
     if (top.traversal_queue) |queue| {
         giveWayQueued(queue, .user);
-        if (queue.running) |item| if (givesWay(item, .user)) {
-            const self: *ApplyItem = @fieldParentPtr("item", item);
-            for (self.changes.items) |c| ended.append(allocator, c.navigable) catch {};
-            abandon(queue, top, item);
-        };
+        if (queue.running) |item| if (givesWay(item, .user)) abandonInto(queue, top, item, allocator, &ended);
     }
     const history = top.joint_history orelse return;
     if (history.usedStepAtOrBefore(history.viewStep()) != step) {
@@ -1530,8 +1524,21 @@ pub fn goToStep(top: *BrowsingContext, allocator: Allocator, step: u32) void {
     // The tab stays: an address or a reload whose page is on its way ends too.
     const stopped = dom.navigables.endNavigationForReload(@ptrCast(top));
     if (stopped and std.mem.indexOfScalar(u64, ended.items, top.id) == null) ended.append(allocator, top.id) catch {};
+    tellStopped(top, ended.items);
+}
+
+/// `abandon`s `item`: the navigables that it was taking elsewhere go into `ended`.
+fn abandonInto(queue: *TraversalQueue, top: *BrowsingContext, item: *Item, allocator: Allocator, ended: *std.ArrayListUnmanaged(u64)) void {
+    const self: *ApplyItem = @fieldParentPtr("item", item);
+    for (self.changes.items) |c| ended.append(allocator, c.navigable) catch {};
+    abandon(queue, top, item);
+}
+
+/// What was on its way in the navigables `ended` has ended, and nothing takes its
+/// place: they show what they did, and do not load any more.
+fn tellStopped(top: *BrowsingContext, ended: []const u64) void {
     const navigables = top.navigables orelse return;
-    for (ended.items) |id| if (navigables.byId(id)) |bc| dom.navigables.reloadEnded(@ptrCast(bc), true);
+    for (ended) |id| if (navigables.byId(id)) |bc| dom.navigables.reloadEnded(@ptrCast(bc), true);
 }
 
 /// `item`, taken off its queue unrun, is destroyed: something else has taken its
