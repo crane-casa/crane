@@ -76,11 +76,17 @@ fn snapshotFor(instance: *runtime.Instance) !*const storage.indexeddb.RecordSnap
     const internal = instance.getState(State).own._internal orelse return error.InvalidStateError;
     return if (internal.snapshot) |*snapshot| snapshot else error.InvalidStateError;
 }
-// 4.8 key and primaryKey getters: convert owned native keys in this realm.
+/// The realm of the getter that runs, which makes what it reads first, as in
+/// Chrome (IDBRecord::key, ...::value, with the getter's ScriptState) and Safari
+/// (JSIDBRecord, with the getter's global object).
+fn getterRealm(instance: *runtime.Instance) runtime.Context {
+    return engine.currentRealm() orelse instance.ctx;
+}
+// 4.8 key and primaryKey getters: convert owned native keys.
 fn readKey(instance: *runtime.Instance) !runtime.JSValue {
     if (!instance.ctx.hasEngine()) return error.InvalidStateError;
     if (engine.tracedValue(instance, .{ .name = "idb.record.key" })) |value| return value.take();
-    const value = try dom.indexeddb_keys.toValue(instance.ctx, (try snapshotFor(instance)).key);
+    const value = try dom.indexeddb_keys.toValue(getterRealm(instance), (try snapshotFor(instance)).key);
     errdefer value.release();
     try engine.traceValueChecked(instance, value.value, .{ .name = "idb.record.key" });
     return value.take();
@@ -88,7 +94,7 @@ fn readKey(instance: *runtime.Instance) !runtime.JSValue {
 fn readPrimaryKey(instance: *runtime.Instance) !runtime.JSValue {
     if (!instance.ctx.hasEngine()) return error.InvalidStateError;
     if (engine.tracedValue(instance, .{ .name = "idb.record.primaryKey" })) |value| return value.take();
-    const value = try dom.indexeddb_keys.toValue(instance.ctx, (try snapshotFor(instance)).primary_key);
+    const value = try dom.indexeddb_keys.toValue(getterRealm(instance), (try snapshotFor(instance)).primary_key);
     errdefer value.release();
     try engine.traceValueChecked(instance, value.value, .{ .name = "idb.record.primaryKey" });
     return value.take();
@@ -97,7 +103,7 @@ fn readPrimaryKey(instance: *runtime.Instance) !runtime.JSValue {
 fn readValue(instance: *runtime.Instance) !runtime.JSValue {
     if (!instance.ctx.hasEngine()) return error.InvalidStateError;
     if (engine.tracedValue(instance, .{ .name = "idb.record.value" })) |value| return value.take();
-    const value = try engine.structuredDeserialize(instance.ctx, (try snapshotFor(instance)).value);
+    const value = try engine.structuredDeserialize(getterRealm(instance), (try snapshotFor(instance)).value);
     errdefer value.release();
     try engine.traceValueChecked(instance, value.value, .{ .name = "idb.record.value" });
     return value.take();
