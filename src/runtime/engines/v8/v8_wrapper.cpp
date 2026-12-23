@@ -5075,8 +5075,11 @@ struct CraneFinalizerSliceStats {
     /// because the agent had passed a depth-zero safe point since their
     /// collection (`IsolateData::cleared_epoch`; lane finpile1).
     uint64_t cleared_in_callback;
+    /// Records a look at such a return took off their list, to run one or to
+    /// ask when its object was made (`v8_Isolate_RunFreshFinalizers`).
+    uint64_t looked_in_callback;
 };
-static_assert(sizeof(CraneFinalizerSliceStats) == 11 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
+static_assert(sizeof(CraneFinalizerSliceStats) == 12 * sizeof(uint64_t), "ffi.zig's FinalizerSliceStats mirrors CraneFinalizerSliceStats");
 
 /// The private keys of one [SameObject] attribute's edges (v8_Object_LinkSameObject),
 /// made once per isolate (GitHub #673; [ruling sop673-1]): "crane:SameObject:<attribute>",
@@ -6848,6 +6851,7 @@ extern "C" bool v8_Isolate_RunFreshFinalizers(Isolate* isolate, uint32_t innermo
     for (auto it = kept.rbegin(); it != kept.rend(); ++it) unjudged.push_front(*it);
     record->finalizers_running = false;
     record->finalizer_stats.cleared_in_callback += cleared_ran;
+    record->finalizer_stats.looked_in_callback += looked;
     reopenSettleIfDone(record);
     if (forced != 0) noteForcedFinish(record, forced);
     noteFinalizerSlice(record, true, finalizerClockNs() - started, 0);
