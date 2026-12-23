@@ -455,8 +455,9 @@ fn theFigureHoldsNoDroppedDivInOneTask(page: h.Page) !void {
         const alive_bytes = (not_freed - queued) * per_div;
         const figure = memory.live -| figure_before;
         most_over = @max(most_over, figure -| alive_bytes);
-        // Every queued div is dying, and none of them is in the figure.
-        try testing.expectEqual(queued * per_div, memory.dying);
+        // Every queued div is dying, and none of them is in the figure; nor is what waits for the next step of the releases
+        // (GitHub #758).
+        try testing.expectEqual(queued * per_div, memory.dying - memory.predicted);
     }
     if (most_over > 4096) std.debug.print("400,000 dropped divs in one task: the figure read up to {d} B more than was alive, with up to {d} divs queued\n", .{ most_over, most_queued });
     try testing.expect(most_over <= 4096);

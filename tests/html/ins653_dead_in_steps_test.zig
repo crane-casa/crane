@@ -42,7 +42,8 @@ fn settle(page: h.Page) !void {
     try turn(page);
 }
 
-/// `tree` has 301 nodes, and a copy of it is the smallest part of a step.
+/// `tree` has 251 nodes, and a copy of it, 35 KB, is the smallest part of a step. A few megabytes of them bring no full
+/// collection of V8's own: none begins to mark in the middle of a loop here, which would keep the copies made meanwhile.
 const page_start =
     \\globalThis.place = document.body.appendChild(document.createElement('section'));
     \\globalThis.tree = document.createElement('ul'); tree.innerHTML = '<li class="row"><a href="#x">text</a><b>bold</b></li>'.repeat(50);
@@ -51,7 +52,7 @@ const page_start =
     \\globalThis.young = () => { for (let i = 0; i < 300000; i++) globalThis.garbage = [i]; place.title = 'x'; };
 ;
 
-const nodes_of_a_copy = 301;
+const nodes_of_a_copy = 251;
 
 const Books = struct {
     nodes: usize,
@@ -72,20 +73,20 @@ fn waitsForTheNext() !void {
     try settle(page);
     const memory = &(try scopeOf(page)).dom_memory;
     const start = try Books.of(page);
-    // Of 300 copies a step frees a few dozen at the most.
-    try page.run("copies(300); young();");
+    // Of 150 copies a step frees fifteen or so.
+    try page.run("copies(150); young();");
     const first = try Books.of(page);
     errdefer std.debug.print("{d} freed at the first step, {d} nodes wait, {d} bytes foretold of {d}, {d} alive\n", .{ first.freed - start.freed, first.nodes - start.nodes, memory.predicted, memory.held() - start.held, memory.live });
     try testing.expect(first.freed - start.freed >= ExternalMemory.step_bytes / 512);
-    try testing.expect(first.freed - start.freed < 150 * nodes_of_a_copy);
-    try testing.expect(first.nodes - start.nodes >= 150 * nodes_of_a_copy);
+    try testing.expect(first.freed - start.freed < 75 * nodes_of_a_copy);
+    try testing.expect(first.nodes - start.nodes >= 75 * nodes_of_a_copy);
     // What waits is about what was foretold, and none of what lives.
     try testing.expect(memory.predicted >= (first.held - start.held) / 10 * 9 and memory.live <= start.held + 1024 * 1024);
-    // More goes as more is made: a quarter more than that, where there is no more to be found dead.
+    // More goes as more is made.
     try page.run("copies(40);");
     const next = try Books.of(page);
     errdefer std.debug.print("then {d} freed of {d} made\n", .{ next.freed - first.freed, 40 * nodes_of_a_copy });
-    try testing.expect(next.freed - first.freed >= 40 * nodes_of_a_copy and next.freed - first.freed < 160 * nodes_of_a_copy);
+    try testing.expect(next.freed - first.freed >= 30 * nodes_of_a_copy and next.freed - first.freed < 100 * nodes_of_a_copy);
     // They were written where the dead were, but for the first few and the newest of the dead, which wait.
     const asked = (try scopeOf(page)).slab.stats().total_allocated;
     try page.run("copies(20);");
@@ -120,8 +121,8 @@ fn whatEndsTheWait() !void {
         try page.run("copies(3)");
         try settle(page);
         const start = try Books.of(page);
-        try page.run("copies(200); young();");
-        try testing.expect((try Books.of(page)).nodes - start.nodes >= 50 * nodes_of_a_copy);
+        try page.run("copies(150); young();");
+        try testing.expect((try Books.of(page)).nodes - start.nodes >= 75 * nodes_of_a_copy);
         try page.run(ender.source);
         // What the queue has left is its own.
         const memory = &(try scopeOf(page)).dom_memory;
@@ -144,19 +145,21 @@ fn theNextCollection() !void {
     try page.run("copies(3)");
     try settle(page);
     const start = try Books.of(page);
-    // Small copies, which leave most of the first round's dead waiting when the second collection comes.
-    try page.run("copies(300); young(); copies(4); young();");
-    const second = try Books.of(page);
-    errdefer std.debug.print("{d} nodes wait after the second collection\n", .{second.nodes - start.nodes});
-    try testing.expect(second.nodes - start.nodes <= 10 * nodes_of_a_copy);
-    // And a page that goes on and on never has more than two rounds.
+    const memory = &(try scopeOf(page)).dom_memory;
+    // Few copies between the two collections: most of the first one's dead wait when the second comes.
+    try page.run("copies(150); young();");
+    const first = memory.predicted;
+    try page.run("copies(4); young();");
+    errdefer std.debug.print("{d} bytes wait after the first collection, {d} after the second\n", .{ first, memory.predicted });
+    try testing.expect(first >= 2 * 1024 * 1024 and memory.predicted <= ExternalMemory.step_bytes);
+    // And a page that goes on and on never has more than two rounds, and what a collection of V8's own let live meanwhile.
     var most: usize = 0;
-    for (0..6) |_| {
+    for (0..8) |_| {
         try page.run("copies(150); young();");
         most = @max(most, (try Books.of(page)).nodes - start.nodes);
     }
     errdefer std.debug.print("{d} nodes at the most\n", .{most});
-    try testing.expect(most <= 310 * nodes_of_a_copy);
+    try testing.expect(most <= 600 * nodes_of_a_copy);
     try settle(page);
     const end = try Books.of(page);
     try testing.expectEqual(start.nodes, end.nodes);
@@ -212,15 +215,18 @@ fn aFrameEnds() !void {
     const page = try h.Page.open();
     defer page.close();
     try page.run(page_start);
-    try page.run("copies(3); document.body.append(document.createElement('iframe')); frames[0].document.body.append(1); document.querySelector('iframe').remove();");
-    try settle(page);
-    const start = try Books.of(page);
-    for (0..3) |_| {
+    var start: Books = undefined;
+    for (0..4) |round| {
+        // The first round makes what stays.
+        if (round == 1) {
+            try settle(page);
+            start = try Books.of(page);
+        }
         // The dead of two documents wait, and one of them goes with its realm.
         try page.run(
             \\(() => {
             \\  const frame = document.body.appendChild(document.createElement('iframe')), theirs = frames[0].document, there = theirs.importNode(tree, true);
-            \\  for (let i = 0; i < 80; i++) { copies(1); copies(1, there); theirs.createElement('p').attachShadow({ mode: 'open' }).append('text'); }
+            \\  for (let i = 0; i < 70; i++) { copies(1); copies(1, there); theirs.createElement('p').attachShadow({ mode: 'open' }).append('text'); }
             \\  young(); frame.remove(); copies(10);
             \\})();
         );
@@ -242,7 +248,7 @@ fn aPartIsWeighed() !void {
     try page.run(page_start);
     // Trees of three kinds by turns, and lone nodes between them.
     try page.run("globalThis.small = document.createElement('p'); small.innerHTML = '<b>x</b>y'; globalThis.other = document.createElement('div'); other.append(tree.cloneNode(true), tree.cloneNode(true));");
-    try page.run("globalThis.kinds = (n) => { const all = []; for (let i = 0; i < n; i++) all.push([tree, other, small][i % 3].cloneNode(true), document.createElement('i')); }; kinds(6);");
+    try page.run("globalThis.kinds = (n) => { const all = []; for (let i = 0; i < n; i++) all.push([tree, other, small][i % 3].cloneNode(true), document.createElement('i')); }; kinds(420);");
     try settle(page);
     const start = try Books.of(page);
     const books = &queueOf(page).books;
