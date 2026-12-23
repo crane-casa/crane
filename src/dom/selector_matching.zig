@@ -144,7 +144,7 @@ inline fn findFirst(operands: *AttributeOperands, in_quirks: *Narrowing, call: *
     const read = try forEachByTagOrRoots(false, &matcher, scope_node, list, fast, narrowing, &asked, call.caches(), first, Sink.take);
     if (read == .none) {
         const visited = try walkMatches(&matcher, scope_node, list, fast, first, Sink.take);
-        plan.ends_early = visited <= Asked.cheap;
+        plan.ends_early = visited <= Asked.cheap(scope_node);
         asked.pay(&matcher, scope_node, visited);
         return;
     }
@@ -238,7 +238,7 @@ noinline fn walkMatches(matcher: *const Matcher, root: *NodeBase, list: *const S
 /// `walkMatches` for a querySelector, of the first `Asked.cheap` elements
 /// only; whether that answered: a match, or no more elements.
 noinline fn walkFirst(matcher: *const Matcher, root: *NodeBase, list: *const SelectorList, fast: FastPath, first: *?*NodeBase, comptime take: anytype) error{OutOfMemory}!bool {
-    var walk: FirstWalk = .{ .walk = .init(root) };
+    var walk: FirstWalk = .{ .walk = .init(root), .most = Asked.cheap(root) };
     try testEach(matcher, &walk, list, fast, .open, {}, first, take);
     if (debug_checks) if (matcher.query_stats) |stats| {
         stats.visited += walk.walk.visited;
@@ -2117,9 +2117,14 @@ const Asked = struct {
     /// The list its own walk collects (`walkCollecting`).
     collect: ?query_index.Index.Collected = null,
 
-    /// A walk of so few elements costs little more than finding and reading a
-    /// list does: it asks for none.
-    const cheap = 64;
+    /// A walk of so few elements from `scope_node` costs no more than finding
+    /// and reading a list does: it asks for none. For the document that is
+    /// eight: a class whose first element is the 17th took 850 instructions to
+    /// walk to and 370 to read (GitHub #689). An element's own query reads a
+    /// list for what is inside the element, so it walks further first.
+    inline fn cheap(scope_node: *const NodeBase) usize {
+        return if (scope_node.node_type == DOCUMENT_NODE) 8 else 64;
+    }
 
     fn add(self: *Asked, key: query_index.Key) void {
         self.keys[self.len] = key;
@@ -2132,7 +2137,7 @@ const Asked = struct {
     /// when it is short; one outside the document's own tree asks for nothing
     /// (`forEachByIndex`): no list holds its elements.
     fn pay(self: *const Asked, matcher: *const Matcher, scope_node: *NodeBase, visited: usize) void {
-        if (visited <= cheap) return;
+        if (visited <= cheap(scope_node)) return;
         const tag = if (scope_node.node_type == DOCUMENT_NODE) self.tag else null;
         if (self.len == 0 and tag == null) return;
         const index = self.index orelse tree_ordered_map.queryIndex(matcher.document orelse return) orelse return;
@@ -3513,9 +3518,10 @@ const ChildWalk = struct {
 /// end, `walk.current` is the last one.
 const FirstWalk = struct {
     walk: Walk,
+    most: usize,
 
     fn next(self: *FirstWalk) ?*NodeBase {
-        return if (self.walk.visited == Asked.cheap) null else self.walk.next();
+        return if (self.walk.visited == self.most) null else self.walk.next();
     }
 };
 
