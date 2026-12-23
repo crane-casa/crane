@@ -128,12 +128,18 @@ pub const Fixture = struct {
     }
 
     /// Lay out what was reported (a read), then compare with a whole-
-    /// document layout of the same tree.
+    /// document layout of the same tree, which reads every style itself.
     pub fn expectWhole(self: *Fixture) !void {
         _ = self.layout.ensure(TestTree.document) orelse return error.NoLayout;
+        try self.expectStylesHeld();
         var whole: root.Layout = .init(testing.allocator);
         defer whole.deinit();
-        whole.setSource(self.tree.source());
+        {
+            const numbers = self.tree.numbers;
+            self.tree.numbers = false;
+            defer self.tree.numbers = numbers;
+            whole.setSource(self.tree.source());
+        }
         const fresh = whole.ensure(TestTree.document) orelse return error.NoLayout;
         var message: [512]u8 = undefined;
         if (verify.differs(&self.doc().tree, &fresh.tree, &message)) |difference| {
@@ -145,6 +151,20 @@ pub const Fixture = struct {
             std.debug.print("after: {s}\nincremental layout differs: {s}\n", .{ self.log.items, difference });
             return error.TestUnexpectedResult;
         }
+    }
+
+    /// Every style the layout keeps has one reference for each box that holds
+    /// it, and none besides: a pass gives back those it held (GitHub #847).
+    fn expectStylesHeld(self: *Fixture) !void {
+        const tree = &self.doc().tree;
+        var holders: std.AutoHashMapUnmanaged(*const LayoutStyle, u32) = .empty;
+        defer holders.deinit(testing.allocator);
+        for (tree.boxes.items) |*box| {
+            if (box.flags.free) continue;
+            const count = try holders.getOrPutValue(testing.allocator, box.style, 0);
+            count.value_ptr.* += 1;
+        }
+        for (tree.styles.set.keys()) |kept| try testing.expectEqual(holders.get(&kept.style) orelse 0, kept.refs);
     }
 };
 
@@ -947,6 +967,100 @@ test "a pass that learns that a report was not kept reads no further row and mak
     try testing.expectEqual(2 * visits, f.visits());
 }
 
+// ---------------------------------------------------------------------------
+// What the styles of many changed rows cost a pass (GitHub #847). The source
+// answers one by copying it out, and the layout finds the kept style equal to
+// it by a hash of all of its values: a row's is asked for once, and one that
+// the source says is another row's is not asked for at all.
+// ---------------------------------------------------------------------------
+
+test "a changed row's style is read once in the pass, for its report and for its box, and once for all the rows that have it where the source numbers its styles (GitHub #847)" {
+    const shown = sized(test_tree.block(), null, 2);
+    var floated = sized(test_tree.block(), 1, 2);
+    floated.float = .left;
+    const changed = many_rows / 2;
+    for ([_]bool{ false, true }) |numbers| {
+        var f = try Fixture.init();
+        defer f.deinit();
+        f.tree.numbers = numbers;
+        // With them, the source also says that the rows' children inherit
+        // another style, as Crane's can.
+        if (numbers) f.reportWhatResolves();
+        const list, const after = try rowList(&f);
+        const full = f.layout.full_passes;
+        for ([_]struct { LayoutStyle, f64 }{
+            .{ test_tree.none(), changed * 2 },
+            .{ shown, many_rows * 2 },
+            // The same box with another height, one out of the flow, and one
+            // in an anonymous block beside the others.
+            .{ sized(test_tree.block(), null, 3), changed * (2 + 3) },
+            .{ floated, changed * 2 },
+            .{ sized(test_tree.inlineBlock(), 1, 2), -1 },
+            .{ shown, many_rows * 2 },
+        }, 0..) |step, i| {
+            errdefer std.debug.print("step {d}, a source that numbers its styles: {}\n", .{ i, numbers });
+            const style, const height = step;
+            restyleRows(&f, list, 2, style);
+            const read = f.tree.styles_read;
+            _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+            try testing.expectEqual(@as(u64, if (numbers) 1 else changed), f.tree.styles_read - read);
+            try f.expectWhole();
+            if (height >= 0) try testing.expectEqual(height, (try f.rect(after)).y);
+        }
+        try testing.expectEqual(full, f.layout.full_passes);
+    }
+}
+
+test "a whole layout reads each style once, however many elements have it, where the source numbers its styles (GitHub #847)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    f.tree.numbers = true;
+    _ = try rowList(&f);
+    // What the html, the body and the list have; the rows; what follows them.
+    try testing.expectEqual(@as(u64, 3), f.tree.styles_read);
+    try f.expectWhole();
+}
+
+test "a pass that runs out of memory at any of its allocations keeps no reference on a style it read (GitHub #847)" {
+    for ([_]bool{ false, true }) |numbers| {
+        var at: usize = 0;
+        while (true) : (at += 1) {
+            errdefer std.debug.print("allocation {d} of the pass, a source that numbers its styles: {}\n", .{ at, numbers });
+            var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+            var f = try Fixture.init();
+            defer f.deinit();
+            f.layout.allocator = failing.allocator();
+            f.tree.numbers = numbers;
+            f.reportWhatResolves();
+            _, const body = try test_tree.page(&f.tree);
+            var rows: [12]u64 = undefined;
+            for (&rows) |*row| row.* = try f.tree.element(body, "div", sized(test_tree.block(), null, 2));
+            try f.start();
+            // Hidden, wider, and beside the others in an anonymous block.
+            for (rows, 0..) |row, i| {
+                f.tree.at(row).style = switch (i % 4) {
+                    0 => test_tree.none(),
+                    1 => sized(test_tree.block(), 5, 2),
+                    2 => sized(test_tree.inlineBlock(), 3, 2),
+                    else => continue,
+                };
+                f.restyled(row);
+            }
+            // What the pass works in comes from the allocator too, not from
+            // what the first one left it.
+            _ = f.doc().scratch.reset(.free_all);
+            failing.fail_index = failing.alloc_index + at;
+            _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+            failing.fail_index = std.math.maxInt(usize);
+            const kept = f.doc().revision != null;
+            if (!kept) try testing.expectEqual(@as(usize, 0), f.doc().tree.styles.count());
+            try f.expectWhole();
+            if (!failing.has_induced_failure) break;
+        }
+        try testing.expect(at > 5);
+    }
+}
+
 test "a list cleared and filled again takes the places its old boxes had: the tree's lists hold one generation of them, not two (GitHub #821)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -1493,8 +1607,12 @@ const Fuzz = struct {
     /// of the boxes clip and a quarter are out of the flow, so that they are
     /// in one another at every depth, with and without a containing block
     /// between them; 7: the same changes, from a source that reports what it
-    /// resolves while a pass reads it, to a layout that keeps few reports).
+    /// resolves while a pass reads it, to a layout that keeps few reports; 8:
+    /// from one that numbers its styles, which few of the elements have to
+    /// themselves).
     version: u8 = 2,
+    /// Version 8: the styles most of the elements have.
+    few: [6]LayoutStyle = undefined,
     /// An element inserted or moved under a connected parent is also
     /// reported `.style` (`insertedStyle`), whatever the version: the random
     /// rounds of version 2 since GitHub #606 (version 4 always). Off for a
@@ -1510,6 +1628,11 @@ const Fuzz = struct {
     }
 
     fn style(self: *Fuzz) LayoutStyle {
+        if (self.version == 8 and self.rand.uintLessThan(u8, 4) != 0) return self.few[self.rand.uintLessThan(usize, self.few.len)];
+        return self.styleOfItsOwn();
+    }
+
+    fn styleOfItsOwn(self: *Fuzz) LayoutStyle {
         const r = self.rand;
         var s = switch (r.uintLessThan(u8, 10)) {
             0, 1, 2, 3 => test_tree.block(),
@@ -1823,8 +1946,12 @@ fn fuzzRoundModel(seed: u64, version: u8, inserted_style: bool) !void {
     _, const body = try test_tree.page(&f.tree);
     var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .inserted_style = inserted_style };
     defer fuzz.deinit();
+    if (version == 8) {
+        for (&fuzz.few) |*style| style.* = fuzz.styleOfItsOwn();
+        f.tree.numbers = true;
+    }
     try fuzz.build(10 + rand.uintLessThan(usize, 50));
-    if (version == 7) f.reportWhatResolves();
+    if (version >= 7) f.reportWhatResolves();
     try f.start();
     // Compacted whenever half the fragment list is garbage: thirty steps
     // never reach the 1,024 slots a page's does.
@@ -1868,6 +1995,11 @@ test "fuzz (version 6): positioned boxes in boxes that clip, at every depth, wit
 test "fuzz (version 7): a source that reports what it resolves in the middle of a pass, to a layout that keeps few reports: no change is lost where one is not kept (GitHub #844)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x844);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 7);
+}
+
+test "fuzz (version 8): a source that numbers its styles, most of them many elements': every box has the style a read in full gives it (GitHub #847)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x847);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 8);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

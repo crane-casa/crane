@@ -462,6 +462,12 @@ pub const StyleEngine = struct {
         /// still holds. A test reads it (tests/html/style2_inner_text_test.zig).
         reader_fast_reads: usize = 0,
         resolutions: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
+        /// Debug builds (GitHub #847): the style recalculations that reads
+        /// began for a script (script_timing.beginForcedStyleRecalculation) -
+        /// void in every other build. A test reads it
+        /// (tests/html/bst598_rows_test.zig): a layout pass begins one,
+        /// however many styles its reads resolve.
+        forced_recalculations: if (builtin.mode == .debug) usize else void = if (builtin.mode == .debug) 0 else {},
         /// Debug builds (lane sel667, GitHub #667, [ruling sel667-9] R3-5):
         /// the pointer reads' checks of an element's cached style that failed
         /// (`readerCachedReadAt` answering null) - void in every other build.
@@ -3878,7 +3884,12 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             // is known.
             const serial_before: u32 = if (state.cached) |c| c.serial else 0;
             const subtree_marked = state.walk.subtree;
-            if (forced == null and !(if (reader) |r| r.in_update else false)) forced = script_timing.beginForcedStyleRecalculation(document);
+            if (forced == null and !(if (reader) |r| r.in_update else false)) {
+                forced = script_timing.beginForcedStyleRecalculation(document);
+                if (builtin.mode == .debug) if (engine.rare) |rare| if (forced != null) {
+                    rare.forced_recalculations += 1;
+                };
+            }
             var reads: selector_matching.StateReads = .{};
             // The walk's repeated elements take an earlier one's match
             // (match_sharing): not an element whose own state a rule bucket
