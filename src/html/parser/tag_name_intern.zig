@@ -273,6 +273,17 @@ const html_element_names = StaticElementNames(infra.namespaces.HTML_NAMESPACE, &
 const svg_element_names = StaticElementNames(infra.namespaces.SVG_NAMESPACE, &svg_tag_names);
 const mathml_element_names = StaticElementNames(infra.namespaces.MATHML_NAMESPACE, &mathml_tag_names);
 
+/// `local_name`'s place in `html_tag_names`, or null when it is no name of
+/// that list, exactly as written: what a document keeps its prepared elements
+/// by (dom.prepared_elements) and a kept argument its tag (dom.CallText).
+pub fn htmlTagPlace(local_name: []const u8) ?u8 {
+    return @intCast(html_element_names.index.get(local_name) orelse return null);
+}
+
+comptime {
+    if (html_tag_names.len > dom.CallText.max_tags) @compileError("html_tag_names: a tag's place no longer fits dom.CallText's byte");
+}
+
 /// The static record of exactly this element name, or null when no table
 /// has it - Element then interns it in its Browser's table
 /// (dom.element_name). A static name is in the HTML, SVG or MathML

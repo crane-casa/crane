@@ -244,6 +244,13 @@ pub const ReadPathCounts = struct {
     /// asked about: the call before had another receiver or context, or a
     /// collection came between (context_manager.askedGlobal).
     current_global_api_reads: DebugCount = debug_zero,
+    /// GitHub #598: the calls answered with a held object and nothing else done
+    /// (held_objects.returnedAtOnce).
+    held_at_once: DebugCount = debug_zero,
+    /// GitHub #764: the reads of a kept attribute answered with the object its
+    /// node has, and the objects made for one (held_objects.returnedKept).
+    kept_reads: DebugCount = debug_zero,
+    kept_objects_made: DebugCount = debug_zero,
     /// GitHub #621: String arguments read from, and results answered with,
     /// what an earlier call kept (string_caches.zig).
     argument_string_hits: DebugCount = debug_zero,
@@ -295,6 +302,9 @@ pub const ReadPathCounts = struct {
     /// object arguments as the wrappers they have too (engine.
     /// CallbackInterface.arguments_rooted).
     callback_arguments_lent: DebugCount = debug_zero,
+    /// Lane evt657 rounds 9 and 10: callbacks invoked by the short call
+    /// (protocol_callbacks.callKnownFunction).
+    callback_known_calls: DebugCount = debug_zero,
     /// Lane evt657 round 5: the functions queueMicrotask() queued in the
     /// record of the microtask itself (enqueueFunctionMicrotask).
     function_microtasks: DebugCount = debug_zero,
@@ -804,8 +814,10 @@ fn ownRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
 /// at a time - and the storage's record is set and cleared only with the
 /// isolate entered (createAgent, forgetAgent), so no clear or free can run
 /// while this reads it. Null on any other thread, before createAgent set it
-/// and after forgetAgent cleared it: the caller asks the registry then.
-pub fn fastRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
+/// and after forgetAgent cleared it: the caller asks the registry then. In line:
+/// two loads and their tests, which a call of its own doubled (47 instructions of
+/// a queueMicrotask()).
+pub inline fn fastRecordOf(isolate: *ffi.Isolate) ?*AgentRecord {
     if (ffi.v8_Isolate_GetCurrent() != isolate) return null;
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return null;
     const record = storage.agent_record orelse return null;
@@ -1566,8 +1578,12 @@ pub fn endAgent(agent: *Agent) void {
         memory_limit.uninstall(isolate, &r.memory_limit, memoryLimitAgentOf);
     }
     removeAgent(isolate);
+    // What the agent still owes its embedder, twice, as a microtask may arm
+    // another: its last finalizers - the heap collected for them only while
+    // one is armed (v8_Isolate_RunLastFinalizers; GitHub #823) - and its last
+    // microtasks.
     for (0..2) |_| {
-        ffi.v8_Isolate_RequestGarbageCollection(isolate);
+        ffi.v8_Isolate_RunLastFinalizers(isolate);
         ffi.v8_Isolate_PerformMicrotaskCheckpoint(isolate);
         // Each window agent's queue, unless a termination is in force (V8
         // would delete it unrun - and does nothing else here).

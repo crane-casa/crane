@@ -44,9 +44,9 @@ fn fullCollections(isolate: *ffi.Isolate) u64 {
 }
 
 const nodes = 1000;
-/// What a list keeps for one node: the node, its slab generation and its tree
-/// node, a word each.
-const hold_bytes = 3 * @sizeOf(usize);
+/// What a list keeps for one node: the node and its slab generation, a word
+/// each.
+const hold_bytes = 2 * @sizeOf(usize);
 
 const make_nodes = std.fmt.comptimePrint("for (let i = 0; i < {d}; i++) document.body.appendChild(document.createElement('b')); 'ok'", .{nodes});
 

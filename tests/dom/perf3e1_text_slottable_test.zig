@@ -160,7 +160,7 @@ test "a text node no slot assigns has no rare data, however its slottable state 
     try testing.expect(nodeRareOf(t) == null);
 }
 
-test "an assigned text node gets its state in rare data; unassigned by removal and by assign()" {
+test "an assigned text node keeps nothing for a named slot, and its state in rare data for assign(); unassigned by removal and by assign()" {
     var page: Page = undefined;
     try page.open(testing.allocator);
     defer page.close();
@@ -170,7 +170,8 @@ test "an assigned text node gets its state in rare data; unassigned by removal a
     _ = try interfaces.Node.call_appendChild(named.element, t);
     try testing.expect(assignedSlotOf(t).? == named.slot);
     try testing.expect((try interfaces.Text.get_assignedSlot(t)).? == named.slot);
-    if (comptime has_rare_slottable) try testing.expect(nodeRareOf(t) != null);
+    // Its slot is the first of its name: nothing to write down (lane ins653).
+    try testing.expect(nodeRareOf(t) == null);
     _ = try interfaces.Node.call_removeChild(named.element, t);
     try testing.expect(assignedSlotOf(t) == null);
 

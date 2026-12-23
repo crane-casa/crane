@@ -167,6 +167,13 @@ pub const Cell = extern struct {
         /// Saturating: a count that reached the top stays there.
         pending_activity: Keeps = 0,
 
+        /// The walk of a node's tree names the wrapper wherever it visits the
+        /// node (`keepByWalk`; dom.wrapper_tracing: a node's childNodes and
+        /// children lists). The record stays a traced one whatever the binding
+        /// writes on the wrapper (`toWeakHandle`), as a node's slot does: the
+        /// walk traces no weak handle.
+        by_walk: bool = false,
+
         /// The record is its instance's in its world: what `recordOf` answers
         /// (`WrapperCache.list`, `unlist`). Not yet between its issue and
         /// that, and no more once a collection took its wrapper, another
@@ -269,7 +276,7 @@ pub const Cell = extern struct {
     }
 
     /// Counted keeps (`Bits.pending_activity`).
-    pub const Keeps = u19;
+    pub const Keeps = u18;
 
     /// The realm's cache whose pool the record is from.
     fn cache(self: *const Cell) *WrapperCache {
@@ -927,7 +934,7 @@ fn endedWithRealm(cache: *const WrapperCache) bool {
 
 /// `instance`'s realm's cache, or null when it has none or it is being torn
 /// down.
-fn cacheOf(instance: *runtime.Instance) ?*WrapperCache {
+pub fn cacheOf(instance: *runtime.Instance) ?*WrapperCache {
     const cache_storage = instance.ctx.getV8WrapperCacheStorage() orelse return null;
     const cache: *WrapperCache = @ptrCast(@alignCast(cache_storage));
     if (cache.is_tearing_down) return null;
@@ -964,6 +971,16 @@ pub fn keepWrapperInYoungCollections(instance: *runtime.Instance, keep: bool) vo
     defer if (enter) v8.v8_Isolate_Exit(isolate);
     own.keepEntryInYoungCollections(isolate, instance, keep);
     if (protocol_worlds_mod.realmMayHaveWorlds(instance.ctx)) protocol_worlds_mod.keepWrappersInOtherWorldsInYoungCollections(instance, own, keep);
+}
+
+/// The walk of a node's tree names `instance`'s wrapper from here on
+/// (`Bits.by_walk`; engine.TracedSlot.by_walk): true, or false for one that no
+/// traced reference holds, which the walk could not trace.
+pub fn keepByWalk(instance: *runtime.Instance) bool {
+    const entry = entryOf(instance) orelse return false;
+    if (entry.bits.boxed or entry.bits.weak_handle or entry.bits.collected) return false;
+    entry.bits.by_walk = true;
+    return true;
 }
 
 /// `instance`'s entry in its realm's cache, or null when it has no wrapper
@@ -1682,10 +1699,16 @@ pub const WrapperCache = struct {
     /// object's realm (`in_realm_map`), for the test that the path engaged
     /// (tests/v8/gebn1_wrap_realm_test.zig). No byte of a release build.
     direct_reads_for_test: if (builtin.is_test) u64 else void = if (builtin.is_test) 0 else {},
+    /// Tests: how often the long way of a wrap found that a node of the realm has its wrapper
+    /// (template_registry.wrapInstanceAsV8Object).
+    nodes_met_for_test: if (builtin.is_test) u64 else void = if (builtin.is_test) 0 else {},
     /// The realm's node interfaces whose next wrapper is one entry into the
     /// engine (plain_node_wrap.zig): open from the first one wrapped here
     /// until the realm leaves its agent's map or is detached.
     plain: @import("plain_node_wrap.zig").Table = .{},
+    /// The realm's prepared objects of the kinds with no instance
+    /// (held_objects.zig): open and closed as `plain` is.
+    held: @import("held_objects.zig").Prepared = .{},
     /// Its agent's live caches (`Caches`, on the agent's record), which it
     /// joined at its first `set`; null until then, and once its agent ended.
     peers: ?*Caches = null,
@@ -2217,8 +2240,9 @@ pub const WrapperCache = struct {
     fn toWeakHandle(self: *Self, entry: *Cell) void {
         if (entry.bits.boxed or entry.bits.weak_handle or entry.bits.collected or !entry.bits.in_use) return;
         // An isolated world's node wrapper stays traced (`setConstructed`):
-        // the walk keeps it with its node's tree.
-        if (entry.bits.world_counted) return;
+        // the walk keeps it with its node's tree. So does a list of a node's
+        // children (`keepByWalk`).
+        if (entry.bits.world_counted or entry.bits.by_walk) return;
         const was_strong = entry.bits.strong;
         self.dropStrongHandle(entry);
         // Armed weak in the same call, unless the cache keeps the wrapper.
@@ -2513,6 +2537,7 @@ pub const WrapperCache = struct {
         // From here the collector may take the realm, its prepared objects
         // with it.
         self.plain.close(self.allocator);
+        self.held.close();
         const holder = v8.v8_Global_Clone(global) orelse return;
         v8.v8_Global_SetWeak(@ptrCast(holder), null, detachedHolderCollected);
         self.detached_holder = holder;
@@ -2951,6 +2976,7 @@ pub const WrapperCache = struct {
         self.document_cache_stale = null;
         self.unregister();
         self.plain.close(self.allocator);
+        self.held.close();
         invariant.assert(self.listed == 0, @src());
         self.world_records.deinit(self.allocator);
         self.pending_before_wrap.deinit(self.allocator);

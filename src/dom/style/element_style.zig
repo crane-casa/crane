@@ -423,7 +423,8 @@ pub const ElementStyle = struct {
         direct_adjacent: bool = false,
         /// A child's earlier element siblings (the `~` combinator).
         indirect_adjacent: bool = false,
-        /// Whether the element itself has no element or text child (:empty).
+        /// Whether the element itself has no element child and no text with
+        /// data (:empty).
         empty: bool = false,
         /// A style match evaluated a :has() in a rule's subject compound on
         /// the element itself - its anchor, whose own match alone depends on

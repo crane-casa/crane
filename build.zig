@@ -5059,7 +5059,7 @@ pub fn build(b: *std.Build) void {
     // The library follows the release crane's one setting for the engine's own
     // header code (GitHub #748; the user, 2026-12-22). It is not optimized at
     // link time: an archive goes to the embedder's linker.
-    engine.link(b, crane_lib_release.root_module, .{ .engine_headers_checked = crane_lib_release_modes.engine_headers_checked });
+    engine.link(b, crane_lib_release.root_module, engineRequest(crane_lib_release_modes));
     platform_build.linkArtifact(crane_lib_release.root_module, target);
     // A C program linking it with any toolchain needs the runtimes Zig's own
     // linker would add (compiler-rt; the UBSan runtime when the C code is
@@ -5627,7 +5627,7 @@ pub fn build(b: *std.Build) void {
     // build_mode.zig `linkTimeOptimization` (addWptRunner reads it too, and
     // checkLinkedC holds both to it).
     crane_release_exe.lto = crane_release_modes.linkTimeOptimization(kit_build.linkTimeOptimization(target.result));
-    engine.link(b, crane_release_exe.root_module, .{ .engine_headers_checked = crane_release_modes.engine_headers_checked });
+    engine.link(b, crane_release_exe.root_module, engineRequest(crane_release_modes));
     platform_build.linkArtifact(crane_release_exe.root_module, target);
 
     const counting_dir: std.Build.InstallDir = .{ .custom = "counting" };
@@ -5972,8 +5972,9 @@ pub fn build(b: *std.Build) void {
     });
 
     // Only this binary pays for the engine's live-handle accounting. It runs
-    // on every handle creation, so a browser should not carry it.
-    engine.link(b, gc_bench_exe.root_module, .{ .handle_accounting = true, .engine_headers_checked = gc_bench_modes.engine_headers_checked });
+    // on every handle creation, so a browser should not carry it. And it reads
+    // the adapter's counts in a release build too.
+    engine.link(b, gc_bench_exe.root_module, .{ .handle_accounting = true, .engine_headers_checked = gc_bench_modes.engine_headers_checked, .for_tests = true });
     // As the runner's: the full C sanitizer, and its runtime bundled for the
     // C libraries a release root links when they are built with the full
     // sanitizer (the shared graph's: -Doptimize's mode; see addWptRunner).
@@ -8539,8 +8540,14 @@ fn sanitizedBuild(name: []const u8, target: std.Build.ResolvedTarget, modes: run
         .target = target,
         .optimize = modes.root,
         .sanitize_c = modes.sanitize_c,
-        .request = .{ .engine_headers_checked = modes.engine_headers_checked },
+        .request = engineRequest(modes),
     };
+}
+
+/// What a build of Crane asks of the engine it links: what its modes say of the
+/// engine adapter's C++.
+fn engineRequest(modes: runner_build_mode.RunnerModes) engine_build.LinkRequest {
+    return .{ .engine_headers_checked = modes.engine_headers_checked, .for_tests = modes.engine_for_tests };
 }
 
 /// Fails the configuration unless each of `builds` is what its modes say
@@ -8799,7 +8806,9 @@ fn addWptRunner(b: *std.Build, which: runner_build_mode.RunnerBuild, config: run
     });
     // The bug-finding run's handle gate reads the counts of live handles
     // (tests/wpt_runner/handle_gate.zig); the production run has none, as the console.
-    ctx.engine.link(b, exe.root_module, .{ .engine_headers_checked = config.modes.engine_headers_checked, .live_handle_counts = which == .bug_finding });
+    var request = engineRequest(config.modes);
+    request.live_handle_counts = which == .bug_finding;
+    ctx.engine.link(b, exe.root_module, request);
     // The sanitizer of the engine adapter's C++ (build_mode.zig, RunnerModes.sanitize_c):
     // the production run's is its release mode's own (.trap), as the
     // console's; the bug-finding run's is `.full`, so a failed check names

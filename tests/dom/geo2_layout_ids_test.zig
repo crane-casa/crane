@@ -6,7 +6,8 @@
 //! the Instance's address, which a freed and reissued slot reuses.
 //!
 //! RED before dom.layout_source (main c850e01ad): there is no
-//! `dom.layout_source`; image_sources.layoutNode answers the address.
+//! `dom.layout_source`; image_sources.layoutNode, gone since, answered the
+//! address.
 const std = @import("std");
 const testing = std.testing;
 const dom = @import("dom");
@@ -44,8 +45,6 @@ test "an id resolves to its node, its pseudo-elements' ids to the node and their
     // The document is a node too; none is no node.
     try testing.expectEqual(doc, (layout_source.resolve(doc, layout_source.nodeId(doc)) orelse return error.Unresolved).node);
     try testing.expectEqual(@as(@TypeOf(layout_source.resolve(doc, .none)), null), layout_source.resolve(doc, .none));
-    // image_sources' geometry reads pass the same id.
-    try testing.expectEqual(id.id, dom.image_sources.layoutNode(div).id);
 }
 
 test "an id kept past its node's end resolves to nothing, even once the slot holds another node" {
@@ -101,7 +100,7 @@ test "a source made before its Browser has a heap resolves the ids of the nodes 
     try testing.expectEqual(layout_source.LayoutNodeKind.document, reads.kind(reads.context, layout_source.nodeId(doc)));
 }
 
-test "an id that names no slot of the heap's objects range - an Instance's address, the old scheme - resolves to nothing, without reading it" {
+test "an id that names no place in the heap's range of nodes - an Instance's address, the old scheme - resolves to nothing, without reading it" {
     var nodes: real_nodes.Nodes = undefined;
     try nodes.open(testing.allocator);
     defer nodes.close();
@@ -109,4 +108,44 @@ test "an id that names no slot of the heap's objects range - an Instance's addre
     const div = try nodes.element(doc, "div");
     try testing.expect(layout_source.resolve(doc, .{ .id = @intFromPtr(div) }) == null);
     try testing.expect(layout_source.resolve(doc, .{ .id = 0xffff_ffff_ffff_ffff }) == null);
+}
+
+test "the id of the last block of the largest heap names that node and no other" {
+    const Heap = runtime.BrowserScope.Heap;
+    if (Heap.profile == .pointer32) return error.SkipZigTest;
+    var nodes: real_nodes.Nodes = undefined;
+    try nodes.open(testing.allocator);
+    defer nodes.close();
+    const doc = try nodes.document();
+    const div = try nodes.element(doc, "div");
+    // The last place a node's block can start: the smallest block, ending where the guard at the
+    // cage's top begins. Nobody fills 16 GiB of nodes to have it, so the div's own head is written
+    // there, its generation with it: two nodes that differ in their place alone.
+    const heap = nodes.scope.heap.?;
+    const guard: usize = @intCast(Heap.layout.cage_top_guard.offset);
+    const span = @max(runtime.heap.span_bytes, std.heap.pageSize());
+    try heap.commit(guard - span, span);
+    defer heap.retire(guard - span, span) catch {};
+    const head = runtime.heap.node_head_bytes;
+    const last: *runtime.Instance = @ptrFromInt(heap.at(guard - head - runtime.heap.classes.natural_alignment));
+    const written: *[head]u8 = @ptrCast(last);
+    @memcpy(written, @as(*const [head]u8, @ptrCast(div)));
+    for ([_]layout_source.Pseudo{ .none, .before, .after, .marker }) |pseudo| {
+        const id = layout_source.idOf(last, pseudo);
+        const found = layout_source.resolve(doc, id) orelse return error.Unresolved;
+        try testing.expectEqual(last, found.node);
+        try testing.expectEqual(pseudo, found.pseudo);
+        const other = layout_source.idOf(div, pseudo);
+        try testing.expect(other.id != id.id);
+        try testing.expectEqual(div, (layout_source.resolve(doc, other) orelse return error.Unresolved).node);
+        // Its place is all of the difference, and none of it is lost: the two are as far apart as the blocks.
+        try testing.expectEqual(@as(u64, @intFromPtr(last) - @intFromPtr(div)), ((id.id >> 32) - (other.id >> 32)) * runtime.heap.classes.natural_alignment);
+    }
+    // One step past the last block of the cage there is no node, and nothing is read there.
+    const past = layout_source.idOf(last, .none).id + (@as(u64, Heap.layout.cage_top_guard.bytes / runtime.heap.classes.natural_alignment + 3) << 32);
+    try testing.expect(layout_source.resolve(doc, .{ .id = past }) == null);
+    // The block is another occupant's, or nobody's: the id names nothing.
+    const id = layout_source.idOf(last, .none);
+    @memset(written, 0);
+    try testing.expect(layout_source.resolve(doc, id) == null);
 }

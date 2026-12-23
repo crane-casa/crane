@@ -293,6 +293,27 @@ pub const CallbackFunction = struct {
     /// not look at what the function returns, so the engine may keep nothing
     /// of it and answer undefined.
     return_unread: bool = false,
+    /// For one call of a callback whose return type is `any`: the caller looks
+    /// at what the function returns only to see whether it is exactly true or
+    /// exactly false - an event handler's is (HTML "the event handler
+    /// processing algorithm" step 5) - so the engine may keep nothing of any
+    /// other value and answer undefined for it. The look is at the value's
+    /// identity: it converts nothing and runs no script. A callback of any
+    /// other return type - onbeforeunload's returns text - is converted to it
+    /// whatever this says.
+    return_boolean: bool = false,
+    /// For one call, with `realm`: CallbackInterface.script_function - the
+    /// function is a script's own, made in `realm`. Not a hint. An engine that
+    /// makes nothing of it calls the function as it calls any.
+    script_function: bool = false,
+    /// For one call: CallbackInterface.this_rooted - the caller keeps the
+    /// wrapper of a platform object `this`, which an observer's callback is
+    /// handed as its last argument too. An engine that makes nothing of it
+    /// keeps the wrapper itself, as for any.
+    this_rooted: bool = false,
+    /// `this_rooted`, for every platform object among the call's arguments
+    /// (CallbackInterface.arguments_rooted).
+    arguments_rooted: bool = false,
 
     pub fn release(self: CallbackFunction) void {
         self.function.release();
@@ -3605,15 +3626,19 @@ pub inline fn isArrayExoticObject(realm: Context, value: JSValue) bool {
 ///   platform object proxies) is a platform object, `other`,
 /// - `promise`: IsPromise ([[PromiseState]]),
 /// - `typed_array`: [[TypedArrayName]],
-/// - `array_buffer`: [[ArrayBufferData]], a SharedArrayBuffer's too.
-/// `other` for an object with none of them (a platform object, a function,
-/// an ordinary object) and for a value that is no object. Never runs script.
+/// - `array_buffer`: [[ArrayBufferData]], a SharedArrayBuffer's too,
+/// - `platform_object`: a platform object the engine alone keeps, with no
+///   instance for `convertToPlatformObject` to answer (an element's computed
+///   style, codegen's held_results.zig).
+/// `other` for an object with none of them (any other platform object, a
+/// function, an ordinary object) and for a value that is no object. Never
+/// runs script.
 pub inline fn objectKind(realm: Context, value: JSValue) ObjectKind {
     return impl.objectKind(realm, value);
 }
 
 /// `objectKind`'s answer, in BiDi's condition order.
-pub const ObjectKind = enum(u8) { other, array, reg_exp, date, map, set, weak_map, weak_set, generator, @"error", proxy, promise, typed_array, array_buffer };
+pub const ObjectKind = enum(u8) { other, array, reg_exp, date, map, set, weak_map, weak_set, generator, @"error", proxy, promise, typed_array, array_buffer, platform_object };
 
 /// A new Array of `realm` holding a Map's [[MapData]] as key, value, key,
 /// value, ... or a Set's [[SetData]] values, in insertion order, deleted
@@ -4972,6 +4997,15 @@ pub const TracedSlot = struct {
     /// that holds undefined holds nothing.
     field: ?u8 = null,
 
+    /// `traceChildFromWrappers` alone: the walk of the owner's tree names the
+    /// child to the collector itself (`traceWrapperOf`), wherever it visits the
+    /// owner. So an engine with such a walk draws no edge from the wrapper the
+    /// owner has in its relevant realm: it makes the child's wrapper, and notes
+    /// that the pair is tied, for the binding's next read of a [SameObject]
+    /// attribute. A wrapper with no edge is one the collector may drop in a
+    /// young collection.
+    by_walk: bool = false,
+
     /// Why this slot's edge keeps a NODE. An object that keeps a node for
     /// script holds it by a counted hold its `traceHeldNodes` names to the
     /// collector (dom.node_holds): an edge to it writes a private property at
@@ -5014,7 +5048,7 @@ pub const TracedSlot = struct {
 
 // What a slot says of a node costs the shipped build nothing.
 comptime {
-    const Shipped = struct { name: []const u8, same_object: bool, field: ?u8 };
+    const Shipped = struct { name: []const u8, same_object: bool, field: ?u8, by_walk: bool };
     if (@import("builtin").mode != .debug and @sizeOf(TracedSlot) != @sizeOf(Shipped)) @compileError("a TracedSlot says why its edge keeps a node in Debug alone");
 }
 
@@ -5159,7 +5193,7 @@ pub const TracedFrom = enum {
 /// `error.OutOfMemory` when the child's wrapper could not be recorded,
 /// before any edge is drawn - then NOTHING changed. Must not run while the
 /// collector does. JavaScriptCore and QuickJS: `.none` (no edges, no
-/// worlds).
+/// worlds). With `slot.by_walk` nothing is drawn from the relevant realm's.
 pub inline fn traceChildFromWrappers(owner: *Instance, child: *Instance, slot: TracedSlot) Error!TracedFrom {
     slot.expectAdmits(owner, child);
     return impl.traceChildFromWrappers(owner, child, slot);

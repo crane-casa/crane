@@ -2794,6 +2794,57 @@ inline fn existingNodeWrapper(instance: *runtime.Instance) ?*v8.Value {
     return @ptrCast(node_wrappers.wrapperOfInstance(instance) orelse return null);
 }
 
+// A held object's members (held_objects.zig): the member's own steps, by the
+// descriptor its interface's `held` view has for it, with `of` - the platform
+// object that `this` is of - in the receiver's place. The brand check is made
+// (held_objects.receiver), so what is left is what a lean member runs: the DOM
+// algorithm's bracket, the steps, the result or the exception.
+
+pub fn heldGetter(info: *const v8.FunctionCallbackInfo, self: *const Getter, of: *runtime.Instance) void {
+    const isolate = info.getIsolate();
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    var error_realm: ErrorRealm = .{ .info = info, .isolate = isolate };
+    defer error_realm.release();
+    self.read.?(info, of, null, &error_realm);
+}
+
+pub fn heldOperation(info: *const v8.FunctionCallbackInfo, self: *const Operation, of: *runtime.Instance) void {
+    const isolate = info.getIsolate();
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    if (!self.ce_reactions) return receivedOperation(info, self, isolate, of);
+    // A [CEReactions] member is dispatched in a binding catch scope.
+    var scope: CatchScope = undefined;
+    scope.begin(isolate);
+    defer scope.end();
+    receivedOperation(info, self, isolate, of);
+}
+
+/// The value is converted before the setter's steps run, whatever they do
+/// (WebIDL attribute setter steps 4.6 and 4.7).
+pub fn heldSetter(info: *const v8.FunctionCallbackInfo, self: *const Setter, of: *runtime.Instance) void {
+    const isolate = info.getIsolate();
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    if (!self.ce_reactions) return heldSetterBody(info, self, isolate, of);
+    var scope: CatchScope = undefined;
+    scope.begin(isolate);
+    defer scope.end();
+    heldSetterBody(info, self, isolate, of);
+}
+
+fn heldSetterBody(info: *const v8.FunctionCallbackInfo, self: *const Setter, isolate: *v8.Isolate, of: *runtime.Instance) void {
+    var frame = CallFrame.init(info, self.value_retains_context);
+    defer frame.release();
+    var value: SetterValue = .{ .info = info, .isolate = isolate, .null_to_empty = self.null_to_empty };
+    var value_handed_over = false;
+    defer if (value.handle) |made| {
+        if (self.value_is_copied or !value_handed_over) v8.v8_Value_Dispose(made);
+    };
+    self.write(info, of, &frame, &value, &value_handed_over);
+}
+
 /// The call's return value is `instance`, a node a direct member answered with that has no wrapper yet
 /// (direct_members.zig): the last step of the generic callback, in its bracket and by its conversion - the wrapper made
 /// in the node's relevant realm, whoever's function was called. The member's own reads are over, and nothing after this
@@ -2870,6 +2921,12 @@ pub fn leanOperation(info: *const v8.FunctionCallbackInfo, self: *const Operatio
     const instance = leanNodeReceiver(info, isolate, self.implements) orelse return operation(info, self);
     const algorithm = dom_algorithm.enter(isolate);
     defer dom_algorithm.leaveToScript(algorithm);
+    receivedOperation(info, self, isolate, instance);
+}
+
+/// An operation's steps for a receiver that passed the brand check, in the DOM
+/// algorithm's bracket.
+inline fn receivedOperation(info: *const v8.FunctionCallbackInfo, self: *const Operation, isolate: *v8.Isolate, instance: *runtime.Instance) void {
     var frame: CallFrame = .{ .info = info, .isolate = isolate, .retain_current = self.params_retain_context };
     defer frame.release();
     const allocator = @import("isolate_allocator.zig").getOrInitAgentAllocator(isolate) catch {

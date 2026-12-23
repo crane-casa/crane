@@ -18,7 +18,7 @@
 //! and WebKit keep the related target on MouseEvent and FocusEvent alone;
 //! the phase is one byte beside the seven flags; and a CustomEvent kept a
 //! block of its own for a flag nothing read (its detail is in its State now). What remains in every Event's
-//! 88 bytes: DOM's flags, phase, target and relatedTarget, the touch target
+//! 80 bytes: DOM's flags, phase, target and relatedTarget, the touch target
 //! list and path pointers, the related keep's pointer, and what keeps the
 //! target safe to read after dispatch - its slab generation, the traced
 //! edge's record and the counted hold.
@@ -36,15 +36,16 @@ test "an Event's state holds a pointer to its path, never the path's items" {
     try std.testing.expectEqual(@as(usize, 8), @sizeOf(dom.event_dispatch.TouchTargetList));
 }
 
-test "an Event's state is 112 bytes: 88 and its inline type" {
+test "an Event's state is 104 bytes: 80 and its inline type" {
     if (@sizeOf(usize) != 8) return error.SkipZigTest;
     // 1,024 bytes before lane ev1; 176 with the path at dispatch; 160
     // without the allocator copy; 112 with the relatedTarget's keep in a
     // block of its own; 96 with the currentTarget in the dispatch; 88 with
     // the phase in one byte; 112 with a short type's bytes in it (node650:
     // the state is in the event's State block, and a type of up to 23 bytes
-    // that is not a listed type takes no block of its own).
-    try std.testing.expectEqual(@as(usize, 112), @sizeOf(EventState));
+    // that is not a listed type takes no block of its own); 104 with the
+    // target's hold in two words.
+    try std.testing.expectEqual(@as(usize, 104), @sizeOf(EventState));
     try std.testing.expectEqual(@as(usize, 23), @sizeOf(@FieldType(EventState, "type_storage")));
     try std.testing.expect(!@hasField(EventState, "allocator"));
     try std.testing.expect(!@hasField(EventState, "current_target"));
@@ -53,11 +54,11 @@ test "an Event's state is 112 bytes: 88 and its inline type" {
     try std.testing.expect(@FieldType(EventState, "phase") == u8);
     // The safety fields are the same types they were, wherever they are:
     // the kept instance (pointer, slab generation, realm) and the counted
-    // hold (pointer, slab generation, NodeBase), and the generations are
-    // the slab's full width.
+    // hold (pointer, slab generation), and the generations are the slab's
+    // full width.
     try std.testing.expect(@FieldType(dom.event_dispatch.RelatedKeep, "kept") == dom.custom_elements.KeptInstance);
     try std.testing.expect(@FieldType(dom.event_dispatch.RelatedKeep, "hold") == dom.node_holds.RefHold);
-    try std.testing.expectEqual(@as(usize, 48), @sizeOf(dom.event_dispatch.RelatedKeep));
+    try std.testing.expectEqual(@as(usize, 40), @sizeOf(dom.event_dispatch.RelatedKeep));
     try std.testing.expect(@FieldType(EventState, "target_hold") == dom.node_holds.RefHold);
     try std.testing.expect(@FieldType(EventState, "target_generation") == u64);
     try std.testing.expect(@FieldType(dom.event_dispatch.DispatchPath, "current_target_generation") == u64);
@@ -68,8 +69,8 @@ test "an Event is one State block with its dispatch state in it, and a CustomEve
     // The generated State: the type (24), six booleans, the time stamp, and
     // since node650 the dispatch state itself (runtime.OwnState) and the
     // chain's live bits, where it held a pointer to a block of the state's
-    // own: 40 + 112 + the live byte, aligned.
-    try std.testing.expectEqual(@as(usize, 160), @sizeOf(interfaces.Event.State));
+    // own: 40 + 104 + the live byte, aligned.
+    try std.testing.expectEqual(@as(usize, 152), @sizeOf(interfaces.Event.State));
     try std.testing.expect(interfaces.Event.State.internal_kind == .embedded);
     // An Event and its detail: a value of two words since node650
     // (engine.TracedValueHold), as each browser's event has one field for it.

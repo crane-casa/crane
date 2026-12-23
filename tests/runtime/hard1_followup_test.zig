@@ -5,8 +5,9 @@
 //!   report-B M5, lane hardfix2).
 //! - Item 6 (§5.1, §7 A.1): Per-class stats (`classStats`) and exact
 //!   `free_bytes_in_active_spans` accounting.
-//! - Item 7 (§4.4): N11/H3 preparation — `node_stamp_skip_bytes` fill/verify and
-//!   `nodeSpans` / `forEachLiveNode` iteration.
+//! - Item 7 (§4.4): `nodeSpans` / `forEachLiveNode` iteration. (Its other half,
+//!   what a node's block keeps of its stamp when it is filled and verified, is
+//!   real since a node is one block: parse2_one_block_test.zig, C4.)
 
 const std = @import("std");
 const testing = std.testing;
@@ -253,50 +254,16 @@ test "item 6: free_bytes_in_active_spans and classStats track exact active-span 
     eng.classStats(.node, NodeCol{ .q = &q_seen, .slack = &node_slack }, NodeCol.visit);
     try testing.expectEqual(@as(usize, 1), q_seen);
     try testing.expectEqual(eng.stats().node.free_bytes_in_active_spans, node_slack);
-    try testing.expectEqual(((heap.span_bytes / 112) - 2) * 112, node_slack);
+    // A node's block has its Instance before the State.
+    const node_block = heap.node_head_bytes + 112;
+    try testing.expectEqual(((heap.span_bytes / node_block) - 2) * node_block, node_slack);
     eng.free(n2, 112, 8);
     eng.endTask();
 }
 
 // ============================================================================
-// Item 7 (§4.4): N11/H3 preparation — stamp skip & nodeSpans / forEachLiveNode
+// Item 7 (§4.4): nodeSpans / forEachLiveNode
 // ============================================================================
-
-test "item 7: node_stamp_skip_bytes defaults to 0 and fillFreedBytes/verifyAndZeroBlock preserve leading stamp" {
-    if (Heap.profile != .full) return error.SkipZigTest;
-
-    // Pinned default until N11 moves the Instance header/stamp into the node block.
-    try testing.expectEqual(@as(usize, 0), heap.node_stamp_skip_bytes);
-
-    var scope = BrowserScope.init(testing.allocator);
-    defer scope.deinit();
-    const eng = try scope.heapEngine();
-    eng.configureForTest(.debug_default);
-    eng.checks = .report;
-
-    // Simulate a 64-byte node block with an 8-byte stamp at offset 0.
-    var block: [64]u8 align(8) = @splat(0x42);
-    const stamp: u64 = 0xDEAD_BEEF_CAFE_BABE;
-    std.mem.writeInt(u64, block[0..8], stamp, .little);
-
-    // Fill on free with skip = 8: stamp stays intact, payload [8..64] poisoned.
-    heap.fillFreedBytes(&block, block.len, 8, heap.poison_byte);
-    try testing.expectEqual(stamp, std.mem.readInt(u64, block[0..8], .little));
-    for (block[8..]) |b| try testing.expectEqual(heap.poison_byte, b);
-
-    // Verify + zero on reissue with skip = 8: stamp stays intact, payload zeroed, no violation.
-    eng.verifyAndZeroBlock(&block, block.len, 8, false);
-    try testing.expectEqual(@as(?heap.Violation, null), eng.takeViolation());
-    try testing.expectEqual(stamp, std.mem.readInt(u64, block[0..8], .little));
-    for (block[8..]) |b| try testing.expectEqual(@as(u8, 0), b);
-
-    // Write-after-free in payload [8..64] is caught even with skip = 8.
-    heap.fillFreedBytes(&block, block.len, 8, heap.poison_byte);
-    block[24] = 0x99;
-    eng.verifyAndZeroBlock(&block, block.len, 8, false);
-    try testing.expectEqual(@as(?heap.Violation, .write_after_free), eng.takeViolation());
-    try testing.expectEqual(stamp, std.mem.readInt(u64, block[0..8], .little));
-}
 
 test "item 7: nodeSpans and forEachLiveNode walk all live node blocks and skip freed/quarantined slots" {
     if (Heap.profile != .full) return error.SkipZigTest;
@@ -343,18 +310,19 @@ test "item 7: nodeSpans and forEachLiveNode walk all live node blocks and skip f
         oth1: [*]u8,
 
         fn visit(self: *@This(), n: heap.LiveNode) void {
-            if (n.ptr == self.el1) {
+            const state = n.ptr + heap.node_head_bytes;
+            if (state == self.el1) {
                 self.saw_el1 = true;
-                std.debug.assert(n.kind == .element and n.block_bytes == 112);
-            } else if (n.ptr == self.cd1) {
+                std.debug.assert(n.kind == .element and n.block_bytes == 144);
+            } else if (state == self.cd1) {
                 self.saw_cd1 = true;
-                std.debug.assert(n.kind == .character_data and n.block_bytes == 96);
-            } else if (n.ptr == self.large1) {
+                std.debug.assert(n.kind == .character_data and n.block_bytes == 128);
+            } else if (state == self.large1) {
                 self.saw_large1 = true;
                 std.debug.assert(n.kind == null and n.block_bytes == heap.span_bytes * 2);
-            } else if (n.ptr == self.el2) {
+            } else if (state == self.el2) {
                 self.saw_el2 = true;
-            } else if (n.ptr == self.oth1) {
+            } else if (state == self.oth1) {
                 self.saw_oth1 = true;
             }
         }

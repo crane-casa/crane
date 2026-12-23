@@ -1,0 +1,31 @@
+//! What one change of the tree asks and runs beside the change itself, counted for a test: the pages where a change is slow
+//! are the ones where it asks the same thing twice, or asks each of many things that have nothing to do with it (lane ins653,
+//! GitHub #653). It exists in test builds only: no other build has the variable or an add.
+
+const builtin = @import("builtin");
+const hook = @import("hook.zig");
+
+pub const Counts = struct {
+    /// Looks at the elements above a text, for one whose style or value reads it (style/invalidation.zig textReaders).
+    text_readers: u64 = 0,
+    /// Live ranges whose boundary points a direct writer's question read (mutation.zig RangesOf).
+    ranges: u64 = 0,
+    /// Runs of a parent's children changed steps by a direct writer, or for a Text that stays and has new data (mutation.zig).
+    children_steps: u64 = 0,
+};
+
+const test_build = if (builtin.is_test) struct {
+    // process-wide: a test build's pointer to the counts its test owns, null but while that test's override lives (hook.zig restores it); no other build has it
+    var owned: hook.Hook(?*Counts) = .init(null);
+} else struct {};
+
+/// Count into `counts` until the override is restored.
+pub fn overrideForTest(counts: *Counts) @TypeOf(test_build.owned).Override {
+    return test_build.owned.overrideForTest(counts);
+}
+
+/// One more of `what`, where a test counts.
+pub inline fn add(comptime what: @TypeOf(.enum_literal)) void {
+    if (comptime !builtin.is_test) return;
+    if (test_build.owned.get()) |counts| @field(counts, @tagName(what)) += 1;
+}

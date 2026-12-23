@@ -1,7 +1,7 @@
 //! HTML 4.13.6 queue contracts, without starting an engine or changing globals.
 const std = @import("std");
 const testing = std.testing;
-const Reactions = @import("html_core").custom_element_reactions.Reactions;
+const reactions = @import("html_core").custom_element_reactions;
 
 const Payload = struct {
     value: u32,
@@ -11,12 +11,29 @@ const Payload = struct {
         self.dropped.* += 1;
     }
 };
-const State = Reactions(u32, Payload);
+/// What the queues need of an element: its own reaction queue.
+const Element = struct { reactions: reactions.Queue(Payload) = .{} };
+const State = reactions.Reactions(*Element, Payload);
+
+/// A test's elements; the blocks of their queues are its own to free.
+const Elements = struct {
+    all: [8]Element = @splat(.{}),
+    allocator: std.mem.Allocator = testing.allocator,
+
+    fn at(self: *Elements, index: usize) *Element {
+        return &self.all[index];
+    }
+
+    fn deinit(self: *Elements) void {
+        for (&self.all) |*element| element.reactions.deinit(self.allocator);
+    }
+};
 
 const Log = struct {
     values: [64]u32 = undefined,
     len: usize = 0,
     state: *State,
+    elements: *Elements,
     dropped: *usize,
     nest_on: ?u32 = null,
     backup_on: ?u32 = null,
@@ -25,27 +42,27 @@ const Log = struct {
     enqueue_on: ?u32 = null,
     enqueue_scheduled: ?bool = null,
 
-    fn record(self: *Log, _: u32, payload: *Payload) void {
+    fn record(self: *Log, _: *Element, payload: *Payload) void {
         self.values[self.len] = payload.value;
         self.len += 1;
         if (self.nest_on == payload.value) {
             self.nest_on = null;
             self.state.begin();
-            _ = self.state.enqueue(2, .{ .value = 20, .dropped = self.dropped }) catch unreachable;
+            _ = self.state.enqueue(self.elements.at(2), .{ .value = 20, .dropped = self.dropped }) catch unreachable;
             // The same element's older reaction precedes the new one even
             // though the element occurs in another element queue.
-            _ = self.state.enqueue(1, .{ .value = 30, .dropped = self.dropped }) catch unreachable;
+            _ = self.state.enqueue(self.elements.at(1), .{ .value = 30, .dropped = self.dropped }) catch unreachable;
             self.state.end(self, record);
             self.values[self.len] = 40;
             self.len += 1;
         }
         if (self.enqueue_on == payload.value) {
             self.enqueue_on = null;
-            self.enqueue_scheduled = self.state.enqueue(3, .{ .value = 60, .dropped = self.dropped }) catch unreachable;
+            self.enqueue_scheduled = self.state.enqueue(self.elements.at(3), .{ .value = 60, .dropped = self.dropped }) catch unreachable;
         }
         if (self.backup_on == payload.value) {
             self.backup_on = null;
-            const scheduled = self.state.enqueue(2, .{ .value = 50, .dropped = self.dropped }) catch unreachable;
+            const scheduled = self.state.enqueue(self.elements.at(2), .{ .value = 50, .dropped = self.dropped }) catch unreachable;
             std.debug.assert(!scheduled);
         }
     }
@@ -53,10 +70,12 @@ const Log = struct {
 
 test "CE queues: empty brackets need no allocation even at deep nesting" {
     var failing = testing.FailingAllocator.init(testing.allocator, .{ .fail_index = 0 });
+    var elements: Elements = .{};
+    defer elements.deinit();
     var state = State.init(failing.allocator());
     defer state.deinit();
     var dropped: usize = 0;
-    var log = Log{ .state = &state, .dropped = &dropped };
+    var log = Log{ .state = &state, .elements = &elements, .dropped = &dropped };
     for (0..128) |_| state.begin();
     for (0..128) |_| state.end(&log, Log.record);
     try testing.expectEqual(@as(usize, 0), log.len);
@@ -65,14 +84,16 @@ test "CE queues: empty brackets need no allocation even at deep nesting" {
 }
 
 test "CE queues: inner bracket drains before outer and each payload drops once" {
+    var elements: Elements = .{};
+    defer elements.deinit();
     var state = State.init(testing.allocator);
     defer state.deinit();
     var dropped: usize = 0;
-    var log = Log{ .state = &state, .dropped = &dropped };
+    var log = Log{ .state = &state, .elements = &elements, .dropped = &dropped };
     state.begin();
-    try testing.expect(!try state.enqueue(1, .{ .value = 1, .dropped = &dropped }));
+    try testing.expect(!try state.enqueue(elements.at(1), .{ .value = 1, .dropped = &dropped }));
     state.begin();
-    try testing.expect(!try state.enqueue(2, .{ .value = 2, .dropped = &dropped }));
+    try testing.expect(!try state.enqueue(elements.at(2), .{ .value = 2, .dropped = &dropped }));
     state.end(&log, Log.record);
     try testing.expectEqualSlices(u32, &.{2}, log.values[0..log.len]);
     state.end(&log, Log.record);
@@ -81,13 +102,15 @@ test "CE queues: inner bracket drains before outer and each payload drops once" 
 }
 
 test "CE queues: per-element FIFO survives nested invocation of the same element" {
+    var elements: Elements = .{};
+    defer elements.deinit();
     var state = State.init(testing.allocator);
     defer state.deinit();
     var dropped: usize = 0;
-    var log = Log{ .state = &state, .dropped = &dropped, .nest_on = 1 };
+    var log = Log{ .state = &state, .elements = &elements, .dropped = &dropped, .nest_on = 1 };
     state.begin();
-    _ = try state.enqueue(1, .{ .value = 1, .dropped = &dropped });
-    _ = try state.enqueue(1, .{ .value = 10, .dropped = &dropped });
+    _ = try state.enqueue(elements.at(1), .{ .value = 1, .dropped = &dropped });
+    _ = try state.enqueue(elements.at(1), .{ .value = 10, .dropped = &dropped });
     state.end(&log, Log.record);
     try testing.expectEqualSlices(u32, &.{ 1, 20, 10, 30, 40 }, log.values[0..log.len]);
     try testing.expectEqual(@as(usize, 4), dropped);
@@ -99,30 +122,34 @@ test "CE queues: a reaction enqueued while the outermost queue is invoked joins 
     // invoke the element queue while it is still the current one and pop it
     // after: an upgrade's connectedCallback enqueued during the invocation
     // runs before the scope returns and leaves nothing on the backup queue.
+    var elements: Elements = .{};
+    defer elements.deinit();
     var state = State.init(testing.allocator);
     defer state.deinit();
     var dropped: usize = 0;
-    var log = Log{ .state = &state, .dropped = &dropped, .enqueue_on = 1 };
+    var log = Log{ .state = &state, .elements = &elements, .dropped = &dropped, .enqueue_on = 1 };
     state.begin();
-    try testing.expect(!try state.enqueue(1, .{ .value = 1, .dropped = &dropped }));
+    try testing.expect(!try state.enqueue(elements.at(1), .{ .value = 1, .dropped = &dropped }));
     state.end(&log, Log.record);
     try testing.expectEqualSlices(u32, &.{ 1, 60 }, log.values[0..log.len]);
     try testing.expectEqual(@as(?bool, false), log.enqueue_scheduled);
     try testing.expect(!state.processing_backup);
     try testing.expectEqual(@as(usize, 2), dropped);
     // A later scope-less reaction starts a backup queue of its own.
-    try testing.expect(try state.enqueue(2, .{ .value = 2, .dropped = &dropped }));
+    try testing.expect(try state.enqueue(elements.at(2), .{ .value = 2, .dropped = &dropped }));
     state.invokeBackup(&log, Log.record);
     try testing.expectEqualSlices(u32, &.{ 1, 60, 2 }, log.values[0..log.len]);
 }
 
 test "CE queues: backup schedules once and waits for explicit microtask invocation" {
+    var elements: Elements = .{};
+    defer elements.deinit();
     var state = State.init(testing.allocator);
     defer state.deinit();
     var dropped: usize = 0;
-    var log = Log{ .state = &state, .dropped = &dropped, .backup_on = 1 };
-    try testing.expect(try state.enqueue(1, .{ .value = 1, .dropped = &dropped }));
-    try testing.expect(!try state.enqueue(1, .{ .value = 2, .dropped = &dropped }));
+    var log = Log{ .state = &state, .elements = &elements, .dropped = &dropped, .backup_on = 1 };
+    try testing.expect(try state.enqueue(elements.at(1), .{ .value = 1, .dropped = &dropped }));
+    try testing.expect(!try state.enqueue(elements.at(1), .{ .value = 2, .dropped = &dropped }));
     try testing.expect(state.processing_backup);
     try testing.expectEqual(@as(usize, 0), log.len);
     try testing.expectEqual(@as(usize, 0), dropped);
@@ -130,22 +157,24 @@ test "CE queues: backup schedules once and waits for explicit microtask invocati
     try testing.expectEqualSlices(u32, &.{ 1, 2, 50 }, log.values[0..log.len]);
     try testing.expect(!state.processing_backup);
     try testing.expectEqual(@as(usize, 3), dropped);
-    try testing.expect(try state.enqueue(2, .{ .value = 3, .dropped = &dropped }));
+    try testing.expect(try state.enqueue(elements.at(2), .{ .value = 3, .dropped = &dropped }));
     state.invokeBackup(&log, Log.record);
     try testing.expectEqual(@as(usize, 4), dropped);
 }
 
 test "CE queues: clearing one element releases its pending data without running it" {
+    var elements: Elements = .{};
+    defer elements.deinit();
     var state = State.init(testing.allocator);
     defer state.deinit();
     var dropped: usize = 0;
-    var log = Log{ .state = &state, .dropped = &dropped };
+    var log = Log{ .state = &state, .elements = &elements, .dropped = &dropped };
     state.begin();
-    _ = try state.enqueue(1, .{ .value = 1, .dropped = &dropped });
-    _ = try state.enqueue(2, .{ .value = 2, .dropped = &dropped });
-    _ = try state.enqueue(1, .{ .value = 3, .dropped = &dropped });
-    state.clearElement(1);
-    state.clearElement(1);
+    _ = try state.enqueue(elements.at(1), .{ .value = 1, .dropped = &dropped });
+    _ = try state.enqueue(elements.at(2), .{ .value = 2, .dropped = &dropped });
+    _ = try state.enqueue(elements.at(1), .{ .value = 3, .dropped = &dropped });
+    elements.at(1).reactions.clear();
+    elements.at(1).reactions.clear();
     try testing.expectEqual(@as(usize, 2), dropped);
     state.end(&log, Log.record);
     try testing.expectEqualSlices(u32, &.{2}, log.values[0..log.len]);
@@ -153,14 +182,17 @@ test "CE queues: clearing one element releases its pending data without running 
 }
 
 test "CE queues: teardown of one agent leaves the other agent's queues intact" {
+    var elements: Elements = .{};
+    defer elements.deinit();
     var first = State.init(testing.allocator);
     var second = State.init(testing.allocator);
     defer second.deinit();
     var first_dropped: usize = 0;
     var second_dropped: usize = 0;
-    var log = Log{ .state = &second, .dropped = &second_dropped };
-    _ = try first.enqueue(1, .{ .value = 1, .dropped = &first_dropped });
-    _ = try second.enqueue(1, .{ .value = 2, .dropped = &second_dropped });
+    var log = Log{ .state = &second, .elements = &elements, .dropped = &second_dropped };
+    // An element is one agent's.
+    _ = try first.enqueue(elements.at(1), .{ .value = 1, .dropped = &first_dropped });
+    _ = try second.enqueue(elements.at(2), .{ .value = 2, .dropped = &second_dropped });
     first.deinit();
     try testing.expectEqual(@as(usize, 1), first_dropped);
     try testing.expectEqual(@as(usize, 0), second_dropped);
@@ -171,18 +203,22 @@ test "CE queues: teardown of one agent leaves the other agent's queues intact" {
 }
 
 test "CE queues: teardown drops reactions in every unpopped frame and backup" {
+    var elements: Elements = .{};
+    defer elements.deinit();
     var state = State.init(testing.allocator);
     var dropped: usize = 0;
-    _ = try state.enqueue(1, .{ .value = 1, .dropped = &dropped });
+    _ = try state.enqueue(elements.at(1), .{ .value = 1, .dropped = &dropped });
     state.begin();
-    _ = try state.enqueue(2, .{ .value = 2, .dropped = &dropped });
+    _ = try state.enqueue(elements.at(2), .{ .value = 2, .dropped = &dropped });
     state.begin();
-    _ = try state.enqueue(3, .{ .value = 3, .dropped = &dropped });
+    _ = try state.enqueue(elements.at(3), .{ .value = 3, .dropped = &dropped });
     state.deinit();
     try testing.expectEqual(@as(usize, 3), dropped);
 }
 
 fn exerciseAllocationFailure(allocator: std.mem.Allocator) !void {
+    var elements: Elements = .{ .allocator = allocator };
+    defer elements.deinit();
     var state = State.init(allocator);
     var dropped: usize = 0;
     var accepted: usize = 0;
@@ -192,11 +228,92 @@ fn exerciseAllocationFailure(allocator: std.mem.Allocator) !void {
     }
     state.begin();
     for (0..24) |index| {
-        _ = try state.enqueue(@intCast(index % 8), .{ .value = @intCast(index), .dropped = &dropped });
+        _ = try state.enqueue(elements.at(index % 8), .{ .value = @intCast(index), .dropped = &dropped });
         accepted += 1;
     }
 }
 
 test "CE queues: failed enqueue retains caller ownership at every allocation site" {
     try testing.checkAllAllocationFailures(testing.allocator, exerciseAllocationFailure, .{});
+}
+
+test "CE queues: one element's reactions come in order, past the one its queue keeps by itself, and leave it empty" {
+    var elements: Elements = .{};
+    defer elements.deinit();
+    var state = State.init(testing.allocator);
+    defer state.deinit();
+    var dropped: usize = 0;
+    var log = Log{ .state = &state, .elements = &elements, .dropped = &dropped };
+    const element = elements.at(3);
+    for (0..3) |round| {
+        state.begin();
+        for (0..20) |index| _ = try state.enqueue(element, .{ .value = @intCast(index), .dropped = &dropped });
+        try testing.expect(!element.reactions.isEmpty());
+        log.len = 0;
+        state.end(&log, Log.record);
+        try testing.expectEqual(@as(usize, 20), log.len);
+        for (log.values[0..20], 0..) |value, index| try testing.expectEqual(@as(u32, @intCast(index)), value);
+        try testing.expect(element.reactions.isEmpty());
+        try testing.expectEqual(20 * (round + 1), dropped);
+    }
+}
+
+test "CE queues: once the lists have grown, a scope with reactions makes no block" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{});
+    var elements: Elements = .{ .allocator = failing.allocator() };
+    defer elements.deinit();
+    var state = State.init(failing.allocator());
+    defer state.deinit();
+    var dropped: usize = 0;
+    var log = Log{ .state = &state, .elements = &elements, .dropped = &dropped };
+    // Two scopes, one in the other, each with two elements, the first with two reactions.
+    const Page = struct {
+        fn change(of: *State, on: *Elements, drops: *usize, to: *Log) !void {
+            to.len = 0;
+            of.begin();
+            _ = try of.enqueue(on.at(1), .{ .value = 1, .dropped = drops });
+            _ = try of.enqueue(on.at(1), .{ .value = 2, .dropped = drops });
+            _ = try of.enqueue(on.at(2), .{ .value = 3, .dropped = drops });
+            of.begin();
+            _ = try of.enqueue(on.at(3), .{ .value = 4, .dropped = drops });
+            _ = try of.enqueue(on.at(4), .{ .value = 5, .dropped = drops });
+            of.end(to, Log.record);
+            of.end(to, Log.record);
+            try testing.expectEqualSlices(u32, &.{ 4, 5, 1, 2, 3 }, to.values[0..to.len]);
+        }
+    };
+    try Page.change(&state, &elements, &dropped, &log);
+    const made = failing.allocations;
+    const grown = failing.allocated_bytes;
+    for (0..100) |_| try Page.change(&state, &elements, &dropped, &log);
+    try testing.expectEqual(made, failing.allocations);
+    try testing.expectEqual(grown, failing.allocated_bytes);
+}
+
+test "CE queues: what a burst grew goes when nothing waits, and a page's own room stays" {
+    var many = try testing.allocator.alloc(Element, 5_000);
+    defer testing.allocator.free(many);
+    @memset(many, .{});
+    defer for (many) |*element| element.reactions.deinit(testing.allocator);
+    var elements: Elements = .{};
+    defer elements.deinit();
+    var state = State.init(testing.allocator);
+    defer state.deinit();
+    var dropped: usize = 0;
+    const Quiet = struct {
+        fn invoke(_: void, _: *Element, _: *Payload) void {}
+    };
+    state.begin();
+    for (many[0..16]) |*element| _ = try state.enqueue(element, .{ .value = 0, .dropped = &dropped });
+    state.end({}, Quiet.invoke);
+    const room = state.queued.capacity;
+    state.trim();
+    try testing.expectEqual(room, state.queued.capacity);
+    state.begin();
+    for (many) |*element| _ = try state.enqueue(element, .{ .value = 0, .dropped = &dropped });
+    state.end({}, Quiet.invoke);
+    try testing.expect(state.queued.capacity >= 5_000);
+    state.trim();
+    try testing.expectEqual(@as(usize, 0), state.queued.capacity);
+    try testing.expectEqual(@as(usize, 16 + 5_000), dropped);
 }

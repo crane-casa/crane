@@ -278,70 +278,107 @@ pub const Edit = struct {
         // Step 5.
         const common_ancestor = try commonAncestorOf(start.node, end.node);
         // Steps 6-9: the first and last partially contained children.
-        var first_partial: ?*Instance = null;
-        var last_partial: ?*Instance = null;
+        const first_partial = try childHolding(common_ancestor, start.node);
+        const last_partial = try childHolding(common_ancestor, end.node);
+        // Step 10: contained children.
         var contained: std.ArrayList(*Instance) = .empty;
         defer contained.deinit(self.allocator);
-        var child = try firstChild(common_ancestor);
-        while (child) |c| : (child = try nextSibling(c)) {
-            const holds_start = isInclusiveDescendantOf(start.node, c);
-            const holds_end = isInclusiveDescendantOf(end.node, c);
-            if (holds_start != holds_end) {
-                if (holds_start) first_partial = c;
-                if (holds_end and last_partial == null) last_partial = c;
-                continue;
-            }
-            // Step 10: contained children.
-            if (holds_start) continue;
-            if (!try pointIsAfter(.{ .node = c, .offset = 0 }, start)) continue;
-            if (!try pointIsBefore(.{ .node = c, .offset = try nodeLength(c) }, end)) continue;
-            try contained.append(self.allocator, c);
-        }
-        if (isInclusiveDescendantOf(end.node, start.node)) first_partial = null;
-        if (isInclusiveDescendantOf(start.node, end.node)) last_partial = null;
+        try self.childrenBetween(
+            if (first_partial) |partial| try nextSibling(partial) else try childAt(start.node, start.offset),
+            if (last_partial) |partial| partial else try childAt(end.node, end.offset),
+            &contained,
+        );
         // Step 11.
         for (contained.items) |c| if (isDocumentType(c)) return error.HierarchyRequestError;
         // Steps 12-15 set the caller's range; see extractContents.
-        // Step 16.
-        if (first_partial) |partial| {
-            if (isCharacterData(partial)) {
-                const length = try nodeLength(start.node);
-                const clone = try clonePartOfCharacterData(start.node, start.offset, length - start.offset);
-                try self.appendChild(fragment, clone);
-                try self.deleteData(start.node, start.offset, length - start.offset);
-            } else {
-                // Step 17.
-                const clone = try cloneNode(partial, false);
-                try self.appendChild(fragment, clone);
-                const subfragment = try interfaces.Document.call_createDocumentFragment((try interfaces.Node.get_ownerDocument(partial)).?);
-                // The creator's reference ends here; an undo step that names
-                // the emptied fragment holds its own.
-                const subfragment_generation = runtime.SlabAllocator.generationOf(subfragment);
-                defer dom.node_creation.releaseIfUnwrapped(subfragment, subfragment_generation);
-                try self.extractInto(subfragment, start, .{ .node = partial, .offset = try nodeLength(partial) });
-                try self.appendChild(clone, subfragment);
-            }
-        }
+        // Steps 16-17.
+        if (first_partial) |partial| try self.extractPartial(fragment, partial, start, .after);
         // Step 18.
         for (contained.items) |c| try self.appendChild(fragment, c);
-        // Step 19.
-        if (last_partial) |partial| {
-            if (isCharacterData(partial)) {
-                const clone = try clonePartOfCharacterData(end.node, 0, end.offset);
-                try self.appendChild(fragment, clone);
-                try self.deleteData(end.node, 0, end.offset);
-            } else {
-                // Step 20.
-                const clone = try cloneNode(partial, false);
-                try self.appendChild(fragment, clone);
-                const subfragment = try interfaces.Document.call_createDocumentFragment((try interfaces.Node.get_ownerDocument(partial)).?);
-                // The creator's reference ends here; an undo step that names
-                // the emptied fragment holds its own.
-                const subfragment_generation = runtime.SlabAllocator.generationOf(subfragment);
-                defer dom.node_creation.releaseIfUnwrapped(subfragment, subfragment_generation);
-                try self.extractInto(subfragment, .{ .node = partial, .offset = 0 }, end);
-                try self.appendChild(clone, subfragment);
+        // Steps 19-20.
+        if (last_partial) |partial| try self.extractPartial(fragment, partial, end, .before);
+    }
+
+    /// The child of `ancestor` that is, or holds, `node`; null when `node` is
+    /// `ancestor`.
+    fn childHolding(ancestor: *Instance, node: *Instance) !?*Instance {
+        if (node == ancestor) return null;
+        var at = node;
+        while (try parent(at)) |p| : (at = p) if (p == ancestor) return at;
+        return null;
+    }
+
+    /// `first` and the siblings after it before `stop` (null: all of them),
+    /// at the end of `out`.
+    fn childrenBetween(self: *Edit, first: ?*Instance, stop: ?*Instance, out: *std.ArrayList(*Instance)) !void {
+        var child = first;
+        while (child) |c| : (child = try nextSibling(c)) {
+            if (c == stop) return;
+            try out.append(self.allocator, c);
+        }
+    }
+
+    /// Steps 16-17 (`.after`: what `partial` has after `point`) or 19-20
+    /// (`.before`: what it has before it), appending to `fragment`.
+    ///
+    /// Step 17 extracts "subrange" into `partial`'s clone, whose own first
+    /// partially contained child is extracted the same way, down to the node of
+    /// the point. Here that is a loop down and one back up over a list of the
+    /// clones begun, with no frame a level, and in the steps' own order
+    /// (GitHub #796): inline elements nest as deep as a page's script makes
+    /// them.
+    fn extractPartial(self: *Edit, fragment: *Instance, partial: *Instance, point: Point, side: enum { after, before }) anyerror!void {
+        // The nodes from the point's up to `partial`.
+        var path: std.ArrayList(*Instance) = .empty;
+        defer path.deinit(self.allocator);
+        try path.append(self.allocator, point.node);
+        while (path.items[path.items.len - 1] != partial) try path.append(self.allocator, (try parent(path.items[path.items.len - 1])) orelse return error.InvalidStateError);
+        const Begun = struct { clone: *Instance, subfragment: *Instance, generation: u64, contained: usize };
+        var begun: std.ArrayList(Begun) = .empty;
+        defer {
+            // The creator's reference ends here; an undo step that names the
+            // emptied fragment holds its own.
+            for (begun.items) |level| dom.node_creation.releaseIfUnwrapped(level.subfragment, level.generation);
+            begun.deinit(self.allocator);
+        }
+        // Step 10 of each level: the children its subrange contains.
+        var contained: std.ArrayList(*Instance) = .empty;
+        defer contained.deinit(self.allocator);
+        var into = fragment;
+        while (path.pop()) |node| {
+            if (isCharacterData(node)) {
+                const from = if (side == .after) point.offset else 0;
+                const count = if (side == .after) (try nodeLength(node)) - point.offset else point.offset;
+                const clone = try clonePartOfCharacterData(node, from, count);
+                try self.appendChild(into, clone);
+                try self.deleteData(node, from, count);
+                break;
             }
+            const clone = try cloneNode(node, false);
+            try self.appendChild(into, clone);
+            const subfragment = try interfaces.Document.call_createDocumentFragment((try interfaces.Node.get_ownerDocument(node)).?);
+            const generation = runtime.SlabAllocator.generationOf(subfragment);
+            begun.append(self.allocator, .{ .clone = clone, .subfragment = subfragment, .generation = generation, .contained = contained.items.len }) catch |err| {
+                dom.node_creation.releaseIfUnwrapped(subfragment, generation);
+                return err;
+            };
+            into = subfragment;
+            const held = if (path.items.len != 0) path.items[path.items.len - 1] else null;
+            switch (side) {
+                .after => try self.childrenBetween(if (held) |child| try nextSibling(child) else try childAt(node, point.offset), null, &contained),
+                // They go in before what is under the partial child.
+                .before => {
+                    try self.childrenBetween(try firstChild(node), if (held) |child| child else try childAt(node, point.offset), &contained);
+                    for (contained.items) |c| try self.appendChild(subfragment, c);
+                    contained.clearRetainingCapacity();
+                },
+            }
+        }
+        while (begun.pop()) |level| {
+            defer dom.node_creation.releaseIfUnwrapped(level.subfragment, level.generation);
+            for (contained.items[level.contained..]) |c| try self.appendChild(level.subfragment, c);
+            contained.shrinkRetainingCapacity(level.contained);
+            try self.appendChild(level.clone, level.subfragment);
         }
     }
 
@@ -582,9 +619,26 @@ fn clonePartOfCharacterData(node: *Instance, offset: u32, count: u32) !*Instance
 /// DOM "get the common ancestor": the nearest inclusive ancestor of `a`
 /// that is an inclusive ancestor of `b`.
 fn commonAncestorOf(a: *Instance, b: *Instance) !*Instance {
-    var current = a;
-    while (!isInclusiveDescendantOf(b, current)) current = (try parent(current)) orelse return current;
-    return current;
+    var up_a = a;
+    var up_b = b;
+    var depth_a = try depthOf(a);
+    var depth_b = try depthOf(b);
+    while (depth_a > depth_b) : (depth_a -= 1) up_a = (try parent(up_a)).?;
+    while (depth_b > depth_a) : (depth_b -= 1) up_b = (try parent(up_b)).?;
+    while (up_a != up_b) {
+        // Two trees: `a`'s root, as before.
+        up_a = (try parent(up_a)) orelse return up_a;
+        up_b = (try parent(up_b)) orelse return up_a;
+    }
+    return up_a;
+}
+
+/// How many ancestors `node` has.
+fn depthOf(node: *Instance) !usize {
+    var depth: usize = 0;
+    var current = try parent(node);
+    while (current) |c| : (current = try parent(c)) depth += 1;
+    return depth;
 }
 
 pub fn isDocumentFragment(node: *Instance) bool {
@@ -710,6 +764,20 @@ pub fn nextInTreeOrder(node: *Instance) !?*Instance {
     var current: ?*Instance = node;
     while (current) |c| : (current = try parent(c)) {
         if (try nextSibling(c)) |sibling| return sibling;
+    }
+    return null;
+}
+
+/// The node after `node` in tree order within `root`'s subtree, or null:
+/// under it first, or `past` everything under it. What a walk of a subtree
+/// steps with, so that it needs no frame a level: a page's script makes a tree
+/// as deep as it likes (GitHub #796).
+pub fn nextWithin(root: *Instance, node: *Instance, way: enum { into, past }) !?*Instance {
+    if (way == .into) if (try firstChild(node)) |child| return child;
+    var current = node;
+    while (current != root) {
+        if (try nextSibling(current)) |sibling| return sibling;
+        current = (try parent(current)) orelse return null;
     }
     return null;
 }
@@ -983,13 +1051,20 @@ fn contentEditableIsFalse(node: *Instance) !bool {
 /// parent is an HTML element.
 pub fn isEditable(node: *Instance) !bool {
     if (try isEditingHost(node)) return false;
-    if (try contentEditableIsFalse(node)) return false;
-    const p = (try parent(node)) orelse return false;
-    if (!((try isEditingHost(p)) or try isEditable(p))) return false;
-    if (try isHtmlElement(node)) return true;
-    if (try isElementInNamespaceNamed(node, svg_namespace, "svg")) return true;
-    if (try isElementInNamespaceNamed(node, mathml_namespace, "math")) return true;
-    return !isElement(node) and try isHtmlElement(p);
+    // Each node's own part, on the way up to the first editing host: a loop,
+    // no frame for each ancestor (GitHub #796).
+    var at = node;
+    while (true) {
+        if (try contentEditableIsFalse(at)) return false;
+        const p = (try parent(at)) orelse return false;
+        const kind_is_editable = (try isHtmlElement(at)) or
+            (try isElementInNamespaceNamed(at, svg_namespace, "svg")) or
+            (try isElementInNamespaceNamed(at, mathml_namespace, "math")) or
+            (!isElement(at) and try isHtmlElement(p));
+        if (!kind_is_editable) return false;
+        if (try isEditingHost(p)) return true;
+        at = p;
+    }
 }
 
 /// "editing host of" `node`: null when node is neither editable nor an
@@ -1363,14 +1438,16 @@ pub fn isVisible(node: *Instance) !bool {
 }
 
 fn isVisibleIgnoringAncestors(node: *Instance) anyerror!bool {
-    if (isElement(node) and displayIsNone(node)) return false;
-    if (isBlockNode(node)) return true;
-    if (isText(node) and !try isCollapsedWhitespaceNode(node)) return true;
-    if (try isHtmlElementNamed(node, "img")) return true;
-    if ((try isHtmlElementNamed(node, "br")) and !try isExtraneousLineBreak(node)) return true;
-    var child = try firstChild(node);
-    while (child) |c| : (child = try nextSibling(c)) {
-        if (try isVisibleIgnoringAncestors(c)) return true;
+    var at: ?*Instance = node;
+    while (at) |c| {
+        const hidden = isElement(c) and displayIsNone(c);
+        if (!hidden) {
+            if (isBlockNode(c)) return true;
+            if (isText(c) and !try isCollapsedWhitespaceNode(c)) return true;
+            if (try isHtmlElementNamed(c, "img")) return true;
+            if ((try isHtmlElementNamed(c, "br")) and !try isExtraneousLineBreak(c)) return true;
+        }
+        at = try nextWithin(node, c, if (hidden) .past else .into);
     }
     return false;
 }
@@ -1379,18 +1456,43 @@ pub fn isInvisible(node: *Instance) !bool {
     return !try isVisible(node);
 }
 
-/// "collapsed block prop".
+/// "collapsed block prop": "either a collapsed line break that is not an
+/// extraneous line break, or an Element that is an inline node and whose
+/// children are all either invisible or collapsed block props and that has at
+/// least one child that is a collapsed block prop."
+///
+/// One loop over what is under `node`, not a question asked of each child, and
+/// of each of its children (GitHub #796). An inline element is visible only
+/// through something under it, so what decides is what is visible of itself:
+/// each such line break must be a prop, and there must be one; a block or a
+/// text that is visible is none, and makes every inline element around it none.
 pub fn isCollapsedBlockProp(node: *Instance) anyerror!bool {
     if ((try isCollapsedLineBreak(node)) and !try isExtraneousLineBreak(node)) return true;
     if (!isElement(node) or isBlockNode(node)) return false;
-    var has_collapsed_block_prop_child = false;
-    var child = try firstChild(node);
-    while (child) |c| : (child = try nextSibling(c)) {
-        const prop = try isCollapsedBlockProp(c);
-        if (!(try isInvisible(c)) and !prop) return false;
-        if (prop) has_collapsed_block_prop_child = true;
+    // Nothing under it is visible, and no line break in it does anything.
+    if (try hasDisplayNoneInclusiveAncestor(node)) return false;
+    var found = false;
+    // An img is visible of itself, and an inline Element: it needs a prop
+    // under it (script can put one there).
+    var needs_one: ?*Instance = null;
+    var at = try nextWithin(node, node, .into);
+    while (at) |c| {
+        if (isElement(c) and displayIsNone(c)) {
+            at = try nextWithin(node, c, .past);
+        } else if ((try isHtmlElementNamed(c, "br")) and !try isExtraneousLineBreak(c)) {
+            if (!try isCollapsedLineBreak(c)) return false;
+            found = true;
+            needs_one = null;
+            at = try nextWithin(node, c, .past);
+        } else {
+            if (isBlockNode(c)) return false;
+            if (isText(c) and !try isCollapsedWhitespaceNode(c)) return false;
+            if (try isHtmlElementNamed(c, "img")) needs_one = c;
+            at = try nextWithin(node, c, .into);
+        }
+        if (needs_one) |img| if (at == null or !isDescendantOf(at.?, img)) return false;
     }
-    return has_collapsed_block_prop_child;
+    return found;
 }
 
 // ============================================================================

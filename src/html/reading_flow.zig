@@ -35,6 +35,7 @@ const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const css = @import("css");
 const dom = @import("dom");
+const form_associated = @import("form_associated.zig");
 
 const Instance = runtime.Instance;
 const ComputedStyle = css.computed_style.ComputedStyle;
@@ -84,8 +85,7 @@ pub fn isContainer(element: *Instance) bool {
 /// CSS parent box's element. Null when `element` is no such owner.
 pub fn containerOf(element: *Instance) ?*Instance {
     var current = element;
-    var hops: usize = 0;
-    while (hops < 256) : (hops += 1) {
+    while (true) {
         const style_hold = heldStyleOf(current) orelse return null;
         defer style_hold.release();
         const style = style_hold.style;
@@ -94,7 +94,6 @@ pub fn containerOf(element: *Instance) ?*Instance {
         // that generates a box.
         current = parentElement(current) orelse return null;
     }
-    return null;
 }
 
 /// whatwg/html#10613: whether `element` is a reading-flow-ordered scope
@@ -115,26 +114,35 @@ const Item = struct { element: *Instance, order: i32, reading_order: i32, index:
 
 /// The box children of `container` in tree order: its element children,
 /// those with display: contents replaced by their own box children, those
-/// with display: none left out.
-fn collectBoxChildren(allocator: Allocator, node: *Instance, out: *std.ArrayList(Item), depth: usize) Allocator.Error!void {
-    if (depth > 64) return;
-    var child = interfaces.Node.get_firstChild(node) catch null;
-    while (child) |c| : (child = interfaces.Node.get_nextSibling(c) catch null) {
-        if (!isElement(c)) continue;
-        const style_hold = heldStyleOf(c) orelse continue;
-        defer style_hold.release();
-        const style = style_hold.style;
-        switch (style.display().box) {
-            .none => continue,
-            .contents => try collectBoxChildren(allocator, c, out, depth + 1),
-            else => try out.append(allocator, .{
-                .element = c,
-                .order = integerOf(style, .order),
-                .reading_order = integerOf(style, .reading_order),
-                .index = out.items.len,
-            }),
-        }
+/// with display: none left out. One loop, however deep display: contents goes
+/// (the walk called itself, and stopped at 64 levels: GitHub #796).
+fn collectBoxChildren(allocator: Allocator, container: *Instance, out: *std.ArrayList(Item)) Allocator.Error!void {
+    var at = form_associated.nextInTree(container, container, false);
+    while (at) |node| {
+        const contents = try addBoxChild(allocator, node, out);
+        at = form_associated.nextInTree(node, container, !contents);
     }
+}
+
+/// `node`, a node under the container with only display: contents between, in
+/// `out` when it is a box child; whether its children take its place.
+fn addBoxChild(allocator: Allocator, node: *Instance, out: *std.ArrayList(Item)) Allocator.Error!bool {
+    if (!isElement(node)) return false;
+    const style_hold = heldStyleOf(node) orelse return false;
+    defer style_hold.release();
+    const style = style_hold.style;
+    switch (style.display().box) {
+        .none => return false,
+        .contents => return true,
+        else => {},
+    }
+    try out.append(allocator, .{
+        .element = node,
+        .order = integerOf(style, .order),
+        .reading_order = integerOf(style, .reading_order),
+        .index = out.items.len,
+    });
+    return false;
 }
 
 fn integerOf(style: *const ComputedStyle, longhand: css.properties.Longhand) i32 {
@@ -145,7 +153,7 @@ fn integerOf(style: *const ComputedStyle, longhand: css.properties.Longhand) i32
 /// CSS Display 4 §4: `container`'s rendering-defined sibling reading flow,
 /// as far as no renderer is needed (the module comment).
 fn siblingReadingFlow(allocator: Allocator, container: *Instance, out: *std.ArrayList(Item)) Allocator.Error!void {
-    try collectBoxChildren(allocator, container, out, 0);
+    try collectBoxChildren(allocator, container, out);
     const style_hold = heldStyleOf(container) orelse return;
     defer style_hold.release();
     const style = style_hold.style;
