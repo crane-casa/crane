@@ -322,11 +322,11 @@ pub fn getDoctype(instance: *runtime.Instance) ?*runtime.Instance {
 /// `LiveObjects.Walk`, never a slice.
 pub const LiveObjects = @import("live_range_list.zig").LiveList(*runtime.Instance);
 
-/// Register a live range with this document.
+/// Register a live range with this document, by its `link`.
 /// Spec: https://dom.spec.whatwg.org/#concept-live-range
-pub fn registerRange(instance: *runtime.Instance, range: *runtime.Instance) !void {
+pub fn registerRange(instance: *runtime.Instance, range: *runtime.Instance, link: *LiveObjects.Link) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    try internal.ranges.add(internal.allocator, range);
+    internal.ranges.add(link, range);
     // From now on insert and remove look for live ranges (lane ins653 D6; never cleared).
     documentBits(instance).live_ranges_seen = true;
 }
@@ -340,9 +340,9 @@ fn documentBits(instance: *runtime.Instance) *@import("node_base.zig").NodeBase.
 /// Unregister a live range from this document: the range's teardown, or its
 /// move to another document's list. A walk of the list in progress - this
 /// may run inside one - visits every range still on it.
-pub fn unregisterRange(instance: *runtime.Instance, range: *runtime.Instance) void {
+pub fn unregisterRange(instance: *runtime.Instance, link: *LiveObjects.Link) void {
     const internal = getInternal(instance) orelse return;
-    internal.ranges.remove(range);
+    internal.ranges.remove(link);
 }
 
 /// This document's live ranges, for the live-range steps of the mutation
@@ -352,19 +352,19 @@ pub fn liveRanges(instance: *runtime.Instance) ?*LiveObjects {
     return &internal.ranges;
 }
 
-/// Register a node iterator with this document.
-pub fn registerNodeIterator(instance: *runtime.Instance, iterator: *runtime.Instance) !void {
+/// Register a node iterator with this document, by its `link`.
+pub fn registerNodeIterator(instance: *runtime.Instance, iterator: *runtime.Instance, link: *LiveObjects.Link) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    try internal.node_iterators.add(internal.allocator, iterator);
+    internal.node_iterators.add(link, iterator);
     // From now on remove runs the NodeIterator pre-removing steps (lane ins653 D6; never cleared).
     documentBits(instance).node_iterators_seen = true;
 }
 
 /// Unregister a node iterator from this document (its teardown), during a
 /// walk of the list or not.
-pub fn unregisterNodeIterator(instance: *runtime.Instance, iterator: *runtime.Instance) void {
+pub fn unregisterNodeIterator(instance: *runtime.Instance, link: *LiveObjects.Link) void {
     const internal = getInternal(instance) orelse return;
-    internal.node_iterators.remove(iterator);
+    internal.node_iterators.remove(link);
 }
 
 /// This document's NodeIterators, for the NodeIterator pre-removing steps.
