@@ -111,8 +111,10 @@ test "conformance: the bound platform matches every operation" {
     // end; GitHub #511); 272 since lane bst598 added boxSize (6.9: a box's
     // sizes alone, what offsetWidth and client* read; GitHub #585 - its
     // LayoutSource.pulledInputs is a member of the source, not an
-    // operation, and is not counted here).
-    try testing.expectEqual(@as(usize, 272), count);
+    // operation, and is not counted here); 273 since contentBox (6.9: a box's
+    // content box, what an img's width and height and a ResizeObserver read;
+    // GitHub #875).
+    try testing.expectEqual(@as(usize, 273), count);
 }
 
 test "address space (6.11): this platform reserves, commits, decommits and releases" {
@@ -821,6 +823,7 @@ test "every built-in platform lays out through the source it is handed: the HTML
     // No source yet: nothing has a box.
     try testing.expectEqual(@as(?platform.BoxMetrics, null), platform.adapter.layoutBox(browser, document, root));
     try testing.expectEqual(@as(?platform.BoxSize, null), platform.adapter.boxSize(browser, document, root));
+    try testing.expectEqual(@as(?platform.ContentBox, null), platform.adapter.contentBox(browser, document, root));
     platform.adapter.setLayoutSource(browser, TwoNodeSource.source);
     platform.adapter.forceLayout(browser, document);
     const box = platform.adapter.layoutBox(browser, document, root) orelse return error.NoBox;
@@ -832,6 +835,12 @@ test "every built-in platform lays out through the source it is handed: the HTML
     try testing.expectEqual(box.offset.height, size.offset.height);
     try testing.expectEqual(box.client, size.client);
     try testing.expectEqual(@as(?platform.BoxSize, null), platform.adapter.boxSize(browser, document, .{ .id = 3 }));
+    // contentBox: the same border box, with no border or padding here (GitHub #875).
+    const inner = platform.adapter.contentBox(browser, document, root) orelse return error.NoBox;
+    try testing.expectEqual(size.offset, inner.offset);
+    try testing.expectEqual(size.offset, platform.Size{ .width = inner.content.width, .height = inner.content.height });
+    try testing.expect(!inner.inline_box);
+    try testing.expectEqual(@as(?platform.ContentBox, null), platform.adapter.contentBox(browser, document, .{ .id = 3 }));
     const rects = try platform.adapter.clientRects(browser, document, root, allocator);
     defer allocator.free(rects);
     try testing.expectEqual(@as(usize, 1), rects.len);

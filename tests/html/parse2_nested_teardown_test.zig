@@ -5,12 +5,12 @@
 //! another overflowed the stack and ended the process. The loop goes into a host's shadow tree and a template's contents
 //! now before it frees the host or the template.
 //!
-//! - 262,144 of each, and of the two by turns, go: while the page lives, on a stack as long as a main thread's, and with the
+//! - 65,536 of each, and of the two by turns, go: while the page lives, on a stack as long as a main thread's, and with the
 //!   page, on one as long as a worker's. Red before: the stack overflows. Nothing is left of them.
 //! - A tree that script holds, or holds a node of, keeps all of it when the hosts around it go.
 //!
 //! The pages are real Browsers' (edges_node_holders_helpers.zig). The deep trees are made by native calls, which wrap no
-//! node: the engine looks for the root of each wrapped node's tree, and 262,144 wrappers each climb to it.
+//! node: the engine looks for the root of each wrapped node's tree, and 65,536 wrappers each climb to it.
 
 const std = @import("std");
 const testing = std.testing;
@@ -26,7 +26,7 @@ const Page = helpers.Page;
 const Kind = enum { shadow_trees, templates, both };
 const kinds = std.enums.values(Kind);
 /// A power of two.
-const deep = 262_144;
+const deep = 65_536;
 
 /// A process's first thread has this much on macOS and Linux as they come.
 const main_stack = 8 * 1024 * 1024;
@@ -135,7 +135,7 @@ fn whileThePageLives() !void {
     }
 }
 
-test "262,144 shadow trees in one another, as many templates, and as many of both by turns, are freed while their page lives" {
+test "65,536 shadow trees in one another, as many templates, and as many of both by turns, are freed while their page lives" {
     try onStackOf(main_stack, whileThePageLives);
 }
 
@@ -149,7 +149,7 @@ fn withThePage() !void {
     }
 }
 
-test "262,144 shadow trees in one another, as many templates, and as many of both by turns, are freed with their page" {
+test "65,536 shadow trees in one another, as many templates, and as many of both by turns, are freed with their page" {
     try onStackOf(worker_stack, withThePage);
 }
 

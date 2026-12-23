@@ -36,6 +36,8 @@ test "#843: a conversion leaves no handle of what was read of its object: one th
         \\(() => {
         \\  // Of the frames that unwind, one in fifty makes one, until three were made: the nearest to the stack's end fail in
         \\  // a different place each, and how much stack a conversion takes is the build's.
+        \\  // The first time, look() itself is compiled there and throws before it converts anything; the rounds that are counted
+        \\  // come after that one, and V8 keeps the functions of a script it has seen (tests/html calls its look() once before).
         \\  let deepest = 0, made = 0;
         \\  const look = () => { try { new WritableStream({ abort: nothing, close: nothing, start: nothing, write: nothing }); made++; } catch {} };
         \\  const down = (depth) => { deepest = depth; try { down(depth + 1); } catch {} if (made < 3 && (deepest - depth) % 50 === 0) look(); };

@@ -160,7 +160,7 @@ pub const Data = struct {
         var out: std.ArrayList(u8) = .empty;
         defer out.deinit(allocator);
         try out.appendSlice(allocator, "@font-feature-values ");
-        try out.appendSlice(allocator, self.font_families.text.bytes);
+        try out.appendSlice(allocator, self.font_families.text);
         try out.appendSlice(allocator, " { ");
         if (self.font_display) |display| {
             try out.appendSlice(allocator, "font-display: ");

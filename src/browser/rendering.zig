@@ -568,15 +568,20 @@ fn clockOf(realm: runtime.Context) ?platform.BrowserClock {
     return loop.browser_clock;
 }
 
-/// Whether `document`'s event loop has a frame armed or its rendering task
-/// queued (update_the_rendering's Loop.rendering_expected): what the window
-/// event loop's own task end tells Long Animation Frames (event_loop.zig
-/// runTask, frameArmed). An opportunity armed only for Event Timing is not
-/// counted (`nextRenderDeadline`), and queues no rendering task
-/// (`frameTimerFired`).
-fn renderingExpectedOf(document: *runtime.Instance) bool {
-    const loop = EventLoop.of(document.ctx) orelse return false;
-    return loop.renderingArmed();
+/// Whether an update of `document`'s tab is coming (update_the_rendering's
+/// Loop.rendering_expected): its frame clock is armed for one, or its
+/// rendering task is queued. The window event loop asks it at a task's end
+/// too, for Long Animation Frames (event_loop.zig runTask). An opportunity
+/// armed only for Event Timing is not counted (`nextRenderDeadline`), and
+/// queues no rendering task (`frameTimerFired`).
+///
+/// Of its own tab, not of any tab on the loop: a popup is on its opener's
+/// loop, and an update of the opener renders nothing of it. While the opener
+/// animated, the popup's frame was left open after each of its tasks, for an
+/// update that never came (GitHub #904).
+pub fn renderingExpectedOf(document: *runtime.Instance) bool {
+    const frames = existingFramesOf(document.ctx) orelse return false;
+    return frames.rendering_task != null or nextRenderDeadline(frames) != null;
 }
 
 /// The animations of `realm`'s event loop (update_the_rendering's Loop).

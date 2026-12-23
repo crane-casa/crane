@@ -104,13 +104,9 @@ pub fn add(allocator: Allocator, a: Value, b: Value) Allocator.Error!?Value {
 
 /// A transform_list value owning `items` (taken even on failure).
 fn listValue(allocator: Allocator, items: []Function) Allocator.Error!Value {
-    const list = allocator.create(List) catch |err| {
-        for (items) |*f| f.deinit();
-        allocator.free(items);
-        return err;
-    };
-    list.* = .{ .allocator = allocator, .items = items };
-    return .{ .transform_list = list };
+    defer allocator.free(items);
+    errdefer for (items) |*f| f.deinit();
+    return .{ .transform_list = try List.of(allocator, items) };
 }
 
 /// Combines two function lists (Transforms 1 section 9). OWNED; null for a

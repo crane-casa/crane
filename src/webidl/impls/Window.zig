@@ -4325,7 +4325,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
             const navigables = @import("dom").navigables;
             // The rules start from this's navigable; sourceDocument navigates.
             const this_document = interfaces.Window.get_document(this) catch source_document;
-            navigables.navigateByTarget(source_document, .{ .target = target_str, .url = u, .noopener = noopener, .current_document = this_document });
+            navigables.navigateByTarget(source_document, .{ .target = target_str, .url = u, .noopener = noopener, .current_document = this_document, .reason = .window_open });
         }
         // Steps 18-19: these special targets return their WindowProxy even
         // with noopener. Chrome/Firefox pass all three targets; Safari also
@@ -4354,7 +4354,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
         if (navigables.findByName(this_document, target_str)) |frame_window| {
             // Step 16.1: navigate it, then (step 18) return its WindowProxy -
             // or null with noopener.
-            if (url_record) |u| navigables.navigateByTarget(source_document, .{ .target = target_str, .url = u, .current_document = this_document, .noopener = noopener });
+            if (url_record) |u| navigables.navigateByTarget(source_document, .{ .target = target_str, .url = u, .current_document = this_document, .noopener = noopener, .reason = .window_open });
             // Step 16.2: "If noopener is false, then set targetNavigable's
             // active browsing context's opener browsing context to
             // sourceDocument's browsing context." Chrome, Firefox and Safari
@@ -4410,7 +4410,7 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
                     const host_document = interfaces.Window.get_document(found.window) catch return null;
                     // A host has no integration. _self takes its existing
                     // page-navigation branch without another name search.
-                    navigables.navigateByTarget(source_document, .{ .target = "_self", .url = u, .current_document = host_document, .noopener = noopener });
+                    navigables.navigateByTarget(source_document, .{ .target = "_self", .url = u, .current_document = host_document, .noopener = noopener, .reason = .window_open });
                 }
             }
             return if (noopener) null else found.window;
@@ -4492,9 +4492,10 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
     // Firefox's and WebKit's synchronous initial load): a later navigation
     // of it to about:blank is not a first one and commits from a task
     // (IFrameIntegration.first_navigation_pending, [ruling blank1-1]).
-    if (url_record == null or html_core.navigation.navigate_steps.matchesAboutBlank(url_record.?)) integration.settleInitialAboutBlank();
+    const stays = url_record == null or html_core.navigation.navigate_steps.matchesAboutBlank(url_record.?);
+    if (stays) integration.settleInitialAboutBlank();
     if (url_record) |u| {
-        if (html_core.navigation.navigate_steps.matchesAboutBlank(u)) {
+        if (stays) {
             // Step 15.4: "If urlRecord matches about:blank, then perform the
             // URL and history update steps given targetNavigable's active
             // document and urlRecord" - about:blank#frag or ?query becomes the
@@ -4504,6 +4505,17 @@ pub fn call_open(this: *runtime.Instance, url: webidl.Opt(runtime.USVString), ta
                 @import("dom").history_traversal.urlAndHistoryUpdate(created.window, u, null, .replace);
             }
         } else integration.navigate(u, .{ .source_document = @ptrCast(source_document), .referrer_policy = referrer_policy, .has_transient_activation = source_activated });
+    }
+    // The document that it stays at completes its load before open() returns,
+    // as a frame's does (Document's lifecycleLoadInitialAboutBlank, the
+    // stated deviation). A host's script may listen, and close the window.
+    if (stays) {
+        const generation = runtime.SlabAllocator.generationOf(created.window);
+        const document_lifecycle = @import("dom").document_lifecycle;
+        if (interfaces.Window.get_document(created.window)) |document| {
+            if (document_lifecycle.loadInitialAboutBlank(document)) document_lifecycle.showInitialAboutBlank(document);
+        } else |_| {}
+        if (runtime.SlabAllocator.generationOf(created.window) != generation) return null;
     }
 
     // Steps 17-18: "If noopener is true or windowType is "new with no

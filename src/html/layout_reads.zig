@@ -52,11 +52,24 @@ pub fn layoutBox(element: *runtime.Instance) ?BoxMetrics {
     }
 }
 
+/// Whether the element has a box that is shown. The reads around this one
+/// also answer for an element in contents that something skips - `content-
+/// visibility: hidden`, a closed details - with the geometry it would have,
+/// for script that asks for it (CSS Contain 2 4); what Crane does by itself
+/// where an element is asks this first: nothing skipped is observed, loaded
+/// when it comes near, or captured.
+pub fn isShown(element: *runtime.Instance) bool {
+    if (platform.capabilities.layout == .unsupported) {
+        return false;
+    } else {
+        const browser, const document = laidOut(element) orelse return false;
+        return platform.isRendered(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+    }
+}
+
 /// The element's box's sizes - its border box's (offsetWidth and
-/// offsetHeight), its client box (clientTop, clientLeft, clientWidth,
-/// clientHeight) and its content box (an img's width and height, a
-/// ResizeObserver's content-box; GitHub #875) - or null when it has none, as
-/// `layoutBox`. The renderer
+/// offsetHeight) and its client box (clientTop, clientLeft, clientWidth,
+/// clientHeight) - or null when it has none, as `layoutBox`. The renderer
 /// answers them with no position, offsetParent or scroll extent (protocol
 /// 6.9 boxSize; GitHub #585): a size read needs none.
 pub fn boxSize(element: *runtime.Instance) ?platform.BoxSize {
@@ -65,6 +78,18 @@ pub fn boxSize(element: *runtime.Instance) ?platform.BoxSize {
     } else {
         const browser, const document = laidOut(element) orelse return null;
         return platform.boxSize(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
+    }
+}
+
+/// The element's content box, in its padding box, and its border box's size -
+/// an img's width and height, a ResizeObserver's boxes (protocol 6.9 contentBox;
+/// GitHub #875) - or null when it has none, as `layoutBox`.
+pub fn contentBox(element: *runtime.Instance) ?platform.ContentBox {
+    if (platform.capabilities.layout == .unsupported) {
+        return null;
+    } else {
+        const browser, const document = laidOut(element) orelse return null;
+        return platform.contentBox(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(element));
     }
 }
 

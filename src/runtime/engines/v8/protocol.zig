@@ -997,6 +997,7 @@ pub fn borrowBufferSourceBytes(realm: Context, value: JSValue) ?[]const u8 {
 
 const protocol_conversions = @import("protocol_conversions.zig");
 pub const convertToSequence = protocol_conversions.convertToSequence;
+pub const convertToBigInt = protocol_conversions.convertToBigInt;
 pub const convertToSequenceOfStringPairs = protocol_conversions.convertToSequenceOfStringPairs;
 pub const iterate = protocol_conversions.iterate;
 pub const getIterator = protocol_conversions.getIterator;

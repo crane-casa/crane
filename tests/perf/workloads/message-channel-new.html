@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A MessageChannel made</title>
+<!-- A page that opens a channel for each request to a worker (GitHub #892): one op is one new MessageChannel(), both its ports read,
+     and nothing kept. timers-message-channel.html has what goes through one. -->
+<script src="../harness.js"></script>
+<script>
+perf.add('timers.message-channel-new', {
+  ops: 5000,
+  setup() { if (typeof MessageChannel !== 'function') throw new perf.Unsupported('MessageChannel'); this.read = 0; },
+  run(n) { for (let i = 0; i < n; i++) { const { port1, port2 } = new MessageChannel(); if (port1 !== port2) this.read++; } },
+});
+</script>

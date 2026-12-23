@@ -422,13 +422,13 @@ test "a cleared field keeps its bit: setting it again reuses its slot and moves 
     defer rare_data.destroy(ctx, &holder);
 
     try rare_data.putBytes(ctx, &holder, .nonce, "a");
-    const block = holder.block;
+    const block = holder.block();
     rare_data.clearBytes(ctx, &holder, .nonce);
     try testing.expect(rare_data.getBytes(holder, .nonce) == null);
     try rare_data.putBytes(ctx, &holder, .nonce, "");
     // Explicitly empty is not null (HTML 2.5.6's hidden nonce).
     try testing.expectEqualStrings("", rare_data.getBytes(holder, .nonce).?);
-    try testing.expect(holder.block == block);
+    try testing.expect(holder.block() == block);
 }
 
 test "the DOM memory counts the block as allocated, through every grow, and none after" {

@@ -174,6 +174,10 @@ pub extern fn v8_ResultStrings_Delete(strings: *ResultStrings) void;
 pub extern fn v8_ResultStrings_Clear(strings: *ResultStrings) void;
 pub extern fn v8_ResultStrings_Keep(strings: *ResultStrings, slot: c_int, info: *const FunctionCallbackInfo) bool;
 pub extern fn v8_ResultStrings_KeepProperty(strings: *ResultStrings, slot: c_int, info: *const PropertyCallbackInfo) bool;
+/// The String of `bytes` - `length` of them, one for each of its code units
+/// with `ascii`, else UTF-8 - made and kept in `slot`. False when it cannot be
+/// made: the slot is then empty.
+pub extern fn v8_ResultStrings_KeepText(strings: *ResultStrings, slot: c_int, isolate: *Isolate, bytes: [*]const u8, length: c_int, ascii: bool) bool;
 /// The property's value: `length` bytes of UTF-8 as a new String, `one_byte` when all of them are ASCII.
 pub extern fn v8_PropertyCallbackInfo_SetReturnString(info: *const PropertyCallbackInfo, bytes: [*]const u8, length: c_int, one_byte: bool) void;
 /// Whether the interceptor's holder has an own property `name`, asked of V8 with no interceptor.
@@ -281,6 +285,11 @@ pub const FunctionCallbackInfo = opaque {
 
     /// Get the 'this' object for the function call
     pub extern fn v8_FunctionCallbackInfo_This(self: *const FunctionCallbackInfo) *Object;
+
+    /// Give the receiver of a setter the property `name`, with the value the
+    /// setter was called with: what an assignment to a name nothing on the
+    /// receiver's prototype chain has does (v8_wrapper.cpp).
+    pub extern fn v8_FunctionCallbackInfo_CreateOnReceiver(self: *const FunctionCallbackInfo, name: [*]const u8, length: usize) void;
 
     /// The instance the receiver reaches (v8_Object_Instance's rule: its
     /// platform anchor's, looked through the Location proxy; a
@@ -758,11 +767,12 @@ pub extern fn v8_ObjectTemplate_SetAccessorProperty(
 
 /// CSSOM 6.6.2's CSS property attributes: `count` accessors on `self`, the
 /// i-th named names[i] (lengths[i] bytes), all sharing `getter` and `setter`,
-/// each function's data the Integer i (v8_wrapper.cpp).
+/// each function's data the Integer first + i (v8_wrapper.cpp).
 pub extern fn v8_ObjectTemplate_SetIndexedAccessorProperties(
     self: *ObjectTemplate,
     names: [*]const [*]const u8,
     lengths: [*]const usize,
+    first: usize,
     count: usize,
     getter: FunctionCallback,
     setter: FunctionCallback,
@@ -972,6 +982,36 @@ pub extern fn v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner(
     enumerator: ?IndexedPropertyEnumeratorCallback,
     definer: ?IndexedPropertyDefinerCallback,
     descriptor: ?IndexedPropertyDescriptorCallback,
+) void;
+
+/// `v8_ObjectTemplate_SetIndexedPropertyHandlerWithDefiner` of a list, with what list_arrays.zig answers.
+pub extern fn v8_ObjectTemplate_SetIndexedPropertyHandlerOfList(
+    self: *ObjectTemplate,
+    getter: IndexedPropertyGetterCallback,
+    setter: ?IndexedPropertySetterCallbackIntercepted,
+    query: ?IndexedPropertyQueryCallback,
+    deleter: ?IndexedPropertyDeleterCallback,
+    enumerator: ?IndexedPropertyEnumeratorCallback,
+    definer: ?IndexedPropertyDefinerCallback,
+    descriptor: ?IndexedPropertyDescriptorCallback,
+    index_of: ?IndexedPropertyIndexOfCallback,
+    iterable_to_list: ?IndexedPropertyIterableToListCallback,
+) void;
+
+/// v8::IndexedPropertyIndexOfCallback: the first index in `[start, end)` whose property is `value`, or 2^32 - 1; `length` comes as
+/// what script read and goes as how many properties the object answered for.
+pub const IndexedPropertyIndexOfCallback = *const fn (value: *const Value, start: u32, end: u32, length: *u32, info: *const PropertyCallbackInfo) callconv(.c) u32;
+
+/// v8::IndexedPropertyIterableToListCallback: returns an Array of all the object's indexed properties, or throws.
+pub const IndexedPropertyIterableToListCallback = *const fn (info: *const PropertyCallbackInfo) callconv(.c) void;
+
+/// The return value is an Array of the call's realm with the `length` items of the holder; of as many as its `length` says for
+/// `length` -1. `wrappers` names where the wrappers of items from an index on are, at most `room` of them, and stops before one it
+/// has none for: that item is read as script reads it. It makes nothing.
+pub extern fn v8_PropertyCallbackInfo_ReturnList(
+    info: *const PropertyCallbackInfo,
+    length: i64,
+    wrappers: ?*const fn (info: *const PropertyCallbackInfo, from: u32, places: [*]*const anyopaque, room: u32) callconv(.c) u32,
 ) void;
 
 /// Called for `delete obj[index]` (WebIDL 3.9.4 [[Delete]] step 1): sets a
@@ -5372,9 +5412,10 @@ pub const KnownCall = extern struct {
     thrown: ?*Value = null,
     site: ?*V8ErrorInfo = null,
     context_was_entered: i32 = 0,
-    /// Written for status 0 by `v8_Callback_CallKnownHandler` alone: what the
-    /// function returned.
-    returned: ExactBoolean = .other,
+    /// Written for status 0 by a call that reads what the function returned:
+    /// an ExactBoolean (`v8_Callback_CallKnownHandler`), or ToInt32 of it
+    /// (`...Filter`).
+    returned: i32 = 0,
 };
 /// `v8_Callback_CallKnownObserver`'s call: a sequence argument before
 /// `call`'s. `wrap(data, i)` answers the wrapper of its value at `i`, BORROWED
@@ -5386,6 +5427,25 @@ pub const KnownObserverCall = extern struct {
     wrap: *const fn (data: ?*anyopaque, index: i32) callconv(.c) ?*Value,
     record: ?*const fn (data: ?*anyopaque) callconv(.c) void,
     data: ?*anyopaque,
+};
+/// One argument of `v8_Callback_CallKnownValues`: a value that needs nothing
+/// that runs script to be made. For a text its `length` bytes, or the kept
+/// String of it (`ResultStrings`) at the index `length`.
+pub const KnownValue = extern struct {
+    kind: Kind,
+    length: u32 = 0,
+    of: extern union { bytes: [*]const u8, kept: *ResultStrings, number: f64 } = .{ .number = 0 },
+
+    pub const Kind = enum(i32) { undefined = 0, null = 1, true = 2, false = 3, number = 4, ascii = 5, utf8 = 6, kept = 7 };
+};
+/// `v8_Callback_CallKnownValues`'s call: `count` values, KnownValuesCall.
+/// capacity at the most, in place of `call`'s argument.
+pub const KnownValuesCall = extern struct {
+    call: KnownCall,
+    count: i32,
+    values: [*]const KnownValue,
+
+    pub const capacity = 4;
 };
 /// `v8_Callback_CallKnownObject`'s call: `call.function`, an object of a
 /// script's (`v8_Value_IsScriptObject`), is `call.receiver` too, and `op` the
@@ -5403,11 +5463,19 @@ pub const KnownObjectCall = extern struct {
 pub extern fn v8_Callback_CallKnownFunction(call: *KnownCall) i32;
 /// The same for an event handler: `returned` says what its caller looks at.
 pub extern fn v8_Callback_CallKnownHandler(call: *KnownCall) i32;
+/// The same for a callback that returns an integer type of 32 bits or fewer,
+/// called on undefined (`receiver` is not read): `returned` is the number it
+/// converts from, 1 what the conversion threw too.
+pub extern fn v8_Callback_CallKnownFilter(call: *KnownCall) i32;
 pub extern fn v8_Callback_CallKnownObserver(call: *KnownObserverCall) i32;
+pub extern fn v8_Callback_CallKnownValues(call: *KnownValuesCall) i32;
 /// The same for an object with an operation, which it reads and calls: 1 too
 /// for one that throws as it is read, or is not callable (a TypeError of the
 /// realm's, with no site).
 pub extern fn v8_Callback_CallKnownObject(call: *KnownObjectCall) i32;
+/// The same for one whose operation returns an integer type
+/// (`v8_Callback_CallKnownFilter`).
+pub extern fn v8_Callback_CallKnownObjectFilter(call: *KnownObjectCall) i32;
 
 pub extern fn v8_RunCatchingWithSite(
     isolate: *Isolate,
@@ -5617,6 +5685,8 @@ pub extern fn v8_Context_IsCodeGenerationFromStringsAllowed(context: *Context) b
 /// handles are created. On V8 upgrade,
 /// remove address translation at >= 13.3 and separately recheck realm fallback.
 pub extern fn v8_WebAssembly_InstallAddressDescriptors(isolate: *Isolate, context: *Context) void;
+/// Whether the context's first use of WebAssembly has made its adapters (for tests).
+pub extern fn v8_Debug_WebAssemblyAdaptersMade(isolate: *Isolate, context: *Context) bool;
 // ---- end lane: wasmh ----
 // ---- lane: csp2 ----
 /// The top frame of the current stack trace (StackTrace::CurrentStackTrace,
@@ -5845,10 +5915,27 @@ pub extern fn v8_InspectorStack_Delete(stack: ?*InspectorStack) void;
 pub extern fn v8_Inspector_ExceptionRevoked(inspector: *Inspector, context: *Context, exception_id: c_uint, message: [*]const u8, length: usize) void;
 /// The current stack as CDP's Runtime.StackTrace JSON, to `sink`; false outside script.
 pub extern fn v8_Inspector_StackTrace(inspector: *Inspector, max_frames: c_uint, sink: InspectorSend, sink_host: ?*anyopaque) bool;
+/// A breakpoint by URL (v8_inspector::V8URLBreakpoint), its text UTF-8
+/// (v8_wrapper.cpp CraneUrlBreakpoint).
+pub const InspectorBreakpoint = extern struct {
+    id: [*]const u8,
+    id_length: usize,
+    selector: [*]const u8,
+    selector_length: usize,
+    condition: [*]const u8,
+    condition_length: usize,
+    line: c_int,
+    /// -1: none was given.
+    column: c_int,
+    /// V8URLBreakpoint::SelectorType.
+    by: c_int,
+};
 /// A session whose messages go to `send` in V8's binary form (inspector_json).
 /// `state` (BORROWED for the call): V8Inspector::connect's savedState,
-/// inspector_json.session_state or one of v8_InspectorSession_State.
-pub extern fn v8_InspectorSession_New(inspector: *Inspector, group: c_int, send: InspectorSend, host: ?*anyopaque, state: [*]const u8, state_length: usize) ?*InspectorSession;
+/// inspector_json.session_state or one of v8_InspectorSession_State; and the
+/// breakpoints that the session has from the start, which V8's state does not
+/// hold (inspector_breakpoints; BORROWED for the call).
+pub extern fn v8_InspectorSession_New(inspector: *Inspector, group: c_int, send: InspectorSend, host: ?*anyopaque, state: [*]const u8, state_length: usize, breakpoints: [*]const InspectorBreakpoint, breakpoint_count: usize) ?*InspectorSession;
 /// The host lets go of `session`: nothing more reaches its `host` from here. Callable inside a command of the session's own, in
 /// the loop a pause runs; V8's session goes when that command is over.
 pub extern fn v8_InspectorSession_Delete(session: ?*InspectorSession) void;

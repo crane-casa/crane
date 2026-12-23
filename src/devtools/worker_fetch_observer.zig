@@ -88,6 +88,7 @@ const WorkerSession = @import("worker_session.zig").WorkerSession;
 const TombstoneGuard = @import("infra").tombstones.TombstoneGuard;
 
 const observer = fetch.network.observer;
+const CacheBypass = observer.CacheBypass;
 const InternalRequest = fetch.internal.InternalRequest;
 const InternalResponse = fetch.internal.InternalResponse;
 const N = protocol.Network;
@@ -495,13 +496,13 @@ fn loadingFailed(context: *anyopaque, request: *const InternalRequest, error_tex
 
 /// Network.setCacheDisabled on one of the worker's sessions sends its
 /// requests past the HTTP cache.
-fn bypassCache(context: *anyopaque, request: *const InternalRequest) bool {
+fn bypassCache(context: *anyopaque, request: *const InternalRequest) CacheBypass {
     _ = request;
     const relay = relayOf(context);
     for (relay.sessions.items) |s| {
-        if (s.network.enabled and s.network.cache_disabled) return true;
+        if (s.network.enabled and s.network.cache_disabled) return .no_store;
     }
-    return false;
+    return .none;
 }
 
 /// Network.setBlockedURLs on one of the worker's sessions: whether it refuses

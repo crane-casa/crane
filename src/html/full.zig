@@ -170,6 +170,8 @@ pub const script_element = @import("script_element.zig");
 /// "Report an exception": runtime script errors reach the global's error
 /// event and `onerror` through here.
 pub const report_exception = @import("report_exception.zig");
+/// document.evaluate() and XPathExpression, over dom.xpath.
+pub const xpath = @import("xpath.zig");
 
 pub const agent_host = core.agent_host;
 pub const microtask_checkpoint = @import("microtask_checkpoint.zig");

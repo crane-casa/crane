@@ -31,6 +31,17 @@ const backend = @import("backend.zig");
 const NetworkRequest = backend.NetworkRequest;
 const NetworkResponse = backend.NetworkResponse;
 
+/// `Observer.bypass_cache`'s answer: what becomes of a fetch's cache mode.
+pub const CacheBypass = enum {
+    /// Its own stays.
+    none,
+    /// "no-store": a host's "disable cache" (DevTools' Network.setCacheDisabled).
+    no_store,
+    /// "reload": past the cache, which takes the answer - a browser's reload
+    /// that ignores the cache.
+    reload,
+};
+
 pub const Observer = struct {
     context: *anyopaque,
 
@@ -44,10 +55,9 @@ pub const Observer = struct {
     /// HTTP-redirect fetch: `will_send_request` comes next, for its new URL.
     redirect_received: ?*const fn (context: *anyopaque, request: *const InternalRequest, response: *const InternalResponse) void = null,
 
-    /// Whether the fetch goes past the HTTP cache (its cache mode becomes
-    /// "no-store"): a host's "disable cache" (DevTools' Network
-    /// .setCacheDisabled, Chrome's LOAD_BYPASS_CACHE). Asked as fetch begins.
-    bypass_cache: ?*const fn (context: *anyopaque, request: *const InternalRequest) bool = null,
+    /// Whether the fetch goes past the HTTP cache, and how (Chrome's
+    /// LOAD_BYPASS_CACHE). Asked as fetch begins.
+    bypass_cache: ?*const fn (context: *anyopaque, request: *const InternalRequest) CacheBypass = null,
 
     /// Whether the host refuses the request, before anything of it goes out
     /// (DevTools' Network.setBlockedURLs). Asked as main fetch begins, for

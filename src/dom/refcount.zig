@@ -822,8 +822,24 @@ pub fn attributeChanged(element: *runtime.Instance, document: ?*NodeBase, name: 
     const counts = countsOfDocumentNode(document orelse return) orelse return;
     const node = @import("node_base.zig").ofState(element.state);
     if (counts.version.forms_watch) counts.formsChanged(form_watch.attributeMatters(node, name, old, counts.formsWatch()));
-    const change: QueryChange = if (counts.version.mayList(name)) .{ .attribute = .{ .element = node, .name = name, .old = old } } else .none;
+    const change: QueryChange = if (!counts.version.mayList(name)) .none else change: {
+        // A list of a class's elements does not follow the attribute of an
+        // element whose class is an SVG animation's.
+        if (name == comptime @import("attribute_names.zig").comptimeLocalId("class")) {
+            if (@import("element_data.zig").ofNode(node)) |data| if (data.hasAnimatedClass()) break :change .all;
+        }
+        break :change .{ .attribute = .{ .element = node, .name = name, .old = old } };
+    };
     bumpTreeVersion(counts, .{ .instance = element }, .attribute, change);
+}
+
+/// The class that selectors match on `element` is another, and no attribute
+/// changed: an SVG animation gives it, or gives it no more (dom.smil; GitHub
+/// #140). Its node document's tree version moves as for the attribute, and
+/// the lists of its queries are made again.
+pub fn animatedClassChanged(element: *runtime.Instance) void {
+    const node = @import("node_base.zig").ofState(element.state);
+    if (countsOfNodeDocument(node)) |counts| bumpTreeVersion(counts, .{ .instance = element }, .attribute, .all);
 }
 
 /// `node`'s data changed (DOM "replace data", steps 5-7): its node
@@ -1712,8 +1728,25 @@ pub fn unlinkChildOf(node: *NodeBase, known: ?SharedDocument, comptime hold: Unl
     unlink(node, document, hold);
 }
 
-/// Whether a remover holds the node from its unlink on (`unlinkChildHeld`).
-pub const UnlinkHold = enum { none, remover };
+/// Whether a remover holds the node from its unlink on (`unlinkChildHeld`). `dropped`: nobody does and nobody will -
+/// a child "replace all" throws away (dom.mutation dropChildren): its tree counts in no document's detached trees and is
+/// queued nowhere until its caller has put it among the others (`dropUnder`, `dropAlone`), before anything else runs.
+pub const UnlinkHold = enum { none, remover, dropped };
+
+/// `node`, just unlinked and dropped (`UnlinkHold.dropped`), becomes the last child of `tree_root`, dropped before it:
+/// one dead tree of both, whose holds are none. No document's tree is touched, so no version moves.
+pub fn dropUnder(node: *NodeBase, tree_root: *NodeBase) void {
+    if (builtin.mode == .debug) invariant.assert(node.parent_node == null and node.subtree_holds == 0 and !node.rc_flags.foreign and sameNodeDocument(node, tree_root), @src());
+    node.setParent(tree_root);
+    tree_root.linkChildBefore(node, null);
+}
+
+/// `node`, just unlinked and dropped, is the root of a dead tree of the document whose counts are `counts`: the document
+/// waits for it, as for any detached tree. It is queued next (refcount_teardown.Dropped).
+pub fn dropAlone(node: *NodeBase, counts: *DocumentCounts) void {
+    node.rc_flags.foreign = true;
+    foreignRootJoined(counts);
+}
 
 fn parentToLeave(node: *NodeBase) ?*NodeBase {
     return node.parent_node orelse {
@@ -1762,6 +1795,10 @@ inline fn unlink(node: *NodeBase, shared: ?SharedDocument, comptime hold: Unlink
     const parent = node.parent_node.?;
     const subtree_held = node.subtree_holds != 0;
     node.setParent(null);
+    if (hold == .dropped) {
+        invariant.assert(!subtree_held, @src());
+        return bumpTreeVersionChild(shared.?.counts, parent, node, .removed);
+    }
     const foreign = shared != null or countsAsForeign(node);
     node.rc_flags.foreign = foreign;
     // Nothing held in the subtree changes no word above it (as linkChild).

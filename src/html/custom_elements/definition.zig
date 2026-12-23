@@ -92,6 +92,17 @@ pub fn Definition(comptime runtime: type, comptime engine: type) type {
             return definition;
         }
 
+        /// Whether a change of the attribute whose local name is `local_name`
+        /// enqueues a reaction of an element with this definition: HTML
+        /// 4.13.6 "enqueue a custom element callback reaction" step 3, for
+        /// attributeChangedCallback, which observes local names, in every
+        /// namespace - and step 2, that there is a callback to call.
+        pub fn observes(self: *const Self, local_name: []const u8) bool {
+            if (self.lifecycle_callbacks.attributeChangedCallback == null) return false;
+            for (self.observed_attributes) |name| if (std.mem.eql(u8, name, local_name)) return true;
+            return false;
+        }
+
         /// Record the registry this definition was added to (HTML define()
         /// step 16), with its slab generation and realm (PR-N1).
         ///

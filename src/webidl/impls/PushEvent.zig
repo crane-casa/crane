@@ -1,62 +1,51 @@
 //! Implementation for PushEvent interface
+//!
+//! https://w3c.github.io/push-api/#pushevent-interface
 
-const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
+const engine = @import("engine");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const PushEvent = interfaces.PushEvent;
+const interfaces = @import("interfaces");
+const dictionary_event = @import("dom").dictionary_event;
+const PushEvent = @import("interfaces").PushEvent;
 
 pub const State = PushEvent.State;
+/// What the attributes are initialized to: the data as the object that reads it.
+const Members = struct { base: dictionaries.ExtendableEventInit, data: ?*runtime.Instance = null, notification: ?*runtime.Instance };
+pub const InternalState = dictionary_event.DictionaryEvent(PushEvent, Members);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// The event constructing steps, extended (Push API 10.2).
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.PushEventInit)) !void {
-    _ = instance;
-    _ = @"type";
-    _ = eventInitDict;
-    // TODO: Implement constructor logic with parameters
+    const given: dictionaries.PushEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{ .base = .{} } };
+    var made: dictionary_event.MadeObjects(1) = .{};
+    errdefer made.release();
+    var members: Members = .{ .base = given.base, .notification = given.notification };
+    // 1. No data member: the attribute is null.
+    if (given.data) |data| members.data = made.add(try messageData(instance.ctx, data));
+    try InternalState.construct(instance, @"type", members);
 }
 
-/// Getter for data
+/// Steps 2-3: a new PushMessageData whose bytes are "extract a byte sequence" of `data` - a copy of a BufferSource's contents, or
+/// the UTF-8 of a string.
+fn messageData(ctx: runtime.Context, data: @import("typedefs").PushMessageDataInit) !*runtime.Instance {
+    const bytes = switch (data) {
+        .usvstring => |text| try ctx.allocator.dupe(u8, text),
+        .buffer_source => |source| if (source.jsValue(runtime.JSValue)) |value|
+            (try engine.getCopyOfBufferSourceBytes(ctx, value, ctx.allocator)) orelse return error.TypeError
+        else
+            try ctx.allocator.dupe(u8, try source.asBytes()),
+    };
+    errdefer ctx.allocator.free(bytes);
+    return interfaces.PushMessageData.initWith(ctx.allocator, ctx, .{ .bytes = bytes });
+}
+
 pub fn get_data(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .data);
 }
 
-/// Getter for notification
 pub fn get_notification(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .notification);
 }

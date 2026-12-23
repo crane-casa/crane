@@ -168,8 +168,13 @@ fn named(instance: *runtime.Instance, name: []const u8) !?typedefs.HTMLCollectio
     if (answer.count == 0) return null;
     if (answer.count == 1) return .{ .element = answer.first orelse return null };
     // 5. "Otherwise, return subCollection": live, and the same object while
-    //    its wrapper lives (Blink's Document::DocumentAllNamedItems, a cached
-    //    collection of type kDocumentAllNamedItems).
+    //    its wrapper lives, where the steps make another in each call. All
+    //    three browsers keep one for a name (Blink's
+    //    Document::DocumentAllNamedItems, Gecko's
+    //    HTMLAllCollection::mNamedMap, WebKit's Document::allFilteredByName):
+    //    the collection is live, so nothing but its identity tells them
+    //    apart, and a page that reads `document.all.x` in a loop makes no
+    //    object at each turn (docs/deviations.md; GitHub #226).
     return .{ .htmlcollection = try tree_ordered_map.namedCollection(root, .all, name) };
 }
 

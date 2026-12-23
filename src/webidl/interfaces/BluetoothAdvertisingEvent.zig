@@ -321,14 +321,14 @@ pub const BluetoothAdvertisingEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_device = false, // BluetoothAdvertisingEventImpl.get_device is a NotImplemented stub
-        .get_uuids = false, // BluetoothAdvertisingEventImpl.get_uuids is a NotImplemented stub
+        .get_device = @hasDecl(BluetoothAdvertisingEventImpl, "get_device"),
+        .get_uuids = @hasDecl(BluetoothAdvertisingEventImpl, "get_uuids"),
         .get_name = @hasDecl(BluetoothAdvertisingEventImpl, "get_name"),
         .get_appearance = @hasDecl(BluetoothAdvertisingEventImpl, "get_appearance"),
         .get_txPower = @hasDecl(BluetoothAdvertisingEventImpl, "get_txPower"),
         .get_rssi = @hasDecl(BluetoothAdvertisingEventImpl, "get_rssi"),
-        .get_manufacturerData = false, // BluetoothAdvertisingEventImpl.get_manufacturerData is a NotImplemented stub
-        .get_serviceData = false, // BluetoothAdvertisingEventImpl.get_serviceData is a NotImplemented stub
+        .get_manufacturerData = @hasDecl(BluetoothAdvertisingEventImpl, "get_manufacturerData"),
+        .get_serviceData = @hasDecl(BluetoothAdvertisingEventImpl, "get_serviceData"),
         .call_constructor = @hasDecl(BluetoothAdvertisingEventImpl, "call_constructor"),
     };
 };

@@ -262,7 +262,7 @@ pub fn direct_contains(state: *const State, token: *dom.CallText) error{AskGener
 }
 
 // `add`, `remove`, `toggle` and `replace`, direct writers (lane ins653, GitHub #653, #856): of an element's class list, where
-// nobody is told of the attribute's change (dom.element_attributes.setValueDirectly, which asks). A page changes its classes a
+// nobody is told of the attribute's change (dom.element_attributes.setClassDirectly, which asks). A page changes its classes a
 // few at a time: classList.add('on'), classList.toggle('on', isOn). Blink's DOMTokenList does the four through one `Update`,
 // whose serialized set is an AtomicString set as the attribute's value; so is this one, with the tokens compared by number.
 
@@ -352,7 +352,7 @@ fn writeTokensWith(buffer: *[direct_capacity]u8, state: *State, texts: *const Gi
     if (texts.second != null or (texts.more != null and texts.more.?.count > 1)) try given.takeMore(scope, texts);
     const tokens = given.items();
     var set: TokenSet = .{};
-    set.readValue(attributes.classId(), scope) catch return error.AskGeneric;
+    set.readValue(attributes.classAttributeId(), scope) catch return error.AskGeneric;
     var way = asked;
     if (!always) {
         const there = isAmong(set.ids, tokens[0]);
@@ -384,7 +384,7 @@ fn writeTokensWith(buffer: *[direct_capacity]u8, state: *State, texts: *const Gi
         len = join(buffer, len, table.bytesOf(token)) orelse return error.AskGeneric;
     };
     const value = attribute_values.intern(scope, buffer[0..len]) catch return error.AskGeneric;
-    dom.element_attributes.setValueDirectly(element, class, value) catch {
+    dom.element_attributes.setClassDirectly(element, value) catch {
         attribute_values.release(scope, value);
         return error.AskGeneric;
     };
@@ -392,6 +392,8 @@ fn writeTokensWith(buffer: *[direct_capacity]u8, state: *State, texts: *const Gi
 }
 
 inline fn isAmong(tokens: []const attribute_values.ValueId, token: attribute_values.ValueId) bool {
+    // One token is what nearly every call gives, and it is asked for each token of the set.
+    if (tokens.len == 1) return tokens[0] == token;
     return std.mem.indexOfScalar(attribute_values.ValueId, tokens, token) != null;
 }
 
@@ -549,7 +551,7 @@ const TokenSet = struct {
     fn readElement(self: *TokenSet, internal: *const InternalState, element: *runtime.Instance) !void {
         const data = dom.element_data.of(element) orelse return;
         // The class attribute through its header index (lane nd2 N3).
-        if (internal.of_class) return self.readValue(data.classId(), data.scope);
+        if (internal.of_class) return self.readValue(data.classAttributeId(), data.scope);
         const name = (internal.attr_name orelse return).asSlice();
         return self.readValue(data.findValueId(null, name) orelse .empty, data.scope);
     }

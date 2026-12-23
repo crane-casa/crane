@@ -1,65 +1,34 @@
-const std = @import("std");
+//! Implementation for ClipboardChangeEvent interface
+//!
+//! https://w3c.github.io/clipboard-apis/#clipboardchangeevent
+
 const runtime = @import("runtime");
-const webidl = @import("webidl");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
+const engine = @import("engine");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
-const mixins = @import("mixins");
-const ClipboardChangeEvent = interfaces.ClipboardChangeEvent;
+const webidl = @import("webidl");
+const dictionary_event = @import("dom").dictionary_event;
+const ClipboardChangeEvent = @import("interfaces").ClipboardChangeEvent;
 
 pub const State = ClipboardChangeEvent.State;
+/// What the attributes are initialized to: changeId as a bigint.
+const Members = struct { base: dictionaries.EventInit, changeId: runtime.JSValue, types: []const runtime.DOMString };
+pub const InternalState = dictionary_event.DictionaryEvent(ClipboardChangeEvent, Members);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance - clean up owned resources only
-/// NOTE: Do NOT call runtime.Instance.deinit() here - the GC integration
-/// layer (gc_integration.onObjectFreed) handles freeing the slab after
-/// calling this deinit function. Calling it here causes double-free.
-pub fn deinit(instance: *runtime.Instance) void {
-    _ = instance;
-    // TODO: Clean up your instance's owned resources here (strings, arrays, etc.)
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
-/// Note: Use ctx.allocator for all allocations to ensure consistency with deinit
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.ClipboardChangeEventInit)) !void {
-    _ = instance;
-    _ = @"type";
-    _ = eventInitDict;
-    // TODO: Implement constructor logic with parameters
+    const given: dictionaries.ClipboardChangeEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{} };
+    // The binding hands a bigint member over as it was given, so its conversion is here, and its default, 0: what false
+    // converts to.
+    const change_id = try engine.convertToBigInt(instance.ctx, given.changeId orelse .fromBoolean(false));
+    defer change_id.release();
+    try InternalState.construct(instance, @"type", Members{ .base = given.base, .changeId = change_id.value, .types = given.types orelse &.{} });
 }
 
-/// Getter for types
 pub fn get_types(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .types);
 }
 
-/// Getter for changeId
 pub fn get_changeId(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return InternalState.get(instance, .changeId);
 }

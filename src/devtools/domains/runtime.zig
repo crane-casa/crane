@@ -16,13 +16,19 @@
 //! - at each cross-document commit, the last session on the tab registers
 //!   the new document's realms after every session's Page events
 //!   (contexts.zig); each session's new-document scripts then run at the
-//!   document-start hook (page.zig).
+//!   document-start hook (page.zig);
+//! - a page that the back/forward cache keeps has an inspector group of its
+//!   own, and the session goes on in the group of the page that is shown
+//!   (`goOnIn`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const invariant = @import("invariant");
 const engine = @import("engine");
 const PageSession = @import("../page_session.zig").PageSession;
 const protocol = @import("../protocol/root.zig");
+const dispatch = @import("../dispatch.zig");
+const SessionLink = @import("../outbound.zig").SessionLink;
 const frames = @import("../frames.zig");
 const contexts = @import("../contexts.zig");
 const R = protocol.Runtime;
@@ -40,6 +46,35 @@ pub const State = struct {
     /// The session's own inspector session (Blink: a V8InspectorSession per
     /// DevToolsSession), connected while the page session is attached.
     inspector: SessionHandle = null,
+    /// The commands that the inspector has not answered: their script's
+    /// promise is not settled yet.
+    waiting: std.ArrayListUnmanaged(i64) = .empty,
+    /// The command the inspector has now - the innermost one, for a pause of
+    /// its script runs others.
+    dispatching: ?*Dispatching = null,
+    /// While the tab's page is left and its contexts are cleared: a command
+    /// that the inspector answers now was waiting in it.
+    leaving: bool = false,
+    /// While the session goes over to a page that is shown again: the
+    /// executionContextCreated messages of the page's frames, held until the
+    /// client has heard of the frames (`tellContextsOf`). Null: nothing is
+    /// held.
+    held: ?std.ArrayListUnmanaged(HeldContext) = null,
+
+    const HeldContext = struct {
+        frame: u64,
+        /// OWNED (the session's allocator).
+        message: []u8,
+    };
+
+    /// On the stack of `passToInspector`.
+    const Dispatching = struct {
+        outer: ?*Dispatching,
+        answered: bool = false,
+        /// The session ended meanwhile, and is freed: a detach is one of the
+        /// messages that a pause runs.
+        ended: bool = false,
+    };
 };
 
 pub fn sessionStarted(session: *PageSession) void {
@@ -54,23 +89,27 @@ fn sessionStartedLive(session: *PageSession) void {
     contexts.watchWorlds(session);
     const browser = session.browser orelse return;
     const agent = browser.agent orelse return;
-    const channel: engine.InspectorChannel = .{ .context = session, .send = sendToClient };
+    const channel = channelOf(session);
     // A session its tab's crash carried here (GH #420): it takes up its
     // saved state - Runtime enabled again tells executionContextsCleared and
     // the tab's realms, made known to the inspector first as Runtime.enable
     // makes them.
     if (comptime @hasDecl(engine, "inspectorConnectWithState")) if (session.carried) |carried| if (carried.Runtime.state) |saved| {
         if (frames.navigable(session, session.tab)) |top| contexts.registerTree(session, top);
-        session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session.tab), channel, saved) catch |err| blk: {
+        session.states.Runtime.inspector = engine.inspectorConnectWithState(agent, contexts.groupOf(session), channel, saved) catch |err| blk: {
             log.warn("devtools: no inspector session for a page session carried across a crash: {}", .{err});
             break :blk null;
         };
         return;
     };
-    session.states.Runtime.inspector = engine.inspectorConnect(agent, contexts.groupOf(session.tab), channel) catch |err| blk: {
+    session.states.Runtime.inspector = engine.inspectorConnect(agent, contexts.groupOf(session), channel) catch |err| blk: {
         log.warn("devtools: no inspector session for a page session: {}", .{err});
         break :blk null;
     };
+}
+
+fn channelOf(session: *PageSession) engine.InspectorChannel {
+    return .{ .context = session, .send = sendToClient };
 }
 
 pub fn sessionEnded(session: *PageSession) void {
@@ -81,15 +120,130 @@ pub fn sessionEnded(session: *PageSession) void {
 /// `sessionEnded` with the engine's inspector operations (lane cdpw's bridge):
 /// analysed only when the engine protocol has them.
 fn sessionEndedLive(session: *PageSession) void {
-    if (session.states.Runtime.inspector) |inspector| engine.inspectorDisconnect(inspector);
-    session.states.Runtime.inspector = null;
+    const s = &session.states.Runtime;
+    if (s.inspector) |inspector| engine.inspectorDisconnect(inspector);
+    s.inspector = null;
+    var dispatching = s.dispatching;
+    while (dispatching) |command| : (dispatching = command.outer) command.ended = true;
+    s.dispatching = null;
+    s.waiting.clearAndFree(session.allocator);
+    if (s.held) |*held| {
+        for (held.items) |context| session.allocator.free(context.message);
+        held.deinit(session.allocator);
+    }
+    s.held = null;
+}
+
+/// The tab's page is left for good, and the inspector clears its contexts now
+/// (`is_leaving`), or has. It answers the commands that waited in them
+/// "Execution context was destroyed.", which Chrome's client hears of a frame
+/// alone: for a page the browser answers first (`target_gone`).
+pub fn leaving(session: *PageSession, is_leaving: bool) void {
+    session.states.Runtime.leaving = is_leaving;
+}
+
+/// The answer to a command that a page has not given when it goes
+/// (content/browser/devtools/devtools_session.cc AttachToAgent,
+/// kTargetClosedMessage).
+const target_gone = "Inspected target navigated or closed";
+
+fn refuseWaiting(session: *PageSession, id: i64) void {
+    dispatch.sendError(session.link, id, @backingInt(dispatch.Code.server_error), target_gone, null);
+}
+
+/// The session goes on in inspector group `group`, that of another page: the
+/// page its tab showed is kept by the back/forward cache in its own group, or
+/// one that was kept is shown again. A new inspector session takes up the
+/// state of this one, as in Chrome, where the browser attaches a DevTools
+/// session to the frame host that the tab shows now with the state it saved
+/// (content/browser/devtools/devtools_session.cc AttachToAgent): what the
+/// client enabled is enabled again, and Runtime tells executionContextsCleared,
+/// the group's contexts and the messages its console has had.
+///
+/// The commands that waited for a promise of the page that is left are
+/// answered now, in Chrome's words (the same function, for the commands of
+/// TerminateOnCrossProcessNavigation): their page may be shown again, but
+/// their session is gone.
+pub fn goOnIn(session: *PageSession, group: u64) void {
+    if (comptime have_sessions and @hasDecl(engine, "inspectorConnectWithState")) goOnInLive(session, group);
+}
+
+fn goOnInLive(session: *PageSession, group: u64) void {
+    const s = &session.states.Runtime;
+    const inspector = s.inspector orelse return;
+    // A document commits from a task of its own, inside no command's script:
+    // this session is the engine's to end.
+    invariant.assert(s.dispatching == null, @src());
+    const browser = session.browser orelse return;
+    const agent = browser.agent orelse return;
+    const state: ?[]u8 = engine.inspectorSessionState(inspector, session.allocator) catch null;
+    defer if (state) |bytes| session.allocator.free(bytes);
+    engine.inspectorDisconnect(inspector);
+    s.inspector = null;
+    for (s.waiting.items) |id| refuseWaiting(session, id);
+    s.waiting.clearRetainingCapacity();
+    const channel = channelOf(session);
+    s.inspector = (if (state) |bytes| engine.inspectorConnectWithState(agent, group, channel, bytes) else engine.inspectorConnect(agent, group, channel)) catch |err| blk: {
+        log.warn("devtools: a page session has no inspector session after a navigation: {}", .{err});
+        break :blk null;
+    };
 }
 
 /// What the inspector sends this session's client: a CDP response or event,
 /// with the session's id added.
 fn sendToClient(context: ?*anyopaque, message: []const u8) void {
     const session: *PageSession = @ptrCast(@alignCast(context orelse return));
+    const s = &session.states.Runtime;
+    if (SessionLink.responseId(message)) |id| {
+        if (std.mem.indexOfScalar(i64, s.waiting.items, id)) |i| {
+            _ = s.waiting.swapRemove(i);
+            if (s.leaving) return refuseWaiting(session, id);
+        } else if (s.dispatching) |command| command.answered = true;
+    } else if (s.held != null and holdContext(session, message)) return;
     session.sendRaw(message);
+}
+
+/// Hold `message` if it is a frame's executionContextCreated.
+fn holdContext(session: *PageSession, message: []const u8) bool {
+    if (!std.mem.startsWith(u8, message, "{\"method\":\"Runtime.executionContextCreated\"")) return false;
+    // auxData is what contexts.zig gave the inspector: the last member.
+    const key = "\"frameId\":\"";
+    const start = (std.mem.lastIndexOf(u8, message, key) orelse return false) + key.len;
+    const end = std.mem.indexOfScalarPos(u8, message, start, '"') orelse return false;
+    const frame = session.navigableOf(message[start..end]) orelse return false;
+    if (frame == session.tab) return false;
+    const copy = session.allocator.dupe(u8, message) catch return false;
+    session.states.Runtime.held.?.append(session.allocator, .{ .frame = frame, .message = copy }) catch {
+        session.allocator.free(copy);
+        return false;
+    };
+    return true;
+}
+
+/// The client has heard of frame `frame` of the page that is shown again: its
+/// contexts.
+pub fn tellContextsOf(session: *PageSession, frame: u64) void {
+    const held = session.states.Runtime.held orelse return;
+    for (held.items) |*context| {
+        if (context.frame != frame or context.message.len == 0) continue;
+        session.sendRaw(context.message);
+        session.allocator.free(context.message);
+        context.message = &.{};
+    }
+}
+
+/// Nothing is held any more: the contexts of frames that the client was not
+/// told of, if there are any, go out now.
+pub fn endHold(session: *PageSession) void {
+    const s = &session.states.Runtime;
+    var held = s.held orelse return;
+    s.held = null;
+    defer held.deinit(session.allocator);
+    for (held.items) |context| {
+        if (context.message.len == 0) continue;
+        session.sendRaw(context.message);
+        session.allocator.free(context.message);
+    }
 }
 
 /// Release the tab's start hold (Target.setAutoAttach
@@ -119,16 +273,49 @@ pub fn passToInspector(session: *PageSession, method: []const u8, raw: []const u
 /// `passToInspector` with the engine's inspector operations (lane cdpw's bridge):
 /// analysed only when the engine protocol has them.
 fn passToInspectorLive(session: *PageSession, method: []const u8, raw: []const u8) bool {
-    const inspector = session.states.Runtime.inspector orelse return false;
+    const s = &session.states.Runtime;
+    const inspector = s.inspector orelse return false;
     if (@hasDecl(engine, "inspectorCanDispatch") and !engine.inspectorCanDispatch(method)) return false;
+    var command: State.Dispatching = .{ .outer = s.dispatching };
+    s.dispatching = &command;
     engine.inspectorDispatch(inspector, raw);
+    if (command.ended) return true;
+    s.dispatching = command.outer;
+    if (!command.answered and awaits(method)) noteWaiting(session, raw);
     return true;
+}
+
+/// The Runtime methods that may be answered later, once a promise settles.
+fn awaits(method: []const u8) bool {
+    inline for (.{ "Runtime.evaluate", "Runtime.callFunctionOn", "Runtime.awaitPromise", "Runtime.runScript" }) |name| {
+        if (std.mem.eql(u8, method, name)) return true;
+    }
+    return false;
+}
+
+/// The command `raw` has no answer yet.
+fn noteWaiting(session: *PageSession, raw: []const u8) void {
+    const Head = struct { id: i64 };
+    var buffer: [512]u8 = undefined;
+    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
+    const head = std.json.parseFromSliceLeaky(Head, fixed.allocator(), raw, .{ .ignore_unknown_fields = true }) catch return;
+    session.states.Runtime.waiting.append(session.allocator, head.id) catch {};
 }
 
 pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) void {
     switch (milestone.event) {
-        .committed => {
+        .committed => |committed| {
             if (!frames.inTab(session, milestone.navigable_id)) return;
+            // The page's own contexts, in its own group. Its frames' wait for
+            // the frames, which a session with Page enabled is told of next
+            // (page.zig, at `reactivated`).
+            if (committed.restored) {
+                const bc = frames.navigable(session, milestone.navigable_id) orelse return;
+                endHold(session);
+                if (session.states.Page.enabled) session.states.Runtime.held = @as(std.ArrayListUnmanaged(State.HeldContext), .empty);
+                return contexts.showAgain(session, bc);
+            }
+            endHold(session);
             // After every session's Page events for this commit: the last
             // session on the tab registers its realms, then each session's
             // scripts run in them.

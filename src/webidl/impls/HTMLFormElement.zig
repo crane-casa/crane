@@ -2085,6 +2085,7 @@ fn navigateSteps(data: ?*anyopaque) void {
         .form_data = task.formData(),
         // "Navigate" with cspNavigationType "form-submission".
         .csp_navigation_type = .form_submission,
+        .reason = if (task.post != null) .form_post else .form_get,
     });
 }
 

@@ -25,7 +25,9 @@
 //!   it in another moves it.
 //! - HOST SESSIONS (`Session`, engine.inspectorConnect): a V8InspectorSession
 //!   in the host's group whose messages go to the host's channel as JSON, which
-//!   the adapter writes (inspector_json.zig).
+//!   the adapter writes (inspector_json.zig). What V8 does not save of a
+//!   session with its state, the breakpoints by URL, the adapter keeps
+//!   (inspector_breakpoints.zig).
 //!   -Dcdp=false compiles them out (the capability is unsupported, so no
 //!   operation of this file but the REPL's `inspectorOf` is referenced; the
 //!   C++ session machinery behind them is reached only from here, and the
@@ -54,6 +56,8 @@ const isolate_templates = @import("isolate_templates.zig");
 const protocol_agents = @import("protocol_agents.zig");
 const realm_entry = @import("realm_entry.zig");
 const inspector_json = @import("inspector_json.zig");
+const inspector_breakpoints = @import("inspector_breakpoints.zig");
+const Breakpoints = inspector_breakpoints.Breakpoints;
 
 const Context = engine.Context;
 const JSValue = engine.JSValue;
@@ -319,6 +323,10 @@ pub const Session = struct {
     native: ?*ffi.InspectorSession,
     channel: engine.InspectorChannel,
     group: c_int,
+    /// Its client's breakpoints by URL.
+    breakpoints: Breakpoints,
+    /// The command that changes them, while V8 has it.
+    changing: ?*inspector_breakpoints.Command = null,
 
     /// V8's session goes: nothing more reaches the channel. (Inside a command of its own, V8's goes when that is over.)
     fn endNative(self: *Session) void {
@@ -330,6 +338,7 @@ pub const Session = struct {
     /// The session goes: V8's first, then this.
     fn free(self: *Session) void {
         self.endNative();
+        self.breakpoints.deinit(self.inspector.allocator);
         self.inspector.allocator.destroy(self);
     }
 };
@@ -353,6 +362,7 @@ fn onSend(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) voi
         log.err("a message of the inspector is lost: {t}", .{err});
         return;
     };
+    if (session.changing) |command| command.hear(allocator, json.items);
     session.channel.send(session.channel.context, json.items);
 }
 
@@ -451,24 +461,33 @@ pub fn installInspectorClient(agent: *engine.Agent, client: ?*const engine.Inspe
     inspector.client = client;
 }
 
-/// A session of `agent`'s inspector for `group`, made from V8's `state`.
-fn connect(agent: *engine.Agent, group: engine.InspectorGroup, channel: engine.InspectorChannel, state: []const u8) Error!*Session {
+/// A session of `agent`'s inspector for `group`, made from what
+/// `inspectorSessionState` gave, or a new one.
+fn connect(agent: *engine.Agent, group: engine.InspectorGroup, channel: engine.InspectorChannel, saved: ?[]const u8) Error!*Session {
     if (group == 0) return error.OperationFailed;
     const inspector = protocol_agents.inspectorOf(isolateOfAgent(agent)) orelse return error.OperationFailed;
     if (inspector.ended) return error.OperationFailed;
-    const session = try inspector.allocator.create(Session);
-    errdefer inspector.allocator.destroy(session);
-    try inspector.sessions.ensureUnusedCapacity(inspector.allocator, 1);
+    const allocator = inspector.allocator;
+    const session = try allocator.create(Session);
+    errdefer allocator.destroy(session);
+    try inspector.sessions.ensureUnusedCapacity(allocator, 1);
     const v8_group = try inspector.v8Group(group);
-    session.* = .{ .inspector = inspector, .native = null, .channel = channel, .group = v8_group };
-    session.native = ffi.v8_InspectorSession_New(inspector.native, v8_group, onSend, session, state.ptr, state.len) orelse return error.OperationFailed;
+    var from: Breakpoints.Saved = if (saved) |bytes|
+        Breakpoints.split(allocator, bytes) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.OperationFailed
+    else
+        .{ .state = inspector_json.session_state, .breakpoints = .{} };
+    errdefer from.breakpoints.deinit(allocator);
+    const natives = try from.breakpoints.natives(allocator);
+    defer allocator.free(natives);
+    session.* = .{ .inspector = inspector, .native = null, .channel = channel, .group = v8_group, .breakpoints = from.breakpoints };
+    session.native = ffi.v8_InspectorSession_New(inspector.native, v8_group, onSend, session, from.state.ptr, from.state.len, natives.ptr, natives.len) orelse return error.OperationFailed;
     inspector.sessions.appendAssumeCapacity(session);
     return session;
 }
 
 /// engine.inspectorConnect.
 pub fn inspectorConnect(agent: *engine.Agent, group: engine.InspectorGroup, channel: engine.InspectorChannel) Error!*engine.InspectorSession {
-    return @ptrCast(try connect(agent, group, channel, inspector_json.session_state));
+    return @ptrCast(try connect(agent, group, channel, null));
 }
 
 /// engine.inspectorConnectWithState: V8's session made from `state` (V8Inspector::
@@ -481,23 +500,25 @@ pub fn inspectorConnectWithState(agent: *engine.Agent, group: engine.InspectorGr
     return @ptrCast(session);
 }
 
-/// engine.inspectorSessionState: V8InspectorSession::state(), copied.
+/// engine.inspectorSessionState: V8InspectorSession::state(), and the
+/// breakpoints by URL that it leaves out.
 pub fn inspectorSessionState(opaque_session: *engine.InspectorSession, allocator: std.mem.Allocator) Error![]u8 {
     const session = sessionOf(opaque_session);
     const native = session.native orelse return error.OperationFailed;
     const Sink = struct {
         allocator: std.mem.Allocator,
+        breakpoints: *const Breakpoints,
         copy: ?[]u8 = null,
         failed: bool = false,
         fn take(host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) void {
             const self: *@This() = @ptrCast(@alignCast(host.?));
-            self.copy = self.allocator.dupe(u8, bytes[0..length]) catch {
+            self.copy = self.breakpoints.join(self.allocator, bytes[0..length]) catch {
                 self.failed = true;
                 return;
             };
         }
     };
-    var sink: Sink = .{ .allocator = allocator };
+    var sink: Sink = .{ .allocator = allocator, .breakpoints = &session.breakpoints };
     ffi.v8_InspectorSession_State(native, Sink.take, &sink);
     if (sink.failed) return error.OutOfMemory;
     return sink.copy orelse error.OperationFailed;
@@ -523,15 +544,32 @@ pub fn inspectorDispatch(opaque_session: *engine.InspectorSession, message: []co
     // The client may go away inside its command: the debugger paused what it runs, and the pause's loop took the client's
     // detach (GitHub #890). `session` is freed then, and V8's goes when the command is over (v8_InspectorSession_Delete).
     const isolate = session.inspector.isolate;
-    ffi.v8_InspectorSession_Dispatch(native, message.ptr, message.len);
-    protocol_agents.endInterruptedAbortAfterDispatch(isolate);
+    // Asked of every message, and few have it.
+    const debugger = std.mem.indexOf(u8, message, "\"Debugger.") != null;
+    const outer = protocol_agents.beginDispatch(isolate);
+    if (!debugger or !changeBreakpoints(session, native, message)) ffi.v8_InspectorSession_Dispatch(native, message.ptr, message.len);
+    protocol_agents.endInterruptedAbortAfterDispatch(isolate, outer);
     // [memory_limit] Debugger.enable added the inspector's near-heap-limit
     // callback (V8Debugger::enable), which V8 would call instead of the
     // agent's - pause, raise to four times the initial limit, then end the
     // process at the next: the agent's goes back on top, so a debugged agent
     // is killed as any other (memory_limit.zig; GH #418). Only for that
     // method: a message names it in its "method" member.
-    if (std.mem.indexOf(u8, message, "\"Debugger.enable\"") != null) protocol_agents.raiseMemoryLimitCallback(isolate);
+    if (debugger and std.mem.indexOf(u8, message, "\"Debugger.enable\"") != null) protocol_agents.raiseMemoryLimitCallback(isolate);
+}
+
+/// Pass `message` on if it changes the session's breakpoints by URL, and note
+/// what it did; false when it is another. (Such a command runs no script, so
+/// the session is there when it is done.)
+fn changeBreakpoints(session: *Session, native: *ffi.InspectorSession, message: []const u8) bool {
+    const allocator = session.inspector.allocator;
+    var command = inspector_breakpoints.Command.of(allocator, message) orelse return false;
+    defer command.deinit(allocator);
+    session.changing = &command;
+    ffi.v8_InspectorSession_Dispatch(native, message.ptr, message.len);
+    session.changing = null;
+    command.apply(allocator, &session.breakpoints) catch log.warn("a breakpoint will not outlive its page: out of memory", .{});
+    return true;
 }
 
 /// engine.inspectorCanDispatch.

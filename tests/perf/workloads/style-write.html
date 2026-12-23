@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Style: what a script's animation writes at each frame</title>
+<script src="../harness.js"></script>
+<style>
+.dot { position: absolute; width: 10px; height: 10px; color: rgb(20, 30, 40); }
+</style>
+<body>
+<div id="stage"></div>
+<script>
+// An animation library, a drag or a chart sets an element's inline style at each frame: a
+// transform, a color, a box's sides, an opacity (GitHub #918). The value is a new text nearly
+// every time, made of the frame's numbers, so each run goes on counting where the last one
+// stopped, and 64 elements take turns. Nothing is read in between: what is measured is the
+// write - the value's text read by its property's grammar and put into the declarations - and
+// not the style or the layout that a frame makes of it.
+(function () {
+  function writes(ops, write) {
+    return {
+      ops,
+      setup() {
+        const stage = document.getElementById('stage');
+        stage.innerHTML = '<div class="dot"></div>'.repeat(64);
+        this.dots = Array.from(stage.children);
+        this.frame = 0;
+        getComputedStyle(this.dots[0]).color;
+      },
+      run(n) {
+        const dots = this.dots;
+        let frame = this.frame;
+        for (let i = 0; i < n; i++, frame++) write(dots[i & 63].style, frame);
+        this.frame = frame;
+        this.sink = dots[0].getAttribute('style').length;
+      },
+      teardown() { document.getElementById('stage').textContent = ''; },
+    };
+  }
+  perf.add('style.write-transform', writes(20000, (style, frame) => { style.transform = 'translate(' + (frame % 997) + 'px, ' + (frame % 499) / 2 + 'px)'; }));
+  perf.add('style.write-color', writes(20000, (style, frame) => { style.backgroundColor = 'rgb(' + (frame & 255) + ', ' + (frame * 7 & 255) + ', ' + (frame * 13 & 255) + ')'; }));
+  perf.add('style.write-sides', writes(20000, (style, frame) => { style.margin = (frame % 97) + 'px ' + (frame % 89) + 'px'; }));
+  perf.add('style.write-number', writes(20000, (style, frame) => { style.opacity = (frame % 1000) / 1000; }));
+})();
+</script>
+</body>

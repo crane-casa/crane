@@ -26,19 +26,69 @@ const OriginKeyword = enum {
     }
 };
 
+/// A transform's functions, in one block of memory: this, the functions behind
+/// it, and all their arguments behind those. An animation makes one at each frame
+/// and lets the last one go (GitHub #918).
 pub const List = struct {
     allocator: Allocator,
     refs: std.atomic.Value(usize) = .init(1),
+    /// In this list's own block, as each one's `arguments` are.
     items: []functions.Function,
+
+    comptime {
+        for ([_]type{ functions.Function, Number }) |Held| std.debug.assert(@alignOf(Held) <= @alignOf(List));
+        std.debug.assert(@sizeOf(List) % @alignOf(functions.Function) == 0 and @sizeOf(functions.Function) % @alignOf(Number) == 0);
+    }
+
+    fn bytesFor(count: usize, arguments: usize) usize {
+        return @sizeOf(List) + count * @sizeOf(functions.Function) + arguments * @sizeOf(Number);
+    }
+
+    /// A list of `count` functions whose arguments are `arguments` in all, for
+    /// its caller to write: the functions, and the numbers that they name.
+    fn create(allocator: Allocator, count: usize, arguments: usize) Allocator.Error!struct { *List, []Number } {
+        // std's `create` and `alloc` fill what they give, in every safe build.
+        const memory = allocator.rawAlloc(bytesFor(count, arguments), .of(List), @returnAddress()) orelse return error.OutOfMemory;
+        const items: [*]functions.Function = @ptrCast(@alignCast(memory + @sizeOf(List)));
+        const numbers: [*]Number = @ptrCast(@alignCast(memory + bytesFor(count, 0)));
+        const list: *List = @ptrCast(@alignCast(memory));
+        list.* = .{ .allocator = allocator, .items = items[0..count] };
+        return .{ list, numbers[0..arguments] };
+    }
+
+    /// The memory of a list whose arguments are let go, or were never written.
+    fn destroy(self: *List, arguments: usize) void {
+        const memory: [*]u8 = @ptrCast(self);
+        self.allocator.rawFree(memory[0..bytesFor(self.items.len, arguments)], .of(List), @returnAddress());
+    }
+
+    /// The list of `made`, whose functions it takes; on an error they stay the
+    /// caller's.
+    pub fn of(allocator: Allocator, made: []functions.Function) Allocator.Error!*List {
+        var arguments: usize = 0;
+        for (made) |function| arguments += function.arguments.len;
+        const list, var left = try create(allocator, made.len, arguments);
+        for (list.items, made) |*function, *source| {
+            const own = left[0..source.arguments.len];
+            left = left[own.len..];
+            @memcpy(own, source.arguments);
+            function.* = .{ .allocator = allocator, .kind = source.kind, .arguments = own, .computed = source.computed };
+            source.allocator.free(source.arguments);
+        }
+        return list;
+    }
 
     pub fn ref(self: *List) void {
         _ = self.refs.fetchAdd(1, .monotonic);
     }
     pub fn unref(self: *List) void {
         if (self.refs.fetchSub(1, .acq_rel) != 1) return;
-        for (self.items) |*function| function.deinit();
-        self.allocator.free(self.items);
-        self.allocator.destroy(self);
+        var arguments: usize = 0;
+        for (self.items) |function| {
+            arguments += function.arguments.len;
+            for (function.arguments) |argument| argument.unref();
+        }
+        self.destroy(arguments);
     }
     pub fn eql(self: *const List, other: *const List) bool {
         if (self.items.len != other.items.len) return false;
@@ -67,17 +117,23 @@ pub const List = struct {
         return false;
     }
     pub fn compute(self: *const List, allocator: Allocator, context: math.Context) Allocator.Error!*List {
-        const items = try allocator.alloc(functions.Function, self.items.len);
-        errdefer allocator.free(items);
-        var initialized: usize = 0;
-        errdefer for (items[0..initialized]) |*function| function.deinit();
-        for (self.items, items) |source, *destination| {
-            destination.* = try source.compute(allocator, context);
-            initialized += 1;
+        var arguments: usize = 0;
+        for (self.items) |function| arguments += function.arguments.len;
+        const list, const numbers = try create(allocator, self.items.len, arguments);
+        var made: usize = 0;
+        errdefer {
+            for (numbers[0..made]) |number| number.unref();
+            list.destroy(arguments);
         }
-        const result = try allocator.create(List);
-        result.* = .{ .allocator = allocator, .items = items };
-        return result;
+        for (self.items, list.items) |function, *destination| {
+            const own = numbers[made..][0..function.arguments.len];
+            for (function.arguments, own) |argument, *number| {
+                number.* = try functions.computeArgument(argument, allocator, context);
+                made += 1;
+            }
+            destination.* = .{ .allocator = allocator, .kind = function.kind, .arguments = own, .computed = true };
+        }
+        return list;
     }
     pub fn serialize(self: *const List, out: *std.ArrayList(u8), allocator: Allocator) Allocator.Error!void {
         for (self.items, 0..) |function, i| {
@@ -118,10 +174,70 @@ pub fn consumeList(options: properties.ParseOptions, stream: *Stream, legacy: bo
         try items.append(options.allocator, function);
     }
     if (items.items.len == 0) return null;
-    const result = try options.allocator.create(List);
-    errdefer options.allocator.destroy(result);
-    result.* = .{ .allocator = options.allocator, .items = try items.toOwnedSlice(options.allocator) };
+    const result = try List.of(options.allocator, items.items);
+    items.clearRetainingCapacity();
     return .{ .transform_list = result };
+}
+
+/// The value `text` gives `transform`, when each of its functions is written as
+/// scripts write them: its name, and between the brackets numbers of up to 15
+/// digits, in px, % or deg or alone, with commas between them. Null for any other
+/// text, which `consumeList` reads: an animation library writes this one at each
+/// frame, and the grammar takes six times the work of making it (GitHub #918).
+///
+/// Blink reads such a transform by itself too (CSSParserFastPaths,
+/// core/css/parser/css_parser_fast_paths.cc: ParseSimpleTransform). Here what each
+/// argument is comes from the grammar's own table (`functions.Kind`), and Debug
+/// builds read every such text both ways (properties.checkPlain).
+pub fn readPlain(allocator: Allocator, text: []const u8) Allocator.Error!?*List {
+    var numbers: [16]Number = undefined;
+    var heads: [4]struct { kind: functions.Kind, arguments: u8 } = undefined;
+    var used: usize = 0;
+    var count: usize = 0;
+    var at: usize = 0;
+    while (true) {
+        at = skipSpaces(text, at);
+        if (at == text.len) break;
+        if (count == heads.len) return null;
+        const name = at;
+        while (at < text.len and std.ascii.isAlphanumeric(text[at])) at += 1;
+        if (at == text.len or text[at] != '(') return null;
+        const kind = functions.Kind.ofPlain(text[name..at]) orelse return null;
+        const arity = kind.arity();
+        const first = used;
+        while (true) {
+            at = skipSpaces(text, at + 1);
+            if (used == numbers.len or used - first == arity.max) return null;
+            const decimal = tokens.Decimal.at(text[at..]) orelse return null;
+            at += decimal.len;
+            const unit = at;
+            while (at < text.len and (std.ascii.isAlphabetic(text[at]) or text[at] == '%')) at += 1;
+            numbers[used] = kind.plainArgument(used - first, decimal.value, text[unit..at]) orelse return null;
+            used += 1;
+            at = skipSpaces(text, at);
+            // Open at its end: CSS Syntax closes it.
+            if (at == text.len) return null;
+            if (text[at] != ',') break;
+        }
+        if (text[at] != ')' or used - first < arity.min) return null;
+        at += 1;
+        heads[count] = .{ .kind = kind, .arguments = @intCast(used - first) };
+        count += 1;
+    }
+    if (count == 0) return null;
+    const list, var left = try List.create(allocator, count, used);
+    @memcpy(left, numbers[0..used]);
+    for (list.items, heads[0..count]) |*function, head| {
+        function.* = .{ .allocator = allocator, .kind = head.kind, .arguments = left[0..head.arguments] };
+        left = left[head.arguments..];
+    }
+    return list;
+}
+
+inline fn skipSpaces(text: []const u8, start: usize) usize {
+    var at = start;
+    while (at < text.len and (text[at] == ' ' or text[at] == '\t')) at += 1;
+    return at;
 }
 
 /// Both legacy callers share the conversion in the function grammar owner.

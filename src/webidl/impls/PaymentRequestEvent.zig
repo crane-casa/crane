@@ -1,100 +1,59 @@
 //! Implementation for PaymentRequestEvent interface
+//!
+//! https://w3c.github.io/web-based-payment-handler/#the-paymentrequestevent
 
-const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
+const engine = @import("engine");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
 const webidl = @import("webidl");
-const PaymentRequestEvent = interfaces.PaymentRequestEvent;
+const dictionary_event = @import("dom").dictionary_event;
+const PaymentRequestEvent = @import("interfaces").PaymentRequestEvent;
 
 pub const State = PaymentRequestEvent.State;
+/// What the event keeps, its construction, its teardown and its trace: its dictionary's members (dom.dictionary_event).
+pub const InternalState = dictionary_event.DictionaryEvent(PaymentRequestEvent, dictionaries.PaymentRequestEventInit);
+pub const initOwn = InternalState.initOwn;
+pub const deinitOwn = InternalState.deinitOwn;
 
-pub const ImplError = error{
-    NotImplemented,
-};
-
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
-}
-
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
-}
-
-/// Constructor implementation
-/// This is called when the interface is constructed from JavaScript
+/// A member not given: the text gives none a default, and four of the attributes have no null. Blink's constructor
+/// (modules/payments/payment_request_event.cc) answers with empty strings, empty arrays and an empty total, and so do these.
 pub fn call_constructor(instance: *runtime.Instance, @"type": runtime.DOMString, eventInitDict: webidl.Opt(dictionaries.PaymentRequestEventInit)) !void {
-    _ = instance;
-    _ = @"type";
-    _ = eventInitDict;
-    // TODO: Implement constructor logic with parameters
+    var given: dictionaries.PaymentRequestEventInit = if (eventInitDict.was_passed) eventInitDict.value else .{ .base = .{ .base = .{} } };
+    if (given.methodData == null) given.methodData = &.{};
+    if (given.modifiers == null) given.modifiers = &.{};
+    try InternalState.construct(instance, @"type", given);
 }
 
-/// Getter for topOrigin
 pub fn get_topOrigin(instance: *runtime.Instance) anyerror!runtime.USVString {
-    _ = instance;
-    return error.NotImplemented;
+    return (try InternalState.get(instance, .topOrigin)) orelse "";
 }
 
-/// Getter for paymentRequestOrigin
 pub fn get_paymentRequestOrigin(instance: *runtime.Instance) anyerror!runtime.USVString {
-    _ = instance;
-    return error.NotImplemented;
+    return (try InternalState.get(instance, .paymentRequestOrigin)) orelse "";
 }
 
-/// Getter for paymentRequestId
 pub fn get_paymentRequestId(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    _ = instance;
-    return error.NotImplemented;
+    return (try InternalState.get(instance, .paymentRequestId)) orelse .initEmpty();
 }
 
-/// Getter for methodData
 pub fn get_methodData(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return (try InternalState.get(instance, .methodData)) orelse error.InvalidStateError;
 }
 
-/// Getter for total
 pub fn get_total(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return (try InternalState.get(instance, .total)) orelse (try engine.createDictionaryObject(instance.ctx, &.{})).take();
 }
 
-/// Getter for modifiers
 pub fn get_modifiers(instance: *runtime.Instance) anyerror!runtime.JSValue {
-    _ = instance;
-    return error.NotImplemented;
+    return (try InternalState.get(instance, .modifiers)) orelse error.InvalidStateError;
 }
 
-/// Getter for paymentOptions
 pub fn get_paymentOptions(instance: *runtime.Instance) anyerror!?runtime.JSValue {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .paymentOptions);
 }
 
-/// Getter for shippingOptions
 pub fn get_shippingOptions(instance: *runtime.Instance) anyerror!?runtime.JSValue {
-    _ = instance;
-    return null;
+    return InternalState.get(instance, .shippingOptions);
 }
 
 /// Operation: changePaymentMethod

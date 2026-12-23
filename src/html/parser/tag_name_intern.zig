@@ -372,6 +372,20 @@ pub fn tagId(name: []const u8) TagId {
     return tree_tag_index.get(name) orelse unknown_tag;
 }
 
+/// `tagId` of an element's name, for an element of the HTML namespace with no prefix whose name is one of `html_tag_names`,
+/// with no byte of it read: its record is its place in their table, and `tree_tag_names` begins with them. `unknown_tag` for
+/// any other element's.
+pub fn htmlTagId(name: *const ElementName) TagId {
+    const records = &html_element_names.records;
+    const at = @intFromPtr(name) -% @intFromPtr(records);
+    return if (at < @sizeOf(@TypeOf(records.*))) @intCast(at / @sizeOf(ElementName)) else unknown_tag;
+}
+
+comptime {
+    @setEvalBranchQuota(1_000_000);
+    for (html_tag_names, tree_tag_names[0..html_tag_names.len]) |name, tree_name| std.debug.assert(std.mem.eql(u8, name, tree_name));
+}
+
 /// The id of a name the tree builder compares with: a compile error for a
 /// name no table has, so no compare can silently never match.
 pub fn knownTagId(comptime name: []const u8) TagId {
@@ -469,6 +483,17 @@ pub fn internExact(tag_name: []const u8) ?[]const u8 {
 // ============================================================================
 // Unit Tests
 // ============================================================================
+
+test "an HTML element's name record says its tag id, and no other element's does" {
+    const html = infra.namespaces.HTML_NAMESPACE;
+    for (html_tag_names) |name| try std.testing.expectEqual(tagId(name), htmlTagId(internElementName(html, null, name).?));
+    for (svg_tag_names) |name| try std.testing.expectEqual(unknown_tag, htmlTagId(internElementName(infra.namespaces.SVG_NAMESPACE, null, name).?));
+    for (mathml_tag_names) |name| try std.testing.expectEqual(unknown_tag, htmlTagId(internElementName(infra.namespaces.MATHML_NAMESPACE, null, name).?));
+    // A Browser's own record, of a prefixed element or a custom one.
+    const div: ElementName = .initStatic(html, "div");
+    try std.testing.expectEqual(unknown_tag, htmlTagId(&div));
+    try std.testing.expectEqual(unknown_tag, htmlTagId(&dom.element_name.unnamed));
+}
 
 test "every static element name is distinct, interns to its own record, and only exactly" {
     const html = infra.namespaces.HTML_NAMESPACE;

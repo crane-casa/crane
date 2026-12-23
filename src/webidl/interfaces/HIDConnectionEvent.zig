@@ -228,7 +228,7 @@ pub const HIDConnectionEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_device = false, // HIDConnectionEventImpl.get_device is a NotImplemented stub
+        .get_device = @hasDecl(HIDConnectionEventImpl, "get_device"),
         .call_constructor = @hasDecl(HIDConnectionEventImpl, "call_constructor"),
     };
 };

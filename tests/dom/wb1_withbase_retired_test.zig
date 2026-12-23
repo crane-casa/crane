@@ -48,11 +48,9 @@ test "the WithBase node types and the modules that worked only on them are gone"
             return error.WithBaseDeclarationLeft;
         }
     }
-    inline for (.{ "evaluator", "value", "context", "functions" }) |name| {
+    inline for (.{ "evaluator", "value", "context", "functions", "ast" }) |name| {
         if (@hasDecl(dom.xpath, name)) return error.OldXPathEvaluatorLeft;
     }
-    // The grammar's types stay: XPathExpression's impl reads them.
-    try testing.expect(@hasDecl(dom.xpath, "ast"));
 }
 
 test "NodeBase is cast to no struct and has no owner-less form" {

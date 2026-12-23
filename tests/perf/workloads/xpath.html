@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>XPath expressions, as tools and scrapers write them (small document)</title>
+<script src="../harness.js"></script>
+<script src="query-doc.js"></script>
+<body>
+<script>
+// document.evaluate() over the query rows' document of 3,000 elements (lane sel667, GitHub #883). Each expression is one that a test
+// tool or a scraper writes: by name, by an attribute, by an ID, by the text, by a class, by a place among siblings - each a look at
+// every element of the page - and one that is asked at each of many elements in turn, a row's cell.
+const cards = queryDoc.mount('small').cards;
+const every = (expression, ops) => ({
+  ops,
+  run(n) { let k = 0; for (let i = 0; i < n; i++) k += document.evaluate(expression, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null).snapshotLength; this.sink = k; },
+});
+const first = (expression, at, ops) => ({
+  ops,
+  run(n) { let k = 0; for (let i = 0; i < n; i++) if (document.evaluate(expression(i % cards), at(i % cards), null, XPathResult.FIRST_ORDERED_NODE_TYPE, null).singleNodeValue) k++; this.sink = k; },
+});
+const articles = document.querySelectorAll('article');
+perf.add('query.xpath-name', every('//em', 1500));
+perf.add('query.xpath-attribute', every('//button[@aria-expanded="false"]', 600));
+perf.add('query.xpath-position', every('//li[2]', 300));
+perf.add('query.xpath-class', every('//article[contains(concat(" ", normalize-space(@class), " "), " pinned ")]', 800));
+perf.add('query.xpath-text', every('//button[contains(., "Go 3")]', 400));
+perf.add('query.xpath-id', first((i) => '//*[@id="f-' + i + '"]', () => document, 300));
+perf.add('query.xpath-cell', first(() => 'header/h3', (i) => articles[i], 20000));
+</script>

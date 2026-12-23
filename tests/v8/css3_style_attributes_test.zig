@@ -1,8 +1,10 @@
 //! CSSOM 6.6.2: CSSStyleProperties' CSS property attributes - each supported
 //! CSS property's camel-cased attribute, a -webkit- property's webkit-cased
 //! one, and a dashed one for a property with a "-" - are attributes, so each
-//! is an accessor property of CSSStyleProperties.prototype (WebIDL 3.7.6), not
-//! a named property of the declaration (lane css3).
+//! is an accessor property of a prototype (WebIDL 3.7.6), not a named property
+//! of the declaration (lane css3): the dashed ones of
+//! CSSStyleDeclaration.prototype, the others of CSSStyleProperties.prototype
+//! (GitHub #872; docs/deviations.md).
 //!
 //! css/cssom/cssstyledeclaration-properties.html checks `"color" in style`
 //! and that it is no own property: Firefox 160 and Safari 27.2 pass it,
@@ -72,15 +74,17 @@ const checks =
     \\doc.body.appendChild(div);
     \\const s = div.style;
     \\const P = CSSStyleProperties.prototype;
+    \\const holder = (name) => name.includes('-') ? CSSStyleDeclaration.prototype : P;
     \\// cssstyledeclaration-properties.html
     \\check("'color' in style", 'color' in s, true);
     \\check("no own 'color'", Object.prototype.hasOwnProperty.call(s, 'color'), false);
     \\check("no own property names", Object.getOwnPropertyNames(s).length, 0);
     \\check("CSSStyleDeclaration.prototype has no 'color'", Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, 'color'), undefined);
-    \\// Each attribute: an accessor on the prototype (WebIDL 3.7.6).
+    \\// Each attribute: an accessor on its prototype (WebIDL 3.7.6), and on no other.
     \\for (const name of ['color', 'fontSize', 'font-size', 'cssFloat', 'webkitUserSelect', 'WebkitUserSelect', '-webkit-user-select', 'borderTopLeftRadius', 'margin']) {
-    \\  const d = Object.getOwnPropertyDescriptor(P, name);
+    \\  const d = Object.getOwnPropertyDescriptor(holder(name), name);
     \\  if (!d) { failures.push('no accessor ' + name); continue; }
+    \\  check(name + ' once', Object.getOwnPropertyDescriptor(holder(name) === P ? CSSStyleDeclaration.prototype : P, name), undefined);
     \\  check(name + ' get', typeof d.get, 'function');
     \\  check(name + ' set', typeof d.set, 'function');
     \\  check(name + ' enumerable', d.enumerable, true);
@@ -89,7 +93,7 @@ const checks =
     \\  check(name + ' set.name', d.set.name, 'set ' + name);
     \\  check(name + ' get.length', d.get.length, 0);
     \\  check(name + ' set.length', d.set.length, 1);
-    \\  check(name + ' the same getter on each read', Object.getOwnPropertyDescriptor(P, name).get, d.get);
+    \\  check(name + ' the same getter on each read', Object.getOwnPropertyDescriptor(holder(name), name).get, d.get);
     \\}
     \\check('distinct getters', Object.getOwnPropertyDescriptor(P, 'color').get === Object.getOwnPropertyDescriptor(P, 'fontSize').get, false);
     \\check('no dashed attribute without a dash', Object.getOwnPropertyDescriptor(P, 'Color'), undefined);

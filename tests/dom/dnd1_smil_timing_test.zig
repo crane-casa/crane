@@ -196,6 +196,11 @@ test "dur ends the interval; fill=freeze keeps contributing, fill=remove stops" 
         try expectEvents(ended, false, true, false);
         try testing.expectEqual(freeze, f.element.isContributing(secs(3.5)));
         try testing.expectEqual(if (freeze) smil.timed_element.ActiveState.frozen else .inactive, f.element.active_state);
+        // Ended, it follows its attribute with no update of its timeline.
+        f.element.setFill(if (freeze) null else "freeze");
+        try testing.expectEqual(!freeze, f.element.isContributing(secs(3.5)));
+        f.element.setFill(if (freeze) "freeze" else "remove");
+        try testing.expectEqual(freeze, f.element.isContributing(secs(3.5)));
     }
 }
 

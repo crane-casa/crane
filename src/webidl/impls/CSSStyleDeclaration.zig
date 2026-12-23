@@ -435,13 +435,10 @@ fn computedPropertyValue(allocator: std.mem.Allocator, target: Target, name: []c
     return ownedString(allocator, value.items);
 }
 
-/// A computed declaration's getPropertyValue: a longhand's resolved value;
-/// a shorthand's serialization from its longhands' (6.6.1 step 2; every
-/// longhand of a supported shorthand is supported, so it always serializes
-/// unless the shorthand cannot represent them). `out` grows through
-/// `out_allocator`, which the serializers' temporaries also take (each freed
-/// before they return); the resolved values a shorthand keeps until it is
-/// serialized are `allocator`'s, the realm's.
+/// A computed declaration's getPropertyValue, by the property's name. `out`
+/// grows through `out_allocator`, which the serializers' temporaries also take
+/// (each freed before they return); the resolved values a shorthand keeps until
+/// it is serialized are `allocator`'s, the realm's.
 fn computedValue(allocator: std.mem.Allocator, target: Target, out_allocator: std.mem.Allocator, name: []const u8, out: *std.ArrayList(u8)) !void {
     const style_hold = (try target.style()) orelse return;
     defer style_hold.release();
@@ -453,46 +450,7 @@ fn computedValue(allocator: std.mem.Allocator, target: Target, out_allocator: st
         if (style.customValue(name)) |value| try css.custom_properties.appendValue(value.bytes, out, out_allocator);
         return;
     }
-    const property = properties.lookup(name) orelse return;
-    switch (property) {
-        .longhand => |l| try style.serializeResolved(l, out, out_allocator),
-        .shorthand => |s| {
-            if (s == .all) return;
-            if (try style.serializeResolvedShorthand(s, out, out_allocator)) return;
-            var resolved: [properties.max_non_all_assignments]css.style_values.Value = undefined;
-            var assigned: [properties.max_non_all_assignments]properties.Assigned = undefined;
-            var initialized: usize = 0;
-            defer for (resolved[0..initialized]) |value| value.release();
-            for (s.longhands(), 0..) |l, i| {
-                const value = style.get(l);
-                // Blink's TextDecoration::CSSValueFromComputedStyleInternal
-                // (shorthands_custom.cc, IsCurrentColor) omits symbolic
-                // currentcolor from this shorthand, unlike an explicit color.
-                if (value == .color and !(s == .text_decoration and l == .text_decoration_color and value.color == .current)) {
-                    resolved[i] = .{ .color = try style.resolvedColor(l, allocator) };
-                } else if (value == .gap_list) {
-                    // Gaps 1 §4: a gap decoration list's colors, as the
-                    // single-value arm above resolves one.
-                    resolved[i] = try style.resolvedGapList(l, allocator);
-                } else if (value == .image or value == .layers or value == .content) {
-                    resolved[i] = try style.resolvedImageValue(l, allocator);
-                } else if (style.undrawnBorderWidth(l)) {
-                    // Backgrounds 3 §3.3: an undrawn side's resolved width.
-                    resolved[i] = css.style_values.Value.px(0);
-                } else if (style.relativeAutoInset(l)) |inset| {
-                    // CSSOM §9: shorthand and longhand use the same resolved inset.
-                    resolved[i] = css.style_values.Value.px(inset);
-                } else {
-                    value.retain();
-                    resolved[i] = value;
-                }
-                initialized += 1;
-                assigned[i] = .{ .value = resolved[i] };
-            }
-            const start = out.items.len;
-            if (!try properties.serializeShorthand(s, assigned[0..s.longhands().len], .computed, out, out_allocator)) out.shrinkRetainingCapacity(start);
-        },
-    }
+    return style.serializeResolvedProperty(properties.lookup(name) orelse return, out, out_allocator, allocator);
 }
 
 /// getPropertyPriority(property): "important" or "".
@@ -597,17 +555,12 @@ pub fn held_call_item(element: *runtime.Instance, index: u32) anyerror!typedefs.
 }
 
 /// The value is written into the realm's buffer for one, and the binding takes
-/// it from there.
+/// it from there (dom.style.member_values).
 pub fn held_call_getPropertyValue(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
     const realm = element.ctx;
     const text = realm.memberText();
     try computedValue(realm.allocator, .{ .element = element }, realm.allocator, property.asSlice(), text);
-    return memberAnswer(text);
-}
-
-/// A member's answer in its realm's buffer (runtime.ContextData.memberText).
-fn memberAnswer(text: *const std.ArrayList(u8)) runtime.DOMString {
-    return if (text.items.len == 0) .initEmpty() else .initInterned(text.items);
+    return member_values.answer(text);
 }
 
 /// No declaration of it is important.
@@ -634,21 +587,13 @@ pub fn held_call_removeProperty(element: *runtime.Instance, property: typedefs.C
 // ============================================================================
 
 const inline_style = dom.style.inline_style;
+const member_values = dom.style.member_values;
 
 pub fn kept_get_cssText(element: *runtime.Instance) anyerror!typedefs.CSSOMString {
-    const block = (try inline_style.blockOf(element)) orelse return .initEmpty();
-    const text = memberTextFor(element, block) orelse return blockText(element, block);
+    const block = (try inline_style.declaredOf(element)) orelse return .initEmpty();
+    const text = member_values.bufferFor(element, block) orelse return blockText(element, block);
     try block.serialize(text);
-    return memberAnswer(text);
-}
-
-/// The realm's buffer for a member's answer, when `block` writes texts with the
-/// realm's own allocator, as the element's block does while the element is in
-/// the realm it was made in.
-fn memberTextFor(element: *runtime.Instance, block: *const DeclarationBlock) ?*std.ArrayList(u8) {
-    const allocator = element.ctx.allocator;
-    if (block.allocator.ptr != allocator.ptr or block.allocator.vtable != allocator.vtable) return null;
-    return element.ctx.memberText();
+    return member_values.answer(text);
 }
 
 /// The declarations are replaced by the parse of the value, and the style
@@ -658,7 +603,7 @@ pub fn kept_set_cssText(element: *runtime.Instance, value: typedefs.CSSOMString)
 }
 
 pub fn kept_get_length(element: *runtime.Instance) anyerror!u32 {
-    const block = (try inline_style.blockOf(element)) orelse return 0;
+    const block = (try inline_style.declaredOf(element)) orelse return 0;
     return @intCast(block.length());
 }
 
@@ -669,19 +614,19 @@ pub fn kept_get_parentRule(element: *runtime.Instance) anyerror!?*runtime.Instan
 }
 
 pub fn kept_call_item(element: *runtime.Instance, index: u32) anyerror!typedefs.CSSOMString {
-    const block = (try inline_style.blockOf(element)) orelse return .initEmpty();
+    const block = (try inline_style.declaredOf(element)) orelse return .initEmpty();
     return ownedString(element.ctx.allocator, block.item(index) orelse return .initEmpty());
 }
 
 pub fn kept_call_getPropertyValue(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
-    const block = (try inline_style.blockOf(element)) orelse return .initEmpty();
-    const text = memberTextFor(element, block) orelse return blockValue(element, block, property.asSlice());
+    const block = (try inline_style.declaredOf(element)) orelse return .initEmpty();
+    const text = member_values.bufferFor(element, block) orelse return blockValue(element, block, property.asSlice());
     try block.getPropertyValue(property.asSlice(), text);
-    return memberAnswer(text);
+    return member_values.answer(text);
 }
 
 pub fn kept_call_getPropertyPriority(element: *runtime.Instance, property: typedefs.CSSOMString) anyerror!typedefs.CSSOMString {
-    return blockPriority((try inline_style.blockOf(element)) orelse return .initEmpty(), property.asSlice());
+    return blockPriority((try inline_style.declaredOf(element)) orelse return .initEmpty(), property.asSlice());
 }
 
 pub fn kept_call_setProperty(element: *runtime.Instance, property: typedefs.CSSOMString, value: typedefs.CSSOMString, priority: webidl.Opt(typedefs.CSSOMString)) anyerror!void {

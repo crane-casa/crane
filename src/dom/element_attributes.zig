@@ -123,6 +123,16 @@ pub const ScannedIds = struct {
     }
 };
 
+/// Who changes an attribute the direct way, and so what becomes of the one thing a custom element is told of it: the reaction
+/// of an element whose definition observes the name (HTML 4.13.6, "enqueue a custom element callback reaction").
+pub const Writer = enum {
+    /// A direct member (codegen's direct_members.zig): no [CEReactions] scope is open for it, and its own exit runs the reaction
+    /// (custom_elements.oweCallback).
+    member,
+    /// A step of an algorithm: the reaction waits where any other of that algorithm's does.
+    algorithm,
+};
+
 /// What the Element impl supplies.
 pub const Implementation = struct {
     at: *const fn (element: *runtime.Instance, index: usize) ?Attribute,
@@ -131,14 +141,16 @@ pub const Implementation = struct {
     change: *const fn (element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8, value: []const u8) Error!void,
     set: *const fn (element: *runtime.Instance, local_name: []const u8, value: []const u8, prefix: ?[]const u8, namespace: ?[]const u8) Error!void,
     set_directly: *const fn (element: *NodeBase, name: NameId, value: *CallText) error{AskGeneric}!void,
-    set_value_directly: *const fn (element: *NodeBase, name: NameId, value: ValueId) error{AskGeneric}!void,
+    set_value_directly: *const fn (element: *NodeBase, name: NameId, value: ValueId, writer: Writer) error{AskGeneric}!void,
+    set_class_directly: *const fn (element: *NodeBase, value: ValueId) error{AskGeneric}!void,
     set_named_directly: *const fn (element: *NodeBase, name: *CallText, value: *CallText) error{AskGeneric}!void,
     remove: *const fn (element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) void,
-    remove_directly: *const fn (element: *NodeBase, name: NameId) error{AskGeneric}!void,
+    remove_directly: *const fn (element: *NodeBase, name: NameId, writer: Writer) error{AskGeneric}!void,
     node_at: *const fn (element: *runtime.Instance, index: usize) Error!?*runtime.Instance,
     existing_node_at: *const fn (element: *runtime.Instance, index: usize) ?*runtime.Instance,
     set_parsed: *const fn (element: *runtime.Instance, attributes: []const Attribute, cache: ?*SharingCache) Error!void,
     set_scanned: *const fn (element: *runtime.Instance, attributes: []const ScannedAttribute, cache: ?*SharingCache, copies: *Copies, ids: *ScannedIds) Error!void,
+    run_new_steps: *const fn (element: *runtime.Instance, copies: *Copies) void,
     clone_from: *const fn (copy: *runtime.Instance, node: *runtime.Instance) Error!void,
     style_write: *const fn (element: *runtime.Instance) ?StyleWrite,
     style_set: *const fn (write: *const StyleWrite, plain: bool) Error!void,
@@ -194,6 +206,12 @@ pub fn setScanned(element: *runtime.Instance, attributes: []const ScannedAttribu
     return impl.set_scanned(element, attributes, cache, copies, ids);
 }
 
+/// The change steps of `setScanned` for `element`, which was given its whole list (`ParserRun.texts`).
+pub fn runNewSteps(element: *runtime.Instance, copies: *Copies) void {
+    const impl = implementation.get() orelse return;
+    impl.run_new_steps(element, copies);
+}
+
 /// DOM "clone a single node" step 3 for element `copy`, which has no
 /// attributes yet: a copy of each attribute of `node`'s list, appended to
 /// `copy` - the list SHARED with `node` until either writes it (Blink's
@@ -241,7 +259,7 @@ fn setQuietly(element: *runtime.Instance, impl: *const Implementation, local_nam
     const name = attribute_names.staticLocalId(local_name) orelse return false;
     const scope = runtime.BrowserScope.ofInstance(element);
     const number = attribute_values.intern(scope, value) catch return false;
-    impl.set_value_directly(node, name, number) catch {
+    impl.set_value_directly(node, name, number, .algorithm) catch {
         attribute_values.release(scope, number);
         return false;
     };
@@ -268,7 +286,14 @@ pub fn setDirectly(element: *NodeBase, name: NameId, value: *CallText) error{Ask
 /// `setDirectly` for a value that has a number already: the element's list takes the caller's
 /// reference on it, which stays the caller's when the answer is error.AskGeneric.
 pub fn setValueDirectly(element: *NodeBase, name: NameId, value: ValueId) error{AskGeneric}!void {
-    if (implementation.read().*) |*impl| return impl.set_value_directly(element, name, value);
+    if (implementation.read().*) |*impl| return impl.set_value_directly(element, name, value, .member);
+    return error.AskGeneric;
+}
+
+/// `setValueDirectly` of the attribute `class`, which a class list writes: with its name known where the code is made, half of
+/// what a direct writer asks of a name is no question.
+pub fn setClassDirectly(element: *NodeBase, value: ValueId) error{AskGeneric}!void {
+    if (implementation.read().*) |*impl| return impl.set_class_directly(element, value);
     return error.AskGeneric;
 }
 
@@ -308,7 +333,7 @@ pub fn styleSet(write: *const StyleWrite, plain: bool) Error!void {
 /// "Remove an attribute by namespace and local name" of the static name `name` in no namespace, for a direct member: as
 /// `setDirectly`. Nothing when there is no such attribute.
 pub fn removeDirectly(element: *NodeBase, name: NameId) error{AskGeneric}!void {
-    if (implementation.read().*) |*impl| return impl.remove_directly(element, name);
+    if (implementation.read().*) |*impl| return impl.remove_directly(element, name, .member);
     return error.AskGeneric;
 }
 
@@ -327,7 +352,7 @@ pub fn setNamedDirectly(element: *NodeBase, name: *CallText, value: *CallText) e
 pub fn remove(element: *runtime.Instance, namespace: ?[]const u8, local_name: []const u8) void {
     const impl = implementation.get() orelse return;
     if (namespace == null) if (quietElement(element)) |node| if (attribute_names.staticLocalId(local_name)) |name| {
-        if (impl.remove_directly(node, name)) return work_counts.add(.quiet_attributes) else |_| {}
+        if (impl.remove_directly(node, name, .algorithm)) return work_counts.add(.quiet_attributes) else |_| {}
     };
     impl.remove(element, namespace, local_name);
 }

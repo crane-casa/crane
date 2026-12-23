@@ -636,11 +636,13 @@ pub fn queueAttributeMutationRecord(
     name: *const attribute_names.QualifiedName,
     old_value: ?attribute_values.ValueId,
 ) !void {
-    try queueRecord(element, &.{
-        .type = .attributes,
-        .name = id,
-        .old_value = if (old_value) |value| .{ .value = value } else .none,
-    }, name);
+    try queueRecord(element, &attributeMutation(id, old_value), name);
+}
+
+/// The mutation that a change of the attribute `id` is, whose value was
+/// `old_value`; null for one that was not there.
+pub fn attributeMutation(id: attribute_names.NameId, old_value: ?attribute_values.ValueId) Mutation {
+    return .{ .type = .attributes, .name = id, .old_value = if (old_value) |value| .{ .value = value } else .none };
 }
 
 /// DOM "replace data" step 4: "Queue a mutation record of "characterData" for
@@ -693,7 +695,13 @@ const InterestedObservers = struct {
     /// All of them, once there are more than `in_place`.
     all: std.ArrayListUnmanaged(Entry) = .empty,
 
-    const Entry = struct { observer: *runtime.Instance, with_old_value: bool };
+    const Entry = struct {
+        observer: *runtime.Instance,
+        with_old_value: bool,
+        /// The observer's record, once it is made and until it is in the
+        /// observer's queue (`Records`). OWNED.
+        record: ?*runtime.Instance = null,
+    };
     const in_place = 4;
 
     fn entries(self: *InterestedObservers) []Entry {
@@ -763,49 +771,110 @@ const InterestedObservers = struct {
 ///
 /// Spec: https://dom.spec.whatwg.org/#queueing-a-mutation-record
 fn queueRecord(target: *NodeBase, mutation: *const Mutation, name: ?*const attribute_names.QualifiedName) !void {
-    if (!observersPossible(target)) return;
-    // A node with no platform object (built below the WebIDL layer) has no
-    // observer: script cannot have reached it.
-    const node = target.registeredInstance() orelse return;
-    const realm = node.ctx;
+    var records: Records = .{};
+    defer records.deinit();
+    try records.prepare(target, mutation, name);
+    records.queue();
+}
 
-    // Steps 1-3.
-    var interested: InterestedObservers = .{};
-    defer interested.deinit(realm.allocator);
-    try interested.find(realm.allocator, target, mutation, name);
-    if (interested.count == 0) return;
+/// "Queue a mutation record" in two parts, for a change that must not fail
+/// once it has begun (codegen's direct_members.zig): `prepare` finds the
+/// observers, makes their records and asks for every byte, and `queue`, after
+/// the change, puts the records where the observers look, which cannot fail.
+/// Script sees none of it in between, for none runs. `deinit` ends either way
+/// it went: records that were not queued go with it.
+///
+/// BORROWED: what the mutation names is the caller's until `prepare` returns;
+/// each record counts references of its own.
+pub const Records = struct {
+    interested: InterestedObservers = .{},
+    /// Of `interested`'s storage; set once there is anything.
+    allocator: ?Allocator = null,
+    /// The surrounding agent, when the notify is this mutation's to run: a
+    /// realm with no engine behind it (the DOM's own unit tests) has no
+    /// microtask queue.
+    notifies: ?*MutationObserverAgent = null,
 
-    // The surrounding agent: target's relevant realm's agent. An agent with
-    // no host keeps no state: the records wait in the observers' queues.
-    const agent = agentOf(realm);
+    /// Steps 1 to 5 but the two that anybody could see, for `mutation` of
+    /// `target`, which is about to be made. On an error nothing was done.
+    pub fn prepare(self: *Records, target: *NodeBase, mutation: *const Mutation, name: ?*const attribute_names.QualifiedName) !void {
+        if (!observersPossible(target)) return;
+        // A node with no platform object (built below the WebIDL layer) has
+        // no observer: script cannot have reached it.
+        const node = target.registeredInstance() orelse return;
+        const realm = node.ctx;
+        errdefer self.drop();
 
-    // Step 4: "For each observer → mappedOldValue of interestedObservers:"
-    for (interested.entries()) |entry| {
-        const queue = observer_registrations.recordQueueOf(entry.observer) orelse continue;
-        // Room first: a record made is a record queued.
-        try queue.records.ensureUnusedCapacity(queue.allocator, 1);
-        // Step 4.1: "Let record be a new MutationRecord object with its type
-        // set to type, target set to target, attributeName set to name,
-        // attributeNamespace set to namespace, oldValue set to
-        // mappedOldValue, addedNodes set to addedNodes, removedNodes set to
-        // removedNodes, previousSibling set to previousSibling, and
-        // nextSibling set to nextSibling." It holds every node it names from
-        // here.
-        const record = try MutationRecord.initWith(realm.allocator, realm, .{ .record = NewRecord{
-            .mutation = mutation,
-            .target = target,
-            .with_old_value = entry.with_old_value,
-        } });
-        // Step 4.2: "Enqueue record to observer's record queue."
-        queue.records.appendAssumeCapacity(record);
-        // Step 4.3: "Append observer to the surrounding agent's pending
-        // mutation observers."
-        if (agent) |state| try state.addPending(entry.observer);
+        // Steps 1-3.
+        self.allocator = realm.allocator;
+        try self.interested.find(realm.allocator, target, mutation, name);
+        if (self.interested.count == 0) return;
+
+        // The surrounding agent: target's relevant realm's agent. An agent
+        // with no host keeps no state: the records wait in the observers'
+        // queues.
+        const agent = agentOf(realm);
+
+        // Step 4: "For each observer → mappedOldValue of
+        // interestedObservers:"
+        for (self.interested.entries()) |*entry| {
+            const waiting = observer_registrations.recordQueueOf(entry.observer) orelse continue;
+            // Room first: a record made is a record queued.
+            try waiting.records.ensureUnusedCapacity(waiting.allocator, 1);
+            // Step 4.1: "Let record be a new MutationRecord object with its
+            // type set to type, target set to target, attributeName set to
+            // name, attributeNamespace set to namespace, oldValue set to
+            // mappedOldValue, addedNodes set to addedNodes, removedNodes set
+            // to removedNodes, previousSibling set to previousSibling, and
+            // nextSibling set to nextSibling." It holds every node it names
+            // from here.
+            entry.record = try MutationRecord.initWith(realm.allocator, realm, .{ .record = NewRecord{
+                .mutation = mutation,
+                .target = target,
+                .with_old_value = entry.with_old_value,
+            } });
+            // Step 4.3: "Append observer to the surrounding agent's pending
+            // mutation observers." One with no record is passed by when they
+            // are notified.
+            if (agent) |state| try state.addPending(entry.observer);
+        }
+
+        // Step 5: Queue a mutation observer microtask.
+        const state = agent orelse return;
+        if (state.microtask_queued) return;
+        const queued: engine.Error!void = if (realm.agent != null) engine.queueAgentMicrotask(realm, mutationMicrotask, state) else error.NotSupported;
+        queued catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            self.notifies = state;
+            return;
+        };
+        state.microtask_queued = true;
     }
 
-    // Step 5: Queue a mutation observer microtask.
-    if (agent) |state| try queueMutationObserverMicrotask(state, realm);
-}
+    /// Step 4.2: "Enqueue record to observer's record queue", for each.
+    pub fn queue(self: *Records) void {
+        for (self.interested.entries()) |*entry| {
+            const record = entry.record orelse continue;
+            entry.record = null;
+            observer_registrations.recordQueueOf(entry.observer).?.records.appendAssumeCapacity(record);
+        }
+        if (self.notifies) |agent| notifyMutationObservers(agent) catch |err| log.warn("mutation observers not notified: {}", .{err});
+    }
+
+    pub fn deinit(self: *Records) void {
+        self.drop();
+        if (self.allocator) |allocator| self.interested.deinit(allocator);
+    }
+
+    /// The change is not made after all: the records go.
+    fn drop(self: *Records) void {
+        for (self.interested.entries()) |*entry| {
+            const record = entry.record orelse continue;
+            entry.record = null;
+            runtime.Instance.deinit(record);
+        }
+    }
+};
 
 /// DOM "add transient registered observers" steps 7-8, for `observer`, which
 /// a transient registered observer was just added for: "Append observer to

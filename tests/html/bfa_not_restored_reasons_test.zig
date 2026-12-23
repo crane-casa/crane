@@ -129,7 +129,11 @@ test "not restored reasons mirror the frame tree: same-origin frames in full, cr
     // container's attributes stay.
     try testing.expectEqualStrings("other", children[1].name.?);
     try testing.expect(children[1].id == null);
-    try testing.expect(children[1].url == null and children[1].reasons == null and children[1].children == null);
+    const told = children[1].told();
+    try testing.expect(told.url == null and told.reasons == null and told.children == null);
+    // The host is told (CDP Page.backForwardCacheNotUsed).
+    try testing.expectEqualStrings("about:srcdoc", children[1].url.?);
+    try testing.expectEqualSlices(Reason, &.{.lock}, children[1].reasons.?);
 }
 
 test "notRestoredReasons is null for an ordinary navigation, and the tree it was given otherwise" {

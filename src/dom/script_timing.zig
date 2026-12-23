@@ -86,6 +86,19 @@ pub const AgentScripts = struct {
         return true;
     }
 
+    /// The pending script of the root `link` names is over without a
+    /// checkpoint (`leaveEntered`): it is listed no more.
+    fn remove(self: *AgentScripts, link: same_object.Link) void {
+        for (self.roots[0..self.len], 0..) |listed, i| {
+            if (listed.instance != link.instance or listed.generation != link.generation) continue;
+            // Their order says nothing.
+            self.len -= 1;
+            self.roots[i] = self.roots[self.len];
+            self.realms[i] = self.realms[self.len];
+            return;
+        }
+    }
+
     /// Whether an entry point of `realm` made a pending script that is
     /// still listed - so `realm`'s document's root has one, and an entry
     /// point of `realm` now is a nested one (create script entry point
@@ -341,9 +354,37 @@ pub fn holdEventListenerCallback(entered: ?Entered, callback: runtime.JSValue) v
 }
 
 /// The end of the invocation an entry point timed, which runs no script
-/// after: a script still pending - its invocation returned before a
-/// microtask checkpoint finished it - takes its attribution now, while what
-/// its inputs borrowed is alive. Nothing for null, or one already finished.
+/// after. Nothing for null, or for one already finished, as nearly every one
+/// is: "clean up after running script" ended in the microtask checkpoint that
+/// finishes it. One that is still pending is one of two:
+///
+/// - other script goes on, or a checkpoint does: the invocation was made from
+///   there (an event that script fires in another window's realm), and the
+///   checkpoint is that script's to come. The script takes its attribution
+///   now, while what its inputs borrowed is alive;
+/// - nothing goes on: the invocation returned before any script ran, so there
+///   was nothing to clean up after and no checkpoint. The script is finished
+///   here, as the checkpoint would have (GitHub #187). Left pending, the
+///   realm's next entry points were taken for nested ones, and the frame could
+///   end with "script" on its style and layout stack, which "queue a long
+///   animation frame entry" step 1 rules out.
+///
+/// WHICH INVOCATIONS RETURN SO, every way out between an entry point and its
+/// clean-up:
+/// - a classic script, before the engine is prepared to run it: its realm is
+///   gone, or its agent was killed (HostHooks.scriptExceededMemoryLimit). A
+///   script that does not parse is reported from inside the preparation, and
+///   cleaned up after;
+/// - an event listener whose callback the engine refuses for the same reasons,
+///   or with no memory for an "error" event handler's five arguments. Its
+///   realm's Window and document were asked before (DOM "inner invoke" steps
+///   2.6 to 2.8, EventTarget's callListener), and an agent that was killed runs
+///   nothing more: no page sees either;
+/// - a user callback has no `leave`: its entry point is opened once its
+///   arguments are converted and nothing before the call can fail any more
+///   (engines/v8 protocol_callbacks.zig, at each recordUserCallback);
+/// - a timer's string handler with no Window to run it in opened none
+///   (`createScriptEntryPoint` step 1).
 pub inline fn leave(entered: ?Entered) void {
     if (entered) |e| leaveEntered(e);
 }
@@ -355,9 +396,21 @@ fn leaveEntered(e: Entered) void {
     if (scripts.len == 0) return;
     const found = frame_timing.currentFrameTimingInfoOf(e.root) orelse return;
     const pending = if (found.info().pending_script) |*p| p else return;
-    if (pending.serial != e.serial or pending.inputs == .none) return;
+    if (pending.serial != e.serial) return;
+    if (!scriptGoesOn(e.realm)) {
+        scripts.remove(e.root);
+        return finishThePendingScript(found, found.state.nowNs());
+    }
+    if (pending.inputs == .none) return;
     pending.info.attribution = takeAttribution(found.state.allocator, pending.inputs);
     pending.inputs = .none;
+}
+
+/// Whether `realm`'s agent runs script, or performs a microtask checkpoint: then the checkpoint that finishes a pending script
+/// is still to come.
+fn scriptGoesOn(realm: runtime.Context) bool {
+    const agent = realm.agent orelse return false;
+    return engine.hasRunningScript(agent) or engine.performingMicrotaskCheckpoint(agent);
 }
 
 // ============================================================================
@@ -596,6 +649,22 @@ pub fn beginForcedStyleRecalculation(document: *Instance) ?StyleWork {
     const scripts = agentScriptsOf(document.ctx) orelse return null;
     if (scripts.len == 0) return null;
     return beginStyleOrLayoutWork(document, .style);
+}
+
+/// §3.2.3 "end style recalculation" of what `style` began, if a style was, and
+/// "begin layout" given `document`, whose pass goes from the one to the other:
+/// at one moment, so with one read of the clock. Null when `document` has no
+/// relevant frame timing info: nothing to end.
+pub fn beginLayoutAfterStyle(document: *Instance, style: ?StyleWork) ?StyleWork {
+    const found = (if (style) |work| frame_timing.currentFrameTimingInfoOf(work.root) else frame_timing.relevantFrameTimingInfo(document)) orelse return null;
+    const info = found.info();
+    accumulateStyleAndLayoutTime(found.state.allocator, found.root, info, found.state.nowNs());
+    if (style != null) {
+        const popped = info.style_and_layout_stack.pop();
+        invariant.assert(popped != null and popped.? == .style, @src());
+    }
+    info.style_and_layout_stack.append(found.state.allocator, .layout) catch return null;
+    return .{ .root = same_object.Link.to(found.root), .kind = .layout };
 }
 
 /// §3.2.3 "end style recalculation" / "end layout" of what `work` began:

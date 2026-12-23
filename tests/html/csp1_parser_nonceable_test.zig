@@ -65,5 +65,5 @@ test "a parsed element with a duplicate attribute or dangling markup is not nonc
     // An element with no nonce has no rare block to carry the record (step 1
     // already answers "Not Nonceable" for it), and none is made for it.
     const plain = try byId(document, "no-nonce");
-    try std.testing.expect(dom.node_rare_data.of(plain).block == null);
+    try std.testing.expect(dom.node_rare_data.of(plain).isEmpty());
 }

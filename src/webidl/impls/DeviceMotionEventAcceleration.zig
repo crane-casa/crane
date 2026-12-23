@@ -1,58 +1,37 @@
 //! Implementation for DeviceMotionEventAcceleration interface
+//!
+//! https://w3c.github.io/deviceorientation/#devicemotioneventacceleration
 
 const std = @import("std");
 const runtime = @import("runtime");
-const interfaces = @import("interfaces");
-const typedefs = @import("typedefs");
-const enums = @import("enums");
 const dictionaries = @import("dictionaries");
-const callbacks = @import("callbacks");
-const DeviceMotionEventAcceleration = interfaces.DeviceMotionEventAcceleration;
+const DeviceMotionEventAcceleration = @import("interfaces").DeviceMotionEventAcceleration;
 
 pub const State = DeviceMotionEventAcceleration.State;
-
-pub const ImplError = error{
-    NotImplemented,
+/// What a DeviceMotionEvent makes it with: its three accelerations, in metres per second squared.
+pub const construction_args = .{"values"};
+pub const InternalState = struct {
+    pub const embedded_in_state = true;
+    values: dictionaries.DeviceMotionEventAccelerationInit,
 };
+const Own = runtime.OwnState(State, InternalState);
 
-/// Internal state for implementation-specific data
-/// Implementations can replace this with a real struct containing:
-/// - Private data not exposed via WebIDL attributes
-/// - Cached computations, buffers, etc.
-pub const InternalState = struct {};
-
-/// Initialize instance (creates the instance)
-pub fn init(
-    allocator: std.mem.Allocator,
-    comptime StateType: type,
-    vtable: *const runtime.VTable,
-    ctx: runtime.Context,
-) !*runtime.Instance {
-    const instance = try runtime.Instance.init(allocator, StateType, vtable, ctx);
-    // TODO: Initialize your instance state here if needed
-    return instance;
+pub fn initOwn(instance: *runtime.Instance, _: std.mem.Allocator, comptime Made: type, args: anytype) !void {
+    Own.createFor(Made, instance).* = .{ .values = if (@hasField(@TypeOf(args), "values")) args.values else .{} };
 }
 
-/// Deinitialize instance
-pub fn deinit(instance: *runtime.Instance) void {
-    // TODO: Clean up your instance resources here
-    _ = instance; // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
+pub fn deinitOwn(instance: *runtime.Instance) void {
+    Own.remove(instance);
 }
 
-/// Getter for x
 pub fn get_x(instance: *runtime.Instance) anyerror!?f64 {
-    _ = instance;
-    return null;
+    return if (Own.get(instance)) |own| own.values.x else null;
 }
 
-/// Getter for y
 pub fn get_y(instance: *runtime.Instance) anyerror!?f64 {
-    _ = instance;
-    return null;
+    return if (Own.get(instance)) |own| own.values.y else null;
 }
 
-/// Getter for z
 pub fn get_z(instance: *runtime.Instance) anyerror!?f64 {
-    _ = instance;
-    return null;
+    return if (Own.get(instance)) |own| own.values.z else null;
 }

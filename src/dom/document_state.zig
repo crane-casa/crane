@@ -898,6 +898,8 @@ pub const DeclarativeRefresh = struct {
     url: []u8,
     /// `time`, in milliseconds.
     delay_ms: u64,
+    /// A meta element's, or the Refresh header's.
+    of_meta: bool,
     /// The timer it waits on, once armed.
     timer: ?runtime.TimerInterface = null,
     timer_id: runtime.TimerId = 0,
