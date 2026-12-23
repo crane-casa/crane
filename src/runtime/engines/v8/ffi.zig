@@ -5568,8 +5568,9 @@ pub extern fn v8_WasmResponseCompilation_Abort(compilation: *WasmResponseCompila
 pub const Inspector = opaque {};
 /// One host session of the agent's inspector (CraneInspectorSession).
 pub const InspectorSession = opaque {};
-/// A UTF-8 message out of the inspector, BORROWED for the call.
-pub const InspectorSend = *const fn (host: ?*anyopaque, utf8: [*]const u8, length: usize) callconv(.c) void;
+/// Bytes out of the inspector, BORROWED for the call: a session's message in V8's
+/// binary form, or text in UTF-8.
+pub const InspectorSend = *const fn (host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) void;
 /// CraneInspectorHooks, field for field.
 pub const InspectorHooks = extern struct {
     host: ?*anyopaque,
@@ -5614,17 +5615,18 @@ pub extern fn v8_InspectorStack_Delete(stack: ?*InspectorStack) void;
 pub extern fn v8_Inspector_ExceptionRevoked(inspector: *Inspector, context: *Context, exception_id: c_uint, message: [*]const u8, length: usize) void;
 /// The current stack as CDP's Runtime.StackTrace JSON, to `sink`; false outside script.
 pub extern fn v8_Inspector_StackTrace(inspector: *Inspector, max_frames: c_uint, sink: InspectorSend, sink_host: ?*anyopaque) bool;
-pub extern fn v8_InspectorSession_New(inspector: *Inspector, group: c_int, send: InspectorSend, host: ?*anyopaque) ?*InspectorSession;
+/// A session whose messages go to `send` in V8's binary form (inspector_json).
+/// `state` (BORROWED for the call): V8Inspector::connect's savedState,
+/// inspector_json.session_state or one of v8_InspectorSession_State.
+pub extern fn v8_InspectorSession_New(inspector: *Inspector, group: c_int, send: InspectorSend, host: ?*anyopaque, state: [*]const u8, state_length: usize) ?*InspectorSession;
 pub extern fn v8_InspectorSession_Delete(session: ?*InspectorSession) void;
-/// A session made from a saved state (V8Inspector::connect's savedState: CBOR
-/// bytes, BORROWED for the call).
-pub extern fn v8_InspectorSession_NewWithState(inspector: *Inspector, group: c_int, send: InspectorSend, host: ?*anyopaque, state: [*]const u8, state_length: usize) ?*InspectorSession;
 /// The session's state (V8InspectorSession::state()), handed to `sink`
 /// (BORROWED for the call).
 pub extern fn v8_InspectorSession_State(session: *InspectorSession, sink: *const fn (host: ?*anyopaque, bytes: [*]const u8, length: usize) callconv(.c) void, host: ?*anyopaque) void;
 pub extern fn v8_InspectorSession_Dispatch(session: *InspectorSession, json: [*]const u8, length: usize) void;
-/// `value` (BORROWED) of context `context_id` as the session's RemoteObject:
-/// the Runtime.evaluate response's JSON to `sink`.
+/// `value` (BORROWED) of context `context_id` as the session's RemoteObject: the
+/// Runtime.evaluate response, a message like any other of the session's, to
+/// `sink`.
 pub extern fn v8_InspectorSession_Wrap(session: *InspectorSession, context_id: c_int, value: *Value, group: [*]const u8, group_length: usize, sink: InspectorSend, sink_host: ?*anyopaque) bool;
 /// The value the object id names (a new Global the caller owns), and its
 /// context's Crane id in `context_key`; null when it names nothing.

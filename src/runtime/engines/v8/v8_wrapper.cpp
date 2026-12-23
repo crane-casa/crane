@@ -28730,25 +28730,21 @@ private:
 
 /// One host session of the agent's inspector (engine.inspectorConnect): a
 /// V8InspectorSession in the host's group, whose responses and events go to
-/// the host's channel as UTF-8 - CDP's Runtime, Debugger, Profiler and
-/// HeapProfiler domains for one client (Blink: one per DevToolsSession).
+/// the host's channel - CDP's Runtime, Debugger, Profiler and HeapProfiler
+/// domains for one client (Blink: one per DevToolsSession). They go in V8's
+/// binary form, which `state` asks for, and the adapter writes their JSON
+/// (inspector_json.zig, GitHub #845); a request comes as JSON.
 class CraneInspectorSession final : public v8_inspector::V8Inspector::Channel {
 public:
-    using Send = void (*)(void* host, const uint8_t* utf8, size_t length);
+    using Send = void (*)(void* host, const uint8_t* bytes, size_t length);
 
-    /// `state` and `state_length` default to no saved state, so the existing
-    /// call (v8_InspectorSession_New, engine.inspectorConnect) is unchanged:
-    /// it still connects with an empty StringView, as before GH #420; only
-    /// v8_InspectorSession_NewWithState passes a state ([ruling crash420-6]).
-    CraneInspectorSession(CraneInspector* owner, int group, Send send, void* host,
-                          const uint8_t* state = nullptr, size_t state_length = 0)
+    /// `state`: V8InspectorSessionImpl's savedState, which its agents restore
+    /// themselves from - a new session's (inspector_json.session_state) or one
+    /// that State gave (engine.inspectorConnectWithState, GH #420).
+    CraneInspectorSession(CraneInspector* owner, int group, Send send, void* host, const uint8_t* state, size_t state_length)
         : owner_(owner), group_(group), send_(send), host_(host) {
         if (owner->inspector()) {
-            // A saved state (engine.inspectorConnectWithState): V8's session
-            // restores its agents from it (V8InspectorSessionImpl's
-            // savedState; GH #420).
-            v8_inspector::StringView saved = state ? v8_inspector::StringView(state, state_length) : v8_inspector::StringView();
-            session_ = owner->inspector()->connect(group, this, saved,
+            session_ = owner->inspector()->connect(group, this, v8_inspector::StringView(state, state_length),
                                                    v8_inspector::V8Inspector::kFullyTrusted,
                                                    v8_inspector::V8Inspector::kNotWaitingForDebugger);
         }
@@ -28792,8 +28788,8 @@ public:
     /// `value`, of the context known as `context_id`, as a Runtime.RemoteObject
     /// of THIS session in `object_group`: the command line API's `$0`, which
     /// Runtime.evaluate with includeCommandLineAPI answers with the session's
-    /// last inspected object. The whole response (UTF-8 JSON) goes to
-    /// `sink`; false when there is none.
+    /// last inspected object. The whole response, as the channel gets one, goes
+    /// to `sink`; false when there is none.
     bool Wrap(int context_id, Local<Value> value, const uint8_t* group, size_t group_length, Send sink, void* sink_host) {
         if (!session_ || closing_) return false;
         session_->addInspectedObject(std::make_unique<CraneInspectable>(owner_->isolate(), value));
@@ -28815,7 +28811,7 @@ public:
         DispatchAsStep(reinterpret_cast<const uint8_t*>(request.data()), request.size());
         capture_id_ = 0;
         if (!captured_any_) return false;
-        sink(sink_host, reinterpret_cast<const uint8_t*>(captured_.data()), captured_.size());
+        sink(sink_host, captured_.data(), captured_.size());
         return true;
     }
 
@@ -28846,8 +28842,8 @@ public:
     void sendResponse(int call_id, std::unique_ptr<v8_inspector::StringBuffer> message) override {
         if (closing_ || !message) return;
         if (capture_id_ != 0 && call_id == capture_id_) {
-            captured_.clear();
-            CraneAppendUtf8(captured_, message->string());
+            const v8_inspector::StringView bytes = message->string();
+            captured_.assign(bytes.characters8(), bytes.characters8() + bytes.length());
             captured_any_ = true;
             return;
         }
@@ -28860,11 +28856,9 @@ public:
     void flushProtocolNotifications() override {}
 
 private:
-    void Forward(v8_inspector::StringView view) {
-        std::string utf8;
-        CraneAppendUtf8(utf8, view);
-        send_(host_, reinterpret_cast<const uint8_t*>(utf8.data()), utf8.size());
-    }
+    /// V8's message to the host, in the view V8 made of its bytes: 8-bit, for
+    /// the binary form.
+    void Forward(v8_inspector::StringView bytes) { send_(host_, bytes.characters8(), bytes.length()); }
 
     CraneInspector* owner_;
     int group_;
@@ -28875,7 +28869,7 @@ private:
     /// forwarded: ids below zero, which a client never sends.
     int capture_id_ = 0;
     int next_internal_id_ = 0;
-    std::string captured_;
+    std::vector<uint8_t> captured_;
     bool captured_any_ = false;
     std::unique_ptr<v8_inspector::V8InspectorSession> session_;
 };
@@ -29119,9 +29113,10 @@ bool v8_Inspector_StackTrace(CraneInspector* inspector, unsigned max_frames, Cra
 
 /// A host session in `group`, its messages to `send(host, ...)`; null when V8
 /// could not connect one.
-CraneInspectorSession* v8_InspectorSession_New(CraneInspector* inspector, int group, CraneInspectorSession::Send send, void* host) {
-    if (!inspector || !send) return nullptr;
-    auto* session = new CraneInspectorSession(inspector, group, send, host);
+CraneInspectorSession* v8_InspectorSession_New(CraneInspector* inspector, int group, CraneInspectorSession::Send send, void* host,
+                                               const uint8_t* state, size_t state_length) {
+    if (!inspector || !send || !state) return nullptr;
+    auto* session = new CraneInspectorSession(inspector, group, send, host, state, state_length);
     if (!session->ok()) {
         delete session;
         return nullptr;
@@ -29131,19 +29126,6 @@ CraneInspectorSession* v8_InspectorSession_New(CraneInspector* inspector, int gr
 
 void v8_InspectorSession_Delete(CraneInspectorSession* session) {
     delete session;
-}
-
-/// engine.inspectorConnectWithState: a session restored from `state` (CBOR,
-/// BORROWED for the call).
-CraneInspectorSession* v8_InspectorSession_NewWithState(CraneInspector* inspector, int group, CraneInspectorSession::Send send, void* host,
-                                                       const uint8_t* state, size_t state_length) {
-    if (!inspector || !send || !state) return nullptr;
-    auto* session = new CraneInspectorSession(inspector, group, send, host, state, state_length);
-    if (!session->ok()) {
-        delete session;
-        return nullptr;
-    }
-    return session;
 }
 
 /// engine.inspectorSessionState: the session's state, to `sink`.
