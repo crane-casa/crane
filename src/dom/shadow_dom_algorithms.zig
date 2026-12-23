@@ -533,7 +533,8 @@ fn nodesChanged(slot: *NodeBase, state: *slot_helpers.SlotState) void {
 /// their document.
 fn childChanged(shadow: *NodeBase, tree: SlotTree, node: *NodeBase, name: ValueId, change: Change, hears: bool) void {
     const first = firstIn(shadow, tree, name) orelse return;
-    if (hears) if (NodeRef.to(node)) |ref| {
+    // In a tree out of the document nothing has a style (tellStylesOfChildren).
+    if (hears and first.slot.is_connected) if (NodeRef.to(node)) |ref| {
         const none: []const NodeRef = &.{};
         const one: []const NodeRef = &.{ref};
         @import("style/root.zig").slotAssignmentChanged(first.slot, if (change == .went) one else none, if (change == .came) one else none);
@@ -767,9 +768,13 @@ pub fn stylesHearIn(document: *NodeBase) bool {
 }
 
 /// The styles that a change of the assigned nodes of `slot` reaches: every
-/// child of `host` named `name` came to it or went from it.
+/// child of `host` named `name` came to it or went from it. None where the host
+/// is in no document: a node that is out of one resolves no style, and the
+/// insertion that brings it into one marks what it brings
+/// (style/invalidation.zig markInserted). So a page builds a component, whose
+/// host comes to the document last, with no word to the styles.
 fn tellStylesOfChildren(slot: *NodeBase, host: *NodeBase, name: ValueId, change: Change) void {
-    if (!stylesHear(slot)) return;
+    if (!host.is_connected or !stylesHear(slot)) return;
     var refs: [16]NodeRef = undefined;
     var from = host.firstChild();
     while (true) {
