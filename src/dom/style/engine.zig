@@ -2709,18 +2709,26 @@ test "a stamp that differs in one field, or in one field of its key, is another 
 /// style without the lineage walk - the proof TreeStyleReader's readerInputs
 /// makes for a whole walk, made per element.
 ///
-/// The table is small - 64 elements in sets of four by address, an entry of
-/// an earlier epoch replaced first (a lone read is usually of the few
+/// The table is small - 128 elements (a lone read is usually of the few
 /// elements a script keeps reading: style.computed-read cycles through 16) -
-/// and lives with the document's engine:
-/// an element in it is one of the document's, at the epoch the document
-/// gave it. The stamp's counters only grow, so no stamp comes back (no
-/// A->B->A); every removal and insertion moves the DOM tree version, so an
-/// element that left the document - adopted elsewhere, or with its document
-/// replaced - never matches its old entry; a freed element left the tree
-/// first. The epoch saturates instead of wrapping: past it no read is
-/// proven, so an old entry can never match again. Debug builds read in full
-/// as well and fail on another style.
+/// and an element knows its slot in it (ElementStyle.Known.proof), so a read
+/// looks at one. The slots are taken in turn: what a script reads over and over
+/// stays, up to that many elements, wherever they lie in memory. The slot came
+/// from the element's address, in a set of four, and five of the sixteen that a
+/// script read in turn drove one another out where the allocator had put them
+/// into one set (GitHub #902). Blink, Gecko and WebKit keep what says that a
+/// style is clean on the element itself; here that is an epoch of the
+/// document's, which would be one more word of every styled element.
+///
+/// The table lives with the document's engine: an element in it is one of the
+/// document's, at the epoch the document gave it. The stamp's counters only
+/// grow, so no stamp comes back (no A->B->A); every removal and insertion moves
+/// the DOM tree version, so an element that left the document - adopted
+/// elsewhere, or with its document replaced - never matches its old entry; a
+/// freed element left the tree first, and one that has its address, or its
+/// state's, came into the tree after. The epoch saturates instead of wrapping:
+/// past it no read is proven, so an old entry can never match again. Debug
+/// builds read in full as well and fail on another style.
 ///
 /// A walk of a subtree (innerText) that resolved nothing proves its root
 /// too, and with it every style it read (GitHub #669 B1, `ReadCheck`): a
@@ -2728,25 +2736,32 @@ test "a stamp that differs in one field, or in one field of its key, is another 
 pub const ReadProof = struct {
     stamp: ?ProofStamp = null,
     epoch: u32 = 0,
-    /// The way of a full set `prove` replaces next.
-    next: u8 = 0,
-    /// The elements proven, and the epoch each was at.
-    nodes: [slots]?*NodeBase = @splat(null),
+    /// The slot `prove` takes next.
+    next: Slot = 0,
+    /// What a walk from each slot's element proved, at the slot's epoch.
+    walks: [slots]Walked = @splat(.none),
+    /// The epoch each slot's element was proven at.
     epochs: [slots]u32 = @splat(0),
-    /// A bit a slot: its element was the root of a walk that resolved
-    /// nothing at the slot's epoch (`TreeStyleReader.endWalk`); and, of
-    /// those, the walks that asked for more than their elements' styles - a
-    /// slot's rendering - and so need a reader again.
-    walks: u64 = 0,
-    reader_walks: u64 = 0,
+    /// The elements proven, by their style states.
+    states: [slots]?*const ElementStyle = @splat(null),
     /// GitHub #598: what the last lone read of a navigable's document read
     /// outside its engine and its document, taken before it prepared; null
     /// before one, and for any other document. `provenRead` compares it.
     environment: ?read_environment.ReadEnvironment = null,
 
-    pub const slots = 64;
-    const ways = 4;
+    pub const Slot = ElementStyle.ProofSlot;
+    pub const slots = std.math.maxInt(Slot) + 1;
     const saturated = std.math.maxInt(u32);
+
+    /// Whether a slot's element was the root of a walk that resolved nothing
+    /// (`TreeStyleReader.endWalk`), and what that walk asked for.
+    const Walked = enum(u8) {
+        none,
+        /// More than its elements' styles - a slot's rendering: such a walk
+        /// needs a reader again.
+        with_reader,
+        styles_alone,
+    };
 
     /// A lone read of `document` begins: `environment` is what it reads
     /// outside the document now. Another one than the kept ends every proof -
@@ -2758,148 +2773,123 @@ pub const ReadProof = struct {
         self.stamp = null;
     }
 
-    /// The first slot of `node`'s set.
-    fn setOf(node: *NodeBase) usize {
-        const mixed = (@as(u64, @intFromPtr(node)) >> 4) *% 0x9E37_79B9_7F4A_7C15;
-        return @as(usize, @intCast((mixed >> 32) % (slots / ways))) * ways;
+    /// The slot that proves the element `state` is of at the current epoch -
+    /// under the stamp and the environment kept, whatever they are now.
+    inline fn slotOf(self: *const ReadProof, state: *const ElementStyle) ?Slot {
+        const slot = state.known.proof;
+        return if (self.states[slot] == state and self.epochs[slot] == self.epoch and self.epoch != saturated) slot else null;
     }
 
-    /// The slot that proves `node` at the current epoch - under the stamp
-    /// and the environment kept, whatever they are now.
-    fn slotOf(self: *const ReadProof, node: *NodeBase) ?Slot {
-        const first = setOf(node);
-        for (self.nodes[first..][0..ways], self.epochs[first..][0..ways], first..) |held, epoch, slot| {
-            if (held == node) return if (epoch == self.epoch and epoch != saturated) @intCast(slot) else null;
-        }
-        return null;
-    }
-
-    const Slot = std.math.IntFittingRange(0, slots - 1);
-
-    fn has(self: *const ReadProof, node: *NodeBase) bool {
-        return self.slotOf(node) != null;
-    }
-
-    /// Whether `slot`'s element was the root of a walk that proved its
-    /// subtree; `alone`: one that needs no reader.
-    fn walked(self: *const ReadProof, slot: Slot, alone: bool) bool {
-        const set = if (alone) self.walks & ~self.reader_walks else self.walks;
-        return set >> slot & 1 != 0;
+    fn has(self: *const ReadProof, state: *const ElementStyle) bool {
+        return self.slotOf(state) != null;
     }
 
     /// The read's stamp `now`: moves the epoch when the inputs moved since
-    /// the last lone read. Answers whether `node` is proven under it.
-    fn check(self: *ReadProof, now: ProofStamp, node: *NodeBase) bool {
-        if (self.stamp == null or !self.stamp.?.eql(now)) {
-            self.stamp = now;
-            if (self.epoch != saturated) self.epoch += 1;
-            return false;
-        }
-        return self.has(node);
+    /// the last lone read. Answers whether that began no epoch: what was proven
+    /// stands.
+    fn check(self: *ReadProof, now: ProofStamp) bool {
+        if (self.stamp) |*kept| if (kept.eql(now)) return true;
+        self.stamp = now;
+        if (self.epoch != saturated) self.epoch += 1;
+        return false;
     }
 
-    /// `node`'s cached style was validated, its lineage from the root with
-    /// it, by a read that resolved nothing under the stamp kept now. Its
-    /// slot, or null past the last epoch.
-    fn prove(self: *ReadProof, node: *NodeBase) ?Slot {
+    /// The cached style of the element `state` is of was validated, its
+    /// lineage from the root with it, by a read that resolved nothing under the
+    /// stamp kept now. Its slot, or null past the last epoch.
+    fn prove(self: *ReadProof, state: *ElementStyle) ?Slot {
         if (self.epoch == saturated or self.epoch == 0) return null;
         // Proven already: what its walk proved stands.
-        if (self.slotOf(node)) |slot| return slot;
-        const first = setOf(node);
-        const way = way: {
-            for (self.nodes[first..][0..ways], 0..) |held, i| if (held == node) break :way i;
-            for (self.epochs[first..][0..ways], 0..) |epoch, i| if (epoch != self.epoch) break :way i;
-            self.next = (self.next + 1) % ways;
-            break :way self.next;
-        };
-        const slot: Slot = @intCast(first + way);
-        self.nodes[slot] = node;
+        if (self.slotOf(state)) |slot| return slot;
+        const slot = self.next;
+        self.next +%= 1;
+        self.states[slot] = state;
         self.epochs[slot] = self.epoch;
-        self.walks &= ~(@as(u64, 1) << slot);
+        self.walks[slot] = .none;
+        state.known.proof = slot;
         return slot;
     }
 
     /// `prove` of the root of a walk that resolved nothing under the stamp
     /// kept now; `alone`: it asked for its elements' styles only.
-    fn proveWalk(self: *ReadProof, root: *NodeBase, alone: bool) void {
-        const slot = self.prove(root) orelse return;
-        const bit = @as(u64, 1) << slot;
-        self.walks |= bit;
-        if (alone) self.reader_walks &= ~bit else self.reader_walks |= bit;
+    fn proveWalk(self: *ReadProof, root: *ElementStyle, alone: bool) void {
+        self.walks[self.prove(root) orelse return] = if (alone) .styles_alone else .with_reader;
     }
 };
 
-test "a read proof holds an element at its epoch alone, and forgets one of a full set for a fifth" {
-    const stamp: ProofStamp = .{
-        .dom_version = 1,
-        .key = .{ .tree_version = 1, .generation = 1, .slot_version = 1, .singletons = @splat(0) },
-        .focused = null,
-        .focus_matches = false,
-        .state_changes = 0,
-        .rules_epoch = 0,
-        .style_serial = 0,
-        .values_revision = 1,
-        .animations = 0,
-    };
-    // Addresses only: no node is read. Five of one set.
-    var nodes: [ReadProof.ways + 1]*NodeBase = undefined;
-    var found: usize = 0;
-    var address: usize = 0x10000;
-    while (found < nodes.len) : (address += @alignOf(NodeBase)) {
-        const node: *NodeBase = @ptrFromInt(address);
-        if (ReadProof.setOf(node) != ReadProof.setOf(@ptrFromInt(0x10000))) continue;
-        nodes[found] = node;
-        found += 1;
-    }
+const test_stamp: ProofStamp = .{
+    .dom_version = 1,
+    .key = .{ .tree_version = 1, .generation = 1, .slot_version = 1, .singletons = @splat(0) },
+    .focused = null,
+    .focus_matches = false,
+    .state_changes = 0,
+    .rules_epoch = 0,
+    .style_serial = 0,
+    .values_revision = 1,
+    .animations = 0,
+};
+
+test "a read proof holds an element at its epoch alone, and as many read in turn as it has slots" {
+    const states = try std.testing.allocator.alloc(ElementStyle, ReadProof.slots + 1);
+    defer std.testing.allocator.free(states);
+    for (states) |*state| state.* = .{ .allocator = std.testing.allocator };
+    const in_turn = states[0..ReadProof.slots];
     var proof: ReadProof = .{};
-    for (nodes) |node| try std.testing.expect(!proof.has(node));
-    try std.testing.expect(!proof.check(stamp, nodes[0]));
-    for (nodes[0..ReadProof.ways]) |node| try std.testing.expect(proof.prove(node) != null);
-    for (nodes[0..ReadProof.ways]) |node| try std.testing.expect(proof.check(stamp, node));
-    _ = proof.prove(nodes[ReadProof.ways]);
-    try std.testing.expect(proof.has(nodes[ReadProof.ways]));
-    var held: usize = 0;
-    for (nodes) |node| held += @intFromBool(proof.has(node));
-    try std.testing.expectEqual(@as(usize, ReadProof.ways), held);
+    for (states) |*state| try std.testing.expect(!proof.has(state));
+    try std.testing.expect(!proof.check(test_stamp));
+    for (in_turn) |*state| try std.testing.expect(proof.prove(state) != null);
+    // Read again and again, none of them drives another out.
+    for (0..3) |_| for (in_turn) |*state| {
+        try std.testing.expect(proof.check(test_stamp) and proof.has(state));
+        try std.testing.expectEqual(state.known.proof, proof.prove(state).?);
+    };
+    // One more takes the slot of the first proven.
+    _ = proof.prove(&states[ReadProof.slots]);
+    try std.testing.expect(!proof.has(&states[0]));
+    for (states[1..]) |*state| try std.testing.expect(proof.has(state));
     // Another stamp: another epoch, and nothing is proven at it.
-    var moved = stamp;
+    var moved = test_stamp;
     moved.dom_version += 1;
-    try std.testing.expect(!proof.check(moved, nodes[ReadProof.ways]));
-    for (nodes) |node| try std.testing.expect(!proof.has(node));
+    try std.testing.expect(!proof.check(moved));
+    for (states) |*state| try std.testing.expect(!proof.has(state));
     proof.epoch = ReadProof.saturated;
-    try std.testing.expect(proof.prove(nodes[0]) == null);
-    try std.testing.expect(!proof.has(nodes[0]));
+    try std.testing.expect(proof.prove(&states[0]) == null);
+    try std.testing.expect(!proof.has(&states[0]));
+}
+
+test "a read proof's slot in an element is another document's word for nothing" {
+    var state: ElementStyle = .{ .allocator = std.testing.allocator };
+    var others: [3]ElementStyle = @splat(.{ .allocator = std.testing.allocator });
+    var here: ReadProof = .{};
+    var there: ReadProof = .{};
+    _ = here.check(test_stamp);
+    _ = there.check(test_stamp);
+    // The same epoch and the same slot, and another element's.
+    try std.testing.expectEqual(here.prove(&state).?, there.prove(&others[0]).?);
+    try std.testing.expect(here.has(&state) and !there.has(&state));
+    // Proven there, it has another slot: the first document asks for it again.
+    try std.testing.expect(there.prove(&state).? != here.prove(&others[1]).?);
+    try std.testing.expect(there.has(&state) and there.has(&others[0]));
 }
 
 test "a read proof knows a walk's root from an element read alone, and which walks need a reader" {
-    var stamp: ProofStamp = .{
-        .dom_version = 1,
-        .key = .{ .tree_version = 1, .generation = 1, .slot_version = 1, .singletons = @splat(0) },
-        .focused = null,
-        .focus_matches = false,
-        .state_changes = 0,
-        .rules_epoch = 0,
-        .style_serial = 0,
-        .values_revision = 1,
-        .animations = 0,
-    };
-    const node: *NodeBase = @ptrFromInt(0x10000);
+    var state: ElementStyle = .{ .allocator = std.testing.allocator };
     var proof: ReadProof = .{};
-    try std.testing.expect(!proof.check(stamp, node));
-    const slot = proof.prove(node).?;
-    try std.testing.expect(!proof.walked(slot, false) and !proof.walked(slot, true));
-    proof.proveWalk(node, true);
-    try std.testing.expect(proof.walked(slot, false) and proof.walked(slot, true));
+    try std.testing.expect(!proof.check(test_stamp));
+    const slot = proof.prove(&state).?;
+    try std.testing.expectEqual(ReadProof.Walked.none, proof.walks[slot]);
+    proof.proveWalk(&state, true);
+    try std.testing.expectEqual(ReadProof.Walked.styles_alone, proof.walks[slot]);
     // A read of it alone, afterwards, leaves what its walk proved.
-    try std.testing.expectEqual(slot, proof.prove(node).?);
-    try std.testing.expect(proof.walked(slot, true));
-    proof.proveWalk(node, false);
-    try std.testing.expect(proof.walked(slot, false) and !proof.walked(slot, true));
+    try std.testing.expectEqual(slot, proof.prove(&state).?);
+    try std.testing.expectEqual(ReadProof.Walked.styles_alone, proof.walks[slot]);
+    proof.proveWalk(&state, false);
+    try std.testing.expectEqual(ReadProof.Walked.with_reader, proof.walks[slot]);
     // At another epoch only a read of it alone proved it.
+    var stamp = test_stamp;
     stamp.dom_version = 2;
-    try std.testing.expect(!proof.check(stamp, node));
-    const again = proof.prove(node).?;
-    try std.testing.expect(!proof.walked(again, false) and !proof.walked(again, true));
+    try std.testing.expect(!proof.check(stamp));
+    try std.testing.expectEqual(ReadProof.Walked.none, proof.walks[proof.prove(&state).?]);
 }
 
 /// GitHub #598: the cached style of `element` when every input a read of it
@@ -2941,8 +2931,9 @@ fn provenRead(element: *runtime.Instance, comptime walk: bool) Error!?*const Com
     const rare = engine.rare orelse return null;
     const proof = rare.read_proof orelse return null;
     if (rare.tree_reader != null) return null;
-    const slot = proof.slotOf(node) orelse return null;
-    if (walk and !proof.walked(slot, true)) return null;
+    const own = element_style.existingOfNode(node) orelse return null;
+    const slot = proof.slotOf(own) orelse return null;
+    if (walk and proof.walks[slot] != .styles_alone) return null;
     const stamp = if (proof.stamp) |*s| s else return null;
     const environment = if (proof.environment) |*e| e else return null;
     // The move a page makes between two reads, before the rest.
@@ -2950,7 +2941,7 @@ fn provenRead(element: *runtime.Instance, comptime walk: bool) Error!?*const Com
     if (!environment.holds(state, document.ctx)) return null;
     if (environment.framed and !try frameHolds(environment.window, element, if (engine.active) |*a| a else return null)) return null;
     if (!engine.unmoved(rare, state, document, stamp, environment)) return null;
-    const cached = if ((element_style.existingOf(element) orelse return null).cached) |*c| c else return null;
+    const cached = if (own.cached) |*c| c else return null;
     if (cached.invalidated or cached.@"volatile") return null;
     return cached.style;
 }
@@ -3307,9 +3298,9 @@ pub const TreeStyleReader = struct {
         var walk: Walk = .{ .root = root, .serial = if (fresh) now.style_serial else null };
         const rare = self.prepared.?.engine.rare orelse return walk;
         const proof = rare.read_proof orelse return walk;
-        const holds = if (fresh) proof.check(now, root) else if (proof.stamp) |*kept| kept.eql(now) else false;
-        if (holds) if (proof.slotOf(root)) |slot| {
-            walk.proven = proof.walked(slot, false);
+        const holds = if (fresh) proof.check(now) else if (proof.stamp) |*kept| kept.eql(now) else false;
+        if (holds) if (element_style.existingOfNode(root)) |state| if (proof.slotOf(state)) |slot| {
+            walk.proven = proof.walks[slot] != .none;
         };
         if (builtin.mode == .debug and walk.proven) rare.proven_walks += 1;
         return walk;
@@ -3344,7 +3335,7 @@ pub const TreeStyleReader = struct {
         const kept = if (proof.stamp) |*s| s else return false;
         if (!kept.eql(now)) return false;
         if (builtin.mode == .debug and !walk.proven) rare.proofs_made += 1;
-        proof.proveWalk(walk.root, alone);
+        proof.proveWalk(element_style.existingOfNode(walk.root) orelse return false, alone);
         return true;
     }
 
@@ -3764,8 +3755,8 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     // Debug builds read in full as well and compare at the end.
     const read_stamp: ?ProofStamp = if (lone) readStampOf(prepared) else null;
     var proven_style: ?*const ComputedStyle = null;
-    if (read_stamp) |now| if (read_proof) |proof| if (proof.check(now, node)) {
-        if (element_style.existingOf(element)) |state| if (state.cached) |cached| {
+    if (read_stamp) |now| if (read_proof) |proof| if (proof.check(now)) {
+        if (element_style.existingOf(element)) |state| if (proof.has(state)) if (state.cached) |cached| {
             if (builtin.mode != .debug) return cached.style;
             if (builtin.mode == .debug) engine.rare.?.proven_reads += 1;
             proven_style = cached.style;
@@ -3948,7 +3939,7 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
                 const looks = r.memo.looks() and !is_focused_now and !entry.node.is_shadow_host;
                 res.sharing = if (looks) try sharingOf(r, &res, entry.node, &path) else null;
             }
-            res.same_rules = !parent_volatile and !state.rules_moved and if (state.cached) |*cached|
+            res.same_rules = !parent_volatile and !state.known.rules_moved and if (state.cached) |*cached|
                 cached.invalidated and !cached.@"volatile" and cached.inputsHold(res.key, is_focused_now) and cached.parent_serial == parent_serial and
                     !styleAttributeNamed(res.active)
             else
@@ -4113,8 +4104,8 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
     // R3-7: a lone read that checked its whole lineage from the root under
     // the stamp it took, and resolved nothing, proves its element.
     if (read_stamp) |now| if (!resolved_any) if (engine.ensureReadProof() catch null) |proof| {
-        if (proof.stamp == null) _ = proof.check(now, node);
-        if (proof.stamp.?.eql(now)) _ = proof.prove(node);
+        if (proof.stamp == null) _ = proof.check(now);
+        if (proof.stamp.?.eql(now)) _ = proof.prove(state);
     };
     const p = pseudo orelse return own.style;
     if (!hasPseudoElement(element, p)) return null;

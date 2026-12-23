@@ -1619,7 +1619,7 @@ fn invalidateState(node: *NodeBase, state: *element_style.ElementStyle, subject_
     // reached it as a subject alone (Cached.keep_serial).
     cached.keep_serial = if (cached.invalidated) cached.keep_serial and subject_only else subject_only;
     cached.invalidated = true;
-    state.rules_moved = true;
+    state.known.rules_moved = true;
     // Its pseudo-elements' styles too: a rule like `.a::before`, or an
     // attr() in one, depends on its classes and attributes even when its own
     // style does not, and they would otherwise stay valid under a kept serial.
@@ -1822,9 +1822,9 @@ pub fn attributeChanged(node: *NodeBase, document_base: *NodeBase, name: NameId,
     // still do, unless one names the attribute in its subject
     // (engine.styleAttributeNamed).
     const state = if (which == .style and relation == Relation{}) element_style.existingOf(element) else null;
-    const rules_moved = if (state) |known| known.rules_moved else true;
+    const rules_moved = if (state) |its| its.known.rules_moved else true;
     if (!invalidate(node, keepsSubtree(own) and !node.is_shadow_host)) return;
-    if (state) |known| known.rules_moved = rules_moved;
+    if (state) |its| its.known.rules_moved = rules_moved;
     if (by_sets and !invalidateDescendantsOnce(features, node, &change.sets)) return;
     if (!invalidateSiblings(node, relation)) return;
     handled(engine);
@@ -2029,10 +2029,10 @@ pub fn inlineStyleChanged(node: *NodeBase, document_base: *NodeBase, engine: *en
 /// asks).
 inline fn invalidateOwn(node: *NodeBase, document_base: *NodeBase, state: ?*element_style.ElementStyle) bool {
     layoutHears(node, document_base);
-    const known = state orelse return true;
-    const rules_moved = known.rules_moved;
-    defer known.rules_moved = rules_moved;
-    return invalidateState(node, known, !node.is_shadow_host);
+    const its = state orelse return true;
+    const rules_moved = its.known.rules_moved;
+    defer its.known.rules_moved = rules_moved;
+    return invalidateState(node, its, !node.is_shadow_host);
 }
 
 /// A change handled (StyleEngine.domChangeHandled).
@@ -2806,7 +2806,7 @@ fn markInserted(node: *NodeBase) bool {
         if (state.cached) |*cached| {
             cached.keep_serial = false;
             cached.invalidated = true;
-            state.rules_moved = true;
+            state.known.rules_moved = true;
             for (state.pseudo.items) |*p| p.cached.invalidated = true;
         }
         state.walk.subtree = true;

@@ -299,11 +299,9 @@ pub const ElementStyle = struct {
     /// (`Structure`): the child-list invalidation's flags
     /// (invalidation.childListChanged). In existing alignment padding.
     structure: Structure = .{},
-    /// Something happened since the cached style was resolved that can change
-    /// which rules match the element: anything the style invalidation reaches
-    /// it with but a change of its own style attribute that no selector names
-    /// (engine.KeptMatch). In existing alignment padding.
-    rules_moved: bool = true,
+    /// What is known of the cached style beside what `cached` holds. In
+    /// existing alignment padding.
+    known: Known = .{},
     sibling_counts: ?*SiblingCounts = null,
     cached: ?Cached = null,
     /// Typed OM §5.3 method identity. Wrapper edges keep this map live; this
@@ -458,6 +456,19 @@ pub const ElementStyle = struct {
             return @as(u16, @bitCast(self)) != 0;
         }
     };
+
+    pub const Known = packed struct(u8) {
+        /// Something happened since it was resolved that can change which
+        /// rules match the element: anything the style invalidation reaches it
+        /// with but a change of its own style attribute that no selector names
+        /// (engine.KeptMatch).
+        rules_moved: bool = true,
+        /// The element's slot in its document's read proof
+        /// (engine.ReadProof), which says whether it is this element's still.
+        proof: ProofSlot = 0,
+    };
+
+    pub const ProofSlot = u7;
 
     pub const InlineState = enum {
         /// Parse the attribute's value on the next read.
@@ -644,7 +655,7 @@ pub const ElementStyle = struct {
     pub fn setCached(self: *ElementStyle, cached: Cached) void {
         if (self.cached) |old| old.release();
         self.cached = cached;
-        self.rules_moved = false;
+        self.known.rules_moved = false;
         self.layout.own = true;
     }
 
