@@ -299,15 +299,20 @@ pub fn resurrect(root: *NodeBase) void {
 /// themselves are, by what one collection found dead, and less than they took.
 /// So is a tree of up to a thousand nodes that a dead wrapper was the last hold of,
 /// whichever of its nodes that wrapper was (dom.plain_teardown Slice.freeTree).
-pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*DeferredTeardown) usize {
+///
+/// INSIDE A CALLBACK (`step.in_callback`; GitHub #680) the lone nodes go so too: each was made in it, and no frame below it
+/// holds one (DeferredTeardown.madeInCallback). Most of a page's script runs there, and one at a time they cost 2,650
+/// instructions more each. Not a tree: what hangs from such a node may be older, and be in the hand of a frame below. It is
+/// queued, and goes by the queue's rules for a callback.
+pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, step: *const runtime.lifetime.ReleaseStep) usize {
     if (dead.len == 0) return 0;
     const refcount = @import("refcount.zig");
     const plain_teardown = @import("plain_teardown.zig");
-    const frees = if (queue) |q| q.freesHere() else false;
+    const frees = if (step.queue) |queue| if (step.in_callback) queue.freesInCallback() else queue.freesHere() else false;
     var slice: plain_teardown.Slice = if (frees) .beginLone(dead[dead.len - 1].instance) else undefined;
     // They, and what is in the trees they held, leave their storage with their document, for its next ones.
     const prepared_elements = @import("prepared_elements.zig");
-    if (frees) prepared_elements.openStorage(slice.scope, dead.len, dead.len +| @min(plain_teardown.Slice.most_below, dead.len *| plain_teardown.Slice.most_of_a_tree));
+    if (frees) prepared_elements.openStorage(slice.scope, step, step.of +| @min(plain_teardown.Slice.most_below, step.of *| plain_teardown.Slice.most_of_a_tree));
     var left = dead.len;
     while (left != 0) : (left -= 1) {
         if (frees and slice.alike) {
@@ -327,20 +332,21 @@ pub fn releaseDead(dead: []const runtime.lifetime.DeadWrapper, queue: ?*Deferred
         // No wrapper since ([wrap_tracking]): nothing in script reaches the
         // node now, so its teardown may return its storage.
         if (node.wrapper.isEmpty()) runtime.instance_lifecycle.markWrapperGone(wrapper.instance);
-        if (!frees) {
+        if (!frees or step.in_callback) {
             refcount.wrapperRelease(node);
         } else if (refcount.wrapperReleaseHere(node)) |root| {
             if (!slice.freeTree(root)) refcount.treeHeldNoMore(root);
         }
     }
-    if (frees) prepared_elements.closeStorage(slice.scope);
+    if (frees) prepared_elements.closeStorage(slice.scope, step.leaves_some or left != 0);
     if (frees and slice.plain != 0) {
-        const books = &queue.?.books;
+        const books = &step.queue.?.books;
         books.freed_trees += slice.trees;
         books.freed_nodes += slice.plain;
         books.freed_plain += slice.plain;
         books.freed_lone += slice.trees;
         books.freed_alike += slice.in_a_loop;
+        if (step.in_callback) books.freed_lone_in_callbacks += slice.trees;
         slice.settle();
     }
     return dead.len - left;

@@ -333,6 +333,10 @@ pub const DeferredTeardown = struct {
     /// The storage the agent's dead objects that are no nodes left with their
     /// realms (dead_objects.zig).
     dead_objects: @import("dead_objects.zig").DeadObjects.Agent = .{},
+    /// The storages that its Browser's documents keep of dead nodes for their next ones (dom.prepared_elements, which says
+    /// which at the first safe point that frees a node here): each is asked once a collection whether anybody uses it. BORROWED
+    /// from the Browser's scope, which outlives the agent.
+    dead_nodes: ?*@import("dead_storage.zig").DeadStorage.Busy = null,
     /// The DOM's books of the trees its counts queued here (refcount step 7,
     /// dom.refcount_teardown): diagnostics and tests.
     books: Books = .{},
@@ -431,6 +435,9 @@ pub const DeferredTeardown = struct {
         /// same name as the one before them (dom.plain_teardown.Slice.
         /// freeAlike).
         freed_alike: u64 = 0,
+        /// Of `freed_lone`, those freed at a binding's return into the script
+        /// of the callback that made them.
+        freed_lone_in_callbacks: u64 = 0,
         /// Of `freed_nodes`, those freed without their destruction chain
         /// (dom.plain_teardown).
         freed_plain: u64 = 0,
@@ -561,8 +568,9 @@ pub const DeferredTeardown = struct {
         /// zero. The same for the releases a collection recorded for node
         /// wrappers it found dead (lane mem1). Answers whether it could run
         /// here (as `run`) and the newest stamp it left waiting. `queue` is
-        /// the queue asking: its `freshSerialOf` judges each one.
-        run_fresh: *const fn (data: ?*anyopaque, queue: *const DeferredTeardown, innermost: u32, outermost: u32) Fresh,
+        /// the queue asking: its `freshSerialOf` judges each one, and it has
+        /// what they leave.
+        run_fresh: *const fn (data: ?*anyopaque, queue: *DeferredTeardown, innermost: u32, outermost: u32) Fresh,
         /// Run EVERY finalizer that waits, and the node wrappers' releases,
         /// under the rules of `run` - not beneath a running finalizer, not
         /// while the returning binding's exception is pending - with no slice
@@ -578,6 +586,9 @@ pub const DeferredTeardown = struct {
             /// As `Ran.skip`: the exits the queue lets pass before it asks
             /// again (a slice ran out of time, or its pacing gap runs).
             skip: u32 = 0,
+            /// Some that may run here are left: a step is bounded. The next
+            /// return into the callback asks again.
+            more: bool = false,
         };
 
         pub const Ran = struct {
@@ -1062,6 +1073,21 @@ pub const DeferredTeardown = struct {
         return self.algorithm_depth == 0 and !self.slicing and !self.closed;
     }
 
+    /// `freesHere` for what was made inside the innermost callback on the stack (`madeInCallback`), alone: a binding returns into
+    /// that callback's own script, where the queue frees such trees (`runFreshTrees`).
+    pub fn freesInCallback(self: *const DeferredTeardown) bool {
+        return self.algorithm_depth != 0 and self.algorithm_depth == self.callback.depth and !self.slicing and !self.closed;
+    }
+
+    /// Whether `instance`, whose generation is `generation`, was made inside the innermost callback on the stack, after every
+    /// native frame below it was suspended: when `freshSerialOf` answers that callback's serial.
+    pub inline fn madeInCallback(self: *const DeferredTeardown, instance: *const Instance, generation: u64) bool {
+        const callback = &self.callback;
+        // The first question answers for an instance that was freed too: its generation is `dead_generation`, the least.
+        return generation >= callback.entry_generation and callback.entry_generation != 0 and callback.active != 0 and
+            callback.serial != std.math.maxInt(u32) and SlabAllocator.ownerOf(instance) == callback.entry_slab;
+    }
+
     /// A full collection asked for while a DOM algorithm is on the agent's
     /// stack (engine.requestGarbageCollection - TestUtils.gc() is itself a
     /// binding entry - or a critical memory-pressure notice): the caller
@@ -1196,6 +1222,7 @@ pub const DeferredTeardown = struct {
         // Not here (as `runFinalizers`): nothing was looked at, and the next
         // exit of this callback looks again.
         if (result.done) self.callback.waiting = result.waiting else self.owed.fresh = true;
+        if (result.more) self.owed.fresh = true;
     }
 
     /// THE REPORT INSIDE A CALLBACK (lane mem1): a binding returned into the

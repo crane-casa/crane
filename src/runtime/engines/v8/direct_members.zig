@@ -752,8 +752,9 @@ inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptim
         break :two change(object, first, second);
     };
     const value = try result;
-    // An object that is no node changed no tree. Asked before the answer is made: its wrapper's allocation may collect, and the
-    // collection queues the trees of what it finds dead (GitHub #923).
+    // An object that is no node changed no tree. Asked before the answer is made: one that has no wrapper yet gets it in a
+    // bracket of its own when something is owed (binding_plumbing.returnNewWrapper), and that bracket's end is a return to
+    // script, which queues the trees of what a collection found dead before (GitHub #923).
     if (comptime checks and takes[0].? != *NodeBase) invariant.assert(teardown.queued_total == queued, @src());
     if (comptime @TypeOf(value) == *NodeBase) {
         // The node an argument is, by the value that was passed.

@@ -221,7 +221,7 @@ fn allStep(data: ?*anyopaque) bool {
 /// (no finalizer on the stack, no exception pending: the finalizers' run
 /// answered done) - the fresh releases a collection recorded for node
 /// wrappers it found dead (node_wrappers.Registry.releaseFresh, lane mem1).
-fn freshStep(data: ?*anyopaque, queue: *const DeferredTeardown, innermost: u32, outermost: u32) DeferredTeardown.FinalizerSteps.Fresh {
+fn freshStep(data: ?*anyopaque, queue: *DeferredTeardown, innermost: u32, outermost: u32) DeferredTeardown.FinalizerSteps.Fresh {
     const isolate: *ffi.Isolate = @ptrCast(@alignCast(data orelse return .{ .done = true, .waiting = 0 }));
     var waiting: u32 = 0;
     var skip: u32 = 0;
@@ -229,7 +229,7 @@ fn freshStep(data: ?*anyopaque, queue: *const DeferredTeardown, innermost: u32, 
     if (!done) return .{ .done = false, .waiting = waiting, .skip = skip };
     const registry = node_wrappers.registryOf(isolate) orelse return .{ .done = true, .waiting = waiting, .skip = skip };
     const nodes = registry.releaseFresh(queue, innermost, outermost);
-    return .{ .done = nodes.done, .waiting = @max(waiting, nodes.waiting), .skip = skip };
+    return .{ .done = nodes.done, .waiting = @max(waiting, nodes.waiting), .skip = skip, .more = nodes.more };
 }
 
 /// What `v8_Isolate_RunFreshFinalizers` asks of each finalizer it looks at:

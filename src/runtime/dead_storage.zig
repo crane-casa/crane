@@ -41,8 +41,9 @@
 //!
 //! A document's nodes go by two more rules (`openFor`; GitHub #758). A collection that found few, beside what waits, came while
 //! the page makes the next of what it dropped, or right after the one that found them all: those few join the others, and what
-//! waits stays. It goes at the first safe point that frees more than an eighth as many, at the first idle turn, or with a
-//! release of memory. And when the page took nearly all that could be issued it wants as many again, and those that were too
+//! waits stays. It goes at the first safe point that frees more than an eighth as many, at the first idle turn, with a
+//! release of memory, or when a collection comes and nobody took any or left any since the one before (`Busy.collectionOver`):
+//! the page does something else now. And when the page took nearly all that could be issued it wants as many again, and those that were too
 //! young are older than any that die now: they are the first of the next period, not the heap's. So a page that draws its rows
 //! again and again asks the heap for next to none, and what waits is never more than what it made in a period and one least age
 //! beside.
@@ -180,6 +181,8 @@ fn StorageOf(comptime Kind: type) type {
         may_order: bool = false,
         /// xorshift64's state; never 0.
         draw: u64,
+        /// How it stood when the last collection was over (`unused`).
+        stood: Standing = .{},
         /// The list it is on while a safe point has something to do with it, and its place there. BORROWED: it outlives this one.
         busy: ?*Busy = null,
         is_busy: bool = false,
@@ -202,6 +205,12 @@ fn StorageOf(comptime Kind: type) type {
                 while (at) |one| : (at = one.next_busy) one.openFor(dead, most);
             }
 
+            /// Others of what `openFor` was told of are about to be freed.
+            pub fn openMore(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| : (at = one.next_busy) one.openMore();
+            }
+
             /// One that keeps nothing is asked no more until its maker makes another: not at the idle turn either, so the memory
             /// of its list, eight bytes for each it once kept, goes here.
             pub fn close(self: *Busy) void {
@@ -210,6 +219,16 @@ fn StorageOf(comptime Kind: type) type {
                     at = one.next_busy;
                     one.close();
                     if (one.waiting() == 0) one.letGo();
+                }
+            }
+
+            /// `close` before `openMore`: one that keeps nothing yet, and has room, may be left some then.
+            pub fn closeForNow(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| {
+                    at = one.next_busy;
+                    one.close();
+                    if (one.waiting() == 0 and one.room_after == 0) one.letGo();
                 }
             }
 
@@ -223,6 +242,19 @@ fn StorageOf(comptime Kind: type) type {
                 var at = self.first;
                 while (at) |one| {
                     at = one.next_busy;
+                    one.giveBack();
+                    if (one.made == 0) one.letGo();
+                }
+            }
+
+            /// A collection is over, a young or a full one, and what it found dead has left here what it leaves. One of these that
+            /// nobody took from or left any in since the collection before gives the heap all it has: a page that makes such
+            /// nodes no more has no other safe point that would ask. How many its maker made stands, for when those die.
+            pub fn collectionOver(self: *Busy) void {
+                var at = self.first;
+                while (at) |one| {
+                    at = one.next_busy;
+                    if (!one.unused() or one.waiting() == 0) continue;
                     one.giveBack();
                     if (one.made == 0) one.letGo();
                 }
@@ -268,6 +300,16 @@ fn StorageOf(comptime Kind: type) type {
         /// How many are never issued: the newest ones.
         pub fn leastAge(self: *const Self) u32 {
             return @intCast(@max(least_age_count, least_age_bytes / (SlabAllocator.slot_bytes + SlabAllocator.stateBlockBytes(self.vtable))));
+        }
+
+        /// What changes with each one taken and each one left.
+        const Standing = struct { made: u32 = 0, left: u32 = 0, waits: usize = 0 };
+
+        /// Whether nobody took one or left one since this was asked last.
+        fn unused(self: *Self) bool {
+            const stands: Standing = .{ .made = self.made, .left = self.left, .waits = self.dead.items.len };
+            defer self.stood = stands;
+            return std.meta.eql(stands, self.stood);
         }
 
         /// How many wait, for tests and reports.

@@ -232,7 +232,7 @@ pub const Plain = struct {
     object: usize,
     /// As `object`, of a type that has two: a shadow root's alone (`Level.compose`). 0 for any other.
     second: usize,
-    /// As `object`, those beyond the first, of a type that keeps several: an SVG element's (`Level.compose`). Null for every HTML type.
+    /// As `object`, those beyond the first, of a type that keeps several: an SVG element's (`Level.compose`). None for every HTML type.
     more: []const u32,
     /// What the node's flag bytes read, under `flags_mask`. A shadow root's say that it has its host and is a detached tree of
     /// its document's, which no node is: so nothing that goes by itself, with its wrapper or its tree, is taken for one that may
