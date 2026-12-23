@@ -244,7 +244,7 @@ fn madeLater(comptime State: type) bool {
     comptime {
         // hasdecl: an impl's state kept in its interface's State (runtime.OwnState); one made on first use declares `plain_teardown` (plain_teardown.Level)
         if (@typeInfo(State) != .@"struct" or !@hasDecl(State, "plain_teardown")) return false;
-        return State.plain_teardown == .nothing_until_made;
+        return State.plain_teardown.madeLater();
     }
 }
 
