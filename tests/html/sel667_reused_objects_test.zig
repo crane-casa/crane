@@ -60,14 +60,15 @@ fn isWhole() !void {
     try page.run(
         \\globalThis.other = document.implementation.createHTMLDocument('');
         \\other.body.innerHTML = '<div><b class=x>elsewhere</b></div>';
-        \\// What dies had been used, had a property, was of another node, another type, another document.
+        \\// What dies had been used, had a property, was of another node, another type, another document. (None is a list that `look` asks for: one with
+        \\// a property of the page's stays through young collections, and is the answer to the same question.)
         \\globalThis.use = [
         \\  (i) => { const w = document.createTreeWalker(rows[i % 100], 5, i % 2 ? (n) => 1 : null); w.nextNode(); w.lastChild(); w.currentNode = p; w.mine = i; },
         \\  (i) => { const it = document.createNodeIterator(rows[i % 100], 0xffffffff, i % 2 ? { acceptNode: () => 2 } : null); it.nextNode(); it.nextNode(); it.previousNode(); it.mine = i; },
         \\  (i) => { const r = new Range(), n = rows[i % 100]; if (i % 3) r.selectNode(n.firstChild); else r.setStart(n.firstChild, 2); r.toString(); r.mine = i; if (i % 5 === 0) r.cloneRange().collapse(true); },
         \\  (i) => { const r = document.evaluate(['count(b)', '*', 'string(b)', 'b'][i % 4], rows[i % 100], null, 0, null); r.mine = i; if (i % 4 === 1) r.iterateNext(); },
         \\  (i) => { const l = (i % 2 ? rows[i % 100] : other).querySelectorAll('*'); l.mine = i; l[0]; [...l]; },
-        \\  (i) => { const l = (i % 3 ? rows[i % 100] : other).getElementsByTagName(['b', '*', 'i', 'u'][i % 4]); l.mine = i; l.length; l.x; },
+        \\  (i) => { const l = (i % 3 ? rows[i % 100] : other).getElementsByTagName(['B', '*', 'i', 'u'][i % 4]); l.mine = i; l.length; l.x; },
         \\  (i) => { const l = rows[i % 100].getElementsByClassName('x' + i % 40 + ' a-class-of-more-than-sixteen-letters'); l.length; l.mine = i; },
         \\];
         \\globalThis.churn = () => { for (let i = 0; i < 6000; i++) use[i % use.length](i); };
