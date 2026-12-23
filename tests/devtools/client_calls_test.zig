@@ -504,7 +504,7 @@ const sends = struct {
     }
     fn dragTo(c: *Calls) !void {
         try c.dragTo("source", "target");
-        if (c.dragged) |data| try c.hears("items {f}", .{std.json.fmt(cdp.at(data, "items"), .{})});
+        if (c.dragged) |data| try c.hears("its data {f}", .{std.json.fmt(data, .{})});
     }
     fn tap(c: *Calls) !void {
         try c.tap("touch");
