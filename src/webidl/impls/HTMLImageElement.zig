@@ -455,9 +455,11 @@ const FireEventTaskContext = struct {
 const utils = @import("webidl").utils;
 const Registry = runtime.InstanceRegistry(.html_image_element, InternalState);
 
-/// The state of `instance`, a live img, or null while nothing was asked of its requests: then it is what `InternalState`'s
-/// defaults say. Read from the img's own State: an entry of the registry at its address may be a dead img's.
+/// The state of `instance`, or null while nothing was asked of its requests: then it is what `InternalState`'s defaults say.
+/// Read from the img's own State: an entry of the registry at its address may be a dead img's. Null for one that is gone too,
+/// which a load's end may ask: a freed slot's words say nothing (runtime.OwnState `stateOf`).
 fn getInternal(instance: *runtime.Instance) ?*InternalState {
+    if (runtime.SlabAllocator.generationOf(instance) == runtime.SlabAllocator.dead_generation) return null;
     return (instance.stateAs(State) orelse return null).own._internal;
 }
 

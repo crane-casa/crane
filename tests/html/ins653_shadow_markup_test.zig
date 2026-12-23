@@ -10,7 +10,8 @@
 //! - A custom element is the host of most shadow roots, and its own markup is read as a div's: "in body", as that of every
 //!   element whose name the parser treats as no other.
 //! - 400 random texts, given to two hosts of each kind, one by innerHTML and one by setHTMLUnsafe(), which the general parser
-//!   reads: the trees, the registries, the slots, the styles and what an observer and a slotchange listener hear are the same.
+//!   reads: the trees, the registries, the slots, the styles, the controls' forms - a host may be in one, and no control of its
+//!   shadow tree is that one's - and what an observer and a slotchange listener hear are the same.
 const std = @import("std");
 const testing = std.testing;
 const dom = @import("dom");
@@ -144,22 +145,23 @@ const compare =
     \\  if (what < 3 || depth > 3) out += text();
     \\  else if (what === 3) out += '<slot' + ['', ' name="a"', ' name="b"'][rand(3)] + '>' + (rand(3) ? '' : 'none') + '</slot>';
     \\  else if (what === 4) out += '<br>';
-    \\  else if (what === 5) out += '<x-told></x-told>';
+    \\  else if (what === 5) out += ['<x-told></x-told>', '<input name="n">', '<button>b</button>'][rand(3)];
+    \\  else if (what === 7 && !rand(4)) out += '<form>' + some(depth + 1) + '</form>';
     \\  else if (what === 6 && !rand(3)) out += '<style>b { color: rgb(' + rand(9) + ', 2, 3) }</style>';
     \\  else { const tag = tags[rand(tags.length)]; out += '<' + tag + (rand(3) ? '' : ' ' + names[rand(names.length)]) + '>' + some(depth + 1) + (rand(20) ? '</' + tag + '>' : ''); }
     \\} return out; };
     \\customElements.define('x-told', class extends HTMLElement { connectedCallback() { this.told = (this.told ?? '') + 'in'; } disconnectedCallback() { this.told += 'out'; } });
     \\const scoped = new CustomElementRegistry(); scoped.define('x-told', class extends HTMLElement { connectedCallback() { this.told = 'scoped'; } });
-    \\const dump = (n, root) => n.nodeType === 3 ? JSON.stringify(n.data) : n.nodeName + '[' + [...(n.attributes ?? [])].map((a) => a.name + '=' + a.value) + ',' + [customElements, null, scoped].indexOf(n.customElementRegistry ?? null)
+    \\const dump = (n, root) => n.nodeType === 3 ? JSON.stringify(n.data) : n.nodeName + '[' + [...(n.attributes ?? [])].map((a) => a.name + '=' + a.value) + (n.form === undefined ? '' : n.form ? n.form.childNodes.length + 'form' : 'formless') + ',' + [customElements, null, scoped].indexOf(n.customElementRegistry ?? null)
     \\  + (n.told ?? '') + (n.isConnected ? '+' : '') + (n.localName === 'slot' ? '<' + n.assignedNodes().map((a) => a.nodeName) : '') + (n.localName === 'b' && n.isConnected ? getComputedStyle(n).color : '') + ']' + [...n.childNodes].map((c) => dump(c, root)).join('');
     \\globalThis.both = async (rounds) => {
     \\  for (let k = 0; k < rounds; k++) {
-    \\    const kind = ['div', 'section', 'p', 'span', 'h1', 'x-told', 'x-none', 'x-none'][rand(8)], registry = [customElements, null, scoped][rand(3)], shown = rand(2), texts = [some(0), some(0), some(0)];
+    \\    const kind = ['div', 'section', 'p', 'span', 'h1', 'x-told', 'x-none', 'x-none'][rand(8)], registry = [customElements, null, scoped][rand(3)], shown = rand(2), inForm = rand(3) ? 1 : 0, texts = [some(0), some(0), some(0)];
     \\    const [a, b] = ['innerHTML', 'setHTMLUnsafe'].map((how) => {
     \\      const h = host({ customElementRegistry: registry }, kind), s = h.shadowRoot, heard = [], observer = rand(1) || new MutationObserver((all) => heard.push(...all.map((r) => r.addedNodes.length + ':' + r.removedNodes.length)));
     \\      if (k % 3 === 0) observer.observe(s, { childList: true, subtree: true });
     \\      s.addEventListener('slotchange', (e) => heard.push('slot ' + e.target.name));
-    \\      if (shown) document.body.append(h);
+    \\      const place = [document.createElement('form'), document.createElement('div')][inForm]; place.append(h); if (shown) document.body.append(place);
     \\      return { h, s, heard, observer, give: (t) => how === 'innerHTML' ? s.innerHTML = t : s.setHTMLUnsafe(t) };
     \\    });
     \\    for (const t of texts) {
@@ -167,7 +169,7 @@ const compare =
     \\      const [x, y] = [a, b].map((one) => [...one.s.childNodes].map((n) => dump(n, one.s)).join('') + '|' + [...one.h.childNodes].map((n) => n.assignedSlot?.name ?? 'none') + '|' + one.heard + '|' + (one.s.getElementById('k')?.nodeName ?? 'none'));
     \\      if (x !== y) return k + ': ' + t + '\n' + x + '\n' + y;
     \\    }
-    \\    a.h.remove(); b.h.remove();
+    \\    a.h.parentNode.remove(); b.h.parentNode.remove();
     \\  }
     \\  return 'same';
     \\};
