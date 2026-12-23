@@ -11,6 +11,7 @@
 //! (layoutPendingReports). Every layout but the counted ones is compared with a
 //! whole one of the same page, whose styles are read in full.
 const std = @import("std");
+const builtin = @import("builtin");
 const testing = std.testing;
 const runtime = @import("runtime");
 const engine = @import("engine");
@@ -112,6 +113,38 @@ test "a row that a script hid, showed again, resized or took out of the flow has
     const before = platform.adapter.layoutVerifications(bp);
     try expectAnswer(browser, "rows[1].style.height = '5px'; String(after.offsetTop > 0)", "true");
     try testing.expect(platform.adapter.layoutVerifications(bp) > before);
+}
+
+test "rows that a style attribute hides, shows or sizes take the rule matches that a row of their kind recorded (GitHub #847)" {
+    if (builtin.mode != .debug) return error.SkipZigTest;
+    const browser = try open();
+    defer browser.deinit();
+    const rare = try rareOf(browser);
+    // Each with a height of its own: a row's own declarations are never another's.
+    for ([_][]const u8{
+        "rows.forEach((row, i) => { row.style.height = (i % 7 + 10) + 'px'; }); 'set'",
+        "rows.forEach((row, i) => { row.style.display = i % 2 ? 'block' : 'none'; }); 'set'",
+        "rows.forEach((row, i) => { row.style.cssText = `height: ${i % 7 + 10}px; ${i % 3 ? '' : 'margin-top: 4px !important'}`; }); 'set'",
+        // Other values as long as the last ones, twice: a declaration block written again in place.
+        "rows.forEach((row, i) => { row.setAttribute('style', `height: ${i % 7 + 20}px`); }); 'set'",
+        "rows.forEach((row, i) => { row.setAttribute('style', `height: ${i % 7 + 30}px`); }); 'set'",
+    }) |change| {
+        errdefer std.debug.print("{s}\n", .{change});
+        try expectAnswer(browser, change, "set");
+        const before = rare.shared_matches;
+        try expectAnswer(browser, "String(after.offsetTop > 0)", "true");
+        const shared = rare.shared_matches - before;
+        // All but those a walk resolves before it looks for repeats.
+        errdefer std.debug.print("{d} of {d} rows took a match\n", .{ shared, row_count });
+        try testing.expect(shared >= row_count / 2);
+        try expectAnswer(browser,
+            \\rows.map((row, i) => {
+            \\  const style = getComputedStyle(row), shown = row.style.display !== 'none', height = Math.trunc(parseFloat(row.style.height) / 10) * 10 + i % 7;
+            \\  const want = [`${height}px`, row.style.marginTop ? '4px' : '1px'].join();
+            \\  return [style.height, style.marginTop].join() === want && row.offsetHeight === (shown ? height : 0) ? '' : `row ${i}: ${style.height} ${style.marginTop} ${row.offsetHeight}`;
+            \\}).filter(Boolean).slice(0, 3).join('; ')
+        , "");
+    }
 }
 
 /// Whether the layout was told, since it last laid out, that what the children
