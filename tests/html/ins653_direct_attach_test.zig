@@ -3,7 +3,7 @@
 //! DOM-algorithm bracket, a function of script that read the options, and a wrapper by the long way were half of the call that
 //! every web component begins with.
 //!
-//! The first test counts that the direct path engaged, once a call and outside the bracket, for every member the options can
+//! The first test counts that the direct path engaged, once a call, for every member the options can
 //! have; the second that it did not where reading the options can run script, where the call throws, and where the element is a
 //! host already, and that the page sees then what the standard says. What a shadow root made either way is:
 //! ins653_dead_hosts_test.zig.
@@ -58,25 +58,28 @@ const start =
     \\'ok'
 ;
 
-test "attachShadow() with plain options is answered by the direct path, once a call and in no bracket" {
+/// Whether `calls` of the hundred calls of `change` were direct, and the page agrees with what they did.
+fn directCalls(fixture: *Fixture, comptime change: []const u8, what: []const u8, calls: enum { each, none }) !bool {
+    try fixture.expectOk("fresh(); 'ok'");
+    const before = try fixture.counter("direct_writes");
+    fixture.expectOk(comptime loopOf(change)) catch |err| {
+        std.debug.print("({s}): {s}\n", .{ @errorName(err), what });
+        return false;
+    };
+    const made = try fixture.counter("direct_writes") - before;
+    // An object with a shape of its own is learned in the first calls.
+    const right = if (calls == .each) made >= 97 else made == 0;
+    if (!right) std.debug.print("{d} direct calls: {s}\n", .{ made, what });
+    return right;
+}
+
+test "attachShadow() with plain options is answered by the direct path, once a call" {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(start);
     var right = true;
-    inline for (direct) |change| {
-        try fixture.expectOk("fresh(); 'ok'");
-        const before = .{ try fixture.counter("direct_writes"), try fixture.bindingEntries() };
-        fixture.expectOk(comptime loopOf(change)) catch |err| {
-            std.debug.print("({s}): {s}\n", .{ @errorName(err), change });
-            right = false;
-            continue;
-        };
-        const made = .{ try fixture.counter("direct_writes") - before[0], try fixture.bindingEntries() - before[1] };
-        // One with a shape of its own is learned here.
-        if (made[0] < 97) std.debug.print("{d} direct calls, {d} bracketed: {s}\n", .{ made[0], made[1], change });
-        right = right and made[0] >= 97;
-    }
+    inline for (direct) |change| right = try directCalls(&fixture, change, change, .each) and right;
     try testing.expect(right);
 }
 
@@ -86,17 +89,6 @@ test "options that script can hear read, an error, and a host already are the ge
     defer fixture.stop();
     try fixture.expectOk(start);
     var right = true;
-    inline for (generic) |case| {
-        try fixture.expectOk("fresh(); 'ok'");
-        const before = try fixture.counter("direct_writes");
-        fixture.expectOk(comptime loopOf(case.change)) catch |err| {
-            std.debug.print("{s}: {s}\n", .{ case.what, @errorName(err) });
-            right = false;
-            continue;
-        };
-        const made = try fixture.counter("direct_writes") - before;
-        if (made != 0) std.debug.print("{s}: {d} direct calls\n", .{ case.what, made });
-        right = right and made == 0;
-    }
+    inline for (generic) |case| right = try directCalls(&fixture, case.change, case.what, .none) and right;
     try testing.expect(right);
 }
