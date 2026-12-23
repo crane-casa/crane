@@ -266,13 +266,15 @@ fn makeByArgument(collection: *runtime.Instance, asked: *const kept_lists.Asked)
         },
         .elements_by_name => invariant.fail(@src(), "getElementsByName() makes a NodeList"),
     };
-    root(collection, asked.root.instance(), what);
+    root(collection, asked.instance, what);
 }
 
-/// Whether `collection` is the one of what is asked (dom.kept_lists, which has found it by a hash of that).
+/// Whether `collection` is the one of what is asked (dom.kept_lists, which has found it by a hash of that). One of an heir of
+/// HTMLCollection's is none.
 fn isOf(collection: *const runtime.Instance, asked: *const kept_lists.Asked) bool {
-    const internal = Own.get(collection) orelse return false;
-    if (internal.root.hold.node != asked.root.instance()) return false;
+    if (collection.vtable != &interfaces.HTMLCollection.vtable) return false;
+    const internal = Own.ofState(@ptrCast(@alignCast(collection.state))) orelse return false;
+    if (internal.root.hold.node != asked.instance) return false;
     return switch (internal.what) {
         .class_names => |*name| asked.kind == .class_names and name.is(asked.name),
         .qualified_name, .html_qualified_name => |*name| asked.kind == .qualified_name and name.is(asked.name),
