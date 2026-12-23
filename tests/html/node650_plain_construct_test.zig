@@ -69,8 +69,8 @@ const given = [_]struct {
     .{ .make = "new CustomEvent('x', { detail: i })", .handles = 0 },
     .{ .make = "new CustomEvent('x', { detail: true })", .handles = 0 },
     .{ .make = "new CustomEvent('x', { detail: { n: i } })", .handles = 1 },
-    // The function; nothing for the realm it came from.
-    .{ .make = "new MutationObserver(() => {})", .handles = 1 },
+    // The function is the collector's to find from the object; nothing for the realm it came from.
+    .{ .make = "new MutationObserver(() => {})", .handles = 0 },
 };
 
 /// The handles a page's script makes of its own accord.

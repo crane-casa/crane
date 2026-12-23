@@ -47,16 +47,30 @@ fn twice(page: h.Page, comptime made: []const u8) !void {
     }
 }
 
+/// How many of a realm's dead objects are never issued again, being the newest: of the smallest of its interfaces.
+fn neverIssued(objects: *const runtime.DeadObjects.Agent) usize {
+    var most: usize = 0;
+    var at = objects.first;
+    while (at) |one| : (at = one.next) {
+        for (one.kinds) |made| if (made) |kind| {
+            most = @max(most, kind.storage.leastAge());
+        };
+    }
+    return most;
+}
+
 fn engagesFor(comptime made: []const u8) !void {
     const page = try h.Page.open();
     defer page.close();
     const scope = try scopeOf(page);
     try testing.expect(try askedOf(scope, page, round(made)) >= round_size);
     try twice(page, made);
+    const newest = neverIssued(try objectsOf(page));
     for (0..3) |_| {
         const asked = try askedOf(scope, page, round(made));
-        // All but the newest were written into dead ones.
-        try testing.expect(asked >= 512 and asked <= 1400);
+        errdefer std.debug.print("{s}: {d} asked of the heap, the newest {d} may not be issued\n", .{ made, asked, newest });
+        // All but the newest were written into dead ones: a run of them at a time, and a few of the last round's live.
+        try testing.expect(newest >= 512 and asked >= newest and asked <= newest + 100);
         try page.run("TestUtils.gc();");
     }
 }
@@ -245,10 +259,14 @@ fn goesWithTheRealm() !void {
         try page.run("TestUtils.gc();");
     }
     try testing.expect(objects.resting() >= round_size - 100);
+    // The frame's realm is the only one that keeps any.
+    const theirs = (objects.first orelse return error.NothingKept).realm;
+    try testing.expect(objects.first.?.next == null);
+    // HTML "destroy a child navigable" ends its document, and so its realm, in a task (dom.navigables).
     try page.run("frame.remove();");
-    try testing.expectEqual(@as(usize, 0), objects.resting());
-    // Nothing of the ended realm's is kept from there on, and the page's own is as ever.
-    try page.run("TestUtils.gc();");
+    _ = try page.browser.runEventLoopBlocking(20);
+    var at = objects.first;
+    while (at) |one| : (at = one.next) try testing.expect(one.realm != theirs);
     try testing.expectEqual(@as(usize, 0), objects.resting());
     try twice(page, event);
     try testing.expect(objects.resting() >= round_size - 100);
