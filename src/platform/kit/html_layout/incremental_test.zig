@@ -529,9 +529,19 @@ test "a details element's first summary removed with no box leaves its place to 
         try f.expectWhole();
         try testing.expectEqual(@as(f64, 7), (try f.rect(next)).height);
         try testing.expectEqual(@as(f64, 7), (try f.rect(after)).y);
-        // The other one hidden, then removed.
+        // The other one hidden, then removed. It was display: contents once, in
+        // the body: that is not where it is missed.
+        f.tree.remove(next);
+        f.removed(details, next);
+        f.tree.at(next).style = test_tree.contents();
+        try f.tree.insertBefore(body, next, after);
+        f.inserted(body, next);
+        try f.expectWhole();
+        f.tree.remove(next);
+        f.removed(body, next);
         f.tree.at(next).style = test_tree.none();
-        f.restyled(next);
+        try f.tree.insertBefore(details, next, 0);
+        f.inserted(details, next);
         try f.expectWhole();
         try testing.expectEqual(@as(f64, 0), (try f.rect(after)).y);
         f.tree.remove(next);

@@ -359,8 +359,16 @@ const Pass = struct {
             const level = self.levelParent(boxed);
             if (level != none) return .{ .box = level };
         }
+        if (self.detailsOf(report.node)) |level| return .{ .box = level };
         if (tree.contents.get(report.child.id)) |node| if (tree.of(.{ .id = node })) |level| return .{ .box = level };
         return self.levelOf(report.node);
+    }
+
+    /// The box of `node`, if it is a details element's.
+    fn detailsOf(self: *Pass, node: LayoutNode) ?Index {
+        const index = self.tree.of(node) orelse return null;
+        const box = self.tree.get(index);
+        return if (box.node_kind == .element and box.style.details) index else null;
     }
 
     fn levelOf(self: *Pass, node: LayoutNode) Level {
@@ -507,15 +515,13 @@ const Pass = struct {
         // box, display: none, a node freed since that was neither). The
         // level is found by its node: the box it had when the entry was made
         // may be freed, and its slot another box's since.
-        const entry = tree.contents.fetchSwapRemove(child.id) orelse {
-            // But a details element's first summary with no box had its place
-            // all the same (`detailsChildren`): another summary has it now, or
-            // the user agent's line. Freed, it no longer says what it was.
-            const at = tree.of(parent) orelse return;
-            if (tree.get(at).node_kind == .element and tree.get(at).style.details) try self.regenerateLevel(at, true);
-            return;
-        };
-        const level = tree.of(.{ .id = entry.value }) orelse return;
+        const entry = tree.contents.fetchSwapRemove(child.id);
+        // But a details element's first summary with no box had its place all
+        // the same (`detailsChildren`): another summary has it now, or the user
+        // agent's line. Freed, it no longer says what it was; and an entry it
+        // left where it was display: contents once names another level.
+        if (self.detailsOf(parent)) |at| return self.regenerateLevel(at, true);
+        const level = tree.of(.{ .id = (entry orelse return).value }) orelse return;
         if (tree.get(level).node_kind == .text) return;
         return self.regenerateLevel(level, true);
     }
