@@ -88,6 +88,17 @@ pub const Fixture = struct {
         self.layout.invalidate(TestTree.document, .{ .id = parent }, .removed, .{ .id = named });
     }
 
+    /// From here on the source reports each node whose style it resolves when
+    /// the layout asks for it, as Crane's does (TestTree.resolves).
+    fn reportWhatResolves(self: *Fixture) void {
+        self.tree.resolves = .{ .context = &self.layout, .tell = struct {
+            fn tell(context: *anyopaque, node: platform.LayoutNode) void {
+                const layout: *root.Layout = @ptrCast(@alignCast(context));
+                layout.invalidate(TestTree.document, node, .inherited, .none);
+            }
+        }.tell };
+    }
+
     /// Source nodes box generation has read so far.
     pub fn visits(self: *Fixture) u64 {
         return self.doc().tree.visits;
@@ -701,6 +712,67 @@ test "rows moved between two lists in one batch: each list's level is generated 
     try testing.expectEqual(@as(f64, many_rows), (try f.rect(other)).height);
 }
 
+// ---------------------------------------------------------------------------
+// More changes in one batch than the layout keeps reports for. Crane resolves
+// a style when the layout reads it, and reports that its children inherit
+// another one: the list of reports grows while a pass reads it, and can pass
+// its limit there.
+// ---------------------------------------------------------------------------
+
+/// So many rows that two reports of each are kept, and not one more of each.
+const many_changes = 400;
+
+/// Rows 2px high in as many lists under the body, each in a parent of its own
+/// when `alone`, and a block after the lists: laid out, its source reporting
+/// what it resolves. The rows, and what follows them.
+fn changingRows(f: *Fixture, lists: usize, alone: bool) !struct { [many_changes]u64, u64 } {
+    _, const body = try test_tree.page(&f.tree);
+    var rows: [many_changes]u64 = undefined;
+    var list: u64 = 0;
+    for (&rows, 0..) |*row, i| {
+        if (i % (many_changes / lists) == 0) list = try f.tree.element(body, "div", test_tree.block());
+        const parent = if (alone) try f.tree.element(list, "div", test_tree.block()) else list;
+        row.* = try f.tree.element(parent, "div", sized(test_tree.block(), null, 2));
+    }
+    const after = try f.tree.element(body, "div", sized(test_tree.block(), null, 10));
+    f.reportWhatResolves();
+    try f.start();
+    return .{ rows, after };
+}
+
+/// Every row given `style`, with the two reports Crane makes of
+/// `row.style.display = ..`: fewer than are kept, and more with one of each
+/// row's while it is read.
+fn changeRows(f: *Fixture, rows: []const u64, style: LayoutStyle) !void {
+    for (rows) |row| {
+        f.tree.at(row).style = style;
+        f.mutated(row, .attribute);
+        f.restyled(row);
+    }
+    const reports = f.doc().reports.items.len;
+    try testing.expectEqual(2 * rows.len, reports);
+    try testing.expect(reports < f.doc().reportLimit() and reports + rows.len > f.doc().reportLimit());
+}
+
+test "more changes than the layout keeps reports for, the last of them reported while the pass reads the others: the whole document is laid out, and none is lost (GitHub #844)" {
+    for ([_]struct { lists: usize, alone: bool }{ .{ .lists = 1, .alone = false }, .{ .lists = 2, .alone = false }, .{ .lists = 2, .alone = true } }) |of| {
+        errdefer std.debug.print("{d} lists, a parent for each row: {}\n", .{ of.lists, of.alone });
+        var f = try Fixture.init();
+        defer f.deinit();
+        const rows, const after = try changingRows(&f, of.lists, of.alone);
+        for ([_]struct { LayoutStyle, f64 }{ .{ test_tree.none(), 0 }, .{ sized(test_tree.block(), null, 2), 2 }, .{ sized(test_tree.block(), null, 3), 3 } }) |change| {
+            const style, const height = change;
+            const outgrown = f.layout.outgrown_passes;
+            const full = f.layout.full_passes;
+            try changeRows(&f, &rows, style);
+            try f.expectWhole();
+            try testing.expectEqual(many_changes * height, (try f.rect(after)).y);
+            try testing.expectEqual(outgrown + 1, f.layout.outgrown_passes);
+            try testing.expectEqual(full + 1, f.layout.full_passes);
+        }
+    }
+}
+
 test "a list cleared and filled again takes the places its old boxes had: the tree's lists hold one generation of them, not two (GitHub #821)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -1246,7 +1318,8 @@ const Fuzz = struct {
     /// percentages, both sides of an axis at once now and then; 6: a quarter
     /// of the boxes clip and a quarter are out of the flow, so that they are
     /// in one another at every depth, with and without a containing block
-    /// between them).
+    /// between them; 7: the same changes, from a source that reports what it
+    /// resolves while a pass reads it, to a layout that keeps few reports).
     version: u8 = 2,
     /// An element inserted or moved under a connected parent is also
     /// reported `.style` (`insertedStyle`), whatever the version: the random
@@ -1577,11 +1650,13 @@ fn fuzzRoundModel(seed: u64, version: u8, inserted_style: bool) !void {
     var fuzz: Fuzz = .{ .f = &f, .rand = rand, .body = body, .version = version, .inserted_style = inserted_style };
     defer fuzz.deinit();
     try fuzz.build(10 + rand.uintLessThan(usize, 50));
+    if (version == 7) f.reportWhatResolves();
     try f.start();
     // Compacted whenever half the fragment list is garbage: thirty steps
     // never reach the 1,024 slots a page's does.
     f.doc().tree.compact_at = 1;
     for (0..30) |_| {
+        if (version == 7) f.doc().report_limit = 1 + rand.uintLessThan(usize, 12);
         for (0..1 + rand.uintLessThan(usize, 3)) |_| try fuzz.mutate();
         try fuzz.read();
         f.note("read | ", .{});
@@ -1614,6 +1689,11 @@ test "fuzz (version 5): relatively positioned boxes moved, in flow, inline, floa
 test "fuzz (version 6): positioned boxes in boxes that clip, at every depth, with and without their containing block between them: every box's overflow is the whole layout's (GitHub #797)" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x797);
     for (0..60) |_| try fuzzRound(prng.random().int(u64), 6);
+}
+
+test "fuzz (version 7): a source that reports what it resolves in the middle of a pass, to a layout that keeps few reports: no change is lost where one is not kept (GitHub #844)" {
+    var prng = std.Random.DefaultPrng.init(testing.random_seed ^ 0x844);
+    for (0..60) |_| try fuzzRound(prng.random().int(u64), 7);
 }
 
 /// A relatively positioned box of `style` whose left and right insets are both

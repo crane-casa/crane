@@ -97,6 +97,8 @@ pub const DocumentLayout = struct {
     /// More were reported than an incremental layout is worth: the next is
     /// the whole document's.
     reports_overflowed: bool = false,
+    /// `reportLimit`, where a test sets its own.
+    report_limit: ?usize = null,
     /// A layout pass of this document is running (`ensure`): one never
     /// starts inside another of the same document.
     in_pass: bool = false,
@@ -153,8 +155,8 @@ pub const DocumentLayout = struct {
     }
 
     /// The reports past which the next layout is the whole document's.
-    fn reportLimit(self: *const DocumentLayout) usize {
-        return @max(1024, self.tree.liveCount());
+    pub fn reportLimit(self: *const DocumentLayout) usize {
+        return self.report_limit orelse @max(1024, self.tree.liveCount());
     }
 };
 
@@ -175,6 +177,10 @@ pub const Layout = struct {
     /// wide change, or a change nothing reported): a test of a reported
     /// change reads that it laid out only what changed.
     full_passes: u64 = 0,
+    /// Those of them that began as a layout of what was reported, and met one
+    /// report more than are kept (`DocumentLayout.reportLimit`) while they
+    /// read the others.
+    outgrown_passes: u64 = 0,
     /// Each incremental layout compared with a whole-document one (verify.zig;
     /// a difference panics): on in Debug builds - the tests and the bug-
     /// finding WPT run.

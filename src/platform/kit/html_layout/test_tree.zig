@@ -29,6 +29,8 @@ pub const Node = struct {
     /// (`fingerprint`): what `styleChanged` compares (GitHub #637); null
     /// before the first answer.
     answered: ?u64 = null,
+    /// The style `TestTree.resolves` was last told of, as a fingerprint.
+    resolved: ?u64 = null,
 };
 
 /// Node 1 is the document; ids are indexes + 1.
@@ -40,6 +42,14 @@ pub const TestTree = struct {
     revision_value: u64 = 1,
     /// LayoutRevision.document: what lays the whole document out.
     document_revision: u64 = 1,
+    /// Told of a node whose style is asked for the first time since it
+    /// changed: Crane resolves it there, and reports that its children
+    /// inherit another style (`.inherited`), in the middle of a pass. None:
+    /// the source reports nothing by itself.
+    resolves: ?struct { context: *anyopaque, tell: *const fn (context: *anyopaque, node: LayoutNode) void } = null,
+    /// How often the source answered a style, and a flat-tree parent.
+    styles_read: u64 = 0,
+    parents_asked: u64 = 0,
 
     pub const document: LayoutNode = .{ .id = 1 };
 
@@ -209,6 +219,8 @@ pub const TestTree = struct {
         const self = of(context);
         const n = self.nodeOf(node) orelse return false;
         if (!n.has_style) return false;
+        self.styles_read += 1;
+        self.resolve(node, n);
         out.* = n.style;
         n.answered = self.fingerprint(n);
         return true;
@@ -219,8 +231,17 @@ pub const TestTree = struct {
     fn styleChangedOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) bool {
         const self = of(context);
         const n = self.nodeOf(node) orelse return true;
+        self.resolve(node, n);
         const answered = n.answered orelse return true;
         return self.fingerprint(n) != answered;
+    }
+
+    fn resolve(self: *TestTree, node: LayoutNode, n: *Node) void {
+        const told = self.resolves orelse return;
+        const now = self.fingerprint(n);
+        if (n.resolved == now) return;
+        n.resolved = now;
+        told.tell(told.context, node);
     }
 
     /// A node's style - and an element's pseudo-element children's, with
@@ -271,7 +292,9 @@ pub const TestTree = struct {
     }
 
     fn parentOf(context: ?*anyopaque, node: LayoutNode) callconv(.c) LayoutNode {
-        const n = of(context).nodeOf(node) orelse return .none;
+        const self = of(context);
+        self.parents_asked += 1;
+        const n = self.nodeOf(node) orelse return .none;
         return .{ .id = n.parent };
     }
 };
