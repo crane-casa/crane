@@ -190,3 +190,33 @@ test "engine-free: a dictionary event whose member cannot be kept is freed whole
     // With no engine nothing can keep a string value of `any`: the step fails after the type was copied.
     try testing.expect(std.meta.isError(interfaces.PortalActivateEvent.call_constructor(ctx, event_type, .passed(.{ .base = .{}, .data = .fromStringRef("text") }))));
 }
+
+/// Members a constructor converts or refuses itself.
+fn ownSteps() !void {
+    const page = try helpers.Page.open();
+    defer page.close();
+    try page.run(
+        \\const thrown = make => { try { make(); return 'nothing'; } catch (error) { return error; } };
+        \\const id = changeId => new ClipboardChangeEvent('clipboardchange', { changeId }).changeId;
+        \\const mine = new Error('of the page');
+        \\const surface = (surfaceX, surfaceY) => new CapturedMouseEvent('x', { surfaceX, surfaceY });
+        \\const facts = {
+        \\  'a bigint not given is 0n': () => new ClipboardChangeEvent('x').changeId === 0n && id(undefined) === 0n,
+        \\  'a bigint is converted as ToBigInt says': () => id(7n) === 7n && id(Object(8n)) === 8n && id('9') === 9n && id(true) === 1n,
+        \\  'a number is no bigint': () => thrown(() => id(5)) instanceof TypeError,
+        \\  'what valueOf throws comes out as it is': () => thrown(() => id({ valueOf() { throw mine; } })) === mine,
+        \\  'an array is frozen, and the same each time': () => { const e = new ClipboardChangeEvent('x', { types: ['a'] }); return Object.isFrozen(e.types) && e.types === e.types && new ClipboardChangeEvent('x').types.length === 0; },
+        \\  'a surface is a point or nowhere': () => surface(0, 5).surfaceY === 5 && surface(-1, -1).surfaceX === -1 && [[-1, 5], [5, -1], [-5, -5]].every(at => thrown(() => surface(...at)) instanceof RangeError),
+        \\  'an acceleration of no numbers': () => { const motion = new DeviceMotionEvent('x', { acceleration: {} }); return motion.acceleration instanceof DeviceMotionEventAcceleration && motion.acceleration.x === null && motion.rotationRate === null && motion.interval === 0; },
+        \\  'no timecode': () => Number.isNaN(new BlobEvent('x', { data: new Blob() }).timecode),
+        \\  'text formats': () => { const formats = new TextFormatUpdateEvent('x', { textFormats: [new TextFormat({ rangeEnd: 3, underlineStyle: 'wavy' })] }), format = formats.getTextFormats()[0]; return format instanceof TextFormat && format === formats.getTextFormats()[0] && formats.getTextFormats() !== formats.getTextFormats() && format.rangeEnd === 3 && format.underlineStyle === 'wavy' && format.underlineThickness === 'none'; },
+        \\  'createEvent': () => document.createEvent('DeviceMotionEvent').interval === 0 && document.createEvent('DeviceOrientationEvent').alpha === null,
+        \\};
+        \\globalThis.report = Object.keys(facts).map(name => { try { return facts[name]() ? '' : name; } catch (error) { return name + ' (' + error + ')'; } }).filter(Boolean).join('; ');
+    );
+    try expectEvaluates(page, "", "report");
+}
+
+test "a dictionary event's constructor converts and refuses what its own specification says" {
+    try helpers.onFreshThread(ownSteps);
+}
