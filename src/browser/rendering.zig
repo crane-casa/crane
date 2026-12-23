@@ -641,8 +641,11 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 pub fn noteChange(document: *runtime.Instance) void {
     const frames = framesOf(document.ctx) orelse return;
     const loop = frames.event_loop orelse return;
+    const generation = runtime.SlabAllocator.generationOf(document);
+    // By its watch and for its images both.
+    for (frames.changed.items) |one| if (one.document == document and one.generation == generation) return;
     if (frames.changed.items.len == 0) frames.changed_ns = frames.nowNs();
-    frames.changed.append(frames.allocator, .{ .document = document, .generation = runtime.SlabAllocator.generationOf(document) }) catch return requestFrame(document);
+    frames.changed.append(frames.allocator, .{ .document = document, .generation = generation }) catch return requestFrame(document);
     loop.changes_noted = true;
 }
 

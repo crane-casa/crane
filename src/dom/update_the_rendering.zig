@@ -311,6 +311,7 @@ pub fn requestEventTimingDispatch(document: *runtime.Instance) void {
 /// change that focused it (`:focus { display: none }`), so designating one
 /// asks for a frame and starts the watch.
 pub fn focusedAreaChanged(document: *runtime.Instance, element: ?*runtime.Instance) void {
+    style_engine.resource_loading.stale(document);
     if (element == null) {
         // What `:focus` styled is styled otherwise from here on, and the
         // watch has other reasons than the focus.
@@ -405,6 +406,7 @@ pub fn noteChange(document: *runtime.Instance) void {
 /// style sheet, a state that selectors read, an image's size. Noted as a
 /// mutation is, when the document is watched.
 pub fn changed(document: *runtime.Instance) void {
+    style_engine.resource_loading.stale(document);
     const counts = refcount.documentCounts(document) orelse return;
     if (!counts.version.rendering_watch) return;
     counts.version.rendering_watch = false;
@@ -429,6 +431,9 @@ pub const Look = enum {
 /// needed to know, there is work.
 pub fn look(document: *runtime.Instance) Look {
     const counts = refcount.documentCounts(document) orelse return .nobody;
+    // The images and the fonts that its styles use, which only an update looks
+    // for; what made that pending noted the change.
+    if (style_engine.resource_loading.waits(document)) return .work;
     var waits = false;
     if (style_engine.declaresAnimations(document)) {
         waits = true;

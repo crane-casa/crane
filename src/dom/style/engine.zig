@@ -612,10 +612,12 @@ pub const StyleEngine = struct {
     /// The size of `document`'s viewport is another than its active sheets were
     /// built for (the resize steps found it, HTML update the rendering step 8):
     /// the next style update builds them again (`recalculate`), whose rules a
-    /// media query may choose by it. A read of a style looks at the media
-    /// values itself (`ensureActive`).
+    /// media query may choose by it, and images and fonts with them. A read of a
+    /// style looks at the media values itself (`ensureActive`).
     pub fn viewportMoved(self: *StyleEngine) void {
-        if (self.rare) |rare| rare.viewport_moved = true;
+        const rare = self.rare orelse return;
+        rare.viewport_moved = true;
+        if (rare.resources) |resources| resources.invalidate();
     }
 
     /// What the style invalidation keeps per document (invalidation.zig).
@@ -713,7 +715,7 @@ pub const StyleEngine = struct {
     fn settled(self: *const StyleEngine, document: *runtime.Instance) bool {
         const rare = self.rare orelse return false;
         const active = if (self.active) |*a| a else return false;
-        return active.sheets_version == self.sheets_version and
+        return active.sheets_version == self.sheets_version and !rare.viewport_moved and
             rare.environment_revision == hooks.environmentRevision(document) and
             rare.top_layer_revision == @import("../top_layer.zig").revisionOf(document) and
             rare.focus_visible_revision == @import("../focus_matching.zig").focusVisibleRevision(document);
@@ -1353,17 +1355,20 @@ pub const StyleEngine = struct {
     /// next read.
     pub fn sheetsChanged(self: *StyleEngine, document: *runtime.Instance) void {
         self.sheets_version +%= 1;
-        if (self.resourceState()) |resources| resources.invalidate();
+        if (self.resourceState()) |resources| {
+            // Its @font-face rules are others too.
+            resources.touchAll();
+            resources.invalidate();
+        }
         self.askForUpdate(document);
     }
 
     /// Styles of `document`, whose engine this is, may be others from here on
-    /// and no mutation of its tree said so: the rendering opportunity is asked
-    /// for whose style update starts their transitions and animations, or that
-    /// tells an observer (dom.update_the_rendering.changed).
-    fn askForUpdate(self: *const StyleEngine, document: *runtime.Instance) void {
-        const rendering = @import("../update_the_rendering.zig");
-        if (self.declaresAnimations()) rendering.requestFrame(document) else rendering.changed(document);
+    /// and no mutation of its tree said so: whoever waits for that - its
+    /// transitions and animations, its images and fonts, an observer - is
+    /// looked at when the task is over (dom.update_the_rendering.changed).
+    fn askForUpdate(_: *const StyleEngine, document: *runtime.Instance) void {
+        @import("../update_the_rendering.zig").changed(document);
     }
 
     /// An SVG animation's override style changed as its timeline moved
@@ -4114,6 +4119,14 @@ fn readStyleIn(lineage_buffer: *[inline_lineage]LineageEntry, element: *runtime.
             else
                 false;
             const layout_was = state.layout;
+            // The images and fonts that it uses are looked for at the next
+            // rendering turn, unless it is the style that it was, to itself and
+            // to what inherits from it. Contents that it skipped and shows now
+            // are shown whatever their own styles are.
+            if (engine.resourceState()) |resources| if (resources.interested() and (serial != serial_before or if (state.cached) |*old| old.base_serial != base_serial else true)) {
+                const shown = resources.font_interested and if (state.cached) |*old| contentsSkipped(e, old.style) and !contentsSkipped(e, resolved.style) else false;
+                resources.touch(e, shown);
+            };
             const deps: element_style.SingletonDeps = .{
                 .any_focus = reads.any_focus,
                 .was_focused = is_focused_now,
@@ -4650,6 +4663,7 @@ fn resolvePseudoStyle(res: *Resolution, element: *runtime.Instance, node: *NodeB
         .rendered = resolved.rendered,
     });
     if (layout_same) state.layout.restorePseudo(p, layout_was);
+    if (res.engine.resourceState()) |resources| if (resources.interested()) resources.touch(element, false);
     return &state.pseudoCached(p).?.cached;
 }
 
@@ -6259,71 +6273,6 @@ fn classTokensOf(data: element_data.View, buffer: [][]const u8) ?[]const []const
     return buffer[0..tokens.len];
 }
 
-/// A point in a document's style history the resource selection steps
-/// (resource_loading.renderingSteps) compare against: a style serial taken
-/// then, and the cache key every style resolved at that point would carry.
-/// GitHub #119 ([ruling load119-6]): a rendering step selected the CSS
-/// images and fonts of EVERY element after any DOM change, reading each
-/// element's style again - on theguardian.com the two walks held 22% of the
-/// window agent's thread. Blink selects an element's images as that
-/// element's style is resolved (StyleResolver::ResolveStyle ends with
-/// state.LoadPendingResources(), ElementStyleResources::LoadPendingImages:
-/// core/css/resolver/style_resolver.cc and element_style_resources.cc,
-/// chromium main 73258034a2; read for the design), so an element whose
-/// style did not change is not looked at again. Here a step skips the
-/// elements whose style is the one it had at the previous step's mark.
-pub const StyleMark = struct {
-    serial: u32,
-    key: element_style.Key,
-    focused: ?*runtime.Instance,
-};
-
-/// A mark of `document`'s styles now (StyleMark), or null when it has no
-/// style engine or none of its styles was ever read. Takes a style serial:
-/// every style resolved after it carries a later one.
-pub fn styleMark(document: *runtime.Instance) ?StyleMark {
-    const engine = hooks.engineOf(document) orelse return null;
-    if (engine.active == null) return null;
-    const singletons = singletonState(document);
-    const key: element_style.Key = .{ .tree_version = engine.styleTreeVersion(document), .generation = readGeneration(engine, document), .slot_version = engine.slotVersion(), .singletons = singletons.key };
-    const serial = animations.effect_stack.nextStyleSerial(document.ctx);
-    // A realm with no animation registry counts no serials: nothing can be
-    // told unchanged there.
-    if (serial == 0) return null;
-    return .{ .serial = @truncate(serial), .key = key, .focused = singletons.focused };
-}
-
-/// Whether `element`'s style is the one it had at `since`: cached, valid
-/// under `now`'s key, not invalidated, not volatile, with no running
-/// effect, resolved before `since` was taken, and resolved under its
-/// flat-tree parent's current style - and its cached ::before and ::after
-/// styles the same. The caller walks the document in tree order and reads
-/// (computedStyle) every element this says no to, so a parent resolved
-/// again has its serial in place when its children are asked. False when
-/// anything is unsure.
-pub fn styleUnchangedSince(element: *runtime.Instance, since: StyleMark, now: StyleMark) bool {
-    if (since.key.generation != now.key.generation) return false;
-    const node = instance_bridge.getNodeBase(element) orelse return false;
-    if (node.node_type != NodeBase.ELEMENT_NODE or !node.is_connected) return false;
-    const state = element_style.existingOf(element) orelse return false;
-    const cached = if (state.cached) |*c| c else return false;
-    if (!cachedUnchanged(cached, since, now, focusedNow(now, element, node))) return false;
-    var slotted = false;
-    const parent_serial: u32 = switch (flatParent(node, &slotted)) {
-        .root => 0,
-        .none => return false,
-        .element => |parent| cachedSerialOf(parent),
-    };
-    if (cached.parent_serial != parent_serial) return false;
-    for (state.pseudo.items) |*p| {
-        if (!std.mem.eql(u8, p.name, "before") and !std.mem.eql(u8, p.name, "after")) continue;
-        // One no rule makes has no box to select from (pseudoMayGenerate).
-        if (!cached.generated.has(p.name)) continue;
-        if (!cachedUnchanged(&p.cached, since, now, false) or p.cached.parent_serial != cached.serial) return false;
-    }
-    return true;
-}
-
 /// Whether a rule can make `element`'s pseudo-element `name` - ::before,
 /// ::after or ::marker - a box: its cached style's Cached.generated (Blink's
 /// ComputedStyle::HasPseudoElementStyle, which Element::
@@ -6344,23 +6293,6 @@ pub fn pseudoMayGenerate(element: *runtime.Instance, name: []const u8) bool {
 
 fn isGeneratedPseudo(name: []const u8) bool {
     return std.mem.eql(u8, name, "before") or std.mem.eql(u8, name, "after") or std.mem.eql(u8, name, "marker");
-}
-
-fn cachedUnchanged(cached: *const element_style.Cached, since: StyleMark, now: StyleMark, is_focused_now: bool) bool {
-    if (cached.@"volatile" or cached.animations != 0) return false;
-    if (!cached.validFor(now.key, is_focused_now)) return false;
-    // Resolved before `since`: within one generation - one serial epoch,
-    // whose u32 serials span less than 2^31 - the wrapping difference says
-    // which came first.
-    const age: i32 = @bitCast(since.serial -% cached.serial);
-    return age > 0;
-}
-
-/// Resolution.isFocused for a mark's focused element.
-fn focusedNow(mark: StyleMark, element: *runtime.Instance, node: *const NodeBase) bool {
-    const focused = mark.focused orelse return false;
-    if (element != focused and !node.is_shadow_host) return false;
-    return @import("../focus_matching.zig").matchesFocus(element);
 }
 
 /// The cellpadding attribute of the HTML table cell `cell`'s table: its
@@ -7527,13 +7459,13 @@ pub fn declaresAnimations(document: *runtime.Instance) bool {
 }
 
 /// Whether `document` has something that an update of the rendering alone tells of another size of its viewport: a
-/// MediaQueryList (step 10), or a transition or an animation that a rule for that size may start (16.2.1). (Its Window's
-/// resize listeners are asked for apart: dom.update_the_rendering.)
+/// MediaQueryList (step 10), or a transition, an animation, an image or a font that a rule for that size may bring (16.2.1).
+/// (Its Window's resize listeners are asked for apart: dom.update_the_rendering.)
 pub fn viewportIsRead(document: *runtime.Instance) bool {
     const engine = hooks.engineOf(document) orelse return false;
     const rare = engine.rare orelse return false;
     if (!rare.media_query_lists.isEmpty()) return true;
-    if (!rare.animations.declares) return false;
+    if (!rare.animations.declares and !(if (rare.resources) |resources| resources.interested() else false)) return false;
     return viewportRules(if (engine.active) |*active| active else return true);
 }
 
@@ -7806,12 +7738,28 @@ pub fn recalculateStyles(document: *runtime.Instance) void {
     recalculate(document, .rendering);
 }
 
+/// The same for a document that uses style images or web fonts, before they are
+/// selected (resource_loading.renderingSteps): only the styles that a change
+/// reached are made again, and what the selection looks at is touched as they
+/// are kept. Where the document declares a transition or an animation, step 16
+/// did it. No read that a script makes comes here: without one of those it
+/// resolves what it reads and no more.
+pub fn updateForSelection(document: *runtime.Instance) void {
+    const engine = hooks.engineOf(document) orelse return;
+    if (engine.declaresAnimations()) return;
+    recalculateWith(document, engine, .rendering);
+}
+
 /// `recalculateStyles` for `caller`, which the counts and the trace name
 /// (GitHub #427, update_counts.zig): the rendering update's step 16, or a
 /// read a script forced (`updateStyleForRead`).
 fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
     const engine = hooks.engineOf(document) orelse return;
     if (!engine.declaresAnimations()) return;
+    recalculateWith(document, engine, caller);
+}
+
+fn recalculateWith(document: *runtime.Instance, engine: *StyleEngine, caller: update_counts.Caller) void {
     const rare = engine.rare orelse return;
     // Pull pulled revisions before comparing AnimationGate.Inputs so top-layer
     // (:modal, :popover-open, :fullscreen), environment, and :focus-visible
@@ -7887,7 +7835,12 @@ fn recalculate(document: *runtime.Instance, caller: update_counts.Caller) void {
 /// sheet built.
 pub fn updateWaits(document: *runtime.Instance) bool {
     const engine = hooks.engineOf(document) orelse return false;
-    if (!engine.declaresAnimations()) return false;
+    return engine.declaresAnimations() and stylesWait(document);
+}
+
+/// `updateWaits`, whatever the document declares: for `updateForSelection` too.
+pub fn stylesWait(document: *runtime.Instance) bool {
+    const engine = hooks.engineOf(document) orelse return false;
     const rare = engine.rare orelse return false;
     if (!engine.settled(document)) return true;
     const updated = rare.animations.updated orelse return true;
@@ -8937,7 +8890,10 @@ pub fn slotAssignmentChanged(slot: *NodeBase, old: []const slot_helpers.NodeRef,
     const instance = instanceOf(slot) orelse return;
     const document = (interfaces.Node.get_ownerDocument(instance) catch null) orelse return;
     const engine = hooks.engineOf(document) orelse return;
-    if (engine.resourceState()) |resources| resources.invalidate();
+    if (engine.resourceState()) |resources| {
+        resources.touch(instance, false);
+        resources.invalidate();
+    }
     // The nodes whose slot changed, and the slot (invalidation.
     // slotAssignmentChanged): Blink's SlotAssignment::RecalcAssignment marks
     // each slottable whose assigned slot changed through
@@ -8962,7 +8918,10 @@ pub const SlotChange = struct {
     /// `document`: the node document of `slot`. Null where it has no style engine.
     pub fn begin(slot: *NodeBase, document: *NodeBase) ?SlotChange {
         const engine = invalidation.engineOfNode(document) orelse return null;
-        if (engine.resourceState()) |resources| resources.invalidate();
+        if (engine.resourceState()) |resources| {
+            if (slot.registeredInstance()) |instance| resources.touch(instance, false);
+            resources.invalidate();
+        }
         const auto = element_data.mayHaveNamed(slot, &dir_attribute) and isAutoDirection(instanceOf(slot) orelse return null);
         return .{ .engine = engine, .document = document, .whole = auto or !invalidation.slotChanged(slot, document) };
     }
