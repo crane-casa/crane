@@ -1,9 +1,10 @@
 //! GitHub #784: what V8 is told a static NodeList holds counts the list's
 //! nodes.
 //!
-//! querySelectorAll's result keeps one hold on each node, in storage beside
-//! its state block (dom.node_holds.Holder). V8 was told of the block and not
-//! of that storage - about 300 bytes for a result of 300 nodes, which holds
+//! querySelectorAll's result keeps the address of each node, and once an
+//! element left their tree a hold on each, in storage beside its state block
+//! (dom.node_holds.ListNodes). V8 was told of the block and not
+//! of that storage - about 300 bytes for a result of 300 nodes, which held
 //! 7,500 - so a page that asks for large results and drops them left every
 //! one of them on the heap until something else made V8 collect: 153 MB for
 //! 13,000 dropped results, back only at the idle collection 18 to 24 seconds
@@ -44,8 +45,10 @@ fn fullCollections(isolate: *ffi.Isolate) u64 {
 }
 
 const nodes = 1000;
-/// What a list keeps for one node: the node and its slab generation, a word
-/// each.
+/// What a list keeps for one node: its address, in the array that the search
+/// filled, which has room for half as many more at most, and once an element
+/// has left their tree the node and its slab generation, a word each.
+const address_bytes = @sizeOf(usize);
 const hold_bytes = 2 * @sizeOf(usize);
 
 const make_nodes = std.fmt.comptimePrint("for (let i = 0; i < {d}; i++) document.body.appendChild(document.createElement('b')); 'ok'", .{nodes});
@@ -58,7 +61,10 @@ test "GH784: V8 is told what a static list keeps for each of its nodes" {
     const none = wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, "globalThis.kept = document.querySelectorAll('i')"));
     const all = wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, "globalThis.kept = document.querySelectorAll('b')"));
     std.debug.print("GH784: V8 is told {d} B for a result of no node, {d} B for one of {d}\n", .{ none, all, nodes });
-    try testing.expectEqual(none + nodes * hold_bytes, all);
+    try testing.expect(all >= none + nodes * address_bytes and all <= none + 3 * nodes / 2 * address_bytes);
+    const kept = try keptInstance(page.realm, "globalThis.kept = document.querySelectorAll('b')");
+    try fixture.ok(page.realm, "document.body.appendChild(document.createElement('u')).remove(); 'ok'");
+    try testing.expectEqual(none + nodes * hold_bytes, wrapper_cache.instanceHeldBytes(kept));
 
     // A live list keeps its root alone.
     const live = wrapper_cache.instanceHeldBytes(try keptInstance(page.realm, "globalThis.kept = document.body.childNodes"));
@@ -91,10 +97,10 @@ test "GH784: dropping large results makes the engine collect" {
     const isolate = ffi.v8_Isolate_GetCurrent() orelse return error.NoIsolate;
 
     // 12,000 results of 1,000 nodes, each dropped at once, 200 to a script:
-    // 288 MB of holds, and a few hundred bytes of V8's own heap each. V8 has
-    // a limit of its own for memory an embedder tells it (64 MB before a
-    // first full collection): told the holds, it collects before the page is
-    // done.
+    // 100 MB of addresses and more, and a few hundred bytes of V8's own heap
+    // each. V8 has a limit of its own for memory an embedder tells it (64 MB
+    // before a first full collection): told the arrays, it collects before
+    // the page is done.
     const before = fullCollections(isolate);
     for (0..60) |_| try fixture.ok(page.realm, "for (let i = 0; i < 200; i++) document.querySelectorAll('b'); 'ok'");
     const ran = fullCollections(isolate) - before;
