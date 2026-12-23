@@ -2349,13 +2349,16 @@ pub fn set_innerHTML(instance: *runtime.Instance, value: typedefs.TrustedHTMLOrD
     }
 
     // Step 1: "Let fragment be the result of invoking the fragment parsing
-    // algorithm steps with context and compliantString."
-    const fragment = @import("html").html_insertion.legacyParse(instance, html_string, if (compliant.options) |*options| options else null) catch |err| switch (err) {
+    // algorithm steps with context and compliantString." An element with no child takes the nodes
+    // where they are made, if nobody could tell (step 3's "replace all" is an append then).
+    const html = @import("html").html_insertion;
+    const parsed: anyerror!?*runtime.Instance = if (target == instance and element_base.firstChild() == null) html.legacyParseAtEnd(instance, html_string, compliant.options) else html.legacyParse(instance, html_string, compliant.options);
+    const fragment = (parsed catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         // The XML fragment parsing algorithm's step 7.
         error.SyntaxError => return error.SyntaxError,
         else => return error.NotSupportedError,
-    };
+    }) orelse return;
 
     // The fragment is empty once its children have moved.
     const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
@@ -3760,8 +3763,11 @@ pub fn call_insertAdjacentHTML(instance: *runtime.Instance, position: runtime.DO
         temporary_body = context;
     }
 
-    // Step 5: the existing fragment parser owns parsing and upgrades.
-    const fragment = try @import("html").html_insertion.legacyParse(context, compliant.html, if (compliant.options) |*options| options else null);
+    // Step 5: the existing fragment parser owns parsing and upgrades. "beforeend" of this, its context,
+    // takes the nodes where they are made, if nobody could tell.
+    const html = @import("html").html_insertion;
+    const parsed: ?*runtime.Instance = if (where == .beforeend and !use_body) try html.legacyParseAtEnd(context, compliant.html, compliant.options) else try html.legacyParse(context, compliant.html, compliant.options);
+    const fragment = parsed orelse return;
     const fragment_generation = runtime.SlabAllocator.generationOf(fragment);
     defer dom.node_creation.destroyUnlessInserted(fragment, fragment_generation);
     const fragment_base = dom.instance_bridge.getNodeBase(@ptrCast(fragment)) orelse return error.InvalidStateError;

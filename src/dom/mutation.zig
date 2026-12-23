@@ -1131,10 +1131,11 @@ pub const DetachedCopies = struct {
 
     /// For the copies of the descendants of `root`'s source, made in `document`, whose copy is
     /// `root`, made just now: no client was given it, so no agent tells of what comes under it
-    /// (inspector_probes.recordsNewNodes, which their node_copy.Destination has asked). Null where
-    /// appendClonedChild links them: a copy with a place in a document or in a tree scope (a
-    /// document's own copy, a root given a connected parent), an insertion step that may be for any
-    /// detached node.
+    /// (inspector_probes.recordsNewNodes, which their node_copy.Destination has asked). And for a
+    /// caller that tells the agents of `root`'s new children itself, when all are linked
+    /// (`tellAgents`). Null where appendClonedChild links them: a copy with a place in a document
+    /// or in a tree scope (a document's own copy, a root given a connected parent), an insertion
+    /// step that may be for any detached node.
     pub fn ofNew(root: *NodeBase, document: *runtime.Instance) ?DetachedCopies {
         if (root.is_connected or root.node_type == DOCUMENT_NODE) return null;
         const named = root.documentBase() orelse return null;
@@ -1218,6 +1219,25 @@ pub const DetachedCopies = struct {
         // A document whose styles were read counts the version moves that cannot reach them.
         const document = root.documentBase() orelse return;
         if (document.documentBits().styles_read) style_engine.childListChanged(root, last, last.previousSibling(), null, true);
+    }
+
+    /// CDP's DOM agents, of which one is enabled, hear of `child`, one of `root`'s new children, as when "insert" links it:
+    /// what they are told says nothing of the siblings after it, so it is the same once those are linked too.
+    pub fn tellAgents(_: *const DetachedCopies, child: *NodeBase) void {
+        inspector_probes.didInsertDOMNode(child);
+    }
+
+    /// A list that could not be made whole: the copies `root` was given after `last`, its last child before them, go as they
+    /// came. Nobody has seen one, and the tree version has not moved for them (`end`). What they owe their document and
+    /// Browser is given before (dom.node_copy Destination.settle), since each is freed here.
+    pub fn takeBack(_: *const DetachedCopies, root: *NodeBase, last: ?*NodeBase) void {
+        while (root.lastChild()) |copy| {
+            if (copy == last) return;
+            root.unlinkChild(copy);
+            refcount.unlinkForTeardown(copy);
+            leftTree(copy, root);
+            @import("node_creation.zig").destroyUninserted(copy.instance());
+        }
     }
 };
 

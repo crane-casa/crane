@@ -751,11 +751,32 @@ pub const Births = struct {
     /// may be a node script has. The kinds a scan lists have none (dom.mutation
     /// .fast_parser_audited_kinds).
     pub fn linksUnder(self: *const Births, root: *dom.NodeBase) ?dom.mutation.DetachedCopies {
+        return self.withoutSteps(root, dom.mutation.DetachedCopies.of(root, self.destination.copies.document));
+    }
+
+    comptime {
+        // A form in no document that was asked what it holds hears of the list by its last child (dom.refcount copiesLinked):
+        // that is all of it, as long as no node of a scan can be a control, an image or a form (dom.form_watch).
+        @setEvalBranchQuota(100_000);
+        for (dom.mutation.fast_parser_audited_kinds) |name| {
+            if (dom.element_name.ElementName.initStatic("http://www.w3.org/1999/xhtml", name).of_forms)
+                @compileError("dom.mutation.fast_parser_audited_kinds has a " ++ name ++ ", which a form can hold: linksUnderUnheard's list has to tell the forms of each of its children, not of the last");
+        }
+    }
+
+    /// `linksUnder` a node script may have and may watch: null, too, where a mutation observer wants its
+    /// child list. A DOM agent is told of `root`'s new children by the caller (DetachedCopies.tellAgents).
+    pub fn linksUnderUnheard(self: *const Births, root: *dom.NodeBase) ?dom.mutation.DetachedCopies {
+        if (root.is_connected or dom.mutation_observer_algorithms.hasInterestedObservers(root, .child_list, null, null)) return null;
         const DetachedCopies = dom.mutation.DetachedCopies;
-        const traits = DetachedCopies.traitsOf(root);
-        if (traits.child_insertion or traits.children_changed) return null;
-        const links = DetachedCopies.of(root, self.destination.copies.document) orelse return null;
-        return if (links.generic_children_changed) null else links;
+        return self.withoutSteps(root, DetachedCopies.ofNew(root, self.destination.copies.document));
+    }
+
+    /// `links` for new children of `root`, unless a step is for them.
+    fn withoutSteps(_: *const Births, root: *dom.NodeBase, links: ?dom.mutation.DetachedCopies) ?dom.mutation.DetachedCopies {
+        const found = links orelse return null;
+        const traits = dom.mutation.DetachedCopies.traitsOf(root);
+        return if (traits.child_insertion or traits.children_changed or found.generic_children_changed) null else found;
     }
 
     /// `linksUnder` a node made for the list, one of its own or its new fragment: no document and no
