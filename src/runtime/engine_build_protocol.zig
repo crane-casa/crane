@@ -85,6 +85,11 @@ pub const LinkRequest = struct {
     /// Compile in the engine's live-handle accounting: for the one binary
     /// that reports it, never a product.
     handle_accounting: bool = false,
+    /// Compile in the engine's counts of live object and context handles: for
+    /// the test executables, whose runner compares them before and after
+    /// every test, and the bug-finding WPT runner, whose handle gate does for
+    /// every file. Never a product, which reads none of them.
+    live_handle_counts: bool = false,
     /// The artifact is one of many that link the engine in this one
     /// configuration (the test executables), so what the adapter compiles of
     /// its own is the same for every one of them: compiled once and shared

@@ -39,31 +39,17 @@ pub fn deinit(instance: *runtime.Instance) void {
 /// `new ReadableStream(underlyingSource, strategy)` - § 4.2.4.
 pub fn call_constructor(ctx: runtime.Context, underlyingSource: webidl.Opt(runtime.JSValue), strategy: webidl.Opt(dictionaries.QueuingStrategy)) !*runtime.Instance {
     const strat = if (strategy.was_passed) strategy.value else dictionaries.QueuingStrategy{};
-    // The strategy's `size` callback is BORROWED for the call, as every
-    // converted value is: the binding releases it when the constructor
-    // returns, and only step 5.2's ExtractSizeAlgorithm keeps it.
     const realm = try js.Realm.ofContext(ctx);
 
-    // Step 1: If underlyingSource is missing, set it to null. It is typed
-    // `object`: undefined is "missing", any other non-object throws.
-    var source_object: ?js.Value = null;
-    if (underlyingSource.was_passed) switch (underlyingSource.value) {
-        .undefined => {},
-        .handle => {
-            const value = try realm.fromRuntime(underlyingSource.value);
-            if (!js.isObject(value)) {
-                js.dispose(value);
-                return error.TypeError;
-            }
-            source_object = value;
-        },
-        else => return error.TypeError,
-    };
+    // Step 1: If underlyingSource is missing, set it to null.
+    const source_object = try js.objectArgument(realm, underlyingSource);
 
-    // Step 2: convert to the UnderlyingSource dictionary.
-    const dict = try srd.convertUnderlyingSource(realm, ctx.allocator, source_object);
-    var source: ?srd.Source = srd.sourceFromUnderlyingSource(dict);
-    errdefer if (source) |s| s.vtable.deinit(s.ctx, ctx.allocator);
+    // Step 2: convert to the UnderlyingSource dictionary. The object and the
+    // strategy's `size` are BORROWED for the call, as every converted value is;
+    // the controller keeps them from its setup on.
+    var dict = try srd.convertUnderlyingSource(realm, ctx.allocator, source_object);
+    // Empty once the controller has the algorithms.
+    errdefer dict.source.values.release();
 
     if (dict.bytes) {
         // Step 4.1: a byte stream takes no size function.
@@ -78,42 +64,37 @@ pub fn call_constructor(ctx: runtime.Context, underlyingSource: webidl.Opt(runti
         const instance = try srd.newStream(ctx);
         const generation = runtime.SlabAllocator.generationOf(instance);
         errdefer instance.releaseIfUnwrapped(generation);
-        try engine.bindConstructed(instance);
+        const maker: js.Maker = if (try engine.bindConstructed(instance)) .constructor else .algorithm;
         // Step 4.3: SetUpReadableByteStreamControllerFromUnderlyingSource.
-        const controller = try srd.newByteController(ctx, instance, source.?, hwm, dict.auto_allocate_chunk_size);
-        source = null;
+        const controller = try srd.newByteController(ctx, instance, dict.source.algorithms(), hwm, dict.auto_allocate_chunk_size);
         // A start() that throws leaves both to the wrapper cache: the setup
         // traced the controller from its stream (which made the controller's
         // wrapper) before start ran. One the engine could not wrap is
         // nobody's, and freed here (the controller with its algorithms).
         const controller_generation = runtime.SlabAllocator.generationOf(controller);
         errdefer controller.releaseIfUnwrapped(controller_generation);
-        try srd.setUpByteController(realm, instance, controller);
+        try srd.setUpByteController(realm, instance, controller, maker);
         return instance;
     }
 
-    // Step 5.2: Let sizeAlgorithm be ! ExtractSizeAlgorithm(strategy). It
-    // keeps the callback, and releases it itself if it fails.
-    var size = try sw.extractSizeAlgorithm(strat);
-    errdefer if (size == .callback) js.dispose(size.callback);
+    // Step 5.2: Let sizeAlgorithm be ! ExtractSizeAlgorithm(strategy).
+    const size = sw.extractSizeAlgorithm(strat);
     // Step 5.3: Let highWaterMark be ? ExtractHighWaterMark(strategy, 1).
     const hwm = try sw.extractHighWaterMark(strat, 1);
     // Step 3: Perform ! InitializeReadableStream(this).
     const instance = try srd.newStream(ctx);
     const generation = runtime.SlabAllocator.generationOf(instance);
     errdefer instance.releaseIfUnwrapped(generation);
-    try engine.bindConstructed(instance);
+    const maker: js.Maker = if (try engine.bindConstructed(instance)) .constructor else .algorithm;
     // Step 5.4: SetUpReadableStreamDefaultControllerFromUnderlyingSource.
-    const controller = try srd.newDefaultController(ctx, instance, source.?, hwm, size);
-    source = null;
-    size = .one;
+    const controller = try srd.newDefaultController(ctx, instance, dict.source.algorithms(), hwm, size);
     // start() may throw after the controller reached script: both are the
     // wrapper cache's then - the setup traced the controller from its stream
     // (which made the controller's wrapper) before start ran. One the engine
     // could not wrap is nobody's, and freed here.
     const controller_generation = runtime.SlabAllocator.generationOf(controller);
     errdefer controller.releaseIfUnwrapped(controller_generation);
-    try srd.setUpDefaultController(realm, instance, controller);
+    try srd.setUpDefaultController(realm, instance, controller, maker);
     return instance;
 }
 

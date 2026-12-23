@@ -567,7 +567,7 @@ pub const ReadAll = struct {
 
     fn readNext(self: *ReadAll) void {
         const reader = srd.readerOf(self.reader) orelse return self.fail2(null);
-        srd.defaultReaderRead(self.realm, reader, .{ .ctx = self, .vtable = &vtable });
+        srd.defaultReaderRead(self.realm, reader, .{ .own = .{ .ctx = self, .vtable = &vtable } });
     }
 
     fn chunk(ctx: *anyopaque, realm: js.Realm, value: js.Value) void {
@@ -722,7 +722,7 @@ pub const UploadPump = struct {
             self.dropSource(.network);
             return self.endRead();
         };
-        srd.defaultReaderRead(self.realm, reader, .{ .ctx = self, .vtable = &vtable });
+        srd.defaultReaderRead(self.realm, reader, .{ .own = .{ .ctx = self, .vtable = &vtable } });
     }
 
     fn chunk(ctx: *anyopaque, realm: js.Realm, value: js.Value) void {
@@ -897,10 +897,14 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
             deferred_taken = true;
             return finishReturn(deferred);
         };
-        // The read keeps the object (`keep`), the object its body's stream (its
-        // traced `pin`), and the stream its reader (a traced edge): the reader
-        // lives until the read ends.
-        break :from .{ .reader = try srd.acquireDefaultReader(stream) };
+        // The object keeps its body's stream (its traced `pin`), the stream its
+        // reader (a traced edge), and the reader, which the read alone has, the
+        // object: what can still give the stream a chunk or its end keeps them
+        // all, and a stream nobody can reach goes with them, and with the read
+        // (`FullRead.drop`).
+        const reader = try srd.acquireDefaultReader(stream);
+        engine.traceChildChecked(reader, instance, js.slot.body_owner) catch return error.OutOfMemory;
+        break :from .{ .reader = reader };
     };
 
     const read = try instance.ctx.allocator.create(FullRead);
@@ -915,9 +919,10 @@ pub fn consume(o: Owner, method: Method) anyerror!runtime.JSValue {
         .deferred = deferred,
         .from = from,
     };
+    if (from == .reader) read.keepFrom(from.reader);
     // The object is what the method's own steps read - its headers, for a
     // blob's type - so it lives until they have run.
-    read.keep.hold(instance) catch |err| {
+    if (from == .body) read.keep.hold(instance) catch |err| {
         read.destroy();
         return err;
     };
@@ -1141,9 +1146,18 @@ const FullRead = struct {
     failure: ?js.Value = null,
     /// It failed for want of memory: the task makes the error.
     out_of_memory: bool = false,
+    /// The object, while something of the host's own is what goes on with the
+    /// read: the network, for a body read in place, from its beginning on; for
+    /// one read through a stream, the microtask between two chunks and the task
+    /// that settles the promise. A chunk that is waited for is the stream's to
+    /// keep it for.
     keep: same_object.Pin = .{},
     /// The read is over, and its task queued: the task owns this.
     settling: bool = false,
+
+    /// What the reader traces for a read through it (`traceRead`).
+    traced: js.AlgorithmTrace = .{ .trace = traceRead },
+    reader_generation: u64 = 0,
 
     const From = union(enum) {
         /// The body's stream's reader, kept by the stream.
@@ -1160,6 +1174,21 @@ const FullRead = struct {
     };
 
     const vtable = srd.ReadRequest.VTable{ .chunk = chunk, .close = close, .err = readFailed, .drop = drop };
+
+    /// `reader`, which this read acquired, keeps the method's promise from here
+    /// until the read ends: what the promise leads to may lead back to the
+    /// stream, and a strong handle of the read's own would keep all of it.
+    fn keepFrom(self: *FullRead, reader: *runtime.Instance) void {
+        const slots = srd.readerOf(reader) orelse return;
+        self.reader_generation = runtime.SlabAllocator.generationOf(reader);
+        slots.algorithm = &self.traced;
+        self.deferred.keepCapabilityTraced(reader);
+    }
+
+    fn traceRead(traced: *const js.AlgorithmTrace, tracer: *engine.Tracer) void {
+        const self: *const FullRead = @alignCast(@fieldParentPtr("traced", traced));
+        self.deferred.traceCapability(tracer);
+    }
 
     /// Start reading. A realm with no event loop may end the read, and free
     /// this, before this returns.
@@ -1223,8 +1252,12 @@ const FullRead = struct {
     }
 
     fn readNext(self: *FullRead) void {
+        // Held until the read is the stream's, or over: this may be freed by then.
+        var landed = self.keep;
+        self.keep = .{};
+        defer landed.release();
         const reader = srd.readerOf(self.from.reader) orelse return self.failWithTypeError("the body's reader is gone");
-        srd.defaultReaderRead(self.realm, reader, .{ .ctx = self, .vtable = &vtable });
+        srd.defaultReaderRead(self.realm, reader, .{ .own = .{ .ctx = self, .vtable = &vtable } });
     }
 
     fn chunk(ctx: *anyopaque, realm: js.Realm, value: js.Value) void {
@@ -1241,7 +1274,9 @@ const FullRead = struct {
         // read when it never runs (js.queueMicrotask): the agent's queue
         // discarded by a terminated checkpoint, or the realm's end. Without
         // it the read, its Deferred and its bytes leaked (lane leaks1: the
-        // WPT runner's three empty-stack reports).
+        // WPT runner's three empty-stack reports). The enqueue that gave the
+        // chunk may have been the last to reach the stream.
+        self.keep.hold(self.instance) catch return self.destroy();
         js.queueMicrotask(self.realm, FullRead, self, readNext, destroy);
     }
 
@@ -1284,6 +1319,7 @@ const FullRead = struct {
     /// specification says; WebKit settles a body in memory inside the call
     /// (FetchBody::consumeText).
     fn queueSettling(self: *FullRead) void {
+        self.keep.hold(self.instance) catch return self.destroy();
         self.settling = true;
         // A bare realm with no event loop (a unit test's) has no task.
         runtime.global_tasks.queueRealmGlobalTask(self.ctx, .networking, runSettling, self, dropSettling) catch
@@ -1341,7 +1377,9 @@ const FullRead = struct {
 
     fn destroy(self: *FullRead) void {
         switch (self.from) {
-            .reader => {},
+            .reader => |reader| if (runtime.SlabAllocator.generationOf(reader) == self.reader_generation) if (srd.readerOf(reader)) |slots| {
+                slots.algorithm = null;
+            },
             .body => |in_place| {
                 // `begin` ran: read for good, and nothing reads a used
                 // body's bytes.

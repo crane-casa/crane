@@ -661,7 +661,7 @@ pub fn replaceObservableArrayItems(_: JSValue, _: []const JSValue) Error!void {
 pub fn createFrozenArray(_: Context, _: []const JSValue) Error!Owned {
     return error.NotSupported;
 }
-pub fn createAsyncIterator(_: Context, _: *const engine.AsyncIteratorSteps, _: ?*anyopaque) Error!Owned {
+pub fn createAsyncIterator(_: Context, _: *const engine.AsyncIteratorSteps, _: ?*anyopaque, _: ?*Instance) Error!Owned {
     return error.NotSupported;
 }
 
@@ -680,9 +680,6 @@ pub fn createPromise(_: Context) Error!engine.PromiseCapability {
 pub fn resolvePromise(_: *engine.PromiseCapability, _: JSValue) Error!void {
     return error.NotSupported;
 }
-pub fn resolvePromiseWithDictionary(_: Context, _: *engine.PromiseCapability, _: []const engine.DictionaryMember) Error!void {
-    return error.NotSupported;
-}
 pub fn rejectPromise(_: *engine.PromiseCapability, _: JSValue) Error!void {
     return error.NotSupported;
 }
@@ -697,6 +694,21 @@ pub fn keepPromiseCapabilityTraced(_: *Instance, _: *engine.PromiseCapability) E
 }
 pub fn tracePromiseCapability(_: *Tracer, _: *const engine.PromiseCapability) void {}
 pub fn keepPromiseCapabilityStrong(_: *engine.PromiseCapability) Error!void {}
+/// None is ever made, so none is ever traced, settled or dropped.
+pub fn createHeldPromise(_: *Instance) Error!engine.HeldPromise.Made {
+    return error.NotSupported;
+}
+pub fn traceHeldPromise(_: *Tracer, _: engine.HeldPromise) void {}
+pub fn resolveHeldPromiseWithDictionary(_: Context, _: engine.HeldPromise, _: *const engine.DictionaryShape, _: []const JSValue) Error!void {
+    return error.NotSupported;
+}
+pub fn rejectHeldPromise(_: Context, _: engine.HeldPromise, _: JSValue) Error!void {
+    return error.NotSupported;
+}
+pub fn dropHeldPromise(_: engine.HeldPromise) void {}
+pub fn createPromiseResolvedWithDictionary(_: Context, _: *const engine.DictionaryShape, _: []const JSValue) Error!Owned {
+    return error.NotSupported;
+}
 pub fn createResolvedPromise(_: Context, _: JSValue) Error!Owned {
     return error.NotSupported;
 }
@@ -709,6 +721,16 @@ pub fn promiseResolve(_: Context, _: JSValue) Error!engine.Completion {
 /// Fails: no step and no `dropped` ever runs, and the data stays the
 /// caller's (engine.PromiseReactionSteps).
 pub fn reactToPromise(_: Context, _: JSValue, _: *const engine.PromiseReactionSteps, _: ?*anyopaque) Error!void {
+    return error.NotSupported;
+}
+
+/// As `reactToPromise`: no step ever runs.
+pub fn reactToPromiseFor(_: Context, _: JSValue, _: *const engine.PromiseReactionSteps, _: ?*anyopaque, _: *engine.Instance) Error!void {
+    return error.NotSupported;
+}
+
+/// Fails, as every operation that makes a promise here.
+pub fn createPromiseOfUndefined(_: Context, _: JSValue) Error!Owned {
     return error.NotSupported;
 }
 
@@ -793,7 +815,9 @@ pub fn abortWebAssemblyResponse(_: *engine.WebAssemblyResponseCompilation, _: ?J
 
 // 4.12 Platform objects
 /// Nothing is wrapped: there is no receiver to bind.
-pub fn bindConstructed(_: *Instance) Error!void {}
+pub fn bindConstructed(_: *Instance) Error!bool {
+    return false;
+}
 pub fn hasWrapper(_: *Instance) bool {
     return false;
 }

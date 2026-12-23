@@ -93,6 +93,7 @@ fn dumpDocument(ctx: *Context, target: *Page, params_json: []const u8, uid: ?[]c
         error.OutOfMemory => return error.OutOfMemory,
         error.Timeout => return ctx.fail("The page did not answer within {d} ms.", .{session_mod.command_timeout_ms}),
         error.Closed => return ctx.fail("The page is closed.", .{}),
+        error.PageCrashed => return error.PageCrashed,
     };
     errdefer answer.deinit();
     if (answer.errorMessage()) |message| {
