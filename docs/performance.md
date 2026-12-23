@@ -1968,7 +1968,9 @@ figure stays macOS's**:
   count. linux-1 and linux-2 are set to 2 (`/etc/sysctl.d/60-crane-perf.conf`); a host that refuses
   the counters (3 or more, as Ubuntu ships) runs as before, its records carry no instructions, and
   each launch's log says `perf_bench: instructions not counted`. The sampler reads memory only (a
-  read of an inherited counter reaches every thread of the engine). What the counts are worth,
+  read of an inherited counter reaches every thread of the engine). On a machine with more than one
+  kind of core (arm64's big and little ones) each kind has counters of its own, and one event counts
+  on one kind alone: there every counter is one for each kind, added up (GitHub #833). What the counts are worth,
   measured: lesson testing-instruction-counts-carry-between-hosts-time-does-not.md;
 - the process set: the launched process and its descendants, from every thread's
   `/proc/<pid>/task/<tid>/children`;
