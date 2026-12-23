@@ -712,6 +712,103 @@ test "rows moved between two lists in one batch: each list's level is generated 
     try testing.expectEqual(@as(f64, many_rows), (try f.rect(other)).height);
 }
 
+/// Every `every`th row of `list` given `style`, a report each, the first first.
+fn restyleRows(f: *Fixture, list: u64, every: usize, style: LayoutStyle) void {
+    for (f.tree.at(list).children.items, 0..) |row, i| if (i % every == 0) {
+        f.tree.at(row).style = style;
+        f.restyled(row);
+    };
+}
+
+test "a list hidden row by row, shown again, or made of other boxes has its level generated once in the pass (GitHub #824)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const list, const after = try rowList(&f);
+    const full = f.layout.full_passes;
+    const shown = sized(test_tree.block(), null, 2);
+    var floated = sized(test_tree.block(), 1, 2);
+    floated.float = .left;
+    for ([_]struct { every: usize, style: LayoutStyle, height: f64 }{
+        .{ .every = 1, .style = test_tree.none(), .height = 0 },
+        .{ .every = 1, .style = shown, .height = many_rows * 2 },
+        .{ .every = 2, .style = test_tree.none(), .height = many_rows },
+        .{ .every = 2, .style = shown, .height = many_rows * 2 },
+        // Out of the flow and back, and in an anonymous block beside the others.
+        .{ .every = 3, .style = floated, .height = many_rows * 2 / 3 * 2 },
+        .{ .every = 3, .style = sized(test_tree.inlineBlock(), 1, 2), .height = -1 },
+        .{ .every = 1, .style = shown, .height = many_rows * 2 },
+    }, 0..) |step, i| {
+        errdefer std.debug.print("step {d}\n", .{i});
+        const visits = f.visits();
+        restyleRows(&f, list, step.every, step.style);
+        try f.expectWhole();
+        // Each row read once, of as many reports.
+        try testing.expectEqual(visits + many_rows, f.visits());
+        if (step.height >= 0) try testing.expectEqual(step.height, (try f.rect(after)).y);
+    }
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
+test "rows hidden, shown, put in and taken out in one batch, whichever comes first: the list's level is generated once (GitHub #824)" {
+    for (0..4) |first| {
+        errdefer std.debug.print("the changes from the {d}. on\n", .{first});
+        var f = try Fixture.init();
+        defer f.deinit();
+        const list, const after = try rowList(&f);
+        restyleRows(&f, list, 4, test_tree.none());
+        try f.expectWhole();
+        const full = f.layout.full_passes;
+        const visits = f.visits();
+        for (0..4) |k| switch ((first + k) % 4) {
+            // One row in four was hidden: shown, and the next one of each four hidden.
+            0 => restyleRows(&f, list, 4, sized(test_tree.block(), null, 2)),
+            1 => for (f.tree.at(list).children.items, 0..) |row, i| if (i % 4 == 1) {
+                f.tree.at(row).style = test_tree.none();
+                f.restyled(row);
+            },
+            2 => for (0..many_rows / 10) |_| {
+                const row = f.tree.at(list).children.items[many_rows / 2];
+                f.tree.remove(row);
+                f.removed(list, row);
+            },
+            else => for (0..many_rows / 10) |_| try addRow(&f, list, 5),
+        };
+        try f.expectWhole();
+        try testing.expectEqual(full, f.layout.full_passes);
+        try testing.expectEqual(visits + many_rows, f.visits());
+        _ = after;
+    }
+}
+
+test "a value the rows inherit that makes other boxes of them, and attributes that do: their level is generated once (GitHub #824)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const list = try f.tree.element(body, "div", test_tree.block());
+    for (0..many_rows) |i| {
+        const row = try f.tree.element(list, if (i % 2 == 0) "div" else "img", sized(test_tree.block(), 10, null));
+        if (i % 2 == 0) _ = try f.tree.text(row, "X  X");
+    }
+    try f.start();
+    const full = f.layout.full_passes;
+    // One report: the children's styles read a value the list has.
+    var visits = f.visits();
+    for (f.tree.at(list).children.items) |row| f.tree.at(row).style.white_space_collapse = .preserve;
+    f.layout.invalidate(TestTree.document, .{ .id = list }, .inherited, .none);
+    try f.expectWhole();
+    // Each row, and the text of each other one.
+    try testing.expectEqual(visits + many_rows + many_rows / 2, f.visits());
+    // Every image loaded: each says that its natural size moved.
+    visits = f.visits();
+    for (f.tree.at(list).children.items, 0..) |row, i| if (i % 2 == 1) {
+        f.tree.setNatural(row, .{ .has_width = true, .has_height = true, .width = 7, .height = 9 });
+        f.mutated(row, .attribute);
+    };
+    try f.expectWhole();
+    try testing.expectEqual(full, f.layout.full_passes);
+    try testing.expectEqual(visits + many_rows, f.visits());
+}
+
 test "a level made again for a changed style asks the source for no child's parent, one made for a child list for each child's once (GitHub #821)" {
     var f = try Fixture.init();
     defer f.deinit();
@@ -797,6 +894,23 @@ test "more changes than the layout keeps reports for, the last of them reported 
             try testing.expectEqual(full + 1, f.layout.full_passes);
         }
     }
+}
+
+test "a pass that learns that a report was not kept reads no further row and makes no level (GitHub #824, #844)" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    const rows, _ = try changingRows(&f, 1, false);
+    // What a whole layout reads, of styles and of nodes.
+    const styles = f.tree.styles_read;
+    const visits = f.visits();
+    const full = f.layout.full_passes;
+    try changeRows(&f, &rows, test_tree.none());
+    const kept = f.doc().reportLimit() - f.doc().reports.items.len;
+    _ = f.layout.ensure(TestTree.document) orelse return error.NoLayout;
+    try testing.expectEqual(full + 1, f.layout.full_passes);
+    errdefer std.debug.print("{d} styles read beside the whole layout's {d}, {d} reports fitted; {d} nodes visited, {d} by a whole layout\n", .{ f.tree.styles_read - 2 * styles, styles, kept, f.visits() - visits, visits });
+    try testing.expect(f.tree.styles_read - styles <= styles + kept + 1);
+    try testing.expectEqual(2 * visits, f.visits());
 }
 
 test "a list cleared and filled again takes the places its old boxes had: the tree's lists hold one generation of them, not two (GitHub #821)" {
