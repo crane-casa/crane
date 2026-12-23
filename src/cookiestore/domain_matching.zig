@@ -196,6 +196,17 @@ pub fn isIpAddress(s: []const u8) bool {
     return false;
 }
 
+/// Whether `domain` - a Domain attribute's - only names the IP address that
+/// `host` is: a cookie of it is host-only. Chrome does so (net/cookies/
+/// cookie_util.cc GetCookieDomainWithString: "allowing a domain=IPADDR if it
+/// matches the url ip address hostname"), Firefox (netwerk/cookie/
+/// CookieParser.cpp FixDomain: "leave the cookie as a non-domain one"), and
+/// Safari 27.3, probed: after `a=b; Domain=127.0.0.1` and `a=c`, each sends
+/// `a=c` alone.
+pub fn isOwnAddress(host: []const u8, domain: []const u8) bool {
+    return isIpAddress(host) and std.ascii.eqlIgnoreCase(host, domain);
+}
+
 /// Normalize a domain for cookie storage
 /// - Convert to lowercase
 /// - Remove trailing dots

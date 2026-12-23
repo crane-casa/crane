@@ -314,6 +314,12 @@ pub fn storeCookie(allocator: std.mem.Allocator, jar: *CookieJar, parsed: *Parse
             has_host = false;
         }
     }
+    // Deviation, stated (golden rule 2; docs/deviations.md): a host that is an
+    // IP address, named by its own Domain attribute, is a host only for
+    // itself too. Steps 6-7 would store a Domain cookie, which no other host
+    // can match - an address has no subdomains - and which is a second cookie
+    // beside the one set without the attribute: both were sent.
+    if (has_host and domain_matching.isOwnAddress(options.host, cookie.domain.?)) has_host = false;
     if (has_host) {
         // 7. Otherwise host must Domain-Match it.
         if (!domain_matching.domainMatches(options.host, cookie.domain.?)) return .ignored;
