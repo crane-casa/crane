@@ -529,16 +529,21 @@ const make_hosts =
     \\} };
 ;
 
+/// What the collector may keep of the dead things a test counts, when it runs of its own accord: with script on the stack it
+/// reads the native stack without knowing which words are pointers (cppgc's conservative scan), and an old address left there
+/// keeps what it named. One host of 700 stayed so in one run of 25, for as long as the same frames came and went.
+const may_stay = 8;
+
 /// Runs script that makes no node and never lets the event loop turn until the collector, of its own accord, has let go of
-/// `trees` dead trees more than `from`. (TestUtils.gc() would not do: a collection that script asks for frees all it finds,
-/// there and then.) Answers the most nodes, of trees of `nodes_a_tree`, that a run of it found waiting and left so. Not those
-/// of its own trees: a return frees what is past the queue's bound and then tells the collector the figure, which may let go
-/// of more, and those the next return finds.
+/// `trees` dead trees more than `from`, but for the few that may stay. (TestUtils.gc() would not do: a collection that script
+/// asks for frees all it finds, there and then.) Answers the most nodes, of trees of `nodes_a_tree`, that a run of it found
+/// waiting and left so. Not those of its own trees: a return frees what is past the queue's bound and then tells the
+/// collector the figure, which may let go of more, and those the next return finds.
 fn untilLetGo(page: h.Page, from: usize, trees: usize, nodes_a_tree: usize) !usize {
     const queue = queueOf(page);
     var most: usize = 0;
     for (0..4000) |_| {
-        const all = queue.queued_total - from >= trees and !queue.finalizersWaiting();
+        const all = queue.queued_total - from + may_stay >= trees and !queue.finalizersWaiting();
         const queued = queue.queued_total;
         try page.run(if (all) a_binding_exit else "globalThis.last = new ArrayBuffer(8 << 20); " ++ a_binding_exit);
         most = @max(most, queue.pendingNodes() -| nodes_a_tree * (queue.queued_total - queued));
@@ -569,14 +574,15 @@ fn aCostlyTreeWaits(page: h.Page) !void {
     _ = try untilLetGo(page, queued_before, hosts, 3);
     for (0..8) |_| try page.run(a_binding_exit);
     // A host, its paragraph and the text in it.
-    const counted = 3 * hosts;
+    const went = queue.queued_total - queued_before;
+    const counted = 3 * went;
     if (queue.pendingNodes() < counted) std.debug.print("{d} of the {d} nodes of dead shadow hosts wait\n", .{ queue.pendingNodes(), counted });
     try testing.expect(queue.pendingNodes() >= counted);
     try testing.expect(queue.small_waiting <= DeferredTeardown.small_floor);
 
-    // The event loop frees them, all of them.
+    // The event loop frees them, all of them, with the three nodes of each host's shadow tree.
     try turnUntilFreed(page);
-    try testing.expect(dom.instance_bridge.entryCount(page.browser.scope) + 6 * hosts <= nodes_before);
+    try testing.expect(dom.instance_bridge.entryCount(page.browser.scope) + 6 * went <= nodes_before);
 }
 
 test "small dead trees whose nodes take their whole destruction chains wait for the event loop, and plain ones go at a return" {
