@@ -3934,6 +3934,14 @@ pub fn call_attachShadow(instance: *runtime.Instance, init_data: dictionaries.Sh
     return attachShadow(instance, init_data, registry);
 }
 
+/// `attachShadow(init)`, a direct writer (codegen direct_members.zig) for options whose members are all data: the steps run no
+/// script. A host already, a registry that the call names, and every error are the generic member's.
+pub fn direct_attachShadow(element: *dom.NodeBase, options: *const dictionaries.ShadowRootInit) error{AskGeneric}!*dom.NodeBase {
+    if (element.is_shadow_host or options.customElementRegistry.was_passed) return error.AskGeneric;
+    const shadow = call_attachShadow(element.instance(), options.*) catch return error.AskGeneric;
+    return dom.node_base.ofState(shadow.state);
+}
+
 /// DOM attach-a-shadow-root, also used by cloning with an explicit registry.
 fn attachShadow(instance: *runtime.Instance, init_data: dictionaries.ShadowRootInit, registry: ?*runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;

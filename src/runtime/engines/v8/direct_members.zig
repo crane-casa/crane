@@ -597,8 +597,48 @@ pub const Arguments = enum {
 /// Make the change the call `info` asks for with `change`, `Interface`'s direct member and a writer. False with nothing done
 /// when it cannot, as in an isolated world.
 pub inline fn write(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) bool {
-    tryWrite(Interface, checked, change, arguments, info) catch return false;
+    (if (comptime OptionsOf(@TypeOf(change)) != null) tryWriteWith(Interface, checked, change, info) else tryWrite(Interface, checked, change, arguments, info)) catch return false;
     return true;
+}
+
+/// The dictionary a writer is given its one argument as, for one that takes an options object; null for any other.
+fn OptionsOf(comptime Change: type) ?type {
+    const takes = @typeInfo(Change).@"fn".param_types;
+    if (takes.len != 2) return null;
+    const given = @typeInfo(takes[1].?);
+    if (given != .pointer or given.pointer.size != .one) return null;
+    return if (@import("interface.zig").isDictionaryType(given.pointer.child)) given.pointer.child else null;
+}
+
+/// `tryWrite` with an options object: one whose members are known, all data, and convert for certain with nothing of the page's
+/// run (conversions.plainDictionaryArgument). The answer is a node the member made for its object, which has it from then on
+/// (`attachShadow`), so everything that can say no is asked before the member is.
+inline fn tryWriteWith(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
+    if (!dom.node_steps.directWritesNow()) return error.AskGeneric;
+    const isolate = layout.isolateOf(info);
+    const teardown = teardownQueue(isolate) orelse return error.AskGeneric;
+    const object = @constCast(try nodeReceiver(Interface, checked, isolate, info));
+    const realm = object.instance().ctx;
+    if (!layout.runsInContext(info, @ptrCast(@alignCast(realm.engine_ctx orelse return error.AskGeneric)))) return error.AskGeneric;
+    const Options = OptionsOf(@TypeOf(change)).?;
+    // What `options` lends is here. The read may collect, and so it comes before anything the collector may move or end.
+    var reads: conversions.PlainReads(Options) = undefined;
+    const options = conversions.plainDictionaryArgument(Options, info, 0, &reads) orelse return error.AskGeneric;
+    const table = plain_node_wrap.openTable(isolate, realm) orelse return error.AskGeneric;
+    const node = try change(object, &options);
+    if (comptime checks) invariant.assert(node.instance().ctx == realm, @src());
+    // Its interface's first wrapper in this realm takes the long way, as the first of any node's does.
+    if (plain_node_wrap.wrapIn(table, isolate, node, node.instance(), .in_a_callback) != null) {
+        dom.instance_bridge.youngFromHere(node.instance());
+        invariant.assert(layout.returnNodeWrapper(info, &node.wrapper), @src());
+    } else if (!binding_plumbing.returnNewWrapper(info, node.instance())) {
+        // The change is made: with no memory for the wrapper the call throws, as the generic callback's does.
+        conversions.throwError(isolate, "OutOfMemory");
+    }
+    if (comptime checks) protocol_agents.countReadPath(isolate, "direct_member_calls");
+    protocol_agents.countReadPath(isolate, "direct_writes");
+    // The binding's exit, with the result set and nothing of the call in use (dom_algorithm.leaveToScript).
+    teardown.returnToScript();
 }
 
 inline fn tryWrite(comptime Interface: type, comptime checked: Receiver, comptime change: anytype, comptime arguments: Arguments, info: *const ffi.FunctionCallbackInfo) Unanswered!void {
