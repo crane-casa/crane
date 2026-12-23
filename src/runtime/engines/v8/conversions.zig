@@ -1108,9 +1108,9 @@ fn sequenceFromIterable(
 fn ItemConversion(comptime T: type, comptime Interface: ?type) type {
     return struct {
         fn convert(allocator: std.mem.Allocator, isolate: *v8.Isolate, context: *v8.Context, value: *v8.Value) ConversionError!T {
-            const checks = comptime elementChecksOf(Interface) orelse return fromV8ValueAs(T, Interface, allocator, isolate, context, value);
-            // A sequence of sequences: they are asked of the inner ones' elements.
-            if (comptime elementsHaveChecks(T, checks)) return fromV8ValueAs(T, Interface, allocator, isolate, context, value);
+            // A sequence of sequences: the inner ones' elements are asked.
+            if (comptime elementChecksOf(Interface) == null or isSequenceShape(T)) return fromV8ValueAs(T, Interface, allocator, isolate, context, value);
+            const checks = comptime elementChecksOf(Interface).?;
             var converted = try fromV8ValueInteger(T, checks.integer, allocator, isolate, context, value);
             look(checks, allocator, &converted) catch |err| {
                 // The caller releases the element's own handle; what the conversion made beside it goes here.
