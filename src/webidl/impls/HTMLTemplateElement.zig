@@ -8,7 +8,6 @@ const enums = @import("enums");
 const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const dom = @import("dom");
-const engine = @import("engine");
 const HTMLTemplateElement = interfaces.HTMLTemplateElement;
 
 pub const State = HTMLTemplateElement.State;
@@ -121,24 +120,7 @@ pub fn deinit(instance: *runtime.Instance) void {
         // collector took whole, kept their contents until the Browser ended).
         if (internal.content) |content| {
             if (runtime.SlabAllocator.generationOf(content) == internal.content_generation) {
-                const goes = goes: {
-                    if (!instance.ctx.hasEngine()) break :goes true;
-                    const unwrapped = runtime.instance_lifecycle.provablyUnwrapped(engine.capabilities.wrap_tracking != .unsupported, content);
-                    const base = dom.instance_bridge.getNodeBase(content);
-                    // A realm's end frees what the realm holds, whatever the
-                    // counts say - but never under a wrapper its sweep is
-                    // still to reach. The content's own wrapper state answers
-                    // only for the content since the wrapper redesign's P7
-                    // (a wrap wraps no ancestor), so its tree is asked too.
-                    if (runtime.cleanup_coordinator.isContextTearingDown())
-                        break :goes unwrapped and (base == null or !dom.wrapper_tracing.holdsWrapper(base.?));
-                    // Held - a wrapper's reference, a native holder's - it is
-                    // left to the counts (refcount step 7): the last release
-                    // makes it garbage, and the agent's queue frees it.
-                    if (base) |root| if (root.subtree_holds != 0) break :goes false;
-                    break :goes unwrapped or !engine.hasWrapper(content);
-                };
-                if (goes) {
+                if (dom.template_contents.goesWithItsTemplate(instance, content)) {
                     dom.template_contents.goesWithHost(content);
                     dom.node_creation.destroyUninserted(content);
                 } else dom.template_contents.releaseHost(content);

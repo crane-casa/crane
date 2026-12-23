@@ -1889,12 +1889,17 @@ pub fn hostAttached(hosted_root: *NodeBase, host: *NodeBase) void {
 /// lives on as a detached root of its document (`hostGone`): false.
 pub fn hostTornDown(hosted_root: *NodeBase) bool {
     if (!hosted_root.rc_flags.hosted) return false;
-    if (hosted_root.subtree_holds == 0 and refcount_teardown.inCountsTeardown(hosted_root)) {
+    if (goesWithItsHost(hosted_root)) {
         hostedGoes(hosted_root);
         return true;
     }
     hostGone(hosted_root);
     return false;
+}
+
+/// Whether `shadow_root`, a shadow root, is garbage with its host, which is about to be torn down or is being (`hostTornDown`).
+pub fn goesWithItsHost(shadow_root: *NodeBase) bool {
+    return shadow_root.subtree_holds == 0 and refcount_teardown.inCountsTeardown(shadow_root);
 }
 
 /// `hosted_root` goes with its host, whose teardown frees it as its next step:
@@ -2099,13 +2104,20 @@ pub const CheckError = error{ ParentBitMismatch, SubtreeHoldsMismatch, FlagMisma
 /// A node's children are looked at only up to this many: the after-mutation
 /// check stays O(depth x fan-out) on a wide tree (verifyTree has no limit).
 const check_fanout = 256;
+/// Nor further up than this: a unit test makes a tree of 262,144 levels an
+/// insertion at a time, and each climb to its root is as long as the tree.
+/// What a mutation breaks shows where its own climb began.
+const check_height = 64;
 
-/// After a mutation at `node`: check `node` and every host-including
-/// ancestor (each against its children's words). A violation is logged as
+/// After a mutation at `node`: check `node` and its host-including
+/// ancestors (each against its children's words). A violation is logged as
 /// an error, which fails a unit test and is counted in a WPT run.
 pub fn checkAround(node: *NodeBase) void {
     var current: ?*NodeBase = node;
+    var height: usize = 0;
     while (current) |at| : (current = up(null, at)) {
+        if (height == check_height) return;
+        height += 1;
         checkNode(at, check_fanout) catch |err| {
             log.err("refcount: {s} at node {*} ({s}) after a mutation", .{ @errorName(err), at, at.nodeName() });
             return;
