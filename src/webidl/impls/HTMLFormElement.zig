@@ -420,7 +420,7 @@ pub inline fn direct_getter__1(state: *const State, name: *dom.CallText) error{A
 noinline fn findPlace(form: *NodeBase, internal: *InternalState, name: *dom.CallText) error{AskGeneric}!name_answers.Place {
     const instance = form.instance();
     const place = try placeOf(instance, internal, name.bytes(), form.child_facts.own_names);
-    internal.answers.keep(dom.agent_hosts.stampsOf(instance.ctx), name, place);
+    internal.answers.keep(dom.agent_hosts.stampsOf(instance.ctx), name, .empty, place);
     return place;
 }
 

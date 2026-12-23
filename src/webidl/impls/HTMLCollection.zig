@@ -921,21 +921,24 @@ noinline fn findPlace(internal: *InternalState, name: *dom.CallText) error{AskGe
     if (elements.len == 0 or name.len == 0) return name_answers.nobody;
     const first = elements[0].get() orelse return error.AskGeneric;
     const scope = runtime.BrowserScope.ofInstance(first);
-    const stamps = dom.agent_hosts.stampsOf(first.ctx);
-    // A list with no root is as it was filled, and nothing says when a name in it changes.
-    const kept = internal.refill != null;
-    if (kept) {
-        if (isChildren(internal)) if (internal.root_hold.liveBase()) |root| if (!root.child_facts.names_known) {
-            internal.answers.end();
-            root.child_facts.names_known = true;
-        };
-        internal.answers.begin(stamps);
-    }
     // The name as an attribute value's number: with none, no attribute of the Browser has the value.
     const values = dom.attribute_values.tableOf(scope) orelse return name_answers.nobody;
     const wanted = values.recallText(name);
+    const known = namesKnown(internal);
+    if (known) if (internal.answers.again(wanted)) |place| {
+        internal.answers.tell(name, place);
+        return place;
+    };
+    // A list with no root is as it was filled, and nothing says when a name in it changes.
+    if (internal.refill == null) return if (wanted == .empty) name_answers.nobody else placeOf(internal, scope, wanted);
+    if (!known) {
+        internal.answers.end();
+        if (internal.root_hold.liveBase()) |root| root.child_facts.names_known = true;
+    }
+    const stamps = dom.agent_hosts.stampsOf(first.ctx);
+    internal.answers.begin(stamps);
     const place = if (wanted == .empty) name_answers.nobody else try placeOf(internal, scope, wanted);
-    if (kept) internal.answers.keep(stamps, name, place);
+    internal.answers.keep(stamps, name, wanted, place);
     return place;
 }
 
