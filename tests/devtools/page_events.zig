@@ -37,6 +37,9 @@ pub const Site = struct {
     /// What was asked for, in order: a line each, the path and the cache's
     /// headers.
     asked: std.ArrayListUnmanaged(u8) = .empty,
+    /// The page whose answer waits (`hold`), and how many requests do.
+    held: ?[]const u8 = null,
+    waiting: u32 = 0,
     lock: std.Io.Mutex = .init,
     listener: LoopbackListener,
     thread: ?std.Thread = null,
@@ -52,6 +55,7 @@ pub const Site = struct {
     }
 
     fn stop(self: *Site) void {
+        self.letGo();
         self.listener.stop();
         self.thread.?.join();
         self.listener.close();
@@ -92,6 +96,7 @@ pub const Site = struct {
         const target = parts.next() orelse return;
         const path = if (std.mem.indexOfScalar(u8, target, '?')) |q| target[0..q] else target;
         try self.note(target, head);
+        self.waitFor(path);
         var output: [2048]u8 = undefined;
         var writer = stream.writer(std.testing.io, &output);
         const out = &writer.interface;
@@ -114,6 +119,50 @@ pub const Site = struct {
             if (std.ascii.startsWithIgnoreCase(line, name)) try self.asked.print(self.allocator, " {s}{s}", .{ name, line[name.len..] });
         };
         try self.asked.append(self.allocator, '\n');
+    }
+
+    /// From now on a request for `path` is answered once `letGo` is called.
+    /// `path` is BORROWED until then.
+    pub fn hold(self: *Site, path: []const u8) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        self.held = path;
+    }
+
+    pub fn letGo(self: *Site) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        self.held = null;
+    }
+
+    /// Until a request waits for its answer. False when none came in 20 s.
+    pub fn awaitHeld(self: *Site) bool {
+        for (0..20_000) |_| {
+            if (self.holds(null)) return true;
+            std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+        }
+        return false;
+    }
+
+    /// Whether `path` is held; with none, whether a request waits.
+    fn holds(self: *Site, path: ?[]const u8) bool {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        const asked_for = path orelse return self.waiting > 0;
+        return std.mem.eql(u8, self.held orelse return false, asked_for);
+    }
+
+    fn waitFor(self: *Site, path: []const u8) void {
+        if (!self.holds(path)) return;
+        self.count(1);
+        defer self.count(-1);
+        while (self.holds(path)) std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
+    }
+
+    fn count(self: *Site, by: i32) void {
+        std.Io.Threaded.mutexLockUncancelable(&self.lock);
+        defer std.Io.Threaded.mutexUnlock(&self.lock);
+        self.waiting = @intCast(@as(i32, @intCast(self.waiting)) + by);
     }
 
     /// What was asked for since the last call. OWNED (`allocator`).
@@ -346,6 +395,8 @@ pub const Fixture = struct {
         if (std.mem.eql(u8, short, "scriptParsed")) return try std.fmt.allocPrint(arena, "scriptParsed {s}", .{self.path(text(message, "url"))});
         if (std.mem.eql(u8, short, "entryAdded")) return try std.fmt.allocPrint(arena, "log entry {s} {s}", .{ text(message, "entry.source"), text(message, "entry.text") });
         if (std.mem.eql(u8, short, "styleSheetAdded")) return "styleSheetAdded";
+        if (std.mem.eql(u8, short, "loadingFailed"))
+            return try std.fmt.allocPrint(arena, "loadingFailed {s} {s}{s}", .{ text(message, "type"), text(message, "errorText"), if (cdp.at(message, "params.canceled")) |canceled| (if (canceled.bool) " canceled" else "") else "" });
         if (std.mem.eql(u8, short, "backForwardCacheNotUsed")) {
             var said: std.ArrayList(u8) = .empty;
             try said.print(arena, "backForwardCacheNotUsed {s} {s}", .{ try self.name('F', text(message, "frameId")), try self.name('L', text(message, "loaderId")) });
