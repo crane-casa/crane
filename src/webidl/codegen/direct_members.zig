@@ -422,6 +422,12 @@ pub const plain_constructors = [_][]const u8{
     "InputEvent",      "CompositionEvent",          "ProgressEvent",
 };
 
+/// The interfaces whose objects have no state (engines/v8 stateless_objects.zig, GitHub #1013): the constructor steps are to
+/// do nothing, and every member is a function of its arguments and of the realm the object is of. The binding makes no native
+/// half for an object of one, and one instance in each realm stands for all of them: so nothing that a member writes may be in
+/// the State, and no member may hand out the object itself or tie anything to it.
+pub const stateless = [_][]const u8{ "DOMParser", "FileReaderSync", "TextEncoder", "XMLSerializer", "XPathEvaluator" };
+
 pub fn hasConstructor(list: []const []const u8, interface: []const u8) bool {
     for (list) |name| if (std.mem.eql(u8, name, interface)) return true;
     return false;
@@ -446,6 +452,16 @@ pub fn constructorRefusal(own: []const types.Constructor) ?[]const u8 {
 pub fn plainConstructorRefusal(own: []const types.Constructor) ?[]const u8 {
     if (own.len != 1) return "it has not one constructor";
     for (own[0].extAttrs) |ext| if (std.mem.eql(u8, ext.name, "HTMLConstructor")) return "its constructor's steps are HTML's";
+    return null;
+}
+
+/// Why the objects of the interface whose constructors are `own` and whose attributes are `attributes` have a state, or null for
+/// what the IDL shows of one that has none: the impl keeps its part (`stateless`).
+pub fn statelessRefusal(own: []const types.Constructor, attributes: []const types.Attribute, inherits: bool) ?[]const u8 {
+    if (plainConstructorRefusal(own)) |why| return why;
+    if (own[0].arguments.len != 0) return "its constructor takes an argument";
+    if (inherits) return "it inherits another interface";
+    for (attributes) |attribute| if (!attribute.readonly) return "an attribute of it can be written";
     return null;
 }
 
@@ -1158,6 +1174,12 @@ test "a constructor is answered from plain arguments when it is the interface's 
     try testing.expect(plainConstructorRefusal(&.{}) != null);
     try testing.expect(plainConstructorRefusal(&.{ .{}, .{} }) != null);
     try testing.expect(plainConstructorRefusal(&.{.{ .extAttrs = &html }}) != null);
+    // Of one with no state there is nothing to give its constructor, or to write.
+    var given = [_]types.Argument{.{ .name = "x", .idlType = .{ .type = "long" }, .optional = true }};
+    try testing.expectEqual(@as(?[]const u8, null), statelessRefusal(&.{.{}}, &.{.{ .name = "encoding", .idlType = .{ .type = "DOMString" }, .readonly = true }}, false));
+    try testing.expect(statelessRefusal(&.{.{ .arguments = &given }}, &.{}, false) != null);
+    try testing.expect(statelessRefusal(&.{.{}}, &.{.{ .name = "x", .idlType = .{ .type = "long" }, .readonly = false }}, false) != null);
+    try testing.expect(statelessRefusal(&.{.{}}, &.{}, true) != null);
     // One in both lists is asked for its `direct_constructor` first, which has to take less then: Event's takes all there is.
     try testing.expect(!hasConstructor(&plain_constructors, "Event") and !hasConstructor(&plain_constructors, "CustomEvent"));
 }

@@ -25,11 +25,12 @@ const nearly_all = 95;
 
 /// Expressions that make an object with nothing to end. `i` is the loop's own.
 const holds_nothing = [_][]const u8{
-    // Values alone, or nothing at all.
-    "new XMLSerializer()",
-    "new XPathEvaluator()",
-    "new DOMParser()",
-    "new TextEncoder()",
+    // Values alone, or nothing at all: a class's, where the interface's own objects have no instance to end
+    // (node650_stateless_test.zig).
+    "new (class extends XMLSerializer {})()",
+    "new (class extends XPathEvaluator {})()",
+    "new (class extends DOMParser {})()",
+    "new (class extends TextEncoder {})()",
     "new DOMRect(1, 2, 3, i)",
     "new DOMRectReadOnly(1, 2, 3, i)",
     "DOMRect.fromRect({ x: i })",

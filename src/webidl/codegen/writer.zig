@@ -3525,6 +3525,19 @@ pub fn writeConstructsPlainly(writer: anytype, interface: []const u8, own: []con
     try writer.writeAll("    pub const constructs_plainly = true;\n\n");
 }
 
+/// An interface in codegen's list of those whose objects have no state (direct_members.zig `stateless`): the binding's mark.
+/// Refused and left out as `writeDirectConstructor` does.
+pub fn writeStateless(writer: anytype, interface: []const u8, own: []const types.Constructor, attributes: []const types.Attribute, inherits: bool, list: []const []const u8) !void {
+    if (own.len == 0 or !direct_members.hasConstructor(list, interface)) return;
+    if (direct_members.statelessRefusal(own, attributes, inherits)) |why| {
+        std.debug.print("codegen: direct_members.zig: the objects of {s} have a state: {s}\n", .{ interface, why });
+        return error.DirectMember;
+    }
+    try writer.writeAll("    /// Its objects have no state: an object of the engine's is all there is to one, and one instance in\n");
+    try writer.writeAll("    /// each realm stands for all of them (codegen direct_members.zig `stateless`).\n");
+    try writer.writeAll("    pub const stateless = true;\n\n");
+}
+
 /// Whether an operation's delegate runs a [CEReactions] bracket. The one test
 /// both the bracket and the `ce_reactions` table use.
 fn operationRunsCEReactions(op: types.Operation) bool {
@@ -7707,6 +7720,17 @@ test "writeConstructsPlainly marks a listed interface, refuses one that has two 
     try testing.expectError(error.DirectMember, writeConstructsPlainly(&buffer.writer, "Box", &.{ .{}, .{} }, &.{"Box"}));
     try writeConstructsPlainly(&buffer.writer, "Box", &.{.{}}, &.{"Box"});
     try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const constructs_plainly = true;") != null);
+}
+
+test "writeStateless marks a listed interface, refuses one that can be written, and writes nothing for the rest" {
+    var buffer: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer buffer.deinit();
+    try writeStateless(&buffer.writer, "Box", &.{.{}}, &.{}, false, &.{"Node"});
+    try writeStateless(&buffer.writer, "Box", &.{}, &.{}, false, &.{"Box"});
+    try testing.expectEqualStrings("", buffer.written());
+    try testing.expectError(error.DirectMember, writeStateless(&buffer.writer, "Box", &.{.{}}, &.{.{ .name = "x", .idlType = .{ .type = "long" }, .readonly = false }}, false, &.{"Box"}));
+    try writeStateless(&buffer.writer, "Box", &.{.{}}, &.{}, false, &.{"Box"});
+    try testing.expect(std.mem.indexOf(u8, buffer.written(), "pub const stateless = true;") != null);
 }
 
 test "writeFreshResultAttributes writes the interface's entries and refuses one that is not a fresh platform object of its own" {

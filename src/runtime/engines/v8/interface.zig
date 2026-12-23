@@ -50,6 +50,7 @@ const direct_members = @import("direct_members.zig");
 const found_iterator = @import("found_iterator.zig");
 const held_objects = @import("held_objects.zig");
 const named_members = @import("named_members.zig");
+const stateless_objects = @import("stateless_objects.zig");
 const list_arrays = @import("list_arrays.zig");
 const string_caches = @import("string_caches.zig");
 const iterator_objects = @import("iterator_objects.zig");
@@ -3983,7 +3984,9 @@ pub fn V8Interface(comptime Interface: type) type {
             // the templates, so it is regenerated with them (design 4.8).
             const instance_tmpl = v8.v8_FunctionTemplate_InstanceTemplate(template);
             defer v8.v8_ObjectTemplate_Dispose(instance_tmpl);
-            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime runtime.lifetime.tracedFieldsOf(Interface.State));
+            // An object of an interface with no state has one too, which says
+            // so (stateless_objects.zig).
+            v8.v8_ObjectTemplate_SetInternalFieldCount(instance_tmpl, if (is_global_interface) GLOBAL_INTERNAL_FIELD_COUNT else comptime if (stateless_number != 0) 1 else runtime.lifetime.tracedFieldsOf(Interface.State));
 
             // Per WebIDL spec, platform objects of [Global] interfaces have immutable [[Prototype]].
             // Also some specific interfaces like Location.
@@ -5704,11 +5707,14 @@ pub fn V8Interface(comptime Interface: type) type {
         /// Uses comptime reflection to parse constructor arguments and call
         /// the appropriate Interface.call_constructor() with converted arguments.
         fn constructorCallback(info: *const v8.FunctionCallbackInfo) callconv(.c) void {
+            if (comptime stateless_number != 0) if (stateless_objects.construct(Interface, info)) return;
             if (comptime has_direct_constructor) if (direct_members.construct(Interface, Interface.direct_constructor, info)) return;
             if (comptime constructs_plainly) if (direct_members.constructPlainly(Interface, info)) return;
             binding_plumbing.construct(info, &constructor_plumbing);
         }
 
+        /// Its number among the interfaces whose objects have no state, 0 for any other (stateless_objects.zig).
+        const stateless_number = stateless_objects.numberOf(Interface);
         // hasdecl: codegen writes `direct_constructor` into a generated interface its direct_members.zig lists, and into no other
         const has_direct_constructor = @hasDecl(Interface, "direct_constructor");
         // hasdecl: codegen writes `constructs_plainly` into a generated interface its direct_members.zig lists, and into no other

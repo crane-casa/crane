@@ -35,6 +35,7 @@ pub const newTargetIs = reads.newTargetIs;
 pub const mapOf = reads.mapOf;
 pub const sameMap = reads.sameMap;
 pub const receiverNodeSlot = reads.receiverNodeSlot;
+pub const receiverObject = reads.receiverObject;
 pub const signedReceiverNodeSlot = reads.signedReceiverNodeSlot;
 pub const signedNodeSlot = reads.signedNodeSlot;
 pub const isolateOfFast = reads.isolateOfFast;

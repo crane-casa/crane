@@ -5570,6 +5570,12 @@ struct IsolateData {
     /// (WebIDL, whatwg/webidl#1421). Set by the adapter's agent setup
     /// (v8_Isolate_SetNativeErrorInstancePredicate); null: none has.
     bool (*native_error_instance)(void* instance) = nullptr;
+    /// The interfaces whose objects have no state (stateless_objects.zig): how
+    /// many there are, and the instance that stands for those of the one
+    /// numbered `number`, from 1 on, in the realm registered as `realm_entry`.
+    /// Set by the adapter's agent setup (v8_Isolate_SetStatelessInstances).
+    uint16_t stateless_kinds = 0;
+    void* (*stateless_instance)(Isolate* isolate, void* realm_entry, uint16_t number) = nullptr;
     /// This isolate's weak records (WeakCallbackData) alive: armed on a
     /// handle, or queued with their finalizer still to run. What an agent's
     /// end collects for (v8_Isolate_RunLastFinalizers). On the isolate's
@@ -7876,6 +7882,26 @@ static Local<Object> heldNodeWrapper(Isolate* isolate, Local<Object> object) {
     Local<Data> field = object->GetInternalField(0);
     if (field.IsEmpty() || !field->IsValue() || !field.As<Value>()->IsObject()) return Local<Object>();
     return field.As<Value>().As<Object>();
+}
+
+/// What an object of an interface with no state has in its one internal field
+/// (stateless_objects.zig): this and the number of the interface. V8 has a type of
+/// their own for an embedder's objects (FunctionTemplate::New `instance_type`), but
+/// its optimizing compiler has none for them (src/compiler/turbofan-types.cc
+/// BitsetType::Lub, whose switch ends in UNREACHABLE).
+static constexpr int32_t kStatelessMark = 0x57A700;
+
+/// The number of the interface that `object` is of when its objects have no state
+/// and its constructor gave it to script (v8_FunctionCallbackInfo_GiveStateless).
+/// 0 for any other object: a realm keeps one to make copies of, and V8 one of each
+/// template, whose field says nothing; and one that an anchor wraps (a realm's
+/// first, a subclass's) was given an instance instead.
+static uint16_t statelessNumberOf(const IsolateData* record, Local<Object> object) {
+    if (!object->IsApiWrapper() || object->InternalFieldCount() != 1) return 0;
+    Local<Data> field = object->GetInternalField(0);
+    if (field.IsEmpty() || !field->IsValue() || !field.As<Value>()->IsInt32()) return 0;
+    const int32_t number = field.As<Value>().As<Int32>()->Value() - kStatelessMark;
+    return number >= 1 && number <= record->stateless_kinds ? static_cast<uint16_t>(number) : 0;
 }
 
 /// The object behind `object` that holds a platform object's fields: itself,
@@ -16960,7 +16986,9 @@ int v8_FunctionCallbackInfo_Length(const FunctionCallbackInfo<Value>* info) {
 // (`instanceOfObject`: its platform anchor's, looked through the Location
 // proxy to its target; a node's; a realm's global's field); a
 // receiver that is no wrapper - or not an object - reads as nullptr. The
-// brand check is the instance's state ancestry (conv.implements). No Global:
+// brand check is the instance's state ancestry (conv.implements). An object of an
+// interface with no state has none, and its realm's one stands for it here, where
+// it is what a member is called on, and nowhere else (stateless_objects.zig). No Global:
 // This() is a slot of the callback's arguments, and an attribute getter runs once per read
 // - `list.length` ~6e7 times in NodeList-static-length-getter-tampered-[123].html,
 // where v8_FunctionCallbackInfo_This's Global, made, tracked and disposed per
@@ -16970,7 +16998,14 @@ int v8_FunctionCallbackInfo_Length(const FunctionCallbackInfo<Value>* info) {
 void* v8_FunctionCallbackInfo_ThisInstance(const FunctionCallbackInfo<Value>* info) {
     Local<Value> receiver = info->This();
     if (!receiver->IsObject()) return nullptr;
-    return instanceOfObject(info->GetIsolate(), receiver.As<Object>());
+    Isolate* isolate = info->GetIsolate();
+    if (void* instance = instanceOfObject(isolate, receiver.As<Object>())) return instance;
+    IsolateData* record = isolateData(isolate);
+    if (!record || !record->stateless_instance) return nullptr;
+    const uint16_t number = statelessNumberOf(record, receiver.As<Object>());
+    if (number == 0) return nullptr;
+    void* realm = receiver.As<Object>()->GetAlignedPointerFromEmbedderDataInCreationContext(isolate, kRealmEntryIndex, kCraneEmbedderDataTag);
+    return realm ? record->stateless_instance(isolate, realm, number) : nullptr;
 }
 
 // FunctionCallbackInfo - the receiver's node wrapper slot, for a member of a
@@ -25576,6 +25611,28 @@ static bool CraneIsJSApiWrapperNativeError(Isolate* isolate, Local<Object> objec
     return instance && data->native_error_instance(instance);
 }
 
+void v8_Isolate_SetStatelessInstances(Isolate* isolate, uint16_t kinds, void* (*instance)(Isolate* isolate, void* realm_entry, uint16_t number)) {
+    IsolateData* record = isolateData(isolate);
+    if (!record) return;
+    record->stateless_kinds = kinds;
+    record->stateless_instance = instance;
+}
+
+/// `statelessNumberOf` of `object`; 0 for one that an anchor wraps.
+uint16_t v8_Object_StatelessNumber(Isolate* isolate, Global<Object>* object) {
+    IsolateData* record = isolateData(isolate);
+    if (!record || !object || object->IsEmpty()) return 0;
+    HandleScope scope(isolate);
+    return statelessNumberOf(record, object->Get(isolate));
+}
+
+/// The object V8 made for the construct call `info`, of the interface numbered
+/// `number`, is script's from here, and all there is to it (stateless_objects.zig
+/// `construct`).
+void v8_FunctionCallbackInfo_GiveStateless(const FunctionCallbackInfo<Value>* info, uint16_t number) {
+    info->This()->SetInternalField(0, Integer::New(info->GetIsolate(), kStatelessMark + number));
+}
+
 /// Install `predicate` as the isolate's answer to "does this platform object
 /// have [[ErrorData]]?" for Error.isError; null removes it.
 void v8_Isolate_SetNativeErrorInstancePredicate(Isolate* isolate, bool (*predicate)(void* instance)) {
@@ -30971,6 +31028,8 @@ public:
         // a window is an EventTarget's instance too.
         NODE_ANCHOR_IN_FRAME(isolate_);
         if (Object::Unwrap<CraneWrappable>(isolate_, object, crane_tags::kCraneWrappableRange)) return true;
+        // Script's own, and nothing beside it.
+        if (IsolateData* record = isolateData(isolate_); record && statelessNumberOf(record, object) != 0) return true;
         // A held object (held_objects.zig) has none; the prepared one's field
         // is empty.
         if (!heldNodeWrapper(isolate_, object).IsEmpty()) return true;

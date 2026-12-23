@@ -260,6 +260,12 @@ pub fn Reads(comptime moved: ?Moved) type {
             return if (construct) frameOf(info)[receiver_index] else null;
         }
 
+        /// `FunctionCallbackInfo::This`, an object always (`receiverNodeSlot`): a tagged address, valid until the next thing that can
+        /// collect.
+        pub inline fn receiverObject(info: *const FunctionCallbackInfo) Tagged {
+            return frameOf(info)[receiver_index];
+        }
+
         /// Whether NewTarget of the construct call `info` (`constructed`) is the object that `handle` holds: `FunctionCallbackInfo::
         /// NewTarget`, which is in the slot before the first of the frame's others. False for an empty handle.
         pub inline fn newTargetIs(info: *const FunctionCallbackInfo, handle: *const anyopaque) bool {

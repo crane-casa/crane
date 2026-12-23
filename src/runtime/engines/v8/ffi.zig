@@ -3280,6 +3280,13 @@ pub extern fn v8_Integer_New(isolate: *Isolate, value: i32) *Number;
 
 // FunctionTemplate (for namespace and interface bindings)
 pub extern fn v8_FunctionTemplate_New(isolate: *Isolate, callback: ?FunctionCallback, data: ?*Value) ?*FunctionTemplate;
+/// Who says which instance stands for the objects of the `kinds` interfaces that have no state: `instance`, of the realm whose entry
+/// it is given (v8_Context_RealmEntry). BORROWED, or null.
+pub extern fn v8_Isolate_SetStatelessInstances(isolate: *Isolate, kinds: u16, instance: *const fn (isolate: *Isolate, realm_entry: *anyopaque, number: u16) callconv(.c) ?*anyopaque) void;
+/// The number of the interface that `object` is of when it is one of theirs, and 0 for any other.
+pub extern fn v8_Object_StatelessNumber(isolate: *Isolate, object: *Object) u16;
+/// The object V8 made for the construct call `info`, of the interface numbered `number` of them, is whole, and script's.
+pub extern fn v8_FunctionCallbackInfo_GiveStateless(info: *const FunctionCallbackInfo, number: u16) void;
 /// What a member's fast call answers with (v8_wrapper.cpp fastCallOf).
 pub const FastAnswer = enum(u8) { boolean = 0, int32 = 1, uint32 = 2, number = 3 };
 

@@ -1354,6 +1354,8 @@ pub fn createAgentWithYoungGeneration(options: engine.AgentOptions, young_genera
     // wrapper (Chrome 157 and Firefox 160 pass
     // webidl/ecmascript-binding/es-exceptions/DOMException-is-error.any.js).
     ffi.v8_Isolate_SetNativeErrorInstancePredicate(isolate, &@import("conversions.zig").isDOMExceptionInstance);
+    // An object of an interface that has no state asks its realm for the instance that stands for all of them.
+    @import("stateless_objects.zig").install(isolate);
 
     // The hooks the host supplied, and only those: a hook left null is the
     // host's choice to have no such behaviour.

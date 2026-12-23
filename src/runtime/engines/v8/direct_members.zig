@@ -165,6 +165,7 @@ const plain_object_wrap = @import("plain_object_wrap.zig");
 const dom_algorithm = @import("dom_algorithm.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const webidl_conversions = @import("webidl_conversions.zig");
+const stateless_objects = @import("stateless_objects.zig");
 const context_manager = @import("context_manager.zig");
 const conversions = @import("conversions.zig");
 const interface = @import("interface.zig");
@@ -1733,6 +1734,11 @@ inline fn objectReceiver(comptime Interface: type, comptime checked: Receiver, i
         return .{ .instance = global, .state = global.stateAs(Interface.State) orelse return error.AskGeneric };
     }
     const link = platformLinkOfReceiver(checked, isolate, info);
+    // An object that is V8's alone: its realm's instance stands for it.
+    if (comptime stateless_objects.numberOf(Interface) != 0) if (link.instance() == null) {
+        const instance = stateless_objects.receiver(Interface, isolate, info) orelse return error.AskGeneric;
+        return .{ .instance = instance, .state = instance.stateAs(Interface.State) orelse return error.AskGeneric };
+    };
     const object = try stateOfLink(Interface, link);
     if (comptime main_world) if (!isMainWorlds(link, object.instance)) return error.Elsewhere;
     return object;
