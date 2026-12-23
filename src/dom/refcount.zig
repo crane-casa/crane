@@ -300,6 +300,11 @@ pub fn isHeld(node: *const NodeBase) bool {
     return count(node) != 0;
 }
 
+/// Whether something holds `node` beside the one that made it.
+pub fn isHeldByAnother(node: *const NodeBase) bool {
+    return count(node) > @intFromBool(node.rc_flags.creator);
+}
+
 /// The host-including parent: the parent, else the host of a shadow root or a
 /// template's contents, else null. A ledger's `host_of` (hand-linked trees in
 /// tests) answers first; in the DOM a parentless node with a live host is
