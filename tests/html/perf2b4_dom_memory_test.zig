@@ -47,18 +47,18 @@ fn divReportedWhole() !void {
     const before = reported(page);
     try page.run("globalThis.d = document.createElement('div'); 0;");
     const delta = reported(page) - before;
-    // Its slot and its State block - which since lane perf2 batch 5 (Z7)
-    // holds every level's InternalState and the NodeBase by value: all of it,
-    // and nothing for a div beyond it.
+    // Its one block, its Instance and its State - which since lane perf2 batch
+    // 5 (Z7) holds every level's InternalState and the NodeBase by value: all
+    // of it, and nothing for a div beyond it.
     const State = interfaces.HTMLDivElement.State;
-    const whole = runtime.SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(@sizeOf(State), @alignOf(State));
+    const whole = runtime.SlabAllocator.nodeBytes(@sizeOf(State), @alignOf(State));
     if (@sizeOf(State) <= @sizeOf(dom.NodeBase) or delta != whole) {
-        std.debug.print("a div is reported as {d} B; its slot + whole State block ({d} B) are {d} B\n", .{ delta, @sizeOf(State), whole });
+        std.debug.print("a div is reported as {d} B; its block with its whole State ({d} B) is {d} B\n", .{ delta, @sizeOf(State), whole });
         return error.InternalStatesNotCounted;
     }
 }
 
-test "a div is reported to the engine as its slot and its whole State block: its InternalStates and NodeBase inside it" {
+test "a div is reported to the engine as its one block: its InternalStates and NodeBase inside it" {
     try onFreshThread(divReportedWhole);
 }
 

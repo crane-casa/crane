@@ -138,7 +138,7 @@ pub const Level = union(enum) {
             if (shape.size > max_state_bytes) @compileError(std.fmt.comptimePrint("a plain node type's State is {d} bytes: raise dom.plain_teardown.max_state_bytes", .{shape.size}));
             return .{
                 .content = what,
-                .storage_bytes = SlabAllocator.slot_bytes + runtime.ArenaAllocator.heldBytes(shape.size, shape.alignment),
+                .storage_bytes = SlabAllocator.nodeBytes(shape.size, shape.alignment),
                 .object = if (asked.len == 0) 0 else asked[0] - node_base.offset_in_state,
                 .flags = @bitCast(Flags{ .live = live, .child_facts = if (what == .text) a_leaf else 0, .element = if (what == .text) 0 else uncustomized }),
             };
@@ -455,7 +455,7 @@ pub const Slice = struct {
         if (!self.allowed) return 0;
         const document = self.document;
         const flags = plain.flags | foreign_root;
-        const last_byte = vtable.state_size - 1;
+        const last_byte = runtime.heap.node_head_bytes + vtable.state_size - 1;
         var keeper = storage.keeper();
         const most = @min(dead.len, keeper.room);
         const stop = dead.len - most;
@@ -464,12 +464,10 @@ pub const Slice = struct {
             const wrapper = dead.ptr[left - 1];
             // The one whose turn is `ahead` from now: a collection found them, and they were made long before it.
             if (left > ahead) {
-                const next = dead.ptr[left - 1 - ahead];
-                @prefetch(next.instance, .{ .rw = .write });
-                const state = stateOf(@ptrCast(@alignCast(next.target)));
-                @prefetch(state, .{ .rw = .write });
-                @prefetch(state + 64, .{ .rw = .write });
-                @prefetch(state + last_byte, .{ .rw = .write });
+                const next: [*]const u8 = @ptrCast(dead.ptr[left - 1 - ahead].instance);
+                @prefetch(next, .{ .rw = .write });
+                @prefetch(next + 64, .{ .rw = .write });
+                @prefetch(next + last_byte, .{ .rw = .write });
             }
             if (!SlabAllocator.standsWith(wrapper.instance, wrapper.generation, wrapper_gone)) break;
             const node: *NodeBase = @ptrCast(@alignCast(wrapper.target));
@@ -483,7 +481,7 @@ pub const Slice = struct {
                 invariant.assert(plainOf(node, wrapper.instance, root_mask) == plain and refusedBy(node).count() == 0 and self.holdsNothing(node, plain), @src());
                 releaseContent(node, plain, self.scope);
             }
-            keeper.keepNode(wrapper.instance, @alignCast(stateOf(node)));
+            keeper.keep(@alignCast(wrapper.instance));
             left -= 1;
         }
         storage.kept(keeper);

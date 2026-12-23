@@ -4,9 +4,9 @@
 //! time. The interface, the name record, the custom element state "uncustomized", where the registry is, the node
 //! document: each is the tag's or the document's. Every other word of a new element is what its type's construction
 //! writes. Crane looked each of them up again for every element - 1,543 instructions of `document.createElement('div')`,
-//! of which the element's two blocks took 126.
+//! of which the element's storage took 126.
 //!
-//! So a document keeps the State of the first element of a tag as its steps left it, and the next one is two blocks and a
+//! So a document keeps the State of the first element of a tag as its steps left it, and the next one is a block and a
 //! copy of those bytes. Two things are its own: the word that names its Instance, and its place in three figures - its
 //! document's nodes and detached trees, its Browser's nodes and bytes.
 //!
@@ -19,7 +19,7 @@
 //! - THE ELEMENT, when it is made (plain_teardown.isAsMade): those pointers are null, and nothing of it is anywhere but in
 //!   its State. A template has its contents from the start, a control its value.
 //!
-//! WHERE the next one is written: into the two blocks of a dead one of the same interface, when the document has any that
+//! WHERE the next one is written: into the block of a dead one of the same interface, when the document has any that
 //! waited long enough (runtime.DeadStorage). The lone elements a collection found dead leave their storage with their
 //! document at the safe point that frees them (`openStorage`, plain_teardown.Slice.freeLone, `closeStorage`), up to as many
 //! as it made since the one before. A page that draws a list again for every message makes as many as it drops, and the heap
@@ -143,7 +143,7 @@ pub const Prepared = struct {
     destroy: *const fn (allocator: std.mem.Allocator, prepared: *const Prepared) void,
     /// Where dead ones of its interface leave their storage: the document's (PreparedElements.storage).
     storage: *runtime.DeadStorage,
-    /// What one's blocks are in its Browser's figure of the DOM's bytes (instance_bridge.registerCopies).
+    /// What one's block is in its Browser's figure of the DOM's bytes (instance_bridge.registerCopies).
     bytes: usize,
 };
 

@@ -22,21 +22,22 @@ const testing = std.testing;
 const BrowserScope = runtime.BrowserScope;
 const heap = runtime.heap;
 
-/// An element's State, as the heap sees it (tests/runtime/hard1_state_heap_test.zig).
+/// An element's State, as the heap sees it (tests/runtime/hard1_state_heap_test.zig): inside its node's block, after the
+/// place of its Instance, which a State made alone has none in.
 const ElementInternal = struct {
     pub const counted_node = true;
     pub const heap_kind: heap.NodeKind = .element;
     words: [14]u64 = @splat(0),
 };
 const ElementState = struct { _embedded: ElementInternal };
+const element_block = heap.node_head_bytes + @sizeOf(ElementState);
 
 /// An Event's: no node, 112 bytes.
 const EventState = struct { words: [14]u64 = @splat(0) };
 
 const no_methods = .{};
-/// A slot and nothing else, as a node's is: an object that is no node has a block of its own beside it
-/// (runtime.Instance.engineWord).
-const slot_vtable: runtime.VTable = .{ .name = "Parse2Claim", .deinit = null, .methods_ptr = &no_methods, .counted = &runtime.lifetime.node };
+/// A slot of the Instance bucket, and a block for the engine's word alone (runtime.Instance.engineWord).
+const slot_vtable: runtime.VTable = .{ .name = "Parse2Claim", .deinit = null, .methods_ptr = &no_methods };
 
 /// The slots of one word of a slot map: two bits a slot.
 const word_slots = 32;
@@ -197,13 +198,15 @@ test "C6: every issue writes its own slot's state: counts, walks and the leak re
             instance.* = try scope.slab.alloc(&slot_vtable);
             const s = engine.stats();
             try testing.expectEqual(n, s.node.live_blocks);
-            try testing.expectEqual(n * @sizeOf(ElementState), s.node.requested_bytes);
+            try testing.expectEqual(n * element_block, s.node.requested_bytes);
             try testing.expectEqual(n, s.node.total_allocations);
             try testing.expectEqual(@as(usize, 0), s.node.total_reissued);
-            try testing.expectEqual(n, s.objects.live_blocks);
+            // An Instance's slot, and the block of its engine's word.
+            try testing.expectEqual(2 * n, s.objects.live_blocks);
             const slab = scope.slab.stats();
-            try testing.expectEqual(n, slab.currently_allocated);
-            try testing.expectEqual(n, slab.peak_allocated);
+            // A node's block is an Instance's place too, whoever made it.
+            try testing.expectEqual(2 * n, slab.currently_allocated);
+            try testing.expectEqual(2 * n, slab.peak_allocated);
             var walk: CountNodes = .{};
             try testing.expectEqual(n, engine.forEachLiveNode(&walk, CountNodes.visit));
             try testing.expectEqual(n, walk.seen);
@@ -212,12 +215,12 @@ test "C6: every issue writes its own slot's state: counts, walks and the leak re
             while (slots.next()) |_| live += 1;
             try testing.expectEqual(n, live);
             var lines: CountLines = .{};
-            try testing.expectEqual(n, engine.leakReport(&lines, CountLines.line));
-            try testing.expectEqual(n, lines.blocks);
+            try testing.expectEqual(2 * n, engine.leakReport(&lines, CountLines.line));
+            try testing.expectEqual(2 * n, lines.blocks);
             // The word's slots past the last issued: claimed, every one.
             const claimed = (n + word_slots - 1) / word_slots * word_slots - n;
             for (0..claimed + 1) |k| {
-                const past = @intFromPtr(element.*) + (k + 1) * @sizeOf(ElementState);
+                const past = @intFromPtr(element.*) + (k + 1) * element_block;
                 try testing.expectEqual(k < claimed, engine.isClaimed(@ptrFromInt(past)));
             }
         }
@@ -228,7 +231,7 @@ test "C6: every issue writes its own slot's state: counts, walks and the leak re
         const s = engine.stats();
         try testing.expectEqual(@as(usize, 0), s.node.live_blocks + s.objects.live_blocks);
         try testing.expectEqual(@as(usize, 0), s.node.requested_bytes + s.objects.requested_bytes);
-        try testing.expectEqual(@as(usize, elements.len), scope.slab.stats().peak_allocated);
+        try testing.expectEqual(@as(usize, 2 * elements.len), scope.slab.stats().peak_allocated);
     }
 }
 
@@ -328,12 +331,12 @@ test "C9: a slot claimed, given back and never issued is no reissue later, and r
             try testing.expectEqual(n, engine.stats().node.total_allocations);
             // The span keeps no slot for a claim: what is free in it is all
             // but the blocks issued.
-            const slots = heap.span_bytes / @sizeOf(ElementState);
-            try testing.expectEqual((slots - n) * @sizeOf(ElementState), engine.stats().node.free_bytes_in_active_spans);
+            const slots = heap.span_bytes / element_block;
+            try testing.expectEqual((slots - n) * element_block, engine.stats().node.free_bytes_in_active_spans);
         }
         // Side by side: giving the claim back lost no slot.
         for (made[0 .. made.len - 1], made[1..]) |a, b|
-            try testing.expectEqual(@intFromPtr(a) + @sizeOf(ElementState), @intFromPtr(b));
+            try testing.expectEqual(@intFromPtr(a) + element_block, @intFromPtr(b));
         try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
         for (made) |element| scope.arena.destroy(ElementState, element);
         engine.returnClaims();

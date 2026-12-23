@@ -1,5 +1,5 @@
-//! Freed State blocks and Instance slots held a span at a time (lane parse2
-//! round 4, GitHub #679), not a block at a time.
+//! Freed nodes' blocks, State blocks and Instance slots held a span at a time
+//! (lane parse2 round 4, GitHub #679), not a block at a time.
 //!
 //! Blocks freed one after another inside a task usually lie side by side - a
 //! dropped tree's nodes were made together - so the quarantine keeps ONE entry
@@ -29,19 +29,27 @@ const testing = std.testing;
 const BrowserScope = runtime.BrowserScope;
 const heap = runtime.heap;
 
-/// An element's State, as the heap sees it (tests/runtime/hard1_state_heap_test.zig).
+/// The words of the State of a node whose block, its head (heap.node_head_bytes) among them, has `block` bytes.
+fn wordsIn(comptime block: usize) usize {
+    return (block - heap.node_head_bytes) / @sizeOf(u64);
+}
+
+/// An element's State, as the heap sees it (tests/runtime/hard1_state_heap_test.zig), in a block of 112 bytes.
 const ElementInternal = struct {
     pub const counted_node = true;
     pub const heap_kind: heap.NodeKind = .element;
-    words: [14]u64 = @splat(0),
+    words: [wordsIn(112)]u64 = @splat(0),
 };
 const ElementState = struct { _embedded: ElementInternal };
+comptime {
+    std.debug.assert(heap.node_head_bytes + @sizeOf(ElementState) == 112);
+}
 
-/// A Text's: 96 bytes, of the character-data kind.
+/// A Text's: a block of 96 bytes, of the character-data kind.
 const TextInternal = struct {
     pub const counted_node = true;
     pub const heap_kind: heap.NodeKind = .character_data;
-    words: [12]u64 = @splat(0),
+    words: [wordsIn(96)]u64 = @splat(0),
 };
 const TextState = struct { _embedded: TextInternal };
 
@@ -49,9 +57,8 @@ const TextState = struct { _embedded: TextInternal };
 const EventState = struct { words: [14]u64 = @splat(0) };
 
 const no_methods = .{};
-/// A slot and nothing else, as a node's is: an object that is no node has a block of its own beside it
-/// (runtime.Instance.engineWord).
-const slot_vtable: runtime.VTable = .{ .name = "Parse2Group", .deinit = null, .methods_ptr = &no_methods, .counted = &runtime.lifetime.node };
+/// An Instance slot, and a block for the engine's word alone (runtime.Instance.engineWord): two blocks, of 32 and 16 bytes.
+const slot_vtable: runtime.VTable = .{ .name = "Parse2Group", .deinit = null, .methods_ptr = &no_methods };
 
 fn productionScope(scope: *BrowserScope) !*heap.Engine {
     const engine = try scope.heapEngine();
@@ -71,12 +78,12 @@ fn addressOf(block: anytype) usize {
     return @intFromPtr(block);
 }
 
-test "G1: a tree's blocks freed last to first are held in one entry per span, and commit no quarantine page" {
+test "G1: a tree's blocks freed last to first, with other objects' between them, are held in one entry per span, and commit no quarantine page" {
     var scope = BrowserScope.init(testing.allocator);
     defer scope.deinit();
     const engine = try productionScope(&scope);
-    // A tree of 1,200 elements and 1,200 texts, an Instance slot each: about
-    // 350 KB, inside the cap.
+    // A tree of 1,200 elements and 1,200 texts, and beside each an object that is
+    // no node: about 360 KB, inside the cap.
     const count = 1200;
     const elements = try testing.allocator.alloc(*ElementState, count);
     defer testing.allocator.free(elements);
@@ -100,13 +107,13 @@ test "G1: a tree's blocks freed last to first are held in one entry per span, an
         scope.slab.free(slots[2 * i]);
     }
     const held = engine.stats();
-    try testing.expectEqual(@as(usize, 4 * count), held.quarantine_blocks);
+    try testing.expectEqual(@as(usize, 6 * count), held.quarantine_blocks);
     try testing.expectEqual(@as(usize, 2 * count), held.node.quarantined_blocks);
-    try testing.expectEqual(@as(usize, 2 * count), held.objects.quarantined_blocks);
-    try testing.expectEqual(@as(usize, count * (112 + 96 + 2 * 32)), held.quarantine_bytes);
-    // 4,800 blocks: 9 spans of elements, 8 of texts, 5 of slots, and one more
-    // at each kind's end.
-    try testing.expect(engine.quarantine.spans <= 25);
+    try testing.expectEqual(@as(usize, 4 * count), held.objects.quarantined_blocks);
+    try testing.expectEqual(@as(usize, count * (112 + 96 + 2 * (32 + 16))), held.quarantine_bytes);
+    // 7,200 blocks: 9 spans of elements, 8 of texts, 5 of slots, 3 of words, and
+    // one more at each kind's end.
+    try testing.expect(engine.quarantine.spans <= 29);
     try testing.expectEqual(@as(usize, 0), held.quarantine_external_bytes);
     engine.endTask();
     const after = engine.stats();
@@ -486,39 +493,47 @@ test "G8: with blocks of many sizes and kinds freed in a shuffled order, what is
     const engine = try cappedScope(&scope, cap);
     engine.checks = .report;
     const Big = struct { words: [130]u64 = @splat(0) };
-    const Block = union(enum) { element: *ElementState, text: *TextState, event: *EventState, big: *Big, slot: *runtime.Instance };
+    // An object's two blocks: its Instance's slot and its engine word's.
+    const Object = struct { slot: *runtime.Instance, word: *const anyopaque };
+    const Block = union(enum) { element: *ElementState, text: *TextState, event: *EventState, big: *Big, object: Object };
     var blocks: [2000]Block = undefined;
     for (&blocks, 0..) |*block, i| block.* = switch (i % 5) {
         0 => .{ .element = try scope.arena.create(ElementState) },
         1 => .{ .text = try scope.arena.create(TextState) },
         2 => .{ .event = try scope.arena.create(EventState) },
         3 => .{ .big = try scope.arena.create(Big) },
-        else => .{ .slot = try scope.slab.alloc(&slot_vtable) },
+        else => object: {
+            const slot = try scope.slab.alloc(&slot_vtable);
+            break :object .{ .object = .{ .slot = slot, .word = @ptrCast(slot.engineWord()) } };
+        },
     };
     var shuffle = std.Random.DefaultPrng.init(7);
     shuffle.random().shuffle(Block, &blocks);
     engine.beginTask();
+    var freed: usize = 0;
     for (blocks, 0..) |block, i| {
         switch (block) {
             .element => |b| scope.arena.destroy(ElementState, b),
             .text => |b| scope.arena.destroy(TextState, b),
             .event => |b| scope.arena.destroy(EventState, b),
             .big => |b| scope.arena.destroy(Big, b),
-            .slot => |b| scope.slab.free(b),
+            .object => |b| scope.slab.free(b.slot),
         }
+        freed += if (block == .object) 2 else 1;
         if (i % 97 != 0) continue;
         const stats = engine.stats();
         try testing.expect(stats.quarantine_bytes <= cap);
-        try testing.expectEqual(i + 1, stats.quarantine_total_held);
+        try testing.expectEqual(freed, stats.quarantine_total_held);
         try testing.expectEqual(stats.quarantine_blocks, stats.quarantine_total_held - stats.quarantine_total_evicted);
         try testing.expectEqual(stats.quarantine_blocks, stats.node.quarantined_blocks + stats.objects.quarantined_blocks);
         try testing.expectEqual(stats.quarantine_bytes, stats.node.quarantined_bytes + stats.objects.quarantined_bytes);
     }
     // The blocks it says it holds are the ones it holds.
     var held: usize = 0;
-    for (blocks) |block| held += @intFromBool(switch (block) {
-        inline else => |b| engine.isQuarantined(b),
-    });
+    for (blocks) |block| held += switch (block) {
+        .object => |b| @as(usize, @intFromBool(engine.isQuarantined(b.slot))) + @intFromBool(engine.isQuarantined(b.word)),
+        inline else => |b| @intFromBool(engine.isQuarantined(b)),
+    };
     try testing.expectEqual(engine.stats().quarantine_blocks, held);
     try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
     engine.endTask();
@@ -567,7 +582,7 @@ test "G10: another thread's free of an Instance slot the window agent's task hol
     thread.join();
     try testing.expectEqual(@as(?heap.Violation, .double_free), engine.takeViolation());
     try testing.expect(engine.isQuarantined(slot));
-    try testing.expectEqual(@as(usize, 1), engine.stats().quarantine_blocks);
+    try testing.expectEqual(@as(usize, 2), engine.stats().quarantine_blocks);
     engine.endTask();
     scope.slab.free(other);
     try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());

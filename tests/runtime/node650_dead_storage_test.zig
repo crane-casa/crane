@@ -1,12 +1,12 @@
 //! The storage of dead objects of one type, kept for the next ones of it (runtime.DeadStorage; GitHub #650).
 //!
-//! A pair of blocks that waits is no object, no garbage and no free memory of the heap's: so what a freed block promises has
-//! to be promised for it here. What this file pins:
+//! A block that waits is no object, no garbage and no free memory of the heap's: so what a freed block promises has to be
+//! promised for it here. What this file pins:
 //! - to whoever still names it, it is freed: its slot reads dead, its words and its State read as a freed block's, in a
 //!   heap that zeroes and in one that poisons; no walk and no count knows it;
 //! - a free of it is a double free and is named one; a write into it is found when it is issued;
 //! - it is not issued while it is young: the newest are never, however often one is asked for; past that a draw says
-//!   which run of them goes, and its pairs go one after another;
+//!   which run of them goes, and its nodes go one after another;
 //! - never more stay than were made, none when all would be too young, and what is not taken goes at the next safe point;
 //! - however their objects died, what waits is issued side by side in memory: put back into the order of its addresses, one
 //!   safe point in eight at most.
@@ -175,7 +175,7 @@ test "node650: the newest are never issued, and past their least age a draw says
     for (made, 0..) |inst, i| try place.put(testing.allocator, @intFromPtr(inst), i);
 
     var more: [plenty + 100]*runtime.Instance = undefined;
-    const run = DeadStorage.run_pairs;
+    const run = DeadStorage.run_length;
     const runs = (plenty - young) / run;
     const again = runs * run;
     try testing.expectEqual(@as(usize, again), try case.make(&more));
@@ -199,15 +199,12 @@ test "node650: the newest are never issued, and past their least age a draw says
     for (more[again..]) |inst| try testing.expect(!place.contains(@intFromPtr(inst)));
 }
 
-/// Of a thousand neighbours among `made`, how many are side by side in memory: their slots on one page or on two that meet,
-/// and their States.
+/// Of a thousand neighbours among `made`, how many are side by side in memory: on one page or on two that meet.
 fn sideBySide(made: []const *runtime.Instance) usize {
     const page = 4096;
     var near: usize = 0;
     for (made[1..], made[0 .. made.len - 1]) |one, before| {
-        const slots = @max(@intFromPtr(one), @intFromPtr(before)) - @min(@intFromPtr(one), @intFromPtr(before));
-        const states = @max(@intFromPtr(one.state), @intFromPtr(before.state)) - @min(@intFromPtr(one.state), @intFromPtr(before.state));
-        near += @intFromBool(slots < page and states < page);
+        near += @intFromBool(@max(@intFromPtr(one), @intFromPtr(before)) - @min(@intFromPtr(one), @intFromPtr(before)) < page);
     }
     return near * 1000 / (made.len - 1);
 }
@@ -225,7 +222,7 @@ test "node650: objects that died in no order leave storage that is issued side b
         for (0..24) |_| {
             _ = case.free(&made);
             const again = try case.make(&made);
-            try testing.expect(again >= plenty - case.dead.leastAge() - DeadStorage.run_pairs);
+            try testing.expect(again >= plenty - case.dead.leastAge() - DeadStorage.run_length);
             try testing.expect(sideBySide(made[0..again]) >= 800);
         }
         _ = case.free(&made);
@@ -286,7 +283,7 @@ test "node650: one after another with a keeper, dead objects stay as one by one"
         try testing.expectEqual(@as(u32, plenty), keeper.room);
         for (made[0..3000]) |inst| {
             SlabAllocator.markTornDown(inst);
-            keeper.keepNode(inst, @ptrCast(@alignCast(inst.state)));
+            keeper.keep(@alignCast(inst));
         }
         case.dead.kept(keeper);
         for (made[3000..]) |inst| {
@@ -297,7 +294,7 @@ test "node650: one after another with a keeper, dead objects stay as one by one"
         try testing.expectEqual(@as(usize, plenty), case.dead.waiting());
         for (made) |inst| try testing.expect(SlabAllocator.isResting(inst));
         var more: [plenty]*runtime.Instance = undefined;
-        try testing.expect(try case.make(&more) >= plenty - case.dead.leastAge() - DeadStorage.run_pairs);
+        try testing.expect(try case.make(&more) >= plenty - case.dead.leastAge() - DeadStorage.run_length);
         try testing.expectEqual(null, case.engine.takeViolation());
         _ = case.free(&more);
     }

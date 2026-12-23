@@ -137,14 +137,16 @@ pub fn releaseTornDown(held: Held) !void {
     runtime.gc.releaseStorage(held.window);
 }
 
-/// Reissue the freed slot to an impostor that announces itself: spans with
-/// id "impostor" (kept in globalThis.impostors) until one lands there.
+/// Reissue the freed slot to an impostor that announces itself: events of
+/// type "impostor" (kept in globalThis.impostors) until one lands there. No
+/// element ever does: a node's Instance is in its node's block
+/// (runtime.heap.node_head_bytes).
 pub fn reissue(page: Page, held: Held) !void {
     for (0..64) |_| {
         const generation = runtime.SlabAllocator.generationOf(held.window);
         if (generation != runtime.SlabAllocator.dead_generation and generation != held.generation and
-            std.mem.eql(u8, held.window.vtable.name, "HTMLSpanElement")) return;
-        try page.run("(globalThis.impostors ||= []).push(Object.assign(document.createElement('span'), { id: 'impostor' }));");
+            std.mem.eql(u8, held.window.vtable.name, "Event")) return;
+        try page.run("globalThis.impostors ||= []; for (let i = 0; i < 16; i++) impostors.push(new Event('impostor'));");
     }
     return error.SlotNotReissued;
 }
