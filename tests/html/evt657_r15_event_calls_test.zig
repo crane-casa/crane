@@ -58,12 +58,30 @@ const added = [_]struct { []const u8, i64 }{
 };
 
 test "evt657 r15: a listener added with a plain options object is one direct call" {
+    return areDirect(&added);
+}
+
+/// Targets that are no node, by their wrappers and by the global object.
+const elsewhere = [_]struct { []const u8, i64 }{
+    .{ "targets.plain.addEventListener('ping', f); targets.plain.removeEventListener('ping', f); k++;", 2 },
+    .{ "targets.store.addEventListener('a type of a page', f, true); targets.store.removeEventListener('a type of a page', f, true); k++;", 2 },
+    .{ "targets.signal.addEventListener('abort', f, { once: true }); targets.signal.removeEventListener('abort', f); k++;", 2 },
+    .{ "targets.store.addEventListener('ping', f, { signal: targets.signal }); targets.store.removeEventListener('ping', f); k++;", 2 },
+    .{ "window.addEventListener('ping', f); window.removeEventListener('ping', f); k++;", 2 },
+    .{ "addEventListener('ping', f, { passive: true }); removeEventListener('ping', f, {}); k++;", 2 },
+};
+
+test "evt657 r15: a listener of a target that is no node is one direct call" {
+    return areDirect(&elsewhere);
+}
+
+fn areDirect(comptime cases: []const struct { []const u8, i64 }) !void {
     if (!counts) return error.SkipZigTest;
     var fixture = try Fixture.start();
     defer fixture.stop();
     try fixture.expectOk(page_start);
     var failed = false;
-    inline for (added) |case| {
+    inline for (cases) |case| {
         const before = try fixture.counter("direct_member_calls");
         try fixture.expectOk(comptime loopOf(case[0]));
         const made = try fixture.counter("direct_member_calls") - before;
@@ -125,6 +143,12 @@ const stories = [_]struct { []const u8, []const u8 }{
     .{
         "const t = document.createElement('p'); t.addEventListener('x', f, { once: true }); t.addEventListener('x', f, { once: false, passive: true }); t.dispatchEvent(new Event('x')); t.dispatchEvent(new Event('x')); told()",
         "x",
+    },
+    // Targets that are no node hear in the same order, and the window's, whose
+    // listeners are kept another way.
+    .{
+        "class Store extends EventTarget {} const answers = []; for (const t of [new Store(), new EventTarget(), new AbortController().signal, new MessageChannel().port1, window]) { const g = { handleEvent(e) { log.push(this === g, e.target === t); } }; t.addEventListener('x', f, { once: true }); t.addEventListener('x', g); t.addEventListener('x', g); t.addEventListener('x', f, true); t.dispatchEvent(new Event('x')); t.removeEventListener('x', f, true); t.dispatchEvent(new Event('x')); t.removeEventListener('x', g); t.dispatchEvent(new Event('x')); answers.push(told()); } answers.join('|')",
+        "x x true true true true|x x true true true true|x x true true true true|x x true true true true|x x true true true true",
     },
     // Objects that say it another way: getters, in their order; an instance;
     // no prototype; a proxy; values that convert.
