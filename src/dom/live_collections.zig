@@ -31,12 +31,12 @@ pub fn treeVersion(document: *runtime.Instance) ?u64 {
 }
 
 /// The document's number of what its forms hold (refcount.DocumentCounts.forms), and the same for something found now, of the
-/// form or the fieldset `of`, and kept: `by_id` when one of the controls asked has a form attribute.
+/// form or the fieldset `of`, and kept, by a walk that passed controls that name their forms by `ids` (dom.form_watch.idBit).
 pub fn formsVersion(document: *runtime.Instance) ?u64 {
     return @import("refcount.zig").formsVersion(document) orelse return null;
 }
-pub fn watchForms(document: *runtime.Instance, of: ?*const NodeBase, by_id: bool) ?u64 {
-    return @import("refcount.zig").watchForms(document, of, by_id) orelse return null;
+pub fn watchForms(document: *runtime.Instance, of: ?*const NodeBase, ids: u32) ?u64 {
+    return @import("refcount.zig").watchForms(document, of, ids) orelse return null;
 }
 
 /// The traced slot a live collection's wrapper keeps its root's opaque root

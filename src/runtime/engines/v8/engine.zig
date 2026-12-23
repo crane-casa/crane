@@ -278,7 +278,7 @@ pub fn v8StructuredSerializeForStorage(realm: runtime.Context, value: runtime.JS
     var host: serializable_objects.Host = .{ .realm = realm, .for_storage = true, .allocator = allocator };
     // forStorage: a WebAssembly.Module throws DataCloneError, so no record
     // here names an agent cluster.
-    const options: ffi.StructuredSerializeOptions = .{ .for_storage = true, .agent_cluster = 0 };
+    const options: ffi.StructuredSerializeOptions = .{ .for_storage = true };
     // A step that fails - a file-backed Blob whose file cannot be read
     // included - has thrown its DataCloneError (serializable_objects.zig
     // throwStepFailure): pending, like any other throw here.
@@ -312,7 +312,7 @@ pub fn v8StructuredSerializeForStorageWithAttachments(realm: runtime.Context, va
         .write_attachments = &attachments,
         .attachments_allocator = allocator,
     };
-    const options: ffi.StructuredSerializeOptions = .{ .for_storage = true, .agent_cluster = 0 };
+    const options: ffi.StructuredSerializeOptions = .{ .for_storage = true };
     // A step that fails - a file-backed Blob whose file cannot be read
     // included - has thrown its DataCloneError (serializable_objects.zig
     // throwStepFailure): pending, like any other throw here.
@@ -334,7 +334,7 @@ pub fn v8StructuredDeserialize(realm: runtime.Context, bytes: []const u8) Engine
     var host: serializable_objects.Host = .{ .realm = realm, .for_storage = false, .allocator = realm.allocator };
     // A forStorage record holds no WebAssembly.Module: no agent cluster to
     // compare.
-    const value = ffi.v8_Value_DeserializeWithTransfer_CrossIsolate(bytes.ptr, bytes.len, &no_buffers, 0, &code, host.hostObjectSteps(), 0) orelse
+    const value = ffi.v8_Value_DeserializeWithTransfer_CrossIsolate(bytes.ptr, bytes.len, &no_buffers, 0, &code, host.hostObjectSteps()) orelse
         return EngineError.DataCloneError;
     return .{ .handle = .{ .ptr = value } };
 }

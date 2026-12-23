@@ -73,6 +73,9 @@ pub const PostConnection = *const fn (node: *NodeBase) bool;
 pub const Moving = *const fn (node: *NodeBase, old_parent: ?*NodeBase) bool;
 /// DOM cloning steps, given the node, its copy and subtree ("clone a node" step 3).
 pub const Cloning = *const fn (node: *runtime.Instance, copy: *runtime.Instance, subtree: bool) anyerror!bool;
+/// DOM adopting steps, given the node, which names its new node document, and the old one ("adopt" step 3.4). They
+/// schedule work, and run no script (dom.mutation adoptTree). Those that are no kind's: dom.adopting_steps.
+pub const Adopting = *const fn (node: *runtime.Instance, old_document: ?*runtime.Instance) void;
 /// Insertion steps for a node whose PARENT is of the declaring kind (the parent's kind decides).
 pub const ChildInsertion = *const fn (child: *NodeBase, parent: *NodeBase) bool;
 /// Removing steps for the removal's subtree root, removed from a parent of the declaring kind.
@@ -104,6 +107,8 @@ pub const Steps = struct {
     post_connection: ?PostConnection = null,
     moving: ?Moving = null,
     cloning: ?Cloning = null,
+    /// One level of a chain declares it, at most, as `attribute_changed`.
+    adopting: ?Adopting = null,
     child_insertion: ?ChildInsertion = null,
     child_removing: ?ChildRemoving = null,
     child_moving: ?ChildMoving = null,
@@ -137,8 +142,8 @@ pub const Steps = struct {
                 @field(out, name) = switch (list.len) {
                     0 => null,
                     1 => list[0],
-                    else => if (std.mem.eql(u8, name, "attribute_changed"))
-                        @compileError("node_steps: two levels of one type declare attribute_changed")
+                    else => if (std.mem.eql(u8, name, "attribute_changed") or std.mem.eql(u8, name, "adopting"))
+                        @compileError("node_steps: two levels of one type declare " ++ name)
                     else
                         &Composed(name, list[0..list.len].*).run,
                 };
@@ -573,6 +578,8 @@ fn Lists(comptime F: type) type {
         /// step that tells nobody is for, is no candidate for the focus.
         telling_named: Passed = .{},
         telling_names: NameSet = .{},
+        /// The steps that a node of a tree in no document may run: all but the ones that require it to be connected.
+        detached: Passed = .{},
         /// The steps that new data of a child is for (`Generic.reads_data`).
         for_data: Passed = .{},
 
@@ -591,7 +598,16 @@ fn Lists(comptime F: type) type {
             for (&self.by_document, 0..) |*passed, facts| passed.* = self.passing(Facts.document_mask, @as(Facts.Set, @intCast(facts)) << Facts.node_bits);
             self.telling = .{ .before = tellingOf(&self.before, 0), .after = tellingOf(&self.after, 0) };
             self.telling_named = .{ .before = tellingOf(&self.before, Facts.named), .after = tellingOf(&self.after, Facts.named) };
+            self.detached = .{ .before = detachedOf(&self.before), .after = detachedOf(&self.after) };
             self.for_data = .{ .before = forDataOf(&self.before), .after = forDataOf(&self.after) };
+        }
+
+        fn detachedOf(list: *const PhaseList(F)) Mask {
+            var mask: Mask = 0;
+            for (list.slice(), 0..) |*entry, i| {
+                if (entry.requires & Facts.connected == 0) mask |= @as(Mask, 1) << @intCast(i);
+            }
+            return mask;
         }
 
         fn forDataOf(list: *const PhaseList(F)) Mask {
@@ -891,6 +907,41 @@ pub inline fn insertionTelling(node: *const NodeBase, parent: *const NodeBase, c
 /// The removing steps for `node`, `parent`'s child with `attributes`, were it removed now.
 pub inline fn removalTelling(node: *const NodeBase, parent: *const NodeBase, connected: bool, attributes: element_data.Attributes, seen: NodeBase.DocumentBits) Telling {
     return tellingAlone(.removing, node, connected, true, parent, attributes, seen);
+}
+
+/// `removalTelling` for a node with others under it. `designated`: whether one of them all was ever named by a pointer state,
+/// the focused area or a pointer capture, which the steps for those look for in the whole of what goes (`Facts.ownOf`).
+pub inline fn subtreeRemovalTelling(node: *const NodeBase, parent: *const NodeBase, connected: bool, attributes: element_data.Attributes, seen: NodeBase.DocumentBits, designated: bool) Telling {
+    var known = seen;
+    if (!designated) known.designations_seen = false;
+    return tellingAlone(.removing, node, connected, true, parent, attributes, known);
+}
+
+/// The removing steps for `node`, with `attributes`, were an ancestor of it removed now.
+pub inline fn descendantRemovalTelling(node: *const NodeBase, connected: bool, attributes: element_data.Attributes, seen: NodeBase.DocumentBits) Telling {
+    return tellingAlone(.removing, node, connected, false, null, attributes, seen);
+}
+
+/// Whether a generic removing step is for a node that goes from a tree in no document. Crane has none: each is for a connected
+/// element.
+pub inline fn removesDetached() bool {
+    return !generic_removing.read().detached.none();
+}
+
+/// Whether `node`'s kind has a removing step: every one there is for a node that goes from a tree in no document, where
+/// `removesDetached` is false. A Debug build asks the lists too.
+pub inline fn removesKind(node: *const NodeBase) bool {
+    if (of(node)) |steps| if (steps.removing != null) return true;
+    if (auditingNow()) invariant.assert(tellingAlone(.removing, node, false, true, null, element_data.Attributes.of(node), null) == .none, @src());
+    return false;
+}
+
+/// Whether one run of `parent`'s children changed steps, where they all tell nobody (`Telling.quiet`), is as good as one for
+/// each of several changes with nothing between them that reads what the steps keep. A generic step that tells nobody notes
+/// that something of the document is to be found again. A title's own step tells a DevTools client of each text it has had.
+pub inline fn oneChildrenRunDoes(parent: *const NodeBase) bool {
+    const steps = of(parent) orelse return true;
+    return steps.children_changed == null;
 }
 
 /// The children changed steps for `parent`, whose document's bits are `seen`, where a child comes or goes.

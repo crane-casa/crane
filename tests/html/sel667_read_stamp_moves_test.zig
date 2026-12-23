@@ -202,7 +202,9 @@ test "a write to the DOM moves the stamp: inline style, class, attribute, id, tr
         .{ .id = "r4", .before = red, .write = "$('a4').dataset.x = '1'", .after = blue, .moves = "dom_version" },
         .{ .id = "r6", .before = red, .write = "$('a6').prepend(document.createElement('u'))", .after = blue, .moves = "dom_version" },
         .{ .id = "r6", .before = blue, .write = "$('a6').firstChild.remove()", .after = red, .moves = "dom_version" },
-        .{ .id = "r7", .before = red, .write = "$('r7').firstChild.data = ''", .after = red, .moves = "dom_version" },
+        // An empty text is nothing to :empty (GitHub #850).
+        .{ .id = "r7", .before = red, .write = "$('r7').firstChild.data = ''", .after = blue, .moves = "dom_version" },
+        .{ .id = "r7", .before = blue, .write = "$('r7').firstChild.data = 't'", .after = red, .moves = "dom_version" },
         .{ .id = "r7", .before = red, .write = "$('r7').firstChild.remove()", .after = blue, .moves = "dom_version" },
         .{ .id = "r8", .property = "marginLeft", .before = "20px", .write = "$('a8').style.fontSize = '20px'", .after = "40px", .moves = "dom_version" },
         .{ .id = "r9", .property = "marginLeft", .before = "32px", .write = "document.documentElement.style.fontSize = '10px'", .after = "20px", .moves = "dom_version" },

@@ -191,6 +191,20 @@ pub fn Reads(comptime moved: ?Moved) type {
             return count;
         }
 
+        /// Whether the call runs in the realm whose context the Global `context` holds: `isolate->GetCurrentContext() ==
+        /// context`. V8 keeps its context register in the call's frame (`kContextIndex`; builtins, Generate_CallApiCallbackImpl).
+        /// For a function its builtins call that is the realm's own context, and one comparison says yes. For a call the
+        /// optimizing compiler makes in place it is the CALLING function's (js-call-reducer.cc, ReduceCallApiFunction), which
+        /// is one of its own when the function has captured locals: V8 says then.
+        pub inline fn runsInContext(info: *const FunctionCallbackInfo, context: *const ffi.Context) bool {
+            const location = load(usize, @intFromPtr(context), 0);
+            if (location != 0 and frameOf(info)[placed("context_index")] == load(Tagged, location, 0)) {
+                if (comptime compared) agree(ffi.v8_FunctionCallbackInfo_RunsInContext(info, context), @src());
+                return true;
+            }
+            return ffi.v8_FunctionCallbackInfo_RunsInContext(info, context);
+        }
+
         /// `Isolate::GetData` (v8-isolate.h; `Internals::GetEmbedderData`): the embedder data in `slot`.
         pub inline fn isolateData(isolate: *Isolate, comptime slot: u32) ?*anyopaque {
             comptime std.debug.assert(slot < placed("isolate_embedder_data_slots"));
@@ -417,6 +431,46 @@ pub fn Reads(comptime moved: ?Moved) type {
         /// What `this` is the own wrapper of.
         pub inline fn receiverWrapped(isolate: *Isolate, info: *const FunctionCallbackInfo) Wrapped {
             return wrappedOf(isolate, frameOf(info)[receiver_index]);
+        }
+
+        /// What a held object (held_objects.zig) is: the wrapper slot of the node it is of, and whether that node keeps it.
+        pub const Held = struct { slot: *NodeSlot, kept: bool };
+
+        /// What `this` is, when it is a held object; null for any other receiver.
+        pub inline fn receiverHeld(isolate: *Isolate, info: *const FunctionCallbackInfo) ?Held {
+            return heldOf(isolate, frameOf(info)[receiver_index]);
+        }
+
+        /// What the heap object `object` is, when it is a held object: an API object whose template has an interceptor and
+        /// one internal field - or two, of a kept one - which no anchor wraps, and whose first field holds a node's own
+        /// wrapper (`Object::GetInternalField`). Null for any other object.
+        ///
+        /// Each test makes the next read lawful. The type: only an API object keeps a CppHeap pointer where one is read. No
+        /// CppHeap pointer (Object::Wrap was never called): no other object of ours with an interceptor is without one but
+        /// those a template made and nothing linked. The size: the field is there - an API object has nothing after its
+        /// header but its fields, a template gives it no property of its own.
+        inline fn heldOf(isolate: *Isolate, object: Tagged) ?Held {
+            const held: ?Held = held: {
+                if (instanceType(object) != placed("js_special_api_object_type")) break :held null;
+                if (load(u32, object, placed("object_cpp_heap_pointer_offset") - heap_object_tag) != 0) break :held null;
+                const words = load(u8, taggedField(object, placed("object_map_offset")), placed("map_object_words_offset") - heap_object_tag);
+                const kept = words == comptime wordsWithFields(2);
+                if (!kept and words != comptime wordsWithFields(1)) break :held null;
+                const field = taggedField(object, placed("internal_fields_offset"));
+                if (!isHeapObject(field)) break :held null;
+                break :held .{ .slot = nodeSlotOf(isolate, field) orelse break :held null, .kept = kept };
+            };
+            if (comptime compared) {
+                var kept = false;
+                agree(ffi.v8_Debug_HeldSlot(isolate, object, &kept) == @as(?*anyopaque, if (held) |is| is.slot else null), @src());
+                agree(kept == (held != null and held.?.kept), @src());
+            }
+            return held;
+        }
+
+        /// The size, as its map says it, of an API object with `fields` internal fields.
+        fn wordsWithFields(comptime fields: usize) u8 {
+            return @divExact(constant("internal_fields_offset") + fields * constant("internal_field_size"), constant("tagged_field_size"));
         }
 
         /// `Object::Unwrap` of the heap object `object`, an API wrapper under a tag in `[first, last]`; null for any other object

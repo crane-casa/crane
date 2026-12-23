@@ -279,7 +279,9 @@ const objects =
     \\const others = {
     \\  plain: {}, array: [1, 2, 3], fn: () => 1, date: new Date(0), regexp: /x/, map: new Map(),
     \\  url: new URL("https://bind621.test/"), event: new Event("x"), target: new EventTarget(),
-    \\  collection: div.children, style: div.style, tokens: div.classList,
+    \\  collection: div.children, tokens: div.classList,
+    \\  // A platform object with no instance, whose field has its element's wrapper: held_objects.zig reads its receiver.
+    \\  style: div.style, computed: getComputedStyle(div),
     \\  proxied: new Proxy(div, {}), proto: Node.prototype, heir: Object.create(div), global: globalThis,
     \\};
     \\// An ordinary object keeps its first in-object property in the word where an API object keeps the handle of its
@@ -304,7 +306,7 @@ test "the receiver of a call is read as the C++ API reads it: any other platform
     const page = try Page.open();
     defer page.close();
     try page.expectOk(objects ++
-        \\const wrappers = ["url", "event", "target", "collection", "tokens", "style"];
+        \\const wrappers = ["url", "event", "target", "collection", "tokens"];
         \\for (const k of wrappers) if (receiverIsObject.call(others[k]) !== true) wrong.push(k);
         \\for (const k in others) if (!wrappers.includes(k) && receiverIsObject.call(others[k]) !== false) wrong.push(k);
         \\for (const k in nodes) if (receiverIsObject.call(nodes[k]) !== false) wrong.push(k);
@@ -316,7 +318,7 @@ test "a receiver or an argument is a node's wrapper, another platform object's, 
     const page = try Page.open();
     defer page.close();
     try page.expectOk(objects ++
-        \\const wrappers = ["url", "event", "target", "collection", "tokens", "style"];
+        \\const wrappers = ["url", "event", "target", "collection", "tokens"];
         \\const is = (what, k, got, want) => { if (got !== want) wrong.push(what + " " + k + ": " + got + " not " + want); };
         \\for (const k in nodes) { is("this", k, whatThis.call(nodes[k]), 1); is("argument", k, whatArgument(0, nodes[k]), 1); }
         \\for (const k in others) {

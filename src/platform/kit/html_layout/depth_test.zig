@@ -1,0 +1,200 @@
+//! A box is in at most `box_tree.max_depth` - 1 others (GitHub #830): a node deeper than that has none, nor has anything under
+//! it, whatever kind of boxes are in one another, however the page came to be so deep, and whether it was laid out whole or
+//! from the reports of what changed. A page of any depth ended the process here: a box's functions call themselves for its
+//! children.
+
+const std = @import("std");
+const platform = @import("platform");
+const root = @import("root.zig");
+const test_tree = @import("test_tree.zig");
+const Fixture = @import("incremental_test.zig").Fixture;
+
+const testing = std.testing;
+const LayoutLength = platform.LayoutLength;
+const LayoutStyle = platform.LayoutStyle;
+
+const max_depth: usize = if (@hasDecl(root.box_tree, "max_depth")) root.box_tree.max_depth else 1024;
+/// How many boxes the body's child is in: the root element's and the body's.
+const above = 2;
+
+/// `count` elements under `parent`, each the only child of the one before. Their ids follow one another: the first one's.
+fn chain(f: *Fixture, parent: u64, count: usize, style: LayoutStyle) !u64 {
+    var at = parent;
+    var first: u64 = 0;
+    for (0..count) |i| {
+        at = try f.tree.element(at, "div", style);
+        if (i == 0) first = at;
+    }
+    return first;
+}
+
+fn expectNoBox(f: *Fixture, node: u64) !void {
+    try testing.expectError(error.NoBox, f.rect(node));
+    try testing.expectEqual(@as(?platform.BoxMetrics, null), f.layout.layoutBox(test_tree.TestTree.document, .{ .id = node }));
+}
+
+fn flex() LayoutStyle {
+    var style = test_tree.block();
+    style.display = .{ .outer = .block, .inner = .flex };
+    return style;
+}
+
+fn floated() LayoutStyle {
+    var style = test_tree.block();
+    style.float = .left;
+    return style;
+}
+
+fn absolute() LayoutStyle {
+    var style = test_tree.block();
+    style.position = .absolute;
+    return style;
+}
+
+fn cell() LayoutStyle {
+    var style = test_tree.block();
+    style.display = .{ .box = .internal, .internal = .table_cell };
+    return style;
+}
+
+fn fitted() LayoutStyle {
+    var style = test_tree.block();
+    style.width.kind = .fit_content;
+    return style;
+}
+
+test "an element in more boxes than a box can be in has none, nor has anything under it, whatever kind they are" {
+    const kinds = [_]LayoutStyle{ test_tree.block(), test_tree.inlineBox(), test_tree.inlineBlock(), flex(), floated(), absolute(), cell(), fitted() };
+    for (kinds, 0..) |style, kind| {
+        errdefer std.debug.print("kind {d}\n", .{kind});
+        var f = try Fixture.init();
+        defer f.deinit();
+        _, const body = try test_tree.page(&f.tree);
+        const first = try chain(&f, body, max_depth + 60, style);
+        const last_box = first + max_depth - 1 - above;
+        // A text in the last box there is, and one in the first there is not.
+        const seen = try f.tree.text(last_box, "XX");
+        const unseen = try f.tree.text(last_box + 1, "XX");
+        try f.start();
+        try testing.expectEqual(@as(f64, 20), (try f.rect(seen)).width);
+        try testing.expectEqual(@as(f64, 10), (try f.rect(seen)).height);
+        _ = try f.rect(last_box);
+        try expectNoBox(&f, last_box + 1);
+        try expectNoBox(&f, unseen);
+        try expectNoBox(&f, first + max_depth + 59);
+    }
+}
+
+test "a page that grows past the bound loses its deepest boxes, and has them again when it shrinks" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const first = try chain(&f, body, max_depth - 10, test_tree.block());
+    const last = first + max_depth - 11;
+    const text = try f.tree.text(last, "XX");
+    const beside = try f.tree.element(body, "div", test_tree.block());
+    try f.start();
+    try testing.expectEqual(@as(f64, 10), (try f.rect(beside)).y);
+    const full = f.layout.full_passes;
+    // Thirty more elements in the middle, one insertion: what was in the deepest twenty has no box.
+    const middle = first + 100;
+    f.tree.remove(middle + 1);
+    f.removed(middle, middle + 1);
+    const wrapper = try f.tree.create(.{ .kind = .element, .name = "div", .style = test_tree.block() });
+    const inner = (try chain(&f, wrapper, 29, test_tree.block())) + 28;
+    try f.tree.insertBefore(inner, middle + 1, 0);
+    try f.tree.insertBefore(middle, wrapper, 0);
+    f.inserted(middle, wrapper);
+    try f.expectWhole();
+    try expectNoBox(&f, last);
+    try expectNoBox(&f, text);
+    try testing.expectEqual(@as(f64, 0), (try f.rect(beside)).y);
+    // A change under what has no box says nothing.
+    f.tree.at(text).text = "XXXX";
+    f.mutated(text, .text);
+    f.restyled(last);
+    try f.expectWhole();
+    try expectNoBox(&f, text);
+    // And out again.
+    f.tree.remove(wrapper);
+    f.removed(middle, wrapper);
+    f.tree.remove(middle + 1);
+    try f.tree.insertBefore(middle, middle + 1, 0);
+    f.inserted(middle, middle + 1);
+    try f.expectWhole();
+    try testing.expectEqual(@as(f64, 40), (try f.rect(text)).width);
+    try testing.expectEqual(@as(f64, 10), (try f.rect(beside)).y);
+    // One child more in the last box there is, and one in it, reported one by one.
+    var at = last;
+    for (0..12) |_| {
+        const child = try f.tree.create(.{ .kind = .element, .name = "div", .style = test_tree.block() });
+        try f.tree.insertBefore(at, child, 0);
+        f.inserted(at, child);
+        try f.expectWhole();
+        at = child;
+    }
+    try expectNoBox(&f, at);
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
+test "an element whose display is contents counts for no box: made a box, what it holds is one deeper" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const around = try f.tree.element(body, "div", test_tree.contents());
+    // The last element is in as many boxes as a box can be in, and one more would be too many.
+    const first = try chain(&f, around, max_depth - above, test_tree.block());
+    const last = first + max_depth - above - 1;
+    const text = try f.tree.text(last, "XX");
+    try f.start();
+    try testing.expectEqual(@as(f64, 20), (try f.rect(text)).width);
+    const full = f.layout.full_passes;
+    for (0..2) |_| {
+        f.tree.at(around).style = test_tree.block();
+        f.restyled(around);
+        try f.expectWhole();
+        try expectNoBox(&f, last);
+        _ = try f.rect(last - 1);
+        f.tree.at(around).style = test_tree.contents();
+        f.restyled(around);
+        try f.expectWhole();
+        try testing.expectEqual(@as(f64, 20), (try f.rect(text)).width);
+    }
+    try testing.expectEqual(full, f.layout.full_passes);
+}
+
+test "what an element held keeps its boxes when the element gets one of its own, far from the bound" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const around = try f.tree.element(body, "div", test_tree.contents());
+    const first = try chain(&f, around, 40, test_tree.block());
+    // More boxes than a box can be in: their number alone does not say how deep any of them is.
+    const list = try f.tree.element(body, "div", test_tree.block());
+    for (0..max_depth + 100) |_| _ = try f.tree.element(list, "div", test_tree.block());
+    try f.start();
+    const kept = f.doc().tree.of(.{ .id = first + 39 }).?;
+    const visits = f.visits();
+    f.tree.at(around).style = test_tree.block();
+    f.restyled(around);
+    // The element, its child and the list: not the forty under the child, nor the list's rows.
+    _ = f.layout.ensure(test_tree.TestTree.document) orelse return error.NoLayout;
+    try testing.expect(f.visits() - visits <= 6);
+    try testing.expectEqual(kept, f.doc().tree.of(.{ .id = first + 39 }).?);
+    try f.expectWhole();
+}
+
+test "elements with display: contents in one another make no box and take no stack, however many" {
+    var f = try Fixture.init();
+    defer f.deinit();
+    _, const body = try test_tree.page(&f.tree);
+    const count = 30_000;
+    const first = try chain(&f, body, count, test_tree.contents());
+    // Text before, in and after the innermost takes each one's own place in the body's level.
+    const after = try f.tree.text(first, "XX");
+    const inside = try f.tree.text(first + count - 1, "XXXX");
+    try f.start();
+    try expectNoBox(&f, first + count / 2);
+    try testing.expectEqual(@as(f64, 0), (try f.rect(inside)).x);
+    try testing.expectEqual(@as(f64, 40), (try f.rect(after)).x);
+}

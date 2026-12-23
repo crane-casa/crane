@@ -34,6 +34,7 @@ const csp = @import("csp");
 const fire_event = @import("fire_event.zig");
 const policy_containers = @import("policy_containers.zig");
 const rare_data = @import("node_rare_data.zig");
+const retarget = @import("retarget.zig");
 const trusted_types = @import("trusted_types.zig");
 const reporting = @import("reporting.zig");
 const fetch = @import("fetch");
@@ -715,7 +716,8 @@ const ViolationTask = struct {
         // target to null."
         if (element) |e| {
             if (document) |d| {
-                const root = shadowIncludingRoot(e);
+                const node = retarget.nodeOf(e);
+                const root = if (node) |n| retarget.instanceOf(retarget.shadowIncludingRootOf(n)) else null;
                 if (root == null or root.? != d) element = null;
             }
         }
@@ -757,25 +759,6 @@ const ViolationTask = struct {
         _ = try fire_event.dispatchTrusted(at, event);
     }
 };
-
-/// DOM "shadow-including root": `node`'s root's host's shadow-including
-/// root when its root is a shadow root, else its root. Walked here through
-/// ShadowRoot's host: Node.getRootNode({composed: true}) does not cross a
-/// shadow root yet (its TODO), so an element in a shadow tree read as
-/// disconnected and its violation went to the document
-/// (securitypolicyviolation/targeting-for-inline-style-in-shadow-dom.html).
-fn shadowIncludingRoot(node: *runtime.Instance) ?*runtime.Instance {
-    var current = node;
-    // A chain of shadow roots is a handful deep; the bound only stops a
-    // corrupt tree from looping here.
-    var depth: usize = 0;
-    while (depth < 64) : (depth += 1) {
-        const root = interfaces.Node.call_getRootNode(current, webidl.Opt(dictionaries.GetRootNodeOptions).passed(.{})) catch return null;
-        // A root that is no shadow root has no host: it is the answer.
-        current = interfaces.ShadowRoot.get_host(root) catch return root;
-    }
-    return null;
-}
 
 /// The Window `global`'s associated Document, or null for any other global.
 fn windowDocument(global: *runtime.Instance) ?*runtime.Instance {

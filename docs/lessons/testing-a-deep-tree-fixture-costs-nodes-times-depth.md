@@ -1,6 +1,7 @@
 # Testing: A deep tree fixture costs nodes x depth to build - size the test by what crashed
 
 **Date**: 2026-11-08
+**Status**: 2026-12-22: the extreme depth is a unit test now. A tree made by putting a copy of the chain under its own bottom, detached, costs its size and not nodes times depth ([the lesson](testing-build-a-deep-tree-by-doubling-its-own-copy.md)); the advice below holds for a tree built level by level.
 **Lesson**: Building a 100,000-deep tree by DOM insertion took over 4.5 minutes per test in the Debug unit tests, whatever the build order: each inserted node's insertion steps walk to the root, so a depth test must use the smallest depth that proves the point (one that crashed before the fix, on a pinned thread stack) and leave the extreme depth to a release-runner probe.
 
 **Why**: The insert steps walk the new node's ancestors (mutation.isConnectedThroughShadow, shadow_dom_algorithms.rootOf, isHostIncludingInclusiveAncestor, hasInterestedObservers), and the "for each inclusive descendant" insertion steps do it per descendant - so inserting a chunk of s nodes at depth D costs about s x D. Chunking a build (500-level chunks appended to the previous chunk's leaf) only moves the cost: the total stays nodes x depth / 2. A sample of the stuck tests showed nearly all non-idle time in isConnectedThroughShadow.

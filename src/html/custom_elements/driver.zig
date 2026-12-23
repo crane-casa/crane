@@ -125,10 +125,9 @@ const CurrentQueue = struct {
     }
 };
 
-/// A queued element's record holds it with a GCReachableRef in shadow mode
-/// (refcount step 5e): its wrapper rooted and one counted reference.
-fn acquireRoot(_: void, element: *runtime.Instance) !ce.ElementHold {
-    return ce.ElementHold.take(element);
+/// A queued element's record holds it by count (`ce.QueuedElement`).
+fn acquireRoot(_: void, element: *runtime.Instance) !ce.QueuedElement {
+    return ce.QueuedElement.take(element);
 }
 
 fn enqueue(state: *AgentState, element: *runtime.Instance, reaction: Reaction) !void {
@@ -204,19 +203,7 @@ pub fn enqueueCallback(element: *runtime.Instance, definition: *Definition, kind
         try enqueueCallback(element, definition, .disconnected, .none);
         return enqueueCallback(element, definition, .connected, .none);
     }
-    const traced_callback = switch (kind) {
-        .connected => definition.lifecycle_callbacks.connectedCallback,
-        .disconnected => definition.lifecycle_callbacks.disconnectedCallback,
-        .connected_move => definition.lifecycle_callbacks.connectedMoveCallback,
-        .adopted => definition.lifecycle_callbacks.adoptedCallback,
-        .attribute_changed => definition.lifecycle_callbacks.attributeChangedCallback,
-        .form_associated => definition.lifecycle_callbacks.formAssociatedCallback,
-        .form_reset => definition.lifecycle_callbacks.formResetCallback,
-        .form_disabled => definition.lifecycle_callbacks.formDisabledCallback,
-        .form_state_restore => definition.lifecycle_callbacks.formStateRestoreCallback,
-    } orelse return;
-    if (traced_callback.hold.isEmpty()) return;
-    const callback = traced_callback.asFunction();
+    if (definition.lifecycleCallback(kind) == null) return;
     // Step 3: attributeChangedCallback observes local names, in every namespace.
     if (kind == .attribute_changed) {
         const attribute = args.attribute_changed;
@@ -230,77 +217,83 @@ pub fn enqueueCallback(element: *runtime.Instance, definition: *Definition, kind
         if (!observed) return;
     }
     const state = stateForRealm(element.ctx) orelse return;
-    var reaction = try Reaction.initCallback(state.allocator, element.ctx, callback, kind, args);
+    var reaction = try Reaction.initCallback(state.allocator, element.ctx, definition, kind, args);
     errdefer reaction.deinit();
     try enqueue(state, element, reaction);
 }
 
 pub fn enqueueUpgrade(element: *runtime.Instance, definition: *Definition) !void {
     const state = stateForRealm(element.ctx) orelse return;
-    var reaction = try Reaction.initUpgrade(state.allocator, definition);
+    var reaction = Reaction.initUpgrade(definition);
     errdefer reaction.deinit();
     try enqueue(state, element, reaction);
 }
 
 fn invokeReaction(_: void, element: *runtime.Instance, reaction: *Reaction) void {
-    switch (reaction.reaction_type) {
-        .upgrade => {
-            const realm = element.ctx;
-            const exception = @import("../upgrade.zig").upgradeElement(element, reaction.definition orelse return) catch return;
-            if (exception) |value| {
-                defer value.release();
-                if (realm.hasEngine()) reportThrown(realm, value.value);
-            }
+    const kind = reaction.callback orelse return invokeUpgrade(element, reaction.definition);
+    // Null: the registry the definition was in went with its functions.
+    var callback = reaction.callbackFunction() orelse return;
+    // What the engine's one call asks first: the function is most often of the element's own realm, and nobody looks at what
+    // a lifecycle callback returns.
+    callback.realm = element.ctx;
+    callback.return_unread = true;
+    var arguments: [4]runtime.JSValue = undefined;
+    const args = switch (kind) {
+        .connected, .disconnected, .connected_move, .form_reset => arguments[0..0],
+        .adopted => blk: {
+            const values = reaction.adoptedValues() orelse return;
+            arguments[0] = values[0];
+            arguments[1] = values[1];
+            break :blk arguments[0..2];
         },
-        .callback => {
-            const callback = reaction.callbackFunction() orelse return;
-            var arguments: [4]runtime.JSValue = undefined;
-            const args = switch (reaction.callback_args orelse .none) {
-                .none => arguments[0..0],
-                .adopted => blk: {
-                    const values = reaction.adoptedValues() orelse return;
-                    arguments[0] = values[0];
-                    arguments[1] = values[1];
-                    break :blk arguments[0..2];
-                },
-                .attribute_changed => |attribute| blk: {
-                    arguments = .{
-                        runtime.JSValue.fromStringRef(attribute.local_name),
-                        stringOrNull(attribute.old_value),
-                        stringOrNull(attribute.new_value),
-                        stringOrNull(attribute.namespace),
-                    };
-                    break :blk arguments[0..4];
-                },
-                .form_associated => blk: {
-                    arguments[0] = reaction.formValue();
-                    break :blk arguments[0..1];
-                },
-                .form_disabled => |disabled| blk: {
-                    arguments[0] = .{ .boolean = disabled };
-                    break :blk arguments[0..1];
-                },
-                .form_state_restore => |restore| blk: {
-                    arguments[0] = reaction.formValue();
-                    arguments[1] = runtime.JSValue.fromStringRef(@tagName(restore.mode));
-                    break :blk arguments[0..2];
-                },
+        .attribute_changed => blk: {
+            const attribute = reaction.attributeChange() orelse return;
+            arguments = .{
+                runtime.JSValue.fromStringRef(attribute.local_name),
+                stringOrNull(attribute.old_value),
+                stringOrNull(attribute.new_value),
+                stringOrNull(attribute.namespace),
             };
-            // Invoke reactions step 1.2.2: "Invoke callback with reaction's
-            // arguments and "report", and callback this value set to
-            // element" - a lifecycle callback is a Function, its arguments
-            // its `any...` (the generated invoker). WebIDL invocation reports
-            // a callback exception in its own realm and continues with the
-            // next reaction.
-            const allocator = element.ctx.allocator;
-            const returned = callbacks.call.Function.invoke(element.ctx, callback, .{ .value = .{ .instance = element } }, .{ .arguments = args }, .{
-                .report = .{ .report = reportException, .host = element.ctx },
-            }, allocator) catch return;
-            switch (returned) {
-                .normal => |held| held.release(allocator),
-                .throw => |thrown| thrown.release(),
-            }
+            break :blk arguments[0..4];
         },
+        .form_associated => blk: {
+            arguments[0] = reaction.formValue();
+            break :blk arguments[0..1];
+        },
+        .form_disabled => blk: {
+            arguments[0] = .{ .boolean = reaction.disabled };
+            break :blk arguments[0..1];
+        },
+        .form_state_restore => blk: {
+            arguments[0] = reaction.formValue();
+            arguments[1] = runtime.JSValue.fromStringRef(@tagName(reaction.restoreMode()));
+            break :blk arguments[0..2];
+        },
+    };
+    // Invoke reactions step 1.2.2: "Invoke callback with reaction's
+    // arguments and "report", and callback this value set to
+    // element" - a lifecycle callback is a Function, its arguments
+    // its `any...` (the generated invoker). WebIDL invocation reports
+    // a callback exception in its own realm and continues with the
+    // next reaction.
+    const allocator = element.ctx.allocator;
+    const returned = callbacks.call.Function.invoke(element.ctx, &callback, .{ .value = .{ .instance = element } }, .{ .arguments = args }, .{
+        .report = .{ .report = reportException, .host = element.ctx },
+    }, allocator) catch return;
+    switch (returned) {
+        .normal => |held| held.release(allocator),
+        .throw => |thrown| thrown.release(),
+    }
+}
+
+/// Invoke reactions step 1.2.1, an upgrade reaction: "Upgrade reaction's
+/// custom element definition's element", its exception reported.
+fn invokeUpgrade(element: *runtime.Instance, definition: *Definition) void {
+    const realm = element.ctx;
+    const exception = @import("../upgrade.zig").upgradeElement(element, definition) catch return;
+    if (exception) |value| {
+        defer value.release();
+        if (realm.hasEngine()) reportThrown(realm, value.value);
     }
 }
 

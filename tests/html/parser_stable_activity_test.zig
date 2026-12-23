@@ -65,7 +65,7 @@ fn selectionOrder() !void {
     try testing.expect(realm.getOptionalEventLoop() == null);
 
     // The next element takes the first's slot.
-    var taken = try freed_slot.next(scope, previous);
+    var taken = try freed_slot.nextNode(scope, previous, realm, audio);
     defer taken.release();
     const next = try audio(realm);
     defer dom.node_creation.destroyUninserted(next);

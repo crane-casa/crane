@@ -16,18 +16,26 @@
 //! the live-range pre-remove steps (lane rangeuaf: Codex row 73's
 //! sl2-cost-selection.html; 21,843 of 37,733 ranges left during one walk).
 //!
-//! So a walk never holds a slice. It reads one entry at a time through a
-//! cursor, and `remove` moves the cursor of every walk in progress past which
-//! the removed entry sat: Gecko's nsTObserverArray (xpcom/ds/nsTObserverArray.h,
-//! `nsAutoTObserverArray::RemoveElementAt` -> `AdjustIterators(aIndex, -1)`,
-//! a forward iterator's `mPosition` being the index of the next element),
-//! which Gecko keeps its mutation observers - nsRange among them - in for the
-//! same reason. Every entry still on the list is visited once, whatever left
-//! before or after the cursor, and none twice; an entry added during a walk
-//! is visited too (Gecko's ForwardIterator; nothing adds one during these
-//! walks). Blink's Document::DidMoveTreeToNewDocument copies its ranges_
-//! before a step that edits it; a copy here would hold entries a teardown
-//! frees.
+//! So a walk never holds a slice. It has the entry the next step is of, and
+//! `remove` moves every walk in progress past an entry that goes: Gecko's
+//! nsTObserverArray (xpcom/ds/nsTObserverArray.h,
+//! `nsAutoTObserverArray::RemoveElementAt` -> `AdjustIterators`), which Gecko
+//! keeps its mutation observers - nsRange among them - in for the same reason.
+//! Every entry still on the list is visited once, whatever left before or
+//! after the place, and none twice; an entry added during a walk is visited too
+//! (Gecko's ForwardIterator; nothing adds one during these walks). Blink's
+//! Document::DidMoveTreeToNewDocument copies its ranges_ before a step that
+//! edits it; a copy here would hold entries a teardown frees.
+//!
+//! An entry is on the list by a link in the object itself, so it comes and goes
+//! in a constant number of steps and neither needs memory. In an array it was
+//! searched for from the start and all behind it moved up: a page that made
+//! ranges in a loop paid for every one that waited to be collected, again for
+//! each one that went (lane bind621, GitHub #827). Blink keeps a document's
+//! ranges and its media query lists in hash sets of weak members
+//! (core/dom/document.h ranges_, core/css/media_query_matcher.h media_lists_);
+//! a Gecko range is an element of a linked list itself (dom/base/
+//! AbstractRange.h, mozilla::LinkedListElement), as here.
 //!
 //! A walk does not keep the entry it is on: a teardown during that entry's
 //! own step would free it under the step. That is the engine's to prevent
@@ -37,74 +45,85 @@ const std = @import("std");
 const invariant = @import("invariant");
 
 /// The list of `T`s (an object pointer) that its owner adds to, removes from
-/// and walks; `remove` may run during a walk - one in progress on this list,
-/// and any walk nested in it.
+/// and walks, in the order they were added; `remove` may run during a walk -
+/// one in progress on this list, and any walk nested in it. The list stays
+/// where it is while anything is on it.
 pub fn LiveList(comptime T: type) type {
     return struct {
         const Self = @This();
 
-        /// In the order they were added: a document's live ranges in the
-        /// order they joined it.
-        entries: std.ArrayListUnmanaged(T) = .empty,
+        first: ?*Link = null,
+        last: ?*Link = null,
+        length: usize = 0,
         /// The walks in progress on this list, innermost first. Each lives
         /// on its walker's stack, between `beginWalk` and `endWalk`.
         walks: ?*Walk = null,
 
         pub const empty: Self = .{};
 
-        /// One pass over the list. `next` is the index of the entry the next
-        /// call to `nextEntry` returns, as nsTObserverArray's mPosition.
+        /// An object's place on the list, in the object: it stays where it is
+        /// while it is on one. The list's to read and write.
+        pub const Link = struct {
+            entry: T = undefined,
+            /// The list it is on; null for none.
+            list: ?*Self = null,
+            previous: ?*Link = null,
+            next: ?*Link = null,
+        };
+
+        /// One pass over the list. `next` is what the next call to
+        /// `nextEntry` returns, as nsTObserverArray's mPosition.
         pub const Walk = struct {
             list: *Self,
-            next: usize,
+            next: ?*Link,
             outer: ?*Walk,
 
             /// The next entry still on the list, or null at its end.
             pub fn nextEntry(self: *Walk) ?T {
-                const items = self.list.entries.items;
-                if (self.next >= items.len) return null;
-                const entry = items[self.next];
-                self.next += 1;
-                return entry;
+                const link = self.next orelse return null;
+                self.next = link.next;
+                return link.entry;
             }
         };
 
-        /// Every walk has ended (the owner's teardown).
-        pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
-            invariant.assert(self.walks == null, @src());
-            self.entries.deinit(allocator);
-            self.* = .empty;
-        }
-
         pub fn isEmpty(self: *const Self) bool {
-            return self.entries.items.len == 0;
+            return self.first == null;
         }
 
         pub fn count(self: *const Self) usize {
-            return self.entries.items.len;
+            return self.length;
         }
 
-        /// Add `entry` at the end. A walk in progress visits it.
-        pub fn add(self: *Self, allocator: std.mem.Allocator, entry: T) std.mem.Allocator.Error!void {
-            try self.entries.append(allocator, entry);
-        }
-
-        /// Remove `entry`, if it is on the list - its owner's teardown, or a
-        /// live range moving to another document. Every walk in progress
-        /// still visits each entry it had not reached, once.
-        pub fn remove(self: *Self, entry: T) void {
-            const index = std.mem.indexOfScalar(T, self.entries.items, entry) orelse return;
-            _ = self.entries.orderedRemove(index);
-            // AdjustIterators(index, -1): an entry before a walk's next one
-            // has gone, so its next one moved down a slot.
+        /// Add `entry` at the end, by `link`, which is on no list that
+        /// lives. A walk in progress visits it.
+        pub fn add(self: *Self, link: *Link, entry: T) void {
+            link.* = .{ .entry = entry, .list = self, .previous = self.last };
+            if (self.last) |last| last.next = link else self.first = link;
+            self.last = link;
+            self.length += 1;
             var walk = self.walks;
             while (walk) |w| : (walk = w.outer) {
-                if (index < w.next) w.next -= 1;
+                if (w.next == null) w.next = link;
             }
         }
 
-        pub fn contains(self: *const Self, entry: T) bool {
-            return std.mem.indexOfScalar(T, self.entries.items, entry) != null;
+        /// Remove the entry of `link`, if it is on this list - its owner's
+        /// teardown, or a live range moving to another document. Every walk in
+        /// progress still visits each entry it had not reached, once.
+        pub fn remove(self: *Self, link: *Link) void {
+            if (link.list != self) return;
+            var walk = self.walks;
+            while (walk) |w| : (walk = w.outer) {
+                if (w.next == link) w.next = link.next;
+            }
+            if (link.previous) |previous| previous.next = link.next else self.first = link.next;
+            if (link.next) |next| next.previous = link.previous else self.last = link.previous;
+            self.length -= 1;
+            link.* = .{};
+        }
+
+        pub fn contains(self: *const Self, link: *const Link) bool {
+            return link.list == self;
         }
 
         /// Start a walk; `walk` stays where it is until `endWalk(walk)`.
@@ -116,20 +135,20 @@ pub fn LiveList(comptime T: type) type {
         /// while (walk.nextEntry()) |entry| { ... }
         /// ```
         pub fn beginWalk(self: *Self, walk: *Walk) void {
-            walk.* = .{ .list = self, .next = 0, .outer = self.walks };
+            walk.* = .{ .list = self, .next = self.first, .outer = self.walks };
             self.walks = walk;
         }
 
         /// A walk for a pass that only reads the entries until a step of its own can change the list, if one ever
         /// does: `joinWalk` before that step, and then `endWalk`. Until then nothing may leave the list.
         pub fn unlistedWalk(self: *Self) Walk {
-            return .{ .list = self, .next = 0, .outer = null };
+            return .{ .list = self, .next = self.first, .outer = null };
         }
 
         /// Make `walk`, begun by `unlistedWalk`, a walk in progress from the place it is at. It stays where it is until
         /// `endWalk(walk)`.
         pub fn joinWalk(self: *Self, walk: *Walk) void {
-            invariant.assert(walk.list == self and walk.next <= self.entries.items.len, @src());
+            invariant.assert(walk.list == self and (walk.next == null or walk.next.?.list == self), @src());
             walk.outer = self.walks;
             self.walks = walk;
         }
@@ -149,28 +168,52 @@ pub fn LiveList(comptime T: type) type {
 const testing = std.testing;
 const List = LiveList(*const u8);
 
-/// Ten distinct entries.
-const pool = [10]u8{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 };
+/// Ten distinct entries, each with its link, and a list of the first of them.
+const Entries = struct {
+    numbers: [10]u8 = .{ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 },
+    links: [10]List.Link = @splat(.{}),
+    list: List = .empty,
 
-fn filled(n: usize) !List {
-    var list: List = .empty;
-    for (pool[0..n]) |*e| try list.add(testing.allocator, e);
-    return list;
-}
+    fn fill(self: *Entries, n: usize) void {
+        for (0..n) |i| self.add(i);
+    }
 
-fn at(i: usize) *const u8 {
-    return &pool[i];
-}
+    fn add(self: *Entries, i: usize) void {
+        self.list.add(&self.links[i], &self.numbers[i]);
+    }
+
+    fn remove(self: *Entries, i: usize) void {
+        self.list.remove(&self.links[i]);
+    }
+
+    /// The entries the list has, by its links in both directions.
+    fn expect(self: *Entries, expected: []const u8) !void {
+        var forward: std.ArrayListUnmanaged(u8) = .empty;
+        defer forward.deinit(testing.allocator);
+        var link = self.list.first;
+        while (link) |l| : (link = l.next) try forward.append(testing.allocator, l.entry.*);
+        try testing.expectEqualSlices(u8, expected, forward.items);
+        link = self.list.last;
+        var i = expected.len;
+        while (link) |l| : (link = l.previous) {
+            i -= 1;
+            try testing.expectEqual(expected[i], l.entry.*);
+        }
+        try testing.expectEqual(@as(usize, 0), i);
+        try testing.expectEqual(expected.len, self.list.count());
+        for (&self.links, 0..) |*l, n| try testing.expectEqual(std.mem.indexOfScalar(u8, expected, @intCast(n)) != null, self.list.contains(l));
+    }
+};
 
 /// Walk the list; at each entry visited, `step` may remove entries. Returns
 /// the entries visited, in order.
-fn walkRemoving(list: *List, visited: *std.ArrayListUnmanaged(u8), comptime step: fn (list: *List, current: *const u8) void) !void {
+fn walkRemoving(entries: *Entries, visited: *std.ArrayListUnmanaged(u8), comptime step: fn (entries: *Entries, current: usize) void) !void {
     var walk: List.Walk = undefined;
-    list.beginWalk(&walk);
-    defer list.endWalk(&walk);
+    entries.list.beginWalk(&walk);
+    defer entries.list.endWalk(&walk);
     while (walk.nextEntry()) |current| {
         try visited.append(testing.allocator, current.*);
-        step(list, current);
+        step(entries, current.*);
     }
 }
 
@@ -179,168 +222,186 @@ fn expectVisited(visited: []const u8, expected: []const u8) !void {
 }
 
 test "a walk with no removal visits every entry once, in order" {
-    var list = try filled(5);
-    defer list.deinit(testing.allocator);
+    var entries: Entries = .{};
+    entries.fill(5);
     var visited: std.ArrayListUnmanaged(u8) = .empty;
     defer visited.deinit(testing.allocator);
-    try walkRemoving(&list, &visited, struct {
-        fn step(_: *List, _: *const u8) void {}
+    try walkRemoving(&entries, &visited, struct {
+        fn step(_: *Entries, _: usize) void {}
     }.step);
     try expectVisited(visited.items, &.{ 0, 1, 2, 3, 4 });
 }
 
 test "a walk that joins at an entry visits each one that is left once, whatever goes from then on" {
-    var list = try filled(6);
-    defer list.deinit(testing.allocator);
+    var entries: Entries = .{};
+    entries.fill(6);
     var visited: std.ArrayListUnmanaged(u8) = .empty;
     defer visited.deinit(testing.allocator);
-    var walk = list.unlistedWalk();
+    var walk = entries.list.unlistedWalk();
     while (walk.nextEntry()) |current| {
         try visited.append(testing.allocator, current.*);
         // Two entries read, and the third one's step takes one behind the walk, itself and one ahead.
         if (current.* != 2) continue;
-        list.joinWalk(&walk);
-        list.remove(at(0));
-        list.remove(current);
-        list.remove(at(4));
+        entries.list.joinWalk(&walk);
+        entries.remove(0);
+        entries.remove(current.*);
+        entries.remove(4);
     }
-    list.endWalk(&walk);
+    entries.list.endWalk(&walk);
     try expectVisited(visited.items, &.{ 0, 1, 2, 3, 5 });
     // A pass that never joins leaves the list as it was.
-    var quiet = list.unlistedWalk();
+    var quiet = entries.list.unlistedWalk();
     var count: usize = 0;
     while (quiet.nextEntry()) |_| count += 1;
     try testing.expectEqual(@as(usize, 3), count);
-    try testing.expect(list.walks == null);
+    try testing.expect(entries.list.walks == null);
+    try entries.expect(&.{ 1, 3, 5 });
 }
 
 test "removing the current entry visits the one after it next" {
-    var list = try filled(5);
-    defer list.deinit(testing.allocator);
+    var entries: Entries = .{};
+    entries.fill(5);
     var visited: std.ArrayListUnmanaged(u8) = .empty;
     defer visited.deinit(testing.allocator);
-    try walkRemoving(&list, &visited, struct {
-        fn step(l: *List, current: *const u8) void {
-            if (current.* == 2) l.remove(current);
+    try walkRemoving(&entries, &visited, struct {
+        fn step(e: *Entries, current: usize) void {
+            if (current == 2) e.remove(current);
         }
     }.step);
     try expectVisited(visited.items, &.{ 0, 1, 2, 3, 4 });
-    try testing.expectEqual(@as(usize, 4), list.count());
-    try testing.expect(!list.contains(at(2)));
+    try entries.expect(&.{ 0, 1, 3, 4 });
 }
 
 test "removing entries before the cursor skips nothing and repeats nothing" {
-    var list = try filled(8);
-    defer list.deinit(testing.allocator);
+    var entries: Entries = .{};
+    entries.fill(8);
     var visited: std.ArrayListUnmanaged(u8) = .empty;
     defer visited.deinit(testing.allocator);
     // At 5: the previous entry (adjacent) and the first two go - the shape
     // of a collection's teardowns, which free ranges already walked.
-    try walkRemoving(&list, &visited, struct {
-        fn step(l: *List, current: *const u8) void {
-            if (current.* != 5) return;
-            l.remove(at(4));
-            l.remove(at(0));
-            l.remove(at(1));
+    try walkRemoving(&entries, &visited, struct {
+        fn step(e: *Entries, current: usize) void {
+            if (current != 5) return;
+            e.remove(4);
+            e.remove(0);
+            e.remove(1);
         }
     }.step);
     try expectVisited(visited.items, &.{ 0, 1, 2, 3, 4, 5, 6, 7 });
-    try testing.expectEqual(@as(usize, 5), list.count());
+    try entries.expect(&.{ 2, 3, 5, 6, 7 });
 }
 
 test "removing entries after the cursor: the walk never reaches them" {
-    var list = try filled(8);
-    defer list.deinit(testing.allocator);
+    var entries: Entries = .{};
+    entries.fill(8);
     var visited: std.ArrayListUnmanaged(u8) = .empty;
     defer visited.deinit(testing.allocator);
     // At 2: the next entry (adjacent) and the last go.
-    try walkRemoving(&list, &visited, struct {
-        fn step(l: *List, current: *const u8) void {
-            if (current.* != 2) return;
-            l.remove(at(3));
-            l.remove(at(7));
+    try walkRemoving(&entries, &visited, struct {
+        fn step(e: *Entries, current: usize) void {
+            if (current != 2) return;
+            e.remove(3);
+            e.remove(7);
         }
     }.step);
     try expectVisited(visited.items, &.{ 0, 1, 2, 4, 5, 6 });
 }
 
 test "removing entries on both sides of the cursor and the current one" {
-    var list = try filled(10);
-    defer list.deinit(testing.allocator);
+    var entries: Entries = .{};
+    entries.fill(10);
     var visited: std.ArrayListUnmanaged(u8) = .empty;
     defer visited.deinit(testing.allocator);
     // At 4: entries already visited (0, 1, 3), the current one, the next one
     // (adjacent) and a later one (8) go, in no particular order. Each entry
     // still on the list is visited exactly once.
-    try walkRemoving(&list, &visited, struct {
-        fn step(l: *List, current: *const u8) void {
-            if (current.* != 4) return;
-            for ([_]usize{ 0, 3, 4, 5, 8, 1 }) |i| l.remove(at(i));
+    try walkRemoving(&entries, &visited, struct {
+        fn step(e: *Entries, current: usize) void {
+            if (current != 4) return;
+            for ([_]usize{ 0, 3, 4, 5, 8, 1 }) |i| e.remove(i);
         }
     }.step);
     try expectVisited(visited.items, &.{ 0, 1, 2, 3, 4, 6, 7, 9 });
-    try testing.expectEqual(@as(usize, 4), list.count());
+    try entries.expect(&.{ 2, 6, 7, 9 });
 }
 
 test "removing every entry ends the walk" {
-    var list = try filled(6);
-    defer list.deinit(testing.allocator);
+    var entries: Entries = .{};
+    entries.fill(6);
     var visited: std.ArrayListUnmanaged(u8) = .empty;
     defer visited.deinit(testing.allocator);
-    try walkRemoving(&list, &visited, struct {
-        fn step(l: *List, current: *const u8) void {
-            if (current.* != 1) return;
-            for (pool[0..6]) |*e| l.remove(e);
+    try walkRemoving(&entries, &visited, struct {
+        fn step(e: *Entries, current: usize) void {
+            if (current != 1) return;
+            for (0..6) |i| e.remove(i);
         }
     }.step);
     try expectVisited(visited.items, &.{ 0, 1 });
-    try testing.expect(list.isEmpty());
+    try testing.expect(entries.list.isEmpty());
+    try entries.expect(&.{});
 }
 
 test "an entry added during a walk is visited; removing one not on the list changes nothing" {
-    var list = try filled(3);
-    defer list.deinit(testing.allocator);
+    var entries: Entries = .{};
+    entries.fill(3);
     var visited: std.ArrayListUnmanaged(u8) = .empty;
     defer visited.deinit(testing.allocator);
-    try walkRemoving(&list, &visited, struct {
-        fn step(l: *List, current: *const u8) void {
-            if (current.* != 1) return;
-            l.remove(at(9));
-            l.add(testing.allocator, at(9)) catch unreachable;
+    try walkRemoving(&entries, &visited, struct {
+        fn step(e: *Entries, current: usize) void {
+            if (current != 1) return;
+            e.remove(9);
+            e.add(9);
         }
     }.step);
     try expectVisited(visited.items, &.{ 0, 1, 2, 9 });
+    try entries.expect(&.{ 0, 1, 2, 9 });
 }
 
 test "a nested walk and the walk around it both stay whole when entries go" {
-    var list = try filled(6);
-    defer list.deinit(testing.allocator);
+    var entries: Entries = .{};
+    entries.fill(6);
     var outer_seen: std.ArrayListUnmanaged(u8) = .empty;
     defer outer_seen.deinit(testing.allocator);
     var inner_seen: std.ArrayListUnmanaged(u8) = .empty;
     defer inner_seen.deinit(testing.allocator);
 
     var outer: List.Walk = undefined;
-    list.beginWalk(&outer);
-    defer list.endWalk(&outer);
+    entries.list.beginWalk(&outer);
+    defer entries.list.endWalk(&outer);
     while (outer.nextEntry()) |current| {
         try outer_seen.append(testing.allocator, current.*);
         if (current.* != 2) continue;
         // A step of entry 2 walks the list again; at 4 of that inner walk,
         // 1, 2 (the outer walk's current) and 5 go.
         var inner: List.Walk = undefined;
-        list.beginWalk(&inner);
-        defer list.endWalk(&inner);
+        entries.list.beginWalk(&inner);
+        defer entries.list.endWalk(&inner);
         while (inner.nextEntry()) |e| {
             try inner_seen.append(testing.allocator, e.*);
             if (e.* == 4) {
-                list.remove(at(1));
-                list.remove(at(2));
-                list.remove(at(5));
+                entries.remove(1);
+                entries.remove(2);
+                entries.remove(5);
             }
         }
     }
     try expectVisited(inner_seen.items, &.{ 0, 1, 2, 3, 4 });
     try expectVisited(outer_seen.items, &.{ 0, 1, 2, 3, 4 });
-    try testing.expectEqual(@as(usize, 3), list.count());
+    try entries.expect(&.{ 0, 3, 4 });
+}
+
+test "an entry that left can come back, at the end, and a link of a list that is gone can join another" {
+    var entries: Entries = .{};
+    entries.fill(4);
+    entries.remove(1);
+    entries.add(1);
+    try entries.expect(&.{ 0, 2, 3, 1 });
+    // A document that ends first says nothing to what is on its list.
+    entries.list = .empty;
+    var next: List = .empty;
+    next.add(&entries.links[2], &entries.numbers[2]);
+    try testing.expect(next.contains(&entries.links[2]) and !entries.list.contains(&entries.links[2]));
+    try testing.expectEqual(@as(usize, 1), next.count());
+    next.remove(&entries.links[2]);
+    try testing.expect(next.isEmpty());
 }

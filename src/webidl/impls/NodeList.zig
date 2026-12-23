@@ -236,13 +236,12 @@ fn namedFormImageAt(internal: *InternalState, wanted: ?u32, count: *u32) ?*runti
     if (runtime.SlabAllocator.generationOf(form) != internal.root_generation or runtime.instance_lifecycle.isCleanedUp(form)) return null;
     const name = (internal.named.block orelse return null).name;
     const forms = @import("html").form_associated;
-    const root = forms.rootOf(form);
-    var node: ?*runtime.Instance = root;
     // HTML form named getter step 2: image candidates in tree order. Query
     // association on every read, as names and owners can change independently.
-    while (node) |element| : (node = forms.nextInTree(element, root, false)) {
+    var held = forms.heldBy(form);
+    while (held.next()) |element| {
         if (element.stateAs(interfaces.HTMLImageElement.State) == null) continue;
-        if (forms.formOwner(element) != form or !forms.hasControlName(element, name)) continue;
+        if (!forms.hasControlName(element, name)) continue;
         if (wanted) |target| if (count.* == target) return element;
         count.* += 1;
     }

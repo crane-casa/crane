@@ -481,9 +481,9 @@ test "M3 (D3): AgentCache keeps 8 KiB of a class, 8 to 64 blocks, and refill nev
 test "M8-4a: general blocks take span-divisor-clean halves_span classes (19: 5120 B span/3, no 12288 B)" {
     try testing.expectEqual(@as(usize, 19), heap.GeneralClasses.count);
     // 4800 B (e.g. querySelectorAll 200-node static NodeList) lands in 5120 B
-    // (3 slots per 16 KiB span instead of 2 in 6144 B).
+    // (3 slots per 16 KiB of a span instead of 2 in 6144 B).
     try testing.expectEqual(@as(usize, 5120), heap.GeneralClasses.bytes(heap.GeneralClasses.of(4800)));
-    try testing.expectEqual(@as(usize, 3), heap.span_bytes / heap.GeneralClasses.bytes(heap.GeneralClasses.of(4800)));
+    try testing.expectEqual(3 * heap.span_bytes / (16 * 1024), heap.span_bytes / heap.GeneralClasses.bytes(heap.GeneralClasses.of(4800)));
     // 12288 B is dropped (1 slot/span == 16384 B).
     try testing.expectEqual(@as(usize, 16384), heap.GeneralClasses.bytes(heap.GeneralClasses.of(12288)));
     var scope = BrowserScope.init(testing.allocator);
@@ -763,9 +763,11 @@ test "M8-2b: decommitBitmapPages preserves active State spans whose bucket index
     // stay committed while live (on Linux MADV_DONTNEED immediately zeroes a
     // decommitted bitmap page, turning live slots into `.free` -> double_free).
     const colliding_bytes = (heap.GeneralClasses.count + 1) * 16;
+    // A node's block has its Instance before the State.
+    const node_state = colliding_bytes - heap.node_head_bytes;
     engine.setNow(1_000);
     const obj_blk = try engine.alloc(.objects, colliding_bytes, 8, null, @returnAddress());
-    const node_blk = try engine.alloc(.{ .node = .element }, colliding_bytes, 8, null, @returnAddress());
+    const node_blk = try engine.alloc(.{ .node = .element }, node_state, 8, null, @returnAddress());
 
     _ = engine.decommitAged(5_000, heap.decommit_age_ms, std.math.maxInt(usize));
     const st = engine.stats();
@@ -775,7 +777,7 @@ test "M8-2b: decommitBitmapPages preserves active State spans whose bucket index
     engine.checks = .report;
     engine.free(obj_blk, colliding_bytes, 8);
     try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
-    engine.free(node_blk, colliding_bytes, 8);
+    engine.free(node_blk, node_state, 8);
     try testing.expectEqual(@as(?heap.Violation, null), engine.takeViolation());
     engine.checks = .panic;
 }

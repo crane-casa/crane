@@ -57,6 +57,7 @@ pub const IDBKeyType = key.IDBKeyType;
 pub const RecordSnapshot = @import("record_snapshot.zig").RecordSnapshot;
 pub const Retrieved = @import("retrieved.zig").Retrieved;
 pub const compareKeys = key.compare;
+pub const max_key_nesting = key.max_nesting;
 
 pub const key_range = @import("key_range.zig");
 pub const IDBKeyRange = key_range.IDBKeyRange;

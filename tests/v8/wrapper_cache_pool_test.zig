@@ -24,15 +24,10 @@ const Fixture = struct {
     }
 };
 
-/// Stand-ins for instances: a slab slot's worth of zeroed memory each. Only the slot's stamp word is read
-/// (runtime.SlabAllocator.generationOf), and nothing of an instance is called.
-const Slot = struct {
-    words: [(runtime.SlabAllocator.slot_bytes + 7) / 8]u64,
-};
-
-fn instanceOf(slot: *Slot) *runtime.Instance {
-    return @ptrCast(slot);
-}
+/// Stand-ins for instances: slots of the standalone Browser's heap, which is who knows a slot's stamp
+/// (runtime.SlabAllocator.generationOf). Only the stamp is read, and nothing of an instance is called.
+const stand_in: runtime.VTable = .{ .name = "StandIn", .deinit = null, .methods_ptr = &no_methods };
+const no_methods: u8 = 0;
 
 test "a wrapper cache with no record begins and ends" {
     test_process.start();
@@ -56,15 +51,20 @@ test "the pool issues 32-byte records that find their cache, takes them back, an
 
     // Two chunks' worth and one more: three chunks.
     const count = 2 * per_chunk + 1;
-    var slots: [count]Slot = undefined;
-    for (&slots) |*slot| slot.* = .{ .words = @splat(0) };
+    const slab = &runtime.BrowserScope.standalone().?.slab;
+    var slots: [count]*runtime.Instance = undefined;
+    for (&slots, 0..) |*slot, i| {
+        errdefer for (slots[0..i]) |made| slab.free(made);
+        slot.* = try slab.alloc(&stand_in);
+    }
+    defer for (slots) |slot| slab.free(slot);
     var cells: [count]*v8.wrapper_cache_mod.Cell = undefined;
-    for (&slots, &cells) |*slot, *cell| {
-        cell.* = try cache.allocRecordForTest(instanceOf(slot), 7);
+    for (slots, &cells) |slot, *cell| {
+        cell.* = try cache.allocRecordForTest(slot, 7);
         try testing.expect(cache.ownsRecordForTest(cell.*));
         try testing.expect(cell.*.bits.in_use and cell.*.bits.boxed);
         try testing.expectEqual(@as(u32, 7), cell.*.fresh);
-        try testing.expect(cell.*.instance == instanceOf(slot));
+        try testing.expect(cell.*.instance == slot);
     }
     try testing.expectEqual(@as(usize, 3), cache.chunk_count);
     // Every record is its own.
@@ -78,14 +78,14 @@ test "the pool issues 32-byte records that find their cache, takes them back, an
     try testing.expect(cache.poolIsOneOpenChunkForTest());
 
     // A freed record is issued again before the pool grows.
-    const again = try cache.allocRecordForTest(instanceOf(&slots[0]), 0);
+    const again = try cache.allocRecordForTest(slots[0], 0);
     try testing.expectEqual(cells[cells.len - 1], again);
     try testing.expectEqual(@as(u32, 0), again.fresh);
     try testing.expectEqual(@as(usize, 1), cache.chunk_count);
     cache.freeRecordForTest(again);
 
     // A walk that frees records gives no chunk back until it ends.
-    for (&slots, &cells) |*slot, *cell| cell.* = try cache.allocRecordForTest(instanceOf(slot), 0);
+    for (slots, &cells) |slot, *cell| cell.* = try cache.allocRecordForTest(slot, 0);
     try testing.expectEqual(@as(usize, 3), cache.chunk_count);
     cache.beginPoolWalkForTest();
     for (cells) |cell| cache.freeRecordForTest(cell);

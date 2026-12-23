@@ -53,10 +53,12 @@
 //!   belong to present fields - then one 8-byte `Slot` per present field, in
 //!   field order. Capacity is implicit too: 1, 3, 7, 15... slots, so the
 //!   block is 16, 32, 64, 128 bytes, each a whole 16-byte malloc quantum.
-//!   The first field costs 16 bytes; element.style (its object and the
-//!   generation that proves it at the element's teardown) 32.
+//!   The first field costs 16 bytes: element.style, whose object the engine
+//!   alone keeps, by one word (GitHub #764; an object with an instance took
+//!   two, 32 bytes, with the generation that proves it at the element's
+//!   teardown).
 //! - Field order is use (Z8; framework-pages.md note 3): classList at bit 0
-//!   and style at bit 1 need no popcount (LLVM folds bit 0 to nothing and
+//!   and element.style's object at bit 1 need no popcount (LLVM folds bit 0 to nothing and
 //!   bit 1 to an AND). classList's [SameObject] cache and the other
 //!   family-wide ones left the generated State for this block in N1 (lane
 //!   cg1): the generated getters reach them through dom.same_object_cache.
@@ -115,10 +117,19 @@ pub const Field = enum(u6) {
     /// lane cg1, N1). The grid reads it 58,137 times in 20 screens: bit 0,
     /// no popcount.
     class_list = 0,
-    /// An HTML element's element.style CSSStyleProperties ([SameObject];
-    /// Blink's kCssomWrapper), with its generation below: made by the
+    /// ElementCSSInlineStyle's `style` as the page's script has it: the hold
+    /// (engine.TracedHold) of an object the engine alone keeps, with no
+    /// instance (webidl/codegen/held_results.zig "Kept objects", GitHub #764;
+    /// Blink's kCssomWrapper). Written by the engine at the attribute's first
+    /// read, traced from the node (dom.wrapper_tracing.keepsObject), ended with
+    /// the element (`releaseKeptObjects`). Empty once the collector took the object,
+    /// and its place the next one's.
+    style_object = 1,
+    /// An HTML element's element.style CSSStyleProperties with an instance
+    /// ([SameObject]), with its generation below: an isolated world's, and
+    /// every reader's in an engine that keeps no `style_object`. Made by the
     /// ElementCSSInlineStyle mixin's impl, released by HTMLElement's teardown.
-    style = 1,
+    style,
     /// The slab generation `class_list` had when the element kept it. Each
     /// child a wrapper owns has one (`Kept`).
     class_list_generation,
@@ -258,6 +269,7 @@ pub const NodeName = struct {
 /// What each field's slot holds.
 pub fn Value(comptime field: Field) type {
     return switch (field) {
+        .style_object => *anyopaque,
         .class_list, .style, .named_node_map, .shadow_root, .element_internals => *runtime.Instance,
         .dataset, .children, .part, .attribute_style_map, .inline_style, .svg_class_name, .child_nodes => *runtime.Instance,
         .class_list_generation, .style_generation, .named_node_map_generation, .shadow_root_generation => u64,
@@ -871,6 +883,12 @@ fn releaseField(ctx: Context, holder: *Holder, comptime field: Field) void {
             if (value.allocated) ctx.allocator.free(value.name);
             destroyOwn(ctx, field, value);
         },
+        .style_object => {
+            // Element's teardown ended the hold first (`releaseKeptObjects`):
+            // what an engine keeps is not this step's to release. One still
+            // here is that step skipped: a bug in every build's tests.
+            if (builtin.mode == .debug) @panic("an element's rare block is freed with the hold of its style object still in it (dom.node_rare_data.releaseKeptObjects must run first)");
+        },
         .event_listeners => {
             // The node's teardown had EventTarget release the list first
             // (dom.event_handlers.releaseNodeListeners): what a listener
@@ -886,9 +904,20 @@ fn releaseField(ctx: Context, holder: *Holder, comptime field: Field) void {
     clear(holder, field);
 }
 
+/// The element is going, at either of its exits: the holds of the objects the
+/// engine keeps for it alone end (`style_object`; engine.TracedHold, which an
+/// owner that outlives its agent ends all the same). Before
+/// `releaseElementFields`. A step of its own, because it is the one that needs
+/// an engine to link with.
+pub fn releaseKeptObjects(holder: *Holder) void {
+    const hold = get(holder.*, .style_object) orelse return;
+    clear(holder, .style_object);
+    (engine.TracedHold{ .handle = hold }).release();
+}
+
 /// An element's teardown part (Element's `end`, at both of its exits), once
 /// each owner let go of what its fields refer to (the Attr nodes, the
-/// NamedNodeMap, the shadow root, the style object, the internals, the
+/// NamedNodeMap, the shadow root, the style objects, the internals, the
 /// definition, the registry's edge): free what the element's fields still
 /// own - their own blocks (the Attr node list's storage, the slottable
 /// state, the registry association, the element references) and the is

@@ -182,6 +182,16 @@ pub inline fn leaveToScript(frame: Frame) void {
     if (frame.queue) |q| q.leaveAlgorithmToScript();
 }
 
+/// Whether a binding call that returned to script now would run anything
+/// there (`leaveToScript`), for a call that is no bracket of its own: what is
+/// owed is one byte, and mostly nothing. True for an isolate with no queue,
+/// whose calls are not counted.
+pub inline fn owesAtReturn(isolate: *v8.Isolate) bool {
+    const storage = isolate_templates.getTemplateStorage(isolate) orelse return true;
+    const queue = storage.deferred_teardown orelse return true;
+    return queue.owesHere();
+}
+
 /// A callback returns into its native caller: nothing runs, and the
 /// invocation below is the innermost again.
 pub inline fn leaveCallback(callback: Callback) void {

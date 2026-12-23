@@ -30,6 +30,7 @@ const NodeFilter = struct {
 const node_filter = @import("node_filter");
 const dom_module = @import("dom");
 const NodeMemberHold = dom_module.node_holds.NodeMemberHold;
+const NodeBase = dom_module.NodeBase;
 const InternalStateAccessor = @import("webidl").utils.InternalStateAccessor;
 
 pub const State = TreeWalker.State;
@@ -255,327 +256,325 @@ pub fn set_currentNode(instance: *runtime.Instance, value: *runtime.Instance) an
 // Navigation methods
 // ============================================================================
 
+/// What filtering a node says of it: `NodeFilter`'s FILTER_ACCEPT, FILTER_REJECT or FILTER_SKIP, and any other number a
+/// filter returns.
+const Verdict = u16;
+
+/// DOM 6, "filter a node within a traverser", of a walker with no filter: the node's kind is one it shows, or not (steps 2
+/// to 4). Nothing of a page's runs, so nothing changes under the step that asks.
+const Shown = struct {
+    what_to_show: u32,
+
+    const Error = error{};
+
+    inline fn of(self: Shown, node: *NodeBase) Error!Verdict {
+        return if (self.what_to_show >> @intCast(node.node_type - 1) & 1 != 0) NodeFilter.FILTER_ACCEPT else NodeFilter.FILTER_SKIP;
+    }
+};
+
+/// The same, of a walker with a filter (`filterNode`), which runs script.
+const Asked = struct {
+    instance: *runtime.Instance,
+
+    const Error = ImplError;
+
+    fn of(self: Asked, node: *NodeBase) Error!Verdict {
+        return filterNode(self.instance, node.registeredInstance() orelse return error.InvalidStateError);
+    }
+};
+
+/// The nodes a step goes between: the tree's own.
+const Nodes = struct {
+    root: *NodeBase,
+    current: *NodeBase,
+
+    /// Null only once a realm's end freed one of them: a teardown net.
+    inline fn of(internal: *const InternalState) ?Nodes {
+        return .{ .root = internal.root_hold.treeNode() orelse return null, .current = internal.current_hold.treeNode() orelse return null };
+    }
+};
+
+const Step = enum { parentNode, firstChild, lastChild, previousSibling, nextSibling, previousNode, nextNode };
+
+/// The node a step goes to, or null for one that stays: the methods' algorithms (DOM 6.3), of a walker whose nodes
+/// `filter` judges.
+inline fn find(comptime step: Step, nodes: Nodes, filter: anytype) @TypeOf(filter).Error!?*NodeBase {
+    return switch (step) {
+        .parentNode => parentFrom(nodes, filter),
+        .firstChild => childFrom(.first, nodes, filter),
+        .lastChild => childFrom(.last, nodes, filter),
+        .previousSibling => siblingFrom(.previous, nodes, filter),
+        .nextSibling => siblingFrom(.next, nodes, filter),
+        .previousNode => previousFrom(nodes, filter),
+        .nextNode => nextFrom(nodes, filter),
+    };
+}
+
+/// A method: its step, and the walker's current node.
+fn call(comptime step: Step, instance: *runtime.Instance) anyerror!?*runtime.Instance {
+    const internal = getInternal(instance);
+    const nodes = Nodes.of(internal) orelse return null;
+    const found = if (internal.filter == null and !internal.active_flag)
+        try find(step, nodes, Shown{ .what_to_show = internal.what_to_show })
+    else
+        try find(step, nodes, Asked{ .instance = instance });
+    const node = (found orelse return null).registeredInstance() orelse return null;
+    setCurrent(instance, internal, node);
+    return node;
+}
+
+/// The same as a direct member (codegen direct_members.zig): of a walker with no filter, so no script runs, and one that lets
+/// go of a node something else holds, so none is freed. The one thing left once the walker has moved is a wrapper for a node
+/// that has none: with no memory for it the method, run again, takes another step before it throws.
+inline fn direct(comptime step: Step, state: *State) error{AskGeneric}!?*const NodeBase {
+    const internal: *InternalState = state.own._internal orelse return error.AskGeneric;
+    if (internal.filter != null or internal.active_flag) return error.AskGeneric;
+    const nodes = Nodes.of(internal) orelse return error.AskGeneric;
+    const node = (try find(step, nodes, Shown{ .what_to_show = internal.what_to_show })) orelse return null;
+    if (!internal.current_hold.moveTo(node)) return error.AskGeneric;
+    internal.current = node.registeredInstance();
+    return node;
+}
+
 /// DOM §6.3 - TreeWalker.parentNode()
 /// Move to parent node if it passes filter, return null otherwise
 pub fn call_parentNode(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    const internal = getInternal(instance);
+    return call(.parentNode, instance);
+}
 
-    // Step 1: Let node be this's current
-    var node = internal.current orelse return null;
-
-    // Step 2: While node is non-null and is not this's root
-    while (internal.root == null or node != internal.root.?) {
-        // Step 2.1: Set node to node's parent
-        const parent = getParentNode(node) orelse break;
-        node = parent;
-
-        // Step 2.2: If node is non-null and filtering node returns FILTER_ACCEPT
-        const result = try filterNode(instance, node);
-        if (result == NodeFilter.FILTER_ACCEPT) {
-            setCurrent(instance, internal, node);
-            return node;
-        }
-    }
-
-    // Step 3: Return null
-    return null;
+pub fn direct_parentNode(state: *State) error{AskGeneric}!?*const NodeBase {
+    return direct(.parentNode, state);
 }
 
 /// DOM §6.3 - TreeWalker.firstChild()
 /// Move to first child that passes filter
 pub fn call_firstChild(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return try traverseChildren(instance, .first);
+    return call(.firstChild, instance);
+}
+
+pub fn direct_firstChild(state: *State) error{AskGeneric}!?*const NodeBase {
+    return direct(.firstChild, state);
 }
 
 /// DOM §6.3 - TreeWalker.lastChild()
 /// Move to last child that passes filter
 pub fn call_lastChild(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return try traverseChildren(instance, .last);
+    return call(.lastChild, instance);
+}
+
+pub fn direct_lastChild(state: *State) error{AskGeneric}!?*const NodeBase {
+    return direct(.lastChild, state);
 }
 
 /// DOM §6.3 - TreeWalker.previousSibling()
 /// Move to previous sibling that passes filter
 pub fn call_previousSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return try traverseSiblings(instance, .previous);
+    return call(.previousSibling, instance);
+}
+
+pub fn direct_previousSibling(state: *State) error{AskGeneric}!?*const NodeBase {
+    return direct(.previousSibling, state);
 }
 
 /// DOM §6.3 - TreeWalker.nextSibling()
 /// Move to next sibling that passes filter
 pub fn call_nextSibling(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return try traverseSiblings(instance, .next);
+    return call(.nextSibling, instance);
+}
+
+pub fn direct_nextSibling(state: *State) error{AskGeneric}!?*const NodeBase {
+    return direct(.nextSibling, state);
 }
 
 /// DOM §6.3 - TreeWalker.previousNode()
 /// Move to previous node in tree order that passes filter
 pub fn call_previousNode(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    const internal = getInternal(instance);
+    return call(.previousNode, instance);
+}
 
-    // Step 1: Let node be this's current
-    var node = internal.current orelse return null;
-
-    // Step 2: While node is not this's root
-    while (internal.root == null or node != internal.root.?) {
-        // Step 2.1: Let sibling be node's previous sibling
-        var sibling = getPreviousSibling(node);
-
-        // Step 2.2: While sibling is non-null
-        while (sibling) |sib| {
-            // Step 2.2.1: Set node to sibling
-            node = sib;
-
-            // Step 2.2.2: Let result be the result of filtering node
-            var result = try filterNode(instance, node);
-
-            // Step 2.2.3: While result is not FILTER_REJECT and node has a child
-            while (result != NodeFilter.FILTER_REJECT and hasChildren(node)) {
-                // Step 2.2.3.1: Set node to node's last child
-                node = getLastChild(node) orelse break;
-
-                // Step 2.2.3.2: Set result to the result of filtering node
-                result = try filterNode(instance, node);
-            }
-
-            // Step 2.2.4: If result is FILTER_ACCEPT, set current and return
-            if (result == NodeFilter.FILTER_ACCEPT) {
-                setCurrent(instance, internal, node);
-                return node;
-            }
-
-            // Step 2.2.5: Set sibling to node's previous sibling
-            sibling = getPreviousSibling(node);
-        }
-
-        // Step 2.3: If node is root or node's parent is null, return null
-        if (internal.root != null and node == internal.root.?) {
-            return null;
-        }
-        if (getParentNode(node) == null) {
-            return null;
-        }
-
-        // Step 2.4: Set node to node's parent
-        node = getParentNode(node).?;
-
-        // Step 2.5: If filtering node returns FILTER_ACCEPT, set current and return
-        const result = try filterNode(instance, node);
-        if (result == NodeFilter.FILTER_ACCEPT) {
-            setCurrent(instance, internal, node);
-            return node;
-        }
-    }
-
-    // Step 3: Return null
-    return null;
+pub fn direct_previousNode(state: *State) error{AskGeneric}!?*const NodeBase {
+    return direct(.previousNode, state);
 }
 
 /// DOM §6.3 - TreeWalker.nextNode()
 /// Move to next node in tree order that passes filter
 pub fn call_nextNode(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    const internal = getInternal(instance);
+    return call(.nextNode, instance);
+}
 
-    // Step 1: Let node be this's current
-    var node = internal.current orelse return null;
-
-    // Step 2: Let result be FILTER_ACCEPT
-    var result: u16 = NodeFilter.FILTER_ACCEPT;
-
-    // Step 3: While true
-    while (true) {
-        // Step 3.1: While result is not FILTER_REJECT and node has a child
-        while (result != NodeFilter.FILTER_REJECT and hasChildren(node)) {
-            // Step 3.1.1: Set node to its first child
-            node = getFirstChild(node) orelse break;
-
-            // Step 3.1.2: Set result to the result of filtering node
-            result = try filterNode(instance, node);
-
-            // Step 3.1.3: If result is FILTER_ACCEPT, set current and return
-            if (result == NodeFilter.FILTER_ACCEPT) {
-                setCurrent(instance, internal, node);
-                return node;
-            }
-        }
-
-        // Step 3.2: Let sibling be null
-        var sibling: ?*runtime.Instance = null;
-
-        // Step 3.3: Let temporary be node
-        var temporary: ?*runtime.Instance = node;
-
-        // Step 3.4: While temporary is non-null
-        while (temporary) |temp| {
-            // Step 3.4.1: If temporary is root, return null
-            if (internal.root != null and temp == internal.root.?) {
-                return null;
-            }
-
-            // Step 3.4.2: Set sibling to temporary's next sibling
-            sibling = getNextSibling(temp);
-
-            // Step 3.4.3: If sibling is non-null, set node and break
-            if (sibling) |sib| {
-                node = sib;
-                break;
-            }
-
-            // Step 3.4.4: Set temporary to temporary's parent
-            temporary = getParentNode(temp);
-        }
-
-        // If we didn't find a sibling, return null
-        if (sibling == null) {
-            return null;
-        }
-
-        // Step 3.5: Set result to the result of filtering node
-        result = try filterNode(instance, node);
-
-        // Step 3.6: If result is FILTER_ACCEPT, set current and return
-        if (result == NodeFilter.FILTER_ACCEPT) {
-            setCurrent(instance, internal, node);
-            return node;
-        }
-    }
+pub fn direct_nextNode(state: *State) error{AskGeneric}!?*const NodeBase {
+    return direct(.nextNode, state);
 }
 
 // ============================================================================
 // Internal algorithms
 // ============================================================================
 
-/// DOM §6.3 - traverse children algorithm
-fn traverseChildren(instance: *runtime.Instance, child_type: ChildType) ImplError!?*runtime.Instance {
-    const internal = getInternal(instance);
+/// The parentNode() method steps.
+fn parentFrom(nodes: Nodes, filter: anytype) @TypeOf(filter).Error!?*NodeBase {
+    // 1. "Let node be this's current."
+    var node = nodes.current;
+    // 2. "While node is non-null and is not this's root:"
+    while (node != nodes.root) {
+        // 1. "Set node to node's parent."
+        node = node.parent_node orelse break;
+        // 2. "If node is non-null and filtering node within this returns FILTER_ACCEPT, then set this's current to node
+        // and return node."
+        if (try filter.of(node) == NodeFilter.FILTER_ACCEPT) return node;
+    }
+    // 3. "Return null."
+    return null;
+}
 
-    // Step 1: Let node be walker's current
-    var node = internal.current orelse return null;
+/// The previousNode() method steps.
+fn previousFrom(nodes: Nodes, filter: anytype) @TypeOf(filter).Error!?*NodeBase {
+    // 1. "Let node be this's current."
+    var node = nodes.current;
+    // 2. "While node is not this's root:"
+    while (node != nodes.root) {
+        // 1. "Let sibling be node's previous sibling."
+        var sibling = node.previousSibling();
+        // 2. "While sibling is non-null:"
+        while (sibling) |at| {
+            // 1. "Set node to sibling."
+            node = at;
+            // 2. "Let result be the result of filtering node within this."
+            var result = try filter.of(node);
+            // 3. "While result is not FILTER_REJECT and node has a child:"
+            while (result != NodeFilter.FILTER_REJECT) {
+                // 1. "Set node to node's last child." 2. "Set result to the result of filtering node within this."
+                node = node.lastChild() orelse break;
+                result = try filter.of(node);
+            }
+            // 4. "If result is FILTER_ACCEPT, then set this's current to node and return node."
+            if (result == NodeFilter.FILTER_ACCEPT) return node;
+            // 5. "Set sibling to node's previous sibling."
+            sibling = node.previousSibling();
+        }
+        // 3. "If node is this's root or node's parent is null, then return null."
+        if (node == nodes.root) return null;
+        // 4. "Set node to node's parent."
+        node = node.parent_node orelse return null;
+        // 5. "If the return value of filtering node within this is FILTER_ACCEPT, then set this's current to node and
+        // return node."
+        if (try filter.of(node) == NodeFilter.FILTER_ACCEPT) return node;
+    }
+    // 3. "Return null."
+    return null;
+}
 
-    // Step 2: Set node to node's first/last child
-    node = switch (child_type) {
-        .first => getFirstChild(node) orelse return null,
-        .last => getLastChild(node) orelse return null,
-    };
-
-    // Step 3: While node is non-null
+/// The nextNode() method steps.
+fn nextFrom(nodes: Nodes, filter: anytype) @TypeOf(filter).Error!?*NodeBase {
+    // 1. "Let node be this's current." 2. "Let result be FILTER_ACCEPT."
+    var node = nodes.current;
+    var result: Verdict = NodeFilter.FILTER_ACCEPT;
+    // 3. "While true:"
     while (true) {
-        // Step 3.1: Let result be the result of filtering node
-        const result = try filterNode(instance, node);
-
-        // Step 3.2: If result is FILTER_ACCEPT, set current and return
-        if (result == NodeFilter.FILTER_ACCEPT) {
-            setCurrent(instance, internal, node);
-            return node;
+        // 1. "While result is not FILTER_REJECT and node has a child:"
+        while (result != NodeFilter.FILTER_REJECT) {
+            // 1. "Set node to its first child." 2. "Set result to the result of filtering node within this."
+            node = node.firstChild() orelse break;
+            result = try filter.of(node);
+            // 3. "If result is FILTER_ACCEPT, then set this's current to node and return node."
+            if (result == NodeFilter.FILTER_ACCEPT) return node;
         }
-
-        // Step 3.3: If result is FILTER_SKIP
-        if (result == NodeFilter.FILTER_SKIP) {
-            // Step 3.3.1: Let child be node's first/last child
-            const child = switch (child_type) {
-                .first => getFirstChild(node),
-                .last => getLastChild(node),
-            };
-
-            // Step 3.3.2: If child is non-null, set node and continue
-            if (child) |c| {
-                node = c;
-                continue;
-            }
-        }
-
-        // Step 3.4: While node is non-null
-        while (true) {
-            // Step 3.4.1: Let sibling be node's next/previous sibling
-            const sibling = switch (child_type) {
-                .first => getNextSibling(node),
-                .last => getPreviousSibling(node),
-            };
-
-            // Step 3.4.2: If sibling is non-null, set node and break
-            if (sibling) |sib| {
-                node = sib;
-                break;
-            }
-
-            // Step 3.4.3: Let parent be node's parent
-            const parent = getParentNode(node) orelse return null;
-
-            // Step 3.4.4: If parent is null, root, or current, return null
-            if (internal.root != null and parent == internal.root.?) {
-                return null;
-            }
-            if (parent == internal.current) {
-                return null;
-            }
-
-            // Step 3.4.5: Set node to parent
-            node = parent;
-        }
+        // 2. "Let sibling be null." 3. "Let temporary be node." 4. "While temporary is non-null:"
+        var temporary = node;
+        node = while (true) {
+            // 1. "If temporary is this's root, then return null."
+            if (temporary == nodes.root) return null;
+            // 2. "Set sibling to temporary's next sibling." 3. "If sibling is non-null, then set node to sibling and break."
+            if (temporary.next_sibling) |sibling| break sibling;
+            // 4. "Set temporary to temporary's parent."
+            temporary = temporary.parent_node orelse return null;
+        };
+        // 5. "Set result to the result of filtering node within this."
+        result = try filter.of(node);
+        // 6. "If result is FILTER_ACCEPT, then set this's current to node and return node."
+        if (result == NodeFilter.FILTER_ACCEPT) return node;
     }
 }
 
-/// DOM §6.3 - traverse siblings algorithm
-fn traverseSiblings(instance: *runtime.Instance, sibling_type: SiblingType) ImplError!?*runtime.Instance {
-    const internal = getInternal(instance);
-
-    // Step 1: Let node be walker's current
-    var node = internal.current orelse return null;
-
-    // Step 2: If node is root, return null
-    if (internal.root != null and node == internal.root.?) {
-        return null;
-    }
-
-    // Step 3: While true
+/// "Traverse children" (DOM 6.3), given a walker and a type.
+fn childFrom(comptime child_type: ChildType, nodes: Nodes, filter: anytype) @TypeOf(filter).Error!?*NodeBase {
+    // 1. "Let node be walker's current." 2. "Set node to node's first child if type is first, and node's last child if type
+    // is last."
+    var node = childOf(child_type, nodes.current) orelse return null;
+    // 3. "While node is non-null:"
     while (true) {
-        // Step 3.1: Let sibling be node's next/previous sibling
-        var sibling = switch (sibling_type) {
-            .next => getNextSibling(node),
-            .previous => getPreviousSibling(node),
+        // 1. "Let result be the result of filtering node within walker."
+        const result = try filter.of(node);
+        // 2. "If result is FILTER_ACCEPT, then set walker's current to node and return node."
+        if (result == NodeFilter.FILTER_ACCEPT) return node;
+        // 3. "If result is FILTER_SKIP: let child be node's first child if type is first, and node's last child if type is
+        // last. If child is non-null, then set node to child and continue."
+        if (result == NodeFilter.FILTER_SKIP) if (childOf(child_type, node)) |child| {
+            node = child;
+            continue;
         };
-
-        // Step 3.2: While sibling is non-null
-        while (sibling) |sib| {
-            // Step 3.2.1: Set node to sibling
-            node = sib;
-
-            // Step 3.2.2: Let result be the result of filtering node
-            const result = try filterNode(instance, node);
-
-            // Step 3.2.3: If result is FILTER_ACCEPT, set current and return
-            if (result == NodeFilter.FILTER_ACCEPT) {
-                setCurrent(instance, internal, node);
-                return node;
-            }
-
-            // Step 3.2.4: Set sibling to node's first/last child
-            sibling = switch (sibling_type) {
-                .next => getFirstChild(node),
-                .previous => getLastChild(node),
+        // 4. "While node is non-null:"
+        node = while (true) {
+            // 1. "Let sibling be node's next sibling if type is first, and node's previous sibling if type is last." 2. "If
+            // sibling is non-null, then set node to sibling and break."
+            const sibling = switch (child_type) {
+                .first => node.next_sibling,
+                .last => node.previousSibling(),
             };
+            if (sibling) |found| break found;
+            // 3. "Let parent be node's parent." 4. "If parent is null, walker's root, or walker's current, then return null."
+            const parent = node.parent_node orelse return null;
+            if (parent == nodes.root or parent == nodes.current) return null;
+            // 5. "Set node to parent."
+            node = parent;
+        };
+    }
+    // 4. "Return null": step 3.4.4 has.
+}
 
-            // Step 3.2.5: If result is FILTER_REJECT or sibling is null
-            if (result == NodeFilter.FILTER_REJECT or sibling == null) {
-                // Set sibling to node's next/previous sibling
-                sibling = switch (sibling_type) {
-                    .next => getNextSibling(node),
-                    .previous => getPreviousSibling(node),
-                };
-            }
+inline fn childOf(comptime child_type: ChildType, node: *NodeBase) ?*NodeBase {
+    return switch (child_type) {
+        .first => node.firstChild(),
+        .last => node.lastChild(),
+    };
+}
+
+inline fn siblingOf(comptime sibling_type: SiblingType, node: *NodeBase) ?*NodeBase {
+    return switch (sibling_type) {
+        .next => node.next_sibling,
+        .previous => node.previousSibling(),
+    };
+}
+
+/// "Traverse siblings" (DOM 6.3), given a walker and a type.
+fn siblingFrom(comptime sibling_type: SiblingType, nodes: Nodes, filter: anytype) @TypeOf(filter).Error!?*NodeBase {
+    // 1. "Let node be walker's current." 2. "If node is root, then return null."
+    var node = nodes.current;
+    if (node == nodes.root) return null;
+    // 3. "While true:"
+    while (true) {
+        // 1. "Let sibling be node's next sibling if type is next, and node's previous sibling if type is previous."
+        var sibling = siblingOf(sibling_type, node);
+        // 2. "While sibling is non-null:"
+        while (sibling) |at| {
+            // 1. "Set node to sibling." 2. "Let result be the result of filtering node within walker."
+            node = at;
+            const result = try filter.of(node);
+            // 3. "If result is FILTER_ACCEPT, then set walker's current to node and return node."
+            if (result == NodeFilter.FILTER_ACCEPT) return node;
+            // 4. "Set sibling to node's first child if type is next, and node's last child if type is previous."
+            sibling = switch (sibling_type) {
+                .next => node.firstChild(),
+                .previous => node.lastChild(),
+            };
+            // 5. "If result is FILTER_REJECT or sibling is null, then set sibling to node's next sibling if type is next,
+            // and node's previous sibling if type is previous."
+            if (result == NodeFilter.FILTER_REJECT or sibling == null) sibling = siblingOf(sibling_type, node);
         }
-
-        // Step 3.3: Set node to node's parent
-        const parent = getParentNode(node);
-        node = parent orelse return null;
-
-        // Step 3.4: If node is null or root, return null
-        if (internal.root != null and node == internal.root.?) {
-            return null;
-        }
-
-        // Step 3.5: If filtering node returns FILTER_ACCEPT, return null
-        const result = try filterNode(instance, node);
-        if (result == NodeFilter.FILTER_ACCEPT) {
-            return null;
-        }
+        // 3. "Set node to node's parent." 4. "If node is null or walker's root, then return null."
+        node = node.parent_node orelse return null;
+        if (node == nodes.root) return null;
+        // 5. "If the return value of filtering node within walker is FILTER_ACCEPT, then return null."
+        if (try filter.of(node) == NodeFilter.FILTER_ACCEPT) return null;
     }
 }
 
@@ -590,8 +589,7 @@ fn filterNode(instance: *runtime.Instance, node: *runtime.Instance) ImplError!u1
     }
 
     // Step 2: Let n be node's nodeType attribute value − 1
-    const node_type = getNodeType(node);
-    const n: u8 = @intCast(node_type - 1);
+    const n: u8 = @intCast((interfaces.Node.get_nodeType(node) catch 1) - 1);
 
     // Step 3: If the nth bit (where 0 is the least significant bit) of
     // whatToShow is not set, return FILTER_SKIP
@@ -626,37 +624,4 @@ fn filterNode(instance: *runtime.Instance, node: *runtime.Instance) ImplError!u1
 
     // Step 8: Return result
     return result;
-}
-
-// ============================================================================
-// Tree traversal helpers (through Node's generated interface)
-// ============================================================================
-
-fn getParentNode(node: *runtime.Instance) ?*runtime.Instance {
-    return interfaces.Node.get_parentNode(node) catch null;
-}
-
-fn getFirstChild(node: *runtime.Instance) ?*runtime.Instance {
-    return interfaces.Node.get_firstChild(node) catch null;
-}
-
-fn getLastChild(node: *runtime.Instance) ?*runtime.Instance {
-    return interfaces.Node.get_lastChild(node) catch null;
-}
-
-fn getNextSibling(node: *runtime.Instance) ?*runtime.Instance {
-    return interfaces.Node.get_nextSibling(node) catch null;
-}
-
-fn getPreviousSibling(node: *runtime.Instance) ?*runtime.Instance {
-    return interfaces.Node.get_previousSibling(node) catch null;
-}
-
-fn hasChildren(node: *runtime.Instance) bool {
-    return interfaces.Node.call_hasChildNodes(node) catch false;
-}
-
-/// Get the node type from a node instance
-fn getNodeType(node: *runtime.Instance) u16 {
-    return interfaces.Node.get_nodeType(node) catch 1; // Default to ELEMENT_NODE
 }

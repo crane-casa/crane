@@ -100,6 +100,7 @@
 
 const std = @import("std");
 const builtin = @import("builtin");
+const work_counts = @import("../work_counts.zig");
 const Allocator = std.mem.Allocator;
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
@@ -115,6 +116,7 @@ const NameSet = attribute_names.NameSet;
 const ValueId = attribute_values.ValueId;
 const slot_helpers = @import("../slot_helpers.zig");
 const refcount = @import("../refcount.zig");
+const isContent = @import("../selector_matching.zig").isContent;
 const element_style = @import("element_style.zig");
 const hooks = @import("hooks.zig");
 const sheet_mod = @import("sheet.zig");
@@ -681,6 +683,8 @@ pub const Features = struct {
             .plain => relationFor(outer),
             .has => {
                 self.has_structural = true;
+                // The one of them that a text's data changes (`emptinessChanged`).
+                if (comptime std.mem.eql(u8, part, "empty")) self.structural.empty.in_has = true;
                 return;
             },
             .scope => .{ .document = true },
@@ -1954,8 +1958,11 @@ const engine_from_node: usize = @offsetOf(interfaces.Document.State, "_embedded"
 
 /// An attribute of a connected element of `document` changed, whose name can bring no style resource: the ones the document
 /// uses are looked for again at its next rendering turn (what resource_loading.attributeChanged does for such a name).
-pub inline fn usedResourcesStale(document: *const NodeBase) void {
-    if ((engineOfNode(document) orelse return).resourceState()) |state| state.invalidate();
+/// Whether the document ever had one.
+pub inline fn usedResourcesStale(document: *const NodeBase) bool {
+    const state = (engineOfNode(document) orelse return false).resourceState() orelse return false;
+    state.invalidate();
+    return true;
 }
 
 /// Whether the styles of the document whose own node is `document_base`, and whose engine is `engine`, take serials
@@ -2534,8 +2541,8 @@ fn subtreeIsDocumentWide(features: *const Features, root: *NodeBase) bool {
     return false;
 }
 
-/// What a text change under `parent` reaches besides :empty (which counts
-/// a text child whatever its data): the nearest element whose direction is
+/// What a text change under `parent` reaches besides :empty (which reads
+/// whether it has data: `emptinessChanged`): the nearest element whose direction is
 /// its text's (dir=auto, or a bdi with no dir attribute: HTML's auto
 /// directionality, which `:dir()` and the UA's `[dir]:dir(rtl)` rules read
 /// - an element with any other dir attribute stops the walk, its text
@@ -2554,6 +2561,7 @@ const TextReaders = union(enum) {
 };
 
 fn textReaders(parent: *NodeBase) TextReaders {
+    work_counts.add(.text_readers);
     const found = textReadersByName(parent);
     if (audits and !std.meta.eql(found, textReadersByText(parent))) invariant.fail(@src(), "who reads the text under an element is not what the names of its ancestors as text say");
     return found;
@@ -2674,19 +2682,11 @@ fn hasAutoDirectionSlot(host: *NodeBase) bool {
     return false;
 }
 
-fn isElementOrText(node: *NodeBase) bool {
-    return switch (node.node_type) {
-        NodeBase.ELEMENT_NODE, NodeBase.TEXT_NODE, NodeBase.CDATA_SECTION_NODE => true,
-        else => false,
-    };
-}
-
-/// Whether `parent` has an element, text or CDATA child other than
-/// `except` (selector_matching's :empty).
+/// Whether `parent` has a child other than `except` that counts for :empty.
 fn hasContentChild(parent: *NodeBase, except: ?*NodeBase) bool {
     var child = parent.firstChild();
     while (child) |c| : (child = c.next_sibling) {
-        if (c != except and isElementOrText(c)) return true;
+        if (c != except and isContent(c)) return true;
     }
     return false;
 }
@@ -3053,8 +3053,8 @@ fn childListInvalidation(features: *Features, document: *const NodeBase, parent:
         if (!markInserted(node)) return false;
     }
     // :empty: the parent's state flips when the node was its only element
-    // or text child (Blink's Element::CheckForEmptyStyleChange).
-    if (flags.empty and isElementOrText(node) and !hasContentChild(parent, if (inserted) node else null)) {
+    // or text with data (Blink's Element::CheckForEmptyStyleChange).
+    if (flags.empty and isContent(node) and !hasContentChild(parent, if (inserted) node else null)) {
         if (!invalidateStructural(parent, features.structural.empty)) return false;
     }
     // The sibling checks see elements only (an element was inserted or
@@ -3118,35 +3118,73 @@ fn childListInvalidation(features: *Features, document: *const NodeBase, parent:
 
 /// DOM "replace data" for `node`, just after its node document's tree
 /// version moved for the change (refcount.characterDataChanged): a text's
-/// data reaches no selector Crane matches but through the readers of
-/// `textReaders` (:empty counts a text child whatever its data, so data
-/// alone cannot flip it - WebKit's ChildChangeInvalidation::
-/// emptyStateMayChange returns false for TextChanged), and a comment's or
-/// processing instruction's none (an xml-stylesheet's moves the sheets by
-/// its own path). Blink's CharacterData::DidModifyData ->
+/// data reaches the selectors Crane matches through the readers of
+/// `textReaders` and through :empty, which reads whether there is any
+/// (`was_empty`: there was none before), and a comment's or processing
+/// instruction's none (an xml-stylesheet's moves the sheets by its own
+/// path). Blink's CharacterData::DidModifyData ->
 /// ContainerNode::ChildrenChanged(kTextChanged).
-pub fn characterDataChanged(node: *NodeBase) void {
-    const document = node.getNodeDocument() orelse return;
+pub fn characterDataChanged(node: *NodeBase, was_empty: bool) void {
+    textChanged(node, was_empty, node.getNodeDocument() orelse return, 1);
+}
+
+/// `characterDataChanged` in `document`, the node document's own node, for `moves` moves of its tree version. New data is
+/// one. Two are a Text that is the one child of its parent, in the place of a Text that was: `childListInvalidation` would
+/// look at the same elements for the one that went and for the one that came. It would find no more. :empty reads of either
+/// whether it has data, a :has() argument reads a text by nothing else (`hasArgumentsReach`), and it is no element that has
+/// a position, a style or a style of others to reach.
+pub fn textChanged(node: *NodeBase, was_empty: bool, document: *NodeBase, comptime moves: u2) void {
     const engine = readEngine(document) orelse return;
-    const parent = node.parent_node orelse return handled(engine);
+    const parent = node.parent_node orelse return engine.domChangesHandled(moves);
     // Out of the document; or a comment's or a processing instruction's
     // data, which no style reads (an xml-stylesheet's moves the sheets by
     // its own path); or a shadow root's text, assigned nowhere and read by
     // no auto direction above the root (a Document has no text child).
     if (!parent.is_connected or (node.node_type != NodeBase.TEXT_NODE and node.node_type != NodeBase.CDATA_SECTION_NODE) or
-        parent.node_type != NodeBase.ELEMENT_NODE) return handled(engine);
+        parent.node_type != NodeBase.ELEMENT_NODE) return engine.domChangesHandled(moves);
     if (inUseShadowTreeOf(parent, document)) {
-        if (invalidateUseTree(parent)) handled(engine);
+        if (invalidateUseTree(parent)) engine.domChangesHandled(moves);
         return;
     }
+    // What a child of an option is to its select, as for any child that comes or goes.
+    if (moves == 2 and documentWideParent(parent)) return;
     switch (textReaders(parent)) {
         .none => {},
         // A style changed by a text may bring a resource; no other element's does.
-        .document_wide => return usedResourcesStale(document),
+        .document_wide => {
+            _ = usedResourcesStale(document);
+            return;
+        },
         .element => |reader| {
-            usedResourcesStale(document);
+            _ = usedResourcesStale(document);
             if (!invalidate(reader, false)) return;
         },
     }
-    handled(engine);
+    if (was_empty == isContent(node) and !emptinessChanged(engine, document, parent, node)) return;
+    engine.domChangesHandled(moves);
+}
+
+/// `node`, a text in `parent`, got its first data or lost all it had: with no other child that counts, `parent` is :empty now
+/// or is no more. That reaches `parent` and what the sheets match on it, where a style match asked (`Structure.empty`), and
+/// the anchors of a :has() whose argument asks. False to leave the change to the document.
+///
+/// No other change of a text's data is asked about, as in WebKit (CharacterData.cpp makeChildChange: only data in the place of
+/// data is TextChanged, for which ChildChangeInvalidation::emptyStateMayChange is false). Gecko knows it of data that is
+/// appended (RestyleManager::CharacterDataChanged), and Blink asks the siblings at each change (Element::
+/// CheckForEmptyStyleChange).
+noinline fn emptinessChanged(engine: *engine_mod.StyleEngine, document: *const NodeBase, parent: *NodeBase, node: *NodeBase) bool {
+    if (hasContentChild(parent, node)) return true;
+    const features = featuresOf(engine) orelse return false;
+    const relation = features.structural.empty;
+    // In an @scope boundary, or in an argument that can match above its anchor: every style's, as for a child.
+    if (features.opaque_selector or relation.document or (relation.in_has and features.has_opaque)) return false;
+    const asked = if (styleOf(parent)) |state| state.structure.empty else false;
+    if (!asked and !relation.in_has) return true;
+    // A style changed by a text may bring a resource.
+    _ = usedResourcesStale(document);
+    if (relation.in_has) if (parent.parent_node) |above| {
+        features.noteSerial(parent);
+        if (!walkHasAnchors(features, above, elementSibling(parent, false))) return false;
+    };
+    return !asked or invalidateStructural(parent, relation);
 }

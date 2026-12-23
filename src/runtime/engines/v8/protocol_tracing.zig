@@ -333,9 +333,6 @@ pub fn traceChildChecked(owner: *Instance, child: *Instance, slot: TracedSlot) e
 /// owner some wrapper of which can hold it: its failure changes nothing.
 pub fn traceChildFromWrappers(owner: *Instance, child: *Instance, slot: TracedSlot) engine.Error!engine.TracedFrom {
     invariant.assert(slot.field == null, @src());
-    var buffer: [128]u8 = undefined;
-    // A slot name too long for a key is a caller's bug, never memory.
-    const key = keyOf(&buffer, slot) orelse return error.OperationFailed;
     if (owner.ctx.engine_ctx == null) return .none;
     const entered = support.enter(owner.ctx) catch |err| {
         try onlyMemory(err);
@@ -359,6 +356,17 @@ pub fn traceChildFromWrappers(owner: *Instance, child: *Instance, slot: TracedSl
     };
     defer ffi.v8_Global_Dispose(child_wrapper);
     if (!ffi.v8_Value_IsObject(child_wrapper)) return .none;
+    // The walk visits the owner from any wrapper of its tree and names the
+    // child's. An owner that only isolated worlds have wrapped keeps the child by
+    // their wrappers' edges, as every child: the binding ties the world's own
+    // wrapper of it to them.
+    if (slot.by_walk and own and @import("wrapper_cache.zig").keepByWalk(child)) {
+        ffi.v8_Value_NoteSameObjectOwner(entered.isolate, child_wrapper, owner);
+        return .relevant_realm;
+    }
+    var buffer: [128]u8 = undefined;
+    // A slot name too long for a key is a caller's bug, never memory.
+    const key = keyOf(&buffer, slot) orelse return error.OperationFailed;
     if (own) drawEdge(entered.isolate, owner, holder.object, slot, key, child_wrapper);
     // Each other realm's wrapper read now: making the child's wrapper may
     // have collected one. Always in these edges' own namespace: a world's
