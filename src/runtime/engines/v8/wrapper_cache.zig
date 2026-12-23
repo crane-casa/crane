@@ -577,7 +577,7 @@ pub fn instanceHeldBytes(instance: *const runtime.Instance) usize {
 pub fn plainFactsOf(instance: *const runtime.Instance) @import("plain_object_wrap.zig").Facts {
     const facts = wrapperFactsOf(instance);
     var plain: @import("plain_object_wrap.zig").Facts = .{
-        .held = if (facts.state_blocks.len == 0) heldCode(heldBytes(instance, facts)) else 0,
+        .held = .of(if (facts.state_blocks.len == 0) heldCode(heldBytes(instance, facts)) else 0),
         .weak = heldByWeakHandle(facts),
         .holds_nodes = instance.vtable.trace_held_nodes != null,
     };
@@ -2377,22 +2377,20 @@ pub const WrapperCache = struct {
         self.listed += 1;
     }
 
-    /// `entry`, a record `allocCell` just issued for an object with no wrapper, holds one now, made with its anchor and told
-    /// to the collector's schedule in one entry (plain_object_wrap.zig): by a weak handle when `weak`, by a traced reference
-    /// otherwise, and with the share `held` of the figure.
-    pub inline fn takePlain(self: *Self, entry: *Cell, weak: bool, held: u8) void {
+    /// `entry`, a record `takeCell` gave for an object with no wrapper, holds one now, made with its anchor and told to the collector's schedule
+    /// in one entry, which wrote what the record says of it (plain_object_wrap.zig): the object names its record, and the cache counts it.
+    pub inline fn tookPlain(self: *Self, entry: *Cell, comptime weak: bool) void {
         // (An isolated world's wrapper is made the long way.)
-        if (comptime builtin.mode == .debug) invariant.assert(!self.world and !entry.bits.listed, @src());
-        entry.stamp.held = held;
-        // At once: each is a word read and written.
-        var bits = entry.bits;
-        bits.boxed = false;
-        bits.weak_handle = weak;
-        bits.listed = true;
-        entry.bits = bits;
+        if (comptime builtin.mode == .debug) invariant.assert(!self.world and entry.bits == newPlainBits(weak), @src());
         if (weak) self.mayBeReset(entry);
         entry.instance.engineWord().* = entry;
         self.listed += 1;
+    }
+
+    /// What `Cell.bits` of a record says that a plain wrapper was just made for: by a weak handle, which names the wrapper's anchor, when
+    /// `weak`, and by a traced reference otherwise.
+    pub fn newPlainBits(comptime weak: bool) Cell.Bits {
+        return .{ .in_use = true, .listed = true, .weak_handle = weak, .names_anchor = weak };
     }
 
     /// Whether the first wrapper of `instance`, an object of this realm, has more to do than hold it: something waited for it -
@@ -2611,6 +2609,22 @@ pub const WrapperCache = struct {
             .fresh = stamp,
             .bits = .{ .in_use = true, .boxed = true },
         };
+        return cell;
+    }
+
+    /// `allocCell` for `instance`, an object with no wrapper, whose first is made next by a step that writes the rest of the record in one go:
+    /// `wrapper`, `fresh`, `bits` and `same_object_owner` (v8_wrapper.cpp `holdPlatformWrapper`). Until then the record reads as a free one
+    /// does, which is what a collection that the wrapper's making asks for passes by. `held` is its share of the figure, and `instance` is
+    /// one that a wrapper was made for (instance_lifecycle.markWrapped): with that said here its stamp is read once and written once.
+    pub inline fn takeCell(self: *Self, instance: *runtime.Instance, held: u8) error{OutOfMemory}!*Cell {
+        const chunk = if (comptime builtin.mode == .debug) (if (self.pool_grows_for_test) null else self.partial) orelse try self.addChunk() else self.partial orelse try self.addChunk();
+        const cell = chunk.free.?;
+        const next = @as(*FreeCell, @ptrCast(cell)).next;
+        chunk.free = next;
+        chunk.live += 1;
+        if (next == null) self.unlistPartial(chunk);
+        cell.instance = instance;
+        cell.stamp = .{ .generation = @intCast(runtime.instance_lifecycle.markWrappedNow(instance)), .held = held };
         return cell;
     }
 

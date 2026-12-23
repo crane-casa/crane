@@ -51,8 +51,8 @@ const WrapperCache = wrapper_cache.WrapperCache;
 
 /// What a wrap needs to know of an interface beside the realm's prepared object of it (wrapper_cache.plainFactsOf).
 pub const Facts = struct {
-    /// What an object of it puts into its agent's figure (`Cell.Stamp.held`); 0 when its State decides.
-    held: u8,
+    /// What an object of it puts into its agent's figure; `code` 0 when its State decides.
+    held: Held,
     /// How its State decides, where one block of it does: `fixed` bytes that every object of the interface holds, and what this says
     /// of the block, which is `at` bytes into the State: a list's array. Null: `wrapper_cache.heldNow` goes over all of them.
     outside: ?*const fn (block: *const anyopaque) usize = null,
@@ -63,13 +63,23 @@ pub const Facts = struct {
     /// Its anchor traces the nodes it holds (VTable.trace_held_nodes).
     holds_nodes: bool,
 
+    /// A share of the figure as its record keeps it (`Cell.Stamp.held`), and in the bytes that V8 is told of.
+    pub const Held = struct {
+        code: u8,
+        bytes: u32,
+
+        pub fn of(code: u8) Held {
+            return .{ .code = code, .bytes = @intCast(wrapper_cache.heldOf(code)) };
+        }
+    };
+
     /// `held` of `instance`, an object of the interface.
-    inline fn heldOf(self: *const Facts, instance: *const runtime.Instance) u8 {
-        if (self.held != 0) return self.held;
-        const outside = self.outside orelse return wrapper_cache.heldNow(instance);
+    inline fn heldOf(self: *const Facts, instance: *const runtime.Instance) Held {
+        if (self.held.code != 0) return self.held;
+        const outside = self.outside orelse return .of(wrapper_cache.heldNow(instance));
         const held = wrapper_cache.heldCode(self.fixed + outside(@as([*]const u8, @ptrCast(instance.state)) + self.at));
         if (comptime builtin.mode == .debug) invariant.assert(held == wrapper_cache.heldNow(instance), @src());
-        return held;
+        return .of(held);
     }
 };
 
@@ -165,12 +175,21 @@ pub inline fn takeReceiver(isolate: *ffi.Isolate, info: *const ffi.FunctionCallb
         invariant.assert(!cache.constructedWaits(instance), @src());
     }
     const held = facts.heldOf(instance);
+    const record = try cache.takeCell(instance, held.code);
     // Made by this call, for script: fresh inside a callback (finalizer_safe_point.zig).
-    const record = try cache.allocCell(instance, dom_algorithm.freshStamp(isolate));
-    ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), facts.holds_nodes, facts.weak, wrapper_cache.heldOf(held));
-    cache.takePlain(record, facts.weak, held);
+    const made = dom_algorithm.freshStamp(isolate);
+    if (facts.weak) {
+        ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, comptime newBits(true), facts.holds_nodes, held.bytes);
+        cache.tookPlain(record, true);
+    } else {
+        ffi.v8_PlatformWrapper_TakeReceiver(info, @ptrCast(record), made, comptime newBits(false), facts.holds_nodes, held.bytes);
+        cache.tookPlain(record, false);
+    }
     cache.tracedByWrapper(instance);
-    runtime.instance_lifecycle.markWrapped(instance);
+}
+
+fn newBits(comptime weak: bool) u32 {
+    return @bitCast(WrapperCache.newPlainBits(weak));
 }
 
 /// The generic callback answered the construct call `info` is with `instance`: when nothing was special about it, the next
@@ -221,13 +240,16 @@ fn wrapNew(cache: *WrapperCache, isolate: *ffi.Isolate, known: *const Table.Entr
     const facts = &known.facts;
     if (comptime builtin.mode == .debug) audit(isolate, cache, instance, facts);
     const held = facts.heldOf(instance);
-    const weak = facts.weak;
     // Its cache's weak processing passes the record by until it has the wrapper: the copy may collect.
-    const record = cache.allocCell(instance, 0) catch return null;
-    ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), facts.holds_nodes, weak, wrapper_cache.heldOf(held));
-    cache.takePlain(record, weak, held);
+    const record = cache.takeCell(instance, held.code) catch return null;
+    if (facts.weak) {
+        ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), comptime newBits(true), facts.holds_nodes, held.bytes);
+        cache.tookPlain(record, true);
+    } else {
+        ffi.v8_PlatformWrapper_MakePlain(isolate, known.prepared, @ptrCast(record), comptime newBits(false), facts.holds_nodes, held.bytes);
+        cache.tookPlain(record, false);
+    }
     cache.tracedByWrapper(instance);
-    runtime.instance_lifecycle.markWrapped(instance);
     return record.handle();
 }
 

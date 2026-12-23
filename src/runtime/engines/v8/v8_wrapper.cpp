@@ -9213,23 +9213,35 @@ extern "C" bool v8_WrapperCell_AttachWeak(Isolate* isolate, Global<Object>* box,
     return true;
 }
 
-/// `object`, a wrapper bound to nothing yet, is the one of the object `cell` - a
-/// record its cache just issued - is for from here: its anchor made or taken,
-/// the record's reference to it - a weak handle when `weak`, a droppable traced
-/// one otherwise - and `held` bytes told of what the object holds.
-V8_INLINE static void holdPlatformWrapper(Isolate* isolate, Local<Object> object, CraneWrapperCell* cell, bool holds_nodes, bool weak, size_t held) {
+/// `object`, a wrapper bound to nothing yet, is the one of the object `cell` is
+/// for from here. `cell` is a record that its cache just took from its pool for
+/// it (wrapper_cache.zig `takeCell`), and what it says of the wrapper is written
+/// here, each word once: the reference to it, a weak handle when `bits` says so
+/// and a droppable traced one otherwise; the `made` stamp, or the wrapper's
+/// anchor and the stamp where `nameAnchor` puts it; and `bits`. The anchor is
+/// made or taken, and `held` bytes are told of what the object holds.
+///
+/// The one step here that may collect is a new anchor's allocation. The record
+/// reads as a free one until its `bits` are written, and the caches pass it by.
+V8_INLINE static void holdPlatformWrapper(Isolate* isolate, Local<Object> object, CraneWrapperCell* cell, uint32_t made, uint32_t bits, bool holds_nodes, size_t held) {
     IsolateData* record = isolateData(isolate);
+    // The realm wrapped one of the interface the long way before.
+    __builtin_assume(record != nullptr);
     PlatformAnchor* anchor = linkPlatformWrapper(isolate, record, object, cell->instance, holds_nodes);
     // An isolated world's cache makes none this way.
     anchor->attach(cell, true);
-    if (weak) {
+    if (bits & kWrapperCellWeakHandle) {
         Global<Object>* handle = new (static_cast<void*>(&cell->wrapper)) Global<Object>(isolate, object);
         handle->SetWeak();
-        nameAnchor(cell, anchor);
+        new (static_cast<void*>(&cell->fresh)) cppgc::UntracedMember<PlatformAnchor>(anchor);
+        cell->same_object_owner = made != 0 ? reinterpret_cast<void*>((uintptr_t{made} << 1) | 1) : nullptr;
     } else {
         TracedReference<Object>* traced = new (&cell->wrapper) TracedReference<Object>();
         traced->Reset(isolate, object, TracedReference<Object>::IsDroppable{});
+        cell->fresh = made;
+        cell->same_object_owner = nullptr;
     }
+    cell->bits = bits;
     COUNT_FOR_TESTS(record->plain_object_wraps, 1);
     noteWrappedInstance(record, held);
 }
@@ -9237,30 +9249,24 @@ V8_INLINE static void holdPlatformWrapper(Isolate* isolate, Local<Object> object
 /// The wrapper of an object that is no node, made in one entry
 /// (plain_object_wrap.zig; GitHub #650): a copy of `prepared`'s object - its
 /// realm's prepared object of its interface (preparedObject), by the weak
-/// handle v8_Context_PreparedObject made - linked with the object `cell`, a
-/// record its cache just issued, is for. The record holds the wrapper from
-/// here: by a weak handle when `weak`, by a droppable traced reference
-/// otherwise. `held`: what the object holds (v8_Isolate_NoteWrappedInstance).
+/// handle v8_Context_PreparedObject made - linked with the object that `cell` is
+/// for, which holds it from here (`holdPlatformWrapper`): no constructor that
+/// script called made it.
 ///
-/// The object is a Local until the record has it: the copy may collect, and so
-/// may a new anchor's allocation. The record names no wrapper then, and its
-/// cache's weak processing passes it by (`Bits.boxed`, the caller's to clear
-/// when this returns; nothing after the anchor allocates on either heap). No
+/// The object is a Local until the record has it: the copy may collect. No
 /// strong handle is made: the caller hands the record's to script before
-/// anything else allocates. The realm wrapped one of the interface the long way
-/// before, so the isolate has its record, its caches' hooks and its holders'
-/// walk.
-extern "C" void v8_PlatformWrapper_MakePlain(Isolate* isolate, const Global<Object>* prepared, CraneWrapperCell* cell, bool holds_nodes, bool weak, size_t held) {
+/// anything else allocates.
+extern "C" void v8_PlatformWrapper_MakePlain(Isolate* isolate, const Global<Object>* prepared, CraneWrapperCell* cell, uint32_t bits, bool holds_nodes, size_t held) {
     HandleScope scope(isolate);
     const Local<Object>& pattern = *reinterpret_cast<const Local<Object>*>(prepared);
-    holdPlatformWrapper(isolate, pattern->Clone(isolate), cell, holds_nodes, weak, held);
+    holdPlatformWrapper(isolate, pattern->Clone(isolate), cell, 0, bits, holds_nodes, held);
 }
 
 /// The same for the object V8 made for the construct call `info` is, whose
 /// interface's constructor makes the object `cell` is for: a copy of what the
 /// interface's template gives in the realm, bound to nothing yet.
-extern "C" void v8_PlatformWrapper_TakeReceiver(const FunctionCallbackInfo<Value>* info, CraneWrapperCell* cell, bool holds_nodes, bool weak, size_t held) {
-    holdPlatformWrapper(info->GetIsolate(), info->This(), cell, holds_nodes, weak, held);
+extern "C" void v8_PlatformWrapper_TakeReceiver(const FunctionCallbackInfo<Value>* info, CraneWrapperCell* cell, uint32_t made, uint32_t bits, bool holds_nodes, size_t held) {
+    holdPlatformWrapper(info->GetIsolate(), info->This(), cell, made, bits, holds_nodes, held);
 }
 
 /// `cell` holds its wrapper by a traced reference, and the binding has just

@@ -2280,15 +2280,16 @@ pub extern fn v8_Isolate_SetUnwrappedTracedHook(
 /// nothing changed, as v8_WrapperCell_Attach.
 pub extern fn v8_WrapperCell_AttachWeak(isolate: *Isolate, box: *Object, cell: *WrapperCell, main_world: bool) bool;
 /// A copy of `prepared`'s object (v8_Context_PreparedObject) becomes the
-/// wrapper of the object `cell`, a record just issued, is for: anchored
-/// (`holds_nodes`: by an anchor that traces the nodes it holds), held by the
-/// record alone - by a weak handle when `weak`, by a droppable traced
-/// reference otherwise - and `held` bytes told of what the object holds. The
-/// copy may collect, before the record names anything. It cannot fail: the
-/// isolate wrapped one of the interface before.
-pub extern fn v8_PlatformWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, cell: *WrapperCell, holds_nodes: bool, weak: bool, held: usize) void;
-/// The same for the object V8 made for the construct call `info` is.
-pub extern fn v8_PlatformWrapper_TakeReceiver(info: *const FunctionCallbackInfo, cell: *WrapperCell, holds_nodes: bool, weak: bool, held: usize) void;
+/// wrapper of the object that `cell` is for, a record just taken from its pool
+/// (wrapper_cache.zig `takeCell`): anchored (`holds_nodes`: by an anchor that
+/// traces the nodes it holds), held by the record alone - by a weak handle or by
+/// a droppable traced reference, as `bits` (`Cell.Bits`) says - and `held` bytes
+/// told of what the object holds. The rest of the record is written with it,
+/// `bits` last. The copy may collect, before the record names anything. It
+/// cannot fail: the isolate wrapped one of the interface before.
+pub extern fn v8_PlatformWrapper_MakePlain(isolate: *Isolate, prepared: *const Object, cell: *WrapperCell, bits: u32, holds_nodes: bool, held: usize) void;
+/// The same for the object V8 made for the construct call `info` is; `made`: `Cell.fresh`.
+pub extern fn v8_PlatformWrapper_TakeReceiver(info: *const FunctionCallbackInfo, cell: *WrapperCell, made: u32, bits: u32, holds_nodes: bool, held: usize) void;
 /// `cell`'s traced reference becomes a v8::Global of the same wrapper, in
 /// place: the binding changed the wrapper. Weak at once when `arm`,
 /// strong otherwise. False for an empty reference.

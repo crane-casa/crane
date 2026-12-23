@@ -355,6 +355,7 @@ pub const InstanceRegistry = @import("instance_registry.zig").InstanceRegistry;
 /// An impl's internal state in its instance's own generated State
 /// (`own._internal`): no table, found from the object itself.
 pub const OwnState = @import("own_state.zig").OwnState;
+pub const newIsZeroed = @import("own_state.zig").newIsZeroed;
 pub const ownStateCount = @import("own_state.zig").countSet;
 /// What an operation whose object may have no native half answers.
 pub const HeldResult = @import("held_result.zig").HeldResult;

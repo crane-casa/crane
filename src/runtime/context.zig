@@ -200,6 +200,9 @@ pub const RelativeClock = struct {
     /// The time since `origin` in nanoseconds, not coarsened: for who keeps
     /// a moment and tells it later (dom.performance_timeline.momentNow).
     since_origin: *const fn (origin: *const anyopaque) i64,
+    /// Where the time origin is on the process's monotonic clock (clock.monotonicNanos), for a global whose clock that is, as nearly every
+    /// one's: a moment is then the clock less this, with nobody called (dom.performance_timeline.momentNow). Null for another's.
+    on_process_clock: ?*const i128,
     /// Whether the global is cross-origin isolated: which grid a moment is
     /// coarsened to.
     isolated: bool,

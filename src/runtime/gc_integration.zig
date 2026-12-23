@@ -539,6 +539,12 @@ pub const DeferredTeardown = struct {
         pub inline fn any(self: Owed) bool {
             return @as(u8, @bitCast(self)) != 0;
         }
+
+        /// Whether finalizers that may wait are all that a return to the script of a task would run.
+        pub inline fn finalizersAlone(self: Owed) bool {
+            const elsewhere: u8 = comptime @bitCast(Owed{ .fresh = true, .reaction = true });
+            return @as(u8, @bitCast(self)) & ~elsewhere == finalizers_mask;
+        }
     };
 
     /// The adapter's steps for `Owed.report`, and their data.
@@ -976,7 +982,20 @@ pub const DeferredTeardown = struct {
     /// between two slices no return runs any (`finalizer_skip`): each lets
     /// that many pass, and this counts as one of them.
     pub inline fn owesHere(self: *DeferredTeardown) bool {
-        return self.owed.any() and self.runsHere();
+        const owed = self.owed;
+        if (!owed.any()) return false;
+        // What nearly always is: finalizers alone, in the script of a task, which let a number of returns pass between two slices. A page that
+        // makes objects and drops them asks here at each `new`.
+        if (self.algorithm_depth == 0 and self.finalizer_skip != 0 and owed.finalizersAlone()) {
+            if (comptime builtin.mode == .debug) {
+                const skip = self.finalizer_skip;
+                defer self.finalizer_skip = skip;
+                invariant.assert(!self.runsHere(), @src());
+            }
+            if (!self.slicing) self.finalizer_skip -= 1;
+            return false;
+        }
+        return self.runsHere();
     }
 
     /// What `leaveOwing` would do, asked.
