@@ -768,6 +768,9 @@ const ListFilter = struct {
     }
 
     noinline fn askName(self: *ListFilter, place: usize, data: ElementData) Set {
+        if (debug_checks) if (self.matcher.query_stats) |stats| {
+            stats.list_filter_names += 1;
+        };
         var left = self.possible;
         var rest = self.possible & self.typed;
         while (rest != 0) : (rest &= rest - 1) {

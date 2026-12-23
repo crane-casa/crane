@@ -87,6 +87,25 @@ test "a walk matches a list's selectors with the elements they may be, and no ot
     try testing.expectEqual(null, try interfaces.Document.call_querySelector(page.document, str("select, .actor, [none-such], #none")));
 }
 
+test "a walk asks a list's selectors about each of a page's names once, wherever the names' records lie" {
+    if (!counts) return error.SkipZigTest;
+    var page: Page = undefined;
+    try page.init();
+    defer page.deinit();
+    const names = [_][]const u8{
+        "div",  "span", "a",     "p",      "li",     "ul",   "td", "tr", "img",  "button", "input",  "i",       "b",  "em",  "strong",
+        "h2",   "h3",   "label", "option", "select", "form", "th", "dt", "code", "source", "header", "section", "ol", "nav", "table",
+        "main", "dd",
+    };
+    for (0..5) |_| for (names) |name| {
+        _ = try page.add(page.body, html_ns, name, &.{});
+    };
+    const asked = page.counted("list_filter_names") orelse return error.NamesAreNotCounted;
+    try testing.expectEqual(10, try page.count("li, nav, none-such"));
+    // html, body and the page's own.
+    try testing.expectEqual(names.len + 2, page.counted("list_filter_names").? - asked);
+}
+
 test "matches() and closest() of a list of simple selectors make no matcher" {
     var page: Page = undefined;
     try page.init();

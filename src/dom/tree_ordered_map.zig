@@ -1859,15 +1859,23 @@ pub const QueryStats = struct {
     /// elements.Judged). Not an element's name attribute, nor its class, whose
     /// numbers are compared.
     list_names: usize = 0,
+    /// The places those lists looked at for the elements' names: one an
+    /// element, when every name is found at its own.
+    list_name_looks: usize = 0,
+    /// The names a selector list was asked about, once each for a walk when
+    /// no two of the page's share a place (selector_matching.ListFilter).
+    list_filter_names: usize = 0,
     /// The querySelector calls that walked a few elements before they looked
     /// for a list (selector.cache.QueryPlan.ends_early).
     walked_first: usize = 0,
 };
 
-/// Debug builds: a list of `document`'s asked its filter about `names` names (`QueryStats.list_names`).
-pub fn noteListNames(document: *runtime.Instance, names: usize) void {
+/// Debug builds: a list of `document`'s was made with `judged`, a descendant_elements.Judged (`QueryStats.list_names`).
+pub fn noteListNames(document: *runtime.Instance, judged: anytype) void {
     if (builtin.mode != .debug) return;
-    if (queryCaches(document)) |caches| caches.stats.list_names += names;
+    const caches = queryCaches(document) orelse return;
+    caches.stats.list_names += judged.asked;
+    caches.stats.list_name_looks += judged.looks;
 }
 
 /// Debug builds: `document`'s query counts so far (zeros otherwise).

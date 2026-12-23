@@ -174,7 +174,7 @@ fn refillDocumentElements(collection: *runtime.Instance, document: *runtime.Inst
         .taken = .{ .elements = &internal.elements },
     };
     dom.descendant_elements.forEach(root_base, &listed);
-    if (@import("builtin").mode == .debug) dom.tree_ordered_map.noteListNames(document, listed.judged.asked);
+    if (@import("builtin").mode == .debug) dom.tree_ordered_map.noteListNames(document, &listed.judged);
     return listed.taken.end(collection);
 }
 
@@ -554,7 +554,7 @@ fn refillNames(collection: *runtime.Instance, root: *runtime.Instance) bool {
         .taken = .{ .elements = &internal.elements },
     };
     dom.descendant_elements.forEach(root_base, &names);
-    if (@import("builtin").mode == .debug) if (live_collections.nodeDocument(root)) |document| dom.tree_ordered_map.noteListNames(document, names.judged.asked);
+    if (@import("builtin").mode == .debug) if (live_collections.nodeDocument(root)) |document| dom.tree_ordered_map.noteListNames(document, &names.judged);
     return names.taken.end(collection);
 }
 

@@ -93,6 +93,8 @@ pub fn Judged(comptime Filter: type) type {
         kept: [places]usize = @splat(0),
         /// How many times the filter was asked.
         asked: usize = 0,
+        /// How many places were looked at, in a Debug build.
+        looks: if (debug_checks) usize else void = if (debug_checks) 0 else {},
 
         /// A page has a few dozen names. A walk that meets more than `most` asks about the rest at each element.
         const places = 64;
@@ -107,6 +109,7 @@ pub fn Judged(comptime Filter: type) type {
             var place: usize = @intCast((@as(u64, address) *% 0x9E3779B97F4A7C15) >> place_shift);
             // Ends: a place in four is free.
             while (true) : (place = (place + 1) % places) {
+                if (debug_checks) self.looks += 1;
                 const kept = self.kept[place];
                 const answer = kept ^ address;
                 if (answer < 2) return answer != 0;
