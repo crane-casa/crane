@@ -5,6 +5,8 @@ const interfaces = @import("interfaces");
 const process_start = @import("process_start.zig");
 const instance_bridge = @import("instance_bridge.zig");
 const refcount = @import("refcount.zig");
+const wrapper_tracing = @import("wrapper_tracing.zig");
+const engine = @import("engine");
 const Hook = @import("hook.zig").Hook;
 
 pub const Hooks = struct {
@@ -74,6 +76,26 @@ pub fn releaseHost(fragment: *runtime.Instance) void {
     algorithm(fragment);
     // A detached root of its (inert) document from here on.
     if (instance_bridge.getNodeBase(fragment)) |content| refcount.hostGone(content);
+}
+
+/// Whether `contents`, the contents of `template`, is freed with it: the
+/// question the template's own teardown asks, and the loop that empties the
+/// contents before it (dom.tree_teardown).
+pub fn goesWithItsTemplate(template: *const runtime.Instance, contents: *runtime.Instance) bool {
+    if (!template.ctx.hasEngine()) return true;
+    const unwrapped = runtime.instance_lifecycle.provablyUnwrapped(engine.capabilities.wrap_tracking != .unsupported, contents);
+    const base = instance_bridge.getNodeBase(contents);
+    // A realm's end frees what the realm holds, whatever the counts say - but
+    // never under a wrapper its sweep is still to reach. The contents' own
+    // wrapper state answers only for the contents since the wrapper redesign's
+    // P7 (a wrap wraps no ancestor), so its tree is asked too.
+    if (runtime.cleanup_coordinator.isContextTearingDown())
+        return unwrapped and (base == null or !wrapper_tracing.holdsWrapper(base.?));
+    // Held - a wrapper's reference, a native holder's - it is left to the
+    // counts (refcount step 7): the last release makes it garbage, and the
+    // agent's queue frees it.
+    if (base) |root| if (root.subtree_holds != 0) return false;
+    return unwrapped or !engine.hasWrapper(contents);
 }
 
 /// The template whose contents `fragment` is is being torn down, and the
