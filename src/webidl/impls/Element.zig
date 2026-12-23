@@ -1597,7 +1597,7 @@ inline fn attributeChangeSteps(
     namespace: ?[]const u8,
     audit: *dom.attribute_change_steps.Audit,
 ) void {
-    if (own.any()) ownAttributeChangeSteps(instance, internal, node, own, local_name, old_id, old_value, value, audit);
+    if (own.any()) ownAttributeChangeSteps(instance, internal, node, own, local_name, old_id, value, audit);
 
     // The steps installed for the attribute, for every element of a
     // namespace: nonce, popover, an SVG href. One that takes the attribute
@@ -1664,7 +1664,6 @@ noinline fn ownAttributeChangeSteps(
     own: dom.attribute_change_steps.OwnSteps,
     local_name: []const u8,
     old_id: dom.attribute_values.ValueId,
-    old_value: ?[]const u8,
     value: ?[]const u8,
     audit: *dom.attribute_change_steps.Audit,
 ) void {
@@ -1686,7 +1685,7 @@ noinline fn ownAttributeChangeSteps(
         audit.ran(.slot, null);
         // DOM 4.2.2.2: the slottable's name follows its slot attribute - it
         // is read from it (`slotName`) - and a changed name re-assigns it.
-        dom.shadow_dom_algorithms.slottableNameChanged(instance, old_value, value);
+        dom.shadow_dom_algorithms.slottableNameChanged(instance, if (old_id == no_value) .empty else old_id);
     }
 
     // HTML §8.1.8.1: event handler content attributes.

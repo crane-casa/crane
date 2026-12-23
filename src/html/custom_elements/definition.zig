@@ -4,6 +4,7 @@
 const std = @import("std");
 const invariant = @import("invariant");
 const Allocator = std.mem.Allocator;
+const CallbackType = @import("reaction.zig").CallbackType;
 
 pub fn Definition(comptime runtime: type, comptime engine: type) type {
     return struct {
@@ -124,6 +125,25 @@ pub fn Definition(comptime runtime: type, comptime engine: type) type {
             inline for (comptime std.meta.fieldNames(LifecycleCallbacks)) |field_name| {
                 if (@field(self.lifecycle_callbacks, field_name)) |cb| engine.traceHeld(tracer, cb.hold);
             }
+        }
+
+        /// HTML's "the value of the entry in definition's lifecycle callbacks
+        /// with key callbackName", BORROWED; null for one that is null, or
+        /// whose registry's wrapper was collected with it.
+        pub fn lifecycleCallback(self: *const Self, kind: CallbackType) ?engine.CallbackFunction {
+            const all = &self.lifecycle_callbacks;
+            const traced = switch (kind) {
+                .connected => all.connectedCallback,
+                .disconnected => all.disconnectedCallback,
+                .connected_move => all.connectedMoveCallback,
+                .adopted => all.adoptedCallback,
+                .attribute_changed => all.attributeChangedCallback,
+                .form_associated => all.formAssociatedCallback,
+                .form_reset => all.formResetCallback,
+                .form_disabled => all.formDisabledCallback,
+                .form_state_restore => all.formStateRestoreCallback,
+            } orelse return null;
+            return if (traced.hold.isEmpty()) null else traced.asFunction();
         }
 
         /// The constructor as a BORROWED CallbackFunction (for invocation or

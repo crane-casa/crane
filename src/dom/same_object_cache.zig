@@ -69,11 +69,19 @@
 //! before its node (the list holds the node, never the reverse:
 //! dom.refcount's childNodesFreed): the next read makes a new list, as
 //! Blink's and WebKit's NodeListsNodeData drop a collected child node list.
+//!
+//! THE TWO LISTS OF A NODE'S CHILDREN, `childNodes` and an element's `children`,
+//! are tied to their node by no edge (`keepByWalk`, lane ins653): the walk of the
+//! node's tree names them to the collector (dom.wrapper_tracing), and each traces
+//! its node, as every holder of nodes does. So a young collection takes a list
+//! that script dropped as it found it, and the node with it. The read that meets a
+//! list whose wrapper went makes another (`keptIn`).
 const std = @import("std");
 const engine = @import("engine");
 const runtime = @import("runtime");
 const node_rare_data = @import("node_rare_data.zig");
 const instance_bridge = @import("instance_bridge.zig");
+const NodeBase = @import("node_base.zig").NodeBase;
 
 /// The traced slot of the [SameObject] attribute whose cache is
 /// `cached_<attribute>`.
@@ -233,16 +241,35 @@ pub fn keepCollection(owner: *runtime.Instance, collection: *runtime.Instance, s
         .other_worlds => return false,
         .none => {},
     }
+    try ownWrapper(collection);
+    return false;
+}
+
+/// `collection`, whose owner script has never seen, is its own wrapper's: made
+/// now, weak, and gone with the next collection.
+fn ownWrapper(collection: *runtime.Instance) engine.Error!void {
     // A realm with no engine wraps nothing and collects nothing.
-    if (!collection.ctx.hasEngine()) return false;
+    if (!collection.ctx.hasEngine()) return;
     // A hit on a collection an earlier native read wrapped.
-    if (engine.hasWrapper(collection)) return false;
+    if (engine.hasWrapper(collection)) return;
     const wrapper = engine.retainValue(collection.ctx, .{ .instance = collection }) catch |err| {
         if (err == error.OutOfMemory) return err;
-        return false;
+        return;
     };
     wrapper.release();
-    return false;
+}
+
+/// Keep `list`, the live list of `node`'s children that `owner`, the node, has in
+/// its rare data's `field`: `keepCollection`, with the walk of the node's tree in
+/// the place of the edge (engine.TracedSlot.by_walk), from the first read by a
+/// script of the node's own world on. Fallible as it is: then nothing changed.
+fn keepByWalk(owner: *runtime.Instance, node: *NodeBase, list: *runtime.Instance, comptime field: node_rare_data.Field) engine.Error!void {
+    const slot: engine.TracedSlot = .{ .name = if (field == .child_nodes) "childNodes" else "children", .same_object = true, .by_walk = true };
+    switch (try engine.traceChildFromWrappers(owner, list, slot)) {
+        .relevant_realm => node.traces_held.child_lists = true,
+        .other_worlds => {},
+        .none => try ownWrapper(list),
+    }
 }
 
 /// `collection` - a live collection rooted at `owner`, which it held - is
@@ -293,7 +320,9 @@ pub fn end(comptime State: type, owner: *runtime.Instance) void {
 /// rare data and an element's are one word, its NodeBase's) - the binding's
 /// read of a [SameObject] attribute, through the generated `kept_<attribute>`
 /// (engines/v8 direct_members.zig `answerKept`, lane bind621).
-pub inline fn keptByNode(node: *const @import("node_base.zig").NodeBase, comptime field: node_rare_data.Field) ?*runtime.Instance {
+pub inline fn keptByNode(node: *const NodeBase, comptime field: node_rare_data.Field) ?*runtime.Instance {
+    // The reader takes a list by its wrapper's record, which a collection that took the wrapper ended (`keptIn`).
+    if (comptime holdsItsOwner(field)) return node_rare_data.get(node.rare, field);
     return keptIn(node.rare, field);
 }
 
@@ -301,11 +330,14 @@ pub inline fn keptByNode(node: *const @import("node_base.zig").NodeBase, comptim
 /// before it made one. The generated getter's hit: the element's holder,
 /// then the field's slot (bit 0 needs no popcount). Never allocates.
 pub inline fn elementGet(owner: *runtime.Instance, comptime field: node_rare_data.Field) ?*runtime.Instance {
+    if (comptime holdsItsOwner(field)) return nodeGet(owner, field);
     return keptIn(node_rare_data.of(owner), field);
 }
 
-/// The child `holder`'s `field` keeps: while it lives (`liveChild`), but for a
-/// live collection, which clears its slot as it is freed (`collectionFreed`).
+/// The child `holder`'s `field` keeps: while it lives (`liveChild`). A live
+/// collection clears its slot as it is freed (`collectionFreed`), and is gone for
+/// a reader from the collection that took its wrapper, which is before that: its
+/// teardown waits for the agent's safe point (dom.live_collections.Link.get).
 inline fn keptIn(holder: node_rare_data.Holder, comptime field: node_rare_data.Field) ?*runtime.Instance {
     comptime std.debug.assert(node_rare_data.Value(field) == *runtime.Instance);
     if (comptime node_rare_data.keptOf(field)) |kept| {
@@ -313,7 +345,8 @@ inline fn keptIn(holder: node_rare_data.Holder, comptime field: node_rare_data.F
         return if (liveChild(link.instance, link.generation)) link.instance else null;
     }
     comptime std.debug.assert(holdsItsOwner(field));
-    return node_rare_data.get(holder, field);
+    const list = node_rare_data.get(holder, field) orelse return null;
+    return if (runtime.instance_lifecycle.isCleanedUpOrCollected(list)) null else list;
 }
 
 /// Give `field`, and the generation beside it, their bits before the child is made.
@@ -344,9 +377,9 @@ pub fn elementReserve(owner: *runtime.Instance, comptime field: node_rare_data.F
 /// child may have moved the block). On a failed keep nothing is named and
 /// the child goes back by `how`. The store never allocates.
 pub fn elementMade(owner: *runtime.Instance, comptime field: node_rare_data.Field, child: *runtime.Instance, comptime attribute: []const u8, comptime how: Made) engine.Error!void {
-    // Kept first - a live collection as WebKit keeps one - and named only
-    // once kept (`made`).
-    if (comptime holdsItsOwner(field)) try madeCollection(owner, child, attribute, how) else try made(owner, child, attribute, how);
+    if (comptime holdsItsOwner(field)) return nodeMade(owner, field, child, attribute, how);
+    // Kept first, and named only once kept (`made`).
+    try made(owner, child, attribute, how);
     const access = node_rare_data.access(owner).?;
     nameIn(access.holder, field, child);
 }
@@ -366,9 +399,9 @@ pub const ElementCache = struct {
 pub fn endElement(owner: *runtime.Instance, comptime caches: []const ElementCache) void {
     const holder = node_rare_data.of(owner);
     if (holder.block == null) return;
-    inline for (caches) |cache| {
+    inline for (caches) |cache| if (comptime !holdsItsOwner(cache.field)) {
         if (node_rare_data.get(holder, cache.field) != null) engine.forgetTracedChild(owner, slotOf(cache.attribute));
-    }
+    };
 }
 
 // ============================================================================
@@ -380,7 +413,11 @@ pub fn endElement(owner: *runtime.Instance, comptime caches: []const ElementCach
 /// generated getter's hit. Never allocates.
 pub inline fn nodeGet(owner: *runtime.Instance, comptime field: node_rare_data.Field) ?*runtime.Instance {
     const node = instance_bridge.getNodeBase(owner) orelse return null;
-    return keptIn(node.rare, field);
+    const child = keptIn(node.rare, field) orelse return null;
+    // A list a native read made of a node no script had seen: from the first read
+    // by one on it is the walk's. Without the memory the binding draws the edges.
+    if (comptime holdsItsOwner(field)) if (!node.traces_held.child_lists) keepByWalk(owner, node, child, field) catch {};
+    return child;
 }
 
 /// Give `field` its bit in `owner`'s rare data before the child is made, so
@@ -396,9 +433,11 @@ pub fn nodeReserve(owner: *runtime.Instance, comptime field: node_rare_data.Fiel
 /// does - the edge first, then the name in place (the holder is read now -
 /// making the child may have moved the block). The store never allocates.
 pub fn nodeMade(owner: *runtime.Instance, comptime field: node_rare_data.Field, child: *runtime.Instance, comptime attribute: []const u8, comptime how: Made) engine.Error!void {
-    // Kept first, named only once kept (`made`, `madeCollection`).
-    if (comptime holdsItsOwner(field)) try madeCollection(owner, child, attribute, how) else try made(owner, child, attribute, how);
     const node = instance_bridge.getNodeBase(owner).?;
+    // Kept first, named only once kept (`made`).
+    if (comptime holdsItsOwner(field)) {
+        keepByWalk(owner, node, child, field) catch |err| return giveBack(child, how, err);
+    } else try made(owner, child, attribute, how);
     nameIn(&node.rare, field, child);
 }
 
@@ -409,7 +448,7 @@ pub fn nodeMade(owner: *runtime.Instance, comptime field: node_rare_data.Field, 
 pub fn endNode(owner: *runtime.Instance, comptime caches: []const ElementCache) void {
     const node = instance_bridge.getNodeBase(owner) orelse return;
     if (node.rare.block == null) return;
-    inline for (caches) |cache| {
+    inline for (caches) |cache| if (comptime !holdsItsOwner(cache.field)) {
         if (node_rare_data.get(node.rare, cache.field) != null) engine.forgetTracedChild(owner, slotOf(cache.attribute));
-    }
+    };
 }

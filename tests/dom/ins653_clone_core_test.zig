@@ -205,6 +205,37 @@ test "a tree of plain elements is cloned in its document with no element created
     try testing.expectEqualStrings("item", dom.element_data.of(li_source).?.classValue());
 }
 
+test "a slot is copied from its source, with a name of its own" {
+    var page: Page = undefined;
+    try page.open(testing.allocator);
+    defer page.close();
+    const root = try page.element("div");
+    defer drop(root);
+    const slot = try page.add(root, "slot");
+    try interfaces.Element.call_setAttribute(slot, str("name"), .{ .domstring = str("a") });
+    _ = try page.add(slot, "b");
+    _ = try page.add(root, "slot");
+
+    const counting = Creates.install();
+    defer counting.restore();
+    const copy = try clone(root);
+    defer drop(copy);
+    try testing.expectEqual(@as(usize, 0), Creates.count);
+    try expectSameTree(root, copy, page.document);
+    const first = (try interfaces.Node.get_firstChild(copy)).?;
+    try testing.expectEqualStrings("a", slotName(first));
+    try testing.expectEqualStrings("", slotName((try interfaces.Node.get_nextSibling(first)).?));
+    try interfaces.Element.call_setAttribute(first, str("name"), .{ .domstring = str("b") });
+    try testing.expectEqualStrings("b", slotName(first));
+    try testing.expectEqualStrings("a", slotName(slot));
+}
+
+/// The name that a slot's state says.
+fn slotName(slot: *runtime.Instance) []const u8 {
+    const values = dom.attribute_values.tableOf(runtime.BrowserScope.ofInstance(slot));
+    return dom.attribute_values.bytesIn(values, dom.slot_helpers.slotState(base(slot)).?.name);
+}
+
 test "a clone creates the elements a definition can name in tree order, and only those" {
     var page: Page = undefined;
     try page.open(testing.allocator);

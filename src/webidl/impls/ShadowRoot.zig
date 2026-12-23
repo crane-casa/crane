@@ -89,6 +89,10 @@ pub const InternalState = struct {
     /// (dom.tree_ordered_map): what getElementById answers from.
     tree_index: @import("dom").tree_ordered_map.Maps,
 
+    /// The first slot of each name in its tree (dom.slot_helpers.RootSlots),
+    /// which "find a slot" answers from.
+    slots: @import("dom").slot_helpers.RootSlots,
+
     /// CSS Shadow1 §4.2: assigned by its node document after construction.
     tree_scope_serial: u64 = 0,
 
@@ -105,6 +109,7 @@ pub const InternalState = struct {
             .host = null,
             .adopted_style_sheets = @import("dom").style.adopted.AdoptedSheets.init(allocator),
             .tree_index = @import("dom").tree_ordered_map.Maps.init(allocator, .shadow_root),
+            .slots = .init(allocator),
         };
     }
 
@@ -116,6 +121,7 @@ pub const InternalState = struct {
         self.adopted_style_sheets.deinit();
         // Plain memory too, and it keeps nothing after (domindex1).
         self.tree_index.deinit();
+        self.slots.deinit();
     }
 };
 
@@ -135,6 +141,14 @@ fn treeIndexOf(instance: *runtime.Instance) ?*@import("dom").tree_ordered_map.Ma
     if (instance.stateAs(ShadowRoot.State) == null) return null;
     const internal = getInternal(instance) orelse return null;
     return &internal.tree_index;
+}
+
+/// dom.slot_helpers: `instance`'s first slots, or null for any other
+/// DocumentFragment.
+fn rootSlotsOf(instance: *runtime.Instance) ?*@import("dom").slot_helpers.RootSlots {
+    if (instance.vtable != &ShadowRoot.vtable) return null;
+    const internal = getInternal(instance) orelse return null;
+    return &internal.slots;
 }
 
 /// dom.shadow_hosts: `instance`'s host is being torn down (Element.deinit).
@@ -191,6 +205,7 @@ pub fn installHooks() void {
     @import("dom").adopting_steps.install(&adoptingSteps);
     // domindex1: its tree scope's ID map.
     @import("dom").tree_ordered_map.installShadowRoot(&treeIndexOf);
+    @import("dom").slot_helpers.install(.{ .root_slots = &rootSlotsOf });
     // A host removed from its tree while script held no wrapper of it is an
     // orphan nothing deinits, and so is its shadow root: the states no
     // deinit reached, at their Browser's end (dom.orphan_states).

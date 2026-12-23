@@ -167,6 +167,13 @@ pub const Cell = extern struct {
         /// Saturating: a count that reached the top stays there.
         pending_activity: Keeps = 0,
 
+        /// The walk of a node's tree names the wrapper wherever it visits the
+        /// node (`keepByWalk`; dom.wrapper_tracing: a node's childNodes and
+        /// children lists). The record stays a traced one whatever the binding
+        /// writes on the wrapper (`toWeakHandle`), as a node's slot does: the
+        /// walk traces no weak handle.
+        by_walk: bool = false,
+
         /// The record is its instance's in its world: what `recordOf` answers
         /// (`WrapperCache.list`, `unlist`). Not yet between its issue and
         /// that, and no more once a collection took its wrapper, another
@@ -269,7 +276,7 @@ pub const Cell = extern struct {
     }
 
     /// Counted keeps (`Bits.pending_activity`).
-    pub const Keeps = u19;
+    pub const Keeps = u18;
 
     /// The realm's cache whose pool the record is from.
     fn cache(self: *const Cell) *WrapperCache {
@@ -964,6 +971,16 @@ pub fn keepWrapperInYoungCollections(instance: *runtime.Instance, keep: bool) vo
     defer if (enter) v8.v8_Isolate_Exit(isolate);
     own.keepEntryInYoungCollections(isolate, instance, keep);
     if (protocol_worlds_mod.realmMayHaveWorlds(instance.ctx)) protocol_worlds_mod.keepWrappersInOtherWorldsInYoungCollections(instance, own, keep);
+}
+
+/// The walk of a node's tree names `instance`'s wrapper from here on
+/// (`Bits.by_walk`; engine.TracedSlot.by_walk): true, or false for one that no
+/// traced reference holds, which the walk could not trace.
+pub fn keepByWalk(instance: *runtime.Instance) bool {
+    const entry = entryOf(instance) orelse return false;
+    if (entry.bits.boxed or entry.bits.weak_handle or entry.bits.collected) return false;
+    entry.bits.by_walk = true;
+    return true;
 }
 
 /// `instance`'s entry in its realm's cache, or null when it has no wrapper
@@ -2217,8 +2234,9 @@ pub const WrapperCache = struct {
     fn toWeakHandle(self: *Self, entry: *Cell) void {
         if (entry.bits.boxed or entry.bits.weak_handle or entry.bits.collected or !entry.bits.in_use) return;
         // An isolated world's node wrapper stays traced (`setConstructed`):
-        // the walk keeps it with its node's tree.
-        if (entry.bits.world_counted) return;
+        // the walk keeps it with its node's tree. So does a list of a node's
+        // children (`keepByWalk`).
+        if (entry.bits.world_counted or entry.bits.by_walk) return;
         const was_strong = entry.bits.strong;
         self.dropStrongHandle(entry);
         // Armed weak in the same call, unless the cache keeps the wrapper.
