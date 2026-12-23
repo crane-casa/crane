@@ -11,8 +11,9 @@
 //!
 //! with the level's own State - `state.own` the generated fields, `state._embedded` the impl's - which says true only when
 //! that level's part of the chain would give nothing back and tell nobody anything. The default is null and the
-//! destruction chain: for a level that says nothing, one kept in a block of its own (which has to be freed), one with a
-//! mixin's fields (nobody answers for them), a hand-written State, and a counted type, whose end is its counts'.
+//! destruction chain: for a level that says nothing, one with a mixin's fields (nobody answers for them), a hand-written
+//! State, and a counted type, whose end is its counts'. A level whose state is in a block of its own, which has to be freed,
+//! says yes for an object that never needed one.
 //!
 //! What a level holds of the engine's, one cell that nothing else names - a CustomEvent's detail - is no reason to say
 //! false, when the level says how it is let go of:
@@ -22,6 +23,13 @@
 //! called once every level has said true, on the agent's thread and outside a collection. It runs no script and tells nobody
 //! anything. Of the heap's it may give back what is the object's alone and named by nothing else, a URL's one block of text
 //! (GitHub #829), and it leaves the State as one that never held anything: the Debug build's chain comes after it.
+//!
+//! A counted reference on a node may be the node's last. A level that holds one is given the agent's queue of dead trees too,
+//!
+//!     pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void
+//!
+//! which takes a last reference over, to end it with the others of the same run (`takeLastHold`; GitHub #947): an event's
+//! target (dom.event_dispatch). Null is an end by itself, which gives the reference back.
 //!
 //! Such a block is written once more as it goes back, long after the object was used, and the one that ends a run of objects asks the
 //! processor for it some objects ahead (`VTable.ends_ahead`), where the level says which it is:
@@ -33,6 +41,7 @@
 
 const std = @import("std");
 const Instance = @import("instance.zig").Instance;
+const DeferredTeardown = @import("gc_integration.zig").DeferredTeardown;
 
 /// `T` has the fields `names` and no other: what an `endsPlainly` was written for. One added to `T` does not compile until
 /// it is either asked about there or named as holding nothing.
@@ -49,13 +58,13 @@ pub fn knowsFields(comptime T: type, comptime names: []const []const u8) void {
 }
 
 /// The VTable's `ends_plainly` for an interface whose generated State is `State`.
-pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance) bool {
+pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance, ?*DeferredTeardown) bool {
     if (comptime !everyLevelAnswers(State)) return null;
     return &struct {
-        fn ends(instance: *Instance) bool {
+        fn ends(instance: *Instance, queue: ?*DeferredTeardown) bool {
             const state: *State = @ptrCast(@alignCast(instance.state));
             if (!levelsEnd(State, state)) return false;
-            levelsLetGo(State, state);
+            levelsLetGo(State, state, queue);
             return true;
         }
     }.ends;
@@ -95,11 +104,13 @@ inline fn levelsEnd(comptime State: type, state: *const State) bool {
 }
 
 /// The derived level's first, as the destruction chain goes.
-inline fn levelsLetGo(comptime State: type, state: *State) void {
+inline fn levelsLetGo(comptime State: type, state: *State, queue: ?*DeferredTeardown) void {
     const Internal = State.internal_state.?;
-    // hasdecl: a level's impl InternalState (CustomEvent's) - one that holds something of the engine's declares letGo pub, every other one has none
-    if (comptime @hasDecl(Internal, "letGo")) Internal.letGo(state);
-    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base);
+    // hasdecl: a level's impl InternalState (CustomEvent's) - one that holds something of the engine's, or a node, declares letGo pub, every other one has none
+    if (comptime @hasDecl(Internal, "letGo")) {
+        if (comptime @typeInfo(@TypeOf(Internal.letGo)).@"fn".param_types.len == 2) Internal.letGo(state, queue) else Internal.letGo(state);
+    }
+    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base, queue);
 }
 
 fn everyLevelAnswers(comptime State: type) bool {
@@ -113,8 +124,9 @@ fn everyLevelAnswers(comptime State: type) bool {
             // hasdecl: a level's impl InternalState (dom.event_dispatch.EventState) - one whose objects may end plainly declares endsPlainly pub, every other one has none
             if (@typeInfo(Internal) != .@"struct" or !@hasDecl(Internal, "endsPlainly")) return false;
             switch (Cur.internal_kind) {
-                .embedded, .empty => {},
-                .pointer, .none => return false,
+                // One with a block of its own says yes only for an object that never needed it (UIEvent's `_internal`).
+                .embedded, .empty, .pointer => {},
+                .none => return false,
             }
             if (@sizeOf(@FieldType(Cur, "mixins")) != 0 or Cur.absent_base != null) return false;
             const Base = @FieldType(Cur, "base");

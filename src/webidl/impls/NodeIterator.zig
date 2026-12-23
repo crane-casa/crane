@@ -134,10 +134,10 @@ pub const InternalState = struct {
         return self.filter == null and self.candidate_hold.hold.node == null and NodeMemberHold.may_end_plainly;
     }
 
-    pub fn letGo(state: anytype) void {
+    pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void {
         const self: *InternalState = &state._embedded;
         self.leaveDocument();
-        self.root_hold.letBothGo(&self.reference_hold);
+        self.root_hold.letBothGo(&self.reference_hold, queue);
     }
 
     /// Out of its document's list, unless the document has gone.

@@ -726,8 +726,9 @@ const OperationCall = struct {
 
 /// WebIDL 3.7.6, for an operation whose return type is a promise: its steps -
 /// the brand check, argument conversion and the operation itself - run with
-/// an exception handler, and an exception becomes a promise rejected with it
-/// (interface.zig's `rejectOnThrow`, for a call whose steps take data).
+/// an exception handler, and an exception becomes a promise rejected with it.
+/// `fetch(url, {referrerPolicy: "foo"})` threw where it must reject, and so
+/// did every promise-returning API's failed conversion.
 fn rejectOnThrow(info: *const v8.FunctionCallbackInfo, data: anytype, comptime steps: fn (@TypeOf(data)) void) void {
     const Thunk = struct {
         fn run(raw: ?*anyopaque) callconv(.c) void {
@@ -2849,6 +2850,7 @@ pub fn registerMethod(
 // the depth back to zero (refcount design 9), so a member run without it
 // would make any nested binding exit inside it an outermost one.
 
+const context_manager = @import("context_manager.zig");
 const isolate_templates = @import("isolate_templates.zig");
 const node_wrappers = @import("node_wrappers.zig");
 const string_caches = @import("string_caches.zig");
@@ -2916,6 +2918,28 @@ pub fn heldOperation(info: *const v8.FunctionCallbackInfo, self: *const Operatio
     scope.begin(isolate);
     defer scope.end();
     receivedOperation(info, self, isolate, of);
+}
+
+/// A static operation or attribute, which has no `this` of its own to check (WebIDL 3.7.6): the same steps, on an object of
+/// its realm that no script can reach (context_manager.staticReceiver). Each call made that object, a slot and a block of the
+/// heap's, and freed it after, looked for its realm in a table by a handle of the context, and held that handle beside.
+pub fn staticOperation(info: *const v8.FunctionCallbackInfo, self: *const Operation) void {
+    const isolate = info.getIsolate();
+    const receiver = context_manager.staticReceiver(isolate, info) orelse return conv.throwError(isolate, "Failed to get runtime context");
+    if (!self.returns_promise) return heldOperation(info, self, receiver);
+    const algorithm = dom_algorithm.enter(isolate);
+    defer dom_algorithm.leaveToScript(algorithm);
+    const Call = struct {
+        info: *const v8.FunctionCallbackInfo,
+        operation: *const Operation,
+        of: *runtime.Instance,
+
+        fn steps(call: *@This()) void {
+            heldOperation(call.info, call.operation, call.of);
+        }
+    };
+    var call: Call = .{ .info = info, .operation = self, .of = receiver };
+    rejectOnThrow(info, &call, Call.steps);
 }
 
 /// The value is converted before the setter's steps run, whatever they do

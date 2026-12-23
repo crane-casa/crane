@@ -126,10 +126,10 @@ pub const InternalState = struct {
         return NodeMemberHold.may_end_plainly;
     }
 
-    pub fn letGo(state: anytype) void {
+    pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void {
         const self: *InternalState = &state._embedded;
         self.leaveDocument();
-        self.start_hold.letBothGo(&self.end_hold);
+        self.start_hold.letBothGo(&self.end_hold, queue);
     }
 
     /// Leave the document's live-range list, which mutation.zig walks on

@@ -1540,8 +1540,10 @@ const Run = struct {
     /// `fresh` ones, `freshStampOf`'s rule - was made since the innermost
     /// callback began: how many.
     fn end(self: *Run, words: []const usize, comptime which: enum { any, fresh }, innermost: u32) usize {
-        defer self.enter(null);
         const queue = self.left.queue;
+        // The nodes that these were the last to have (`takeLastHold`), before anything else runs.
+        defer if (queue) |of| if (of.last_held != 0) of.endLastHolds();
+        defer self.enter(null);
         for (words, 0..) |word, i| {
             askAhead(words[i..]);
             const entry = recordAt(word) orelse return i;
@@ -1554,7 +1556,7 @@ const Run = struct {
             }
             // (The record's place is written over with the next free one's.)
             const instance = entry.instance;
-            if (!endsPlainly(cache, entry)) return i;
+            if (!endsPlainly(cache, entry, queue)) return i;
             self.ended += 1;
             cache.giveBack(entry);
             self.left.take(cache, instance);
@@ -1699,7 +1701,7 @@ fn drained(data: ?*anyopaque) callconv(.c) u64 {
 fn endPlainly(cache: *WrapperCache, entry: *Cell, left: *Left) bool {
     if (cache.world or cache.realm_collected or runtime.cleanup_coordinator.isContextTearingDown()) return false;
     const instance = entry.instance;
-    if (!endsPlainly(cache, entry)) return false;
+    if (!endsPlainly(cache, entry, left.queue)) return false;
     cache.pending -= 1;
     cache.giveBack(entry);
     left.take(cache, instance);
@@ -1709,8 +1711,9 @@ fn endPlainly(cache: *WrapperCache, entry: *Cell, left: *Left) bool {
 /// Whether the object of `entry` has nothing to end, and then it has let go of
 /// what it held (`endPlainly`, whose record is `cache`'s and may be a plain one,
 /// with no realm's teardown under way): what is left of it is its storage, and
-/// of the record its place.
-inline fn endsPlainly(cache: *WrapperCache, entry: *Cell) bool {
+/// of the record its place. The last hold of a node that it lets go of is
+/// `queue`'s to end when the run is over; null for an object that ends alone.
+inline fn endsPlainly(cache: *WrapperCache, entry: *Cell, queue: ?*DeferredTeardown) bool {
     const wanted: u32 = @bitCast(Cell.Bits{ .in_use = true, .collected = true });
     const either: u32 = @bitCast(Cell.Bits{ .weak_handle = true, .marked = true });
     if (@as(u32, @bitCast(entry.bits)) & ~either != wanted) return false;
@@ -1719,7 +1722,7 @@ inline fn endsPlainly(cache: *WrapperCache, entry: *Cell) bool {
     const ends = instance.vtable.ends_plainly orelse return false;
     if (instance.engineWord().* != null) return false;
     if (protocol_worlds_mod.realmMayHaveWorlds(instance.ctx) and wrappedElsewhere(instance, cache)) return false;
-    if (!ends(instance)) return false;
+    if (!ends(instance, queue)) return false;
     if (comptime builtin.mode == std.builtin.OptimizeMode.Debug) auditPlainEnd(entry);
     // A collection emptied the record's handle and took its share of the
     // figure (`died`): there is nothing of it but its place.

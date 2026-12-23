@@ -5389,9 +5389,9 @@ pub inline fn keepOpaqueRoot(owner: *Instance, member: *Instance, slot: TracedSl
 
 /// `keep` true: `instance` - a platform object - is kept for script from now
 /// on by something the collector reaches only in a FULL collection's
-/// marking: a node that keeps values the walk traces from it (refcount step
-/// 8: a listener's callback, a registered observer; dom.wrapper_tracing.
-/// noteNodeHoldsValues), or a MutationObserver a node's registered observer
+/// marking: a node below another that keeps values the walk traces from it
+/// (refcount step 8: a listener's callback, a registered observer;
+/// dom.wrapper_tracing.stay), or a MutationObserver a node's registered observer
 /// list holds (DOM 4.3; the walk's engine.traceWrapperOf). Each wrapper it
 /// has - in every world it is wrapped in (section 4.2a) - is kept by
 /// young-generation collections from here, and is still no root in a full

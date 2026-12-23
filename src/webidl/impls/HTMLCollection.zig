@@ -71,8 +71,8 @@ pub const InternalState = struct {
             dom.node_holds.NodeMemberHold.may_end_plainly;
     }
 
-    pub fn letGo(state: anytype) void {
-        state._embedded.root.letGo();
+    pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void {
+        state._embedded.root.letGo(queue);
     }
 };
 

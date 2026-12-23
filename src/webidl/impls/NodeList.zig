@@ -56,8 +56,8 @@ pub const InternalState = struct {
         return items.* == .fixed and items.fixed.endsPlainly();
     }
 
-    pub fn letGo(state: anytype) void {
-        state._embedded.items.fixed.letGo();
+    pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void {
+        state._embedded.items.fixed.letGo(queue);
     }
 };
 

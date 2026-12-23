@@ -93,9 +93,9 @@ pub const InternalState = struct {
         return self.filter == null and NodeMemberHold.may_end_plainly;
     }
 
-    pub fn letGo(state: anytype) void {
+    pub fn letGo(state: anytype, queue: ?*runtime.gc.DeferredTeardown) void {
         const self: *InternalState = &state._embedded;
-        self.root_hold.letBothGo(&self.current_hold);
+        self.root_hold.letBothGo(&self.current_hold, queue);
     }
 
     /// VTable.trace_held_nodes: what the walker's wrapper keeps - its root,

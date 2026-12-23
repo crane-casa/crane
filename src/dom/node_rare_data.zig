@@ -364,23 +364,28 @@ pub fn blockBytesFor(n: u32) usize {
     return @sizeOf(Block) + capacity * @sizeOf(Slot);
 }
 
-/// What the element keeps, in one word: its block, once a field was set. Or,
-/// with no block, what the one field most elements ever get would have in it:
-/// the hold of `style_object`, of an element whose `style` script read and
-/// that has nothing else rare. Readers take the holder by value; writers pass
+/// What the node keeps, in one word: its block, once a field was set. Or,
+/// with no block, what one of the two fields most nodes ever get would have in
+/// it: the hold of `style_object`, of an element whose `style` script read, or
+/// the block of `event_listeners`, of a node that is listened to - and that
+/// has nothing else rare. Readers take the holder by value; writers pass
 /// its address, and a write that makes or moves the block updates it.
 pub const Holder = extern struct {
-    /// The block's address, or with `lone` the hold's; null for neither. A pointer,
+    /// The block's address; with `lone` the hold's; with `lone` and `of_a_list` that of
+    /// the listener list; null for none of them. A pointer,
     /// null in a new element, and no number: a document makes most of its elements as
     /// copies of one, and only of a type whose fields say so of themselves
     /// (prepared_elements.nullsOf).
     word: ?*align(1) anyopaque = null,
 
-    /// The word's sign: set beside a hold's address, and clear in a block's, as it is in
-    /// every address of a process. So one question tells a block from a hold and from
+    /// The word's sign: set beside a hold's address and a list's, and clear in a block's, as
+    /// it is in every address of a process. So one question tells a block from either and from
     /// nothing, is the word more than 0, where the child count of a parent, the `children`
     /// of an element and its listeners are each read through it.
     const lone: usize = 1 << (@bitSizeOf(usize) - 1);
+    /// Beside a list's address alone: a block, a hold and a list are each aligned to a word at
+    /// the least.
+    const of_a_list: usize = 2;
 
     /// Whether the element has nothing rare: no block, and no hold.
     pub inline fn isEmpty(self: Holder) bool {
@@ -401,7 +406,31 @@ pub const Holder = extern struct {
 
     /// `style_object`'s hold of an element with no block, or null.
     inline fn loneHold(self: Holder) ?*anyopaque {
-        return if (@as(isize, @bitCast(self.address())) < 0) @ptrFromInt(self.address() - lone) else null;
+        return if (@as(isize, @bitCast(self.address())) < 0 and self.address() & of_a_list == 0) @ptrFromInt(self.address() - lone) else null;
+    }
+
+    /// `event_listeners` of a node with no block, or null.
+    inline fn loneList(self: Holder) ?*event_listener_list.Header {
+        if (self.address() & of_a_list == 0) return null;
+        return @ptrFromInt(self.address() - (lone | of_a_list));
+    }
+
+    /// Whether `field`'s value is, or with nothing in the holder would be, the
+    /// holder's word itself.
+    inline fn isWordOf(self: Holder, comptime field: Field) bool {
+        return switch (field) {
+            .style_object => @as(isize, @bitCast(self.address())) <= 0 and self.address() & of_a_list == 0,
+            .event_listeners => self.isEmpty() or self.address() & of_a_list != 0,
+            else => false,
+        };
+    }
+
+    /// `slot`, `field`'s value or 0, in the place of the block (`isWordOf`).
+    fn setWord(self: *Holder, comptime field: Field, slot: Slot) void {
+        const at: usize = @intCast(slot);
+        invariant.assert(at & (lone | of_a_list) == 0 and self.isWordOf(field), @src());
+        const beside = lone | if (comptime field == .event_listeners) of_a_list else 0;
+        self.word = if (at == 0) null else @ptrFromInt(at | beside);
     }
 
     fn setBlock(self: *Holder, b: *Block) void {
@@ -512,6 +541,7 @@ fn indexOf(present: Present, comptime field: Field) u32 {
 /// `field`'s value, or null when it has no bit or was cleared.
 pub fn get(holder: Holder, comptime field: Field) ?Value(field) {
     if (comptime field == .style_object) if (holder.loneHold()) |hold| return hold;
+    if (comptime field == .event_listeners) if (holder.loneList()) |list| return list;
     const b = holder.block() orelse return null;
     if (b.head.present & bit(field) == 0) return null;
     return fromSlot(field, b.slots()[indexOf(b.head.present, field)]);
@@ -521,6 +551,7 @@ pub fn get(holder: Holder, comptime field: Field) ?Value(field) {
 /// the block, no slot found (dom.node_steps asks it of every node a mutation reaches).
 pub inline fn has(holder: Holder, comptime field: Field) bool {
     comptime std.debug.assert(field != .style_object);
+    if (comptime field == .event_listeners) if (holder.loneList() != null) return true;
     const b = holder.block() orelse return false;
     return b.head.present & bit(field) != 0;
 }
@@ -547,15 +578,16 @@ pub fn getBytes(holder: Holder, comptime field: Field) ?[]const u8 {
 /// the capacity, a new block takes every slot, the holder is updated and the
 /// old block freed. The holder is read here, after the caller built every
 /// value. Nothing allocates when every field already has its bit, nor for the
-/// hold of a style object alone, which the first other field takes with it
-/// into the block.
+/// hold of a style object or a listener list alone, which the first other
+/// field takes with it into the block.
 fn write(ctx: Context, holder: *Holder, comptime fields: []const Field, values: [fields.len]Slot) error{OutOfMemory}!void {
     comptime var adding: Present = 0;
     inline for (fields) |field| adding |= comptime bit(field);
+    if (comptime fields.len == 1) if (holder.isWordOf(fields[0])) return holder.setWord(fields[0], values[0]);
     const old = holder.block();
-    if (comptime adding == bit(.style_object)) if (old == null) return putLoneHold(holder, values[0]);
     const lone = holder.loneHold();
-    const old_present: Present = if (old) |b| b.head.present else if (lone != null) bit(.style_object) else 0;
+    const lone_list = holder.loneList();
+    const old_present: Present = if (old) |b| b.head.present else if (lone != null) bit(.style_object) else if (lone_list != null) bit(.event_listeners) else 0;
     const present = old_present | adding;
     if (old) |b| if (present == old_present or capacityFor(@popCount(present)) == capacityFor(@popCount(old_present))) {
         // In place: the slots above each new bit move up, from the top down.
@@ -589,18 +621,13 @@ fn write(ctx: Context, holder: *Holder, comptime fields: []const Field, values: 
             bits &= bits - 1;
             slots[@popCount(present & (low - 1))] = o.slots()[from];
         }
-    } else if (lone) |hold| slots[indexOf(present, .style_object)] = @intFromPtr(hold);
+    } else if (lone) |hold| {
+        slots[indexOf(present, .style_object)] = @intFromPtr(hold);
+    } else if (lone_list) |list| slots[indexOf(present, .event_listeners)] = @intFromPtr(list);
     inline for (fields, 0..) |field, i| slots[indexOf(present, field)] = values[i];
     if (ctx.memory) |m| m.add(bytes);
     holder.setBlock(b);
     if (old) |o| freeBlock(ctx, o);
-}
-
-/// `hold`, or 0, is `style_object`'s of a holder with no block.
-fn putLoneHold(holder: *Holder, hold: Slot) void {
-    const word: usize = @intCast(hold);
-    invariant.assert(word & Holder.lone == 0 and holder.block() == null, @src());
-    holder.word = if (word == 0) null else @ptrFromInt(word | Holder.lone);
 }
 
 fn freeBlock(ctx: Context, b: *Block) void {
@@ -619,10 +646,10 @@ pub fn put(ctx: Context, holder: *Holder, comptime field: Field, value: ?Value(f
 
 /// Give `field` its bit (a cleared field) before its value is made, so that
 /// keeping the value after (`putReserved`) cannot fail. A holder with nothing
-/// in it has the place of a style object's hold already, for as long as no
-/// other field is put there meanwhile.
+/// in it has the place of a style object's hold already, or of a listener
+/// list, for as long as no other field is put there meanwhile.
 pub fn reserve(ctx: Context, holder: *Holder, comptime field: Field) error{OutOfMemory}!void {
-    if (comptime field == .style_object) if (holder.block() == null) return;
+    if (holder.isWordOf(field)) return;
     if (holder.block()) |b| if (b.head.present & bit(field) != 0) return;
     try write(ctx, holder, &.{field}, .{0});
 }
@@ -630,13 +657,13 @@ pub fn reserve(ctx: Context, holder: *Holder, comptime field: Field) error{OutOf
 /// `reserve` in `element`'s own holder, whose memory (`contextOf`) is looked up
 /// only where a block is to be made or read.
 pub inline fn reserveIn(element: *runtime.Instance, holder: *Holder, comptime field: Field) error{OutOfMemory}!void {
-    if (comptime field == .style_object) if (holder.block() == null) return;
+    if (holder.isWordOf(field)) return;
     return reserve(contextOf(element), holder, field);
 }
 
 /// Set a field `reserve` gave its bit, in place: never allocates.
 pub fn putReserved(holder: *Holder, comptime field: Field, value: ?Value(field)) void {
-    if (comptime field == .style_object) if (holder.block() == null) return putLoneHold(holder, toSlot(field, value));
+    if (holder.isWordOf(field)) return holder.setWord(field, toSlot(field, value));
     const b = holder.block().?;
     invariant.assert(b.head.present & bit(field) != 0, @src());
     b.slots()[indexOf(b.head.present, field)] = toSlot(field, value);
@@ -645,7 +672,7 @@ pub fn putReserved(holder: *Holder, comptime field: Field, value: ?Value(field))
 /// Clear `field`, keeping its bit (Blink's SetFieldToNullIfExists): what its
 /// value owned is the caller's.
 pub fn clear(holder: *Holder, comptime field: Field) void {
-    if (comptime field == .style_object) if (holder.block() == null) return putLoneHold(holder, 0);
+    if (holder.isWordOf(field)) return holder.setWord(field, 0);
     const b = holder.block() orelse return;
     if (b.head.present & bit(field) == 0) return;
     b.slots()[indexOf(b.head.present, field)] = 0;
@@ -922,7 +949,7 @@ const element_fields_mask: Present = blk: {
 /// Whether the block has a bit for any field but the node's own: whether an
 /// element's teardown part has anything to do (`releaseElementFields`).
 pub fn hasElementFields(holder: Holder) bool {
-    const b = holder.block() orelse return !holder.isEmpty();
+    const b = holder.block() orelse return holder.loneHold() != null;
     return b.head.present & element_fields_mask != 0;
 }
 
@@ -1007,7 +1034,10 @@ pub fn releaseElementFields(ctx: Context, holder: *Holder) void {
 /// owns - the node's own fields, and an element's too where no element part
 /// ran before it (a block used on its own).
 pub fn destroy(ctx: Context, holder: *Holder) void {
-    const b = holder.block() orelse return releaseField(ctx, holder, .style_object);
+    const b = holder.block() orelse {
+        releaseField(ctx, holder, .event_listeners);
+        return releaseField(ctx, holder, .style_object);
+    };
     inline for (comptime @typeInfo(Field).@"enum".field_names) |name| releaseField(ctx, holder, comptime @field(Field, name));
     holder.* = .{};
     freeBlock(ctx, b);
@@ -1018,8 +1048,19 @@ pub fn destroy(ctx: Context, holder: *Holder) void {
 /// element and let both go, as a page does with nearly each element whose style
 /// it sets. A block is never spent: it was made for some other field.
 pub inline fn isSpent(holder: Holder) bool {
-    if (holder.block() != null) return false;
+    if (holder.block() != null or holder.loneList() != null) return false;
     return (engine.TracedHold{ .handle = holder.loneHold() }).isEmpty();
+}
+
+/// Whether a node's listeners are all that `holder` has.
+pub inline fn hasListenersAlone(holder: Holder) bool {
+    return holder.loneList() != null;
+}
+
+/// Whether a node with `holder` is freed the plain way, by its rare data (dom.plain_teardown): nothing is to end with it, or its
+/// listeners alone, which that free releases.
+pub inline fn endsPlainly(holder: Holder) bool {
+    return hasListenersAlone(holder) or isSpent(holder);
 }
 
 /// The block of an element that has a shadow root and nothing else beside it.
