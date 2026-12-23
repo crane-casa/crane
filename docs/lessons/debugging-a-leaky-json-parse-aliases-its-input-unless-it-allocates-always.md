@@ -13,7 +13,7 @@
 
 **Fix**:
 1. Parse with `.{ .allocate = .alloc_always }` when the parsed values must outlive the input buffer.
-2. Build anything derived from a CDP answer inside the scope that owns the answer. Then copy it into the call's arena before returning (response.zig `ownJson`: stringify and parse again).
+2. Build anything derived from a CDP answer inside the scope that owns the answer. Then copy it into the call's arena before returning (src/devtools/mcp/json_value.zig `copy`).
 3. Treat "parsed into the arena" as owned only when the input itself is in that arena.
 
 **Takeaway**: **An arena-parsed `std.json.Value` is only as long-lived as the text it was parsed from, unless the parse allocates always. Copy out before the answer's `deinit`.**

@@ -17,6 +17,7 @@ const Tool = registry.Tool;
 const session_mod = @import("../session.zig");
 const Page = session_mod.Page;
 const Response = @import("../response.zig").Response;
+const json_value = @import("../json_value.zig");
 const console = @import("../console.zig");
 const lp = @import("../logpoints.zig");
 
@@ -199,7 +200,7 @@ fn resolveArg(ctx: *Context, page: *Page, arg: std.json.Value) ![]const u8 {
             const literal = session_mod.str(u);
             try out.writer.writeAll(if (std.mem.eql(u8, literal, "-0")) "0" else literal);
         } else if (remote.get("value")) |v| {
-            if (v == .null) try out.writer.writeAll("null") else if (v == .object or v == .array) try console.jsonStringify(&out.writer, v) else try console.jsString(&out.writer, v);
+            if (v == .null) try out.writer.writeAll("null") else if (v == .object or v == .array) try json_value.write(arena, &out.writer, v, .compact) else try console.jsString(&out.writer, v);
         } else try out.writer.writeAll("undefined");
         return out.written();
     };
@@ -213,7 +214,7 @@ fn resolveArg(ctx: *Context, page: *Page, arg: std.json.Value) ![]const u8 {
         const value_remote = r.result().?.object.get("result").?.object;
         if (value_remote.get("value")) |v| {
             var out: std.Io.Writer.Allocating = .init(arena);
-            if (v == .object or v == .array or v == .null) try console.jsonStringify(&out.writer, v) else try console.jsString(&out.writer, v);
+            if (v == .object or v == .array or v == .null) try json_value.write(arena, &out.writer, v, .compact) else try console.jsString(&out.writer, v);
             return out.written();
         }
     }
@@ -247,7 +248,7 @@ fn fromDetails(ctx: *Context, page: *Page, details: std.json.ObjectMap, depth: u
     const arena = ctx.arena;
     var result: Symbolized = .{ .message = try console.exceptionMessage(arena, details) };
     if (details.get("stackTrace")) |s| if (s == .object) {
-        result.stack_json = try std.json.Stringify.valueAlloc(arena, s, .{});
+        result.stack_json = try json_value.text(arena, s, .compact);
     };
     if (depth < max_cause_depth) if (details.get("exception")) |exception| if (exception == .object) {
         if (lookupCause(ctx, page, exception.object) catch null) |cause_remote| {
@@ -285,8 +286,7 @@ fn exceptionDetails(ctx: *Context, page: *Page, remote: std.json.ObjectMap) !?st
     const details = result.object.get("exceptionDetails") orelse return null;
     if (details != .object) return null;
     // Copied out of the response, which is freed here.
-    const copy = try std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, try std.json.Stringify.valueAlloc(ctx.arena, details, .{}), .{});
-    return copy.object;
+    return (try json_value.copy(ctx.arena, details)).object;
 }
 
 /// #lookupCause: the object's own `cause` property.
@@ -303,8 +303,7 @@ fn lookupCause(ctx: *Context, page: *Page, remote: std.json.ObjectMap) !?std.jso
         if (p != .object or !std.mem.eql(u8, session_mod.str(p.object.get("name")), "cause")) continue;
         const value = p.object.get("value") orelse return null;
         if (value != .object) return null;
-        const copy = try std.json.parseFromSliceLeaky(std.json.Value, ctx.arena, try std.json.Stringify.valueAlloc(ctx.arena, value, .{}), .{});
-        return copy.object;
+        return (try json_value.copy(ctx.arena, value)).object;
     }
     return null;
 }

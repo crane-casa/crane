@@ -114,8 +114,10 @@ fn answer(session: *Session, arena: std.mem.Allocator, command: *const json_rpc.
             };
             context_id = params.browserContextId;
             // The cookies go to the Browser's thread as JSON: its task owns
-            // them, this message's arena does not outlive the call.
-            cookies_json = try std.json.Stringify.valueAlloc(arena, command.params.object.get("cookies").?, .{});
+            // them, this message's arena does not outlive the call. As they
+            // were parsed, for a member that nobody knows may hold anything
+            // (GitHub #841).
+            cookies_json = try std.json.Stringify.valueAlloc(arena, params.cookies, .{ .emit_null_optional_fields = false });
         },
     }
     // FindStoragePartition.

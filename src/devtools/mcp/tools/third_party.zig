@@ -17,6 +17,7 @@ const session_mod = @import("../session.zig");
 const Page = session_mod.Page;
 const str = session_mod.str;
 const Response = @import("../response.zig").Response;
+const json_value = @import("../json_value.zig");
 const elements = @import("../elements.zig");
 const json_error = @import("../json_error.zig");
 const ajv = @import("../ajv.zig");
@@ -29,6 +30,13 @@ pub const list = [_]Tool{
 };
 
 const source_url_comment = "//# sourceURL=pptr:internal";
+
+/// How deep a tool's parameters may nest. V8 reads a command of 300 levels
+/// (kStackLimit, third_party/inspector_protocol/crdtp/json.cc at 15.7.112.43) and
+/// says of a deeper one that it is no command, naming none, so a client that sent
+/// it waits for an answer that does not come. The parameters are the command's
+/// fourth level, and what is in the innermost object is one more.
+const max_params_levels = 296;
 
 const DiscoveredTool = struct {
     name: []const u8,
@@ -79,7 +87,7 @@ fn sectionLines(ctx: *Context, groups: []const DiscoveredGroup) ![]const []const
         try out.append(ctx.arena, "Available tools:");
         var tools_text: std.ArrayList([]const u8) = .empty;
         for (group.tools) |tool| {
-            const schema_json = try std.json.Stringify.valueAlloc(ctx.arena, tool.input_schema, .{});
+            const schema_json = try json_value.text(ctx.arena, tool.input_schema, .compact);
             try tools_text.append(ctx.arena, try std.fmt.allocPrint(ctx.arena, "name=\"{s}\", description=\"{s}\", inputSchema={s}", .{ tool.name, tool.description, schema_json }));
         }
         // toolDefinitionsMessage: the group's tools joined by newlines, one push.
@@ -116,6 +124,9 @@ fn executeThirdPartyDeveloperTool(ctx: *Context, args: std.json.ObjectMap, page:
             // zod 4's record check: "Invalid input: expected record, received <type>".
             return ctx.failPlain("Input validation error: Invalid arguments for tool execute_3p_developer_tool: params: Invalid input: expected record, received {s}", .{zodParsedType(parsed)});
         }
+        if (!try json_value.nestsWithin(ctx.arena, parsed, max_params_levels)) {
+            return ctx.fail("Invalid parameters for tool {s}: they nest more than {d} levels deep", .{ tool_name, max_params_levels });
+        }
         params_val = parsed;
     };
 
@@ -135,7 +146,11 @@ fn executeThirdPartyDeveloperTool(ctx: *Context, args: std.json.ObjectMap, page:
     // ajv().compile(tool.inputSchema)`, then `ajvInstance.errorsText(
     // validate.errors)` (src/tools/thirdPartyDeveloper.ts; ajv 6.15.0,
     // ajv.zig).
-    if (try ajv.errorsText(ctx.arena, tool.input_schema, params_val)) |err_msg| {
+    const problem = ajv.errorsText(ctx.arena, tool.input_schema, params_val) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.TooDeep => return ctx.fail("The inputSchema of tool {s} nests too deep to check the parameters with, or refers to itself without end", .{tool_name}),
+    };
+    if (problem) |err_msg| {
         return ctx.fail("Invalid parameters for tool {s}: {s}", .{ tool_name, err_msg });
     }
 
@@ -156,7 +171,7 @@ fn executeThirdPartyDeveloperTool(ctx: *Context, args: std.json.ObjectMap, page:
     const context_id = try elements.mainWorld(ctx, target, target.mainFrameId());
     var call_args: std.Io.Writer.Allocating = .init(ctx.arena);
     try call_args.writer.print("{{\"value\":{f}}},{{\"value\":", .{std.json.fmt(tool_name, .{})});
-    try std.json.Stringify.value(params_val, .{}, &call_args.writer);
+    try json_value.write(ctx.arena, &call_args.writer, params_val, .compact);
     try call_args.writer.writeAll("}");
     for (handles.items) |h| {
         try call_args.writer.print(",{s}", .{h.argument});
@@ -226,11 +241,8 @@ fn executeThirdPartyDeveloperTool(ctx: *Context, args: std.json.ObjectMap, page:
         try response.line("{s}", .{serialized});
         return;
     };
-    if (uid_by_stashed.len > 0) {
-        parsed_result = try replaceStashedElements(ctx.arena, parsed_result, uid_by_stashed);
-    }
-    const pretty = try std.json.Stringify.valueAlloc(ctx.arena, parsed_result, .{ .whitespace = .indent_2 });
-    try response.line("{s}", .{pretty});
+    if (uid_by_stashed.len > 0) try replaceStashedElements(ctx.arena, &parsed_result, uid_by_stashed);
+    try response.line("{s}", .{try json_value.text(ctx.arena, parsed_result, .indented)});
 }
 
 /// Discover third-party developer tools via `DOMDebugger.getEventListeners` on
@@ -288,7 +300,7 @@ fn discover(ctx: *Context, page: *Page) ![]const DiscoveredGroup {
     // themselves): every member kept, a function as returnByValue writes it.
     // Copied out of `dr`'s answer, freed on return.
     const value = dremote.get("value") orelse return &.{};
-    const parsed = try @import("../response.zig").ownJson(ctx.arena, value);
+    const parsed = try json_value.copy(ctx.arena, value);
     if (parsed != .array) return &.{};
 
     var groups: std.ArrayList(DiscoveredGroup) = .empty;
@@ -321,44 +333,41 @@ fn discover(ctx: *Context, page: *Page) ![]const DiscoveredGroup {
     return groups.items;
 }
 
-/// `replaceHtmlElementsWithUids` (McpPage.ts): recursively rewrites any JSON
-/// Schema node with `"x-mcp-type": "HTMLElement"` to `{ properties: { uid: { type: "string" } }, required: ["uid"] }`.
+/// `replaceHtmlElementsWithUids` (McpPage.ts): any JSON Schema in `schema` with
+/// `"x-mcp-type": "HTMLElement"` becomes `{ properties: { uid: { type: "string" } },
+/// required: ["uid"] }`. The reference's function calls itself for each schema in a
+/// schema; this one keeps a list of those still to look at (GitHub #841).
 pub fn replaceHtmlElementsWithUids(arena: Allocator, schema: *std.json.Value) Allocator.Error!void {
-    if (schema.* != .object) return;
-    const obj = &schema.object;
-    if (obj.get("x-mcp-type")) |t| {
-        if (t == .string and std.mem.eql(u8, t.string, "HTMLElement")) {
+    var pending: std.ArrayList(*std.json.Value) = .empty;
+    try pending.append(arena, schema);
+    while (pending.pop()) |value| {
+        if (value.* != .object) continue;
+        const object = &value.object;
+        if (object.get("x-mcp-type")) |kind| if (kind == .string and std.mem.eql(u8, kind.string, "HTMLElement")) {
             var uid_type: std.json.ObjectMap = .empty;
             try uid_type.put(arena, "type", .{ .string = "string" });
             var props: std.json.ObjectMap = .empty;
             try props.put(arena, "uid", .{ .object = uid_type });
-            var req = std.json.Array.init(arena);
-            try req.append(.{ .string = "uid" });
-            try obj.put(arena, "properties", .{ .object = props });
-            try obj.put(arena, "required", .{ .array = req });
-            return;
-        }
-    }
-    if (obj.getPtr("properties")) |pv| if (pv.* == .object) {
-        var it = pv.object.iterator();
-        while (it.next()) |entry| {
-            try replaceHtmlElementsWithUids(arena, entry.value_ptr);
-        }
-    };
-    if (obj.getPtr("items")) |iv| {
-        if (iv.* == .array) {
-            for (iv.array.items) |*item| try replaceHtmlElementsWithUids(arena, item);
-        } else {
-            try replaceHtmlElementsWithUids(arena, iv);
-        }
-    }
-    for ([_][]const u8{ "anyOf", "oneOf", "allOf" }) |comb| {
-        if (obj.getPtr(comb)) |cv| if (cv.* == .array) {
-            for (cv.array.items) |*item| try replaceHtmlElementsWithUids(arena, item);
+            var required = std.json.Array.init(arena);
+            try required.append(.{ .string = "uid" });
+            try object.put(arena, "properties", .{ .object = props });
+            try object.put(arena, "required", .{ .array = required });
+            continue;
         };
-    }
-    if (obj.getPtr("additionalProperties")) |ap| {
-        try replaceHtmlElementsWithUids(arena, ap);
+        if (object.getPtr("properties")) |properties| if (properties.* == .object) {
+            for (properties.object.values()) |*property| try pending.append(arena, property);
+        };
+        if (object.getPtr("items")) |items| {
+            if (items.* == .array) {
+                for (items.array.items) |*item| try pending.append(arena, item);
+            } else try pending.append(arena, items);
+        }
+        for ([_][]const u8{ "anyOf", "oneOf", "allOf" }) |name| {
+            if (object.getPtr(name)) |schemas| if (schemas.* == .array) {
+                for (schemas.array.items) |*item| try pending.append(arena, item);
+            };
+        }
+        if (object.getPtr("additionalProperties")) |rest| try pending.append(arena, rest);
     }
 }
 
@@ -414,35 +423,31 @@ fn resolveUidForBackendNodeId(page: *const Page, backend_node_id: i64) ?[]const 
     return null;
 }
 
-fn replaceStashedElements(arena: Allocator, node: std.json.Value, uids: []const []const u8) Allocator.Error!std.json.Value {
-    switch (node) {
-        .array => |arr| {
-            var out = std.json.Array.init(arena);
-            for (arr.items) |item| {
-                try out.append(try replaceStashedElements(arena, item, uids));
-            }
-            return .{ .array = out };
+/// Each `{ stashedId: "stashed-<n>" }` in `result`, an element the tool returned,
+/// becomes `{ uid: <its uid> }`.
+fn replaceStashedElements(arena: Allocator, result: *std.json.Value, uids: []const []const u8) Allocator.Error!void {
+    var pending: std.ArrayList(*std.json.Value) = .empty;
+    try pending.append(arena, result);
+    while (pending.pop()) |value| switch (value.*) {
+        .array => |array| for (array.items) |*item| try pending.append(arena, item),
+        .object => |object| {
+            if (stashedIndex(object)) |index| if (index < uids.len) {
+                var element: std.json.ObjectMap = .empty;
+                try element.put(arena, "uid", .{ .string = uids[index] });
+                value.* = .{ .object = element };
+                continue;
+            };
+            for (object.values()) |*item| try pending.append(arena, item);
         },
-        .object => |obj| {
-            if (obj.count() == 1) {
-                if (obj.get("stashedId")) |sv| if (sv == .string and std.mem.startsWith(u8, sv.string, "stashed-")) {
-                    const idx = std.fmt.parseInt(usize, sv.string["stashed-".len..], 10) catch null;
-                    if (idx) |i| if (i < uids.len) {
-                        var replacement: std.json.ObjectMap = .empty;
-                        try replacement.put(arena, "uid", .{ .string = uids[i] });
-                        return .{ .object = replacement };
-                    };
-                };
-            }
-            var out: std.json.ObjectMap = .empty;
-            var it = obj.iterator();
-            while (it.next()) |entry| {
-                try out.put(arena, entry.key_ptr.*, try replaceStashedElements(arena, entry.value_ptr.*, uids));
-            }
-            return .{ .object = out };
-        },
-        else => return node,
-    }
+        else => {},
+    };
+}
+
+fn stashedIndex(object: std.json.ObjectMap) ?usize {
+    if (object.count() != 1) return null;
+    const id = object.get("stashedId") orelse return null;
+    if (id != .string or !std.mem.startsWith(u8, id.string, "stashed-")) return null;
+    return std.fmt.parseInt(usize, id.string["stashed-".len..], 10) catch null;
 }
 
 const discover_js =

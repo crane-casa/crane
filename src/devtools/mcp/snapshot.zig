@@ -21,6 +21,7 @@ const Allocator = std.mem.Allocator;
 const text_util = @import("text.zig");
 const console = @import("console.zig");
 const ax_tree = @import("ax_tree.zig");
+const json_value = @import("json_value.zig");
 
 /// A serialized node (Puppeteer's SerializedAXNode, chrome-devtools-mcp's
 /// TextSnapshotNode).
@@ -574,6 +575,36 @@ test "verbose keeps every node but the InlineTextBoxes, and prints text children
         \\    uid=1_9 "Send"
         \\
     , try format(arena, root, true));
+}
+
+test "a page nested 100,000 deep: its tree is cut before anything calls itself for a node's children, and has the levels asked for" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const payloads = try arena.alloc(ax_tree.Payload, 100_000);
+    const focusable = [_]ax_tree.Property{.{ .name = "focusable", .value = .{ .bool = true } }};
+    for (payloads, 0..) |*payload, i| payload.* = .{
+        .node_id = try std.fmt.allocPrint(arena, "{d}", .{i}),
+        .role = if (i == 1000 or i == 5000) "Iframe" else "generic",
+        .properties = &focusable,
+        .child_ids = try arena.dupe([]const u8, &.{try std.fmt.allocPrint(arena, "{d}", .{i + 1})}),
+        .backend_node_id = @intCast(i + 1),
+    };
+    const levels = 2048;
+    const root = (try createTree(arena, payloads, "L", "F")).?;
+    var frames: std.ArrayList(ax_tree.Spot) = .empty;
+    try ax_tree.boundLevels(arena, root, levels, &frames);
+    try testing.expectEqual(1, frames.items.len);
+    try testing.expectEqual(1001, frames.items[0].level);
+    var uids: UidMap = .{};
+    defer uids.deinit(testing.allocator);
+    var targets: std.StringArrayHashMapUnmanaged(Target) = .empty;
+    const kept = (try serializeRoot(arena, root, false)).?;
+    try assignIds(arena, testing.allocator, kept, 1, &uids, &targets);
+    try testing.expectEqual(levels, std.mem.count(u8, try format(arena, kept, false), "\n"));
+    try testing.expectEqual(levels, targets.count());
+    // Each node is an object, and its children an array.
+    try testing.expect(try json_value.nestsWithin(arena, try toJson(arena, kept), 2 * levels - 1));
 }
 
 test "an option's value is its name, printed once; a data: URL is cut" {

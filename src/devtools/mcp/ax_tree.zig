@@ -881,6 +881,31 @@ pub fn createTree(arena: Allocator, nodes: []const Payload, loader_id: []const u
     return by_id.values()[0];
 }
 
+/// A node of a tree, and the level it is on: 1 for the root.
+pub const Spot = struct { node: *AX, level: usize };
+
+/// Take from the tree what is under its `levels`th level, and list the Iframe
+/// nodes left that have a DOM node, depth first, as `iframes` does.
+///
+/// Every other walk over a tree calls itself for a node's children, here, in the
+/// numbering and in the printing, and a page's script nests elements as deep as it
+/// likes: what is left after this loop is what those walks can take (GitHub #841).
+pub fn boundLevels(arena: Allocator, root: *AX, levels: usize, frames: *std.ArrayList(Spot)) Allocator.Error!void {
+    var pending: std.ArrayList(Spot) = .empty;
+    try pending.append(arena, .{ .node = root, .level = 1 });
+    while (pending.pop()) |spot| {
+        const node = spot.node;
+        if (eql(node.payload.role orelse "", "Iframe") and node.backendNodeId() != null) try frames.append(arena, spot);
+        if (spot.level >= levels) node.children = .empty;
+        // The first child is looked at next.
+        var i = node.children.items.len;
+        while (i > 0) {
+            i -= 1;
+            try pending.append(arena, .{ .node = node.children.items[i], .level = spot.level + 1 });
+        }
+    }
+}
+
 /// The tree's Iframe nodes that have a DOM node, depth first
 /// (populateIframes' walk): the caller gives each its frame's tree.
 pub fn iframes(arena: Allocator, root: *AX, out: *std.ArrayList(*AX)) !void {

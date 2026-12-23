@@ -27,6 +27,7 @@ const std = @import("std");
 const sorting = @import("sorting");
 const Allocator = std.mem.Allocator;
 const reflection = @import("dom").reflection;
+const json_value = @import("json_value.zig");
 
 /// ConsoleCollector.MAX_MESSAGES_PER_NAVIGATION.
 pub const max_per_navigation: usize = 10_000;
@@ -64,8 +65,7 @@ fn level(kind: []const u8) []const u8 {
 }
 
 fn stringify(allocator: Allocator, value: ?std.json.Value) ![]u8 {
-    const v = value orelse return allocator.dupe(u8, "");
-    return std.json.Stringify.valueAlloc(allocator, v, .{});
+    return json_value.text(allocator, value orelse return allocator.dupe(u8, ""), .compact);
 }
 
 /// A message from Runtime.consoleAPICalled, OWNED; null for one Puppeteer
@@ -212,39 +212,6 @@ pub fn jsString(w: *std.Io.Writer, value: std.json.Value) !void {
 pub fn jsNumber(w: *std.Io.Writer, value: f64) !void {
     var buffer: [32]u8 = undefined;
     try w.writeAll(reflection.numberToString(&buffer, value));
-}
-
-/// JSON.stringify of a value Runtime returned by value (key order kept).
-pub fn jsonStringify(w: *std.Io.Writer, value: std.json.Value) !void {
-    switch (value) {
-        .null => try w.writeAll("null"),
-        .bool => |b| try w.writeAll(if (b) "true" else "false"),
-        .integer => |i| try w.print("{d}", .{i}),
-        .float => |f| if (std.math.isFinite(f)) try jsNumber(w, f) else try w.writeAll("null"),
-        .number_string => |s| try w.writeAll(s),
-        .string => |s| try std.json.Stringify.encodeJsonString(s, .{}, w),
-        .array => |a| {
-            try w.writeByte('[');
-            for (a.items, 0..) |item, i| {
-                if (i != 0) try w.writeByte(',');
-                try jsonStringify(w, item);
-            }
-            try w.writeByte(']');
-        },
-        .object => |o| {
-            try w.writeByte('{');
-            var it = o.iterator();
-            var first = true;
-            while (it.next()) |entry| {
-                if (!first) try w.writeByte(',');
-                first = false;
-                try std.json.Stringify.encodeJsonString(entry.key_ptr.*, .{}, w);
-                try w.writeByte(':');
-                try jsonStringify(w, entry.value_ptr.*);
-            }
-            try w.writeByte('}');
-        },
-    }
 }
 
 // ----------------------------------------------------------------------

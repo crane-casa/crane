@@ -25,11 +25,11 @@ const session_mod = @import("../session.zig");
 const Page = session_mod.Page;
 const str = session_mod.str;
 const Response = @import("../response.zig").Response;
+const json_value = @import("../json_value.zig");
 const snapshot = @import("../snapshot.zig");
 const ax_tree = @import("../ax_tree.zig");
 const elements = @import("../elements.zig");
 const query = @import("../query.zig");
-const console = @import("../console.zig");
 const TextResponse = @import("../client.zig").TextResponse;
 
 pub const list = [_]Tool{
@@ -72,9 +72,7 @@ fn waitFor(ctx: *Context, args: std.json.ObjectMap, page: ?*Page, response: *Res
         const retry_at = @min(deadline, platform.monotonicMillis() + retry_delay_ms);
         while (platform.monotonicMillis() < retry_at) _ = try ctx.session.client.pump(10 * std.time.ns_per_ms);
     }
-    var listed: std.Io.Writer.Allocating = .init(ctx.arena);
-    try console.jsonStringify(&listed.writer, args.get("text") orelse .null);
-    try response.line("Element matching one of {s} found.", .{listed.written()});
+    try response.line("Element matching one of {s} found.", .{try json_value.text(ctx.arena, args.get("text") orelse .null, .compact)});
     response.snapshot = try capture(ctx, target, false);
 }
 
@@ -205,6 +203,11 @@ fn textMatch(ctx: *Context, page: *Page, util: []const u8, text: []const u8) !bo
 // The snapshot (McpResponse.#handleSnapshot)
 // ----------------------------------------------------------------------
 
+/// How many levels of a page's tree a snapshot has, those of the frames in it
+/// counted (ax_tree.boundLevels). The HTML parser nests 512 elements, so a page of
+/// markup, with one like it in it and another in that, is far from it.
+const max_levels = 2048;
+
 /// TextSnapshot.create, then SnapshotFormatter.toString: the page's
 /// snapshot, kept as the page's last (its uids), and its text. A failure is
 /// McpResponse.handle's own: the tool's answer is the message alone.
@@ -219,7 +222,7 @@ pub fn capture(ctx: *Context, page: *Page, verbose: bool) ![]const u8 {
     }
     const main_frame = try ctx.arena.dupe(u8, page.mainFrameId());
     const loaders = try elements.frames(ctx, page);
-    const tree = (try frameTree(ctx, page, main_frame, loaders, &answers, true)) orelse
+    const tree = (try frameTree(ctx, page, main_frame, loaders, &answers, max_levels)) orelse
         return ctx.failPlain("Failed to create accessibility snapshot", .{});
     const root = (try snapshot.serializeRoot(ctx.arena, tree, verbose)) orelse
         return ctx.failPlain("Failed to create accessibility snapshot", .{});
@@ -232,7 +235,7 @@ pub fn capture(ctx: *Context, page: *Page, verbose: bool) ![]const u8 {
     // the tree's strings - in the CDP answers freed on return - live, and
     // copied into the call's arena.
     if (session.experimental_structured_content) {
-        ctx.snapshot_json = try @import("../response.zig").ownJson(ctx.arena, try snapshot.toJson(ctx.arena, root));
+        ctx.snapshot_json = try json_value.copy(ctx.arena, try snapshot.toJson(ctx.arena, root));
     }
     // The page's snapshot now: its uids' nodes, copied out of this call.
     const kept = try session.allocator.create(session_mod.TextSnapshot);
@@ -268,7 +271,8 @@ pub fn capture(ctx: *Context, page: *Page, verbose: bool) ![]const u8 {
 /// One frame's tree (Accessibility.getFullAXTree), each Iframe given its
 /// content frame's tree (populateIframes: DOM.describeNode's frameId; an
 /// iframe whose frame fails is left without, "frames can get detached at
-/// any time"). A failure of the top frame's tree fails the snapshot.
+/// any time"). A failure of the top frame's tree fails the snapshot. What is
+/// deeper than `levels` is left out, the frames in the frame counted.
 ///
 /// The answer is kept as its text (`answers`) and read in one pass
 /// (ax_tree.readAnswer, GitHub #618): the same command and answer as every
@@ -280,7 +284,7 @@ fn frameTree(
     frame_id: []const u8,
     loaders: []const elements.Frame,
     answers: *std.ArrayList(TextResponse),
-    top: bool,
+    levels: usize,
 ) anyerror!?*ax_tree.AX {
     const session = ctx.session;
     const frame_copy = try ctx.arena.dupe(u8, frame_id);
@@ -296,7 +300,7 @@ fn frameTree(
     };
     const nodes = switch (answer) {
         .failed => |message| {
-            if (!top) return error.FrameFailed;
+            if (levels != max_levels) return error.FrameFailed;
             return ctx.failPlain("Protocol error (Accessibility.getFullAXTree): {s}", .{message});
         },
         .nodes => |nodes| nodes orelse return null,
@@ -306,12 +310,12 @@ fn frameTree(
         loader = f.loader_id;
     };
     const root = (try ax_tree.createTree(ctx.arena, nodes, loader, frame_copy)) orelse return null;
-    var iframes: std.ArrayList(*ax_tree.AX) = .empty;
-    try ax_tree.iframes(ctx.arena, root, &iframes);
-    for (iframes.items) |iframe| {
-        const backend = iframe.backendNodeId() orelse continue;
-        const child_frame = (try contentFrame(ctx, page, backend)) orelse continue;
-        iframe.frame_tree = frameTree(ctx, page, child_frame, loaders, answers, false) catch |err| switch (err) {
+    var frames: std.ArrayList(ax_tree.Spot) = .empty;
+    try ax_tree.boundLevels(ctx.arena, root, levels, &frames);
+    for (frames.items) |spot| {
+        if (spot.level == levels) continue;
+        const child_frame = (try contentFrame(ctx, page, spot.node.backendNodeId().?)) orelse continue;
+        spot.node.frame_tree = frameTree(ctx, page, child_frame, loaders, answers, levels - spot.level) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => null,
         };

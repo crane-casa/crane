@@ -22,6 +22,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const json = std.json;
+const json_value = @import("json_value.zig");
+const writeString = json_value.writeString;
 
 /// Every version this server speaks, newest first. The legacy ones are the
 /// versions chrome-devtools-mcp 1.13.0's SDK (@modelcontextprotocol/core
@@ -143,7 +145,7 @@ pub const Protocol = struct {
             }
             return try errorMessage(arena, id, .invalid_request, "Invalid Request", null);
         };
-        if (method_value != .string) return try errorMessage(arena, id, .invalid_request, "Invalid Request", null);
+        if (method_value != .string or !isId(id)) return try errorMessage(arena, id, .invalid_request, "Invalid Request", null);
         const method = method_value.string;
         const params: json.Value = object.get("params") orelse .{ .object = .empty };
         if (!has_id) {
@@ -310,7 +312,7 @@ pub const Protocol = struct {
             return errorMessage(arena, id, .invalid_params, message, null);
         };
         var out: std.Io.Writer.Allocating = .init(arena);
-        writeToolResult(&out.writer, result, modern) catch return error.OutOfMemory;
+        writeToolResult(arena, &out.writer, result, modern) catch return error.OutOfMemory;
         return resultMessage(arena, id, out.written());
     }
 
@@ -344,7 +346,7 @@ pub fn unsupportedVersion(arena: Allocator, id: json.Value, requested: []const u
 
 /// A tool result's JSON: `content` (and `isError` when set; `resultType`
 /// in the modern era).
-pub fn writeToolResult(w: *std.Io.Writer, result: ToolResult, modern: bool) std.Io.Writer.Error!void {
+pub fn writeToolResult(arena: Allocator, w: *std.Io.Writer, result: ToolResult, modern: bool) (Allocator.Error || std.Io.Writer.Error)!void {
     try w.writeAll("{");
     if (modern) try w.writeAll("\"resultType\":\"complete\",");
     try w.writeAll("\"content\":[");
@@ -369,107 +371,25 @@ pub fn writeToolResult(w: *std.Io.Writer, result: ToolResult, modern: bool) std.
     if (result.is_error) try w.writeAll(",\"isError\":true");
     if (result.structured) |value| {
         try w.writeAll(",\"structuredContent\":");
-        try writeValue(w, value);
+        try json_value.write(arena, w, value, .compact);
     }
     try w.writeAll("}");
 }
 
-/// A JSON value with its strings and keys written by writeString
-/// (sanitised as every answer is).
-fn writeValue(w: *std.Io.Writer, value: json.Value) std.Io.Writer.Error!void {
-    switch (value) {
-        .null => try w.writeAll("null"),
-        .bool => |b| try w.writeAll(if (b) "true" else "false"),
-        .integer => |i| try w.print("{d}", .{i}),
-        .float => |f| try w.print("{d}", .{f}),
-        .number_string => |n| try w.writeAll(n),
-        .string => |t| try writeString(w, t),
-        .array => |a| {
-            try w.writeAll("[");
-            for (a.items, 0..) |item, i| {
-                if (i != 0) try w.writeAll(",");
-                try writeValue(w, item);
-            }
-            try w.writeAll("]");
-        },
-        .object => |o| {
-            try w.writeAll("{");
-            var it = o.iterator();
-            var first = true;
-            while (it.next()) |entry| {
-                if (!first) try w.writeAll(",");
-                first = false;
-                try writeString(w, entry.key_ptr.*);
-                try w.writeAll(":");
-                try writeValue(w, entry.value_ptr.*);
-            }
-            try w.writeAll("}");
-        },
-    }
+/// JSON-RPC 2.0, section 4: an id "MUST contain a String, Number, or NULL value
+/// if included".
+fn isId(id: json.Value) bool {
+    return switch (id) {
+        .string, .integer, .float, .number_string, .null => true,
+        .bool, .array, .object => false,
+    };
 }
 
-/// How many bytes one U+FFFD replaces at the start of `s`, which starts
-/// no valid UTF-8 sequence: the maximal subpart of a sequence (the
-/// Encoding Standard's UTF-8 decoder: the lead byte and the continuation
-/// bytes that still fit its bounds), at least one byte.
-fn invalidSequenceLength(s: []const u8) usize {
-    // C0, C1 and F5..FF lead nothing.
-    if (s[0] == 0xc0 or s[0] == 0xc1 or s[0] > 0xf4) return 1;
-    const len = std.unicode.utf8ByteSequenceLength(s[0]) catch return 1;
-    var lower: u8 = 0x80;
-    var upper: u8 = 0xbf;
-    switch (s[0]) {
-        0xe0 => lower = 0xa0,
-        0xed => upper = 0x9f,
-        0xf0 => lower = 0x90,
-        0xf4 => upper = 0x8f,
-        else => {},
-    }
-    var n: usize = 1;
-    while (n < len and n < s.len) : (n += 1) {
-        if (s[n] < lower or s[n] > upper) break;
-        lower = 0x80;
-        upper = 0xbf;
-    }
-    return n;
-}
-
-/// A JSON string of `s`, sanitised (design section 3, "outputs
-/// sanitized"; audit report C): whatever a tool's text holds, the message
-/// is well-formed UTF-8 JSON. Valid UTF-8 goes through std.json's escaping;
-/// a WTF-8 surrogate (a lone surrogate from a JavaScript string) is the
-/// \uXXXX escape JSON.stringify writes for it (ECMA-262 QuoteJSONString,
-/// what chrome-devtools-mcp's answers carry under Node); any other byte
-/// that starts no UTF-8 sequence is U+FFFD, as a UTF-8 decoder replaces it.
-fn writeString(w: *std.Io.Writer, s: []const u8) std.Io.Writer.Error!void {
-    try w.writeByte('"');
-    var start: usize = 0;
-    var i: usize = 0;
-    while (i < s.len) {
-        if (s[i] < 0x80) {
-            i += 1;
-            continue;
-        }
-        const len = std.unicode.utf8ByteSequenceLength(s[i]) catch 0;
-        if (len != 0 and i + len <= s.len) {
-            if (std.unicode.utf8Decode(s[i .. i + len])) |_| {
-                i += len;
-                continue;
-            } else |_| {}
-        }
-        try json.Stringify.encodeJsonStringChars(s[start..i], .{}, w);
-        if (len == 3 and i + 3 <= s.len and s[i] == 0xed and s[i + 1] >= 0xa0 and s[i + 1] <= 0xbf and s[i + 2] >= 0x80 and s[i + 2] <= 0xbf) {
-            const unit: u16 = 0xd000 | (@as(u16, s[i + 1] & 0x3f) << 6) | (s[i + 2] & 0x3f);
-            try w.print("\\u{x:0>4}", .{unit});
-            i += 3;
-        } else {
-            try w.writeAll("\u{FFFD}");
-            i += invalidSequenceLength(s[i..]);
-        }
-        start = i;
-    }
-    try json.Stringify.encodeJsonStringChars(s[start..], .{}, w);
-    try w.writeByte('"');
+/// A message's `id`; null for what is none (section 5: "If there was an error in
+/// detecting the id in the Request object (e.g. Parse error/Invalid Request), it
+/// MUST be Null").
+fn writeId(arena: Allocator, w: *std.Io.Writer, id: json.Value) Allocator.Error!void {
+    json_value.write(arena, w, if (isId(id)) id else .null, .compact) catch return error.OutOfMemory;
 }
 
 /// `{"jsonrpc":"2.0","id":<id>,"result":<result_json>}`.
@@ -477,7 +397,7 @@ pub fn resultMessage(arena: Allocator, id: json.Value, result_json: []const u8) 
     var out: std.Io.Writer.Allocating = .init(arena);
     const w = &out.writer;
     w.writeAll("{\"jsonrpc\":\"2.0\",\"id\":") catch return error.OutOfMemory;
-    json.Stringify.value(id, .{}, w) catch return error.OutOfMemory;
+    try writeId(arena, w, id);
     w.writeAll(",\"result\":") catch return error.OutOfMemory;
     w.writeAll(result_json) catch return error.OutOfMemory;
     w.writeAll("}") catch return error.OutOfMemory;
@@ -489,7 +409,7 @@ pub fn errorMessage(arena: Allocator, id: json.Value, code: Code, message: []con
     var out: std.Io.Writer.Allocating = .init(arena);
     const w = &out.writer;
     w.writeAll("{\"jsonrpc\":\"2.0\",\"id\":") catch return error.OutOfMemory;
-    json.Stringify.value(id, .{}, w) catch return error.OutOfMemory;
+    try writeId(arena, w, id);
     w.print(",\"error\":{{\"code\":{d},\"message\":", .{@backingInt(code)}) catch return error.OutOfMemory;
     writeString(w, message) catch return error.OutOfMemory;
     if (data_json) |d| {
@@ -636,15 +556,4 @@ test "roots: a client that does not offer them is never asked and no call waits"
     _ = (try p.handle(arena, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{}}}")).?;
     try testing.expectEqual(@as(?[]u8, null), try p.handle(arena, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"));
     try testing.expectEqual(@as(?[]u8, null), try p.rootsWaitRequest(arena, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\"}}"));
-}
-
-test "outputs sanitised: a tool's text is well-formed JSON - a lone surrogate escaped as JSON.stringify writes it, bytes that are no UTF-8 as U+FFFD (design section 3; audit report C)" {
-    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
-    defer out.deinit();
-    // WTF-8 U+D800 (a lone surrogate a page's string can hold), a stray
-    // 0xFF, a truncated sequence, then UTF-8 that is kept as it is.
-    try writeString(&out.writer, "a\xed\xa0\x80b\xffc\xe2\x82d\u{1F600}\u{e9}\"\n");
-    try std.testing.expectEqualStrings("\"a\\ud800b\u{FFFD}c\u{FFFD}d\u{1F600}\u{e9}\\\"\\n\"", out.written());
-    // Whatever the tool's text held, the message is UTF-8 (RFC 8259 8.1).
-    try std.testing.expect(std.unicode.utf8ValidateSlice(out.written()));
 }

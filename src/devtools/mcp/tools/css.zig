@@ -15,6 +15,7 @@ const session_mod = @import("../session.zig");
 const Page = session_mod.Page;
 const str = session_mod.str;
 const Response = @import("../response.zig").Response;
+const json_value = @import("../json_value.zig");
 const elements = @import("../elements.zig");
 const console_tools = @import("console.zig");
 const css_styles = @import("../css_styles.zig");
@@ -186,7 +187,7 @@ fn getCssStyles(ctx: *Context, args: std.json.ObjectMap, page_opt: ?*Page, respo
     // structuredContent: pagination and matchedStyles (CssFormatter.toJSON
     // over the shown rules), copied out of the CDP answer freed on return.
     response.css_pagination_json = try shown.json(arena);
-    response.css_json = try @import("../response.zig").ownJson(arena, try css_styles.toJson(arena, target_info, all_rules[shown.start..shown.end]));
+    response.css_json = try json_value.copy(arena, try css_styles.toJson(arena, target_info, all_rules[shown.start..shown.end]));
 }
 
 fn indexDomTree(

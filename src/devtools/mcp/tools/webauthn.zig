@@ -19,6 +19,7 @@ const session_mod = @import("../session.zig");
 const Page = session_mod.Page;
 const str = session_mod.str;
 const Response = @import("../response.zig").Response;
+const json_value = @import("../json_value.zig");
 const client = @import("../client.zig");
 
 pub const list = [_]Tool{
@@ -205,7 +206,7 @@ fn applyConfig(ctx: *Context, page: *Page, universe: []const u8, options_opt: ?O
         else => &.{},
     } else &.{};
     // Copied out of the getCredentials answer, freed on return.
-    return .{ .text = try format(ctx.arena, authenticator.options, credentials), .json = try @import("../response.zig").ownJson(ctx.arena, try toJson(ctx.arena, authenticator.options, credentials)) };
+    return .{ .text = try format(ctx.arena, authenticator.options, credentials), .json = try json_value.copy(ctx.arena, try toJson(ctx.arena, authenticator.options, credentials)) };
 }
 
 /// WebAuthnFormatter.toString (formatAuthenticator), its toJSON's
