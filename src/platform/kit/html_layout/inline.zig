@@ -498,6 +498,8 @@ const Breaker = struct {
             var end: usize = pieces.len;
             // Floats of the line wait for its end.
             var floats_wait = false;
+            // A float was placed beside what stood on the line before it.
+            var stays = false;
             // A float placed while the line is built shortens the line it
             // is on too: the line is built again in its new band.
             line: while (true) {
@@ -556,6 +558,7 @@ const Breaker = struct {
                                 }
                             };
                             if (fits) {
+                                if (has_content) stays = true;
                                 try self.placeFloat(p, y);
                                 continue :line;
                             }
@@ -567,8 +570,11 @@ const Breaker = struct {
                             // shifted downward (and its width recomputed) until
                             // either some content fits or there are no more
                             // floats present." The three browsers do it in a
-                            // block that wraps its lines, for the whole word.
-                            if (!has_content and self.wraps and band_right - band_left < self.width - 0.001) {
+                            // block that wraps its lines, for the whole word -
+                            // but for a float met on the line: "Any content in
+                            // the current line before a floated box is reflowed
+                            // in the same line on the other side of the float."
+                            if (!has_content and !stays and self.wraps and band_right - band_left < self.width - 0.001) {
                                 const word = x + p.width + if (p.kind == .atomic or p.break_after) 0 else restOfWord(pieces, i);
                                 if (word > band_right + 0.001) if (self.below(y)) |lower| {
                                     y = lower;
