@@ -222,33 +222,33 @@ const Figures = struct {
 /// Each of the names' elements twice: the second is, byte for byte but for the word that names its Instance, and in every figure, the first,
 /// which "create an element" made.
 fn copiesAreTheSteps(document: *runtime.Instance) !void {
-    const node = dom.instance_bridge.getNodeBase(document).?;
-    const owner = dom.node_base.offset_in_state + @offsetOf(dom.NodeBase, "owner");
     @setEvalBranchQuota(1_000_000);
-    inline for (.{ .{ dom.CallText.Tabled.svg, &tables.svg_tag_names }, .{ dom.CallText.Tabled.mathml, &tables.mathml_tag_names } }) |table| {
-        inline for (table[1]) |name| {
-            errdefer std.debug.print("{s}\n", .{name});
-            const place = dom.prepared_elements.placeIn(table[0], name).?;
-            const start = Figures.of(document);
-            const by_steps = try html.custom_element_creation.createKnownForeign(document, table[0], name, place);
-            defer dom.node_creation.destroyUninserted(by_steps);
-            const before = Figures.of(document);
-            const made = dom.prepared_elements.make(node, @backingInt(place));
-            try testing.expectEqual(comptime dom.prepared_elements.prepares(InterfaceOf(table[0], name)), made != null);
-            const copy = (made orelse continue).instance();
-            const after = Figures.of(document);
-            inline for (@typeInfo(Figures).@"struct".field_names) |figure| try testing.expectEqual(@field(before, figure) - @field(start, figure), @field(after, figure) - @field(before, figure));
-            try testing.expect(copy != by_steps and copy.vtable == by_steps.vtable and copy.ctx == by_steps.ctx);
-            const a = @as([*]const u8, @ptrCast(copy.state))[0..copy.vtable.state_size];
-            const b = @as([*]const u8, @ptrCast(by_steps.state))[0..by_steps.vtable.state_size];
-            for (a, b, 0..) |x, y, at| if (x != y and (at < owner or at >= owner + @sizeOf(usize))) {
-                std.debug.print("byte {d} of {d} is {x} and not {x}\n", .{ at, a.len, x, y });
-                return error.StatesDiffer;
-            };
-            dom.node_creation.destroyUninserted(copy);
-            try testing.expectEqual(before, Figures.of(document));
-        }
-    }
+    inline for (tables.svg_tag_names) |name| try copyIsTheSteps(document, .svg, name);
+    inline for (tables.mathml_tag_names) |name| try copyIsTheSteps(document, .mathml, name);
+}
+
+fn copyIsTheSteps(document: *runtime.Instance, comptime namespace: dom.CallText.Tabled, comptime name: []const u8) !void {
+    errdefer std.debug.print("{s}\n", .{name});
+    const place = dom.prepared_elements.placeIn(namespace, name).?;
+    const start = Figures.of(document);
+    const by_steps = try html.custom_element_creation.createKnownForeign(document, namespace, name, place);
+    defer dom.node_creation.destroyUninserted(by_steps);
+    const before = Figures.of(document);
+    const made = dom.prepared_elements.make(dom.instance_bridge.getNodeBase(document).?, @backingInt(place));
+    try testing.expectEqual(comptime dom.prepared_elements.prepares(InterfaceOf(namespace, name)), made != null);
+    const copy = (made orelse return).instance();
+    const after = Figures.of(document);
+    inline for (@typeInfo(Figures).@"struct".field_names) |figure| try testing.expectEqual(@field(before, figure) - @field(start, figure), @field(after, figure) - @field(before, figure));
+    try testing.expect(copy != by_steps and copy.vtable == by_steps.vtable and copy.ctx == by_steps.ctx);
+    const owner = dom.node_base.offset_in_state + @offsetOf(dom.NodeBase, "owner");
+    const a = @as([*]const u8, @ptrCast(copy.state))[0..copy.vtable.state_size];
+    const b = @as([*]const u8, @ptrCast(by_steps.state))[0..by_steps.vtable.state_size];
+    for (a, b, 0..) |x, y, at| if (x != y and (at < owner or at >= owner + @sizeOf(usize))) {
+        std.debug.print("byte {d} of {d} is {x} and not {x}\n", .{ at, a.len, x, y });
+        return error.StatesDiffer;
+    };
+    dom.node_creation.destroyUninserted(copy);
+    try testing.expectEqual(before, Figures.of(document));
 }
 
 fn copiesInEveryKindOfDocument() !void {
