@@ -580,10 +580,12 @@ pub fn call_observe(instance: *runtime.Instance, target: *runtime.Instance, opti
 }
 
 /// The observer's block (`Observing`), made if it has none; V8 is told of it.
+/// Among the blocks a node links (runtime.satelliteAllocatorOf), as every
+/// registration is: its first one is in it.
 fn ensureObserving(instance: *runtime.Instance, internal: *InternalState) error{OutOfMemory}!*Observing {
     if (internal.observing) |observing| return observing;
     const scope = runtime.BrowserScope.ofInstance(instance);
-    const observing = try scope.arena.create(Observing);
+    const observing = try scope.satelliteAllocator().create(Observing);
     observing.* = .{ .record_queue = .{ .allocator = scope.allocator } };
     scope.dom_memory.add(Observing.told_bytes);
     internal.observing = observing;
@@ -599,7 +601,7 @@ fn endObserving(instance: *runtime.Instance, internal: *InternalState) void {
     internal.observing = null;
     const scope = runtime.BrowserScope.ofInstance(instance);
     observing.deinit(scope.allocator);
-    scope.arena.destroy(Observing, observing);
+    scope.satelliteAllocator().destroy(observing);
     scope.dom_memory.sub(Observing.told_bytes);
 }
 
