@@ -84,7 +84,7 @@ const Items = union(enum) {
         return switch (self.*) {
             .fixed => |*nodes| nodes.outsideBytes(),
             .children, .labels => 0,
-            .elements_by_name => |list| @sizeOf(ElementsByName) + list.name.len + list.items.outsideBytes(),
+            .elements_by_name => |list| @sizeOf(ElementsByName) + (list.name.outside() orelse "").len + list.items.outsideBytes(),
             .of_form => |list| @sizeOf(OfForm) + list.name.len,
         };
     }
@@ -92,7 +92,7 @@ const Items = union(enum) {
 
 /// HTML 3.1.3 getElementsByName().
 const ElementsByName = struct {
-    name: []const u8,
+    name: dom.kept_lists.KeptName,
     document: NodeMemberHold = .{},
     cache: live_collections.IndexCache = .{},
     /// The items that the count walked (GitHub #552), valid with `cache`.
@@ -126,7 +126,7 @@ pub fn deinitOwn(list: *runtime.Instance) void {
         .elements_by_name => |named| {
             named.document.release(list, live_collections.root_slot);
             named.items.deinit(allocator);
-            allocator.free(named.name);
+            named.name.deinit(allocator);
             allocator.destroy(named);
         },
         .of_form => |named| {
@@ -152,6 +152,7 @@ pub fn installHooks() void {
         .named_controls = &makeNamedControls,
         .named_form_images = &makeNamedFormImages,
         .elements_by_name = &makeElementsByName,
+        .is_by_name = &isByName,
         .child_nodes = &makeChildNodes,
     });
 }
@@ -183,14 +184,21 @@ fn makeLabels(list: *runtime.Instance, element: *runtime.Instance) anyerror!void
     internal.items.labels.take(list, element, live_collections.root_slot);
 }
 
-fn makeElementsByName(list: *runtime.Instance, document: *runtime.Instance, name: []const u8) anyerror!void {
+fn makeElementsByName(list: *runtime.Instance, document: *runtime.Instance, name: dom.kept_lists.Name) anyerror!void {
     const internal = try emptyList(list);
     const allocator = runtime.allocatorOf(list);
     const named = try allocator.create(ElementsByName);
     errdefer allocator.destroy(named);
-    named.* = .{ .name = try allocator.dupe(u8, name) };
+    named.* = .{ .name = try .init(allocator, name) };
     internal.items = .{ .elements_by_name = named };
     named.document.take(list, document, live_collections.root_slot);
+}
+
+fn isByName(list: *const runtime.Instance, asked: *const dom.kept_lists.Asked) bool {
+    const internal = Own.get(list) orelse return false;
+    if (internal.items != .elements_by_name or asked.kind != .elements_by_name) return false;
+    const named = internal.items.elements_by_name;
+    return named.document.hold.node == asked.root.instance() and named.name.is(asked.name);
 }
 
 fn makeNamedControls(list: *runtime.Instance, collection: *runtime.Instance, name: []const u8) anyerror!void {
@@ -301,7 +309,8 @@ pub fn call_item(instance: *runtime.Instance, index: u32) anyerror!?*runtime.Ins
             return if (index < labels.len) labels[index] else null;
         },
         .elements_by_name => |named| {
-            var walk = NameWalk.init(prepareCache(named) orelse return null, named.name);
+            var room: dom.kept_lists.KeptName.Room = undefined;
+            var walk = NameWalk.init(prepareCache(named) orelse return null, named.name.bytes(&room));
             return named.items.item(&named.cache, &walk, index);
         },
         .of_form => |named| {
@@ -328,7 +337,8 @@ noinline fn walkedLength(of: *const runtime.Instance) u32 {
             return @intCast(labels.len);
         },
         .elements_by_name => |named| {
-            var walk = NameWalk.init(prepareCache(named) orelse return 0, named.name);
+            var room: dom.kept_lists.KeptName.Room = undefined;
+            var walk = NameWalk.init(prepareCache(named) orelse return 0, named.name.bytes(&room));
             const kept = named.items.outsideBytes();
             const length = named.items.count(&named.cache, runtime.allocatorOf(list), &walk);
             // The array the count filled grew: the engine counts what this

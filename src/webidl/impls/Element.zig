@@ -3074,16 +3074,15 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
 }
 
 /// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
-/// while it lives. A new one is call_getElementsByTagName's to make.
+/// while it lives, or a new one. A page asks it of each row that it makes or comes to, as jQuery's `$(row).find('td')`.
 pub fn direct_getElementsByTagName(element: *const dom.NodeBase, qualifiedName: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = dom.live_collections.knownCollection(element, .qualified_name, qualifiedName) orelse return error.AskGeneric;
-    return kept;
+    return dom.live_collections.collectionBy(element, .qualified_name, qualifiedName) orelse error.AskGeneric;
 }
 
-/// `getElementsByClassName`, likewise. No class at all has no kept collection.
+/// `getElementsByClassName`, likewise. No class at all is the generic callback's: its collection is empty for good.
 pub fn direct_getElementsByClassName(element: *const dom.NodeBase, classNames: *dom.CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = dom.live_collections.knownCollection(element, .class_names, classNames) orelse return error.AskGeneric;
-    return kept;
+    if (!dom.live_collections.namesClass(classNames)) return error.AskGeneric;
+    return dom.live_collections.collectionBy(element, .class_names, classNames) orelse error.AskGeneric;
 }
 
 /// Operation: closest

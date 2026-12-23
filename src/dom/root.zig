@@ -327,7 +327,7 @@ pub const selector_matching = @import("selector_matching.zig");
 /// one tree version (lane qperf1).
 pub const query_index = @import("query_index.zig");
 /// A std hash map's look-up, in line (lane sel667).
-pub const map_probe = @import("map_probe.zig");
+pub const kept_lists = @import("kept_lists.zig");
 pub const place_table = @import("place_table.zig");
 /// The elements below a node, for a live collection's list (lane sel667).
 pub const descendant_elements = @import("descendant_elements.zig");

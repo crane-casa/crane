@@ -3872,16 +3872,15 @@ pub fn call_getElementsByTagName(instance: *runtime.Instance, qualifiedName: run
 }
 
 /// `getElementsByTagName` as a direct member (codegen/direct_members.zig): the collection the same argument gave before,
-/// while it lives. A new one is call_getElementsByTagName's to make.
+/// while it lives, or a new one.
 pub fn direct_getElementsByTagName(document: *const NodeBase, qualifiedName: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = live_collections.knownCollection(document, .qualified_name, qualifiedName) orelse return error.AskGeneric;
-    return kept;
+    return live_collections.collectionBy(document, .qualified_name, qualifiedName) orelse error.AskGeneric;
 }
 
-/// `getElementsByClassName`, likewise. No class at all has no kept collection.
+/// `getElementsByClassName`, likewise. No class at all is the generic callback's: its collection is empty for good.
 pub fn direct_getElementsByClassName(document: *const NodeBase, classNames: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = live_collections.knownCollection(document, .class_names, classNames) orelse return error.AskGeneric;
-    return kept;
+    if (!live_collections.namesClass(classNames)) return error.AskGeneric;
+    return live_collections.collectionBy(document, .class_names, classNames) orelse error.AskGeneric;
 }
 
 /// Operation: hasStorageAccess
@@ -4201,14 +4200,13 @@ pub fn call_createTreeWalker(instance: *runtime.Instance, root: *runtime.Instanc
 /// returned by the earlier call").
 pub fn call_getElementsByName(instance: *runtime.Instance, elementName: runtime.DOMString) anyerror!*runtime.Instance {
     _ = getInternal(instance) orelse return error.InvalidStateError;
-    return @import("dom").node_lists.elementsByNameFor(instance, elementName.asSlice());
+    return @import("dom").node_lists.elementsByNameFor(@import("dom").node_base.ofState(instance.state), .of(elementName.asSlice()));
 }
 
 /// `getElementsByName` as a direct member (codegen/direct_members.zig): the list the same argument gave before, while it
-/// lives. A new one is call_getElementsByName's to make.
+/// lives, or a new one.
 pub fn direct_getElementsByName(document: *const NodeBase, elementName: *@import("dom").CallText) error{AskGeneric}!?*const runtime.Instance {
-    const kept = @import("dom").node_lists.knownByName(document.instance(), elementName) orelse return error.AskGeneric;
-    return kept;
+    return @import("dom").node_lists.elementsByNameFor(document, .ofText(elementName)) catch error.AskGeneric;
 }
 
 /// Operation: writeln

@@ -47,18 +47,23 @@ pub const Words = extern struct {
     /// `of`, and the bytes copied to `to`. The bytes behind the last one are not touched, on either side.
     pub inline fn copy(noalias to: [*]u8, noalias from: [*]const u8, length: usize) Words {
         const words: Words = .of(from, length);
-        if (length >= 8) {
-            to[0..8].* = @bitCast(words.first);
-            to[length - 8 ..][0..8].* = @bitCast(words.last);
-        } else if (length >= 4) {
-            to[0..4].* = @bitCast(@as(u32, @truncate(words.first)));
-            to[length - 4 ..][0..4].* = @bitCast(@as(u32, @truncate(words.last)));
-        } else if (length != 0) {
-            to[0] = @truncate(words.first);
-            to[length / 2] = @truncate(words.first >> 8);
-            to[length - 1] = @truncate(words.first >> 16);
-        }
+        words.write(to, length);
         return words;
+    }
+
+    /// The bytes they are the words of, `length` of them, written to `to`.
+    pub inline fn write(self: Words, to: [*]u8, length: usize) void {
+        if (length >= 8) {
+            to[0..8].* = @bitCast(self.first);
+            to[length - 8 ..][0..8].* = @bitCast(self.last);
+        } else if (length >= 4) {
+            to[0..4].* = @bitCast(@as(u32, @truncate(self.first)));
+            to[length - 4 ..][0..4].* = @bitCast(@as(u32, @truncate(self.last)));
+        } else if (length != 0) {
+            to[0] = @truncate(self.first);
+            to[length / 2] = @truncate(self.first >> 8);
+            to[length - 1] = @truncate(self.first >> 16);
+        }
     }
 
     pub inline fn same(self: Words, other: Words) bool {
