@@ -1933,8 +1933,12 @@ fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *Node
         // The list's elements are the matches: nothing is left to test.
         var each = made.iterator();
         if (debug_checks) {
+            // The check looks its names and values up itself, and readies
+            // nothing for the query (work_counts `operands`).
+            var by_itself = matcher.*;
+            by_itself.attribute_operands = null;
             var checked = each;
-            while (checked.next()) |node| invariant.assert(matcher.matchesForQuery(node, list, fast), @src());
+            while (checked.next()) |node| invariant.assert(by_itself.matchesForQuery(node, list, fast), @src());
         }
         if (all) {
             try context.takeAll(made);
@@ -1943,6 +1947,7 @@ fn forEachByIndex(comptime all: bool, matcher: *const Matcher, scope_node: *Node
         while (each.next()) |node| if (!try take(context, node)) break;
         return each.at;
     };
+    plan.hand(matcher);
     const own = if (all and whole) filterKey(matcher, fast, scope) else null;
     const found = plan.candidates(matcher, index, null, own, asked) orelse return null;
     const candidates = found.candidates;
@@ -2092,6 +2097,7 @@ noinline fn forEachByRoots(matcher: *const Matcher, list: *const SelectorList, f
     if (plan.read(compound, matcher, scope) == .nothing) return .nothing;
     const index = tree_ordered_map.queryIndex(document) orelse return .none;
     asked.index = index;
+    plan.hand(matcher);
     const at = if (asked.tag) |name| index.tagNamed(name) else null;
     const paid = if (at) |i| index.tagNodes(i) == null and index.tagPaid(i) else false;
     const roots = plan.candidates(matcher, index, if (paid) at else null, null, asked);
@@ -2255,13 +2261,15 @@ const IndexPlan = struct {
 
     const Requirement = struct {
         key: query_index.Key,
-        /// An exact value of the one name `key` names.
-        value: ?attribute_values.ValueId = null,
-        /// The elements with it are the ones its simple selector matches, and
+        /// Its simple selector.
+        simple: *const SimpleSelector,
+        /// An exact value of the one name `key` names; `.none` for any.
+        /// (No optional: with one, the plan is past what a build with safety
+        /// fills in line, 77 instructions a query.)
+        value: attribute_values.ValueId = .none,
+        /// The elements with it are the ones the simple selector matches, and
         /// no others.
         exact: bool = false,
-        /// That simple selector.
-        simple: *const SimpleSelector,
 
         /// Its elements, when there is a list of them.
         fn made(self: *const Requirement, index: *query_index.Index) ?query_index.Candidates {
@@ -2269,8 +2277,8 @@ const IndexPlan = struct {
                 .made => |list| list.items,
                 .paid, .unpaid => return null,
             };
-            const value = self.value orelse return .{ .nodes = nodes };
-            return index.withValue(self.key, @fromBackingInt(self.key.first), value);
+            if (self.value == attribute_values.ValueId.none) return .{ .nodes = nodes };
+            return index.withValue(self.key, @fromBackingInt(self.key.first), self.value);
         }
     };
 
@@ -2313,7 +2321,7 @@ const IndexPlan = struct {
                         // One name for every element.
                         const name = (if (cased and matcher.html_document) lower else written) orelse return .nothing;
                         if (exactValue(attribute, matcher)) |bytes| {
-                            const value = valueFor(attribute, bytes, matcher, scope) orelse return .nothing;
+                            const value = valueIdOf(scope, bytes) orelse return .nothing;
                             break :blk .{ .key = .name(name, name), .value = value, .exact = true, .simple = simple };
                         }
                         break :blk .{ .key = .name(name, name), .exact = attribute.matcher == .Presence, .simple = simple };
@@ -2340,7 +2348,7 @@ const IndexPlan = struct {
     fn add(self: *IndexPlan, requirement: Requirement) void {
         for (self.requirements[0..self.len]) |*held| {
             if (held.key != requirement.key) continue;
-            if (held.value == null) held.value = requirement.value;
+            if (held.value == attribute_values.ValueId.none) held.value = requirement.value;
             return;
         }
         self.requirements[self.len] = requirement;
@@ -2403,8 +2411,8 @@ const IndexPlan = struct {
         var best: ?Found = null;
         for (requirements, lists[0..requirements.len]) |requirement, held| {
             const nodes = held orelse continue;
-            const these: query_index.Candidates = if (requirement.value) |value|
-                index.withValue(requirement.key, @fromBackingInt(requirement.key.first), value) orelse .{ .nodes = nodes }
+            const these: query_index.Candidates = if (requirement.value != attribute_values.ValueId.none)
+                index.withValue(requirement.key, @fromBackingInt(requirement.key.first), requirement.value) orelse .{ .nodes = nodes }
             else
                 .{ .nodes = nodes };
             if (best != null and these.count() >= best.?.candidates.count()) continue;
@@ -2413,7 +2421,7 @@ const IndexPlan = struct {
                 .candidates = these,
                 .key = requirement.key,
                 .value = if (has_value) requirement.value else null,
-                .known = if (requirement.exact and (has_value or requirement.value == null)) requirement.simple else null,
+                .known = if (requirement.exact and (has_value or requirement.value == attribute_values.ValueId.none)) requirement.simple else null,
             };
         }
         return best;
@@ -2440,12 +2448,17 @@ const IndexPlan = struct {
         return table.findCounted(value);
     }
 
-    /// `valueIdOf` for `value`, the exact value of `attribute`: looked up once
-    /// for the query, whose matching asks for it too (`AttributeOperands`).
-    inline fn valueFor(attribute: *const AttributeSelector, value: []const u8, matcher: *const Matcher, scope: *runtime.BrowserScope) ?attribute_values.ValueId {
-        const operands = matcher.attribute_operands orelse return valueIdOf(scope, value);
-        const held = operands.of(attribute, scope) orelse return valueIdOf(scope, value);
-        return if (held.value == attribute_values.ValueId.none) null else held.value;
+    /// Elements are about to be compared with the exact values: they are
+    /// looked up once for a query, which asks for them again there
+    /// (`AttributeOperands`). A query that a list answers never does.
+    fn hand(self: *const IndexPlan, matcher: *const Matcher) void {
+        const operands = matcher.attribute_operands orelse return;
+        for (self.requirements[0..self.len]) |*requirement| if (requirement.value != attribute_values.ValueId.none) switch (requirement.simple.*) {
+            // Its own value: one that asks for none, or for one in any case,
+            // may have taken another's of the name (`add`).
+            .Attribute => |*attribute| if (exactValue(attribute, matcher) != null) operands.keep(attribute, requirement.value),
+            else => {},
+        };
     }
 };
 
@@ -3516,6 +3529,15 @@ const AttributeOperands = struct {
         self.len += 1;
         work_counts.add(.operands);
         return &self.entries[self.len - 1];
+    }
+
+    /// `value` is the exact value `attribute` asks for, by its own look-up.
+    fn keep(self: *AttributeOperands, attribute: *const AttributeSelector, value: attribute_values.ValueId) void {
+        for (self.entries[0..self.len]) |*entry| if (entry.selector == attribute) return;
+        if (self.len == capacity) return;
+        self.entries[self.len] = .{ .selector = attribute, .names = namesOf(.query, attribute, self.scope), .value = value, .exact = true };
+        self.len += 1;
+        work_counts.add(.operands);
     }
 };
 
