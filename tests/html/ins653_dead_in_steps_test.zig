@@ -69,7 +69,7 @@ fn waitsForTheNext() !void {
     const page = try h.Page.open();
     defer page.close();
     try page.run(page_start);
-    try page.run("copies(3)");
+    try page.run("copies(3); young();");
     try settle(page);
     const memory = &(try scopeOf(page)).dom_memory;
     const start = try Books.of(page);
@@ -118,7 +118,7 @@ fn whatEndsTheWait() !void {
         const page = try h.Page.open();
         defer page.close();
         try page.run(page_start);
-        try page.run("copies(3)");
+        try page.run("copies(3); young();");
         try settle(page);
         const start = try Books.of(page);
         try page.run("copies(150); young();");
@@ -142,7 +142,7 @@ fn theNextCollection() !void {
     const page = try h.Page.open();
     defer page.close();
     try page.run(page_start);
-    try page.run("copies(3)");
+    try page.run("copies(3); young();");
     try settle(page);
     const start = try Books.of(page);
     const memory = &(try scopeOf(page)).dom_memory;

@@ -374,16 +374,19 @@ pub const Registry = struct {
         freeRaw(*NodeWrapperSlot, self.allocator, block);
     }
 
-    /// Of what a full collection recorded from `from` on, each reference that is no tree's last goes in place, as a young
-    /// collection's do (`judgeDropped`): what waits for the drain, a step at a time, is what ends something. Not where they are
-    /// recorded (`collected`): the trees that die are counted by all of them (dom.dying_trees). No V8 call, no free.
+    /// Of what a full collection recorded from `from` on, the references on nodes that stand in a document go in place, as a
+    /// young collection's do (`judgeDropped`): what waits for the drain, a step at a time, is what ends something. Not where they
+    /// are recorded (`collected`): the trees that die are counted by all of them (dom.dying_trees). And not one on a node of a
+    /// detached tree that another holds: that may be a list of it that this collection found dead too, whose reference the drain
+    /// lets go of first, and then this one is the last (dom.refcount_teardown.releaseDead). No V8 call, no free.
     fn letStandingGo(self: *Registry, from: usize) void {
         const items = self.released.items;
         var to = from;
         for (items[from..], from..) |released, i| {
             if (items.len - i > 8) @prefetch(items[i + 8].target, .{ .rw = .write });
-            const stands = runtime.SlabAllocator.generationOf(released.instance) == released.generation and !runtime.instance_lifecycle.isCleanupStarted(released.instance);
-            if (stands and @import("dom").refcount.wrapperLeaves(@ptrCast(@alignCast(released.target)))) {
+            const is_there = runtime.SlabAllocator.generationOf(released.instance) == released.generation and !runtime.instance_lifecycle.isCleanupStarted(released.instance);
+            const node: *@import("dom").NodeBase = @ptrCast(@alignCast(released.target));
+            if (is_there and node.is_connected and @import("dom").refcount.wrapperLeaves(node)) {
                 if (counts_live) self.left_in_place += 1;
                 continue;
             }
