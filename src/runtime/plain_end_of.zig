@@ -1,0 +1,92 @@
+//! `VTable.ends_plainly` at comptime (GitHub #650): whether an object that is no node, dead, has nothing to end.
+//!
+//! Most objects a page drops hold nothing: an Event nothing was dispatched at has a type of a few bytes in its own State,
+//! a time and some flags. Its destruction chain then finds that out word by word, through the interfaces' `deinit`s. The
+//! answer here is the same words read once, and the one that lets the storage go frees it without the chain
+//! (engines/v8 wrapper_cache.zig `endPlainly`; a node's is dom.plain_teardown's, by plain_teardown_of.zig).
+//!
+//! AN ALLOWLIST. A type has an answer only when EVERY level of its State chain gives one, on its impl's InternalState:
+//!
+//!     pub fn endsPlainly(state: anytype) bool
+//!
+//! with the level's own State - `state.own` the generated fields, `state._embedded` the impl's - which says true only when
+//! that level's part of the chain would give nothing back and tell nobody anything. The default is null and the
+//! destruction chain: for a level that says nothing, one kept in a block of its own (which has to be freed), one with a
+//! mixin's fields (nobody answers for them), a hand-written State, and a counted type, whose end is its counts'.
+//!
+//! What a level holds of the engine's, one cell that nothing else names - a CustomEvent's detail - is no reason to say
+//! false, when the level says how it is let go of:
+//!
+//!     pub fn letGo(state: anytype) void
+//!
+//! called once every level has said true, on the agent's thread and outside a collection. It runs no script, frees nothing
+//! of the heap's, and leaves the State as one that never held anything: the Debug build's chain comes after it.
+//!
+//! A level that is given a field is asked about it by the compiler: an answer begins with the fields it was written for
+//! (`knowsFields`). And a Debug build runs the chain beside every plain end, and fails when that gives a block back.
+
+const std = @import("std");
+const Instance = @import("instance.zig").Instance;
+
+/// `T` has the fields `names` and no other: what an `endsPlainly` was written for. One added to `T` does not compile until
+/// it is either asked about there or named as holding nothing.
+pub fn knowsFields(comptime T: type, comptime names: []const []const u8) void {
+    comptime {
+        @setEvalBranchQuota(20_000);
+        for (@typeInfo(T).@"struct".field_names) |field| {
+            for (names) |name| {
+                if (std.mem.eql(u8, field, name)) break;
+            } else @compileError(@typeName(T) ++ "." ++ field ++ " is a field its endsPlainly does not know (runtime.VTable.ends_plainly): ask about it there, or name it as one that holds nothing");
+        }
+        for (names) |name| if (!@hasField(T, name)) @compileError(@typeName(T) ++ " has no field " ++ name ++ " any more: its endsPlainly names it");
+    }
+}
+
+/// The VTable's `ends_plainly` for an interface whose generated State is `State`.
+pub fn endsPlainlyOf(comptime State: type) ?*const fn (*Instance) bool {
+    if (comptime !everyLevelAnswers(State)) return null;
+    return &struct {
+        fn ends(instance: *Instance) bool {
+            const state: *State = @ptrCast(@alignCast(instance.state));
+            if (!levelsEnd(State, state)) return false;
+            levelsLetGo(State, state);
+            return true;
+        }
+    }.ends;
+}
+
+/// Base first, as the levels were made.
+inline fn levelsEnd(comptime State: type, state: *const State) bool {
+    if (comptime @FieldType(State, "base") != void) if (!levelsEnd(@FieldType(State, "base"), &state.base)) return false;
+    return State.internal_state.?.endsPlainly(state);
+}
+
+/// The derived level's first, as the destruction chain goes.
+inline fn levelsLetGo(comptime State: type, state: *State) void {
+    const Internal = State.internal_state.?;
+    // hasdecl: a level's impl InternalState (CustomEvent's) - one that holds something of the engine's declares letGo pub, every other one has none
+    if (comptime @hasDecl(Internal, "letGo")) Internal.letGo(state);
+    if (comptime @FieldType(State, "base") != void) levelsLetGo(@FieldType(State, "base"), &state.base);
+}
+
+fn everyLevelAnswers(comptime State: type) bool {
+    comptime {
+        if (@import("lifetime.zig").countedOf(State) != null) return false;
+        var Cur: type = State;
+        while (true) {
+            // hasdecl: a generated State level (runtime.FlattenedState declares internal_state pub; a hand-written State does not)
+            if (@typeInfo(Cur) != .@"struct" or !@hasDecl(Cur, "internal_state")) return false;
+            const Internal = Cur.internal_state orelse return false;
+            // hasdecl: a level's impl InternalState (dom.event_dispatch.EventState) - one whose objects may end plainly declares endsPlainly pub, every other one has none
+            if (@typeInfo(Internal) != .@"struct" or !@hasDecl(Internal, "endsPlainly")) return false;
+            switch (Cur.internal_kind) {
+                .embedded, .empty => {},
+                .pointer, .none => return false,
+            }
+            if (@sizeOf(@FieldType(Cur, "mixins")) != 0 or Cur.absent_base != null) return false;
+            const Base = @FieldType(Cur, "base");
+            if (Base == void) return true;
+            Cur = Base;
+        }
+    }
+}

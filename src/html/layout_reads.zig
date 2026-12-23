@@ -53,8 +53,10 @@ pub fn layoutBox(element: *runtime.Instance) ?BoxMetrics {
 }
 
 /// The element's box's sizes - its border box's (offsetWidth and
-/// offsetHeight) and its client box (clientTop, clientLeft, clientWidth,
-/// clientHeight) - or null when it has none, as `layoutBox`. The renderer
+/// offsetHeight), its client box (clientTop, clientLeft, clientWidth,
+/// clientHeight) and its content box (an img's width and height, a
+/// ResizeObserver's content-box; GitHub #875) - or null when it has none, as
+/// `layoutBox`. The renderer
 /// answers them with no position, offsetParent or scroll extent (protocol
 /// 6.9 boxSize; GitHub #585): a size read needs none.
 pub fn boxSize(element: *runtime.Instance) ?platform.BoxSize {

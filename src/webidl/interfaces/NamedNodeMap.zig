@@ -191,8 +191,7 @@ pub const NamedNodeMap = struct {
     }
 
     pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
-        if (comptime !implemented.get_length) @compileError("NamedNodeMapImpl declares no get_length: NamedNodeMap.length is not implemented");
-        return try NamedNodeMapImpl.get_length(instance);
+        return if (comptime @hasDecl(NamedNodeMapImpl, "get_length")) try NamedNodeMapImpl.get_length(instance) else try @import("dom").direct_getter.value(u32, instance, direct_length);
     }
 
     pub fn call_getNamedItem(instance: *runtime.Instance, qualifiedName: runtime.DOMString) anyerror!?*runtime.Instance {
@@ -312,7 +311,7 @@ pub const NamedNodeMap = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_length = @hasDecl(NamedNodeMapImpl, "get_length"),
+        .get_length = true,
         .call_getNamedItem = @hasDecl(NamedNodeMapImpl, "call_getNamedItem"),
         .call_removeNamedItem = @hasDecl(NamedNodeMapImpl, "call_removeNamedItem"),
         .call_setNamedItem = @hasDecl(NamedNodeMapImpl, "call_setNamedItem"),

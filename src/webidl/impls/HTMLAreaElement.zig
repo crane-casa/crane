@@ -79,43 +79,9 @@ pub fn call_constructor(instance: *runtime.Instance) !void {
     // TODO: Implement constructor logic with parameters
 }
 
-/// Getter for alt: reflects the alt content attribute.
-pub fn get_alt(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return reflectGet(instance, "alt");
-}
-
-/// Getter for coords: reflects the coords content attribute.
-pub fn get_coords(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return reflectGet(instance, "coords");
-}
-
-/// Getter for shape: reflects the shape content attribute.
-pub fn get_shape(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return reflectGet(instance, "shape");
-}
-
-/// Getter for download: reflects the download content attribute.
-pub fn get_download(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    return reflectGet(instance, "download");
-}
-
 /// Getter for ping: reflects the ping content attribute.
 pub fn get_ping(instance: *runtime.Instance) anyerror!runtime.USVString {
     return reflectGetUsv(instance, "ping");
-}
-
-/// Getter for rel
-/// Spec: https://html.spec.whatwg.org/multipage/image-maps.html#dom-area-rel
-/// Reflects the rel attribute.
-pub fn get_rel(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    const data = element_data.of(instance) orelse return error.InvalidState;
-
-    // Look for the "rel" attribute
-    if (element_data.getAttributeByNamespaceAndLocalName(data, null, "rel")) |entry| {
-        return runtime.DOMString.initDupe(instance.ctx.allocator, entry.value) catch return error.OutOfMemory;
-    }
-
-    return runtime.DOMString.initEmpty();
 }
 
 /// Getter for relList
@@ -148,11 +114,6 @@ pub fn get_relList(instance: *runtime.Instance) anyerror!*runtime.Instance {
 /// Getter for referrerPolicy: reflects the referrerpolicy content attribute.
 pub fn get_referrerPolicy(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return reflectReferrerPolicy(instance);
-}
-
-/// Getter for noHref: reflects the nohref content attribute.
-pub fn get_noHref(instance: *runtime.Instance) anyerror!bool {
-    return reflectHas(instance, "nohref");
 }
 
 /// Setter for alt: sets the alt content attribute.
@@ -202,27 +163,11 @@ pub fn set_noHref(instance: *runtime.Instance, value: bool) anyerror!void {
 // Reflection (HTML 2.6.1) and activation behaviour
 // =============================================================================
 
-/// A DOMString attribute reflecting content attribute `name`: its value, or
-/// the empty string. A copy - the binding frees what a getter returns.
-fn reflectGet(instance: *runtime.Instance, comptime name: []const u8) !runtime.DOMString {
-    const data = element_data.of(instance) orelse return error.InvalidState;
-    if (element_data.getAttributeByNamespaceAndLocalName(data, null, name)) |entry| {
-        return runtime.DOMString.initDupe(instance.ctx.allocator, entry.value);
-    }
-    return runtime.DOMString.initEmpty();
-}
-
 /// The USVString form of `reflectGet`, owned by the context allocator.
 fn reflectGetUsv(instance: *runtime.Instance, comptime name: []const u8) ![]const u8 {
     const data = element_data.of(instance) orelse return error.InvalidState;
     const value = if (element_data.getAttributeByNamespaceAndLocalName(data, null, name)) |entry| entry.value else "";
     return instance.ctx.allocator.dupe(u8, value);
-}
-
-/// A boolean attribute: whether content attribute `name` is present.
-fn reflectHas(instance: *runtime.Instance, comptime name: []const u8) !bool {
-    const data = element_data.of(instance) orelse return error.InvalidState;
-    return element_data.getAttributeByNamespaceAndLocalName(data, null, name) != null;
 }
 
 /// A DOMString attribute's setter: HTML 2.6.1 "set the content attribute"
@@ -272,7 +217,7 @@ fn hasActivationBehavior(target: *runtime.Instance) bool {
 /// hyperlink (dom.navigables), auditing it (hyperlink_auditing: the ping
 /// attribute). Downloading (the download attribute) and the image map
 /// coordinates of an ismap image are not modelled.
-fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance) void {
+fn runActivationBehavior(target: *runtime.Instance, event: *runtime.Instance, _: *runtime.Instance) void {
     const data = element_data.of(target) orelse return;
     if (element_data.getAttributeByNamespaceAndLocalName(data, null, "href") == null) return;
     const navigables = @import("dom").navigables;

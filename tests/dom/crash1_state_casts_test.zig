@@ -80,12 +80,14 @@ fn ownInternalOffset(comptime S: type) ?usize {
 }
 
 /// Where an unchecked cast to `S` reads whether `S`'s state is there: its
-/// state pointer, or - for a root level that keeps its state by value
-/// (runtime.OwnState; an Event's since node650) - its chain's live word.
+/// state pointer, or - for a level that keeps its state by value
+/// (runtime.OwnState; an Event's since node650, a Range's) - its chain's live
+/// word, at the root of the chain.
 fn stateWordOffset(comptime S: type) ?usize {
     if (ownInternalOffset(S)) |offset| return offset;
     if (@hasField(S, "_live") and @FieldType(S, "_live") != void) return @offsetOf(S, "_live");
-    return null;
+    if (@FieldType(S, "base") == void) return null;
+    return @offsetOf(S, "base") + (stateWordOffset(@FieldType(S, "base")) orelse return null);
 }
 
 /// Run `body` with the 8 bytes at `S`'s state offset in the div's State set

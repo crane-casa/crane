@@ -4029,6 +4029,44 @@ pub const Engine = struct {
         self.freeInstance(slot);
     }
 
+    /// `freeInstanceWith` of several objects, one after the other: the lock is
+    /// taken once and the task asked about once for all of them (what a safe
+    /// point frees of a collection's dead events: SlabAllocator.
+    /// freeTornDownObjects). Until `end` the caller asks nothing else of this
+    /// heap.
+    pub fn objectFrees(self: *Engine) ObjectFrees {
+        const thread = platform.currentThreadToken();
+        const held = self.holds(thread);
+        if (held) std.Io.Threaded.mutexLockUncancelable(&self.objects.mutex);
+        return .{ .engine = self, .thread = thread, .held = held };
+    }
+
+    pub const ObjectFrees = struct {
+        engine: *Engine,
+        thread: usize,
+        /// Whether the frees are held in their spans (the window agent's
+        /// thread, inside its task): then, and only then, the objects lock is.
+        held: bool,
+
+        pub inline fn free(self: *ObjectFrees, slot: *[instance_slot_bytes]u8, state: [*]u8, size: usize, alignment: usize) void {
+            if (self.held and self.engine.freeBothHeld(slot, state, size, alignment, self.thread)) return;
+            self.freeEach(slot, state, size, alignment);
+        }
+
+        /// The two calls' way, each with its own lock.
+        noinline fn freeEach(self: *ObjectFrees, slot: *[instance_slot_bytes]u8, state: [*]u8, size: usize, alignment: usize) void {
+            if (self.held) std.Io.Threaded.mutexUnlock(&self.engine.objects.mutex);
+            defer if (self.held) std.Io.Threaded.mutexLockUncancelable(&self.engine.objects.mutex);
+            self.engine.free(state, size, alignment);
+            self.engine.freeInstance(slot);
+        }
+
+        pub fn end(self: *ObjectFrees) void {
+            if (self.held) std.Io.Threaded.mutexUnlock(&self.engine.objects.mutex);
+            self.* = undefined;
+        }
+    };
+
     // ------------------------------------------------------------------
     // Storage that waits for the next node of its type
     // ------------------------------------------------------------------
@@ -4045,12 +4083,53 @@ pub const Engine = struct {
         if (comptime alloc_log_compiled) self.noteFree(.node, @intFromPtr(block.ptr));
     }
 
+    /// Whether a freed block of this heap reads zero: what `restZero` is for.
+    pub fn freesToZero(self: *const Engine) bool {
+        return self.config.fill == .zero;
+    }
+
+    /// `restNode` for a block of `bytes`, known when Crane is compiled, in a heap that `freesToZero`: ten stores, with nothing
+    /// asked for each of a collection's hundred thousand dead.
+    pub inline fn restZero(self: *Engine, comptime bytes: usize, block: *align(16) [bytes]u8) void {
+        block[0..instance_fill_bytes].* = @splat(0);
+        block[node_head_bytes..bytes].* = @splat(0);
+        if (comptime alloc_log_compiled) self.noteFree(.node, @intFromPtr(block));
+    }
+
     /// The block is issued to a node again, `bytes` of it in all: it reads as
     /// `restNode` left it, or someone wrote into a freed block, which is said;
     /// and it is zero, all but its stamp, which the caller writes.
     pub inline fn wakeNode(self: *Engine, comptime bytes: usize, block: [*]align(16) u8) void {
         if (self.config.fill != .zero or !freedZero(.node, bytes, block)) self.verifyIssued(&self.node, block, bytes, false);
         if (comptime alloc_log_compiled) self.noteAlloc(.node, bytes, @intFromPtr(block));
+    }
+
+    /// `restNode` for an object that is no node: its Instance slot and its
+    /// State's block, both the objects partition's.
+    pub inline fn restPair(self: *Engine, slot: *[instance_slot_bytes]u8, state: []align(16) u8) void {
+        switch (self.config.fill) {
+            inline else => |fill| {
+                fillHeld(state.ptr, state.len, fill.byte());
+                @memset(slot[0..instance_fill_bytes], fill.byte());
+            },
+        }
+        if (comptime alloc_log_compiled) {
+            self.noteFree(.objects, @intFromPtr(slot));
+            self.noteFree(.objects, @intFromPtr(state.ptr));
+        }
+    }
+
+    /// `wakeNode` for the two of an object that is no node, `state_bytes` of
+    /// its State's block.
+    pub inline fn wakePair(self: *Engine, slot: *align(16) [instance_slot_bytes]u8, comptime state_bytes: usize, state: [*]align(16) u8) void {
+        if (self.config.fill != .zero or !zeroSized(state_bytes, state) or !zeroSized(instance_fill_bytes, slot)) {
+            self.verifyFreed(state[0..state_bytes], false);
+            self.verifyFreed(slot[0..instance_fill_bytes], false);
+        }
+        if (comptime alloc_log_compiled) {
+            self.noteAlloc(.objects, instance_fill_bytes, @intFromPtr(slot));
+            self.noteAlloc(.objects, state_bytes, @intFromPtr(state));
+        }
     }
 
     /// Storage that waits was freed already.

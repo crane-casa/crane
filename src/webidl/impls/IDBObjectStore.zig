@@ -217,6 +217,7 @@ fn addOrPut(instance: *runtime.Instance, value: runtime.JSValue, key: webidl.Opt
         defer if (store.transaction.state == .inactive) {
             store.transaction.state = .active;
         };
+        dom.work_counts.add(.values_serialized);
         var staged = try engine.structuredSerializeForStorageWithAttachments(instance.ctx, value, internal.allocator);
         operation.bytes = staged.bytes;
         operation.attachments = staged.attachments;

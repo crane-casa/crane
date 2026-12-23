@@ -503,11 +503,15 @@ pub fn call_static_json(instance: *runtime.Instance, data: runtime.JSValue, init
 
 // === Property Getters ===
 
-pub fn get_type(instance: *runtime.Instance) anyerror!enums.ResponseType {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
+// Direct members (codegen direct_members.zig): each reads this's response alone. A text is BORROWED from it - the binding hands it to
+// script, and dom.direct_getter copies it for a native caller.
 
-    return switch (internal.response.response_type) {
+fn responseIn(state: *const State) *const InternalResponse {
+    return state.own._internal.?.response;
+}
+
+pub fn direct_type(response: *const State) enums.ResponseType {
+    return switch (responseIn(response).response_type) {
         .basic => ._basic_,
         .cors => ._cors_,
         .default => ._default_,
@@ -520,58 +524,34 @@ pub fn get_type(instance: *runtime.Instance) anyerror!enums.ResponseType {
 /// Spec: https://fetch.spec.whatwg.org/#dom-response-url - the empty string if
 /// this's response's URL is null, otherwise its serialization with exclude
 /// fragment set.
-///
-/// OWNERSHIP: a getter returning USVString/ByteString/DOMString has its result
-/// FREED by the interface layer (the `needs_cleanup` defer in
-/// `engines/v8/interface.zig`). Returning the response's own URL-list entry
-/// handed its storage to `allocator.free`, so the second read of `url` - or the
-/// response's own `deinit` - freed it again.
-pub fn get_url(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-
-    // Return last URL in URL list (for redirects)
-    if (internal.response.url_list.items.len > 0) {
-        const url = internal.response.url_list.items[internal.response.url_list.items.len - 1];
-        // The URL list already holds serialized URLs. URL serializer step
-        // 6 with exclude fragment skips the literal '#' and everything
-        // after it; percent-encoded %23 bytes elsewhere remain intact.
-        const end = std.mem.indexOfScalar(u8, url, '#') orelse url.len;
-        if (end == 0) return "";
-        return try instance.ctx.allocator.dupe(u8, url[0..end]);
-    }
-
-    return "";
+pub fn direct_url(response: *const State) []const u8 {
+    // The last URL in the URL list (for redirects).
+    const urls = responseIn(response).url_list.items;
+    if (urls.len == 0) return "";
+    const url = urls[urls.len - 1];
+    // The URL list already holds serialized URLs. URL serializer step
+    // 6 with exclude fragment skips the literal '#' and everything
+    // after it; percent-encoded %23 bytes elsewhere remain intact.
+    return url[0 .. std.mem.indexOfScalar(u8, url, '#') orelse url.len];
 }
 
-pub fn get_redirected(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-    return internal.response.url_list.items.len > 1;
+/// Spec: https://fetch.spec.whatwg.org/#dom-response-redirected
+pub fn direct_redirected(response: *const State) bool {
+    return responseIn(response).url_list.items.len > 1;
 }
 
-pub fn get_status(instance: *runtime.Instance) anyerror!u16 {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-    return internal.response.status;
+pub fn direct_status(response: *const State) u16 {
+    return responseIn(response).status;
 }
 
-pub fn get_ok(instance: *runtime.Instance) anyerror!bool {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-    return internal.response.status >= 200 and internal.response.status <= 299;
+pub fn direct_ok(response: *const State) bool {
+    const status = responseIn(response).status;
+    return status >= 200 and status <= 299;
 }
 
 /// Spec: https://fetch.spec.whatwg.org/#dom-response-statustext
-///
-/// Owned copy - see `get_url`. This one was the loudest: a default status text
-/// was a string LITERAL, and freeing it wrote to read-only memory
-/// (`Bus error` in `memset`, from `Allocator.free`).
-pub fn get_statusText(instance: *runtime.Instance) anyerror!runtime.ByteString {
-    const state = instance.getState(State);
-    const internal = state.own._internal.?;
-    if (internal.response.status_message.len == 0) return "";
-    return try instance.ctx.allocator.dupe(u8, internal.response.status_message);
+pub fn direct_statusText(response: *const State) []const u8 {
+    return responseIn(response).status_message;
 }
 
 pub fn get_headers(instance: *runtime.Instance) anyerror!*runtime.Instance {
@@ -657,33 +637,7 @@ fn packageSteps(instance: *runtime.Instance, method: fetch_body.Method, bytes: [
     const internal = instance.getState(State).own._internal.?;
     const allocator = internal.allocator;
     switch (method) {
-        .blob => {
-            // A non-null body uses the raw combined Content-Type: Blink
-            // Body::blob and WebKit FetchBodyConsumer::blobFromData preserve
-            // it; Gecko serializes. This 2-1 majority applies to supplied
-            // headers too, including an empty but non-null body. Blob's own
-            // normalization still lowercases printable ASCII.
-            // wpt.fyi cc74d2669f response-consume: Chrome/Safari 40/40,
-            // Firefox 39/40 (the FormData-to-Blob parameter-space assertion).
-            // https://github.com/chromium/chromium/blob/main/third_party/blink/renderer/core/fetch/body.cc
-            // https://github.com/WebKit/WebKit/blob/main/Source/WebCore/Modules/fetch/FetchBodyConsumer.cpp
-            // https://wpt.fyi/results/fetch/api/response/response-consume.html?sha=cc74d2669f
-            if (internal.response.body != null) {
-                const raw_type = try internal.response.header_list.get(allocator, "Content-Type");
-                defer if (raw_type) |value| allocator.free(value);
-                return @import("dom").blob_bytes.create(instance.ctx, bytes, raw_type orelse "");
-            }
-            // For a null body the browsers split three ways, so use Fetch's
-            // MIME extraction and serialization, then Blob normalization.
-            // wpt.fyi cc74d2669f parsing.any: Chrome 358/942, Firefox 677/942,
-            // Safari 344/942. Duplicate charset: both / first / neither.
-            // https://wpt.fyi/results/mimesniff/mime-types/parsing.any.html?sha=cc74d2669f
-            var mime_type = try fetch.internal.mime.extractMimeType(allocator, &internal.response.header_list);
-            defer if (mime_type) |*mime| mime.deinit();
-            const blob_type = if (mime_type) |mime| try @import("mimesniff").serializeMimeTypeToBytes(allocator, mime) else "";
-            defer if (mime_type != null) allocator.free(blob_type);
-            return @import("dom").blob_bytes.create(instance.ctx, bytes, blob_type);
-        },
+        .blob => return fetch_body.blobOfBytes(instance.ctx, &internal.response.header_list, bytes),
         // formData(): the entries this's Content-Type says how to parse
         // bytes into.
         .form_data => {

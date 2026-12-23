@@ -90,8 +90,8 @@ pub const InternalState = struct {
     tree_index: @import("dom").tree_ordered_map.Maps,
 
     /// The first slot of each name in its tree (dom.slot_helpers.RootSlots),
-    /// which "find a slot" answers from.
-    slots: @import("dom").slot_helpers.RootSlots,
+    /// which "find a slot" answers from: one word, until the tree has a slot.
+    slots: @import("dom").slot_helpers.RootSlots = .{},
 
     /// CSS Shadow1 §4.2: assigned by its node document after construction.
     tree_scope_serial: u64 = 0,
@@ -109,7 +109,6 @@ pub const InternalState = struct {
             .host = null,
             .adopted_style_sheets = @import("dom").style.adopted.AdoptedSheets.init(allocator),
             .tree_index = @import("dom").tree_ordered_map.Maps.init(allocator, .shadow_root),
-            .slots = .init(allocator),
         };
     }
 
@@ -386,6 +385,15 @@ pub fn get_serializable(instance: *runtime.Instance) anyerror!bool {
 pub fn get_host(instance: *runtime.Instance) anyerror!*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
     return internal.host orelse return error.InvalidStateError;
+}
+
+pub fn direct_host(shadow: *const @import("dom").NodeBase) error{AskGeneric}!?*const runtime.Instance {
+    const internal = Registry.get(shadow.instance()) orelse return error.AskGeneric;
+    return internal.host orelse error.AskGeneric;
+}
+
+pub fn direct_mode(shadow: *const @import("dom").NodeBase) error{AskGeneric}!enums.ShadowRootMode {
+    return (Registry.get(shadow.instance()) orelse return error.AskGeneric).shadow_mode;
 }
 
 // ============================================================================

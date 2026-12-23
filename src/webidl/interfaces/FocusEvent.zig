@@ -195,16 +195,19 @@ pub const FocusEvent = struct {
     }
 
     pub fn get_relatedTarget(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_relatedTarget) @compileError("FocusEventImpl declares no get_relatedTarget: FocusEvent.relatedTarget is not implemented");
-        return try FocusEventImpl.get_relatedTarget(instance);
+        return if (comptime @hasDecl(FocusEventImpl, "get_relatedTarget")) try FocusEventImpl.get_relatedTarget(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_relatedTarget);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_relatedTarget = FocusEventImpl.direct_relatedTarget;
 
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_relatedTarget = @hasDecl(FocusEventImpl, "get_relatedTarget"),
+        .get_relatedTarget = true,
         .call_constructor = @hasDecl(FocusEventImpl, "call_constructor"),
     };
 };

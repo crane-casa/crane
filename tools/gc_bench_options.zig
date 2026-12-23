@@ -80,9 +80,9 @@ pub const Bench = struct {
     every: usize,
     gc: Gc,
     /// Report the wrappers made per cycle: the engine's wrapper creations
-    /// (its `object_globals_from.ObjectTemplate_NewInstance` and
-    /// `plain_node_wraps` counters) between the first and last reading, over
-    /// the cycles.
+    /// (its `object_globals_from.ObjectTemplate_NewInstance`,
+    /// `plain_node_wraps` and `plain_object_wraps` counters) between the
+    /// first and last reading, over the cycles.
     wrappers_per_cycle: bool = false,
     /// The row's shape, where its figure depends on it: how many node
     /// wrappers BELOW its kept tree's root are alive at every collection

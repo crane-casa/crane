@@ -213,18 +213,15 @@ pub const InputEvent = struct {
     }
 
     pub fn get_data(instance: *runtime.Instance) anyerror!?runtime.USVString {
-        if (comptime !implemented.get_data) @compileError("InputEventImpl declares no get_data: InputEvent.data is not implemented");
-        return try InputEventImpl.get_data(instance);
+        return if (comptime @hasDecl(InputEventImpl, "get_data")) try InputEventImpl.get_data(instance) else try @import("dom").direct_getter.value(?runtime.USVString, instance, direct_data);
     }
 
     pub fn get_isComposing(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_isComposing) @compileError("InputEventImpl declares no get_isComposing: InputEvent.isComposing is not implemented");
-        return try InputEventImpl.get_isComposing(instance);
+        return if (comptime @hasDecl(InputEventImpl, "get_isComposing")) try InputEventImpl.get_isComposing(instance) else try @import("dom").direct_getter.value(bool, instance, direct_isComposing);
     }
 
     pub fn get_inputType(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_inputType) @compileError("InputEventImpl declares no get_inputType: InputEvent.inputType is not implemented");
-        return try InputEventImpl.get_inputType(instance);
+        return if (comptime @hasDecl(InputEventImpl, "get_inputType")) try InputEventImpl.get_inputType(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_inputType);
     }
 
     pub fn get_dataTransfer(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -237,14 +234,20 @@ pub const InputEvent = struct {
         return try InputEventImpl.call_getTargetRanges(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_data = InputEventImpl.direct_data;
+    pub const direct_isComposing = InputEventImpl.direct_isComposing;
+    pub const direct_inputType = InputEventImpl.direct_inputType;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_data = @hasDecl(InputEventImpl, "get_data"),
-        .get_isComposing = @hasDecl(InputEventImpl, "get_isComposing"),
-        .get_inputType = @hasDecl(InputEventImpl, "get_inputType"),
+        .get_data = true,
+        .get_isComposing = true,
+        .get_inputType = true,
         .get_dataTransfer = @hasDecl(InputEventImpl, "get_dataTransfer"),
         .call_getTargetRanges = @hasDecl(InputEventImpl, "call_getTargetRanges"),
         .call_constructor = @hasDecl(InputEventImpl, "call_constructor"),

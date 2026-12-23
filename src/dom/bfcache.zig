@@ -349,6 +349,10 @@ pub const KeptFrame = struct {
     /// - or the tree has none for it: a reason about it is "masked" on the
     /// root (NotRestoredReasons.recordEviction).
     reasons_node: ?u32 = null,
+    /// The session history entry the frame was at when the page was left:
+    /// shown again at a step with another of its entries, it goes there. 0
+    /// when not known.
+    latest_entry_id: u64 = 0,
 };
 
 /// What the navigation code does for a page leaving the cache.

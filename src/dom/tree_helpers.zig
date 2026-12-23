@@ -14,6 +14,7 @@ const infra = @import("infra");
 const runtime = @import("runtime");
 const instance_bridge = @import("instance_bridge.zig");
 const shadow_hosts = @import("shadow_hosts.zig");
+const template_contents = @import("template_contents.zig");
 const hook = @import("hook.zig");
 
 // Import DOM types
@@ -613,73 +614,89 @@ fn collectShadowIncludingDescendants(result: *infra.List(*NodeBase), node: *cons
 /// The walk reads each next node when it hands out the current one: a caller
 /// whose steps can change the tree collects the nodes first, as
 /// getShadowIncludingInclusiveDescendants does.
-pub const ShadowIncludingWalk = struct {
-    root: *NodeBase,
-    upcoming: ?*NodeBase,
-    /// How many shadow roots of the walk's own `upcoming` is under.
-    shadows: u32 = 0,
-    /// Whether the node `next` last handed out is in a shadow tree the walk entered: its tree
-    /// scope is that shadow root's, whatever tree `root` is in.
-    in_shadow: bool = false,
+pub const ShadowIncludingWalk = HostedWalk(.shadow_trees);
 
-    pub fn init(root: *NodeBase) ShadowIncludingWalk {
-        return .{ .root = root, .upcoming = root };
-    }
+/// `ShadowIncludingWalk` that goes into a template's contents too, just after the template: every node
+/// that has `root` as a host-including inclusive ancestor (DOM 4.2.2). No algorithm of the DOM's walks
+/// this way; an algorithm that a template's own steps begin again for its contents does, in one loop.
+pub const HostIncludingWalk = HostedWalk(.shadow_trees_and_contents);
 
-    /// Inline, with `after`: a mutation's walk keeps its state in registers (lane ins653 D23).
-    pub inline fn next(self: *ShadowIncludingWalk) ?*NodeBase {
-        const node = self.upcoming orelse return null;
-        if (builtin.is_test) walk_count.handedOut();
-        self.in_shadow = self.shadows != 0;
-        self.upcoming = self.after(node);
-        return node;
-    }
+fn HostedWalk(comptime into: enum { shadow_trees, shadow_trees_and_contents }) type {
+    return struct {
+        const Self = @This();
 
-    inline fn after(self: *ShadowIncludingWalk, node: *NodeBase) ?*NodeBase {
-        // A host's shadow tree comes just after it, before its children.
-        if (node.is_shadow_host) {
-            if (shadowRootForHost(node)) |shadow| {
+        root: *NodeBase,
+        upcoming: ?*NodeBase,
+        /// How many shadow roots, and template contents, of the walk's own `upcoming` is under.
+        shadows: u32 = 0,
+        /// Whether the node `next` last handed out is in a shadow tree, or template contents, that the walk
+        /// entered: its tree scope is that one's, whatever tree `root` is in.
+        in_shadow: bool = false,
+
+        pub fn init(root: *NodeBase) Self {
+            return .{ .root = root, .upcoming = root };
+        }
+
+        /// Inline, with `after`: a mutation's walk keeps its state in registers (lane ins653 D23).
+        pub inline fn next(self: *Self) ?*NodeBase {
+            const node = self.upcoming orelse return null;
+            if (builtin.is_test) walk_count.handedOut();
+            self.in_shadow = self.shadows != 0;
+            self.upcoming = self.after(node);
+            return node;
+        }
+
+        inline fn after(self: *Self, node: *NodeBase) ?*NodeBase {
+            // A host's shadow tree comes just after it, before its children.
+            if (node.is_shadow_host) {
+                if (shadowRootForHost(node)) |shadow| {
+                    self.shadows += 1;
+                    return shadow;
+                }
+            }
+            if (into == .shadow_trees_and_contents) if (templateContentsOf(node)) |contents| {
                 self.shadows += 1;
-                return shadow;
-            }
+                return contents;
+            };
+            if (node.firstChild()) |child| return child;
+            return self.afterChildren(node);
         }
-        if (node.firstChild()) |child| return child;
-        return self.afterChildren(node);
-    }
 
-    /// The node after `node` and everything under it.
-    inline fn afterChildren(self: *ShadowIncludingWalk, node: *NodeBase) ?*NodeBase {
-        var at = node;
-        while (at != self.root) {
-            if (at.next_sibling) |sibling| return sibling;
-            if (at.parent_node) |parent| {
-                at = parent;
-                continue;
+        /// The node after `node` and everything under it.
+        inline fn afterChildren(self: *Self, node: *NodeBase) ?*NodeBase {
+            var at = node;
+            while (at != self.root) {
+                if (at.next_sibling) |sibling| return sibling;
+                if (at.parent_node) |parent| {
+                    at = parent;
+                    continue;
+                }
+                // `at` is a shadow root the walk entered from its host: the
+                // host's light children follow its shadow tree.
+                const host = (if (into == .shadow_trees) hostOfShadowRoot(at) else hostOf(at)) orelse return null;
+                self.shadows -= 1;
+                if (host.firstChild()) |child| return child;
+                at = host;
             }
-            // `at` is a shadow root the walk entered from its host: the
-            // host's light children follow its shadow tree.
-            const host = hostOfShadowRoot(at) orelse return null;
-            self.shadows -= 1;
-            if (host.firstChild()) |child| return child;
-            at = host;
+            return null;
         }
-        return null;
-    }
 
-    /// Leaves out what is under `node`, the node `next` last handed out: its
-    /// shadow tree and its children.
-    pub fn passOver(self: *ShadowIncludingWalk, node: *NodeBase) void {
-        // `next` has gone on from it already: into its shadow tree, for a host,
-        // or to its first child.
-        if (node.is_shadow_host and shadowRootForHost(node) != null) {
-            self.shadows -= 1;
-        } else if (node.firstChild() == null) {
-            // Or past it, out of the shadow trees it is the last node of.
-            return;
+        /// Leaves out what is under `node`, the node `next` last handed out: its
+        /// shadow tree and its children.
+        pub fn passOver(self: *Self, node: *NodeBase) void {
+            if (into != .shadow_trees) @compileError("passOver leaves out no template's contents");
+            // `next` has gone on from it already: into its shadow tree, for a host,
+            // or to its first child.
+            if (node.is_shadow_host and shadowRootForHost(node) != null) {
+                self.shadows -= 1;
+            } else if (node.firstChild() == null) {
+                // Or past it, out of the shadow trees it is the last node of.
+                return;
+            }
+            self.upcoming = self.afterChildren(node);
         }
-        self.upcoming = self.afterChildren(node);
-    }
-};
+    };
+}
 
 /// A test's count of the nodes every ShadowIncludingWalk hands out: how often a mutation walks the
 /// subtree it moves (lane ins653 D18). It exists in test builds only: a build that is not a test has
@@ -696,6 +713,21 @@ pub const walk_count = if (builtin.is_test) struct {
         if (counter.get()) |count| count.* += 1;
     }
 } else struct {};
+
+/// The template whose contents `node` is, or the host of the shadow root `node`; null for any other node.
+fn hostOf(node: *const NodeBase) ?*NodeBase {
+    if (node.node_type != NodeBase.DOCUMENT_FRAGMENT_NODE) return null;
+    const instance = node.registeredInstance() orelse return null;
+    return instance_bridge.getNodeBase(template_contents.host(instance) orelse return null);
+}
+
+/// The contents of the template `node`, or null for any other node.
+pub fn templateContentsOf(node: *const NodeBase) ?*NodeBase {
+    if (node.node_type != NodeBase.ELEMENT_NODE) return null;
+    const instance = node.registeredInstance() orelse return null;
+    if (instance.vtable != &interfaces.HTMLTemplateElement.vtable) return null;
+    return instance_bridge.getNodeBase(template_contents.contentOf(instance) orelse return null);
+}
 
 /// The host of the shadow root `node`, or null for any other node.
 fn hostOfShadowRoot(node: *const NodeBase) ?*NodeBase {

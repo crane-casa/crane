@@ -23,13 +23,18 @@
 //! KeptInstance net: the binding's [SameObject] edge back from `items` keeps
 //! the DataTransfer alive while script holds the list).
 //!
-//! "The same object must be returned each time a particular item is
-//! obtained": the list keeps each DataTransferItem it hands out by an edge
-//! (slot "item.<id>") and the store records which object represents which
-//! item. Gecko (DataTransferItemList::mItems) and WebKit
-//! (DataTransferItemList::m_items) return the same object; Blink makes a new
-//! DataTransferItem on every index (DataTransferItemList::item) - the
-//! majority and the spec text agree.
+//! "The same object must be returned each time a particular item is obtained
+//! from this DataTransferItemList object": the list keeps each
+//! DataTransferItem it hands out by an edge (slot "item.<id>") and records
+//! which object represents which item. The record is the list's, not the
+//! store's: each event of a drag-and-drop operation has a DataTransfer, and
+//! so a list, of its own for the operation's one store (6.11.4 step 5), and
+//! an object made for an earlier event reads as disabled (GitHub #871: a page
+//! that had looked at items[0] while a file was dragged over it was given
+//! that object in drop). Gecko (DataTransferItemList::mItems, cloned with the
+//! list for each event) and WebKit (DataTransferItemList::m_items, one list a
+//! DataTransfer) keep it so too; Blink makes a new DataTransferItem on every
+//! index (DataTransferItemList::item), which the spec text rules out.
 
 const std = @import("std");
 const invariant = @import("invariant");
@@ -41,6 +46,7 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const engine = @import("engine");
 const dom = @import("dom");
+const webidl = @import("webidl");
 const drag_data_store = dom.drag_data_store;
 const KeptInstance = dom.custom_elements.KeptInstance;
 const DataTransferItemList = interfaces.DataTransferItemList;
@@ -57,6 +63,10 @@ pub const InternalState = struct {
     /// is touched (the teardown net).
     data_transfer: KeptInstance,
     store: *drag_data_store.Store,
+    /// The DataTransferItem that represents an item, by the item's id, once
+    /// one was asked for. Weak: what keeps it is the edge, or `made`.
+    objects: std.AutoHashMapUnmanaged(u32, KeptInstance) = .empty,
+    objects_guard: webidl.utils.tombstones.TombstoneGuard = .{},
     /// Whether the edges to the DataTransferItems it made are drawn (an
     /// engine): then their wrappers own them. Engine-free, this list frees
     /// the ones it made (`made`).
@@ -104,6 +114,7 @@ pub fn deinit(instance: *runtime.Instance) void {
         for (internal.made.items) |item| runtime.Instance.deinit(item);
     }
     internal.made.deinit(internal.allocator);
+    internal.objects.deinit(internal.allocator);
     internal.allocator.destroy(internal);
     // GC layer handles slab freeing - do NOT call runtime.Instance.deinit()
 }
@@ -134,14 +145,17 @@ fn make(data_transfer: *runtime.Instance, store: *drag_data_store.Store) anyerro
 /// DataTransferItem representing that item - the same object every time.
 fn itemObject(instance: *runtime.Instance, store: *drag_data_store.Store, index: usize) !*runtime.Instance {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
-    const item = &store.items.items[index];
-    if (item.represented_by) |kept| if (kept.get()) |object| return object;
+    const id = store.items.items[index].id;
+    if (internal.objects.get(id)) |kept| if (kept.get()) |object| return object;
     const data_transfer = internal.data_transfer.get() orelse return error.InvalidStateError;
-    const object = try drag_data_store.makeItem(data_transfer, store, item.id);
+    // Room first: nothing fails once the object is kept.
+    internal.objects_guard.beforeInsert(&internal.objects);
+    try internal.objects.ensureUnusedCapacity(internal.allocator, 1);
+    const object = try drag_data_store.makeItem(data_transfer, store, id);
     if (internal.traced) {
         var buffer: [32]u8 = undefined;
         // Kept only once the edge is drawn (lane traceerr1).
-        engine.traceChildChecked(instance, object, itemSlot(&buffer, item.id)) catch |err| {
+        engine.traceChildChecked(instance, object, itemSlot(&buffer, id)) catch |err| {
             runtime.Instance.deinit(object);
             return err;
         };
@@ -151,8 +165,7 @@ fn itemObject(instance: *runtime.Instance, store: *drag_data_store.Store, index:
             return err;
         };
     }
-    // `item` is still the store's entry: nothing above changes the list.
-    item.represented_by = KeptInstance.of(object);
+    internal.objects.putAssumeCapacity(id, KeptInstance.of(object));
     return object;
 }
 
@@ -160,6 +173,7 @@ fn itemObject(instance: *runtime.Instance, store: *drag_data_store.Store, index:
 /// (which reads as disabled from now on).
 fn forgetItem(instance: *runtime.Instance, id: u32) void {
     const internal = getInternal(instance) orelse return;
+    if (internal.objects.remove(id)) internal.objects_guard.noteRemoval(&internal.objects);
     if (!internal.traced) return;
     var buffer: [32]u8 = undefined;
     engine.forgetTracedChild(instance, itemSlot(&buffer, id));

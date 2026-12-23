@@ -198,13 +198,11 @@ pub const ToggleEvent = struct {
     }
 
     pub fn get_oldState(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_oldState) @compileError("ToggleEventImpl declares no get_oldState: ToggleEvent.oldState is not implemented");
-        return try ToggleEventImpl.get_oldState(instance);
+        return if (comptime @hasDecl(ToggleEventImpl, "get_oldState")) try ToggleEventImpl.get_oldState(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_oldState);
     }
 
     pub fn get_newState(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_newState) @compileError("ToggleEventImpl declares no get_newState: ToggleEvent.newState is not implemented");
-        return try ToggleEventImpl.get_newState(instance);
+        return if (comptime @hasDecl(ToggleEventImpl, "get_newState")) try ToggleEventImpl.get_newState(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_newState);
     }
 
     pub fn get_source(instance: *runtime.Instance) anyerror!?*runtime.Instance {
@@ -212,13 +210,18 @@ pub const ToggleEvent = struct {
         return try ToggleEventImpl.get_source(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_oldState = ToggleEventImpl.direct_oldState;
+    pub const direct_newState = ToggleEventImpl.direct_newState;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_oldState = @hasDecl(ToggleEventImpl, "get_oldState"),
-        .get_newState = @hasDecl(ToggleEventImpl, "get_newState"),
+        .get_oldState = true,
+        .get_newState = true,
         .get_source = @hasDecl(ToggleEventImpl, "get_source"),
         .call_constructor = @hasDecl(ToggleEventImpl, "call_constructor"),
     };

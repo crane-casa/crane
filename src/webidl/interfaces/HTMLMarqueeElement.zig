@@ -428,6 +428,8 @@ pub const HTMLMarqueeElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "behavior" });
     }
 
+    pub const direct_behavior = if (@hasDecl(HTMLMarqueeElementImpl, "direct_behavior")) HTMLMarqueeElementImpl.direct_behavior else if (@hasDecl(HTMLMarqueeElementImpl, "get_behavior")) {} else reflection.Direct(runtime.DOMString, .{ .name = "behavior" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_behavior(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -443,6 +445,8 @@ pub const HTMLMarqueeElement = struct {
         if (comptime @hasDecl(HTMLMarqueeElementImpl, "get_bgColor")) return try HTMLMarqueeElementImpl.get_bgColor(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "bgcolor" });
     }
+
+    pub const direct_bgColor = if (@hasDecl(HTMLMarqueeElementImpl, "direct_bgColor")) HTMLMarqueeElementImpl.direct_bgColor else if (@hasDecl(HTMLMarqueeElementImpl, "get_bgColor")) {} else reflection.Direct(runtime.DOMString, .{ .name = "bgcolor" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_bgColor(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -460,6 +464,8 @@ pub const HTMLMarqueeElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "direction" });
     }
 
+    pub const direct_direction = if (@hasDecl(HTMLMarqueeElementImpl, "direct_direction")) HTMLMarqueeElementImpl.direct_direction else if (@hasDecl(HTMLMarqueeElementImpl, "get_direction")) {} else reflection.Direct(runtime.DOMString, .{ .name = "direction" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_direction(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -476,6 +482,8 @@ pub const HTMLMarqueeElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "height" });
     }
 
+    pub const direct_height = if (@hasDecl(HTMLMarqueeElementImpl, "direct_height")) HTMLMarqueeElementImpl.direct_height else if (@hasDecl(HTMLMarqueeElementImpl, "get_height")) {} else reflection.Direct(runtime.DOMString, .{ .name = "height" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_height(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -491,6 +499,8 @@ pub const HTMLMarqueeElement = struct {
         if (comptime @hasDecl(HTMLMarqueeElementImpl, "get_hspace")) return try HTMLMarqueeElementImpl.get_hspace(instance);
         return try reflection.get(u32, instance, .{ .name = "hspace" });
     }
+
+    pub const direct_hspace = if (@hasDecl(HTMLMarqueeElementImpl, "direct_hspace")) HTMLMarqueeElementImpl.direct_hspace else if (@hasDecl(HTMLMarqueeElementImpl, "get_hspace")) {} else reflection.Direct(u32, .{ .name = "hspace" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_hspace(instance: *runtime.Instance, value: u32) anyerror!void {
@@ -524,6 +534,8 @@ pub const HTMLMarqueeElement = struct {
         return try reflection.get(u32, instance, .{ .name = "scrollamount", .default = 6 });
     }
 
+    pub const direct_scrollAmount = if (@hasDecl(HTMLMarqueeElementImpl, "direct_scrollAmount")) HTMLMarqueeElementImpl.direct_scrollAmount else if (@hasDecl(HTMLMarqueeElementImpl, "get_scrollAmount")) {} else reflection.Direct(u32, .{ .name = "scrollamount", .default = 6 }).read;
+
     /// Extended attributes: [CEReactions], [Reflect], [ReflectDefault=6]
     pub fn set_scrollAmount(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -539,6 +551,8 @@ pub const HTMLMarqueeElement = struct {
         if (comptime @hasDecl(HTMLMarqueeElementImpl, "get_scrollDelay")) return try HTMLMarqueeElementImpl.get_scrollDelay(instance);
         return try reflection.get(u32, instance, .{ .name = "scrolldelay", .default = 85 });
     }
+
+    pub const direct_scrollDelay = if (@hasDecl(HTMLMarqueeElementImpl, "direct_scrollDelay")) HTMLMarqueeElementImpl.direct_scrollDelay else if (@hasDecl(HTMLMarqueeElementImpl, "get_scrollDelay")) {} else reflection.Direct(u32, .{ .name = "scrolldelay", .default = 85 }).read;
 
     /// Extended attributes: [CEReactions], [Reflect], [ReflectDefault=85]
     pub fn set_scrollDelay(instance: *runtime.Instance, value: u32) anyerror!void {
@@ -556,6 +570,8 @@ pub const HTMLMarqueeElement = struct {
         return try reflection.get(bool, instance, .{ .name = "truespeed" });
     }
 
+    pub const direct_trueSpeed = if (@hasDecl(HTMLMarqueeElementImpl, "direct_trueSpeed")) HTMLMarqueeElementImpl.direct_trueSpeed else if (@hasDecl(HTMLMarqueeElementImpl, "get_trueSpeed")) {} else reflection.Direct(bool, .{ .name = "truespeed" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_trueSpeed(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -572,6 +588,8 @@ pub const HTMLMarqueeElement = struct {
         return try reflection.get(u32, instance, .{ .name = "vspace" });
     }
 
+    pub const direct_vspace = if (@hasDecl(HTMLMarqueeElementImpl, "direct_vspace")) HTMLMarqueeElementImpl.direct_vspace else if (@hasDecl(HTMLMarqueeElementImpl, "get_vspace")) {} else reflection.Direct(u32, .{ .name = "vspace" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_vspace(instance: *runtime.Instance, value: u32) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -587,6 +605,8 @@ pub const HTMLMarqueeElement = struct {
         if (comptime @hasDecl(HTMLMarqueeElementImpl, "get_width")) return try HTMLMarqueeElementImpl.get_width(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "width" });
     }
+
+    pub const direct_width = if (@hasDecl(HTMLMarqueeElementImpl, "direct_width")) HTMLMarqueeElementImpl.direct_width else if (@hasDecl(HTMLMarqueeElementImpl, "get_width")) {} else reflection.Direct(runtime.DOMString, .{ .name = "width" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_width(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -607,6 +627,19 @@ pub const HTMLMarqueeElement = struct {
         if (comptime !implemented.call_stop) @compileError("HTMLMarqueeElementImpl declares no call_stop: HTMLMarqueeElement.stop is not implemented");
         return try HTMLMarqueeElementImpl.call_stop(instance);
     }
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_behavior = reflection.directSetter(runtime.DOMString, .{ .name = "behavior" }, @hasDecl(HTMLMarqueeElementImpl, "set_behavior"));
+    pub const direct_set_bgColor = reflection.directSetter(runtime.DOMString, .{ .name = "bgcolor" }, @hasDecl(HTMLMarqueeElementImpl, "set_bgColor"));
+    pub const direct_set_direction = reflection.directSetter(runtime.DOMString, .{ .name = "direction" }, @hasDecl(HTMLMarqueeElementImpl, "set_direction"));
+    pub const direct_set_height = reflection.directSetter(runtime.DOMString, .{ .name = "height" }, @hasDecl(HTMLMarqueeElementImpl, "set_height"));
+    pub const direct_set_hspace = reflection.directSetter(u32, .{ .name = "hspace" }, @hasDecl(HTMLMarqueeElementImpl, "set_hspace"));
+    pub const direct_set_scrollAmount = reflection.directSetter(u32, .{ .name = "scrollamount", .default = 6 }, @hasDecl(HTMLMarqueeElementImpl, "set_scrollAmount"));
+    pub const direct_set_scrollDelay = reflection.directSetter(u32, .{ .name = "scrolldelay", .default = 85 }, @hasDecl(HTMLMarqueeElementImpl, "set_scrollDelay"));
+    pub const direct_set_trueSpeed = reflection.directSetter(bool, .{ .name = "truespeed" }, @hasDecl(HTMLMarqueeElementImpl, "set_trueSpeed"));
+    pub const direct_set_vspace = reflection.directSetter(u32, .{ .name = "vspace" }, @hasDecl(HTMLMarqueeElementImpl, "set_vspace"));
+    pub const direct_set_width = reflection.directSetter(runtime.DOMString, .{ .name = "width" }, @hasDecl(HTMLMarqueeElementImpl, "set_width"));
 
     /// HTML [CEReactions]: the functions that run a custom element reactions
     /// bracket - the binding dispatches each in a catch scope, where

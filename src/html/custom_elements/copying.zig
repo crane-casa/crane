@@ -4,7 +4,9 @@
 //! "Clone a single node" gives a copy the source's interface ("copy must implement the same
 //! interfaces as node"), so the source's vtable says which: no tag name is looked up. The names of
 //! the interfaces are the ones creation.zig chooses among: HTML's element interfaces, SVG's, the
-//! two MathML ones, Element, and the two CharacterData kinds a clone makes the same way.
+//! two MathML ones, Element, and the three kinds of other nodes a clone makes the same way: Text, Comment
+//! and DocumentFragment, whose copy is a plain one (a template's contents have their host apart, and a
+//! ShadowRoot is an interface of its own, which has no copy).
 //!
 //! And what makes the nodes of a parser's list, for each tag the fast fragment parser takes (GitHub
 //! #651): the tag says the interface, and the name record is one HTML's names have from the start.
@@ -21,7 +23,7 @@ const node_copy = dom.node_copy;
 pub const interfaces_by_key: node_copy.Interfaces = .init(kinds: {
     @setEvalBranchQuota(1_000_000);
     var list: []const node_copy.InterfaceKind = &.{};
-    var names: []const []const u8 = &.{ "MathMLElement", "MathMLAnchorElement", "Element", "Text", "Comment" };
+    var names: []const []const u8 = &.{ "MathMLElement", "MathMLAnchorElement", "Element", "Text", "Comment", "DocumentFragment" };
     names = names ++ @typeInfo(core.element_interface.ElementInterface).@"enum".field_names;
     names = names ++ @typeInfo(@import("../svg_element_interface.zig").Interface).@"enum".field_names;
     next: for (names, 0..) |name, i| {

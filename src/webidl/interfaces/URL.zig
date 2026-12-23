@@ -260,8 +260,7 @@ pub const URL = struct {
 
     /// Extended attributes: [Stringifier]
     pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_href) @compileError("URLImpl declares no get_href: URL.href is not implemented");
-        return try URLImpl.get_href(instance);
+        return if (comptime @hasDecl(URLImpl, "get_href")) try URLImpl.get_href(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_href);
     }
 
     /// Extended attributes: [Stringifier]
@@ -271,13 +270,11 @@ pub const URL = struct {
     }
 
     pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_origin) @compileError("URLImpl declares no get_origin: URL.origin is not implemented");
-        return try URLImpl.get_origin(instance);
+        return if (comptime @hasDecl(URLImpl, "get_origin")) try URLImpl.get_origin(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_origin);
     }
 
     pub fn get_protocol(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_protocol) @compileError("URLImpl declares no get_protocol: URL.protocol is not implemented");
-        return try URLImpl.get_protocol(instance);
+        return if (comptime @hasDecl(URLImpl, "get_protocol")) try URLImpl.get_protocol(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_protocol);
     }
 
     pub fn set_protocol(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -286,8 +283,7 @@ pub const URL = struct {
     }
 
     pub fn get_username(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_username) @compileError("URLImpl declares no get_username: URL.username is not implemented");
-        return try URLImpl.get_username(instance);
+        return if (comptime @hasDecl(URLImpl, "get_username")) try URLImpl.get_username(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_username);
     }
 
     pub fn set_username(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -296,8 +292,7 @@ pub const URL = struct {
     }
 
     pub fn get_password(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_password) @compileError("URLImpl declares no get_password: URL.password is not implemented");
-        return try URLImpl.get_password(instance);
+        return if (comptime @hasDecl(URLImpl, "get_password")) try URLImpl.get_password(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_password);
     }
 
     pub fn set_password(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -306,8 +301,7 @@ pub const URL = struct {
     }
 
     pub fn get_host(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_host) @compileError("URLImpl declares no get_host: URL.host is not implemented");
-        return try URLImpl.get_host(instance);
+        return if (comptime @hasDecl(URLImpl, "get_host")) try URLImpl.get_host(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_host);
     }
 
     pub fn set_host(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -316,8 +310,7 @@ pub const URL = struct {
     }
 
     pub fn get_hostname(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_hostname) @compileError("URLImpl declares no get_hostname: URL.hostname is not implemented");
-        return try URLImpl.get_hostname(instance);
+        return if (comptime @hasDecl(URLImpl, "get_hostname")) try URLImpl.get_hostname(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_hostname);
     }
 
     pub fn set_hostname(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -326,8 +319,7 @@ pub const URL = struct {
     }
 
     pub fn get_port(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_port) @compileError("URLImpl declares no get_port: URL.port is not implemented");
-        return try URLImpl.get_port(instance);
+        return if (comptime @hasDecl(URLImpl, "get_port")) try URLImpl.get_port(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_port);
     }
 
     pub fn set_port(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -336,8 +328,7 @@ pub const URL = struct {
     }
 
     pub fn get_pathname(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_pathname) @compileError("URLImpl declares no get_pathname: URL.pathname is not implemented");
-        return try URLImpl.get_pathname(instance);
+        return if (comptime @hasDecl(URLImpl, "get_pathname")) try URLImpl.get_pathname(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_pathname);
     }
 
     pub fn set_pathname(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -346,8 +337,7 @@ pub const URL = struct {
     }
 
     pub fn get_search(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_search) @compileError("URLImpl declares no get_search: URL.search is not implemented");
-        return try URLImpl.get_search(instance);
+        return if (comptime @hasDecl(URLImpl, "get_search")) try URLImpl.get_search(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_search);
     }
 
     pub fn set_search(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -374,8 +364,7 @@ pub const URL = struct {
     }
 
     pub fn get_hash(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_hash) @compileError("URLImpl declares no get_hash: URL.hash is not implemented");
-        return try URLImpl.get_hash(instance);
+        return if (comptime @hasDecl(URLImpl, "get_hash")) try URLImpl.get_hash(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_hash);
     }
 
     pub fn set_hash(instance: *runtime.Instance, value: runtime.USVString) anyerror!void {
@@ -414,32 +403,46 @@ pub const URL = struct {
         return try URLImpl.call_static_revokeObjectURL(instance, url);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_href = URLImpl.direct_href;
+    pub const direct_origin = URLImpl.direct_origin;
+    pub const direct_protocol = URLImpl.direct_protocol;
+    pub const direct_username = URLImpl.direct_username;
+    pub const direct_password = URLImpl.direct_password;
+    pub const direct_host = URLImpl.direct_host;
+    pub const direct_hostname = URLImpl.direct_hostname;
+    pub const direct_port = URLImpl.direct_port;
+    pub const direct_pathname = URLImpl.direct_pathname;
+    pub const direct_search = URLImpl.direct_search;
+    pub const direct_hash = URLImpl.direct_hash;
+
     /// GH #216 (src/webidl/AGENTS.md, "Names are the binding map"): whether
     /// each member function has steps - the impl's function, or steps this file
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_href = @hasDecl(URLImpl, "get_href"),
+        .get_href = true,
         .set_href = @hasDecl(URLImpl, "set_href"),
-        .get_origin = @hasDecl(URLImpl, "get_origin"),
-        .get_protocol = @hasDecl(URLImpl, "get_protocol"),
+        .get_origin = true,
+        .get_protocol = true,
         .set_protocol = @hasDecl(URLImpl, "set_protocol"),
-        .get_username = @hasDecl(URLImpl, "get_username"),
+        .get_username = true,
         .set_username = @hasDecl(URLImpl, "set_username"),
-        .get_password = @hasDecl(URLImpl, "get_password"),
+        .get_password = true,
         .set_password = @hasDecl(URLImpl, "set_password"),
-        .get_host = @hasDecl(URLImpl, "get_host"),
+        .get_host = true,
         .set_host = @hasDecl(URLImpl, "set_host"),
-        .get_hostname = @hasDecl(URLImpl, "get_hostname"),
+        .get_hostname = true,
         .set_hostname = @hasDecl(URLImpl, "set_hostname"),
-        .get_port = @hasDecl(URLImpl, "get_port"),
+        .get_port = true,
         .set_port = @hasDecl(URLImpl, "set_port"),
-        .get_pathname = @hasDecl(URLImpl, "get_pathname"),
+        .get_pathname = true,
         .set_pathname = @hasDecl(URLImpl, "set_pathname"),
-        .get_search = @hasDecl(URLImpl, "get_search"),
+        .get_search = true,
         .set_search = @hasDecl(URLImpl, "set_search"),
         .get_searchParams = @hasDecl(URLImpl, "get_searchParams"),
-        .get_hash = @hasDecl(URLImpl, "get_hash"),
+        .get_hash = true,
         .set_hash = @hasDecl(URLImpl, "set_hash"),
         .call_toJSON = @hasDecl(URLImpl, "call_toJSON"),
         .call_static_canParse = @hasDecl(URLImpl, "call_static_canParse"),

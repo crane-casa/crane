@@ -2615,7 +2615,7 @@ fn dictionaryMembers(comptime T: type) [dictionaryMemberCount(T)]v8.DictionaryMe
                 .kind = switch (scalar) {
                     .boolean => .boolean,
                     .integer, .float => .number,
-                    .none => if (callback) .callback else .value,
+                    .none => if (callback) .callback else if (isAnyMember(T, field.name)) .any else .value,
                 },
                 // The next member is read only once this one has converted.
                 // A number's own conversion can still refuse it: out of
@@ -2630,10 +2630,20 @@ fn dictionaryMembers(comptime T: type) [dictionaryMemberCount(T)]v8.DictionaryMe
                     .none => !callback and !isAnyMember(T, field.name),
                 },
                 .required = required,
+                .quiet = isPlatformObjectMember(T, field),
             };
         }
         return members;
     }
+}
+
+/// Whether dictionary `T`'s member `field` is of an interface type, nullable or
+/// not: "If V implements I, then return the IDL interface type value", else a
+/// TypeError (WebIDL 3.2.15) - nothing is asked of the object that script could
+/// answer.
+fn isPlatformObjectMember(comptime T: type, comptime field: Zig017Field) bool {
+    const Payload = if (@typeInfo(field.type) == .optional) @typeInfo(field.type).optional.child else field.type;
+    return Payload == *runtime.Instance and memberInterface(T, field.name) != null;
 }
 
 /// What the adapter reads for dictionary `T`. Its address names the
@@ -2775,8 +2785,33 @@ fn memberFrom(
         }
     }
     const isolate = reader.isolate;
+    // An `any` member (`any_members`; WebIDL 3.2.1) is the value itself, and
+    // the read said what it is. One present as null is the value null: an
+    // optional's null would read as not present.
+    if (comptime isAnyMember(T, field.name)) switch (read.state) {
+        .null => {
+            out.* = runtime.JSValue.jsNull;
+            return;
+        },
+        .false, .true => {
+            out.* = runtime.JSValue.fromBoolean(read.state == .true);
+            return;
+        },
+        .number => {
+            out.* = runtime.JSValue.fromNumber(read.value.number);
+            return;
+        },
+        // An object, a function, a Symbol or a BigInt: the handle the Get
+        // made, the value's from here (interface.freeConvertedArg).
+        .value => {
+            out.* = runtime.JSValue{ .handle = .{ .ptr = @ptrCast(read.value.handle) } };
+            return;
+        },
+        // Its text is copied below.
+        else => {},
+    };
     const field_v8 = switch (read.state) {
-        .value, .null => read.value.handle,
+        .value, .null, .string => read.value.handle,
         else => return ConversionError.TypeError,
     };
     const context = reader.context() orelse {
@@ -2799,17 +2834,8 @@ fn memberFrom(
     _ = &member_handle_kept;
     defer if (member_handle_released and !member_handle_kept) v8.v8_Value_Dispose(field_v8);
     // WebIDL 3.2.18: a member is present unless it is undefined.
-    // An `any` member present as null is the value null
-    // (`any_members`); converted as an optional, it would read as
-    // not present.
-    const is_any_member = comptime isAnyMember(T, field.name);
     const null_converts_by_type = comptime presentNullConvertsByType(T, field);
-    if (is_any_member and read.state == .null) {
-        // Nothing keeps the handle Get made (the defer above
-        // releases it only for a copying conversion).
-        if (!member_handle_released) v8.v8_Value_Dispose(field_v8);
-        out.* = runtime.JSValue.jsNull;
-    } else if (null_converts_by_type and read.state == .null) {
+    if (null_converts_by_type and read.state == .null) {
         // A present null of a member whose type is not nullable:
         // the value null, converted by that type (WebIDL 3.2.18
         // step 4.1.4.3). Null is a primitive: nothing keeps the
@@ -5374,10 +5400,13 @@ pub fn instanceToV8InWorld(isolate: *v8.Isolate, instance: *runtime.Instance, wo
         return v8.v8_Undefined(isolate) orelse invariant.fail(@src(), "an isolate always has undefined");
     }
 
-    // A node that has its wrapper, or one whose wrapper is a copy of its
+    // An object that has its wrapper, or one whose wrapper is a copy of its
     // realm's prepared object: one entry into V8 at most, and none of the
     // look-ups below (GitHub #650).
-    if (world == 0) if (@import("plain_node_wrap.zig").wrap(isolate, instance, .anywhere)) |wrapper| return @ptrCast(wrapper);
+    if (world == 0) {
+        const plain = if (instance.vtable.counted != null) @import("plain_node_wrap.zig").wrap(isolate, instance, .anywhere) else @import("plain_object_wrap.zig").wrap(isolate, instance);
+        if (plain) |wrapper| return @ptrCast(wrapper);
+    }
 
     // Get interface name from instance vtable
     const interface_name = template_registry.getInstanceInterfaceName(instance);

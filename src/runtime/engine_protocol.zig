@@ -362,6 +362,13 @@ pub const CallbackInterface = struct {
     /// neither again. While such a function runs it is its own incumbent, so
     /// the callback context has nothing to say in a call made from script.
     script_function: bool = false,
+    /// For one call, with `realm`: the caller knows the object to be an
+    /// ordinary object of a script's, made in `realm`, that is called through
+    /// its operation (`isScriptObject` and `functionRealm` said so once, and
+    /// neither can change for it: lane evt657 round 12). Not a hint, as
+    /// `script_function` is none. The operation is read of the object at every
+    /// call, whatever this says (WebIDL 3.12 step 10).
+    script_object: bool = false,
     /// For one call whose `this` is a platform object: the caller keeps the
     /// object's wrapper, through every collection, for as long as it goes on
     /// using the object after the call - DOM dispatch, whose path is a root
@@ -2058,6 +2065,18 @@ pub inline fn functionRealm(value: JSValue) ?Context {
 pub inline fn isScriptFunction(value: JSValue) bool {
     comptime gate(.exact_function_realm, "isScriptFunction");
     return impl.isScriptFunction(value);
+}
+
+/// Whether `value` is an ordinary object of a script's that is not callable: a
+/// callback interface value whose operation is read of it at each call, and
+/// whose realm - the one it was made in - is `functionRealm(value)` for as long
+/// as it lives. False for everything callable, for a Proxy, whose realm is its
+/// target's until it is revoked, and for a platform object and a realm's
+/// global object, which a navigation gives another realm. An engine that
+/// cannot tell says false. BORROWED; runs no script.
+pub inline fn isScriptObject(value: JSValue) bool {
+    comptime gate(.exact_function_realm, "isScriptObject");
+    return impl.isScriptObject(value);
 }
 
 /// Bind a Window's timers and animation frames on `realm`'s global (and on
@@ -4541,8 +4560,8 @@ pub inline fn getViewedArrayBuffer(realm: Context, view: JSValue) Error!Owned {
 // The plain structuredSerializeForStorage has no sidecar, so its records are
 // inline: a file-backed Blob's bytes are read into the record, and a read
 // that fails is its serialization steps' DataCloneError - the form for a
-// record that must hold its own bytes (IndexedDB's record storage). Every
-// other storage serialization - session history and navigation API state,
+// record that must hold its own bytes. Every other storage serialization -
+// IndexedDB's "clone a value", session history and navigation API state,
 // Notification data - carries the sidecar (lane blobsync1), and so does
 // every serialization not for storage (structuredClone(), postMessage, User
 // Timing's detail, a clone across worlds: lane stateser1), as the browsers
@@ -4555,11 +4574,9 @@ pub inline fn getViewedArrayBuffer(realm: Context, view: JSValue) Error!Owned {
 /// serialized as it is (HTML StructuredSerializeInternal step 4), and so is
 /// a bare platform object (its wrapper); a platform object that is not
 /// [Serializable] throws DataCloneError. OWNED bytes (`allocator`). Every
-/// record is inline - a file-backed Blob's file is read now - so this is
-/// for a record that must hold its own bytes: IndexedDB's record storage
-/// (IDB 6.1 step 4), whose clone's files were read first. A value that
-/// stays in the process takes the sidecar form,
-/// `structuredSerializeForStorageWithAttachments`.
+/// record is inline - a file-backed Blob's file is read now. A value whose
+/// files are read later, or that stays in the process, takes the sidecar
+/// form, `structuredSerializeForStorageWithAttachments`.
 pub inline fn structuredSerializeForStorage(realm: Context, value: JSValue, allocator: std.mem.Allocator) Error![]u8 {
     return impl.structuredSerializeForStorage(realm, value, allocator);
 }
@@ -4571,7 +4588,8 @@ pub inline fn structuredSerializeForStorage(realm: Context, value: JSValue, allo
 /// retained file.BlobData there, and its file is not read. For IndexedDB's
 /// "clone a value" (IDB 5.11 step 3), run synchronously by add(), put() and
 /// IDBCursor.update(); the record's storage (IDB 6.1 step 4) reads the
-/// handles' bytes later. Also the form of every storage serialization whose
+/// handles' bytes later and keeps them beside these bytes
+/// (dom/indexeddb_values.zig). Also the form of every storage serialization whose
 /// value stays in the process - session history and navigation API state,
 /// Notification data (lane blobsync1). User Timing's detail and a clone
 /// across worlds are not for storage: `structuredSerializeWithTransfer`

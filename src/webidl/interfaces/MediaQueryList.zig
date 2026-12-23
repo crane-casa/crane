@@ -188,13 +188,11 @@ pub const MediaQueryList = struct {
     }
 
     pub fn get_media(instance: *runtime.Instance) anyerror!CSSOMString {
-        if (comptime !implemented.get_media) @compileError("MediaQueryListImpl declares no get_media: MediaQueryList.media is not implemented");
-        return try MediaQueryListImpl.get_media(instance);
+        return if (comptime @hasDecl(MediaQueryListImpl, "get_media")) try MediaQueryListImpl.get_media(instance) else try @import("dom").direct_getter.value(CSSOMString, instance, direct_media);
     }
 
     pub fn get_matches(instance: *runtime.Instance) anyerror!bool {
-        if (comptime !implemented.get_matches) @compileError("MediaQueryListImpl declares no get_matches: MediaQueryList.matches is not implemented");
-        return try MediaQueryListImpl.get_matches(instance);
+        return if (comptime @hasDecl(MediaQueryListImpl, "get_matches")) try MediaQueryListImpl.get_matches(instance) else try @import("dom").direct_getter.value(bool, instance, direct_matches);
     }
 
     const event_handlers = @import("dom").event_handlers;
@@ -221,6 +219,11 @@ pub const MediaQueryList = struct {
         return try MediaQueryListImpl.call_removeListener(instance, callback);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_media = MediaQueryListImpl.direct_media;
+    pub const direct_matches = MediaQueryListImpl.direct_matches;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onchange"};
 
@@ -229,8 +232,8 @@ pub const MediaQueryList = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_media = @hasDecl(MediaQueryListImpl, "get_media"),
-        .get_matches = @hasDecl(MediaQueryListImpl, "get_matches"),
+        .get_media = true,
+        .get_matches = true,
         .get_onchange = true,
         .set_onchange = true,
         .call_addListener = @hasDecl(MediaQueryListImpl, "call_addListener"),

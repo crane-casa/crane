@@ -44,7 +44,7 @@ const held_elements = @import("forms/held_elements.zig");
 pub const Held = held_elements.Held;
 pub const heldBy = held_elements.heldBy;
 pub const heldByAsking = held_elements.heldByAsking;
-pub const ownedAs = held_elements.ownedAs;
+pub const radioGroup = @import("forms/radio_group.zig").of;
 
 // ============================================================================
 // Tree order and element tests
@@ -52,6 +52,15 @@ pub const ownedAs = held_elements.ownedAs;
 
 pub fn parentOf(node: *Instance) ?*Instance {
     return interfaces.Node.get_parentNode(node) catch null;
+}
+
+/// `node`'s parent in the flat tree: its assigned slot, else its parent, a
+/// shadow root's host in the shadow root's place.
+pub fn flatParentOf(node: *Instance) ?*Instance {
+    if (@import("dom").shadow_dom_algorithms.assignedSlotOf(node)) |slot| return slot;
+    const parent = parentOf(node) orelse return null;
+    if (parent.stateAs(interfaces.ShadowRoot.State) != null) return interfaces.ShadowRoot.get_host(parent) catch null;
+    return parent;
 }
 
 /// Whether `node` is an element (only an element may be handed to
@@ -178,6 +187,12 @@ pub fn firstElementWithId(root: *Instance, id: []const u8) ?*Instance {
 pub fn formOwner(element: *Instance) ?*Instance {
     const owner = resolveFormOwner(@import("dom").instance_bridge.getNodeBase(element) orelse return null, false) orelse return null;
     return owner.instance();
+}
+
+/// `formOwner` of the listed element `control`: its IDL attribute `form`, a direct member of every control's interface (codegen
+/// direct_members.zig).
+pub fn formOwnerOf(control: *const NodeBase) ?*const NodeBase {
+    return resolveFormOwner(control, true);
 }
 
 /// Reset the owner of a target already validated as listed. In particular,
@@ -348,12 +363,35 @@ pub fn isDisabled(field: *Instance) bool {
 pub const ButtonType = enum { auto, submit, reset, button };
 
 pub fn buttonType(button: *Instance) ButtonType {
-    var buffer: [8]u8 = undefined;
-    const value = smallAttribute(button, "type", &buffer) orelse return .auto;
+    return buttonTypeOf(@import("dom").element_data.of(button) orelse return .auto);
+}
+
+inline fn buttonTypeOf(data: @import("dom").element_data.View) ButtonType {
+    const value = data.valueAt(data.indexOfLocal("type") orelse return .auto).?;
     if (std.ascii.eqlIgnoreCase(value, "submit")) return .submit;
     if (std.ascii.eqlIgnoreCase(value, "reset")) return .reset;
     if (std.ascii.eqlIgnoreCase(value, "button")) return .button;
     return .auto;
+}
+
+/// HTML 4.10.6, a button element's `type`: "1. If this is a submit button, then return "submit". 2. Let state be this's type
+/// attribute. 3. Assert: state is not in the Submit Button state. 4. If state is in the Auto state, then return "button". 5.
+/// Return the keyword value corresponding to state."
+pub fn buttonTypeKeyword(button: *const NodeBase) []const u8 {
+    const data = @import("dom").element_data.ofElement(button);
+    return switch (buttonTypeOf(data)) {
+        .submit => "submit",
+        .reset => "reset",
+        .button => "button",
+        .auto => if (isAutoSubmitButton(button, data)) "submit" else "button",
+    };
+}
+
+/// Whether a button whose type is in the Auto state is a submit button (`isSubmitButton`).
+inline fn isAutoSubmitButton(button: *const NodeBase, data: @import("dom").element_data.View) bool {
+    if (data.indexOfLocal("command") != null or data.indexOfLocal("commandfor") != null) return false;
+    const parent = button.parent_node orelse return true;
+    return parent.node_type != NodeBase.ELEMENT_NODE or parent.instance().vtable != &interfaces.HTMLSelectElement.vtable;
 }
 
 /// An attribute value that fits `buffer`; null when absent or longer (no

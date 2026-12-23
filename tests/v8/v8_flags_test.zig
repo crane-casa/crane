@@ -105,6 +105,14 @@ test "V8 holds WeakRef and FinalizationRegistry targets strongly in a young-gene
     try std.testing.expect(std.mem.indexOf(u8, loader.SNAPSHOT_V8_FLAGS, "--no-handle-weak-ref-weakly-in-minor-gc") != null);
 }
 
+test "V8 lets go of the wrappers a young collection drops on the agent's thread alone, at generation and at run time" {
+    // [ruling node650-59] (GitHub #650; snapshot_loader.zig RUNTIME_V8_FLAGS has the figures): V8's workers would ask
+    // Crane's handler for each, which must answer no, and the agent's thread would go through them again. That the question
+    // is not asked: tests/v8/wr10_young_drop_thread_test.zig.
+    try std.testing.expect(std.mem.indexOf(u8, loader.RUNTIME_V8_FLAGS, "--no-parallel-reclaim-unmodified-wrappers") != null);
+    try std.testing.expect(std.mem.indexOf(u8, loader.SNAPSHOT_V8_FLAGS, "--no-parallel-reclaim-unmodified-wrappers") != null);
+}
+
 test "a default build starts V8 with the product's flags only; -Dv8-extra-flags is the measurement route" {
     // Lane v8up b5: measuring V8's collector (young-generation size,
     // --trace-gc cadence) needs V8 flags in a console and a gc_bench, and V8
@@ -129,7 +137,7 @@ test "a default build starts V8 with the product's flags only; -Dv8-extra-flags 
     // fails here by name.
     var it = std.mem.tokenizeScalar(u8, loader.RUNTIME_V8_FLAGS, ' ');
     while (it.next()) |flag| {
-        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-compilation-cache", "--no-handle-weak-ref-weakly-in-minor-gc", "--max-valid-polymorphic-map-count=10", "--jitless" }) |product| {
+        const known = for ([_][]const u8{ "--harmony-shadow-realm", "--no-compilation-cache", "--no-handle-weak-ref-weakly-in-minor-gc", "--no-parallel-reclaim-unmodified-wrappers", "--max-valid-polymorphic-map-count=10", "--jitless" }) |product| {
             if (std.mem.eql(u8, flag, product)) break true;
         } else false;
         if (!known) {

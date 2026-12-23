@@ -203,8 +203,7 @@ pub const CompositionEvent = struct {
     }
 
     pub fn get_data(instance: *runtime.Instance) anyerror!runtime.USVString {
-        if (comptime !implemented.get_data) @compileError("CompositionEventImpl declares no get_data: CompositionEvent.data is not implemented");
-        return try CompositionEventImpl.get_data(instance);
+        return if (comptime @hasDecl(CompositionEventImpl, "get_data")) try CompositionEventImpl.get_data(instance) else try @import("dom").direct_getter.value(runtime.USVString, instance, direct_data);
     }
 
     pub fn call_initCompositionEvent(instance: *runtime.Instance, typeArg: runtime.DOMString, bubblesArg: webidl.Opt(bool), cancelableArg: webidl.Opt(bool), viewArg: webidl.Opt(?WindowProxy), dataArg: webidl.Opt(runtime.DOMString)) anyerror!void {
@@ -212,6 +211,10 @@ pub const CompositionEvent = struct {
 
         return try CompositionEventImpl.call_initCompositionEvent(instance, typeArg, bubblesArg, cancelableArg, viewArg, dataArg);
     }
+
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_data = CompositionEventImpl.direct_data;
 
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
@@ -226,7 +229,7 @@ pub const CompositionEvent = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_data = @hasDecl(CompositionEventImpl, "get_data"),
+        .get_data = true,
         .call_initCompositionEvent = @hasDecl(CompositionEventImpl, "call_initCompositionEvent"),
         .call_constructor = @hasDecl(CompositionEventImpl, "call_constructor"),
     };

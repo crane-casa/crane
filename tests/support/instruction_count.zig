@@ -30,6 +30,10 @@
 //! The readers are perf_bench's own (module `perf_counters`,
 //! tools/perf_bench/counters.zig), not a copy.
 //!
+//! A thread-checked build looks at no memory access of the thread while it
+//! counts (`Checker`): what a count covers is compared with nobody's, and a
+//! race in it is found where the same code runs uncounted.
+//!
 //! A count does not carry between instruction sets, nor between a plain
 //! build and a ThreadSanitizer one: a bound is per OS, or a RATIO between two
 //! counts of the same build (the work at 1,000 items against 10), and an
@@ -92,6 +96,28 @@ pub fn skip(refusal: Refusal) error{SkipZigTest} {
     return error.SkipZigTest;
 }
 
+/// ThreadSanitizer, told to leave this thread's accesses alone (its own
+/// tsan_interface.h). Where it takes one for a race it searches the other
+/// thread's trace for the place, two million instructions and more, before it
+/// reports it or - for a race its suppressions name - says nothing; once for an
+/// address, and only where it is another thread that was there before. A count
+/// of 41 million instructions read 220 in one process of four (GitHub #886),
+/// for 108 looks at V8's pointer table, whose pages a worker of V8's had given
+/// back before. Locks and atomics go on being followed, so nothing after a
+/// count is a race that would be none without it.
+const Checker = struct {
+    extern fn __tsan_ignore_thread_begin() void;
+    extern fn __tsan_ignore_thread_end() void;
+
+    inline fn lookAway() void {
+        if (comptime builtin.sanitize_thread) __tsan_ignore_thread_begin();
+    }
+
+    inline fn lookAgain() void {
+        if (comptime builtin.sanitize_thread) __tsan_ignore_thread_end();
+    }
+};
+
 pub const Counter = struct {
     backend: Backend,
     /// The reading at `start`; `read` answers the instructions since.
@@ -105,8 +131,10 @@ pub const Counter = struct {
 
     /// Starts counting the instructions this thread (Linux: and the threads
     /// it starts from now) or this process (macOS) retires. Skips, saying
-    /// why, where they cannot be counted.
+    /// why, where they cannot be counted. `deinit` is the same thread's.
     pub fn start() error{SkipZigTest}!Counter {
+        Checker.lookAway();
+        errdefer Checker.lookAgain();
         switch (builtin.os.tag) {
             .linux => {
                 const counter = perf_event.Counter.open(.instructions, 0, true) catch |err| return skip(switch (err) {
@@ -140,6 +168,7 @@ pub const Counter = struct {
 
     pub fn deinit(self: *Counter) void {
         if (builtin.os.tag == .linux) self.backend.close();
+        Checker.lookAgain();
         self.* = undefined;
     }
 

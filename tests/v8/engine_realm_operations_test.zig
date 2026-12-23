@@ -203,8 +203,8 @@ test "a promise is rejected with any value, and marked as handled" {
 
 test "an empty sequence is a new empty array" {
     defer test_agent.close();
-    const ctx = try realm();
-    const array = try v8.webidl_conversions.createSequenceOfValues(ctx, &.{});
+    _ = try realm();
+    const array = try v8.webidl_conversions.createSequenceOfValues(test_isolate.?, test_context.?, &.{});
     defer v8.engine.v8ReleaseValue(array);
     try std.testing.expect(array == .handle);
     try std.testing.expectEqual(@as(u32, 0), ffi.v8_Array_Length(@ptrCast(@alignCast(array.handle.ptr))));

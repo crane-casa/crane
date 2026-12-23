@@ -204,6 +204,15 @@ fn parseDomainAttribute(allocator: std.mem.Allocator, value: []const u8) !?[]u8 
     var host_input = value;
     if (host_input.len > 0 and host_input[0] == '.') host_input = host_input[1..];
     if (host_input.len == 0) return null;
+    // An IPv6 address, whose brackets no domain has. Its own host alone
+    // matches it, so one written another way than the URL's host is
+    // serialized matches none, as in Chrome (GetCookieDomainWithString
+    // compares the two strings) and Firefox (CookieParser::FixDomain).
+    if (host_input[0] == '[') {
+        if (host_input.len < 4 or host_input[host_input.len - 1] != ']') return null;
+        for (host_input[1 .. host_input.len - 1]) |c| if (!std.ascii.isHex(c) and c != ':' and c != '.') return null;
+        return try std.ascii.allocLowerString(allocator, host_input);
+    }
     for (host_input) |c| {
         // URL Standard forbidden domain code points: the forbidden host
         // code points, C0 controls, `%` and DEL.
@@ -314,6 +323,12 @@ pub fn storeCookie(allocator: std.mem.Allocator, jar: *CookieJar, parsed: *Parse
             has_host = false;
         }
     }
+    // Deviation, stated (golden rule 2; docs/deviations.md): a host that is an
+    // IP address, named by its own Domain attribute, is a host only for
+    // itself too. Steps 6-7 would store a Domain cookie, which no other host
+    // can match - an address has no subdomains - and which is a second cookie
+    // beside the one set without the attribute: both were sent.
+    if (has_host and domain_matching.isOwnAddress(options.host, cookie.domain.?)) has_host = false;
     if (has_host) {
         // 7. Otherwise host must Domain-Match it.
         if (!domain_matching.domainMatches(options.host, cookie.domain.?)) return .ignored;

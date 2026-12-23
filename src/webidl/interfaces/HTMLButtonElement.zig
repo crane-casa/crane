@@ -491,6 +491,8 @@ pub const HTMLButtonElement = struct {
         return try reflection.get(bool, instance, .{ .name = "disabled" });
     }
 
+    pub const direct_disabled = if (@hasDecl(HTMLButtonElementImpl, "direct_disabled")) HTMLButtonElementImpl.direct_disabled else if (@hasDecl(HTMLButtonElementImpl, "get_disabled")) {} else reflection.Direct(bool, .{ .name = "disabled" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_disabled(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -502,8 +504,7 @@ pub const HTMLButtonElement = struct {
     }
 
     pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-        if (comptime !implemented.get_form) @compileError("HTMLButtonElementImpl declares no get_form: HTMLButtonElement.form is not implemented");
-        return try HTMLButtonElementImpl.get_form(instance);
+        return if (comptime @hasDecl(HTMLButtonElementImpl, "get_form")) try HTMLButtonElementImpl.get_form(instance) else try @import("dom").direct_getter.value(?*runtime.Instance, instance, direct_form);
     }
 
     /// Extended attributes: [CEReactions], [ReflectSetter]
@@ -560,6 +561,8 @@ pub const HTMLButtonElement = struct {
         return try reflection.get(bool, instance, .{ .name = "formnovalidate" });
     }
 
+    pub const direct_formNoValidate = if (@hasDecl(HTMLButtonElementImpl, "direct_formNoValidate")) HTMLButtonElementImpl.direct_formNoValidate else if (@hasDecl(HTMLButtonElementImpl, "get_formNoValidate")) {} else reflection.Direct(bool, .{ .name = "formnovalidate" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_formNoValidate(instance: *runtime.Instance, value: bool) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -575,6 +578,8 @@ pub const HTMLButtonElement = struct {
         if (comptime @hasDecl(HTMLButtonElementImpl, "get_formTarget")) return try HTMLButtonElementImpl.get_formTarget(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "formtarget" });
     }
+
+    pub const direct_formTarget = if (@hasDecl(HTMLButtonElementImpl, "direct_formTarget")) HTMLButtonElementImpl.direct_formTarget else if (@hasDecl(HTMLButtonElementImpl, "get_formTarget")) {} else reflection.Direct(runtime.DOMString, .{ .name = "formtarget" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_formTarget(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -592,6 +597,8 @@ pub const HTMLButtonElement = struct {
         return try reflection.get(runtime.DOMString, instance, .{ .name = "name" });
     }
 
+    pub const direct_name = if (@hasDecl(HTMLButtonElementImpl, "direct_name")) HTMLButtonElementImpl.direct_name else if (@hasDecl(HTMLButtonElementImpl, "get_name")) {} else reflection.Direct(runtime.DOMString, .{ .name = "name" }).read;
+
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_name(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
         // [CEReactions] - Trigger Custom Element lifecycle callbacks
@@ -604,8 +611,7 @@ pub const HTMLButtonElement = struct {
 
     /// Extended attributes: [CEReactions], [ReflectSetter]
     pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_type) @compileError("HTMLButtonElementImpl declares no get_type: HTMLButtonElement.type is not implemented");
-        return try HTMLButtonElementImpl.get_type(instance);
+        return if (comptime @hasDecl(HTMLButtonElementImpl, "get_type")) try HTMLButtonElementImpl.get_type(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_type);
     }
 
     /// Extended attributes: [CEReactions], [ReflectSetter]
@@ -623,6 +629,8 @@ pub const HTMLButtonElement = struct {
         if (comptime @hasDecl(HTMLButtonElementImpl, "get_value")) return try HTMLButtonElementImpl.get_value(instance);
         return try reflection.get(runtime.DOMString, instance, .{ .name = "value" });
     }
+
+    pub const direct_value = if (@hasDecl(HTMLButtonElementImpl, "direct_value")) HTMLButtonElementImpl.direct_value else if (@hasDecl(HTMLButtonElementImpl, "get_value")) {} else reflection.Direct(runtime.DOMString, .{ .name = "value" }).read;
 
     /// Extended attributes: [CEReactions], [Reflect]
     pub fn set_value(instance: *runtime.Instance, value: runtime.DOMString) anyerror!void {
@@ -678,6 +686,22 @@ pub const HTMLButtonElement = struct {
         return try HTMLButtonElementImpl.call_checkValidity(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_form = HTMLButtonElementImpl.direct_form;
+    pub const direct_type = HTMLButtonElementImpl.direct_type;
+
+    /// The reflecting setters as direct members (codegen writer.zig
+    /// writeReflectingSetters).
+    pub const direct_set_command = reflection.directSetter(runtime.DOMString, .{ .name = "command" }, @hasDecl(HTMLButtonElementImpl, "set_command"));
+    pub const direct_set_disabled = reflection.directSetter(bool, .{ .name = "disabled" }, @hasDecl(HTMLButtonElementImpl, "set_disabled"));
+    pub const direct_set_formAction = reflection.directSetter(runtime.USVString, .{ .name = "formaction" }, @hasDecl(HTMLButtonElementImpl, "set_formAction"));
+    pub const direct_set_formNoValidate = reflection.directSetter(bool, .{ .name = "formnovalidate" }, @hasDecl(HTMLButtonElementImpl, "set_formNoValidate"));
+    pub const direct_set_formTarget = reflection.directSetter(runtime.DOMString, .{ .name = "formtarget" }, @hasDecl(HTMLButtonElementImpl, "set_formTarget"));
+    pub const direct_set_name = reflection.directSetter(runtime.DOMString, .{ .name = "name" }, @hasDecl(HTMLButtonElementImpl, "set_name"));
+    pub const direct_set_type = reflection.directSetter(runtime.DOMString, .{ .name = "type" }, @hasDecl(HTMLButtonElementImpl, "set_type"));
+    pub const direct_set_value = reflection.directSetter(runtime.DOMString, .{ .name = "value" }, @hasDecl(HTMLButtonElementImpl, "set_value"));
+
     /// WebIDL interface types: the interface each interface-typed argument
     /// and attribute value converts to - a TypeError unless the value implements
     /// it (function, argument index - an attribute setter's value is 0 -,
@@ -718,7 +742,7 @@ pub const HTMLButtonElement = struct {
         .set_commandForElement = @hasDecl(HTMLButtonElementImpl, "set_commandForElement"),
         .get_disabled = true,
         .set_disabled = true,
-        .get_form = @hasDecl(HTMLButtonElementImpl, "get_form"),
+        .get_form = true,
         .get_formAction = @hasDecl(HTMLButtonElementImpl, "get_formAction"),
         .set_formAction = true,
         .get_formEnctype = @hasDecl(HTMLButtonElementImpl, "get_formEnctype"),
@@ -731,7 +755,7 @@ pub const HTMLButtonElement = struct {
         .set_formTarget = true,
         .get_name = true,
         .set_name = true,
-        .get_type = @hasDecl(HTMLButtonElementImpl, "get_type"),
+        .get_type = true,
         .set_type = true,
         .get_value = true,
         .set_value = true,

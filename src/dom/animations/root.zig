@@ -294,29 +294,31 @@ pub fn commitStyles(animation: *model.Animation) !void {
     // properties set: a commit that changed nothing leaves the attribute as
     // it is (setProperty's "if updated is true"), and one an edit failed
     // still writes the edits before it.
+    const edit = try inline_style.Edit.begin(target) orelse return;
     var changed = false;
-    const committed = setCommitted(target, &commit, &changed);
-    if (changed) try @import("../style/root.zig").inline_style.updateStyleAttribute(target);
+    const committed = setCommitted(&edit, &commit, &changed);
+    if (changed) try edit.end();
     return committed;
 }
 
+const inline_style = @import("../style/root.zig").inline_style;
+
 /// Step 5.5 for every value of `commit`: "Set a CSS declaration of property
-/// for effect value in inline style", `target`'s own block. `changed` is set
-/// at the first one that changed it.
-fn setCommitted(target: *runtime.Instance, commit: *const effect_stack.Commit, changed: *bool) !void {
-    const inline_style = @import("../style/root.zig").inline_style;
-    const allocator = target.ctx.allocator;
+/// for effect value in inline style", the target's own block, which `edit` is
+/// of. `changed` is set at the first one that changed it.
+fn setCommitted(edit: *const inline_style.Edit, commit: *const effect_stack.Commit, changed: *bool) !void {
+    const allocator = edit.element.ctx.allocator;
     var text: std.ArrayList(u8) = .empty;
     defer text.deinit(allocator);
     for (commit.values.keys(), commit.values.values()) |l, v| {
         text.clearRetainingCapacity();
         try css.properties.serializeValue(l, v, &text, allocator);
-        if (try inline_style.editProperty(target, l.name(), text.items, "")) changed.* = true;
+        if (try inline_style.editProperty(edit, l.name(), text.items, "")) changed.* = true;
     }
     // For a custom property: its effect value is its computed token text; a
     // guaranteed-invalid one has no serialization and is skipped.
     for (commit.customs.items) |custom| {
         const value = custom.value orelse continue;
-        if (try inline_style.editProperty(target, custom.name.bytes, value.bytes, "")) changed.* = true;
+        if (try inline_style.editProperty(edit, custom.name.bytes, value.bytes, "")) changed.* = true;
     }
 }

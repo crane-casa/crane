@@ -17,11 +17,9 @@ const WorkerLocation = interfaces.WorkerLocation;
 
 // The URL Standard: the worker's URL as a URL record, and its getters'
 // serializations (the same ones URL's getters use).
-const URLRecord = @import("url_record").URLRecord;
 const api_parser = @import("api_parser");
 const url_serializer = @import("url_serializer");
-const host_serializer = @import("host_serializer");
-const path_serializer = @import("path_serializer");
+const Part = url_serializer.Part;
 
 // Import workers infrastructure
 const html_core = @import("html_core");
@@ -48,7 +46,12 @@ pub const InternalState = struct {
     /// the global scope owns it and outlives every object in its realm.
     owned: bool = true,
 
+    /// The worker's url, serialized, which every member but `origin` gives a part of: made by the first to be read, and good for the
+    /// worker's life.
+    text: ?url_serializer.Text = null,
+
     pub fn deinit(self: *InternalState) void {
+        if (self.text) |*text| text.deinit(self.allocator);
         if (self.owned) self.internal_location.deinit();
     }
 };
@@ -78,26 +81,36 @@ pub fn deinitOwn(instance: *runtime.Instance) void {
     // NOTE: Do NOT call runtime.Instance.deinit() - GC layer handles slab freeing
 }
 
-// Every getter returns memory the binding frees with the instance's context
-// allocator: a fresh serialization of the worker's URL record.
-//
-// Each reads the URL record, as HTML's WorkerLocation getters do - the
-// worker's global scope's url, parsed by the URL Standard. The internal
-// location split the string by hand and found a scheme only after "://", so
-// a data: worker's protocol was "" and its pathname "/".
-
-/// The worker's URL, as a URL record. OWNED (`deinit`).
-fn recordOf(instance: *runtime.Instance) !URLRecord {
-    const internal = instance.getState(State).own._internal orelse return error.NotImplemented;
-    return api_parser.parseURL(instance.ctx.allocator, internal.internal_location.getHref(), null) catch error.NotImplemented;
+/// The worker's url, as a URL record gives its parts: its global scope's url, parsed by the URL Standard. The internal location split the
+/// string by hand and found a scheme only after "://", so a data: worker's protocol was "" and its pathname "/".
+fn textOf(internal: *InternalState) !*const url_serializer.Text {
+    if (internal.text == null) {
+        var record = api_parser.parseURL(internal.allocator, internal.internal_location.getHref(), null) catch return error.NotImplemented;
+        defer record.deinit();
+        internal.text = try .of(internal.allocator, &record);
+    }
+    return &internal.text.?;
 }
 
-/// HTML: "The href getter steps are to return this's WorkerGlobalScope
-/// object's url, serialized."
+/// `part`'s getter: "return" the part "of this's WorkerGlobalScope object's url", OWNED by the realm's allocator, which the binding frees
+/// it with.
+fn read(instance: *runtime.Instance, comptime part: Part) !runtime.USVString {
+    const internal = (instance.stateAs(State) orelse return error.NotImplemented).own._internal orelse return error.NotImplemented;
+    return instance.ctx.allocator.dupe(u8, (try textOf(internal)).get(part).?);
+}
+
+/// `part`'s direct member (codegen direct_members.zig): BORROWED, for the binding to hand over.
+fn readDirect(state: *const State, comptime part: Part) error{AskGeneric}![]const u8 {
+    const text = textOf(state.own._internal orelse return error.AskGeneric) catch return error.AskGeneric;
+    return text.get(part) orelse error.AskGeneric;
+}
+
 pub fn get_href(instance: *runtime.Instance) anyerror!runtime.USVString {
-    var record = try recordOf(instance);
-    defer record.deinit();
-    return url_serializer.serialize(instance.ctx.allocator, &record, false);
+    return read(instance, .href);
+}
+
+pub fn direct_href(location: *const State) error{AskGeneric}![]const u8 {
+    return readDirect(location, .href);
 }
 
 /// Getter for origin
@@ -113,81 +126,63 @@ pub fn get_origin(instance: *runtime.Instance) anyerror!runtime.USVString {
     return error.NotImplemented;
 }
 
-/// HTML: "return this's WorkerGlobalScope object's url's scheme, followed by
-/// ":"."
+pub fn direct_origin(location: *const State) error{AskGeneric}![]const u8 {
+    const internal = location.own._internal orelse return error.AskGeneric;
+    return internal.internal_location.getOrigin();
+}
+
 pub fn get_protocol(instance: *runtime.Instance) anyerror!runtime.USVString {
-    var record = try recordOf(instance);
-    defer record.deinit();
-    const scheme = record.scheme();
-    const result = try instance.ctx.allocator.alloc(u8, scheme.len + 1);
-    @memcpy(result[0..scheme.len], scheme);
-    result[scheme.len] = ':';
-    return result;
+    return read(instance, .protocol);
 }
 
-/// HTML: "1. Let url be this's WorkerGlobalScope object's url. 2. If url's
-/// host is null, return the empty string. 3. If url's port is null, return
-/// url's host, serialized. 4. Return url's host, serialized, followed by ":"
-/// and url's port, serialized."
+pub fn direct_protocol(location: *const State) error{AskGeneric}![]const u8 {
+    return readDirect(location, .protocol);
+}
+
 pub fn get_host(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const allocator = instance.ctx.allocator;
-    var record = try recordOf(instance);
-    defer record.deinit();
-    const host = record.host orelse return allocator.dupe(u8, "");
-    const port = record.port orelse return host_serializer.serializeHost(allocator, host);
-    const serialized = try host_serializer.serializeHost(allocator, host);
-    defer allocator.free(serialized);
-    return std.fmt.allocPrint(allocator, "{s}:{d}", .{ serialized, port });
+    return read(instance, .host);
 }
 
-/// HTML: "1. Let host be this's WorkerGlobalScope object's url's host. 2. If
-/// host is null, return the empty string. 3. Return host, serialized."
+pub fn direct_host(location: *const State) error{AskGeneric}![]const u8 {
+    return readDirect(location, .host);
+}
+
 pub fn get_hostname(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const allocator = instance.ctx.allocator;
-    var record = try recordOf(instance);
-    defer record.deinit();
-    const host = record.host orelse return allocator.dupe(u8, "");
-    return host_serializer.serializeHost(allocator, host);
+    return read(instance, .hostname);
 }
 
-/// HTML: "1. Let port be this's WorkerGlobalScope object's url's port. 2. If
-/// port is null, return the empty string. 3. Return port, serialized."
+pub fn direct_hostname(location: *const State) error{AskGeneric}![]const u8 {
+    return readDirect(location, .hostname);
+}
+
 pub fn get_port(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const allocator = instance.ctx.allocator;
-    var record = try recordOf(instance);
-    defer record.deinit();
-    const port = record.port orelse return allocator.dupe(u8, "");
-    return std.fmt.allocPrint(allocator, "{d}", .{port});
+    return read(instance, .port);
 }
 
-/// HTML: "return the result of URL path serializing this's WorkerGlobalScope
-/// object's url."
+pub fn direct_port(location: *const State) error{AskGeneric}![]const u8 {
+    return readDirect(location, .port);
+}
+
 pub fn get_pathname(instance: *runtime.Instance) anyerror!runtime.USVString {
-    var record = try recordOf(instance);
-    defer record.deinit();
-    return path_serializer.serializePath(instance.ctx.allocator, &record);
+    return read(instance, .pathname);
 }
 
-/// HTML: "1. Let query be this's WorkerGlobalScope object's url's query. 2. If
-/// query is either null or the empty string, return the empty string.
-/// 3. Return "?", followed by query."
+pub fn direct_pathname(location: *const State) error{AskGeneric}![]const u8 {
+    return readDirect(location, .pathname);
+}
+
 pub fn get_search(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const allocator = instance.ctx.allocator;
-    var record = try recordOf(instance);
-    defer record.deinit();
-    const query = record.query() orelse return allocator.dupe(u8, "");
-    if (query.len == 0) return allocator.dupe(u8, "");
-    return std.fmt.allocPrint(allocator, "?{s}", .{query});
+    return read(instance, .search);
 }
 
-/// HTML: "1. Let fragment be this's WorkerGlobalScope object's url's fragment.
-/// 2. If fragment is either null or the empty string, return the empty
-/// string. 3. Return "#", followed by fragment."
+pub fn direct_search(location: *const State) error{AskGeneric}![]const u8 {
+    return readDirect(location, .search);
+}
+
 pub fn get_hash(instance: *runtime.Instance) anyerror!runtime.USVString {
-    const allocator = instance.ctx.allocator;
-    var record = try recordOf(instance);
-    defer record.deinit();
-    const fragment = record.fragment() orelse return allocator.dupe(u8, "");
-    if (fragment.len == 0) return allocator.dupe(u8, "");
-    return std.fmt.allocPrint(allocator, "#{s}", .{fragment});
+    return read(instance, .hash);
+}
+
+pub fn direct_hash(location: *const State) error{AskGeneric}![]const u8 {
+    return readDirect(location, .hash);
 }

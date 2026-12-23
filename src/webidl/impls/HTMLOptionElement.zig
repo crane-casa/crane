@@ -16,6 +16,7 @@ const callbacks = @import("callbacks");
 const HTMLOptionElement = interfaces.HTMLOptionElement;
 const log = std.log.scoped(.option);
 const dom = @import("dom");
+const NodeBase = dom.NodeBase;
 const selected_content = @import("html").forms.selected_content;
 const option_list = @import("html").forms.options;
 const controls = dom.form_controls;
@@ -36,84 +37,14 @@ pub const ImplError = error{
     OutOfMemory,
 };
 
-/// Per-instance state, stored BY VALUE in a map of this module's own rather than
-/// through `utils.InstanceRegistry`.
-///
-/// `InstanceRegistry.createIn` takes a block out of the process-wide
-/// `ArenaAllocator` and hands it back on `remove`, so the block lands on a shared
-/// size-class free list and is reissued to the next caller of that size. Adding
-/// that alloc/free pair to an element the PARSER creates destabilised the DOM:
-/// measured on the 5-file shard of html/semantics/forms/the-textarea-element/
-/// containing textarea-minlength.html, 8 runs each, same tree, one file differing
-///
-///     textarea stubs (no state at all)          0 / 8 runs aborted
-///     state via InstanceRegistry.createIn     1-7 / 8 runs aborted
-///     state in this map (no arena block)        0 / 8 runs aborted
-///
-/// The abort was a SIGABRT from a SEGV in `Node.getFirstChild`, reading a
-/// corrupted `node_base` under `Document.getElementsByTagName` in a LATER test
-/// file - a block that had moved on being read or written through something's
-/// stale view of it.
-///
-/// Storing the state inline in the map removes the arena from the picture
-/// entirely: the map owns its own memory, so a stale entry can only ever give a
-/// wrong answer, never corrupt a neighbour. The map is keyed on the instance
-/// address and is its Browser's (a side table of its runtime.BrowserScope).
-///
-/// TODO: the same alloc/free pair is in HTMLInputElement.zig, HTMLFormElement.zig
-/// and ~17 other impls. This is a local workaround, not the fix; the fix is in
-/// whatever holds a block past `ArenaAllocator.destroy`.
-const StateMap = struct {
-    /// One Browser's table - a side table of its runtime.BrowserScope, so
-    /// its entries are its own and end with it (instances B1) - with its
-    /// tombstones kept in check: every option script writes to enters it at
-    /// an address it has usually never seen and leaves it at its teardown
-    /// (dom.InstanceStateMap; src/infra/tombstones.zig).
-    const Table = dom.InstanceStateMap(InternalState);
-
-    /// `instance`'s Browser's table, made on first use.
-    fn ensure(instance: *runtime.Instance) !*Table {
-        return runtime.BrowserScope.ofInstance(instance).table(.option_states, Table);
-    }
-
-    /// `instance`'s Browser's table, if it has one.
-    fn existing(instance: *runtime.Instance) ?*Table {
-        return runtime.BrowserScope.ofInstance(instance).existingTable(.option_states, Table);
-    }
-
-    fn put(instance: *runtime.Instance, value: InternalState) !void {
-        try (try ensure(instance)).put(instance, value);
-    }
-
-    /// BORROWED until the next `put` or `getOrPut`, which may move every
-    /// entry (a growth or a rehash).
-    fn get(instance: *runtime.Instance) ?*InternalState {
-        return (existing(instance) orelse return null).get(instance);
-    }
-
-    fn remove(instance: *runtime.Instance) ?InternalState {
-        return (existing(instance) orelse return null).remove(instance);
-    }
-
-    /// Forget every one of `scope`'s entries (the states own nothing heap-allocated).
-    fn sweep(scope: *runtime.BrowserScope) void {
-        const table = scope.existingTable(.option_states, Table) orelse return;
-        table.clear();
-    }
-};
-
-/// dom.teardown_sweeps: the options no teardown reached - nodes no exit
-/// frees - leave the map with the browser, rather than as stale entries a new
-/// option of the next browser could be born under.
-fn cleanupAllRemainingInternal(scope: *runtime.BrowserScope) void {
-    StateMap.sweep(scope);
-}
-
-/// HTML option selectedness and dirtiness are independent scalars. The
-/// existing BrowserScope map stores only selectedness differing from the
-/// attribute, dirtiness, or the single select's processed selection. An implicit selection is a real stored bit,
+/// HTML option selectedness and dirtiness are independent scalars, kept in
+/// the option itself. `kept` says that they are this option's own: until the
+/// selection model gives it a selectedness that differs from its `selected`
+/// attribute, dirtiness, or the single select's processed selection, the
+/// attribute says whether it is selected. An implicit selection is a real stored bit,
 /// so an unread option retains it when removed (row61 Q14/Q21).
 pub const InternalState = struct {
+    pub const embedded_in_state = true;
     /// The option's insertion, removing and post-connection steps,
     /// dispatched by kind (dom.node_steps; GitHub #653/#676).
     pub const node_steps: dom.node_steps.Steps = .{
@@ -123,12 +54,32 @@ pub const InternalState = struct {
         .attribute_changed = .of(Stepped, optionAttributeChanged),
     };
 
+    kept: bool = false,
     selectedness: bool = false,
     dirtiness: bool = false,
     /// Selected and processed by a single select. Later, unprocessed members
     /// of one DOM insertion batch must retain their initial selectedness.
     settled: bool = false,
 };
+
+const States = runtime.OwnState(State, InternalState);
+
+/// `option`'s own selection state, or null while its `selected` attribute says all there is.
+fn keptOf(option: *const runtime.Instance) ?*InternalState {
+    const state = States.get(option) orelse return null;
+    return if (state.kept) state else null;
+}
+
+/// Give `option` a selection state of its own.
+fn keep(option: *const runtime.Instance, selected: bool, dirtiness: bool, settled: bool) void {
+    const state = States.get(option) orelse return;
+    state.* = .{ .kept = true, .selectedness = selected, .dirtiness = dirtiness, .settled = settled };
+}
+
+/// `option` is what its `selected` attribute says from here on.
+fn forget(option: *const runtime.Instance) void {
+    if (keptOf(option)) |state| state.* = .{};
+}
 
 /// The hooks this type owns (src/dom), installed once, at process start,
 /// by crane.Process through the generated interface (docs/instances.md).
@@ -137,7 +88,6 @@ pub fn installHooks() void {
     // the selection model is: installed before any option exists.
     controls.install(.{ .is = &isSelectElement, .reset = &resetSelect, .selected_index = &selectedIndex, .set_selected_index = &setSelectedIndex, .pick_option = &pickOption, .selection_invariant = &selectionInvariant });
     controls.install(.{ .is = &isOptionElement, .set_option_selectedness = &setSelectednessAlone });
-    @import("dom").teardown_sweeps.install(.element_types, &cleanupAllRemainingInternal);
     dom.attribute_change_steps.install("option", InternalState.node_steps.attribute_changed.?);
     // A select's and an optgroup's change the selection model too: their
     // impls declare the two functions that reach these.
@@ -155,7 +105,7 @@ fn finishedParsingChildren(option: *runtime.Instance) void {
     // 2. If select is null or option's selectedness is false, then return.
     const select = ownerSelect(option) orelse return;
     if (!dom.form_controls.selectedcontentInterest(select)) return;
-    if (!(get_selected(option) catch false)) return;
+    if (!ownSelectedness(option)) return;
     // 3. Update a select's descendant selectedcontent elements given select.
     selected_content.updateAll(select) catch {};
 }
@@ -184,23 +134,12 @@ pub fn initOwn(instance: *runtime.Instance, allocator: std.mem.Allocator, compti
     _ = allocator;
     _ = StateType;
     _ = args;
-    // A new option at this address: an entry already under it is a dead
-    // option's that a teardown missed. `StateMap` fills lazily, so left in
-    // place it would be taken for this one's - a selectedness nobody set
-    // (docs/lessons/architecture-an-address-keyed-entry-a-teardown-misses-is-inherited.md).
-    if (StateMap.remove(instance) != null) {
-        log.err("stale HTMLOptionElement state at a reissued address: a teardown missed it", .{});
-    }
-
-    // No state is recorded here on purpose: `StateMap` fills in lazily on the
-    // first assignment, so an element the parser created and script never
-    // touched allocates nothing and leaves nothing to clean up.
+    (try States.create(instance)).* = .{};
 }
 
 /// HTMLOptionElement's own teardown: the generated chain runs HTMLElement's after it.
 pub fn deinitOwn(instance: *runtime.Instance) void {
-    // The state owns nothing heap-allocated, so dropping the entry is all of it.
-    _ = StateMap.remove(instance);
+    States.remove(instance);
 }
 
 /// Constructor implementation
@@ -302,7 +241,7 @@ fn resetSelect(select: *runtime.Instance) void {
         fn visit(self: *@This(), option: *runtime.Instance) !void {
             // Reset step 2: removing the override restores the selected
             // attribute and clears dirtiness and insertion settledness.
-            _ = StateMap.remove(option);
+            forget(option);
             if (hasAttr(option, "selected")) {
                 // Selectedness setting step 5.1: the last selected option
                 // wins in a single select, including a disabled one.
@@ -329,10 +268,10 @@ fn resetSelect(select: *runtime.Instance) void {
 
 // The select's non-IDL steps read this owner's selection model once.
 fn selectedIndex(select: *runtime.Instance) !?usize {
-    var options: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
-    defer options.deinit(select.ctx.allocator);
-    try collectOptions(select, select.ctx.allocator, &options);
-    return selectedIndexOf(options.items);
+    var options: option_list.Options = .of(dom.instance_bridge.getNodeBase(select) orelse return error.InvalidState);
+    var index: usize = 0;
+    while (options.next()) |option| : (index += 1) if (direct_selected(option)) return index;
+    return null;
 }
 
 fn setSelectedIndex(select: *runtime.Instance, index: ?usize) !void {
@@ -351,38 +290,22 @@ fn setSelectedIndex(select: *runtime.Instance, index: ?usize) !void {
 }
 
 fn ownSelectedness(option: *runtime.Instance) bool {
-    if (StateMap.get(option)) |state| return state.selectedness;
+    if (keptOf(option)) |state| return state.selectedness;
     return hasAttr(option, "selected");
 }
 
 fn isSettled(option: *runtime.Instance) bool {
-    return if (StateMap.get(option)) |state| state.settled else false;
+    return if (keptOf(option)) |state| state.settled else false;
 }
 
 /// Null flags preserve them; false selectedness always clears settledness.
-/// Copy before a possible map growth; no
-/// borrowed value pointer survives writing another option's entry.
 fn writeSelection(option: *runtime.Instance, selected: bool, dirtiness: ?bool, settled: ?bool) !void {
-    const previous = ownSelectedness(option);
-    if (StateMap.get(option)) |state| {
-        const dirty = dirtiness orelse state.dirtiness;
-        const processed = selected and (settled orelse state.settled);
-        if (dirty or processed or selected != hasAttr(option, "selected")) {
-            // No allocation or other option write while this value is
-            // borrowed. The common dirty-setter path needs one map lookup.
-            state.* = .{ .selectedness = selected, .dirtiness = dirty, .settled = processed };
-            if (previous != selected) @import("dom").style.dynamicStateChanged(option);
-            return;
-        }
-        _ = StateMap.remove(option);
-        if (previous != selected) @import("dom").style.dynamicStateChanged(option);
-        return;
-    }
-    const dirty = dirtiness orelse false;
-    const processed = selected and (settled orelse false);
-    if (!dirty and !processed and selected == hasAttr(option, "selected")) return;
-    try StateMap.put(option, .{ .selectedness = selected, .dirtiness = dirty, .settled = processed });
-    if (previous != selected) @import("dom").style.dynamicStateChanged(option);
+    const by_attribute = hasAttr(option, "selected");
+    const was: InternalState = if (keptOf(option)) |state| state.* else .{ .selectedness = by_attribute };
+    const dirty = dirtiness orelse was.dirtiness;
+    const processed = selected and (settled orelse was.settled);
+    if (dirty or processed or selected != by_attribute) keep(option, selected, dirty, processed) else forget(option);
+    if (was.selectedness != selected) @import("dom").style.dynamicStateChanged(option);
 }
 
 fn deselectOthers(options: []const *runtime.Instance, chosen: *runtime.Instance) !void {
@@ -426,11 +349,11 @@ fn optionAttributeChanged(option: *runtime.Instance, name: Stepped, old: ?[]cons
     }
     // The hook runs after the attribute write. A stored bit preserves the
     // old selection, otherwise the previous attribute gives it.
-    const previous = if (StateMap.get(option)) |state| state.* else InternalState{ .selectedness = old != null };
+    const previous = if (keptOf(option)) |state| state.* else InternalState{ .selectedness = old != null };
     var changed = false;
     if (!previous.dirtiness) {
         changed = previous.selectedness != (value != null);
-        _ = StateMap.remove(option);
+        forget(option);
     }
     const select = ownerSelect(option) orelse return;
     var options: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
@@ -795,11 +718,11 @@ fn optionText(instance: *runtime.Instance) anyerror!runtime.DOMString {
 // IDL attributes
 // ---------------------------------------------------------------------------
 
-/// HTML option form getter, steps 1–3 (cached 2026-10-17): return the
-/// nearest ancestor select's form owner, or null when there is no such select.
-pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    const select = ownerSelect(instance) orelse return null;
-    return interfaces.HTMLSelectElement.get_form(select);
+/// form, steps 1-3 (HTML 4.10.10, cached 2026-10-17): the nearest ancestor select's form owner, or null when there is no such
+/// select. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_form(option: *const NodeBase) ?*const NodeBase {
+    const select = ownerSelect(option.instance()) orelse return null;
+    return interfaces.HTMLSelectElement.direct_form(dom.instance_bridge.getNodeBase(select) orelse return null);
 }
 
 /// Getter for label
@@ -813,9 +736,9 @@ pub fn get_label(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return optionText(instance);
 }
 
-/// Getter for selected
-pub fn get_selected(instance: *runtime.Instance) anyerror!bool {
-    return ownSelectedness(instance);
+/// selected: the option's selectedness (HTML 4.10.10). A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_selected(option: *const NodeBase) bool {
+    return if (keptOf(option.instance())) |state| state.selectedness else element_data.ofElement(option).indexOfLocal("selected") != null;
 }
 
 /// Getter for value
@@ -833,21 +756,38 @@ pub fn get_text(instance: *runtime.Instance) anyerror!runtime.DOMString {
     return optionText(instance);
 }
 
-/// Getter for index
-pub fn get_index(instance: *runtime.Instance) anyerror!i32 {
-    // The position in the owning select's list of options, and 0 for an option
-    // that is not in one at all - including options in a datalist, which
-    // `option-index.html` checks explicitly.
-    const select = ownerSelect(instance) orelse return 0;
+// text, value and label as direct members (codegen direct_members.zig), where the text is one that is kept: an attribute's
+// value, or the option's one Text child but for the whitespace around it. A text that is put together is the getters' above.
 
-    const allocator = instance.ctx.allocator;
-    var options = std.ArrayListUnmanaged(*runtime.Instance).empty;
-    defer options.deinit(allocator);
-    try collectOptions(select, allocator, &options);
+pub fn direct_text(option: *const NodeBase) error{AskGeneric}![]const u8 {
+    const child = option.firstChild() orelse return "";
+    if (child.node_type != NodeBase.TEXT_NODE or child.next_sibling != null) return error.AskGeneric;
+    const text = dom.character_data.Data.ofLeaf(child).getData();
+    if (text.len > 1 << 16) return error.AskGeneric;
+    return @import("infra").string.strippedAndCollapsed(text) orelse error.AskGeneric;
+}
 
-    for (options.items, 0..) |option, i| {
-        if (option == instance) return @intCast(i);
-    }
+pub fn direct_value(option: *const NodeBase) error{AskGeneric}![]const u8 {
+    return attributeOrText(option, "value");
+}
+
+pub fn direct_label(option: *const NodeBase) error{AskGeneric}![]const u8 {
+    return attributeOrText(option, "label");
+}
+
+inline fn attributeOrText(option: *const NodeBase, comptime name: []const u8) error{AskGeneric}![]const u8 {
+    const data = element_data.ofElement(option);
+    return data.valueAt(data.indexOfLocal(name) orelse return direct_text(option)).?;
+}
+
+/// index: the position in the owning select's list of options, and 0 for an option that is not in one at all - including
+/// options in a datalist, which `option-index.html` checks explicitly. A direct member (codegen direct_members.zig) and nothing
+/// more.
+pub fn direct_index(option: *const NodeBase) i32 {
+    const select = ownerSelect(option.instance()) orelse return 0;
+    var options: option_list.Options = .of(dom.instance_bridge.getNodeBase(select) orelse return 0);
+    var index: i32 = 0;
+    while (options.next()) |other| : (index += 1) if (other == option) return index;
     return 0;
 }
 
@@ -865,7 +805,7 @@ pub fn set_selected(instance: *runtime.Instance, value: bool) anyerror!void {
         try selected_content.updateAll(select);
     } else {
         const previous = ownSelectedness(instance);
-        try StateMap.put(instance, .{ .selectedness = value, .dirtiness = true });
+        keep(instance, value, true, false);
         if (previous != value) @import("dom").style.dynamicStateChanged(instance);
     }
 }

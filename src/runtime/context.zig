@@ -192,6 +192,19 @@ pub const ActivityMemo = struct {
     }
 };
 
+/// `ContextData.relative_clock`: the time since `origin`, coarsened, in ms.
+pub const RelativeClock = struct {
+    /// The Performance's, which it is the functions' to read.
+    origin: *const anyopaque,
+    now: *const fn (origin: *const anyopaque) f64,
+    /// The time since `origin` in nanoseconds, not coarsened: for who keeps
+    /// a moment and tells it later (dom.performance_timeline.momentNow).
+    since_origin: *const fn (origin: *const anyopaque) i64,
+    /// Whether the global is cross-origin isolated: which grid a moment is
+    /// coarsened to.
+    isolated: bool,
+};
+
 /// Runtime context data structure
 ///
 /// This struct contains all runtime services: logging, memory management,
@@ -279,6 +292,12 @@ pub const ContextData = struct {
     /// finds it.
     reaction_scopes: ?*infra.ReactionScopes = null,
 
+    /// What performance.now() reads in this realm - its global's Performance's
+    /// time origin, on that global's clock (HR-Time) - named by the first
+    /// reading of it, until the Performance ends: every event's timeStamp is
+    /// one (dom.performance_timeline.now).
+    relative_clock: ?RelativeClock = null,
+
     /// The cross-thread inbox of this realm's event loop (runtime.TaskSink):
     /// what another thread posts a task of this realm to - a message for a
     /// port of the realm, a worker's end for a Worker of it. Set with
@@ -304,6 +323,12 @@ pub const ContextData = struct {
     /// host state, which lives as long as the agent - outlives its realms.
     /// Null for a realm with no agent, or an agent made without host state.
     host_state: ?*anyopaque = null,
+
+    /// The storage of dead objects of this realm that are no nodes, for its
+    /// next ones (dead_objects.zig): null until one of an interface it keeps
+    /// it of dies, and once the realm left its agent. The adapter's wrapper
+    /// cache of the realm ends it (engines/v8 plain_object_wrap.zig `close`).
+    dead_objects: ?*@import("dead_objects.zig").DeadObjects = null,
 
     /// Whether this realm's environment settings object is a secure context
     /// (HTML 8.1.3.5), as the host decided it when it asked for the realm

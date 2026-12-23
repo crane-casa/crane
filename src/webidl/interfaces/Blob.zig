@@ -250,13 +250,11 @@ pub const Blob = struct {
     }
 
     pub fn get_size(instance: *runtime.Instance) anyerror!u64 {
-        if (comptime !implemented.get_size) @compileError("BlobImpl declares no get_size: Blob.size is not implemented");
-        return try BlobImpl.get_size(instance);
+        return if (comptime @hasDecl(BlobImpl, "get_size")) try BlobImpl.get_size(instance) else try @import("dom").direct_getter.value(u64, instance, direct_size);
     }
 
     pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-        if (comptime !implemented.get_type) @compileError("BlobImpl declares no get_type: Blob.type is not implemented");
-        return try BlobImpl.get_type(instance);
+        return if (comptime @hasDecl(BlobImpl, "get_type")) try BlobImpl.get_type(instance) else try @import("dom").direct_getter.value(runtime.DOMString, instance, direct_type);
     }
 
     /// Extended attributes: [NewObject]
@@ -300,6 +298,11 @@ pub const Blob = struct {
         return try BlobImpl.call_bytes(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_size = BlobImpl.direct_size;
+    pub const direct_type = BlobImpl.direct_type;
+
     /// WebIDL [Clamp]: the integer arguments and attribute values
     /// whose conversion takes that branch of ConvertToInt (bit i = argument i;
     /// an attribute setter's value is bit 0).
@@ -327,8 +330,8 @@ pub const Blob = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_size = @hasDecl(BlobImpl, "get_size"),
-        .get_type = @hasDecl(BlobImpl, "get_type"),
+        .get_size = true,
+        .get_type = true,
         .call_arrayBuffer = @hasDecl(BlobImpl, "call_arrayBuffer"),
         .call_text = @hasDecl(BlobImpl, "call_text"),
         .call_slice = @hasDecl(BlobImpl, "call_slice"),

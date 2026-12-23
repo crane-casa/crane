@@ -141,10 +141,9 @@ fn releaseBlobDataAttachment(ptr: *anyopaque) void {
 /// we retain the thread-safe `*file.BlobData` handle directly into
 /// `SerializedAttachments` (Blink's `BlobDataHandle` sidecar) with zero disk
 /// I/O at clone time. For in-memory Blobs or a record that holds its own
-/// bytes (`structuredSerializeForStorage`, IndexedDB's record storage, where
-/// no sidecar is attached), bytes are materialized inline — returning
-/// `NotFoundError` / `NotReadableError` if a file-backed Blob's disk
-/// snapshot cannot be read.
+/// bytes (`structuredSerializeForStorage`, where no sidecar is attached),
+/// bytes are materialized inline — returning `NotFoundError` /
+/// `NotReadableError` if a file-backed Blob's disk snapshot cannot be read.
 ///
 /// Deviation: the record also carries the Blob's type, which File API's
 /// steps leave out. Without it a clone's `type` would be "", where every
@@ -392,6 +391,16 @@ pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
         return runtime.DOMString.initEmpty();
     }
     return runtime.DOMString.initInterned(type_str);
+}
+
+// Direct members (codegen direct_members.zig): of the blob's own data, the text BORROWED from it.
+
+pub fn direct_size(blob: *const State) error{AskGeneric}!f64 {
+    return @floatFromInt((blob.own._internal orelse return error.AskGeneric).blob_data.size());
+}
+
+pub fn direct_type(blob: *const State) error{AskGeneric}![]const u8 {
+    return (blob.own._internal orelse return error.AskGeneric).blob_data.getType();
 }
 
 /// Operation: slice

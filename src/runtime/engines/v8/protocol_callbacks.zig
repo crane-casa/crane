@@ -134,8 +134,10 @@ const CallbackRealm = struct {
     /// frame's, walked the Browser's navigables, on every callback). Only
     /// "it may run" is kept. The epoch moves with a realm's parent and its
     /// detached record (protocol_realms.activityChanged) and with its
-    /// document's activity.
-    fn realmRunnable(realm: Context) bool {
+    /// document's activity. In line, as every step of a callback's call is
+    /// that nothing usually stops in (docs/lessons/architecture-the-compiler-
+    /// takes-a-call-behind-ten-early-returns-for-a-cold-one.md).
+    inline fn realmRunnable(realm: Context) bool {
         const scope = realm.browser_scope orelse return findRunnable(realm);
         const epoch = scope.activityEpoch();
         if (realm.activity.epoch == epoch and realm.activity.callbacks_run) {
@@ -145,6 +147,11 @@ const CallbackRealm = struct {
             }
             return true;
         }
+        return findRunnableAt(realm, epoch);
+    }
+
+    /// `realmRunnable`, found where `epoch` stands, and kept for it.
+    noinline fn findRunnableAt(realm: Context, epoch: u64) bool {
         if (!findRunnable(realm)) return false;
         realm.activity.at(epoch).callbacks_run = true;
         return true;
@@ -764,8 +771,11 @@ pub const DeferredReport = struct {
     /// Step 14.6.2 (15.4.2): report an exception completion.[[Value]] for
     /// realm's global object; then what was kept goes. Nothing when the
     /// invocation reported nothing.
-    pub fn run(self: *DeferredReport) void {
-        const value = self.value orelse return;
+    pub inline fn run(self: *DeferredReport) void {
+        if (self.value) |value| self.reportOf(value);
+    }
+
+    noinline fn reportOf(self: *DeferredReport, value: *ffi.Value) void {
         const details = self.details;
         const reporter = self.reporter;
         var info: engine.ErrorInfo = if (details) |d| protocol_scripts.protocolErrorInfo(d, self.realm) else .{
@@ -1476,11 +1486,25 @@ fn settledPromiseInContext(context: *ffi.Context, value: *ffi.Value, fulfilled: 
     return support.owned(@ptrCast(promise));
 }
 
+// ---- The short ways into V8 are in line in the source ----
+//
+// Between a dispatch, an event handler or a queued function and the one call
+// into V8 that runs it, every function is `inline`, and the long way of each -
+// what the one call does not cover - is a function of its own. The compiler is
+// not left the choice, because it chooses by how often it guesses a call site
+// is reached: one behind ten early returns is cold to it, and a cold call is
+// put in line only when it is tiny, not even when it is the function's only
+// one (LLVM, llvm/lib/Analysis/InlineCost.cpp: isColdCallSite, under 2 in 100
+// of the caller's entries, and updateThreshold, which then takes the bonus of
+// the last call to a local function away). So these fell out of their callers
+// when functions elsewhere changed, for 143 instructions a listener call and
+// 155 a queued microtask (lane node650, GitHub #650).
+
 /// WebIDL "invoke a callback function" (3.12) with typed WebIDL arguments
 /// (step 10) and typed return conversion to `R` (step 13, inside the prepared
 /// realm and callback context). Under "report", step 14.6.2 is the caller's,
 /// after the invocation is over (`deferred`, which protocol.zig runs).
-pub fn invokeCallbackFunctionAs(
+pub inline fn invokeCallbackFunctionAs(
     comptime R: type,
     comptime return_options: engine.ReturnOptions,
     realm: Context,
@@ -1535,6 +1559,22 @@ pub fn invokeCallbackFunctionAs(
             if (invokeDirect(void, return_options.identifier, realm, handle, callback.context, hint, null, this_arg, direct_args, behavior, deferred)) |answer| return unreadAnswer(answer);
         }
     }
+    return invokeCallbackFunctionTheLongWay(R, return_options, realm, callback, this_arg, args, behavior, allocator, deferred);
+}
+
+/// `invokeCallbackFunctionAs` for a call the one call into V8 does not cover:
+/// the caller's realm entered, then the callback's.
+fn invokeCallbackFunctionTheLongWay(
+    comptime R: type,
+    comptime return_options: engine.ReturnOptions,
+    realm: Context,
+    callback: *const engine.CallbackFunction,
+    this_arg: engine.CallbackThis,
+    args: anytype,
+    behavior: engine.ExceptionBehavior,
+    allocator: std.mem.Allocator,
+    deferred: *DeferredReport,
+) Error!engine.Returned(R) {
     const entered = try support.enter(realm);
     defer entered.leave();
 
@@ -1891,7 +1931,7 @@ pub fn constructCallbackFunctionAs(
 /// WebIDL "call a user object's operation" (3.11) with typed arguments
 /// (step 11) and typed return conversion to `R` (step 14, inside the prepared
 /// scopes).
-pub fn callUserObjectOperationAs(
+pub inline fn callUserObjectOperationAs(
     comptime R: type,
     comptime return_options: engine.ReturnOptions,
     realm: Context,
@@ -1905,15 +1945,39 @@ pub fn callUserObjectOperationAs(
 ) Error!engine.Returned(R) {
     // The callback by one call into V8, where it covers the call (lane evt657).
     if (support.handleOf(callback.object.value)) |handle| {
-        // A listener that script's own dispatch calls, first.
+        // A listener that script's own dispatch calls, first: a function, or
+        // an object whose operation is called on it, whatever `this_arg` is.
         if (comptime R == void and onePlatformObject(@TypeOf(args))) known: {
-            if (!callback.script_function or !callback.this_rooted or !callback.arguments_rooted) break :known;
+            if (!callback.arguments_rooted) break :known;
             const known: KnownFunction = .{ .realm = callback.realm orelse break :known, .timing_recorded = callback.timing_recorded, .identifier = return_options.identifier };
             const argument = @field(args, @typeInfo(@TypeOf(args)).@"struct".field_names[0]);
-            if (callKnownFunction(void, realm, handle, known, platformObjectOf(this_arg) orelse break :known, .{argument}, behavior, deferred)) |answer| return answer;
+            if (callback.script_function) {
+                if (!callback.this_rooted) break :known;
+                if (callKnownFunction(void, realm, handle, known, platformObjectOf(this_arg) orelse break :known, .{argument}, behavior, deferred)) |answer| return answer;
+            } else if (callback.script_object) {
+                const object: KnownOperation = .{ .name = operation, .incumbent = callback.context };
+                if (callKnownFunction(void, realm, handle, known, object, .{argument}, behavior, deferred)) |answer| return answer;
+            }
         }
         if (invokeDirect(R, return_options.identifier, realm, handle, callback.context, .{ .realm = callback.realm, .timing_recorded = callback.timing_recorded, .script_function = callback.script_function, .this_rooted = callback.this_rooted, .arguments_rooted = callback.arguments_rooted }, operation, this_arg, args, behavior, deferred)) |answer| return answer;
     }
+    return callUserObjectOperationTheLongWay(R, return_options, realm, callback, operation, this_arg, args, behavior, allocator, deferred);
+}
+
+/// `callUserObjectOperationAs` for a call the one call into V8 does not cover:
+/// the caller's realm entered, then the callback's.
+fn callUserObjectOperationTheLongWay(
+    comptime R: type,
+    comptime return_options: engine.ReturnOptions,
+    realm: Context,
+    callback: *const engine.CallbackInterface,
+    operation: []const u8,
+    this_arg: engine.CallbackThis,
+    args: anytype,
+    behavior: engine.ExceptionBehavior,
+    allocator: std.mem.Allocator,
+    deferred: *DeferredReport,
+) Error!engine.Returned(R) {
     const entered = try support.enter(realm);
     defer entered.leave();
 
@@ -2297,7 +2361,7 @@ const DirectHint = struct {
 /// wrapper), an agent with a stale cached `document` (realm_entry.enter points it
 /// again before script runs), a callback that is not callable for 3.12
 /// (step 4's undefined is the generic path's).
-fn invokeDirect(
+inline fn invokeDirect(
     comptime R: type,
     comptime identifier: []const u8,
     realm: Context,
@@ -2643,6 +2707,15 @@ const KnownFunction = struct {
     identifier: []const u8,
 };
 
+/// `callKnownFunction`'s `this` for a callback that is an object of a script's
+/// (engine.CallbackInterface.script_object): the callable itself, whose
+/// operation `name` is read of it and called.
+const KnownOperation = struct {
+    name: []const u8,
+    /// The stored callback context.
+    incumbent: ?Context,
+};
+
 /// The sequence argument of `callKnownFunction`, made by its call into V8 once
 /// the callback's realm is entered (ffi.KnownObserverCall.wrap; WebIDL 3.2.27).
 const KnownSequence = struct {
@@ -2690,24 +2763,29 @@ const KnownSequence = struct {
 /// evt657 round 9, GitHub #657).
 ///
 /// `args` is a tuple: of nothing, of one platform object, or of a sequence of
-/// them and one after it, whose Array the call makes. What a call has none of
-/// is not compiled into it: the listener's is the one that counts.
+/// them and one after it, whose Array the call makes. `this` is the platform
+/// object the function is called on, or a KnownOperation: the callable is an
+/// object then, and what is said of a function here holds for what the call
+/// finds it to have. What a call has none of is not compiled into it: the
+/// listener's is the one that counts.
 ///
 /// Null - nothing ran, and `invokeDirect` decides - when any of it does not
 /// hold.
-fn callKnownFunction(
+inline fn callKnownFunction(
     comptime R: type,
     realm: Context,
     callable: *ffi.Value,
     known: KnownFunction,
-    this: *runtime.Instance,
+    this: anytype,
     args: anytype,
     behavior: engine.ExceptionBehavior,
     deferred: *DeferredReport,
 ) DirectAnswer(R) {
     const arity = comptime @typeInfo(@TypeOf(args)).@"struct".field_types.len;
     const has_sequence = comptime arity == 2;
+    const has_operation = comptime @TypeOf(this) == KnownOperation;
     comptime std.debug.assert(R == void or (R == BooleanResult and !has_sequence));
+    comptime std.debug.assert(!has_operation or (R == void and arity == 1));
     const callback_realm = known.realm;
     if (callback_realm.world != engine.main_world) return null;
     const isolate = realm_entry.agentOf(realm) orelse return null;
@@ -2729,9 +2807,12 @@ fn callKnownFunction(
     // The Array of a sequence may allocate, and fail: with one, the call
     // records it itself, after it has made that.
     const records = !known.timing_recorded and record.hooks.recordTimingInfoForUserCallback != null;
+    // An object's is recorded with the function it turns out to have: the
+    // general way does.
+    if (comptime has_operation) if (records) return null;
     const recorded = records and !has_sequence;
     if (recorded) {
-        if (support.lentWrapper(this) == null) return null;
+        if (comptime !has_operation) if (support.lentWrapper(this) == null) return null;
         if (comptime arity == 1) if (support.lentWrapper(args[0]) == null) return null;
         protocol_agents.recordTimingInfoForUserCallback(isolate, callback_realm, known.identifier, callable);
     }
@@ -2741,11 +2822,11 @@ fn callKnownFunction(
         .isolate = isolate,
         .function = callable,
         .context = context,
-        .receiver = support.lentWrapper(this) orelse return if (recorded) error.OperationFailed else null,
+        .receiver = if (comptime has_operation) callable else support.lentWrapper(this) orelse return if (recorded) error.OperationFailed else null,
         .argument = if (comptime arity == 0) null else support.lentWrapper(args[arity - 1]) orelse return if (recorded) error.OperationFailed else null,
     };
     if (comptime builtin.mode == .debug) {
-        checkLent(isolate, this, call.receiver);
+        if (comptime !has_operation) checkLent(isolate, this, call.receiver);
         if (comptime arity != 0) checkLent(isolate, args[arity - 1], call.argument.?);
     }
     const status = if (comptime has_sequence) called: {
@@ -2762,14 +2843,24 @@ fn callKnownFunction(
         const answered = ffi.v8_Callback_CallKnownObserver(&observer);
         call = observer.call;
         break :called answered;
+    } else if (comptime has_operation) called: {
+        var object: ffi.KnownObjectCall = .{
+            .call = call,
+            .op = this.name.ptr,
+            .op_len = @intCast(this.name.len),
+            .incumbent = if (this.incumbent) |incumbent| @ptrCast(@alignCast(incumbent.engine_ctx)) else null,
+        };
+        const answered = ffi.v8_Callback_CallKnownObject(&object);
+        call = object.call;
+        break :called answered;
     } else if (R == BooleanResult) ffi.v8_Callback_CallKnownHandler(&call) else ffi.v8_Callback_CallKnownFunction(&call);
     if (comptime builtin.mode == .debug) if (status >= 0) {
         const counts = &record.read_path_counts;
         counts.callback_known_calls += 1;
         counts.callback_one_call_invokes += 1;
-        counts.callback_script_functions += 1;
+        if (comptime !has_operation) counts.callback_script_functions += 1;
         counts.callback_clean_ups_skipped += 1;
-        counts.callback_receivers_lent += 1;
+        if (comptime !has_operation) counts.callback_receivers_lent += 1;
         if (comptime arity != 0) counts.callback_arguments_lent += 1;
         if (known.timing_recorded) counts.callback_timing_skips += 1;
         if (call.context_was_entered != 0) counts.callback_context_reentries_skipped += 1;
@@ -2784,7 +2875,7 @@ fn callKnownFunction(
 
 /// `CallbackRealm.refusal` for a realm named by id (`invokeDirect`), the
 /// agent's record in hand (memoryLimitExceeded's).
-fn refusalOf(record: *protocol_agents.AgentRecord, realm: Context) ?Error {
+inline fn refusalOf(record: *protocol_agents.AgentRecord, realm: Context) ?Error {
     if (record.memory_limit.isExceeded()) return error.ScriptAborted;
     if (!CallbackRealm.realmRunnable(realm)) return error.OperationFailed;
     return null;

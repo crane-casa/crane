@@ -173,7 +173,7 @@ pub const EventListener = struct {
     const engine = @import("engine");
 
     /// WebIDL 3.11 "call a user object's operation" for `handleEvent`.
-    pub fn invoke_handleEvent(
+    pub inline fn invoke_handleEvent(
         realm: engine.Context,
         callback: *const engine.CallbackInterface,
         this_arg: engine.CallbackThis,

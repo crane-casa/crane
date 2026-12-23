@@ -70,6 +70,7 @@ const std = @import("std");
 const process_start = @import("process_start.zig");
 const Hook = @import("hook.zig").Hook;
 const runtime = @import("runtime");
+const interfaces = @import("interfaces");
 const engine = @import("engine");
 const KeptInstance = @import("custom_elements.zig").KeptInstance;
 const node_holds = @import("node_holds.zig");
@@ -102,8 +103,9 @@ pub const PathItem = struct {
     target: *runtime.Instance,
     /// Not the standard's either: the invocation target's tree node (null
     /// for a Window or any other target that is not a node), recorded by
-    /// "append to an event path" so the path's hold (`DispatchPath.hold`)
-    /// needs no lookup.
+    /// "append to an event path" so that the path's hold (`DispatchPath.hold`)
+    /// and the passes over it, which ask the node for its listeners, need no
+    /// lookup.
     invocation_node: ?*NodeBase = null,
     /// The path's counted references while dispatch runs (refcount step
     /// 5g), WebKit's EventContext `RefPtr<Node> m_node` and `RefPtr<Node>
@@ -114,9 +116,9 @@ pub const PathItem = struct {
     /// items' touch targets are held beside the targets themselves
     /// (`DispatchPath.TouchTarget`).
     /// Chainless (`node_holds.CountedRef`), so an item may move; taken by
-    /// `DispatchPath.hold` once the path is built and let go by
-    /// `DispatchPath.releaseHolds` when dispatch ends. SHADOW MODE: counted
-    /// only.
+    /// `DispatchPath.hold` once the path is built, if anything can run
+    /// before dispatch ends, and let go by `DispatchPath.releaseHolds` when
+    /// it does. SHADOW MODE: counted only.
     invocation_ref: node_holds.CountedRef = .{},
     related_ref: node_holds.CountedRef = .{},
     /// The standard's "touch target list" of the item: the run of the
@@ -301,7 +303,10 @@ pub const DispatchPath = struct {
     /// Serves the items past `inline_capacity` and the touch targets.
     allocator: std.mem.Allocator,
     /// How many items the path has.
-    len: usize,
+    len: u32,
+    /// Whether the path holds what its items name (`hold`). In the padding
+    /// after `len`.
+    held: bool,
     /// The items' storage once they outgrew the inline ones - its length is
     /// the capacity - and empty while they are the inline ones.
     heap: []PathItem,
@@ -335,6 +340,7 @@ pub const DispatchPath = struct {
     pub fn init(self: *DispatchPath, allocator: std.mem.Allocator) void {
         self.allocator = allocator;
         self.len = 0;
+        self.held = false;
         self.heap = &.{};
         self.touch_targets = .empty;
         self.touch_count = 0;
@@ -372,8 +378,24 @@ pub const DispatchPath = struct {
     }
 
     /// DOM 2.9 "append to an event path" step 5: "Append a new struct to
-    /// event's path".
+    /// event's path". The caller writes it where it is: every field of it.
+    pub inline fn addOne(self: *DispatchPath) error{OutOfMemory}!*PathItem {
+        const index = self.len;
+        if (index < inline_capacity and self.heap.len == 0) {
+            self.len = index + 1;
+            return &self.inline_items[index];
+        }
+        return self.addOneBeyond();
+    }
+
+    /// `addOne`, for an item made beforehand.
     pub fn append(self: *DispatchPath, item: PathItem) error{OutOfMemory}!void {
+        const place = try self.addOne();
+        place.* = item;
+    }
+
+    /// `addOne` past the inline items.
+    noinline fn addOneBeyond(self: *DispatchPath) error{OutOfMemory}!*PathItem {
         const capacity = if (self.heap.len != 0) self.heap.len else inline_capacity;
         if (self.len == capacity) {
             const grown = try self.allocator.alloc(PathItem, capacity * 2);
@@ -381,9 +403,8 @@ pub const DispatchPath = struct {
             if (self.heap.len != 0) self.allocator.free(self.heap);
             self.heap = grown;
         }
-        const storage: []PathItem = if (self.heap.len != 0) self.heap else &self.inline_items;
-        storage[self.len] = item;
         self.len += 1;
+        return &self.heap[self.len - 1];
     }
 
     /// `item`'s touch target list.
@@ -394,9 +415,12 @@ pub const DispatchPath = struct {
 
     /// Take the path's counted references (each item's `invocation_ref`
     /// and `related_ref`, and one on every touch target of every run) once
-    /// dom.event_path has built it; `releaseHolds` lets them go when
-    /// dispatch ends.
+    /// dom.event_path has built it and before anything runs that could let a
+    /// node of it go: a listener, an element type's own step, an activation
+    /// behaviour. A dispatch with none of them holds nothing.
+    /// `releaseHolds` lets the references go when dispatch ends.
     pub fn hold(self: *DispatchPath) void {
+        self.held = true;
         var previous_related: ?*runtime.Instance = null;
         for (self.items()) |*item| {
             item.invocation_ref.take(item.invocation_target, item.invocation_node);
@@ -416,9 +440,13 @@ pub const DispatchPath = struct {
     }
 
     /// Let the path's counted references go: dispatch step 9, and every
-    /// other way the path ends. Safe to repeat (a released ref holds
-    /// nothing).
-    pub fn releaseHolds(self: *DispatchPath) void {
+    /// other way the path ends. Safe to repeat, and for a path never held.
+    pub inline fn releaseHolds(self: *DispatchPath) void {
+        if (self.held) self.releaseHeld();
+    }
+
+    fn releaseHeld(self: *DispatchPath) void {
+        self.held = false;
         for (self.items()) |*item| {
             item.invocation_ref.release(item.invocation_target);
             if (item.related_target) |related| item.related_ref.release(related);
@@ -447,11 +475,12 @@ pub const DispatchPath = struct {
 pub const ActiveDispatch = struct {
     root: runtime.gc.StackRoot = .{ .trace = trace },
     path: *DispatchPath,
-    /// Whether the event's main-world wrapper is kept until the dispatch has
-    /// ended by the frame of the script that asked for it: `dispatchEvent(ev)`
-    /// passes the wrapper, and the engine keeps a call's arguments in the
-    /// calling frame. A listener is then handed it as it is
-    /// (engine.CallbackInterface.arguments_rooted). No trace of this root
+    /// Whether the event's main-world wrapper, and the target's, are kept
+    /// until the dispatch has ended by the frame of the script that asked for
+    /// it: `target.dispatchEvent(ev)` passes the wrappers, and the engine
+    /// keeps a call's receiver and its arguments in the calling frame. A
+    /// listener is then handed them as they are (engine.CallbackInterface.
+    /// this_rooted, arguments_rooted). No trace of this root
     /// would do: an Event has an own property from birth (isTrusted), so its
     /// wrapper is held by a weak handle, which a young collection takes too.
     /// `.no` for an event the user agent fires, and for one that an isolated
@@ -571,6 +600,15 @@ pub const RelatedKeep = struct {
 /// takes no block of its own (dom.event_construction.ownedTypeIn).
 pub const inline_type_capacity = 23;
 
+/// What an event's timeStamp field holds: the attribute's value, or the bits
+/// of an i64, the nanoseconds since its global's time origin that the value is
+/// told from when script reads it (dom.event_construction.takeTimeStamp) -
+/// coarsened to the grid of a cross-origin isolated global or of any other.
+/// One event in thousands is asked: Blink keeps a base::TimeTicks and converts
+/// it in Event::timeStamp, WebKit a MonotonicTime (Event::timeStampForBindings),
+/// Gecko a TimeStamp (Event::TimeStamp).
+pub const TimeKept = enum(u8) { milliseconds, nanoseconds, nanoseconds_isolated };
+
 /// An Event's internal state (DOM 2.2): every flag, the targets, the phase
 /// and isTrusted, and - while the event is dispatched - where its path is.
 /// Owned by the event (Event's impl creates and frees it); the dispatcher
@@ -629,6 +667,8 @@ pub const EventState = struct {
     phase: u8 = Phase.none,
     /// The isTrusted attribute's value, initially false.
     is_trusted: bool = false,
+    /// What the timeStamp attribute's field holds (`TimeKept`).
+    time_kept: TimeKept = .milliseconds,
 
     /// DOM 2.2 "touch target list", initially the empty list.
     touch_target_list: TouchTargetList = .{},
@@ -678,6 +718,21 @@ pub const EventState = struct {
         const state = of(event) orelse return;
         state.target_hold.trace(tracer);
         if (state.related_keep) |keep| keep.hold.trace(tracer);
+    }
+
+    /// Whether an event at `state` - its Event level's State - has nothing
+    /// to end once it is dead (runtime.VTable.ends_plainly): what Event's
+    /// `deinit` lets go of, asked. A type in a block of its own, a target or
+    /// a relatedTarget it keeps, a path, a touch target list; every other
+    /// field is a value, or names what another keeps.
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{ "type", "cancelBubble", "bubbles", "cancelable", "returnValue", "defaultPrevented", "composed", "timeStamp" });
+            runtime.endKnowsFields(EventState, &.{ "path", "touch_target_list", "traced_target", "related_keep", "target_hold", "target", "target_generation", "related_target", "type_storage", "phase", "is_trusted", "time_kept", "stop_propagation_flag", "stop_immediate_propagation_flag", "canceled_flag", "in_passive_listener_flag", "initialized_flag", "dispatch_flag" });
+        }
+        const self: *const EventState = &state._embedded;
+        return state.own.type != .owned and self.path == null and self.touch_target_list.heap == null and
+            self.traced_target == null and self.related_keep == null and self.target_hold.hold.node == null;
     }
 
     /// Set `event`'s target (and so its srcElement) to `target`, and keep it
@@ -922,6 +977,8 @@ pub const Implementation = struct {
     /// (one never constructed through Event's steps: its initialized flag is
     /// unset). BORROWED: it lives as long as the event.
     state: *const fn (event: *runtime.Instance) ?*EventState,
+    /// `state` of the event whose State `event` is, for a reader that is given no more (a direct member of an heir's).
+    of_state: *const fn (event: *const interfaces.Event.State) ?*const EventState,
     /// Set `event`'s type attribute value to `event_type`, which the event
     /// then holds, and hand back the value it held (its owner is the caller).
     /// No copy, no free: the swap is undone with the value it returned.
@@ -942,6 +999,12 @@ pub fn install(impl: Implementation) void {
 pub fn of(event: *runtime.Instance) ?*EventState {
     const impl = implementation.get() orelse return null;
     return impl.state(event);
+}
+
+/// The relatedTarget (DOM 2.2) of the event whose State `event` is: what MouseEvent's and FocusEvent's attribute gives.
+pub fn relatedTargetOf(event: *const interfaces.Event.State) ?*const runtime.Instance {
+    const impl = implementation.get() orelse return null;
+    return (impl.of_state(event) orelse return null).relatedTarget();
 }
 
 /// `event`'s type attribute value becomes `event_type`; the previous value is

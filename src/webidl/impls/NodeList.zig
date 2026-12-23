@@ -337,32 +337,34 @@ pub fn get_length(instance: *runtime.Instance) anyerror!u32 {
     return @intCast(internal.held.holds.len);
 }
 
-// The lists the direct members answer (codegen direct_members.zig): a static one, whose nodes it holds; a node's
+// The lists the direct members give an item of (codegen direct_members.zig): a static one, whose nodes it holds; a node's
 // childNodes, whose parent keeps the count and a place (dom.child_index); and getElementsByName's, while nothing has
-// changed since its items were counted. The other live lists walk or allocate: the generic callback's. `inline`: "an
+// changed since its items were counted. The other live lists' are the generic callback's. `inline`: "an
 // item, no item, or ask the generic callback" is three answers, which a function returns through memory.
 
-/// `get_length`, a direct member.
-pub inline fn direct_length(state: *const State) error{AskGeneric}!u32 {
-    const internal = state.own._internal orelse return error.AskGeneric;
+/// `get_length`, a direct member. It answers for every list, so V8's optimized code calls it with no callback of the binding's
+/// (engines/v8 direct_members.fastOf). What it does for a list that is walked - the walk, the array of what it found, the note of that
+/// array's size, a number added to another (engine.instanceStorageChanged) - reaches nothing of V8's.
+pub inline fn direct_length(list: dom.WithState(State)) u32 {
+    const internal = list.state.own._internal orelse return 0;
     if (!internal.is_live) return @intCast(internal.held.holds.len);
-    if (internal.live_type == .children) return dom.child_index.length(internal.root_hold.liveBase() orelse return 0);
-    const counted = countedItems(internal) orelse return error.AskGeneric;
-    return @intCast(counted.items.items.len);
+    if (internal.live_type == .children) return dom.child_index.lengthHere(internal.root_hold.liveBase() orelse return 0);
+    return walkedLength(list.instance, internal);
+}
+
+noinline fn walkedLength(list: *const runtime.Instance, internal: *InternalState) u32 {
+    return getLiveLength(@constCast(list), internal);
 }
 
 /// `call_item`, a direct member.
-pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const runtime.Instance {
+pub inline fn direct_item(state: *const State, index: u32) error{AskGeneric}!?*const dom.NodeBase {
     const internal = state.own._internal orelse return error.AskGeneric;
-    if (!internal.is_live) return internal.held.get(index);
-    if (internal.live_type == .children) {
-        const parent = internal.root_hold.liveBase() orelse return null;
-        return (dom.child_index.item(parent, index) orelse return null).registeredInstance();
-    }
+    if (!internal.is_live) return internal.held.baseAt(index);
+    if (internal.live_type == .children) return dom.child_index.itemHere(internal.root_hold.liveBase() orelse return null, index);
     const counted = countedItems(internal) orelse return error.AskGeneric;
     const items = counted.items.items;
     if (index >= items.len) return null;
-    if (items[index].get()) |item| return item;
+    if (items[index].get()) |item| return dom.node_base.ofState(item.state);
     return error.AskGeneric;
 }
 

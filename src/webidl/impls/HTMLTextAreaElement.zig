@@ -453,16 +453,14 @@ pub fn get_autocomplete(instance: *runtime.Instance) anyerror!runtime.DOMString 
     return @import("html").autofill.idlValue(instance, .expectation);
 }
 
-/// Getter for form: the element's form owner.
-pub fn get_form(instance: *runtime.Instance) anyerror!?*runtime.Instance {
-    return form_associated.formOwner(instance);
+/// form: the element's form owner. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_form(element: *const dom.NodeBase) ?*const dom.NodeBase {
+    return form_associated.formOwnerOf(element);
 }
 
-/// Getter for type
-pub fn get_type(instance: *runtime.Instance) anyerror!runtime.DOMString {
-    // A constant, not a reflection.
-    _ = instance;
-    return runtime.DOMString.initInterned("textarea");
+/// type: a constant, not a reflection. A direct member (codegen direct_members.zig) and nothing more.
+pub fn direct_type(_: *const dom.NodeBase) []const u8 {
+    return "textarea";
 }
 
 /// Getter for defaultValue
@@ -487,6 +485,18 @@ pub fn get_value(instance: *runtime.Instance) anyerror!runtime.DOMString {
         return runtime.DOMString.initEmpty();
     }
     return runtime.DOMString.initOwned(text);
+}
+
+/// `value`, a direct member (codegen direct_members.zig), where it is a text that is kept: the element's own once it has one,
+/// else its one Text child's. The newlines of one with a CR are the getter's to normalize.
+pub fn direct_value(element: *const dom.NodeBase) error{AskGeneric}![]const u8 {
+    const own: ?[]const u8 = if (StateMap.get(element.instance())) |internal| internal.raw_value else null;
+    const text = own orelse clean: {
+        const child = element.firstChild() orelse break :clean "";
+        if (child.node_type != dom.NodeBase.TEXT_NODE or child.next_sibling != null) return error.AskGeneric;
+        break :clean dom.character_data.Data.ofLeaf(child).getData();
+    };
+    return if (text.len > 1 << 16 or std.mem.indexOfScalar(u8, text, '\r') != null) error.AskGeneric else text;
 }
 
 /// Getter for textLength
@@ -547,6 +557,24 @@ fn apiValueLength(instance: *runtime.Instance) u32 {
 fn currentSelection(instance: *runtime.Instance) form_associated.TextSelection {
     const internal = StateMap.get(instance) orelse return .{};
     return internal.selection.clamped(apiValueLength(instance));
+}
+
+/// `currentSelection` for a direct member (codegen direct_members.zig): of an element whose text it can read in place (`direct_value`).
+fn selectionOf(element: *const dom.NodeBase) error{AskGeneric}!form_associated.TextSelection {
+    const internal = StateMap.get(element.instance()) orelse return .{};
+    return internal.selection.clamped(form_associated.utf16Length(try direct_value(element)));
+}
+
+pub fn direct_selectionStart(element: *const dom.NodeBase) error{AskGeneric}!u32 {
+    return (try selectionOf(element)).start;
+}
+
+pub fn direct_selectionEnd(element: *const dom.NodeBase) error{AskGeneric}!u32 {
+    return (try selectionOf(element)).end;
+}
+
+pub fn direct_textLength(element: *const dom.NodeBase) error{AskGeneric}!u32 {
+    return form_associated.utf16Length(try direct_value(element));
 }
 
 fn pendingSelectTasks(instance: *runtime.Instance) ?*u32 {

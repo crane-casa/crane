@@ -141,6 +141,10 @@ test "a cache the impl keeps itself loses its generated copy: Element.attributes
     try testing.expect(contains(attributes, "return try ElementImpl.get_attributes(instance);"));
     try testing.expect(!contains(attributes, "same_object_cache"));
     try testing.expect(!contains(attributes, "cached"));
+    // The binding answers a read of a kept child where it is kept (engines/v8 direct_members.zig answerKept): the impl says where,
+    // if it does (lane bind621).
+    try testing.expect(contains(element, "pub const kept_attributes = if (@hasDecl(ElementImpl, \"kept_attributes\")) ElementImpl.kept_attributes else {};"));
+    try testing.expect(!contains(html, "kept_style"));
 
     // HTMLElement's style is ElementCSSInlineStyle's, an inherited mixin
     // since lane quick1 (2026-11-12): the getter and setter are the mixin

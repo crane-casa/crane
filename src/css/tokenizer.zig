@@ -43,6 +43,7 @@
 //! - Position tracking: Line/column for error messages
 
 const std = @import("std");
+const builtin = @import("builtin");
 const invariant = @import("invariant");
 
 /// CSS token types per CSS Syntax Module Level 3.
@@ -653,6 +654,76 @@ pub const Tokenizer = struct {
 };
 
 // ============================================================================
+// A text that is one plain token
+// ============================================================================
+
+/// The one token of a text, and where it stands in it.
+pub const Only = struct { token: Token, start: usize, end: usize };
+
+/// The token `text` is, when that is one word (`red`), number (`1.5`, `50%`,
+/// `10px`) or `#` name (`#0af`) with nothing but white space around it: the
+/// token `Tokenizer.next` makes of it, and no other follows. Null for any
+/// other text: a tokenizer reads that.
+///
+/// Most declared values are one plain token, and what a declaration's parse
+/// asks of a text - is it a CSS-wide keyword, does it hold a function no
+/// property takes, does it match the grammar - is asked of its tokens, one
+/// tokenizer after another. This answers from one look at the bytes (GitHub
+/// #766). Blink asks the bytes too, before its tokenizer (CSSParserFastPaths::
+/// MaybeParseValue), but with a second, smaller grammar for each kind of value;
+/// here the grammars stay the only ones, and only the token's making is new.
+pub fn onlyToken(text: []const u8) ?Only {
+    // A newline would move the line the token is on.
+    var start: usize = 0;
+    while (start < text.len and (text[start] == ' ' or text[start] == '\t')) start += 1;
+    var end = text.len;
+    while (end > start and isWhitespace(text[end - 1])) end -= 1;
+    if (start == end) return null;
+    const word = text[start..end];
+    var token: Token = switch (word[0]) {
+        'a'...'z', 'A'...'Z', '_' => if (isPlainName(word)) .{ .token_type = .ident, .value = word } else return null,
+        '#' => if (word.len > 1 and isPlainName(word[1..])) .{ .token_type = .hash, .value = word, .is_id = startsPlainIdent(word[1..]) } else return null,
+        '0'...'9', '.', '+', '-' => number: {
+            var numeric: Tokenizer = .{ .input = text, .pos = start };
+            if (!numeric.startsNumber(0)) {
+                // `-moz-initial`, `--x`; never `-->`, whose `>` no name has.
+                if (!startsPlainIdent(word) or !isPlainName(word)) return null;
+                break :number .{ .token_type = .ident, .value = word };
+            }
+            const made = numeric.consumeNumeric();
+            if (numeric.pos != end) return null;
+            break :number made;
+        },
+        else => return null,
+    };
+    token.column = start + 1;
+    if (builtin.mode == .debug) checkOnly(text, token);
+    return .{ .token = token, .start = start, .end = end };
+}
+
+/// Whether `word` is all ASCII ident code points: a name with no escape in it.
+fn isPlainName(word: []const u8) bool {
+    for (word) |c| if (!isLetter(c) and !isDigit(c) and c != '-' and c != '_') return false;
+    return true;
+}
+
+/// "Check if three code points would start an ident sequence", of a plain name.
+pub fn startsPlainIdent(word: []const u8) bool {
+    if (word[0] == '-') return word.len > 1 and (isLetter(word[1]) or word[1] == '_' or word[1] == '-');
+    return isLetter(word[0]) or word[0] == '_';
+}
+
+/// Debug: `text`'s only token is the one a tokenizer reads, and it ends the
+/// text.
+fn checkOnly(text: []const u8, token: Token) void {
+    var full = Tokenizer.init(text);
+    full.skipWhitespace();
+    const read = full.next();
+    full.skipWhitespace();
+    if (!full.atEnd(0) or !std.meta.eql(read, token)) std.debug.panic("onlyToken read {any} where the tokenizer reads {any}", .{ token, read });
+}
+
+// ============================================================================
 // Token values, as the spec defines them
 // ============================================================================
 
@@ -1126,4 +1197,69 @@ test "decode: escaped code points, their limits, and escaped newlines" {
         defer std.testing.allocator.free(got);
         try std.testing.expectEqualStrings(case.want, got);
     }
+}
+
+test "a text that is one plain word, number or # name is read whole, and any other is not" {
+    const plain = [_]struct { []const u8, TokenType, []const u8 }{
+        .{ "red", .ident, "red" },
+        .{ " \t Red \n", .ident, "Red" },
+        .{ "-webkit-box", .ident, "-webkit-box" },
+        .{ "--x", .ident, "--x" },
+        .{ "_a", .ident, "_a" },
+        .{ "#0af", .hash, "#0af" },
+        .{ "#a-b", .hash, "#a-b" },
+        .{ "12", .number, "12" },
+        .{ "-1.5e3", .number, "-1.5e3" },
+        .{ "+.5", .number, "+.5" },
+        .{ "50%", .percentage, "50%" },
+        .{ "10px", .dimension, "10px" },
+        .{ "1e3em", .dimension, "1e3em" },
+        .{ "1e", .dimension, "1e" },
+    };
+    for (plain) |row| {
+        const only = onlyToken(row[0]) orelse return error.NotOneToken;
+        try std.testing.expectEqual(row[1], only.token.token_type);
+        try std.testing.expectEqualStrings(row[2], only.token.value);
+        try std.testing.expectEqualStrings(row[2], row[0][only.start..only.end]);
+    }
+    try std.testing.expectEqual(@as(?f64, -1500), onlyToken("-1.5e3").?.token.numeric_value);
+    try std.testing.expect(onlyToken("#a1").?.token.is_id and !onlyToken("#1a").?.token.is_id);
+    for ([_][]const u8{ "", " ", "\nred", "red blue", "red,", "rgb(0,0,0)", "url(x)", "'x'", "red/**/", "/**/red", "r\\65 d", "#", "-", "+", ".", "-->", "10px 0", "10px/2", "5%%", "1.5.5", "#a.b", "@x", "a:b", "caf\u{e9}", "a\x00b" }) |text|
+        if (onlyToken(text) != null) return error.TestUnexpectedResult;
+}
+
+test "whatever the text, its only token is the tokenizer's, and every one of plain bytes is found" {
+    var prng = std.Random.DefaultPrng.init(std.testing.random_seed);
+    const random = prng.random();
+    const letters = "aeXp-_+.#%1059 \t\n(\"\\/*,>\x00\xc3";
+    var found: usize = 0;
+    for (0..20_000) |_| {
+        var buffer: [8]u8 = undefined;
+        const text = buffer[0..random.uintLessThan(usize, buffer.len + 1)];
+        // Mostly the plain bytes, or nearly every text would hold another.
+        for (text) |*c| c.* = letters[random.uintLessThan(usize, if (random.uintLessThan(u8, 8) == 0) letters.len else 16)];
+        errdefer std.debug.print("the text: {any}\n", .{text});
+        const only = onlyToken(text);
+        if (only) |one| {
+            // `onlyToken` compares it with the tokenizer's itself, in Debug.
+            checkOnly(text, one.token);
+            found += 1;
+            continue;
+        }
+        // A comment is passed over as white space is (`.9/*#`), and is no plain byte's.
+        if (std.mem.indexOf(u8, text, "/*") != null) continue;
+        var tokens = Tokenizer.init(text);
+        while (tokens.pos < text.len and (text[tokens.pos] == ' ' or text[tokens.pos] == '\t')) tokens.advance();
+        const start = tokens.pos;
+        const first = tokens.next();
+        const end = tokens.pos;
+        tokens.skipWhitespace();
+        switch (first.token_type) {
+            .ident, .hash => if (tokens.pos == text.len and end > start and isPlainName(std.mem.trimStart(u8, text[start..end], "#"))) return error.OneTokenMissed,
+            // An escape in a unit takes the white space after it into the token (`1\a `): none of plain bytes.
+            .number, .percentage, .dimension => if (tokens.pos == text.len and std.mem.indexOfScalar(u8, text, '\\') == null) return error.OneTokenMissed,
+            else => {},
+        }
+    }
+    try std.testing.expect(found > 1000);
 }

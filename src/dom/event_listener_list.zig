@@ -381,15 +381,16 @@ pub const Id = u54;
 /// The highest id a listener can have.
 pub const max_id = std.math.maxInt(Id);
 
-/// Whether a listener's callback is a script function of its callback
-/// context's realm: then the function's realm - which DOM inner invoke asks
-/// before every call - is `Listener.context`, with nothing looked up (lane
-/// evt657 round 4, GitHub #657). An engine that knows says so as the callback
-/// is kept (engine.keepCallbackInterface: `script_function`); else it is found
-/// once, before the listener's first call. It cannot change: the callback is this one object for the
-/// listener's life (an event handler's new value starts at `unknown`
-/// again), and a function's [[Realm]] and its code are fixed when it is
-/// made (ECMA-262 OrdinaryFunctionCreate).
+/// Whether a listener's callback is a script's own function or object, made in
+/// its callback context's realm: then the callback's realm - which DOM inner
+/// invoke asks before every call - is `Listener.context`, with nothing looked
+/// up (lane evt657 round 4, GitHub #657). An engine that knows says so of a
+/// function as the callback is kept (engine.keepCallbackInterface:
+/// `script_function`); else it is found once, before the listener's first
+/// call. It cannot change: the callback is this one object for the listener's
+/// life (an event handler's new value starts at `unknown` again), and the realm
+/// of a function or an ordinary object, and whether it is callable, are fixed
+/// when it is made (ECMA-262 OrdinaryFunctionCreate, MakeBasicObject).
 pub const ScriptCallback = enum(u2) {
     /// Not asked yet.
     unknown,
@@ -398,8 +399,11 @@ pub const ScriptCallback = enum(u2) {
     /// operation - another window's postMessage), made in the realm
     /// `Listener.context` names.
     of_context,
-    /// Anything else: an object with a handleEvent, a function of another
-    /// realm, the kinds above. Its realm is looked up at each call.
+    /// An ordinary object made in that realm, called through its handleEvent
+    /// (engine.isScriptObject: no proxy, no platform object).
+    object_of_context,
+    /// Anything else: a function or an object of another realm, the kinds
+    /// above. Its realm is looked up at each call.
     other,
 };
 

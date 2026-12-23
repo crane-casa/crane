@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Callbacks of one native loop</title>
+<!-- Garbage that the callbacks of ONE native loop make, in a loop that a listener calls (GitHub #874): what a page's own code
+     does from a load, a message or a timer, where every other row's code runs at the top of a script. An engine that lets a
+     dead object's native half go only at certain points has none of them inside such a loop, and one that looks at all that
+     waits at every callback pays the square of the loop's turns: 8.2 million instructions a node for the first row, once.
+     A sample is shorter than a young generation: some samples run into a collection, and the median is of enough of them. -->
+<script src="../harness.js"></script>
+<body>
+<script>
+/// `steps(done)` in a listener that no script of the page's is below; settles once `done` was called.
+function inListener(steps) {
+  return new Promise((resolve) => {
+    addEventListener('message', () => steps(resolve), { once: true });
+    postMessage('go', '*');
+  });
+}
+// The filter of a tree walker, called for each node by the walker's own loop, makes one object a node.
+perf.add('dom.tree-walker-filter', {
+  ops: 10000,
+  setup() {
+    this.root = document.createElement('div');
+    this.root.innerHTML = '<p></p>'.repeat(10000);
+    this.sink = 0;
+  },
+  run(n) {
+    return inListener((done) => {
+      const filter = { acceptNode: (node) => { this.sink += new Event('x').eventPhase + node.nodeType; return NodeFilter.FILTER_SKIP; } };
+      document.createTreeWalker(this.root, NodeFilter.SHOW_ELEMENT, filter).nextNode();
+      done();
+    });
+  },
+});
+// observers.mutation-deliver, in the microtask checkpoint at a listener's end: each delivery makes the next mutation.
+perf.add('observers.mutation-deliver-in-listener', {
+  ops: 10000,
+  setup() { this.el = document.body.appendChild(document.createElement('div')); },
+  run(n) {
+    return inListener((done) => {
+      const el = this.el;
+      let left = n;
+      const observer = new MutationObserver((records) => {
+        left -= 1;
+        if (left === 0) { observer.disconnect(); done(); } else el.setAttribute('data-n', String(left + records.length));
+      });
+      observer.observe(el, { attributes: true });
+      el.setAttribute('data-n', '0');
+    });
+  },
+  teardown() { this.el.remove(); },
+});
+</script>

@@ -447,7 +447,7 @@ const Breaker = struct {
     /// box's top: its left edge and right edge, from that content box.
     fn band(self: *const Breaker, y: f64) struct { f64, f64 } {
         const floats = self.available.floats orelse return .{ 0, self.width };
-        if (floats.items.items.len == 0) return .{ 0, self.width };
+        if (floats.count == 0) return .{ 0, self.width };
         const x0 = self.available.bfc_x;
         const y0 = self.available.bfc_y + y;
         const l, const r = floats.band(y0, y0 + @max(self.line_estimate, 1), x0, x0 + self.width);

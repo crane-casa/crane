@@ -28,7 +28,7 @@ const engine = h.engine;
 /// A binding call and its return to script, the safe point that tells the engine the figure - of a member with a DOM
 /// algorithm: `document.body` and the other direct members (engines/v8 direct_members.zig) read the node alone, end no
 /// algorithm and tell nothing.
-const a_binding_exit = "void document.hasFocus();";
+const a_binding_exit = "document.normalize();";
 
 const DeferredTeardown = runtime.gc.DeferredTeardown;
 const ExternalMemory = runtime.gc.ExternalMemory;
@@ -210,7 +210,10 @@ fn theDeadLeaveTheFigureInsideTheCollection() !void {
     try testing.expect(per_div >= runtime.SlabAllocator.slot_bytes + @sizeOf(dom.NodeBase));
     const all = count * per_div;
     try testing.expect(all > 16 * ExternalMemory.report_step);
-    // A safe point: the engine is told the figure with all of them alive.
+    // A collection and a safe point: the engine is told the figure with all
+    // of them alive (what script made since the last collection waits for the
+    // next one: ExternalMemory.made, GitHub #837).
+    try page.run("TestUtils.gc();");
     try page.run(a_binding_exit);
     try page.run("globalThis.keep = null;");
 

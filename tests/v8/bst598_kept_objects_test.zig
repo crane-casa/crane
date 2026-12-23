@@ -120,16 +120,26 @@ const Page = struct {
         if (entered) ffi.v8_Isolate_Exit(self.isolate());
     }
 
-    /// Full collections, their releases drained and the garbage trees freed.
+    /// Full collections, their releases drained and the garbage trees freed. No compile of V8's is under way in them: one on
+    /// another thread holds the function it compiles and what that names, through as many collections as it takes - every
+    /// element of `globalThis.all`, which a test had let go of the line before (GitHub #838 was the same).
     fn fullGC(self: Page) void {
+        self.finishCompiles();
         ffi.v8_Isolate_RequestGarbageCollection(self.isolate());
         ffi.v8_Isolate_RequestGarbageCollection(self.isolate());
         self.pump();
         self.queue.drainAll();
     }
 
-    /// Young collections, the agent's safe point and its queue.
+    fn finishCompiles(self: Page) void {
+        const entered = self.enter();
+        defer self.leave(entered);
+        ffi.v8_test_Isolate_FinishConcurrentCompiles(self.isolate());
+    }
+
+    /// Young collections, the agent's safe point and its queue. No compile of V8's either (`fullGC`).
     fn minorGC(self: Page) !void {
+        self.finishCompiles();
         const entered = self.enter();
         defer self.leave(entered);
         const before = ffi.v8_Debug_MinorGCCount(self.isolate());

@@ -831,7 +831,34 @@ fn listenAnywhere() !std.Io.net.Server {
     return address.listen(std.testing.io, .{ .mode = .stream });
 }
 
-/// A port nothing listens on: one the kernel picked and has been given back.
+/// A port nothing listens on, which nothing else is given while this holds it:
+/// that of one end of a live connection (GitHub #859; what
+/// tests/support/loopback_listener.zig's RefusingPort says, which the runner
+/// does not import).
+const RefusingPort = struct {
+    end: std.Io.net.Stream,
+    peer: std.Io.net.Stream,
+
+    fn hold() !RefusingPort {
+        var listener = try listenAnywhere();
+        defer listener.deinit(std.testing.io);
+        const end = try listener.socket.address.connect(std.testing.io, .{ .mode = .stream });
+        errdefer end.close(std.testing.io);
+        return .{ .end = end, .peer = try listener.accept(std.testing.io) };
+    }
+
+    fn port(self: *const RefusingPort) u16 {
+        return self.end.socket.address.getPort();
+    }
+
+    fn release(self: *const RefusingPort) void {
+        self.peer.close(std.testing.io);
+        self.end.close(std.testing.io);
+    }
+};
+
+/// A port nothing listens on yet, for a test that listens on it itself: one
+/// the kernel picked and has been given back.
 fn freePort() !u16 {
     var listener = try listenAnywhere();
     defer listener.deinit(std.testing.io);
@@ -882,7 +909,9 @@ test "a lockfile naming a dead process is cleared" {
     defer allocator.free(root);
 
     // Above any pid_max, so kill() cannot find it and cannot ever be reused.
-    try writeTestLockfile(std.testing.io, tmp.dir, 2147483646, try freePort());
+    const refusing = try RefusingPort.hold();
+    defer refusing.release();
+    try writeTestLockfile(std.testing.io, tmp.dir, 2147483646, refusing.port());
 
     const server = try WptServer.init(allocator, root);
     defer server.deinit();
@@ -906,7 +935,9 @@ test "no lockfile and nothing on the port means no server to adopt" {
     defer server.deinit();
     // The port is probed with or without a lockfile, so it must be one
     // nothing listens on - not :8000, where a real `wpt serve` may run.
-    server.port = try freePort();
+    const refusing = try RefusingPort.hold();
+    defer refusing.release();
+    server.port = refusing.port();
     server.probe_window_ms = 300;
 
     try std.testing.expect(!try server.checkExistingServer());

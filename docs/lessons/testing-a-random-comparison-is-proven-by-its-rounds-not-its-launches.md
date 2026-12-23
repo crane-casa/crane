@@ -22,4 +22,4 @@ The fault was real and simple. Which of `left` and `right` moves a box is its co
    done
    ```
 
-**Takeaway**: **Count the rounds, not the launches: ten launches with `-Dlaunch-seed=random` cost two minutes and are six hundred rounds.** See also [an incremental layout's cache must remember every input its last layout read](architecture-an-incremental-layouts-cache-must-remember-every-input-its-last-layout-read.md): the offset was one more such input.
+**Takeaway**: **Count the rounds, not the launches: ten launches with `-Dlaunch-seed=random` are six hundred rounds and take a few minutes.** See also [an incremental layout's cache must remember every input its last layout read](architecture-an-incremental-layouts-cache-must-remember-every-input-its-last-layout-read.md): the offset was one more such input.

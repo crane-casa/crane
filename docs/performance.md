@@ -203,7 +203,7 @@ has to end right before the samples.)
 | `dom.text-content-used` | `dom.text-content` in that page | |
 | `dom.setter-loop-used` | `el.id = ...` in that page, of an element in the document | |
 | `dom.set-get-attribute-used` | `setAttribute` then `getAttribute` in that page, of an element in the document | |
-| `dom.append-node` | `append(node)` of one element, and its `remove()` (this and the eight below: `workloads/insertion-forms.html`, GitHub #653) | |
+| `dom.append-node` | `append(node)` of one element, and its `remove()` (this and the eleven below: `workloads/insertion-forms.html`, GitHub #653) | |
 | `dom.before-replace` | `before(node)`, `replaceWith(node)` and `remove()` | |
 | `dom.replace-children` | `replaceChildren` with one node, with another in its place, and with none | |
 | `dom.reorder` | `insertBefore` of a 100-item list's last item before its first, in one call: a keyed list's move | |
@@ -212,7 +212,10 @@ has to end right before the samples.)
 | `dom.template-mount` | a copy of a template's content (that `<li>`) appended, and removed: how template libraries mount | |
 | `dom.class-on-off` | `classList.add` and `remove` of a fourth class | |
 | `dom.attribute-on-off` | `setAttribute` and `removeAttribute` of a `data-` attribute | |
-| `dom.append-node-used`, `dom.before-replace-used`, `dom.replace-children-used`, `dom.reorder-used`, `dom.small-tree-used`, `dom.fragment-used`, `dom.template-mount-used`, `dom.class-on-off-used`, `dom.attribute-on-off-used` | the nine rows above in a page somebody has used (`dom.insert-remove-used`): the bar is the clean rows' | |
+| `dom.append-several` | `append` of a string, a node, a string, a node and a number in one call, and `replaceChildren()` (this and the two below: GitHub #856) | |
+| `dom.attribute-number` | `setAttribute` of two numbers, a chart's `x` and `y` | |
+| `dom.attribute-toggle` | `toggleAttribute` of a `data-` attribute | |
+| `dom.append-node-used`, `dom.before-replace-used`, `dom.replace-children-used`, `dom.reorder-used`, `dom.small-tree-used`, `dom.fragment-used`, `dom.template-mount-used`, `dom.class-on-off-used`, `dom.attribute-on-off-used`, `dom.append-several-used`, `dom.attribute-number-used`, `dom.attribute-toggle-used` | the twelve rows above in a page somebody has used (`dom.insert-remove-used`): the bar is the clean rows' | |
 | `dom.query-selector` | `querySelector('#n-i .leaf')` in a 3,000-element document | |
 | `dom.query-selector-all` | `querySelectorAll` of a four-step selector | |
 | `dom.matches` | `Element.matches` of a descendant/child selector | |
@@ -316,7 +319,7 @@ has to end right before the samples.)
 | `style.geometry-read` | `clientHeight` of 250 news cards in turn (3,000 elements with class, sibling, structural, `::before` and `::after` rules and a transition), nothing changed between reads: each geometry read updates style first (from lane stylerecalc1, 2026-12-04, GitHub #131) | |
 | `style.geometry-read-toggle-300` | `classList.toggle` on one card, then `clientHeight` of another, over 300 elements: the style update after one class change | |
 | `style.geometry-read-toggle-3000` | the same over 3,000 elements: beside the 300 row, a cost that grows with the tree shows as the ratio | |
-| `style.geometry-read-insert-3000` | an empty text node appended to the tree, then `clientHeight` of a card, over 3,000 elements: a child-list change no style reads (until lane stylerecalc1 batch 3 it left the whole document's style to the read) | |
+| `style.geometry-read-insert-3000` | an empty text node appended to the tree, then `clientHeight` of a card, over 3,000 elements: a child-list change no style reads (until lane stylerecalc1 batch 3 it left the whole document's style to the read). The row's history starts anew on 2026-12-22: each run first empties the element they are appended to, where the warm-up used to leave some 150,000 of them and a full collection fell into the measured part of some launches | |
 | `style.geometry-read-text-3000` | a byline's text changed, then `clientHeight` of a card, over 3,000 elements: no style reads that text (lane stylerecalc1 batch 3) | |
 | `style.geometry-read-prepend-3000` | a card put first in the section and removed again, each followed by `clientHeight`, over 3,000 elements: the first card's `:first-child` state moves twice (lane stylerecalc1 batch 3) | |
 | `style.geometry-read-has-append-100` | under a `:has()` sheet, a row no `:has()` argument names appended to a feed and removed again, each followed by `clientHeight`, over 100 elements: a news page's churn (lane stylerecalc1 batch 4, queue 219; until then every child-list change under a `:has()` sheet left the whole document's style to the read) | |
@@ -351,6 +354,8 @@ has to end right before the samples.)
 | `dom.slot-assignment` | 1,000 shadow hosts built from a template with a named and a default slot, filled, a child moved between slots by renaming, a slot removed and re-inserted, the hosts removed; time per host (from crane/sl-shadow-heavy-1000-hosts.html) | |
 | `observers.mutation-construct` | `new MutationObserver(fn)`, `observe` and `disconnect`: a callback converted and kept per op (from lane bind1, 2026-11-23) | |
 | `observers.mutation-deliver` | 20,000 MutationObserver deliveries one after another, each callback making the next mutation | |
+| `dom.tree-walker-filter` | one `nextNode()` of a tree walker over 10,000 elements, called by a message listener, whose filter makes one object a node: the callbacks of one native loop, inside which no script is back in the listener (GitHub #874; workloads/native-loops.html); one op is one node | |
+| `observers.mutation-deliver-in-listener` | 10,000 deliveries as in `observers.mutation-deliver`, in the microtask checkpoint at the end of a message listener, as after every event and timer of a page | |
 | `observers.resize-construct` | `new ResizeObserver(fn)`, `observe` and `disconnect` (observations are the rendering steps', so none is delivered) | |
 | `observers.intersection-construct` | `new IntersectionObserver(fn)`, `observe` and `disconnect`, as above | |
 | `parser.inner-html-large` | a 300 KB document body through `innerHTML` | |
@@ -1144,6 +1149,47 @@ slot a median 10 min (mean 43, worst 223 on macos-2); a Linux one 13-30 min (med
 linux-1; macos-1.local to macos-2 moved a 118 MB console in 23 s, its toolchain fingerprint (fdd3fac971c07e6b) the same
 on both Macs. Against a 13-43 minute build and its slot wait, the 13 Mac rebuilds of the before figure (576 build-
 min, 404 min of wait) become about 13 copies of under half a minute each where the two Macs share a toolchain.
+
+## Counting a change of your own: the counting console
+
+A lane that makes something cheaper counts its change many times a day, and the release console is the
+most expensive program in the tree to build: on x86-64 Linux Crane's code is optimized twice, the second
+time as one program at link time (GitHub #746). `-Dcounting-console` (GitHub #805) builds the release
+crane's code in its modes, with every check in place, WITHOUT that second optimization and without debug
+information:
+
+```bash
+crane-remote.sh --os linux <wN-l> 'zig build crane-release perf-bench -Dcounting-console -j2 --summary line && D=$HOME/crane-work/<lane>-bins/count-<sha> && mkdir -p $D && cp -p zig-out/counting/crane zig-out/counting/crane.modes zig-out/bin/perf_bench $D/ && echo "host=$(hostname -s) kind=counting console v8=15.7.112.43 commit=<full sha>" > $D/BUILD_INFO'
+crane-remote.sh --os linux <wN-l> 'B=$HOME/crane-work/<lane>-bins; $B/count-<tip>/perf_bench count --suite=tests/perf/suite.json --root=tests/perf --out=$B/out-<tip> [--only=<row or page>] $B/count-<base> $B/count-<tip>'
+```
+
+The base's console is built once and kept; each new tip is one build and one count. `perf_bench count`
+(tools/perf_bench/count.zig) launches both, three times each, four pages side by side, reads the
+instructions alone and prints the rows that moved: those where no launch of one console retired as many
+instructions as any launch of the other. All rows are in `<out>/count.tsv`. It needs no quiet host.
+
+- **It is never a release, a cost pair, a smoke or a published number.** Its code is not the code that
+  ships: over the suite it retires 2.8 % more instructions than the release console of the same commit,
+  and single rows are 0.81 to 1.84 of it. So a counting console is compared only with a counting console,
+  and what a change costs the crane that ships is the cost pair's to say.
+- **It says what it is, and the tools refuse it by that name.** It is installed as
+  `zig-out/counting/crane`, never where the release crane goes, and its `crane.modes` begins with
+  `optimize=counting console, never a release:`. `perf_bench window`, `cost`, `report`, `relabel` and the
+  daily check refuse it and every journal it made; a pin set holds counting consoles or release builds,
+  never both; merge_gate takes no smoke built with the option; the release tool packages only a crane
+  whose modes file is the release build's. A freeze's BUILD_INFO carries `kind=counting console`.
+- **What its reading is worth**, measured on 23 December 2026 on five past changes, three of one lane each
+  and two of many lanes together, base and tip built both ways, three launches of each row (357 rows that
+  the release console says did not move, 136 that it says moved by more than 1 %; a row whose launches
+  spread by more than 0.5 % is in neither): 355 of the 357 read within 0.5 % of the release console's
+  ratio; of the 136, 135 moved the same way, and half of them by an amount within 5 % of the change's own
+  size, 114 within 10 %. The worst read a row at 0.765 where the release console read 0.680
+  (`dom.document-get-element-by-id`). So it says which rows a change moves, which way, and about how far.
+- **What it does not show**: a change that only the optimization across modules sees - a function that
+  link-time inlining takes in, or no longer does - reads differently in the two builds. Read the change
+  in the release console's pair before you believe a row that matters.
+- On macOS and arm64 Linux the release console has no link-time optimization, so there the option leaves
+  out the debug information alone.
 
 ## A lane's cost pair
 

@@ -270,8 +270,7 @@ pub const Performance = struct {
     }
 
     pub fn get_timeOrigin(instance: *runtime.Instance) anyerror!DOMHighResTimeStamp {
-        if (comptime !implemented.get_timeOrigin) @compileError("PerformanceImpl declares no get_timeOrigin: Performance.timeOrigin is not implemented");
-        return try PerformanceImpl.get_timeOrigin(instance);
+        return if (comptime @hasDecl(PerformanceImpl, "get_timeOrigin")) try PerformanceImpl.get_timeOrigin(instance) else try @import("dom").direct_getter.value(DOMHighResTimeStamp, instance, direct_timeOrigin);
     }
 
     /// Extended attributes: [SameObject], [Exposed=Window]
@@ -409,6 +408,11 @@ pub const Performance = struct {
         return try PerformanceImpl.call_measureUserAgentSpecificMemory(instance);
     }
 
+    /// Direct members (codegen direct_members.zig): each is a function of its
+    /// object alone, which the binding answers a call with.
+    pub const direct_timeOrigin = PerformanceImpl.direct_timeOrigin;
+    pub const direct_now = PerformanceImpl.direct_now;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onresourcetimingbufferfull"};
 
@@ -423,7 +427,7 @@ pub const Performance = struct {
     /// writes itself. A member is exposed if and only if it does: the Meta
     /// tables keep only these rows (webidl.exposure).
     pub const implemented = .{
-        .get_timeOrigin = @hasDecl(PerformanceImpl, "get_timeOrigin"),
+        .get_timeOrigin = true,
         .get_eventCounts = @hasDecl(PerformanceImpl, "get_eventCounts"),
         .get_interactionCount = @hasDecl(PerformanceImpl, "get_interactionCount"),
         .get_timing = @hasDecl(PerformanceImpl, "get_timing"),

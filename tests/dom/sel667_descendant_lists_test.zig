@@ -104,6 +104,45 @@ test "a list made again compares each name with its own once, not once an elemen
     try testing.expectEqual(6, page.compared().? - before);
 }
 
+/// The names most pages are made of, and SVG's few.
+const common = [_]struct { []const u8, []const []const u8 }{
+    .{ html_ns, &.{
+        "div",    "span",     "a",     "p",      "li",  "ul",     "td",      "tr",      "img",     "button", "input",  "script", "link", "meta",  "style",
+        "i",      "b",        "em",    "strong", "br",  "h1",     "h2",      "h3",      "h4",      "option", "select", "label",  "form", "table", "tbody",
+        "th",     "code",     "dt",    "dd",     "dl",  "source", "picture", "section", "article", "header", "footer", "nav",    "main", "ol",    "small",
+        "iframe", "textarea", "aside", "figure", "pre", "thead",
+    } },
+    .{ svg_ns, &.{ "svg", "path", "g", "use", "rect", "circle", "defs", "line" } },
+};
+
+test "an element's name is one look in a list's table, for the common names together and for a page's own" {
+    if (@import("builtin").mode != .debug) return error.SkipZigTest;
+    // The records of a page's own names lie where its allocator puts them: elsewhere in each of these pages.
+    for ([_]usize{ 0, 1, 7, 60 }) |before| for ([_]bool{ true, false }) |own| {
+        var page: Page = undefined;
+        try page.init(true);
+        defer page.deinit();
+        var buffer: [16]u8 = undefined;
+        const held = try testing.allocator.alloc([]u8, before);
+        defer testing.allocator.free(held);
+        for (held, 0..) |*block, i| block.* = try testing.allocator.alloc(u8, 100 + i % 9);
+        defer for (held) |block| testing.allocator.free(block);
+        var elements: usize = 2;
+        for (0..3) |_| if (own) {
+            for (0..40) |i| _ = try page.add(page.body, html_ns, try std.fmt.bufPrint(&buffer, "x-{d}", .{i}), &.{});
+            elements += 40;
+        } else for (common) |names| for (names[1]) |name| {
+            _ = try page.add(page.body, names[0], name, &.{});
+            elements += 1;
+        };
+        const looks = page.counted("list_name_looks") orelse return error.LooksAreNotCounted;
+        const list = try page.keep(interfaces.Document.call_getElementsByTagName(page.document, str("none-such")));
+        try testing.expectEqual(0, try Collection.get_length(list));
+        errdefer std.debug.print("{d} blocks before, own names {}\n", .{ before, own });
+        try testing.expectEqual(elements, page.counted("list_name_looks").? - looks);
+    };
+}
+
 test "a tag name's list is the elements of that qualified name, in an HTML document and in another" {
     inline for (.{ true, false }) |html| {
         var page: Page = undefined;
