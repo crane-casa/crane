@@ -318,6 +318,10 @@ pub const BluetoothRemoteGATTCharacteristic = struct {
         return try BluetoothRemoteGATTCharacteristicImpl.call_startNotifications(instance);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_oncharacteristicvaluechanged = mixins.CharacteristicEventHandlers.direct_set_oncharacteristicvaluechanged;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_oncharacteristicvaluechanged"};
 

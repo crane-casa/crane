@@ -1,0 +1,151 @@
+//! The user's own reload and address beside what a page asks for (GitHub #942,
+//! #955, #961; [rulings str652-61, str652-63]): a reload and a navigation of a
+//! page are one like the other, the last one asked for wins (tests/html/
+//! str652_reload_order_test.zig), and what the browser's own side asks for stays
+//! ahead of what the page does on its own. A client's reload does not wait for
+//! the page that is on its way: Chrome's browser process starts it at once.
+
+const std = @import("std");
+const testing = std.testing;
+const Harness = @import("mcp1_harness.zig").Harness;
+const events = @import("page_events.zig");
+const Fixture = events.Fixture;
+const markup = events.markup;
+
+const pages = [_]events.Page{
+    .{ "/a", markup("a", ""), "" },
+    .{ "/b", markup("b", ""), "" },
+    .{ "/c", markup("c", ""), "" },
+    .{ "/two", markup("two", "<iframe src=/f1></iframe>"), "" },
+    .{ "/f1", "<!doctype html><title>f1</title>f1", "" },
+    .{ "/f2", "<!doctype html><title>f2</title>f2", "" },
+};
+
+fn start(f: *Fixture) !void {
+    try f.start(.{ .back_forward_cache_size = 0 }, &pages);
+    errdefer f.stop();
+    try f.enable();
+    _ = try f.call("Network.enable", "{}");
+}
+
+/// The requests since the last call, without the cache's headers.
+fn asked(f: *Fixture) ![]const u8 {
+    const arena = f.arena_state.allocator();
+    const all = try f.site.takeAsked(arena);
+    var out: std.ArrayList(u8) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, all, '\n');
+    while (lines.next()) |line| {
+        if (out.items.len > 0) try out.append(arena, ' ');
+        try out.appendSlice(arena, line[0 .. std.mem.indexOfScalar(u8, line, ' ') orelse line.len]);
+    }
+    return out.items;
+}
+
+test "an address that the user gives while the page's own reload waits for its turn: the reload is not run" {
+    var f: Fixture = .{};
+    try start(&f);
+    defer f.stop();
+    try f.navigate("/two");
+    try f.run("frames[0].location.href = '/f2'");
+    _ = try asked(&f);
+    // The frame's Back waits for its page, and the tab's reload for the Back.
+    f.site.hold("/f1");
+    _ = try f.evaluate("frames[0].history.back(), ''");
+    try testing.expect(f.site.awaitHeld());
+    _ = try f.evaluate("location.reload(), ''");
+    const arena = f.arena_state.allocator();
+    const answer = try f.call("Page.navigate", try std.fmt.allocPrint(arena, "{{\"url\":\"{s}/c\"}}", .{f.origin}));
+    try testing.expect(answer.object.get("loaderId") != null);
+    f.site.letGo();
+    try f.settle();
+    try testing.expectEqualStrings("/two two, */c c", try f.history());
+    try testing.expectEqualStrings("/f1 /c", try asked(&f));
+}
+
+test "an address that the user has given is not lost to a reload that the page asks for on its own" {
+    var f: Fixture = .{};
+    try start(&f);
+    defer f.stop();
+    try f.navigate("/a");
+    // A command would wait for the navigation; what the page asks for once it
+    // has heard of the navigation does not.
+    _ = try f.evaluate("onbeforeunload = () => { setTimeout(() => { location.reload(); history.go(0); navigation.reload().committed.catch(() => {}); fetch('/asked') }) }, ''");
+    _ = try asked(&f);
+    f.site.hold("/b");
+    const command = try f.rec.send("Page.navigate", try std.fmt.allocPrint(f.arena_state.allocator(), "{{\"url\":\"{s}/b\"}}", .{f.origin}), f.session);
+    try testing.expect(f.site.awaitHeld());
+    try testing.expect(f.site.awaitAsked("/asked"));
+    f.site.letGo();
+    _ = try f.rec.result(command);
+    try f.settle();
+    try testing.expectEqualStrings("/a a, */b b", try f.history());
+    const requests = try asked(&f);
+    try testing.expect(std.mem.eql(u8, requests, "/b /asked") or std.mem.eql(u8, requests, "/asked /b"));
+}
+
+test "the user's reload ends the navigation that a page has on its way, and the client hears of one that was cancelled" {
+    var f: Fixture = .{};
+    try start(&f);
+    defer f.stop();
+    try f.navigate("/a");
+    _ = try asked(&f);
+    try f.skip();
+    f.site.hold("/b");
+    _ = try f.evaluate("location.href = '/b', ''");
+    try testing.expect(f.site.awaitHeld());
+    _ = try f.call("Page.reload", "{}");
+    try f.settle();
+    f.site.letGo();
+    try f.settle();
+    try testing.expectEqualStrings("*/a a", try f.history());
+    try testing.expectEqualStrings("/b /a", try asked(&f));
+    try f.expectHeard(
+        \\frameRequestedNavigation scriptInitiated F1 /b
+        \\frameStartedNavigating differentDocument F1 L2 /b
+        \\frameStartedLoading F1
+        \\loadingFailed Document net::ERR_ABORTED canceled
+        \\frameStartedNavigating reload F1 L3 /a
+        \\frameStartedLoading F1
+        \\frameNavigated Navigation F1 L3 /a
+        \\frameStoppedLoading F1
+    , .{ .methods = &.{ "frame", "loadingFailed" } });
+}
+
+test "a reload past the cache is one, though it ends a navigation that was on its way" {
+    var f: Fixture = .{};
+    try start(&f);
+    defer f.stop();
+    try f.navigate("/a");
+    f.site.hold("/b");
+    _ = try f.evaluate("location.href = '/b', ''");
+    try testing.expect(f.site.awaitHeld());
+    _ = try asked(&f);
+    _ = try f.call("Page.reload", "{\"ignoreCache\":true}");
+    try f.settle();
+    const requests = try f.site.takeAsked(f.arena_state.allocator());
+    try testing.expectEqualStrings("/a pragma: no-cache cache-control: no-cache\n", requests);
+    // One right behind it that asks for nothing of the kind takes its place.
+    _ = try f.rec.send("Page.reload", "{\"ignoreCache\":true}", f.session);
+    _ = try f.call("Page.reload", "{}");
+    try f.settle();
+    const second = try f.site.takeAsked(f.arena_state.allocator());
+    try testing.expect(std.mem.endsWith(u8, second, "/a cache-control: max-age=0\n") or std.mem.endsWith(u8, second, "/a\n"));
+}
+
+test "the MCP server loads a page again that is on its way to one that never answers (GitHub #961)" {
+    var h: Harness = .{};
+    try h.start();
+    defer h.stop();
+    const a = h.arena.allocator();
+    const site = try events.Site.start(testing.allocator, &pages);
+    defer site.stop();
+    var r = try h.tool("navigate_page", try std.fmt.allocPrint(a, "{{\"pageId\":1,\"url\":\"http://127.0.0.1:{d}/a\"}}", .{site.listener.port()}));
+    try testing.expect(!r.is_error);
+    site.hold("/b");
+    r = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => { document.title = 'before'; setTimeout(() => { location.href = '/b' }, 50) }\"}");
+    try testing.expect(site.awaitHeld());
+    r = try h.tool("navigate_page", "{\"pageId\":1,\"type\":\"reload\"}");
+    try testing.expect(std.mem.indexOf(u8, r.text, "Successfully reloaded the page.") != null);
+    r = try h.tool("evaluate_script", "{\"pageId\":1,\"function\":\"() => location.pathname + ' ' + document.title\"}");
+    try testing.expectEqualStrings("Script ran on page and returned:\n```json\n\"/a a\"\n```", r.text);
+}

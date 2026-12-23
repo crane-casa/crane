@@ -1134,6 +1134,25 @@ fn stripTests(b: *std.Build, launch: *const TestLaunch) void {
     }
 }
 
+/// Every unoptimized program of the build whose target needs it is compiled
+/// with a section for each of its functions (kit_build.zig
+/// `sectionPerFunction`, GitHub #935): the test executables, and the programs
+/// that share their code. Called once every program exists.
+fn giveFunctionsTheirSections(b: *std.Build) void {
+    var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+    var stack: std.ArrayList(*std.Build.Step) = .empty;
+    for (b.top_level_steps.values()) |top| stack.append(b.allocator, &top.step) catch @panic("OOM");
+    while (stack.pop()) |step| {
+        if ((seen.getOrPut(b.allocator, step) catch @panic("OOM")).found_existing) continue;
+        stack.appendSlice(b.allocator, step.dependencies.items) catch @panic("OOM");
+        const compile = step.cast(std.Build.Step.Compile) orelse continue;
+        const root = compile.root_module;
+        if ((root.optimize orelse .debug) != .debug) continue;
+        const target = root.resolved_target orelse continue;
+        if (kit_build.sectionPerFunction(target.result)) compile.link_function_sections = true;
+    }
+}
+
 /// `module` as a program built for the host imports it (GitHub #458): the
 /// module itself when it is built for the host already or names no target
 /// (then it takes its importer's), else a copy built for the host whose
@@ -7674,6 +7693,32 @@ pub fn build(b: *std.Build) void {
     test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_held_style_module }), "tools-lint_held_style", null).step);
 
     // ========================================================================
+    // LINT: what is a realm's own is not asked of its context's global object
+    // ========================================================================
+    // That object is the WindowProxy, which the next document's realm takes
+    // over when a frame goes on. tools/lint_realm_global.zig fails on a use of
+    // it in the engines' adapters (src/runtime/engines/) with no reviewed
+    // `// realm-global: <why>` line directly above it.
+    const lint_realm_global_module = b.createModule(.{
+        .root_source_file = b.path("tools/lint_realm_global.zig"),
+        // Build-time tool: runs on the host, as codegen does.
+        .target = b.graph.host,
+        .optimize = .Debug,
+    });
+    const lint_realm_global_exe = b.addExecutable(.{
+        .name = "lint_realm_global",
+        .root_module = lint_realm_global_module,
+    });
+    const lint_realm_global_step = b.step("lint-realm-global", "Fail on a use of a context's global object in src/runtime/engines/ with no reviewed `// realm-global: <why>` line directly above");
+    const lint_realm_global = b.addRunArtifact(lint_realm_global_exe);
+    // It reads src/runtime/engines/, which the build graph does not track.
+    lint_realm_global.has_side_effects = true;
+    lint_realm_global.setCwd(b.path("."));
+    lint_realm_global_step.dependOn(&lint_realm_global.step);
+    lints_step.dependOn(&lint_realm_global.step);
+    test_step.dependOn(&addSuiteRun(b, launch, b.addTest(.{ .root_module = lint_realm_global_module }), "tools-lint_realm_global", null).step);
+
+    // ========================================================================
     // LINT: a construction that fails frees its object whole
     // ========================================================================
     // WebIDL 3.7.1 makes the object, then runs the constructor steps with it
@@ -8535,6 +8580,7 @@ pub fn build(b: *std.Build) void {
     };
 
     if (launch.strip_tests and !launch.sanitize_thread) stripTests(b, launch);
+    giveFunctionsTheirSections(b);
 
     // Every lint is under `lints`, and `test` runs none of them but there:
     // read here, once every step exists.

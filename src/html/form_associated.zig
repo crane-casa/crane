@@ -1015,15 +1015,7 @@ fn queueControlEvent(element: *Instance, pending: PendingSelectTasks, comptime e
 /// DOM "fire an event" named `event_type` at `target`: a trusted Event with
 /// `init`, made in the target's realm.
 pub fn fireSimpleEvent(target: *Instance, comptime event_type: []const u8, init: dictionaries.EventInit) !void {
-    const event = try interfaces.Event.call_constructor(
-        target.ctx,
-        runtime.DOMString.initInterned(event_type),
-        webidl.Opt(dictionaries.EventInit).passed(init),
-    );
-    // A listener can keep the event; only one nothing wrapped is freed here.
-    const generation = runtime.SlabAllocator.generationOf(event);
-    defer event.releaseIfUnwrapped(generation);
-    _ = try @import("dom").fire_event.dispatchTrusted(target, event);
+    _ = try @import("dom").fire_event.fire(target, event_type, init);
 }
 
 // ============================================================================

@@ -199,6 +199,10 @@ pub const PictureInPictureWindow = struct {
         try event_handlers.setValue(EventHandler, instance, "onresize", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onresize = event_handlers.directSetter("onresize", @hasDecl(PictureInPictureWindowImpl, "set_onresize"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onresize"};
 

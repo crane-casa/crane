@@ -1244,7 +1244,9 @@ pub fn convertArgAt(
 /// lives until the operation's result is converted - reaches the impl as a
 /// DOMString or a USVString over `buffer` with no heap copy, and the caller
 /// frees it by `freeBorrowing` (conv.borrowedArgument: Gecko's
-/// FakeString); anything else converts as `convertArgAt` converts it. Lane
+/// FakeString), and so does the text that ToString makes of a value that is no
+/// String (conv.textOfArgument); anything else converts as `convertArgAt`
+/// converts it. Lane
 /// qperf1 (GitHub #551): the copy was an agentAlloc, a memcpy and an
 /// agentFree on every call with a string argument, 11% of
 /// `document.getElementById(id)`.
@@ -1274,6 +1276,7 @@ pub fn convertArgAtBorrowing(
         string_caches.readArgument(info, index, &read, buffer);
         if (conv.borrowedArgument(T, &read, buffer)) |borrowed| break :converted borrowed;
         if (try conv.fromArgumentRead(T, mode.interface, mode.integer, null_to_empty, allocator, info, index, &read, buffer)) |fast| break :converted fast;
+        if (comptime conv.isText(T)) if (try conv.textOfArgument(T, allocator, info, index, &read, buffer)) |text| break :converted text;
         const raw = info.get(index);
         const arg = if (null_to_empty) nullToEmptyString(isolate, raw) else raw;
         const context = frame.currentContext() orelse {
@@ -3130,6 +3133,7 @@ pub fn V8Interface(comptime Interface: type) type {
             context: *v8.Context,
             global_name: []const u8,
         ) void {
+            // realm-global: the realm is being made: its WindowProxy is its own
             const global = v8.v8_Context_Global(context) orelse return;
             defer v8.v8_Object_Dispose(global);
             registerGlobalFast(isolate, context, global, global_name);
@@ -4890,7 +4894,7 @@ pub fn V8Interface(comptime Interface: type) type {
                         const member = @field(Interface, direct_members.declarationName(operation_name));
                         const checked: direct_members.Receiver = if (of_global) .own_global else if (signed) .signed else .any;
                         if (comptime direct_members.changesListeners(member)) {
-                            if (direct_members.answerListener(member, info)) return;
+                            if (direct_members.answerListener(Interface, member, info)) return;
                         } else if (comptime direct_members.dispatches(member)) {
                             if (direct_members.answerDispatch(Interface, argumentInterface(Interface, zig_name, 0).?, member, info)) return;
                         } else if (comptime direct_members.isWriter(Interface, member)) {
@@ -4918,16 +4922,22 @@ pub fn V8Interface(comptime Interface: type) type {
                     binding_plumbing.operation(info, &plumbing);
                 }
 
-                const operation_name = if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else zig_name;
+                /// The operation is a `stringifier attribute`'s toString(), whose steps are the attribute's getter.
+                const is_attributes = std.mem.startsWith(u8, zig_name, "get_");
 
-                /// The operation is a direct member (codegen's direct_members.zig).
+                /// Its name, or that attribute's.
+                const operation_name = if (std.mem.startsWith(u8, zig_name, "call_")) zig_name["call_".len..] else if (is_attributes) zig_name["get_".len..] else zig_name;
+
+                /// The operation is a direct member (codegen's direct_members.zig), or its attribute is.
                 const direct = blk: {
                     if (!direct_members.declares(Interface, operation_name)) break :blk false;
-                    if (!plain_but_for_a_list and !of_global) @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
+                    if (!plain_but_for_a_list and !of_global) if (is_attributes) break :blk false else @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member must have no step of the generic callback's");
                     // One parameter for each argument: an optional one the member does not take is `dom.Omitted`, and
-                    // the call that passes it is not the member's. (A list of texts it writes is its result, and a maker of elements is
-                    // given the tag its name is.)
-                    if (!direct_members.writesTexts(@field(Interface, direct_members.declarationName(operation_name))) and !direct_members.makesElement(@TypeOf(@field(Interface, direct_members.declarationName(operation_name)))) and zig017ParamsOf(@typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn").len != zig017ParamsOf(@typeInfo(@TypeOf(@field(Interface, direct_members.declarationName(operation_name)))).@"fn").len)
+                    // the call that passes it is not the member's. (A list it writes is its result, a maker of elements is
+                    // given the tag its name is, and dispatchEvent its target's State and a bracket beside.)
+                    const member = @field(Interface, direct_members.declarationName(operation_name));
+                    const given_more = direct_members.writesTexts(member) or direct_members.answersObjects(member) or direct_members.makesElement(@TypeOf(member)) or direct_members.dispatches(member);
+                    if (!given_more and @typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn".param_types.len != @typeInfo(@TypeOf(member)).@"fn".param_types.len)
                         @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member has a parameter for each argument of its operation");
                     break :blk true;
                 };
@@ -8943,6 +8953,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // direct member (direct_members.zig); any other from its
                     // first step.
                     if (comptime direct) if (direct_members.write(Interface, .any, @field(Interface, direct_members.declarationName(setter_name_param)), .declared, info)) return;
+                    if (comptime handler) |setter| if (direct_members.setHandler(info, &setter, &implementsInterface)) return;
                     return generic(info);
                 }
 
@@ -8955,12 +8966,22 @@ pub fn V8Interface(comptime Interface: type) type {
                 /// keeps a setter off this path.
                 const direct = blk: {
                     if (!@hasDecl(Interface, direct_members.declarationName(setter_name_param))) break :blk false;
-                    // An attribute that reflects, whose setter has no direct half (dom.reflection.directSetter).
-                    if (@TypeOf(@field(Interface, direct_members.declarationName(setter_name_param))) == void) break :blk false;
+                    // An attribute that reflects, whose setter has no direct half (dom.reflection.directSetter), or an event handler.
+                    const declared = @TypeOf(@field(Interface, direct_members.declarationName(setter_name_param)));
+                    if (declared == void or declared == HandlerSetter) break :blk false;
                     // [LegacyNullToEmptyString]'s null is no String, which alone the direct path takes.
                     if (is_global_interface or plumbing.checks_receiver or plumbing.lenient_this or plumbing.window_access != null)
                         @compileError(interface_name ++ "." ++ setter_name_param ++ ": a direct member must have no step of the generic callback's");
                     break :blk true;
+                };
+
+                const HandlerSetter = @import("dom").event_handlers.DirectSetter;
+
+                /// The attribute is an event handler that the impl has no setter for (dom.event_handlers.directSetter).
+                const handler: ?HandlerSetter = blk: {
+                    const declared = direct_members.declarationName(setter_name_param);
+                    if (!@hasDecl(Interface, declared) or @TypeOf(@field(Interface, declared)) != HandlerSetter) break :blk null;
+                    break :blk @field(Interface, declared);
                 };
 
                 const zig_setter = @field(Interface, setter_name_param);
@@ -9097,6 +9118,10 @@ pub fn V8Interface(comptime Interface: type) type {
                             if (read.kind != .missing) {
                                 const fast = conv.fromArgumentRead(ValueType, value_interface, setter_integer, comptime legacyNullToEmptyMask(Interface, setter_name_param) != 0, allocator, info, 0, &read, &buffer) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
                                 if (fast) |done| break :converted @as(conv.ConversionError!ValueType, done);
+                                if (comptime borrows and conv.isText(ValueType)) {
+                                    const text = conv.textOfArgument(ValueType, allocator, info, 0, &read, &buffer) catch |err| break :converted @as(conv.ConversionError!ValueType, err);
+                                    if (text) |done| break :converted @as(conv.ConversionError!ValueType, done);
+                                }
                             }
                         }
                         const context = frame.currentContext() orelse break :converted @as(conv.ConversionError!ValueType, conv.ConversionError.TypeError);

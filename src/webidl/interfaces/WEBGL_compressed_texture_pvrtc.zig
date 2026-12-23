@@ -143,7 +143,7 @@ pub const WEBGL_compressed_texture_pvrtc = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WEBGL_compressed_texture_pvrtcImpl, "init") and @hasDecl(WEBGL_compressed_texture_pvrtcImpl, "initOwn")) @compileError("WEBGL_compressed_texture_pvrtcImpl defines both init and initOwn");
         if (comptime @hasDecl(WEBGL_compressed_texture_pvrtcImpl, "init")) return WEBGL_compressed_texture_pvrtcImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WEBGL_compressed_texture_pvrtcImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

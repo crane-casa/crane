@@ -221,6 +221,11 @@ pub const ScreenDetails = struct {
         try event_handlers.setValue(EventHandler, instance, "oncurrentscreenchange", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onscreenschange = event_handlers.directSetter("onscreenschange", @hasDecl(ScreenDetailsImpl, "set_onscreenschange"));
+    pub const direct_set_oncurrentscreenchange = event_handlers.directSetter("oncurrentscreenchange", @hasDecl(ScreenDetailsImpl, "set_oncurrentscreenchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onscreenschange", "set_oncurrentscreenchange" };
 

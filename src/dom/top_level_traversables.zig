@@ -87,11 +87,11 @@ pub const NavigateOptions = struct {
     /// `referrerPolicy`; N5). BORROWED for the call.
     referrer: ?[]const u8 = null,
     referrer_policy: @import("fetch").internal.ReferrerPolicy = .empty,
-    /// Where the navigation ID of the cross-document navigation the call
-    /// started is written, when one started - the navigation observer's
-    /// navigation_id, so a host can match its milestones (CDP Page.navigate's
-    /// loaderId). Left as it was otherwise. BORROWED for the call.
-    started_navigation_id: ?*u64 = null,
+    /// Where what came of the navigation is written - the navigation ID of the
+    /// cross-document one that the call started, so a host can match its
+    /// milestones (CDP Page.navigate's loaderId). Left as it was when nothing
+    /// did. BORROWED for the call.
+    outcome: ?*html_core.navigation.navigate_steps.Outcome = null,
     /// The page transition the browser records for the navigation's
     /// history step (user agent data, never read by HTML:
     /// html_core.navigation.joint_history.NavigationEntryRecord) - CDP

@@ -19,8 +19,9 @@
 //!
 //!     pub fn letGo(state: anytype) void
 //!
-//! called once every level has said true, on the agent's thread and outside a collection. It runs no script, frees nothing
-//! of the heap's, and leaves the State as one that never held anything: the Debug build's chain comes after it.
+//! called once every level has said true, on the agent's thread and outside a collection. It runs no script and tells nobody
+//! anything. Of the heap's it may give back what is the object's alone and named by nothing else, a URL's one block of text
+//! (GitHub #829), and it leaves the State as one that never held anything: the Debug build's chain comes after it.
 //!
 //! A level that is given a field is asked about it by the compiler: an answer begins with the fields it was written for
 //! (`knowsFields`). And a Debug build runs the chain beside every plain end, and fails when that gives a block back.

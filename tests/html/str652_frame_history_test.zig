@@ -406,7 +406,9 @@ fn unreachablePopup(browser: *Browser) ?*html.BrowsingContext {
 }
 
 /// A popup the host page is not the opener of, which the back/forward cache
-/// keeps: driven and read in its own window.
+/// keeps: driven and read in its own window, once it and its frames have loaded.
+/// A page that is left while a frame of it still loads is not kept, and a frame
+/// that script made takes its steps along then.
 const Popup = struct {
     fn show(f: *Fixture, action: []const u8, expected: []const u8) !void {
         if (unreachablePopup(f.browser)) |bc| {
@@ -418,7 +420,7 @@ const Popup = struct {
             _ = try f.browser.runEventLoopBlocking(10);
             const bc = unreachablePopup(f.browser) orelse continue;
             const window: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveWindow() orelse continue));
-            const shown = try evaluateIn(window.ctx, "location.pathname + (globalThis.kept || '') + ' ' + Array.from({length: length}, (_, i) => window[i].location.pathname + window[i].location.hash + (window[i].kept || '')).join() + ' ' + history.length + ' ' + document.readyState");
+            const shown = try evaluateIn(window.ctx, "location.pathname + (globalThis.kept || '') + ' ' + Array.from({length: length}, (_, i) => window[i].location.pathname + window[i].location.hash + (window[i].kept || '')).join() + ' ' + history.length + ' ' + (Array.from({length: length}, (_, i) => window[i].document.readyState).find(state => state !== 'complete') || document.readyState)");
             defer testing.allocator.free(shown);
             if (std.mem.eql(u8, shown, expected)) return;
             if (turns < 500) continue;

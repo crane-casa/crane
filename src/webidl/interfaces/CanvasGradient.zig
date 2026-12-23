@@ -111,7 +111,7 @@ pub const CanvasGradient = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(CanvasGradientImpl, "init") and @hasDecl(CanvasGradientImpl, "initOwn")) @compileError("CanvasGradientImpl defines both init and initOwn");
         if (comptime @hasDecl(CanvasGradientImpl, "init")) return CanvasGradientImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(CanvasGradientImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

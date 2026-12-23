@@ -340,6 +340,7 @@ pub fn recordRealm(
 }
 
 fn defineSelf(isolate: *ffi.Isolate, context: *ffi.Context) void {
+    // realm-global: a worker's realm hands its global object on to no other
     const global = ffi.v8_Context_Global(context) orelse return;
     defer ffi.v8_Object_Dispose(global);
     const key = ffi.v8_String_NewFromUtf8(isolate, "self", 4) orelse return;
@@ -370,6 +371,7 @@ pub fn bindGlobalScope(comptime Interface: type, isolate: *ffi.Isolate, context:
     bindGlobalFields(context, instance);
 
     // The cache takes this Global.
+    // realm-global: a worker's or a worklet's realm hands its global object on to no other
     const global = ffi.v8_Context_Global(context) orelse return EngineError.OperationFailed;
     const cache_storage = realm.getV8WrapperCacheStorage() orelse {
         ffi.v8_Object_Dispose(global);
@@ -378,6 +380,7 @@ pub fn bindGlobalScope(comptime Interface: type, isolate: *ffi.Isolate, context:
     const cache: *WrapperCache = @ptrCast(@alignCast(cache_storage));
     _ = cache.set(instance, global, isolate) catch return EngineError.OutOfMemory;
 
+    // realm-global: the same
     const global_obj = ffi.v8_Context_Global(context) orelse return EngineError.OperationFailed;
     defer ffi.v8_Object_Dispose(global_obj);
     linkGlobalPrototype(Interface, isolate, context, global_obj);
@@ -521,6 +524,7 @@ pub fn defineBuiltinFunction(realm: runtime.Context, name: []const u8, length: u
     defer ffi.v8_Function_Dispose(created);
     const key = ffi.v8_String_NewFromUtf8(isolate, name.ptr, @intCast(name.len)) orelse return EngineError.OperationFailed;
     defer ffi.v8_String_Dispose(key);
+    // realm-global: the host defines it while it sets the realm up
     const global = ffi.v8_Context_Global(context) orelse return EngineError.OperationFailed;
     defer ffi.v8_Object_Dispose(global);
     if (!ffi.v8_Object_Set(global, context, @ptrCast(key), @ptrCast(created))) return EngineError.OperationFailed;

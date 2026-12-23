@@ -214,6 +214,10 @@ pub const TaskSignal = struct {
         return try TaskSignalImpl.call_static_any(instance, signals, init_data);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onprioritychange = event_handlers.directSetter("onprioritychange", @hasDecl(TaskSignalImpl, "set_onprioritychange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onprioritychange"};
 

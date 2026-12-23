@@ -391,6 +391,14 @@ pub const SourceBuffer = struct {
         return try SourceBufferImpl.call_remove(instance, start, end);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onupdatestart = event_handlers.directSetter("onupdatestart", @hasDecl(SourceBufferImpl, "set_onupdatestart"));
+    pub const direct_set_onupdate = event_handlers.directSetter("onupdate", @hasDecl(SourceBufferImpl, "set_onupdate"));
+    pub const direct_set_onupdateend = event_handlers.directSetter("onupdateend", @hasDecl(SourceBufferImpl, "set_onupdateend"));
+    pub const direct_set_onerror = event_handlers.directSetter("onerror", @hasDecl(SourceBufferImpl, "set_onerror"));
+    pub const direct_set_onabort = event_handlers.directSetter("onabort", @hasDecl(SourceBufferImpl, "set_onabort"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onupdatestart", "set_onupdate", "set_onupdateend", "set_onerror", "set_onabort" };
 

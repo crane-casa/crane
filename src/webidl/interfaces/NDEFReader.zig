@@ -255,6 +255,11 @@ pub const NDEFReader = struct {
         return try NDEFReaderImpl.call_makeReadOnly(instance, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onreading = event_handlers.directSetter("onreading", @hasDecl(NDEFReaderImpl, "set_onreading"));
+    pub const direct_set_onreadingerror = event_handlers.directSetter("onreadingerror", @hasDecl(NDEFReaderImpl, "set_onreadingerror"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onreading", "set_onreadingerror" };
 

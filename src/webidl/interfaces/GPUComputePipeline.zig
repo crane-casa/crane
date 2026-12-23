@@ -126,7 +126,7 @@ pub const GPUComputePipeline = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUComputePipelineImpl, "init") and @hasDecl(GPUComputePipelineImpl, "initOwn")) @compileError("GPUComputePipelineImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUComputePipelineImpl, "init")) return GPUComputePipelineImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUComputePipelineImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -127,7 +127,7 @@ pub const JsonLdProcessor = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(JsonLdProcessorImpl, "init") and @hasDecl(JsonLdProcessorImpl, "initOwn")) @compileError("JsonLdProcessorImpl defines both init and initOwn");
         if (comptime @hasDecl(JsonLdProcessorImpl, "init")) return JsonLdProcessorImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(JsonLdProcessorImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

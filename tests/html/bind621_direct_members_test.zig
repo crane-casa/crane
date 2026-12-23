@@ -53,6 +53,7 @@ const direct_members = [_][]const u8{
     // Those that take or return a text (string_caches.zig).
     "if (el.id === 'a') k++;",
     "if (el.className === 'x') k++;",
+    "if (el.slot === '') k++;",
     "if (span.id === '') k++;",
     "if (el.localName === 'div') k++;",
     "if (el.tagName === 'DIV') k++;",

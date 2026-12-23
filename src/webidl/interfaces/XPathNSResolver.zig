@@ -103,7 +103,7 @@ pub const XPathNSResolver = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XPathNSResolverImpl, "init") and @hasDecl(XPathNSResolverImpl, "initOwn")) @compileError("XPathNSResolverImpl defines both init and initOwn");
         if (comptime @hasDecl(XPathNSResolverImpl, "init")) return XPathNSResolverImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XPathNSResolverImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

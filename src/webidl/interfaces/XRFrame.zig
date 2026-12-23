@@ -192,7 +192,7 @@ pub const XRFrame = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRFrameImpl, "init") and @hasDecl(XRFrameImpl, "initOwn")) @compileError("XRFrameImpl defines both init and initOwn");
         if (comptime @hasDecl(XRFrameImpl, "init")) return XRFrameImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRFrameImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

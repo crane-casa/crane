@@ -113,7 +113,7 @@ pub const HandwritingRecognizer = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(HandwritingRecognizerImpl, "init") and @hasDecl(HandwritingRecognizerImpl, "initOwn")) @compileError("HandwritingRecognizerImpl defines both init and initOwn");
         if (comptime @hasDecl(HandwritingRecognizerImpl, "init")) return HandwritingRecognizerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(HandwritingRecognizerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

@@ -116,7 +116,7 @@ pub const RTCCertificate = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(RTCCertificateImpl, "init") and @hasDecl(RTCCertificateImpl, "initOwn")) @compileError("RTCCertificateImpl defines both init and initOwn");
         if (comptime @hasDecl(RTCCertificateImpl, "init")) return RTCCertificateImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(RTCCertificateImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

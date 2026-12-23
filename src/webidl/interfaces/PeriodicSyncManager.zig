@@ -118,7 +118,7 @@ pub const PeriodicSyncManager = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(PeriodicSyncManagerImpl, "init") and @hasDecl(PeriodicSyncManagerImpl, "initOwn")) @compileError("PeriodicSyncManagerImpl defines both init and initOwn");
         if (comptime @hasDecl(PeriodicSyncManagerImpl, "init")) return PeriodicSyncManagerImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(PeriodicSyncManagerImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

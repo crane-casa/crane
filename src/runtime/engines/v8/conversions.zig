@@ -230,7 +230,6 @@ pub fn fromV8String(
     context: *v8.Context,
     value: *v8.String,
 ) ConversionError!runtime.DOMString {
-    _ = isolate;
     _ = context;
 
     // Get UTF-8 length (excludes null terminator)
@@ -245,6 +244,7 @@ pub fn fromV8String(
     }
 
     // Allocate buffer for UTF-8 data
+    @import("protocol_agents.zig").countReadPath(isolate, "argument_text_copies");
     const buffer = try allocator.alloc(u8, @intCast(length));
     errdefer allocator.free(buffer);
 
@@ -1975,6 +1975,51 @@ pub fn borrowedArgument(comptime T: type, read: *const ArgumentRead, buffer: []u
     @compileError("borrowedArgument: not an argReadBorrows type: " ++ @typeName(T));
 }
 
+/// Whether `T` is a text and nothing else: a DOMString or a USVString, nullable or optional.
+pub fn isText(comptime T: type) bool {
+    comptime {
+        if (T == runtime.DOMString or T == []const u8) return true;
+        return switch (@typeInfo(T)) {
+            .optional => |info| isText(info.child),
+            // webidl.Opt here (`argReadBorrows`).
+            .@"struct" => @hasField(T, "was_passed") and isText(@FieldType(T, "value")),
+            else => false,
+        };
+    }
+}
+
+/// An argument of type `T` (`isText`) that is no String, from what `read` says of it: "the result of ToString(V)" (WebIDL 3.2.10 step 2,
+/// 3.2.12), read as a String's text is, into `buffer` where it fits - `borrowedArgument` then - and else into a block of its own. A URL
+/// object given for a url, and a number for an attribute's value, were a handle, a length, a copy on the heap and its release each
+/// (GitHub #829). Null, with nothing done, for a Symbol or a BigInt: the general conversion's.
+pub fn textOfArgument(comptime T: type, allocator: std.mem.Allocator, info: *const v8.FunctionCallbackInfo, index: c_int, read: *ArgumentRead, buffer: []u8) ConversionError!?T {
+    switch (read.kind) {
+        .undefined, .null, .boolean, .number, .object => {},
+        else => return null,
+    }
+    const long = v8.FunctionCallbackInfo.v8_FunctionCallbackInfo_ReadArgumentToString(info, index, read, buffer.ptr, @intCast(buffer.len));
+    // "Per WebIDL 3.2.1": what script threw stays pending, with its own throw site.
+    if (read.kind != .string) return ConversionError.ExceptionPending;
+    const string = long orelse return borrowedArgument(T, read, buffer);
+    defer v8.v8_String_Dispose(string);
+    @import("protocol_agents.zig").countReadPath(@import("v8_layout.zig").isolateOf(info), "argument_text_copies");
+    const bytes = try allocator.alloc(u8, @intCast(read.length));
+    errdefer allocator.free(bytes);
+    if (v8.v8_String_WriteUtf8(string, bytes.ptr, read.length) != read.length) return ConversionError.StringError;
+    return ownedText(T, bytes);
+}
+
+/// `bytes`, WTF-8 that is given over, as a value of type `T` (`isText`).
+fn ownedText(comptime T: type, bytes: []u8) T {
+    if (comptime T == runtime.DOMString) return runtime.DOMString.initOwned(bytes);
+    if (comptime T == []const u8) {
+        if (mayHoldSurrogate(bytes)) replaceLoneSurrogates(bytes);
+        return bytes;
+    }
+    if (comptime @typeInfo(T) == .optional) return ownedText(@typeInfo(T).optional.child, bytes);
+    return T.passed(ownedText(@FieldType(T, "value"), bytes));
+}
+
 /// Whether the WTF-8 `text` has the byte that a surrogate begins with, as few texts have: Hangul does too, and some more.
 inline fn mayHoldSurrogate(text: []const u8) bool {
     const Block = @Vector(16, u8);
@@ -3283,6 +3328,7 @@ fn convertValueAs(
             if (length < 0) return ConversionError.StringError;
             if (length == 0) return &[_]u8{};
 
+            @import("protocol_agents.zig").countReadPath(isolate, "argument_text_copies");
             const buffer = try allocator.alloc(u8, @intCast(length));
             const written = v8.v8_String_WriteUtf8(string, buffer.ptr, @intCast(length));
             if (written != length) {
@@ -5192,6 +5238,13 @@ fn newQuotaExceededError(isolate: *v8.Isolate, context: *v8.Context, message: []
     const Message = params[1].type.?;
     const Options = params[2].type.?;
     const instance = QuotaExceededError.call_constructor(realm, Message.passed(runtime.DOMString.initInterned(message)), Options.notPassed()) catch return null;
+    return newExceptionObject(isolate, context, instance);
+}
+
+/// `instance`, an exception just made in the realm of `context`, as its
+/// wrapper with the stack there is now: an OWNED Global. Null when it has none
+/// to give, and then the exception is gone.
+fn newExceptionObject(isolate: *v8.Isolate, context: *v8.Context, instance: *runtime.Instance) ?*v8.Value {
     v8.v8_Context_Enter(context);
     defer v8.v8_Context_Exit(context);
     // A wrap its cache could not record left the exception unwrapped: it is
@@ -5202,7 +5255,11 @@ fn newQuotaExceededError(isolate: *v8.Isolate, context: *v8.Context, message: []
         return null;
     };
     if (v8.v8_Value_IsUndefined(wrapper)) return null;
-    return v8.v8_Global_Clone(wrapper);
+    // Held before the stack is made, which allocates.
+    const exception = v8.v8_Global_Clone(wrapper);
+    // Blink: V8ThrowDOMException::CreateOrEmpty and AttachStackProperty.
+    interface_mod.captureDOMExceptionStack(@ptrCast(exception), isolate, context);
+    return exception;
 }
 
 /// WebIDL (whatwg/webidl#1421, 2024): a DOMException has an [[ErrorData]]
@@ -5261,10 +5318,21 @@ pub fn newDOMExceptionFromContext(
     name: []const u8,
     message: []const u8,
 ) ?*v8.Value {
-    if (@import("context_manager.zig").get(context) == null) return null;
+    const realm = @import("context_manager.zig").get(context) orelse return null;
     // The derived interface (WebIDL 2.8.3), not a DOMException named so.
     if (isQuotaExceededError(name)) {
         if (newQuotaExceededError(isolate, context, message)) |exception| return exception;
+    }
+    // Made as the binding's constructor makes one, but for the constructor: an
+    // object of the page's own realm needs no call into script's, whose two
+    // strings are made to be read again (GitHub #928). An isolated world's
+    // is made the way its scripts make theirs.
+    if (realm.world == protocol_engine.main_world) {
+        const DOMException = @import("interfaces").DOMException;
+        const params = zig017ParamsOf(@typeInfo(@TypeOf(DOMException.call_constructor)).@"fn");
+        const Text = params[1].type.?;
+        const instance = DOMException.call_constructor(realm, Text.passed(runtime.DOMString.initInterned(message)), Text.passed(runtime.DOMString.initInterned(name))) catch return null;
+        return newExceptionObject(isolate, context, instance);
     }
     const ctor = interface_mod.V8Interface(@import("interfaces").DOMException).materializeInterfaceObject(isolate, context, "DOMException") orelse return null;
     defer v8.v8_Function_Dispose(ctor);

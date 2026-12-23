@@ -164,7 +164,7 @@ fn baseIsBlob(element: *runtime.Instance) bool {
 
 fn documentBaseIsBlob(document: *runtime.Instance) bool {
     if (builtin.is_test) base_reads.ran();
-    const base = document_internals.documentBaseURL(document) orelse return false;
+    const base = document_internals.ownBaseURL(document) orelse document_internals.documentBaseURL(document) orelse return false;
     return std.ascii.startsWithIgnoreCase(base, "blob:");
 }
 

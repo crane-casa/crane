@@ -131,7 +131,7 @@ pub const GPUQuerySet = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(GPUQuerySetImpl, "init") and @hasDecl(GPUQuerySetImpl, "initOwn")) @compileError("GPUQuerySetImpl defines both init and initOwn");
         if (comptime @hasDecl(GPUQuerySetImpl, "init")) return GPUQuerySetImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(GPUQuerySetImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

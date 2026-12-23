@@ -105,7 +105,7 @@ pub const XRAnchorSet = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(XRAnchorSetImpl, "init") and @hasDecl(XRAnchorSetImpl, "initOwn")) @compileError("XRAnchorSetImpl defines both init and initOwn");
         if (comptime @hasDecl(XRAnchorSetImpl, "init")) return XRAnchorSetImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(XRAnchorSetImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);

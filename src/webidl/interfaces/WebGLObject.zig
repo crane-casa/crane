@@ -113,7 +113,7 @@ pub const WebGLObject = struct {
     ) !*runtime.Instance {
         if (comptime @hasDecl(WebGLObjectImpl, "init") and @hasDecl(WebGLObjectImpl, "initOwn")) @compileError("WebGLObjectImpl defines both init and initOwn");
         if (comptime @hasDecl(WebGLObjectImpl, "init")) return WebGLObjectImpl.init(allocator, StateType, vtable_ptr, ctx);
-        const instance = try runtime.Instance.init(allocator, StateType, vtable_ptr, ctx);
+        const instance = try runtime.Instance.initFor(allocator, StateType, vtable_ptr, ctx, args);
         if (comptime @hasDecl(WebGLObjectImpl, "initOwn")) {
             errdefer {
                 runtime.gc.releaseStorage(instance);
