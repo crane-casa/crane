@@ -9985,7 +9985,7 @@ test "the check: everything at the lane's last tree before a docs commit and mai
     try testing.expectEqual(@as(u32, 0), report.problems);
     try testing.expect(reportHas(&report, "OK zig build test on linux", "1 docs, 0 test files, 0 gate data files and 1 files of main's"));
     try testing.expect(reportHas(&report, "OK ruling lane1-1", "/css/p.html :: b"));
-    try testing.expect(reportHas(&report, "OK A/B losses counted here", "1 file(s) lost, newly blocking or crashing; 2 subtest(s)"));
+    try testing.expect(reportHas(&report, "OK A/B losses counted here", "1 file(s) lost or newly blocking; 2 subtest(s)"));
     try testing.expect(reportHas(&report, "OK cost pair", "src/dom/a.zig"));
 }
 
@@ -14727,7 +14727,7 @@ test "train2: a train A/B's findings go to the member whose WPT area alone reach
     try testing.expect(reportHas(&r1, "OK ruling lane1-1 (wpt-loss url/a.html)", ""));
     try testing.expect(reportHas(&r1, "NOTE A/B loss in lane2's css, not lane1's: " ++ cmp, "css/p.html: OK 5 -> OK 4"));
     try testing.expect(reportHas(&r1, "NOTE A/B subtest loss in lane2's css, not lane1's: " ++ cmp, "/css/p.html :: b"));
-    try testing.expect(reportHas(&r1, "NOTE bug-finding gate: CRASH css/q.html is in lane2's css, not lane1's", ""));
+    try testing.expect(reportHas(&r1, "NOTE crash of css/q.html in lane2's css, not lane1's", ""));
     try testing.expect(reportHas(&r1, "REFUSED bug-finding gate: NEW difference /url/n.html\tsub without a ruling", ""));
     try testing.expect(!reportHas(&r1, "REFUSED A/B loss without a ruling", "css/p.html"));
     // html/z.html and /html/k.html wait for a targeted run at each member's
@@ -14761,7 +14761,7 @@ test "train2: a train A/B's findings go to the member whose WPT area alone reach
     try testing.expect(!reportHas(&r3, "REFUSED A/B loss without a ruling", "html/z.html"));
     try testing.expect(reportHas(&r3, "REFUSED A/B loss without a ruling: " ++ cmp, "css/p.html: OK 5 -> OK 4"));
     try testing.expect(reportHas(&r3, "OK ruling lane1-1 (wpt-loss /css/p.html :: b)", ""));
-    try testing.expect(reportHas(&r3, "REFUSED bug-finding gate: CRASH css/q.html without a ruling", ""));
+    try testing.expect(reportHas(&r3, "REFUSED crash of css/q.html without an owner", ""));
     try testing.expect(reportHas(&r3, "NOTE bug-finding gate: NEW difference /url/n.html\tsub is in lane1's url, not lane2's", ""));
     try testing.expect(reportHas(&r3, "REFUSED bug-finding gate: NEW difference /html/k.html\tk without a ruling", ""));
 
@@ -14771,14 +14771,16 @@ test "train2: a train A/B's findings go to the member whose WPT area alone reach
     wide.ab_dirs = "src/dom/**\t*\twhy\nsrc/css/**\t*\twhy\n";
     const r4 = try check(ar, g.git(), train_opts, try readEvidence(ar, base_files), held_text, wide);
     try testing.expect(reportHas(&r4, "OK A/B: train-3333333333/ab/ab.log", train2_how));
-    try testing.expect(reportHas(&r4, "MISSING A/B attribution: 9 finding(s)", "at lane1's own tree bbbbbbbbbb"));
-    try testing.expect(reportHas(&r4, "MISSING A/B attribution: 9 finding(s)", "url/a.html, css/p.html, html/z.html, css/q.html, url/n.html, html/k.html"));
+    try testing.expect(reportHas(&r4, "MISSING A/B attribution: 8 finding(s)", "at lane1's own tree bbbbbbbbbb"));
+    try testing.expect(reportHas(&r4, "MISSING A/B attribution: 8 finding(s)", "url/a.html, css/p.html, html/z.html, url/n.html, html/k.html"));
+    // But the crash: no run of the file it is charged to clears a member.
+    try testing.expect(reportHas(&r4, "REFUSED crash of css/q.html without an owner", ""));
 
     // No A/B map at the merge base: no areas, every finding ruled here as
     // before trains.
     const r5 = try check(ar, g.git(), train_opts, try readEvidence(ar, base_files), held_text, train_policy);
     try testing.expect(reportHas(&r5, "REFUSED A/B loss without a ruling: " ++ cmp, "css/p.html: OK 5 -> OK 4"));
-    try testing.expect(reportHas(&r5, "REFUSED bug-finding gate: CRASH css/q.html without a ruling", ""));
+    try testing.expect(reportHas(&r5, "REFUSED crash of css/q.html without an owner", ""));
     try testing.expect(!reportHas(&r5, "MISSING A/B attribution", ""));
 }
 
@@ -14863,11 +14865,118 @@ test "rerun1: a train A/B's finding that the train's own tree passes in all thre
     const s = try check(ar, g.git(), train_opts, try readEvidence(ar, try withReruns(ar, swap_files, good, good)), held_text, wide);
     try testing.expect(reportHas(&s, "MISSING A/B attribution", "html/z.html"));
 
-    // A crash is never chance.
+    // A crash is never chance (GitHub #853), in the bug-finding run or the production run.
     const crash_files = try withFile(ar, base_files, "train-3333333333/ab/bug-compare.txt", train2_attrib_bug);
     const q = good ++ comptime rerunRecord("css/q.html", "OK", "1", "0", "production");
     const x = try check(ar, g.git(), train_opts, try readEvidence(ar, try withReruns(ar, crash_files, q, q)), held_text, wide);
-    try testing.expect(reportHas(&x, "MISSING A/B attribution", "css/q.html"));
+    try testing.expect(reportHas(&x, "REFUSED crash of css/q.html without an owner", ""));
+    const died = try mem.replaceOwned(u8, ar, train2_attrib_compare, "  LOST  html/z.html: OK 3 -> OK 2\n", "  LOST NEWLY-BLOCKING html/z.html: OK 3 -> CRASH 0\n");
+    const production = try withFile(ar, base_files, "train-3333333333/ab/ab-compare.txt", try mem.replaceOwned(u8, ar, died, "/html/z.html :: q  PASS -> FAIL", "/html/z.html :: q  PASS -> MISSING"));
+    const y = try check(ar, g.git(), train_opts, try readEvidence(ar, try withReruns(ar, production, good, good)), held_text, wide);
+    try testing.expect(reportHas(&y, "REFUSED crash of html/z.html without an owner", "html/z.html: OK 3 -> CRASH 0"));
+}
+
+/// Train 11's comparison of 2026-12-22 as wpt_ab writes it now: the tip crashed on has-sibling.html, which passes alone,
+/// and lost a subtest of another file.
+const mg853_compare =
+    "==== THE A/B 7:36 PM ET: base 1111111111 against tip aaaaaaaaaa\n" ++
+    "  files whose record changed: 2 (2 lost subtests, 1 newly blocking, 1 new crashes); tests and subtests that differ: 4; changed files: 2\n" ++
+    "  LOST NEWLY-BLOCKING css/has-sibling.html: OK 71 -> CRASH 0\n" ++
+    "  LOST  url/a.html: OK 5 -> OK 4\n" ++
+    "    /css/has-sibling.html :: <test>  OK -> MISSING\n" ++
+    "    /css/has-sibling.html :: initial_color  PASS -> MISSING\n" ++
+    "    /css/has-sibling.html :: add .test  PASS -> MISSING\n" ++
+    "    /url/a.html :: x  PASS -> FAIL\n" ++
+    "==== CRASHES in the ab step: 1 of the tip, 1 of the base. A crash is never chance (GitHub #853): each is run again in one process after the files that its runner ran before it\n" ++
+    "  CRASHED tip production ab-tip css/has-sibling.html: again in 3 of 3 re-runs of the tip, in 0 of 3 re-runs of the base; 1 files before it on its runner\n" ++
+    "    before it: css/has-css-nesting-shared.html\n" ++
+    "  CRASHED base production ab-base dom/old.html: again in 0 of 3 re-runs of the tip, in 3 of 3 re-runs of the base; 0 files before it on its runner\n";
+
+test "mg853: a file that crashed the tip needs the open issue that owns it, and no ruling on its losses, its re-runs or its bug-finding entry stands in for that (GitHub #853)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    var fi: FakeIssues = .{ .open = &.{853}, .closed = &.{50} };
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "", .issues = fi.issues() };
+    const policy: CostPolicy = .{ .hot = "src/dom/**\twhy\n" };
+    const held = held_text ++ "- 8:00 PM ET main: [ruling lane1-30] the crash of has-sibling.html is GitHub #853's\n";
+    // The production run's crash is a NEW difference of the bug-finding run, which passed the file.
+    const bug = try newDifferences(ar, &.{"css/has-sibling.html\t*\tCRASH\tOK"}, null, false);
+    const files = [_]EvidenceFile{ .{ .path = "ab/ab-compare.txt", .text = mg853_compare }, .{ .path = "ab/bug-compare.txt", .text = bug } };
+
+    // One line asks for the owner and says what the re-runs did; what the crash took with it is not asked for again.
+    const r1 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &files, rulings_text), held, policy);
+    try testing.expect(reportHas(&r1, "REFUSED crash of css/has-sibling.html without an owner", "ab/ab-compare.txt:10: production build, ab-tip: again in 3 of 3 re-runs of the tip, in 0 of 3 re-runs of the base"));
+    try testing.expect(reportHas(&r1, "REFUSED crash of css/has-sibling.html without an owner", "ask main for <id>\\tcrash\\tcss/has-sibling.html\\t#<issue>"));
+    try testing.expect(reportHas(&r1, "NOTE crashes of the tip: 1 file(s)", "2 subtest(s) have no result for it"));
+    try testing.expect(reportHas(&r1, "NOTE the A/B's base crashed too", "dom/old.html: again in 0 of 3 re-runs of the tip"));
+    try testing.expectEqual(@as(u32, 1), r1.problems);
+    // Rulings on its losses and on its bug-finding entry are not an owner.
+    const losses = "lane1-30\twpt-loss\tcss/has-sibling.html\nlane1-30\tbug-gate\tcss/has-sibling.html\t*\nlane1-30\tbug-gate\tcss/has-sibling.html\n";
+    const r2 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &files, rulings_text ++ losses), held, policy);
+    try testing.expect(reportHas(&r2, "REFUSED crash of css/has-sibling.html without an owner", ""));
+
+    // Main's ruling that names the open issue: accepted, and quoted for the merge message.
+    const r3 = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &files, rulings_text ++ "lane1-30\tcrash\tcss/has-sibling.html\t#853\n"), held, policy);
+    try testing.expect(reportHas(&r3, "OK crash of css/has-sibling.html, owned by the open issue #853 ([ruling lane1-30])", "again in 3 of 3"));
+    try testing.expect(reportQuoted(&r3, "crash of css/has-sibling.html: owned by #853 [ruling lane1-30]"));
+    try testing.expectEqual(@as(u32, 0), r3.problems);
+
+    // A closed issue, one that cannot be read, a ruling that main never wrote, and a line that names no issue.
+    const Case = struct { line: []const u8, prefix: []const u8, needle: []const u8 };
+    for ([_]Case{
+        .{ .line = "lane1-30\tcrash\tcss/has-sibling.html\t#50\n", .prefix = "REFUSED crash of css/has-sibling.html", .needle = "issue #50 is closed" },
+        .{ .line = "lane1-30\tcrash\tcss/has-sibling.html\t#7\n", .prefix = "REFUSED crash of css/has-sibling.html", .needle = "the state of issue #7 cannot be read" },
+        .{ .line = "lane1-31\tcrash\tcss/has-sibling.html\t#853\n", .prefix = "REFUSED ruling lane1-31", .needle = "no `[ruling lane1-31]` line" },
+        .{ .line = "lane1-30\tcrash\tcss/has-sibling.html\n", .prefix = "REFUSED rulings.txt:4: crash wants", .needle = "#<the issue that owns the crash>" },
+    }) |cs| {
+        const r = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, &files, try mem.concat(ar, u8, &.{ rulings_text, cs.line })), held, policy);
+        if (!reportHas(&r, cs.prefix, cs.needle)) {
+            reportPrint(&r);
+            std.debug.print("case: {s}\n", .{cs.needle});
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "mg853: a crash is found wherever the A/B's evidence shows one: an added file, a re-run, the verify, a runner that died after its last file (GitHub #853)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const ar = arena.allocator();
+    var g: FakeGit = .{};
+    try fakeRepo(ar, &g);
+    const opts: Options = .{ .lane = "lane1", .tip = sha_b, .evidence = ".", .held = "" };
+    const policy: CostPolicy = .{ .hot = "src/dom/**\twhy\n" };
+    const compare = "==== THE A/B 3:14 PM ET: base 1111111111 against tip aaaaaaaaaa\n" ++ ab_compare_text["==== THE A/B 3:14 PM ET: base 2894bf80f against tip 178b7dfaa\n".len..];
+    const Case = struct { files: []const EvidenceFile, path: []const u8, needle: []const u8, others: u32 = 0 };
+    for ([_]Case{
+        // The tip alone ran it: no line of THE A/B block names it.
+        .{ .files = &.{.{ .path = "ab/ab-compare.txt", .text = compare ++ "==== ADDED: 1 listed files that the base main-x's worklist does not hold, run by the tip alone (no base to compare)\n  added files: OK 0, ERROR 0, TIMEOUT 0, CRASH 1; blocking 1; passed subtests 0\n  ADDED-CRASH crane/c.html: CRASH 0 passed, 0 failed\n" }}, .path = "crane/c.html", .needle = "ab-tip: CRASH 0 passed" },
+        // It passed in the A/B and crashed in a re-run.
+        .{ .files = &.{.{ .path = "ab/rerun2-tip/journal.jsonl", .text = comptime rerunRecord("url/a.html", "CRASH", "0", "0", "production") }}, .path = "url/a.html", .needle = "rerun2-tip" },
+        // One repetition of ten: the file's entry and the subtest it took with it are the crash's.
+        .{ .files = &.{
+            .{ .path = "ab/ab.log", .text = "A/B START 2:56 PM ET 2026-11-28: 3 files; steps ab bug rerun timers verify; out /x\n-- verify END 3:30 PM ET rc=1 over 2 files: NOT STABLE (its log has the unstable entries)\nA/B END 3:31 PM ET 2026-11-28 -> /x: exit 1 (findings)\n" },
+            .{ .path = "ab/verify/repeat-tally.txt", .text = "verify: UNSTABLE - 2 with a status that differs between the 10 runs:\n  file url/a.html: OK 9, CRASH 1; its subtest counts differ: 5 passed, 0 failed, 0 timed out, 0 not run in 9 runs; 0 passed, 0 failed, 0 timed out, 0 not run in 1 run\n  subtest /url/a.html | y: PASS 9, (not reported) 1\n" },
+        }, .path = "url/a.html", .needle = "OK 9, CRASH 1" },
+        // The bug-finding runner panicked after its last file: the count alone says so, and the gate as a whole fails too.
+        .{ .files = &.{.{ .path = "ab/bug-compare.txt", .text = try mem.replaceOwned(u8, ar, try mem.replaceOwned(u8, ar, try mem.replaceOwned(u8, ar, bug_text, "panics 0", "panics 1"), "gate: PASS", "gate: FAIL"), "build compare: PASS", "build compare: FAIL") }}, .path = "panics", .needle = "no file is blamed", .others = 1 },
+    }) |cs| {
+        var files: []const EvidenceFile = try evidenceFiles(ar, sha_a);
+        for (cs.files) |f| files = try withFile(ar, files, f.path, f.text);
+        files = try withFile(ar, files, "rulings.txt", rulings_text);
+        // rerun1 has to be there for rerun2 to be read.
+        if (mem.eql(u8, cs.needle, "rerun2-tip")) files = try withFile(ar, files, "ab/rerun1-tip/journal.jsonl", comptime rerunRecord("url/a.html", "OK", "5", "0", "production"));
+        const r = try check(ar, g.git(), opts, try readEvidence(ar, files), held_text, policy);
+        const prefix = try std.fmt.allocPrint(ar, "REFUSED crash of {s} without an owner", .{cs.path});
+        if (!reportHas(&r, prefix, cs.needle) or r.problems != 1 + cs.others) {
+            reportPrint(&r);
+            std.debug.print("case: {s}\n", .{cs.needle});
+            return error.TestUnexpectedResult;
+        }
+    }
 }
 
 test "share2: a subtest the production run has no result for is that run's failure, and a file only the bug-finding run fails is chance when that build passes it three times (GitHub #810)" {
@@ -15934,7 +16043,7 @@ test "mg733: a NEW difference of a recorded test bug's subtest needs no ruling, 
         // A subtest the entry does not list; a listed one that did not fail; a crash.
         .{ .new = &.{"/url/uid.html\tthe default\tPASS\tFAIL"}, .refused = "NEW difference /url/uid.html\tthe default without a ruling", .problems = 2 },
         .{ .new = &.{"/url/uid.html\ta sends one\tPASS\tTIMEOUT"}, .refused = "NEW difference /url/uid.html\ta sends one without a ruling", .problems = 2 },
-        .{ .new = &.{}, .crash = "url/uid.html", .refused = "CRASH url/uid.html without a ruling", .problems = 2 },
+        .{ .new = &.{}, .crash = "url/uid.html", .refused = "crash of url/uid.html without an owner", .problems = 2 },
         // Two at once is no id drawn twice: both are refused.
         .{ .new = &.{ "/url/uid.html\ta sends one\tPASS\tFAIL", "/url/uid.html\tb sends two\tPASS\tFAIL" }, .refused = "NEW difference /url/uid.html\tb sends two without a ruling", .problems = 3 },
         // The report fails by more than the known difference.
@@ -15945,7 +16054,7 @@ test "mg733: a NEW difference of a recorded test bug's subtest needs no ruling, 
         const files = [_]EvidenceFile{ .{ .path = "ab/bug-compare.txt", .text = try newDifferences(ar, cs.new, cs.crash, cs.wrong_build) }, .{ .path = "ab/list.txt", .text = "url/a.html\n" } };
         const r = try check(ar, g.git(), opts, try waiverEvidence(ar, &.{}, files[0..1], rulings_text), held_text, .{ .hot = "src/dom/**\twhy\n" });
         const ok = if (cs.ok) |k| reportHas(&r, "OK bug-finding gate: NEW difference", try std.fmt.allocPrint(ar, "{s}: known test bug (disposition 240, #375, https://github.com/web-platform-tests/wpt/issues/1; its corrected copy: crane/uid-unique.html)", .{k})) else true;
-        const refused = if (cs.refused) |k| reportHas(&r, "REFUSED bug-finding gate", k) else true;
+        const refused = if (cs.refused) |k| reportHas(&r, if (cs.crash == null) "REFUSED bug-finding gate" else "REFUSED", k) else true;
         if (!ok or !refused or r.problems != cs.problems) {
             reportPrint(&r);
             std.debug.print("case: {s}{s}\n", .{ cs.ok orelse "", cs.refused orelse "" });
@@ -16149,9 +16258,10 @@ test "mg733: the other A/B's bug-finding gate and WPT verify are judged as the f
         "differences: 0 (0 known, 0 NEW, 0 STALE)\n" ++
         "build compare: PASS\n";
     const r1 = try check(ar, g.git(), two_ab_opts, try twoAbEvidence(ar, two_ab_list, .{ .compare = nothing, .bug = crash }, two_ab_in), two_ab_held, two_ab_policy);
-    try testing.expect(reportHas(&r1, "REFUSED bug-finding gate: CRASH dom/nodes/b.html without a ruling", ""));
-    try testing.expect(reportHas(&r1, "NOTE bug-finding gate: CRASH url/e.html decided by the newer ab/ab.log", ""));
-    try testing.expectEqual(@as(u32, 1), r1.problems);
+    // Neither crash is one the newer A/B decides: it ran the file after other files (GitHub #853).
+    try testing.expect(reportHas(&r1, "REFUSED crash of dom/nodes/b.html without an owner", ""));
+    try testing.expect(reportHas(&r1, "REFUSED crash of url/e.html without an owner", ""));
+    try testing.expectEqual(@as(u32, 2), r1.problems);
 
     // It changed files and ran no verify.
     const no_verify = "A/B START 9:00 AM ET 2026-11-27: 7 files; steps ab bug rerun; out /f\nA/B END 9:56 AM ET 2026-11-27 -> /f: exit 1 (findings)\n";
