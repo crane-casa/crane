@@ -4851,6 +4851,8 @@ pub fn V8Interface(comptime Interface: type) type {
                             if (direct_members.answerListener(Interface, member, info)) return;
                         } else if (comptime direct_members.dispatches(member)) {
                             if (direct_members.answerDispatch(Interface, argumentInterface(Interface, zig_name, 0).?, member, info)) return;
+                        } else if (comptime direct_members.activates(member)) {
+                            if (direct_members.answerActivation(Interface, checked, member, info)) return;
                         } else if (comptime direct_members.isWriter(Interface, member)) {
                             if (direct_members.write(Interface, checked, member, if (has_variadic_param) .any_number else .declared, info)) return;
                         } else return direct_members.answer(Interface, checked, direct_members.ofResult(direct_members.ofArgument(member, FirstArgument), returnsByteString(Interface, zig_name)), info, indirect);
@@ -4890,7 +4892,7 @@ pub fn V8Interface(comptime Interface: type) type {
                     // the call that passes it is not the member's. (A list it writes is its result, a maker of elements is
                     // given the tag its name is, and dispatchEvent its target's State and a bracket beside.)
                     const member = @field(Interface, direct_members.declarationName(operation_name));
-                    const given_more = direct_members.writesTexts(member) or direct_members.answersObjects(member) or direct_members.makesElement(@TypeOf(member)) or direct_members.dispatches(member);
+                    const given_more = direct_members.writesTexts(member) or direct_members.answersObjects(member) or direct_members.makesElement(@TypeOf(member)) or direct_members.dispatches(member) or direct_members.activates(member);
                     if (!given_more and @typeInfo(@TypeOf(@field(Interface, zig_name))).@"fn".param_types.len != @typeInfo(@TypeOf(member)).@"fn".param_types.len)
                         @compileError(interface_name ++ "." ++ operation_name ++ ": a direct member has a parameter for each argument of its operation");
                     break :blk true;
