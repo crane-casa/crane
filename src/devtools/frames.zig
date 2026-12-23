@@ -188,6 +188,13 @@ pub const Frames = struct {
         return loader;
     }
 
+    /// The document that `bc` shows has another loader id from here: a frame
+    /// that stays at its initial about:blank (domains/page.zig `tellStays`).
+    pub fn renewLoader(self: *Frames, bc: *BrowsingContext) void {
+        _ = self.loaderOf(bc);
+        if (self.records.getPtr(bc.id)) |record| record.loader = self.synthetic();
+    }
+
     /// A loader id that no navigation of the Browser's has.
     pub fn synthetic(self: *Frames) u64 {
         defer self.next_synthetic += 1;

@@ -996,7 +996,7 @@ pub fn onNavigation(session: *PageSession, milestone: *const frames.Milestone) v
             // inserted: HTMLFrameOwnerElement::LoadOrRedirectSubframe), in a
             // page that a traversal loaded too. A document asks for no other
             // traversal: its History asks the browser, which starts it.
-            const initial_frame = navigable != session.tab and if (frames.navigable(session, navigable)) |bc| (if (frames.documentOf(bc)) |document| @import("dom").document_lifecycle.isInitialAboutBlank(document) else true) else false;
+            const initial_frame = navigable != session.tab and if (frames.navigable(session, navigable)) |bc| (if (frames.documentOf(bc)) |document| @import("dom").document_lifecycle.lendsItsWindow(document) else true) else false;
             const asked = started.initiator == .document and (initial_frame or started.kind != .traverse);
             if (asked) session.emit(P.frameRequestedNavigation, .{
                 .frameId = frame_id.slice(),
@@ -1148,9 +1148,10 @@ fn tellFrame(session: *PageSession, bc: *frames.BrowsingContext) void {
     const frame_id = session.frameId(bc.id);
     const parent_id = session.frameId(bc.parent.?.id);
     session.emit(P.frameAttached, .{ .frameId = frame_id.slice(), .parentFrameId = parent_id.slice() });
-    // One on its initial about:blank document was never told to navigate.
-    const initial = if (frames.documentOf(bc)) |document| @import("dom").document_lifecycle.isInitialAboutBlank(document) else true;
-    if (!initial) emitShownAgain(session, bc);
+    // One on its way from its initial about:blank document was never told to
+    // navigate; one that stayed there was (`tellStays`).
+    const on_its_way = if (frames.documentOf(bc)) |document| @import("dom").document_lifecycle.lendsItsWindow(document) else true;
+    if (!on_its_way) emitShownAgain(session, bc);
     @import("runtime.zig").tellContextsOf(session, bc.id);
     for (bc.children.items) |child| tellFrame(session, child);
 }
@@ -1295,12 +1296,45 @@ fn runNewDocumentScriptsIn(session: *PageSession, bc: *frames.BrowsingContext, m
     // known before a script runs in it, as Blink's is.
     if (bc.inspector_pending) {
         bc.inspector_pending = false;
+        // (Or its first page, when no script came to the about:blank before.)
+        if (frames.documentOf(bc)) |document| if (@import("dom").document_lifecycle.lendsItsWindow(document)) tellStays(session, bc, document);
         contexts.registerNavigable(session, bc);
     }
     const had = startedThrough(session, bc);
     noteStarted(session, bc, s.next_script - 1);
     for (s.scripts.items) |script| if (script.identifier > (had orelse 0)) runScript(session, bc, main, script);
     if (had == null) if (s.script_on_load) |source| runScript(session, bc, main, .{ .identifier = 0, .source = source, .world_name = null });
+}
+
+/// Frame `bc` stays at its initial about:blank, whose load begins (GitHub
+/// #885). Chrome navigates such a frame to about:blank once more, and commits it
+/// there and then: every session of the tab hears who asked for it, another
+/// loader's "init", frameNavigated and frameStartedLoading, before the
+/// document's context. Its frameStartedNavigating is not sent: the commit asks
+/// nobody.
+fn tellStays(session: *PageSession, bc: *frames.BrowsingContext, document: *runtime.Instance) void {
+    const side = session.side orelse return;
+    if (frames.of(session.browser.?)) |records| records.renewLoader(bc);
+    side.loading.navigables.put(side.allocator, bc.id, {}) catch {};
+    var arena_state = std.heap.ArenaAllocator.init(session.allocator);
+    defer arena_state.deinit();
+    const url = frames.documentUrl(arena_state.allocator(), document) catch return;
+    for (side.sessions.items) |other| {
+        if (other.tab != session.tab) continue;
+        const s = state(other);
+        const frame_id = other.frameId(bc.id);
+        if (s.enabled) other.emit(P.frameRequestedNavigation, .{
+            .frameId = frame_id.slice(),
+            .reason = .initialFrameNavigation,
+            .url = url,
+            .disposition = .currentTab,
+        });
+        if (s.lifecycle_events) emitLifecycle(other, bc, "init");
+        if (!s.enabled) continue;
+        const frame = frames.describe(other, arena_state.allocator(), bc) catch continue;
+        other.emit(P.frameNavigated, .{ .frame = frame, .type = .Navigation });
+        other.emit(P.frameStartedLoading, .{ .frameId = frame_id.slice() });
+    }
 }
 
 /// The last of the session's new-document scripts that ran in `bc`'s Window, by its identifier (0: there was none to run); null when they have not run there.
