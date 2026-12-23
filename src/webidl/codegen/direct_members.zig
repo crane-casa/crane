@@ -1025,7 +1025,17 @@ test "an operation that makes an object is a direct member of its own kind: a [N
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = element, .extAttrs = &made, .arguments = &maybe_name }, 1) != null);
     try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = .{ .type = "Range" }, .extAttrs = &made }, 1));
     try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "Element", .nullable = true }, .extAttrs = &made, .arguments = &name_and_options }, 1) != null);
-    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRect" }, .extAttrs = &made, .arguments = &name_and_options }, 1) != null);
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMQuad" }, .extAttrs = &made }, 1) != null);
+    // A rect, and a list of them, of which CSSOM View's IDL does not say [NewObject].
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRect" }, .extAttrs = &made }, 1));
+    try testing.expect(makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRect" } }, 1) != null);
+    try testing.expectEqual(@as(?[]const u8, null), makerRefusal(.{ .name = "o", .idlType = .{ .type = "DOMRectList" } }, 1));
+    // What is told of an element, which its member is given as a node, with options or without.
+    var target = [_]types.Argument{ .{ .name = "target", .idlType = .{ .type = "Element" } }, options };
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &target }, 1));
+    try testing.expectEqual(@as(?[]const u8, null), operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = target[0..1] }, 1));
+    target[0].idlType.nullable = true;
+    try testing.expect(operationRefusal(.{ .name = "o", .idlType = .{ .type = "undefined" }, .arguments = &target }, 1) != null);
     try check("Box", &.{}, &.{op}, &.{.{ .definer = "Box", .member = "make", .makes = true }}, Typed{ .answer = "" });
 }
 

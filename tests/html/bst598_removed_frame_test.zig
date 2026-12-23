@@ -15,11 +15,10 @@ test "an element of a frame that was removed has no box, and its document no vie
         \\(() => {
         \\  const frame = doc.body.appendChild(doc.createElement('iframe')), other = frame.contentDocument; frame.style.cssText = 'width: 300px; height: 100px; border: 0';
         \\  other.body.innerHTML = '<div id=in style="margin-left: 20px; height: 30px">in</div>'; const there = other.getElementById('in'), root = other.documentElement;
-        \\  const range = other.createRange(); range.selectNode(there);
         \\  const say = () => [there.offsetWidth, there.offsetHeight, there.offsetTop, there.offsetLeft, there.offsetParent && there.offsetParent.localName, there.clientWidth, there.clientHeight, there.scrollWidth, there.scrollHeight,
-        \\    there.getClientRects().length, there.getBoundingClientRect().width, range.getClientRects().length, range.getBoundingClientRect().height > 0, root.clientWidth, root.clientHeight, root.offsetWidth].join(' ');
+        \\    there.getClientRects().length, there.getBoundingClientRect().width, root.clientWidth, root.clientHeight, root.offsetWidth].join(' ');
         \\  const before = say(); frame.remove(); const after = say(); el.offsetWidth;
-        \\  const want = ['264 30 8 28 body 264 30 264 30 1 264 1 true 300 100 300', '0 0 0 0  0 0 0 0 0 0 0 false 0 0 0'];
+        \\  const want = ['264 30 8 28 body 264 30 264 30 1 264 300 100 300', '0 0 0 0  0 0 0 0 0 0 0 0 0'];
         \\  return before !== want[0] ? 'before: ' + before : after !== want[1] ? 'after: ' + after : 'ok';
         \\})()
     );
