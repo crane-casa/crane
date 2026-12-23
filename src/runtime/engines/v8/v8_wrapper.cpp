@@ -5878,6 +5878,9 @@ struct IsolateData {
     /// The slots given out, to those interfaces and to their iterator objects
     /// (iteratorTemplate): `newPreparedSlot`.
     uint16_t prepared_slots_given = 0;
+    /// The arrays of bytes made on V8's own heap (newBytesOnHeap), for tests
+    /// (v8_Debug_ArraysOnHeap; CRANE_FOR_TESTS).
+    uint64_t arrays_on_heap = 0;
     /// The prepared objects made (v8_Debug_PreparedObjects, for tests: one a
     /// realm for each interface it wraps an object of).
     uint64_t prepared_objects_made = 0;
@@ -16176,6 +16179,12 @@ Global<Object>* v8_Context_PreparedObject(Global<Context>* context, uint16_t int
     Global<Object>* handle = trackHandle(new Global<Object>(isolate, kept.As<Object>()));
     handle->SetWeak();
     return handle;
+}
+
+/// The arrays of bytes that `isolate` made on V8's own heap (newBytesOnHeap); 0 in Crane as it ships.
+uint64_t v8_Debug_ArraysOnHeap(Isolate* isolate) {
+    IsolateData* record = isolateData(isolate);
+    return record ? record->arrays_on_heap : 0;
 }
 
 /// The prepared objects `isolate`'s realms have made (preparedObject,

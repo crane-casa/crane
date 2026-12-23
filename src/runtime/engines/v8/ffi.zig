@@ -3252,6 +3252,10 @@ pub extern fn v8_FunctionTemplate_NewWrapper(template: *FunctionTemplate, contex
 /// interface it wraps an object of (tests). 0 for an isolate the adapter did
 /// not make.
 pub extern fn v8_Debug_PreparedObjects(isolate: ?*Isolate) u64;
+/// The Uint8Arrays of a few bytes that the binding made on V8's own heap in
+/// `isolate` (v8_FunctionCallbackInfo_SetReturnUint8Array), in the builds that
+/// test alone.
+pub extern fn v8_Debug_ArraysOnHeap(isolate: ?*Isolate) u64;
 
 pub extern fn v8_FunctionTemplate_Inherit(tpl: *FunctionTemplate, parent: *FunctionTemplate) void;
 pub extern fn v8_FunctionTemplate_SetPrototypeProviderTemplate(self: *FunctionTemplate, provider: *FunctionTemplate) void;
