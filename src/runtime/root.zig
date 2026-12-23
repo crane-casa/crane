@@ -10,6 +10,11 @@
 
 const std = @import("std");
 
+/// The mode this module is compiled in, which is not always its program's: the
+/// bug-finding WPT runner is ReleaseSafe with Crane's modules in Debug, and says
+/// so by this (GitHub #940).
+pub const compiled_mode = @import("builtin").mode;
+
 pub const Instance = @import("instance.zig").Instance;
 
 /// CEReactions - Custom Element Reactions
