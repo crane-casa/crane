@@ -1378,19 +1378,24 @@ fn givesWay(item: *Item, asker: Asker) bool {
     return (apply.kind == .traverse or apply.kind == .reload) and asker.askedSince(apply.asked_at);
 }
 
+/// What a page's own request is asked against: whatever has the navigable on its
+/// way, or what the user has asked for alone.
+pub const Whose = enum { anyones, the_users };
+
 /// Whether `navigable` is on its way, by a traversal to another document or by the
 /// user's own reload, and does not give way to what `asker` asks for: that is
 /// ignored.
-pub fn staysOnItsWay(navigable: *BrowsingContext, asker: Asker) bool {
+pub fn staysOnItsWay(navigable: *BrowsingContext, asker: Asker, whose: Whose) bool {
     const queue = navigable.getTop().traversal_queue orelse return false;
-    if (queue.running) |item| if (holdsAgainst(item, navigable, asker)) return true;
-    for (queue.items.items) |item| if (holdsAgainst(item, navigable, asker)) return true;
+    if (queue.running) |item| if (holdsAgainst(item, navigable, asker, whose)) return true;
+    for (queue.items.items) |item| if (holdsAgainst(item, navigable, asker, whose)) return true;
     return false;
 }
 
-fn holdsAgainst(item: *Item, navigable: *BrowsingContext, asker: Asker) bool {
+fn holdsAgainst(item: *Item, navigable: *BrowsingContext, asker: Asker, whose: Whose) bool {
     if (item.run != &ApplyItem.run or givesWay(item, asker)) return false;
     const apply: *ApplyItem = @fieldParentPtr("item", item);
+    if (whose == .the_users and !apply.browser_ui) return false;
     if (isReloadOf(item, navigable.id)) return apply.browser_ui and !(apply.phase != .start and apply.mustWait(navigable.id));
     return apply.takesElsewhere(navigable);
 }

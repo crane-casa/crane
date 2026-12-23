@@ -1631,15 +1631,15 @@ fn reloadEnded(browsing_context_ptr: *anyopaque, ended_navigation: bool) void {
 
 /// dom.navigables: whether the navigable is on its way, and what `asker` asks for
 /// is ignored.
-fn staysOnItsWayHook(browsing_context_ptr: *anyopaque, asker: Asker) bool {
-    return staysOnItsWay(integrationOfBrowsingContext(@ptrCast(@alignCast(browsing_context_ptr))) orelse return false, asker);
+fn staysOnItsWayHook(browsing_context_ptr: *anyopaque, asker: Asker, whose: dom_module.navigables.Whose) bool {
+    return staysOnItsWay(integrationOfBrowsingContext(@ptrCast(@alignCast(browsing_context_ptr))) orelse return false, asker, whose);
 }
 
 /// Whether what `asker` asks of `integration`'s navigable is ignored (`Asker`
 /// states the deviation): it is on its way by an address that the browser's own
 /// side has given - the user's, or a tool's - by a traversal, or by the user's own
 /// reload, and the user has asked for nothing since.
-fn staysOnItsWay(integration: *IFrameIntegration, asker: Asker) bool {
+fn staysOnItsWay(integration: *IFrameIntegration, asker: Asker, whose: dom_module.navigables.Whose) bool {
     switch (navigationOnItsWay(integration)) {
         .id => |id| {
             const record = navigationById(integration.navigables, id).?;
@@ -1647,7 +1647,7 @@ fn staysOnItsWay(integration: *IFrameIntegration, asker: Asker) bool {
         },
         else => {},
     }
-    return html_core.navigation.apply_history_step.staysOnItsWay(integration.browsing_context orelse return false, asker);
+    return html_core.navigation.apply_history_step.staysOnItsWay(integration.browsing_context orelse return false, asker, whose);
 }
 
 /// End navigation `id`: aborted, superseded, or its navigable gone.
@@ -2290,7 +2290,7 @@ pub fn navigate(integration: *IFrameIntegration, url: []const u8, options: Navig
     const asker: Asker = if (options.user_involvement == .browser_ui) .user else .{ .page = if (source) |snapshot| snapshot.acted_at else null };
     if (options.traversal_entry == 0 and !navigate_steps.isJavascript(url) and (!in_the_document or asker == .user)) {
         html_core.navigation.apply_history_step.giveWay(browsing_context, asker);
-        if (staysOnItsWay(integration, asker)) return;
+        if (staysOnItsWay(integration, asker, .anyones)) return;
     }
 
     // Step 14: a fragment navigation commits now, in the same document.
@@ -7631,7 +7631,7 @@ fn javascriptNavigationInRealm(integration: *IFrameIntegration, record: *Navigat
     // Navigate step 18's deviation, for the text: a traversal that the user has
     // asked for nothing since goes on, and the text makes no document.
     html_core.navigation.apply_history_step.giveWay(integration.browsing_context.?, record.asker);
-    if (staysOnItsWay(integration, record.asker)) return;
+    if (staysOnItsWay(integration, record.asker, .anyones)) return;
     // The text makes the navigable's next document, and was asked for last: the
     // navigation it was asked for beside ends now (navigate step 19's
     // deviation), as in Firefox; Chrome goes on with it, and shows its page
@@ -8006,7 +8006,7 @@ fn stopLoadingDocument(document: *runtime.Instance) void {
 /// that called stop() from a timer kept its user.
 fn stopNavigation(integration: *IFrameIntegration) void {
     const window: ?*runtime.Instance = if (integration.browsing_context) |bc| if (bc.getActiveWindow()) |active| @ptrCast(@alignCast(active)) else null else null;
-    if (staysOnItsWay(integration, .{ .page = if (window) |own| html_module.user_activation.transientActivationTime(own) else null })) return;
+    if (staysOnItsWay(integration, .{ .page = if (window) |own| html_module.user_activation.transientActivationTime(own) else null }, .anyones)) return;
     const stopped: html_core.navigation.apply_history_step.Replaced = if (integration.browsing_context) |bc| html_core.navigation.apply_history_step.replaceReloads(bc, .user) else .{};
     switch (integration.ongoing_navigation) {
         .id => {

@@ -404,10 +404,7 @@ pub fn call_go(instance: *runtime.Instance, delta: webidl.Opt(i32)) anyerror!voi
     // traversals of other navigables keep the queue. Integrator's rulings of
     // 2026-10-27 and 2026-10-28.
     const asker = pageAsks(internal.window);
-    // What a page asks for on its own does not end what the user has on its way:
-    // Chrome asks the same (content/browser/renderer_host/render_frame_host_impl.cc,
-    // GoToEntryAtOffset).
-    if (@import("dom").navigables.staysOnItsWay(@ptrCast(top), asker)) return;
+    if (isHeld(bc, asker)) return;
     if (apply_history_step.pendingCrossDocumentDelta(top, if (bc == top) null else bc.id)) |pending| {
         if (bc == top and !asker.askedSince(pending.asked_at)) return;
         apply_history_step.coalesceDelta(top, pending, delta_val);
@@ -434,6 +431,19 @@ pub fn call_go(instance: *runtime.Instance, delta: webidl.Opt(i32)) anyerror!voi
     });
 }
 
+/// Whether a traversal that `asker` asks for by `bc`'s History is ignored: the tab is
+/// on its way, or the user has the frame on its way, and he has asked for nothing
+/// since (apply_history_step.Asker). Chrome asks it of the main frame alone
+/// (content/browser/renderer_host/render_frame_host_impl.cc, GoToEntryAtOffset, whose
+/// TODO names the frames); there a frame's page ends the address that a tool has
+/// given the frame.
+fn isHeld(bc: *BrowsingContext, asker: apply_history_step.Asker) bool {
+    const navigables = @import("dom").navigables;
+    const top = bc.getTop();
+    if (navigables.staysOnItsWay(@ptrCast(top), asker, .anyones)) return true;
+    return bc != top and navigables.staysOnItsWay(@ptrCast(bc), asker, .the_users);
+}
+
 /// Who asks for something of a navigable by a call of `window`'s page: the page on
 /// its own, or for an act of the user's.
 fn pageAsks(window: ?*runtime.Instance) apply_history_step.Asker {
@@ -458,7 +468,7 @@ fn reloadNavigableWithNavigationApiState(window: *runtime.Instance, bc: *Browsin
     // has nothing to announce. Else the Back ends, and the history reads the page
     // that is shown.
     const asker: apply_history_step.Asker = if (user_involvement == .browser_ui) .user else pageAsks(window);
-    if (@import("dom").navigables.staysOnItsWay(@ptrCast(bc), asker)) return;
+    if (@import("dom").navigables.staysOnItsWay(@ptrCast(bc), asker, .anyones)) return;
     apply_history_step.giveWay(bc, asker);
     const history = ensureEntries(bc) catch return;
     const entry = history.currentEntry(bc.id) orelse return;
@@ -594,7 +604,7 @@ fn traverseWindowToStep(window: *runtime.Instance, step: u32, api: ?@import("dom
     const internal = getInternal(history_instance) orelse return drop(api);
     // As history.go() (`call_go`): the promises stay as they are, for a page that
     // is being left.
-    if (@import("dom").navigables.staysOnItsWay(@ptrCast(bc.getTop()), pageAsks(window))) return drop(api);
+    if (isHeld(bc, pageAsks(window))) return drop(api);
     apply_history_step.traverse(bc.getTop(), internal.allocator, .{ .step = step }, .{
         .initiator = initiatorOf(window, bc),
         .api = api,

@@ -176,7 +176,7 @@ pub const Implementation = struct {
     /// `endNavigationForReload`, `reloadEnded` and `staysOnItsWay`.
     end_navigation_for_reload: ?*const fn (browsing_context: *anyopaque) bool = null,
     reload_ended: ?*const fn (browsing_context: *anyopaque, ended_navigation: bool) void = null,
-    stays_on_its_way: ?*const fn (browsing_context: *anyopaque, asker: Asker) bool = null,
+    stays_on_its_way: ?*const fn (browsing_context: *anyopaque, asker: Asker, whose: Whose) bool = null,
 };
 
 var implementation: Hook(?Implementation) = .init(null);
@@ -210,16 +210,18 @@ pub fn reloadEnded(browsing_context: *anyopaque, ended_navigation: bool) void {
     (impl.reload_ended orelse return)(browsing_context, ended_navigation);
 }
 
-/// Who asks for something of a navigable that is on its way.
+/// Who asks for something of a navigable that is on its way, and who sent it.
 pub const Asker = html_core.navigation.apply_history_step.Asker;
+pub const Whose = html_core.navigation.apply_history_step.Whose;
 
 /// Whether what `asker` asks of `browsing_context`'s navigable is ignored: it is on
 /// its way by an address that the browser's own side has given - the user's, or a
-/// tool's - by a traversal, or by the user's own reload, and the user has asked for
-/// nothing since (`Asker` states the deviation).
-pub fn staysOnItsWay(browsing_context: *anyopaque, asker: Asker) bool {
+/// tool's - by a traversal, a page's too unless `whose` leaves those out, or by the
+/// user's own reload, and the user has asked for nothing since (`Asker` states the
+/// deviation).
+pub fn staysOnItsWay(browsing_context: *anyopaque, asker: Asker, whose: Whose) bool {
     const impl = implementation.get() orelse return false;
-    return (impl.stays_on_its_way orelse return false)(browsing_context, asker);
+    return (impl.stays_on_its_way orelse return false)(browsing_context, asker, whose);
 }
 
 /// The URL navigation `record` (a record `Navigables.navigation` keeps)
