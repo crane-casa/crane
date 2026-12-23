@@ -359,6 +359,7 @@ pub const protocol = struct {
     pub const rsaDecrypt = crypto.rsaDecrypt;
     pub const layoutBox = layout_ops.layoutBox;
     pub const boxSize = layout_ops.boxSize;
+    pub const contentBox = layout_ops.contentBox;
     pub const clientRects = layout_ops.clientRects;
     pub const scrollPosition = layout_ops.scrollPosition;
     pub const setScrollPosition = layout_ops.setScrollPosition;

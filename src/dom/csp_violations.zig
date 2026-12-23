@@ -130,6 +130,13 @@ pub fn shouldBlockInline(
     return blocked;
 }
 
+/// Whether a policy could have a say in the style attribute of an element of
+/// `document` (`shouldBlockInline` of one): none has where there is no policy,
+/// as on most pages.
+pub fn checksStyleAttributes(document: *runtime.Instance) bool {
+    return !inlineCheckScope(document, .style_attribute).list.isEmpty();
+}
+
 /// What §4.2.3 reads of an element's node document `document`: "element's
 /// Document's global object" - to which its violations go - and that
 /// global's CSP list.
@@ -244,7 +251,7 @@ pub fn nonceableScriptNonce(element: *runtime.Instance, nonce: []const u8) []con
 /// parsed tag, which this records.
 pub fn markParsedDuplicateAttribute(element: *runtime.Instance) void {
     const a = rare_data.access(element) orelse return;
-    if (a.holder.block == null) return;
+    if (a.holder.block() == null) return;
     rare_data.setFlag(a.holder, .parsed_duplicate_attribute, true);
 }
 

@@ -272,6 +272,11 @@ pub const FunctionCallbackInfo = opaque {
     /// Get the 'this' object for the function call
     pub extern fn v8_FunctionCallbackInfo_This(self: *const FunctionCallbackInfo) *Object;
 
+    /// Give the receiver of a setter the property `name`, with the value the
+    /// setter was called with: what an assignment to a name nothing on the
+    /// receiver's prototype chain has does (v8_wrapper.cpp).
+    pub extern fn v8_FunctionCallbackInfo_CreateOnReceiver(self: *const FunctionCallbackInfo, name: [*]const u8, length: usize) void;
+
     /// The instance the receiver reaches (v8_Object_Instance's rule: its
     /// platform anchor's, looked through the Location proxy; a
     /// node's; a realm's global's field); null for a receiver that is no
@@ -741,11 +746,12 @@ pub extern fn v8_ObjectTemplate_SetAccessorProperty(
 
 /// CSSOM 6.6.2's CSS property attributes: `count` accessors on `self`, the
 /// i-th named names[i] (lengths[i] bytes), all sharing `getter` and `setter`,
-/// each function's data the Integer i (v8_wrapper.cpp).
+/// each function's data the Integer first + i (v8_wrapper.cpp).
 pub extern fn v8_ObjectTemplate_SetIndexedAccessorProperties(
     self: *ObjectTemplate,
     names: [*]const [*]const u8,
     lengths: [*]const usize,
+    first: usize,
     count: usize,
     getter: FunctionCallback,
     setter: FunctionCallback,

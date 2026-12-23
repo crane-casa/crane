@@ -158,12 +158,12 @@ const direct_worked = [_]Direct{
     // Its style was read while it was there, and is gone with it.
     .{ "el.appendChild(again); const there = getComputedStyle(again).display; again.remove(); if (there === 'inline' && getComputedStyle(again).display === '') k++;", 2 },
     // A style attribute, which may bring a resource as its element comes.
-    .{ "const n = doc.createElement('i'); n.setAttribute('style', i & 1 ? 'margin-left: 3px' : 'background-image: url(data:,)'); el.appendChild(n); if (getComputedStyle(n).marginLeft === (i & 1 ? '3px' : '0px')) k++; el.removeChild(n);", 2 },
+    .{ "const n = doc.createElement('i'); n.setAttribute('style', i & 1 ? 'margin-left: 3px' : 'background-image: url(data:,)'); el.appendChild(n); if (getComputedStyle(n).marginLeft === (i & 1 ? '3px' : '0px')) k++; el.removeChild(n);", 3 },
     // The same of an element under the one that comes and goes.
     .{ "const n = doc.createElement('p'); n.innerHTML = i & 1 ? '<i style=\"margin-left: 3px\"></i>' : '<i style=\"background-image: url(data:,)\"></i>'; el.appendChild(n); if (getComputedStyle(n.firstChild).marginLeft === (i & 1 ? '3px' : '0px')) k++; n.remove(); if (getComputedStyle(n.firstChild).marginLeft !== '') k--;", 2 },
     .{ "const n = doc.createElement('p'); n.innerHTML = '<i style=\"transition: margin-left 100s; margin-left: 0px\"></i>'; el.appendChild(n); const e = n.firstChild; getComputedStyle(e).marginLeft; e.style.marginLeft = '9px'; getComputedStyle(e).marginLeft; const ran = e.getAnimations().length; n.remove(); if (ran === 1 && e.getAnimations().length === 0) k++;", 2 },
     // A transition that runs is canceled when its element goes.
-    .{ "const n = doc.createElement('i'); n.setAttribute('style', 'transition: margin-left 100s; margin-left: 0px'); el.appendChild(n); getComputedStyle(n).marginLeft; n.style.marginLeft = '9px'; getComputedStyle(n).marginLeft; const ran = n.getAnimations().length; n.remove(); if (ran === 1 && n.getAnimations().length === 0) k++;", 2 },
+    .{ "const n = doc.createElement('i'); n.setAttribute('style', 'transition: margin-left 100s; margin-left: 0px'); el.appendChild(n); getComputedStyle(n).marginLeft; n.style.marginLeft = '9px'; getComputedStyle(n).marginLeft; const ran = n.getAnimations().length; n.remove(); if (ran === 1 && n.getAnimations().length === 0) k++;", 3 },
 };
 
 /// "String replace all" with a text that is not empty, in a parent with no child or one Text.
@@ -343,8 +343,8 @@ const generic_changes = [_]Generic{
     .{
         .what = "a candidate for the focus",
         .change = "const n = doc.createElement('i'); n.setAttribute('autofocus', ''); n.setAttribute('style', 'top: 0'); el.appendChild(n); if (n.isConnected) k++; n.remove();",
-        // The first attribute is written directly, and the element goes so.
-        .direct = 2,
+        // The attributes are written directly, and the element goes so.
+        .direct = 3,
     },
     .{
         .what = "an input, whose form owner is its ancestor's",

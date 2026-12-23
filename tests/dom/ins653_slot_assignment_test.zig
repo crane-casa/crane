@@ -180,7 +180,7 @@ test "a child that a named slot has costs no memory and keeps nothing for it" {
     const before = counting.allocations;
     for (children) |c| try append(f.host, c);
     try std.testing.expectEqual(before, counting.allocations);
-    for (children) |c| try std.testing.expect(nodeOf(c).rare.block == null);
+    for (children) |c| try std.testing.expect(nodeOf(c).rare.block() == null);
     try std.testing.expectEqual(@as(?*runtime.Instance, named), algorithms.assignedSlotOf(children[1]));
     try std.testing.expectEqual(@as(?*runtime.Instance, default), algorithms.assignedSlotOf(children[2]));
 }

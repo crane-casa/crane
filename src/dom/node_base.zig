@@ -979,7 +979,7 @@ pub const NodeBase = extern struct {
     /// went with Element's part of the teardown, before this). Nothing may
     /// be registered on the node any more.
     pub fn deinitRareData(self: *NodeBase) void {
-        if (self.rare.block == null) return;
+        if (self.rare.isEmpty()) return;
         rare_data.destroy(self.rareContext(), &self.rare);
     }
 
@@ -1196,13 +1196,13 @@ pub const NodeBase = extern struct {
     pub fn linkChildBefore(self: *NodeBase, child: *NodeBase, before: ?*NodeBase) void {
         // A parent with a rare block may keep its child count and cursor. Apart, and called last: what
         // moves them, in line, had every link and unlink save six registers on x86-64.
-        if (self.rare.block != null) return self.linkCounted(child, before);
+        if (self.rare.block() != null) return self.linkCounted(child, before);
         self.linkIn(child, before);
     }
 
     /// `linkChildBefore(child, null)` in line, for a list's nodes, linked one after another.
     pub inline fn linkLast(self: *NodeBase, child: *NodeBase) void {
-        if (self.rare.block != null) return self.linkCounted(child, null);
+        if (self.rare.block() != null) return self.linkCounted(child, null);
         self.linkIn(child, null);
     }
 
@@ -1250,7 +1250,7 @@ pub const NodeBase = extern struct {
     /// Unlink `child` - one of this node's children - from its siblings. The
     /// links only: the parent pointer is the caller's. Constant time.
     pub fn unlinkChild(self: *NodeBase, child: *NodeBase) void {
-        if (self.rare.block != null) return self.unlinkCounted(child);
+        if (self.rare.block() != null) return self.unlinkCounted(child);
         self.unlinkOut(child, .stands);
     }
 
@@ -1259,7 +1259,7 @@ pub const NodeBase = extern struct {
     pub inline fn unlinkDead(self: *NodeBase, child: *NodeBase) ?*NodeBase {
         invariant.assert(child.next_sibling == null, @src());
         const previous = child.previousSibling();
-        if (self.rare.block != null) self.unlinkCounted(child) else self.unlinkOut(child, .last_and_freed);
+        if (self.rare.block() != null) self.unlinkCounted(child) else self.unlinkOut(child, .last_and_freed);
         return previous;
     }
 

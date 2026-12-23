@@ -101,14 +101,14 @@ test "one registered observer costs a 16-byte block, and its entry stays where i
     const first = try node.appendRegisteredObserver(observers.registration(0));
     // One field: the header and one slot, which points at the list's head.
     try testing.expectEqual(@as(usize, 16), node.rare.blockBytes());
-    const block = node.rare.block;
+    const block = node.rare.block();
 
     // A second node-level field and an element-level one: the block grows
     // and moves; the entry, the list's head and the name do not.
     try node.setStaticNodeName("EMBED");
     var words: [1]u64 align(16) = .{0};
     try rare_data.put(node.rareContext(), &node.rare, .class_list, @ptrCast(&words[0]));
-    try testing.expect(node.rare.block != block);
+    try testing.expect(node.rare.block() != block);
     try testing.expectEqual(@as(usize, 32), node.rare.blockBytes());
 
     const second = try node.appendRegisteredObserver(observers.registration(1));
@@ -144,9 +144,9 @@ test "an element's teardown part lets its fields go and leaves the node's: the b
     // What Element's `end` runs once its fields' owners let go of them.
     // Each of its fields reads as never set; their bits stay (a cleared
     // field keeps its bit), so the block neither moves nor shrinks.
-    const block = node.rare.block;
+    const block = node.rare.block();
     rare_data.releaseElementFields(ctx, &node.rare);
-    try testing.expect(node.rare.block == block);
+    try testing.expect(node.rare.block() == block);
     try testing.expect(rare_data.getBytes(node.rare, .nonce) == null);
     try testing.expect(rare_data.get(node.rare, .slottable) == null);
     // The node-level field is untouched, in the same block.
@@ -208,7 +208,7 @@ test "an element's fields and its node's fields are one block, freed once at bot
         try interfaces.Element.call_setAttribute(embed, str("title"), .{ .domstring = str("t") });
         _ = (try interfaces.Element.call_getAttributeNode(embed, str("title"))).?;
         // One block: what Element's accessors read is the NodeBase's word.
-        try testing.expect(rare_data.of(embed).block == base.rare.block);
+        try testing.expect(rare_data.of(embed).block() == base.rare.block());
         try testing.expectEqualStrings("EMBED", base.nodeName());
     }
     // `in_tree` goes by its document's teardown, through its own deinit;
