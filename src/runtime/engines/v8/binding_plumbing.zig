@@ -1403,6 +1403,11 @@ pub fn releaseFailedFreshResult(instance: *runtime.Instance) void {
     runtime.gc.releaseFreshResult(instance);
 }
 
+fn setNullResult(info: *const v8.FunctionCallbackInfo) void {
+    protocol_agents.countReadPath(v8.v8_layout.isolateOf(info), "null_results");
+    conv.setReturnNull(info);
+}
+
 pub fn finishGetter(
     comptime PayloadType: type,
     comptime byte_string: bool,
@@ -1452,6 +1457,10 @@ pub fn finishGetter(
             return;
         }
     }
+
+    // No object, no list, no function: null, whatever the type is of, with no handle made of it and released again (a third of a read of
+    // `el.onclick` and of `el.assignedSlot`). A null is nobody's child, so a [SameObject] one has no edge.
+    if (comptime @typeInfo(PayloadType) == .optional) if (result == null) return setNullResult(info);
 
     // The isolate only here: a number, boolean or direct result above sets
     // its return value through `info` (one FFI call fewer per read).
@@ -2452,6 +2461,12 @@ pub fn finishOperation(
         setDirectResult(info, PayloadType, zig_result);
         return null;
     }
+    // The same of a null of any other type.
+    if (comptime is_optional) if (zig_result == null) {
+        result_owned.* = false;
+        setNullResult(info);
+        return null;
+    };
 
     // Convert return value to V8
     // CROSS-REALM SUPPORT: the method's realm (the frame's function context)
