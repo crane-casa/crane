@@ -589,6 +589,7 @@ pub fn installHooks() void {
     dom_module.event_handlers.install(.{
         .get = getHandlerValue,
         .set = setHandlerValue,
+        .set_directly = setHandlerDirectly,
         .set_raw = setRawEventHandler,
         .deactivate_content_attribute = deactivateContentAttributeHandler,
         .erase = eraseAllEventListenersAndHandlers,
@@ -1457,14 +1458,13 @@ fn handlerListenerWorld(listener: Listener) u32 {
 ///
 /// "Activate an event handler":
 /// https://html.spec.whatwg.org/multipage/webappapis.html#activate-an-event-handler
-fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type: []const u8, value: NewHandlerValue, world: HandlerWorld) !void {
+fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, key: EventTypeKey, value: NewHandlerValue, world: HandlerWorld) !void {
     const allocator = runtime.allocatorOf(target);
     // Activate step 3: "If eventHandler's listener is not null, then
     // return": the listener stays where it is - only the value changes,
     // which is how a handler set again keeps its place among the listeners
     // (Gecko's SetEventHandlerInternal, WebKit's setAttributeEventListener
     // and Servo's set_inline_event_listener replace it in place).
-    const key = EventTypeKey.of(event_type);
     if (listeners.indexOfHandlerIn(key, world)) |index| {
         var updated = listeners.at(index);
         value.keepIn(&updated, tracesValues(listeners, target));
@@ -1501,8 +1501,8 @@ fn storeEventHandler(target: *runtime.Instance, listeners: Listeners, event_type
 /// for `event_type`, steps 3-6: its value becomes null and its listener is
 /// removed, so a later non-null value activates a NEW listener, at the end.
 /// https://html.spec.whatwg.org/multipage/webappapis.html#deactivate-an-event-handler
-fn deactivateEventHandler(target: *runtime.Instance, listeners: Listeners, event_type: []const u8, world: HandlerWorld) void {
-    const index = listeners.indexOfHandlerIn(EventTypeKey.of(event_type), world) orelse return;
+fn deactivateEventHandler(target: *runtime.Instance, listeners: Listeners, key: EventTypeKey, world: HandlerWorld) void {
+    const index = listeners.indexOfHandlerIn(key, world) orelse return;
     // Step 3: "Set eventHandler's value to null." Steps 4-6: "Let listener
     // be eventHandler's listener. If listener is not null, then remove an
     // event listener with eventTarget and listener. Set eventHandler's
@@ -1558,13 +1558,13 @@ pub fn setEventHandler(comptime Handler: type, target: *runtime.Instance, event_
     // Step 3: "If the given value is null, then deactivate an event handler
     // given eventTarget and name."
     const handler = value orelse {
-        deactivateEventHandler(target, listeners, event_type, world);
+        deactivateEventHandler(target, listeners, .of(event_type), world);
         return;
     };
     // Step 4: set eventHandler's value to the given value, then activate it.
     // The binding's value is borrowed for the setter: the list keeps a hold
     // of its own, and the getter hands out that hold (lane leaks7).
-    try storeEventHandler(target, listeners, event_type, .{ .given = handler }, world);
+    try storeEventHandler(target, listeners, .of(event_type), .{ .given = handler }, world);
 }
 
 /// The getter's value: the list's own hold, BORROWED.
@@ -1586,7 +1586,7 @@ fn setRawEventHandler(target: *runtime.Instance, event_type: []const u8, source:
     const new_value: NewHandlerValue = .{ .raw = try RawHandler.create(runtime.allocatorOf(target), source) };
     errdefer new_value.release(runtime.allocatorOf(target));
     // A content attribute's handler is the main world's (`mainHandlerWorld`).
-    try storeEventHandler(target, listeners, event_type, new_value, mainHandlerWorld(target));
+    try storeEventHandler(target, listeners, .of(event_type), new_value, mainHandlerWorld(target));
 }
 
 /// dom.event_handlers.deactivateForContentAttribute: the content attribute
@@ -1594,7 +1594,7 @@ fn setRawEventHandler(target: *runtime.Instance, event_type: []const u8, source:
 /// (`mainHandlerWorld`), whatever world's script removed it.
 fn deactivateContentAttributeHandler(target: *runtime.Instance, event_type: []const u8) void {
     const listeners = listenersOf(target) orelse return;
-    deactivateEventHandler(target, listeners, event_type, mainHandlerWorld(target));
+    deactivateEventHandler(target, listeners, .of(event_type), mainHandlerWorld(target));
 }
 
 /// "Getting the current value of the event handler" (HTML 8.1.8.1) given
@@ -1653,7 +1653,7 @@ fn currentHandler(target: *runtime.Instance, event_type: []const u8, world: Hand
                         callback.release();
                         return null;
                     };
-                    storeEventHandler(target, current, event_type, .{ .compiled = callback }, world) catch {
+                    storeEventHandler(target, current, key, .{ .compiled = callback }, world) catch {
                         callback.release();
                         return null;
                     };
@@ -1667,6 +1667,16 @@ fn currentHandler(target: *runtime.Instance, event_type: []const u8, world: Hand
 
 fn setHandlerValue(target: *runtime.Instance, event_type: []const u8, value: dom_module.event_handlers.HandlerValue) anyerror!void {
     try setEventHandler(dom_module.event_handlers.HandlerValue, target, event_type, value);
+}
+
+/// `setHandlerValue` for a direct member (dom.event_handlers.DirectSetter), whose limits are direct_addEventListener's: not of a target
+/// whose list an owner watches, nor where an isolated world has handlers of its own.
+fn setHandlerDirectly(target: *runtime.Instance, key: EventTypeKey, value: dom_module.event_handlers.HandlerValue) error{AskGeneric}!void {
+    if (worldsActive(target)) return error.AskGeneric;
+    const listeners = if (value == null) (listenersOf(target) orelse return) else (ensureListeners(target) catch return error.AskGeneric);
+    if (listeners.watched()) return error.AskGeneric;
+    const handler = value orelse return deactivateEventHandler(target, listeners, key, null);
+    storeEventHandler(target, listeners, key, .{ .given = handler }, null) catch return error.AskGeneric;
 }
 
 /// An event handler's compiled value, BORROWED from its listener: the

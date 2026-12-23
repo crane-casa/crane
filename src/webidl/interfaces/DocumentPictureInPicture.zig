@@ -208,6 +208,10 @@ pub const DocumentPictureInPicture = struct {
         return try DocumentPictureInPictureImpl.call_requestWindow(instance, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onenter = event_handlers.directSetter("onenter", @hasDecl(DocumentPictureInPictureImpl, "set_onenter"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onenter"};
 

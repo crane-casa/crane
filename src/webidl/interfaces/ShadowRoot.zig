@@ -568,6 +568,10 @@ pub const ShadowRoot = struct {
     pub const direct_host = ShadowRootImpl.direct_host;
     pub const direct_activeElement = mixins.DocumentOrShadowRoot.direct_activeElement;
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onslotchange = event_handlers.directSetter("onslotchange", @hasDecl(ShadowRootImpl, "set_onslotchange"));
+
     /// WebIDL [LegacyNullToEmptyString]: the values null converts to "" for
     /// (bit i = argument i; an attribute setter's value is bit 0).
     pub const legacy_null_to_empty = .{

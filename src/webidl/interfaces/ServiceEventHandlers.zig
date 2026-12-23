@@ -104,6 +104,12 @@ pub const ServiceEventHandlers = struct {
         try event_handlers.setValue(EventHandler, instance, "onserviceremoved", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onserviceadded = event_handlers.directSetter("onserviceadded", @hasDecl(ServiceEventHandlersImpl, "set_onserviceadded"));
+    pub const direct_set_onservicechanged = event_handlers.directSetter("onservicechanged", @hasDecl(ServiceEventHandlersImpl, "set_onservicechanged"));
+    pub const direct_set_onserviceremoved = event_handlers.directSetter("onserviceremoved", @hasDecl(ServiceEventHandlersImpl, "set_onserviceremoved"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onserviceadded", "set_onservicechanged", "set_onserviceremoved" };
 

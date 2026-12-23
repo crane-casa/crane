@@ -292,6 +292,10 @@ pub const TextTrack = struct {
         return try TextTrackImpl.call_removeCue(instance, cue);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_oncuechange = event_handlers.directSetter("oncuechange", @hasDecl(TextTrackImpl, "set_oncuechange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_oncuechange"};
 

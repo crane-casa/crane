@@ -193,6 +193,10 @@ pub const XRLightProbe = struct {
         try event_handlers.setValue(EventHandler, instance, "onreflectionchange", value);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onreflectionchange = event_handlers.directSetter("onreflectionchange", @hasDecl(XRLightProbeImpl, "set_onreflectionchange"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onreflectionchange"};
 

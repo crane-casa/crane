@@ -289,6 +289,15 @@ pub const BluetoothDevice = struct {
         return try BluetoothDeviceImpl.call_watchAdvertisements(instance, options);
     }
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onadvertisementreceived = mixins.BluetoothDeviceEventHandlers.direct_set_onadvertisementreceived;
+    pub const direct_set_ongattserverdisconnected = mixins.BluetoothDeviceEventHandlers.direct_set_ongattserverdisconnected;
+    pub const direct_set_oncharacteristicvaluechanged = mixins.CharacteristicEventHandlers.direct_set_oncharacteristicvaluechanged;
+    pub const direct_set_onserviceadded = mixins.ServiceEventHandlers.direct_set_onserviceadded;
+    pub const direct_set_onservicechanged = mixins.ServiceEventHandlers.direct_set_onservicechanged;
+    pub const direct_set_onserviceremoved = mixins.ServiceEventHandlers.direct_set_onserviceremoved;
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{ "set_onadvertisementreceived", "set_ongattserverdisconnected", "set_oncharacteristicvaluechanged", "set_onserviceadded", "set_onservicechanged", "set_onserviceremoved" };
 

@@ -252,6 +252,10 @@ pub const AbortSignal = struct {
     pub const direct_aborted = AbortSignalImpl.direct_aborted;
     pub const direct_throwIfAborted = AbortSignalImpl.direct_throwIfAborted;
 
+    /// The event handler setters as direct members (codegen writer.zig
+    /// writeHandlerSetters).
+    pub const direct_set_onabort = event_handlers.directSetter("onabort", @hasDecl(AbortSignalImpl, "set_onabort"));
+
     /// Nullable callback attributes with [LegacyTreatNonObjectAsNull].
     pub const legacy_treat_non_object_as_null = .{"set_onabort"};
 
