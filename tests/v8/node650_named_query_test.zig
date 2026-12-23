@@ -89,7 +89,7 @@ test "the names of an object are answered in one list, with no handle for each" 
     inline for (.{ "Object.keys(data)", "Object.keys({ ...data })", "Object.getOwnPropertyNames(data)" }) |names| {
         try page_mod.ok(page.realm, names ++ ".length === 3 ? 'ok' : 'no'");
         const before = try counterOf(&page, "globals_created");
-        try page_mod.ok(page.realm, "let there = 0; for (let i = 0; i < 100; i++) there += " ++ names ++ ".length; there === 300 ? 'ok' : 'no'");
+        try page_mod.ok(page.realm, "(() => { let there = 0; for (let i = 0; i < 100; i++) there += " ++ names ++ ".length; return there === 300 ? 'ok' : 'no'; })()");
         const made = try counterOf(&page, "globals_created") - before;
         errdefer std.debug.print("{s}: {d} handles for a hundred\n", .{ names, made });
         try testing.expect(made < 100);
