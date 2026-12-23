@@ -102,6 +102,9 @@ pub const Cell = struct {
     /// written before the floor was recorded.
     warmup_min_runs: ?u32 = null,
     warmup_min_ms: ?f64 = null,
+    /// Each of its runs was a task of its own, with the page's event loop
+    /// emptied before both marks (journal `own_tasks`).
+    own_tasks: bool = false,
     /// Median over runs of the footprint at the end (bytes).
     footprint: ?u64 = null,
     /// ... once the workload was over and the page idle (steady), when read.
@@ -529,6 +532,7 @@ fn summarise(arena: Allocator, c: *Cell, runs: []const journal.Record) !void {
             c.warmup_min_runs = wu.min_runs;
             c.warmup_min_ms = wu.min_ms;
         }
+        if (r.own_tasks orelse false) c.own_tasks = true;
         if (r.memory) |m| {
             try foot.append(arena, m.footprint_end);
             if (m.footprint_settled) |v| try settled.append(arena, v);
@@ -1906,6 +1910,7 @@ fn writeProgress(w: W, arena: Allocator, m: *const Model) !void {
     try w.writeAll("</div>\n");
     try writeTargetNotes(w, try targetChanges(arena, m));
     try writeWarmupNotes(w, try warmupChanges(arena, m));
+    try writeOwnTasksNote(w, ownTasksFrom(m));
     try writeProgramNotes(w, changes, "", &instrument_steps);
     try w.writeAll("<ul class=\"round-notes\">\n");
     for (pts, 0..) |p, i| {
@@ -2001,6 +2006,27 @@ fn writeWarmupNotes(w: W, changes: []const WarmupChange) !void {
         if (c.before_ms > 0) try w.print(" ({d:.0} ms before)", .{c.before_ms});
         try w.print(" as well as its {d} runs before it is timed: after the idle time before a workload the CPU&rsquo;s clock is still rising, and a workload whose runs are short was timed on the rise (GitHub #76). From round {d} on, time, instructions and the round&rsquo;s memory figures read differently - a change of method, not of Crane: a row whose runs are short reads faster; a row that leaves garbage retires more instructions between its marks, as V8&rsquo;s background collector now runs during the samples and the count is the whole process&rsquo;s, while the main thread&rsquo;s time is not; and the memory figures follow what the longer warm-up left. Every engine in a round runs the same harness, so its engines still compare with one another; a lane&rsquo;s cost pair reads memory on a pass that keeps the runs alone, so its memory verdicts are unchanged.</p>\n", .{ c.min_runs, c.round });
     }
+}
+
+/// The round from which the timed workloads' runs are tasks of their own, with
+/// the page's event loop emptied before both marks (journal `own_tasks`): a
+/// change of method, marked where it lands. Null where no round has it, or no
+/// earlier one of Crane's to change from.
+pub fn ownTasksFrom(m: *const Model) ?u32 {
+    var before = false;
+    for (m.rounds) |r| {
+        if (!hasEngine(m, r, .crane)) continue;
+        for (m.cells) |c| if (c.round == r and c.engine == .crane and c.own_tasks) return if (before) r else null;
+        before = true;
+    }
+    return null;
+}
+
+/// The footnote for that change (`ownTasksFrom`), in one sentence for each
+/// figure that reads differently.
+fn writeOwnTasksNote(w: W, from: ?u32) !void {
+    const round = from orelse return;
+    try w.print("<p class=\"chart-note\">From round {d} each run of a timed workload is a task of its own, and the page empties its event loop before the counters are read at either end (GitHub #762). Before, part of the freeing of what the warm-up dropped was counted with the samples, and part of the samples&rsquo; own was not: over ten samples a row&rsquo;s instructions were between 0.99 and 1.25 of what its samples cost, and are now between 0.99 and 1.02. That is a change of method, not of Crane: measured on one build, 62 of 308 rows read more than 3 % more or fewer instructions than before, from 0.72&times; to 1.89&times;, and time differs too, as more of the collector&rsquo;s and the compiler&rsquo;s work falls between the samples. Every engine in a round runs the same harness.</p>\n", .{round});
 }
 
 /// A round from which Crane (`crane`) is timed as another program: its rows'
@@ -2609,6 +2635,7 @@ fn writeRound(w: W, arena: Allocator, m: *const Model) !void {
     try w.writeAll("</p>\n");
     // The round where the warm-up's floor changed says so here too.
     for (try warmupChanges(arena, m)) |c| if (c.round == round) try writeWarmupNotes(w, &.{c});
+    if (ownTasksFrom(m) == round) try writeOwnTasksNote(w, round);
     for ([_]Measure{ .time, .steady, .peak }) |measure| {
         const is_time = measure == .time;
         try w.print("<h3>{s}</h3>\n<div class=\"table-wrap\"><table class=\"listing\"><thead><tr><th scope=\"col\">Workload</th><th scope=\"col\" class=\"n\">Crane</th>", .{switch (measure) {
@@ -3672,6 +3699,32 @@ test "the warm-up floor: the round where it changes is marked, in a sentence, an
     out.clearRetainingCapacity();
     try writeWarmupNotes(&out.writer, &.{});
     try testing.expectEqual(@as(usize, 0), out.written().len);
+}
+
+test "runs as tasks of their own: the round where the method changes is marked, once" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const r0 = try timed(a, 0, .crane, "abc", "dom.clone-node", 0, 10, 100);
+    var r1 = try timed(a, 1, .crane, "def", "dom.clone-node", 0, 8, 100);
+    r1.own_tasks = true;
+    var r2 = try timed(a, 2, .crane, "ghi", "dom.clone-node", 0, 8, 100);
+    r2.own_tasks = true;
+    // A browser's rows alone change nothing, and neither does a history that begins with the method.
+    var chrome0 = try timed(a, 0, .chrome, "157", "dom.clone-node", 0, 4, 400);
+    chrome0.own_tasks = true;
+    const m = try build(a, &.{ r0, chrome0, r1, r2 });
+    try testing.expectEqual(@as(?u32, 1), ownTasksFrom(&m));
+    const old = try build(a, &.{ r0, chrome0 });
+    try testing.expectEqual(@as(?u32, null), ownTasksFrom(&old));
+    const new = try build(a, &.{ r1, r2 });
+    try testing.expectEqual(@as(?u32, null), ownTasksFrom(&new));
+    var out: Io.Writer.Allocating = .init(testing.allocator);
+    defer out.deinit();
+    try writeOwnTasksNote(&out.writer, null);
+    try testing.expectEqual(@as(usize, 0), out.written().len);
+    try writeOwnTasksNote(&out.writer, 1);
+    try testing.expect(std.mem.startsWith(u8, out.written(), "<p class=\"chart-note\">From round 1 each run of a timed workload is a task of its own,"));
 }
 
 test "the change of program: the round whose Crane rows were timed as another binary is marked, in a sentence with the step measured at one commit (GitHub #549)" {
