@@ -481,6 +481,7 @@ test "an agent that ends with bodies arriving, then its Browser's network, leave
     // 0 - bodies arriving, the agent having taken some;
     // 1 - bodies arriving, the agent having taken none (all published);
     // 2 - the thread stopped at the bound, the agent taking nothing.
+    // counted wait: a round for each place the transfers can be at.
     for (0..3) |point| {
         var context = network.NetworkContext.init(testing.allocator);
         var scheduler = NetworkScheduler.init(testing.allocator);

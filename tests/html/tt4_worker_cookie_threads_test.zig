@@ -79,9 +79,9 @@ const Shared = struct {
 
     fn meet(self: *Shared, round: u32) !void {
         _ = self.arrived.fetchAdd(1, .acq_rel);
-        var spins: usize = 0;
-        while (self.arrived.load(.acquire) < round * 2) : (spins += 1) {
-            if (self.failed.load(.acquire) or spins > 20_000_000) return error.OtherBrowserDidNotArrive;
+        const waiting: give_up.Deadline = .default();
+        while (self.arrived.load(.acquire) < round * 2) {
+            if (self.failed.load(.acquire) or !waiting.on("the other Browser")) return error.OtherBrowserDidNotArrive;
             std.Thread.yield() catch {};
         }
     }
@@ -112,6 +112,7 @@ const Shared = struct {
         try browser.navigateWithOptions(url, .window, .{ .skip_load = true });
         const page = browser.current_context orelse return error.NoPage;
         try page.loadHTML("<!doctype html><body>", .{ .base_url = url });
+        // counted wait: a round is a pair of workers.
         for (1..7) |round| {
             try self.meet(@intCast(round));
             const source = try std.fmt.allocPrint(allocator,

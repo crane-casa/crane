@@ -61,9 +61,9 @@ const Side = struct {
         try run(browser, try std.fmt.bufPrint(&script, "globalThis.echoes=[]; globalThis.socket=new WebSocket('{s}'); socket.onmessage=e=>echoes.push(e.data);", .{try server.url(&url)}));
         try waitFor(browser, "socket.readyState===WebSocket.OPEN");
         _ = self.shared.opened.fetchAdd(1, .acq_rel);
-        var turns: usize = 0;
-        while (self.shared.opened.load(.acquire) != 2) : (turns += 1) {
-            if (self.shared.failed.load(.acquire) or turns == 1000) return error.OtherBrowserFailed;
+        const opening: give_up.Deadline = .default();
+        while (self.shared.opened.load(.acquire) != 2) {
+            if (self.shared.failed.load(.acquire) or !opening.on("both sockets to open")) return error.OtherBrowserFailed;
             _ = try browser.runEventLoopBlocking(10);
         }
         // Both sockets are OPEN. A's teardown must not cancel B's timer/transport.
@@ -72,9 +72,9 @@ const Side = struct {
             ended = true;
             self.shared.first_ended.store(true, .release);
         } else {
-            turns = 0;
-            while (!self.shared.first_ended.load(.acquire)) : (turns += 1) {
-                if (self.shared.failed.load(.acquire) or turns == 1000) return error.OtherBrowserFailed;
+            const ending: give_up.Deadline = .default();
+            while (!self.shared.first_ended.load(.acquire)) {
+                if (self.shared.failed.load(.acquire) or !ending.on("the other Browser's end")) return error.OtherBrowserFailed;
                 _ = try browser.runEventLoopBlocking(10);
             }
             try run(browser, "socket.send('after-other-browser-ended')");

@@ -231,6 +231,7 @@ fn formOutlivedByItsPlannedNavigation() !void {
     // The frame's realm detaches at a task of its own; then nothing holds it,
     // the collector takes it and its end frees its document and form.
     var turns: usize = 0;
+    // counted wait: a round is a collection.
     while (turns < 20) : (turns += 1) {
         try settle(browser);
         try run(browser, "TestUtils.gc(); TestUtils.gc();");

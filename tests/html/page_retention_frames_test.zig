@@ -202,6 +202,7 @@ fn collectUntilSettled(browser: *browser_mod.Browser, goal: ?usize) !usize {
     const page = browser.current_context orelse return error.NoPage;
     var last: ?usize = null;
     var now: usize = 0;
+    // counted wait: a round is a collection.
     for (0..20) |_| {
         try page.runScript("globalThis.pending = 1; TestUtils.gc(); TestUtils.gc(); setTimeout(() => { TestUtils.gc(); pending = 0; }, 0);");
         try settle(browser);

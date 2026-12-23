@@ -88,6 +88,7 @@ fn sweep(rounds: usize) !void {
         // then the notify microtask the script's end runs (a checkpoint
         // after it runs whatever is left).
         var round: usize = 0;
+        // counted wait: a round for each allocation that fails.
         while (round < rounds) : (round += 1) {
             failing.has_induced_failure = false;
             failing.fail_index = failing.alloc_index + round;

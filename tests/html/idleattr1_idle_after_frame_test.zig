@@ -70,16 +70,16 @@ fn standBetweenFrames(browser: *browser_mod.Browser) !void {
     if (!loop.browser_clock.maybeFastForwardToWakeUp(.{ .ns = @intCast(at) })) return error.ClockDidNotMove;
 }
 
-/// Turn `browser`'s loop until `done` is true in its page, `max_turns` at
-/// most. Each is a turn that MAY wait (1 ms), so a virtual clock advances to
+/// Turn `browser`'s loop until `done` is true in its page. Each is a turn that MAY wait (1 ms), so a virtual clock advances to
 /// the loop's next wake-up as the loop idles - and the turn then waits for
 /// nothing - as Chromium's MOCK_TIME advances only in a run that may block
 /// (base/test/task_environment.cc, MockTimeDomain::MaybeFastForwardToWakeUp).
 /// A non-blocking turn (0) never moves a virtual clock (EventLoop.
 /// runOnceBlocking step 3a; GH #444, [ruling flk444-3]).
-fn turnUntil(browser: *browser_mod.Browser, done: []const u8, max_turns: usize) !void {
+fn turnUntil(browser: *browser_mod.Browser, done: []const u8) !void {
     const loop = browser.event_loop orelse return error.NoEventLoop;
-    for (0..max_turns) |_| {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on(done)) {
         if (try truthy(browser, done)) return;
         _ = loop.runOnceBlocking(1);
     }
@@ -117,7 +117,7 @@ fn idleCallbackFromTheLoadHandlerWaitsForTheRevealFrame() !void {
         \\}, { once: true });
         \\document.body.append(frame);
     );
-    try turnUntil(browser, "log.length === 2", 200);
+    try turnUntil(browser, "log.length === 2");
     try expectString(browser, "log.join()", "reveal,idle");
 }
 
@@ -153,7 +153,7 @@ fn idleCallbackAskedForAfterAFrameWaitsForTheNextOne() !void {
         \\}, { once: true });
         \\document.body.append(first);
     );
-    try turnUntil(browser, "log.length === 3", 400);
+    try turnUntil(browser, "log.length === 3");
     try expectString(browser, "log.join()", "reveal1,reveal2,idle");
 }
 
@@ -170,7 +170,7 @@ fn idleCallbackWaitsForTheMessageChain(chain: []const u8) !void {
     try standBetweenFrames(browser);
     const page = browser.current_context orelse return error.NoPage;
     try page.runScript(chain);
-    try turnUntil(browser, "idleAt >= 0", 2000);
+    try turnUntil(browser, "idleAt >= 0");
     try expectString(browser, "String(idleAt)", "300");
 }
 
@@ -221,7 +221,7 @@ fn idleCallbackWaitsForTheFrameItsTaskAskedFor() !void {
         \\requestIdleCallback(() => log.push("idle"));
         \\requestAnimationFrame(() => log.push("raf"));
     );
-    try turnUntil(browser, "log.length === 2", 200);
+    try turnUntil(browser, "log.length === 2");
     try expectString(browser, "log.join()", "raf,idle");
 }
 
@@ -243,7 +243,7 @@ fn idleCallbacksRunBetweenTheFramesOfAnAnimation() !void {
         \\(function frame() { frames_run++; if (idle_run < 5) requestAnimationFrame(frame); })();
         \\(function idle() { requestIdleCallback(d => { idle_run++; globalThis.left = d.timeRemaining(); if (idle_run < 5) idle(); }); })();
     );
-    try turnUntil(browser, "idle_run === 5", 2000);
+    try turnUntil(browser, "idle_run === 5");
     try expectString(browser, "String(idle_run)", "5");
     // Each ran with the next frame pending: its deadline is that frame.
     try testing.expect(try truthy(browser, "left <= 16.7"));
@@ -266,7 +266,7 @@ fn idleCallbacksRunWhenEachFrameIsAskedForFromATask() !void {
         \\(function frame() { if (idle_run < 5) setTimeout(() => requestAnimationFrame(frame), 0); })();
         \\(function idle() { requestIdleCallback(() => { idle_run++; if (idle_run < 5) idle(); }); })();
     );
-    try turnUntil(browser, "idle_run === 5", 2000);
+    try turnUntil(browser, "idle_run === 5");
     try expectString(browser, "String(idle_run)", "5");
 }
 

@@ -202,8 +202,8 @@ const Fixture = struct {
     /// in which it was ends the round) or the loop has nothing left to do.
     fn turnUntilFailedOrIdle(self: *Fixture) !void {
         const event_loop = try self.loop();
-        var turns: usize = 0;
-        while (turns < 10_000) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (waiting.on("the loop to settle")) {
             _ = event_loop.runOnceBlocking(1);
             if (self.injector.induced) return;
             if (!event_loop.hasPendingWork()) return;

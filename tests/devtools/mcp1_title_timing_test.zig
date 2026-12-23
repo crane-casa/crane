@@ -112,6 +112,7 @@ fn titleTiming(allocator: Allocator, client: *cdp.Client, site: *replay.Site, ur
     var listed_at: ?usize = null;
     const deadline: give_up.Deadline = .default();
     var polls: u32 = 0;
+    // counted wait: an absence: no title may come while the body is held.
     while (listed_at == null) : (polls += 1) {
         switch (expect) {
             .early_title => try deadline.check("the title in Target.getTargets while the body's last chunk is held"),

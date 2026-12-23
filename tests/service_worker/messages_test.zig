@@ -152,8 +152,8 @@ fn activate(manager: *Manager, sink: *runtime.TaskSink, page: *TestEndpoint, pag
         .referrer = "https://example.com/page.html",
     });
     try drainUntil(sink, page, "worker_state", 10_000);
-    var waited: u64 = 0;
-    while (waited < 10_000) : (waited += 10) {
+    const activating: give_up.Deadline = .default();
+    while (activating.on("the worker to be activated")) {
         var match = (try manager.match(page.allocator, "https://example.com", "https://example.com/page.html")) orelse continue;
         defer match.deinit(page.allocator);
         if (match.active) |active| if (active.state == .activated) return active.id;

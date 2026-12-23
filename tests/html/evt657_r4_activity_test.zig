@@ -84,6 +84,7 @@ test "evt657 r4: a document that takes a destroyed one's address is asked about 
     var reused = false;
     var i: usize = 0;
     var source: [256]u8 = undefined;
+    // counted wait: a round is a document, until one takes the address of another.
     while (i < 60 and !reused) : (i += 1) {
         const document = try instanceOf(browser, "frame.contentDocument");
         const generation = runtime.SlabAllocator.generationOf(document);

@@ -146,8 +146,8 @@ fn activate(manager: *Manager, sink: *runtime.TaskSink, page: *TestEndpoint, pag
         .client = .{ .environment = page_environment, .promise = 1 },
         .referrer = "https://example.com/page.html",
     });
-    var waited: u64 = 0;
-    while (waited < 10_000) : (waited += 10) {
+    const activating: give_up.Deadline = .default();
+    while (activating.on("the worker to be activated")) {
         var match = (try manager.match(page.allocator, "https://example.com", "https://example.com/page.html")) orelse {
             sink.waitForWork(10 * std.time.ns_per_ms);
             try runPosted(sink, page.allocator);

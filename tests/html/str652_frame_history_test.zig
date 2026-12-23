@@ -122,13 +122,13 @@ const Fixture = struct {
     /// `expected`.
     fn step(self: *Fixture, action: []const u8, expected: []const u8) !void {
         testing.allocator.free(try self.eval(action));
-        var turns: usize = 0;
-        while (true) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (true) {
             _ = try self.browser.runEventLoopBlocking(10);
             const shown = try self.eval("look()");
             defer testing.allocator.free(shown);
             if (std.mem.eql(u8, shown, expected)) break;
-            if (turns < 500) continue;
+            if (waiting.on(expected)) continue;
             std.debug.print("after {s}\n", .{action});
             return testing.expectEqualStrings(expected, shown);
         }
@@ -414,15 +414,15 @@ const Popup = struct {
             const window: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveWindow().?));
             testing.allocator.free(try evaluateIn(window.ctx, action));
         }
-        var turns: usize = 0;
-        while (true) : (turns += 1) {
+        const waiting: give_up.Deadline = .default();
+        while (true) {
             _ = try f.browser.runEventLoopBlocking(10);
             const bc = unreachablePopup(f.browser) orelse continue;
             const window: *runtime.Instance = @ptrCast(@alignCast(bc.getActiveWindow() orelse continue));
             const shown = try evaluateIn(window.ctx, "location.pathname + (globalThis.kept || '') + ' ' + Array.from({length: length}, (_, i) => window[i].location.pathname + window[i].location.hash + (window[i].kept || '')).join() + ' ' + history.length + ' ' + document.readyState");
             defer testing.allocator.free(shown);
             if (std.mem.eql(u8, shown, expected)) return;
-            if (turns < 500) continue;
+            if (waiting.on(expected)) continue;
             std.debug.print("after {s}\n", .{action});
             return testing.expectEqualStrings(expected, shown);
         }

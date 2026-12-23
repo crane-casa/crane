@@ -34,7 +34,8 @@ fn longFramesAfter(action: []const u8, expected: []const u8) !void {
     for (0..10) |_| _ = try browser.runEventLoopBlocking(10);
     try page.runScript(action);
     var turns: usize = 0;
-    while (turns < give_up.default_ms / 10) : (turns += 1) {
+    const waiting: give_up.Deadline = .default();
+    while (waiting.on("the action's end")) : (turns += 1) {
         _ = try browser.runEventLoopBlocking(10);
         const seen = try page.evaluateScriptToString("done + ' ' + show()", testing.allocator);
         defer testing.allocator.free(seen);

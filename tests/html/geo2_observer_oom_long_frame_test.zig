@@ -185,6 +185,7 @@ fn sweep(kind: Kind, rounds: usize) !void {
         // the loop went idle with memory back (GitHub #574).
         var unarmed: usize = 0;
         var round: usize = 0;
+        // counted wait: a round for each allocation that fails.
         while (round < rounds) : (round += 1) {
             // The last round's chain has ended, run out or died: nothing is
             // left to run. A chain that died under out of memory is noticed

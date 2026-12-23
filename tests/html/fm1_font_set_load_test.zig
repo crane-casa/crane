@@ -316,6 +316,7 @@ fn allocationFailures() !void {
     const document = engine.convertToPlatformObject(realm, doc_value.borrow()) orelse return error.NoDocument;
     const agent = realm.agent orelse return error.NoAgent;
     var reached_failure = false;
+    // counted wait: a round for each allocation that fails.
     for (0..1024) |offset| {
         // Recreate the set outside the failing interval, so earlier rounds
         // cannot hide the new pending-list allocation through retained capacity.

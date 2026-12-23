@@ -233,6 +233,7 @@ test "one task's localStorage writes reach the shared area when the task ends: a
 
 test "a Browser started during another's task, its copy loaded before that task ended, converges on the task's coalesced writes with no storage event" {
     var attempt: usize = 0;
+    // counted wait: a round is an attempt at an interleaving.
     while (attempt < 3) : (attempt += 1) {
         var mid = try MidTask.init("true");
         defer mid.deinit();

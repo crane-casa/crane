@@ -80,9 +80,9 @@ const Claimer = struct {
 /// Wait (5 s) until `claimer` has heard a dialog open - its listener wakes
 /// the count it bumps, no polling - then the open dialog's info.
 fn waitForPrompt(host: *BrowserHost, claimer: *Claimer, allocator: std.mem.Allocator) !host_events.UserPromptInfo {
-    var tries: u32 = 0;
-    while (claimer.opened.load(.acquire) == 0) : (tries += 1) {
-        if (tries == 50) return error.Timeout;
+    const waiting: give_up.Deadline = .default();
+    while (claimer.opened.load(.acquire) == 0) {
+        if (!waiting.on("the prompt")) return error.Timeout;
         const timeout: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake } };
         testing.io.futexWaitTimeout(u32, &claimer.opened.raw, 0, timeout) catch {};
     }

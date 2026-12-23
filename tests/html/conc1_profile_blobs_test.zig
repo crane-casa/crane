@@ -194,9 +194,9 @@ const Gate = struct {
     /// Post the waiting task to `host` and return once its thread waits.
     fn hold(self: *Gate, host: *BrowserHost) !void {
         if (!host.post(self, run, drop)) return error.BrowserGone;
-        var tries: u32 = 0;
-        while (self.entered.load(.acquire) == 0) : (tries += 1) {
-            if (tries == 100) return error.Timeout;
+        const entering: give_up.Deadline = .default();
+        while (self.entered.load(.acquire) == 0) {
+            if (!entering.on("the job to be entered")) return error.Timeout;
             testing.io.futexWaitTimeout(u32, &self.entered.raw, 0, tick) catch {};
         }
         if (self.dropped) return error.BrowserGone;
