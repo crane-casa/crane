@@ -82,6 +82,24 @@ pub const InternalState = struct {
     root_hold: NodeMemberHold = .{},
     current_hold: NodeMemberHold = .{},
 
+    /// runtime.VTable.ends_plainly: it has no filter, and lets go of no node
+    /// that something else does not hold: `deinit` would find these two holds
+    /// and nothing else (`letGo`).
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "what_to_show", "active_flag", "filter", "root_hold", "current_hold" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return self.filter == null and NodeMemberHold.endPlainly(&.{ &self.root_hold, &self.current_hold });
+    }
+
+    pub fn letGo(state: anytype) void {
+        const self: *InternalState = &state._embedded;
+        self.root_hold.letGo();
+        self.current_hold.letGo();
+    }
+
     /// VTable.trace_held_nodes: what the walker's wrapper keeps - its root,
     /// its current node, and its NodeFilter callback (lane rc9, item 15).
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {

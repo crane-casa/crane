@@ -1156,6 +1156,11 @@ pub inline fn isHeldBesides(node: *const NodeBase) bool {
     return node.rc >= 2 * NodeBase.rc_one and node.node_type != NodeBase.DOCUMENT_NODE;
 }
 
+/// `isHeldBesides` for a holder with `ends` references that lets all of them go.
+pub inline fn isHeldBesidesBy(node: *const NodeBase, ends: u32) bool {
+    return node.rc / NodeBase.rc_one > ends and node.node_type != NodeBase.DOCUMENT_NODE;
+}
+
 noinline fn lastHolderDeref(node: *NodeBase) void {
     unledgeredDeref(node, "a holder");
 }

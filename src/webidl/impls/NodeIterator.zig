@@ -122,6 +122,34 @@ pub const InternalState = struct {
     reference_hold: NodeMemberHold = .{},
     candidate_hold: NodeMemberHold = .{},
 
+    /// runtime.VTable.ends_plainly: it has no filter, and lets go of no node
+    /// that something else does not hold: `deinit` would find its holds and
+    /// its place in its document's list and nothing else (`letGo`).
+    pub fn endsPlainly(state: anytype) bool {
+        comptime {
+            runtime.endKnowsFields(@TypeOf(state.own), &.{});
+            runtime.endKnowsFields(InternalState, &.{ "what_to_show", "pointer_before_reference", "pointer_before_candidate", "active_flag", "filter", "document", "document_generation", "link", "root_hold", "reference_hold", "candidate_hold" });
+        }
+        const self: *const InternalState = &state._embedded;
+        return self.filter == null and NodeMemberHold.endPlainly(&.{ &self.root_hold, &self.reference_hold, &self.candidate_hold });
+    }
+
+    pub fn letGo(state: anytype) void {
+        const self: *InternalState = &state._embedded;
+        self.leaveDocument();
+        self.root_hold.letGo();
+        self.reference_hold.letGo();
+        self.candidate_hold.letGo();
+    }
+
+    /// Out of its document's list, unless the document has gone.
+    fn leaveDocument(self: *InternalState) void {
+        const document = self.document orelse return;
+        self.document = null;
+        if (self.document_generation != 0 and runtime.SlabAllocator.generationOf(document) == self.document_generation)
+            document_internals.unregisterNodeIterator(document, &self.link);
+    }
+
     /// VTable.trace_held_nodes: what the iterator's wrapper keeps - its root,
     /// its reference and candidate, and its NodeFilter callback (lane rc9,
     /// item 15).
@@ -182,13 +210,7 @@ pub fn init(
 /// Deinitialize instance
 pub fn deinit(instance: *runtime.Instance) void {
     const internal = Own.get(instance) orelse return;
-    if (internal.document) |doc| {
-        if (internal.document_generation != 0 and
-            runtime.SlabAllocator.generationOf(doc) == internal.document_generation)
-        {
-            document_internals.unregisterNodeIterator(doc, &internal.link);
-        }
-    }
+    internal.leaveDocument();
     // One freed unwrapped lets go of the filter that waits for its
     // wrapper (node_filter.store).
     engine.forgetUnwrappedTracedOwner(instance);
