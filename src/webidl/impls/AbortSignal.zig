@@ -14,6 +14,7 @@ const dictionaries = @import("dictionaries");
 const callbacks = @import("callbacks");
 const webidl = @import("webidl");
 const engine = @import("engine");
+const invariant = @import("invariant");
 const AbortSignal = interfaces.AbortSignal;
 
 pub const State = AbortSignal.State;
@@ -54,14 +55,15 @@ pub const InternalState = struct {
     /// only in a signal made before any reason existed.
     aborted: bool = false,
 
-    /// The abort reason is kept (not undefined): by an edge from the
-    /// signal's wrapper (`reason_slot`, engine.traceValue), never a root -
-    /// held as one (an engine.Owned), a reason of another realm, or one
+    /// The abort reason: a traced hold, no root - the signal's wrapper names
+    /// it to the collector (`traceHeldNodes`), and until the signal has one
+    /// its realm's list of unwrapped owners does (engine.keepValueTracedFor).
+    /// Held as a root (an engine.Owned), a reason of another realm, or one
     /// reaching the signal, kept them alive for as long as the signal's
-    /// instance lived. Blink: AbortSignal::abort_reason_ is a
-    /// TraceWrapperV8Reference. A signal script has not seen holds it
-    /// strongly until its wrapper is made.
-    has_reason: bool = false,
+    /// instance lived; kept by an edge from the wrapper (engine.traceValue), it
+    /// was a private property to find and to add (GitHub #927). Blink:
+    /// AbortSignal::abort_reason_ is a TraceWrapperV8Reference.
+    reason: engine.TracedValueHold = .undefined,
 
     /// DOM § 3.3 "abort algorithms": run, in order, when the signal is aborted.
     abort_algorithms: abort_algorithms.List = .{},
@@ -93,11 +95,13 @@ pub const InternalState = struct {
         allocator.destroy(self);
     }
 
-    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the dependent
-    /// signals that this one, aborted, would run abort steps of
-    /// (`keepBySources`). In the collection's atomic pause: read-only.
+    /// VTable.trace_held_nodes (runtime.lifetime.heldNodesOf): the abort
+    /// reason, and the dependent signals that this one, aborted, would run
+    /// abort steps of (`keepBySources`). In the collection's atomic pause:
+    /// read-only.
     pub fn traceHeldNodes(instance: *runtime.Instance, tracer: *engine.Tracer) void {
         const internal = getInternal(instance) orelse return;
+        internal.reason.trace(tracer);
         for (internal.dependent_signals.items) |ref| {
             const dependent = getInternal(ref.get() orelse continue) orelse continue;
             if (dependent.kept) |hold| hold.trace(tracer);
@@ -105,25 +109,11 @@ pub const InternalState = struct {
     }
 };
 
-/// Where a signal keeps its abort reason.
-const reason_slot: engine.TracedSlot = .{ .name = "reason" };
-
-/// `signal`'s abort reason, as a hold of the caller's own; null for undefined.
-fn reasonOf(signal: *runtime.Instance, internal: *const InternalState) ?engine.Owned {
-    if (!internal.has_reason) return null;
-    return engine.tracedValue(signal, reason_slot);
-}
-
-/// Set `signal`'s abort reason to `reason` (borrowed); undefined keeps none.
+/// Set `signal`'s abort reason, which it has not got yet, to `reason`
+/// (borrowed). One the engine cannot keep leaves it undefined.
 fn keepReason(signal: *runtime.Instance, internal: *InternalState, reason: runtime.JSValue) void {
-    if (reason.isUndefined()) {
-        if (internal.has_reason) engine.forgetTracedChild(signal, reason_slot);
-        internal.has_reason = false;
-        return;
-    }
-    // traced-edges: leak-shape: the reason is read back only through the edge (tracedValue), never by a native pointer, so a lost edge reads as no reason
-    engine.traceValue(signal, reason, reason_slot);
-    internal.has_reason = true;
+    invariant.assert(internal.reason == .undefined, @src());
+    internal.reason = engine.keepValueTracedFor(signal, signal.ctx, reason) catch .undefined;
 }
 
 /// An abort algorithm (DOM § 3.3): `run(ctx)` once, when the signal aborts.
@@ -189,7 +179,7 @@ fn removeListedAlgorithm(instance: *runtime.Instance, ctx: *anyopaque) bool {
 fn keepBySources(signal: *runtime.Instance, internal: *InternalState) void {
     if (!internal.dependent) return;
     const wanted = !internal.aborted and internal.source_signals.items.len > 0 and
-        (internal.abort_algorithms.count() > 0 or event_listener_types.hasListenersOfType(signal, "abort"));
+        (internal.abort_algorithms.count() > 0 or isHeard(signal));
     if (wanted == (internal.kept != null)) return;
     if (internal.kept) |hold| {
         internal.kept = null;
@@ -235,10 +225,12 @@ fn newSignal(ctx: runtime.Context) !*runtime.Instance {
 pub fn deinitOwn(instance: *runtime.Instance) void {
     const state = instance.getState(State);
     if (state.own._internal) |internal| {
-        // A signal freed before script saw it lets the reason waiting for its
-        // wrapper go; a collected one's went with the wrapper.
-        if (internal.has_reason) engine.forgetTracedChild(instance, reason_slot);
-        internal.has_reason = false;
+        if (internal.reason == .traced) {
+            // A signal freed before script saw it is on its realm's list.
+            engine.forgetUnwrappedTracedOwner(instance);
+            internal.reason.release();
+            internal.reason = .undefined;
+        }
         internal.deinit(internal.allocator);
         state.own._internal = null;
     }
@@ -265,8 +257,7 @@ pub fn direct_aborted(state: *const State) bool {
 pub fn get_reason(instance: *runtime.Instance) anyerror!runtime.JSValue {
     const internal = getInternal(instance) orelse return error.InvalidState;
     // The signal keeps its reason; the binding gets a hold of its own.
-    const reason = reasonOf(instance, internal) orelse return runtime.JSValue.jsUndefined;
-    return reason.take();
+    return (try engine.retainValue(instance.ctx, internal.reason.value())).take();
 }
 
 /// Static operation: any(signals)
@@ -509,9 +500,7 @@ const TimeoutTask = struct {
 pub fn call_throwIfAborted(instance: *runtime.Instance) anyerror!void {
     const internal = getInternal(instance) orelse return error.InvalidState;
     if (!internal.aborted) return;
-    const reason = reasonOf(instance, internal);
-    defer if (reason) |r| r.release();
-    try engine.throwValue(instance.ctx, if (reason) |r| r.value else runtime.JSValue.jsUndefined);
+    try engine.throwValue(instance.ctx, internal.reason.value());
     // In flight: the binding leaves it for the calling script.
     return error.ExceptionPending;
 }
@@ -552,6 +541,9 @@ pub fn signalAbort(instance: *runtime.Instance, reason: runtime.JSValue) ImplErr
 fn signalAbortWith(signal: *runtime.Instance, reason: runtime.JSValue) void {
     const internal = getInternal(signal) orelse return;
     if (internal.aborted) return;
+    // Nobody waits for it: no step below runs script, or does anything that
+    // script can tell.
+    if (internal.dependent_signals.items.len == 0 and internal.abort_algorithms.count() == 0 and !isHeard(signal)) return setReason(signal, internal, reason);
     // Held to the end of the steps, which run script: it may let go of the
     // signal, and an aborted one is kept by nothing else.
     const held = runtime.ObjectHold.take(signal) catch null;
@@ -593,6 +585,11 @@ fn setReason(signal: *runtime.Instance, internal: *InternalState, reason: runtim
     keepReason(signal, internal, reason);
 }
 
+/// Whether `signal` has a listener for `abort`, `onabort`'s with them.
+fn isHeard(signal: *runtime.Instance) bool {
+    return event_listener_types.hasListenersOfType(signal, "abort");
+}
+
 /// DOM § 3.3 "run the abort steps" for `signal`, which its caller holds.
 fn runAbortSteps(signal: *runtime.Instance) void {
     const internal = getInternal(signal) orelse return;
@@ -610,7 +607,9 @@ fn runAbortSteps(signal: *runtime.Instance) void {
     // Step 2: Empty signal's abort algorithms.
     internal.abort_algorithms.clearAndFree(internal.allocator);
 
-    // Step 3: Fire an event named abort at signal.
+    // Step 3: Fire an event named abort at signal. With nobody to hear it
+    // there is no event to make.
+    if (!isHeard(signal)) return;
     const event = interfaces.Event.call_constructor(
         signal.ctx,
         runtime.DOMString.initInterned("abort"),
@@ -637,10 +636,7 @@ pub fn createDependentAbortSignal(ctx: runtime.Context, signals: []const *runtim
         const internal = getInternal(signal) orelse continue;
         if (!internal.aborted) continue;
         result_internal.aborted = true;
-        if (reasonOf(signal, internal)) |r| {
-            defer r.release();
-            keepReason(result, result_internal, r.value);
-        }
+        keepReason(result, result_internal, internal.reason.value());
         return result;
     }
 
