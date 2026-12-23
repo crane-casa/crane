@@ -13341,6 +13341,9 @@ void v8_Dictionary_Layout(size_t* out) {
 enum class Taken : uint8_t {
     /// Read; the next member may be read.
     kReadOn,
+    /// Read by a reader; its conversion, still to come, runs no script but may
+    /// fail: the next member may be read if that runs none either.
+    kReadPast,
     /// Read; the caller converts it, or ends the conversion, before the next.
     kReadAndStop,
     /// Not read: its conversion is one that may run script.
@@ -13350,9 +13353,9 @@ enum class Taken : uint8_t {
 /// One member's value `got`, taken into `read` (readDictionary). With
 /// `in_reader` nothing may run the page's script: a member whose ToNumber could
 /// is left. And the read goes on past a member whose conversion is still to
-/// come, or may fail, as long as it runs no script - a primitive's never does,
+/// come and may fail, as long as it runs no script - a primitive's never does,
 /// whatever the type (WebIDL 3.2), nor does an interface's: nobody can see that
-/// the members after it were read, which are data as well.
+/// the members after it were read, as far as they are data as well (kReadPast).
 static Taken takeMember(Isolate* isolate, Local<Context> context, const DictionaryMember& member, Local<Value> got, MemberRead& read, bool in_reader) {
     // Step 4.1.4.4: not present, or a required member's TypeError.
     if (got->IsUndefined()) {
@@ -13373,8 +13376,8 @@ static Taken takeMember(Isolate* isolate, Local<Context> context, const Dictiona
             }
             read.handle = trackHandle(new Global<Value>(isolate, got));
             read.state = is_null ? kMemberNull : kMemberValue;
-            if (in_reader && (member.quiet || !got->IsObject())) return Taken::kReadOn;
-            return member.last || (is_callback && is_null) ? Taken::kReadAndStop : Taken::kReadOn;
+            if (!member.last && !(is_callback && is_null)) return Taken::kReadOn;
+            return in_reader && (member.quiet || !got->IsObject()) ? Taken::kReadPast : Taken::kReadAndStop;
         }
         // An `any` is the value itself (3.2.1): nothing runs and nothing can
         // fail, so the next member may be read. A primitive that is plain data
@@ -13411,7 +13414,8 @@ static Taken takeMember(Isolate* isolate, Local<Context> context, const Dictiona
         return Taken::kReadAndStop;
     }
     read.state = kMemberNumber;
-    return member.last && !in_reader ? Taken::kReadAndStop : Taken::kReadOn;
+    if (!member.last) return Taken::kReadOn;
+    return in_reader ? Taken::kReadPast : Taken::kReadAndStop;
 }
 
 /// WebIDL 3.2.18 step 4.1 for member `i` of `dictionary`: "? Get(jsDict, key)",
@@ -13480,8 +13484,9 @@ static bool readMember(Isolate* isolate, Local<Context> context, Local<Object> o
 //   conversion the caller makes and may run script, ends the reader too
 //   (Taken::kReadAndStop), and the members after it are asked for once it has
 //   converted. A primitive, or an object given for an interface's, is read on
-//   past: its conversion may still fail, but runs nothing, and that members
-//   after it were read, which are data as well, nobody can see.
+//   past (Taken::kReadPast): its conversion may still fail, but runs nothing,
+//   and that members after it were read, which are data as well, nobody can
+//   see. The first that is not data waits until it has converted.
 //
 // The functions live in the adapter's utility context, whose intrinsics no
 // script can reach, so the descriptor is V8's own. Nothing of the page's runs
@@ -13513,6 +13518,8 @@ struct GivenMembers {
     const Dictionary* dictionary;
     MemberRead* reads;
     GivenMembers* outer;
+    /// A member was read whose conversion, still to come, may fail (Taken::kReadPast).
+    bool one_may_fail = false;
 };
 
 /// `member(index, value)`: the value of a data property of the object's own.
@@ -13520,10 +13527,11 @@ struct GivenMembers {
 /// not be; and ~index when it was not read.
 static void memberGiven(const FunctionCallbackInfo<Value>& info) {
     Isolate* isolate = info.GetIsolate();
-    const GivenMembers& given = *isolateData(isolate)->given_members;
+    GivenMembers& given = *isolateData(isolate)->given_members;
     const int i = info[0].As<Int32>()->Value();
     const Taken taken = takeMember(isolate, given.context, given.dictionary->members[i], info[1], given.reads[i], true);
-    info.GetReturnValue().Set(taken == Taken::kReadOn ? 0 : taken == Taken::kReadAndStop ? i + 1 : ~i);
+    if (taken == Taken::kReadPast) given.one_may_fail = true;
+    info.GetReturnValue().Set(taken == Taken::kReadAndStop ? i + 1 : taken == Taken::kNotRead ? ~i : 0);
 }
 
 /// The function that `body` returns: compiled in `context`, which is entered,
@@ -13629,7 +13637,7 @@ static bool isOrdinary(Local<Object> object) {
 
 /// The members of `object` from `first` on that a reader reads: the index after
 /// the last one read, where the read ends, or, as ~i, that of a member the
-/// caller reads itself, those before it read.
+/// caller reads itself, those before it read and certain to convert.
 static int readTogether(Isolate* isolate, Local<Context> context, IsolateData* record, const DictionaryType& type, Local<Object> object, const Dictionary* dictionary, int first, MemberRead* reads) {
     // What the reader has nothing to say of is a member that is not present.
     static_assert(kMemberUndefined == 0);
@@ -13637,13 +13645,18 @@ static int readTogether(Isolate* isolate, Local<Context> context, IsolateData* r
     memset(static_cast<void*>(reads + first), 0, rest * sizeof(MemberRead));
     NativeStepScope native_step(isolate);  // not a script call: no kAuto checkpoint (NativeStepScope)
     TryCatch failure(isolate);
-    GivenMembers given{context, dictionary, reads, record->given_members};
+    GivenMembers given{.context = context, .dictionary = dictionary, .reads = reads, .outer = record->given_members};
     record->given_members = &given;
     Local<Value> arguments[] = {object, Integer::New(isolate, first)};
     Local<Value> answer;
     const bool ended = type.reader.Get(isolate)->Call(isolate, context, Undefined(isolate), 2, arguments).ToLocal(&answer);
     record->given_members = given.outer;
-    if (ended) [[likely]] return answer.As<Int32>()->Value();
+    if (ended) [[likely]] {
+        const int end = answer.As<Int32>()->Value();
+        // What script may run for waits for the members before it that may fail:
+        // the caller converts those, and asks for the rest then.
+        return end < 0 && given.one_may_fail ? ~end : end;
+    }
     // The stack's end, or the agent's: what was read is let go, as the members
     // read past a failure are.
     for (int i = first; i < dictionary->count; i++) {
