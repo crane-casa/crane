@@ -24,6 +24,7 @@ fn page(comptime refresh: []const u8, comptime ask: []const u8) []const u8 {
 }
 
 const routes = [_]http.Route{
+    .{ .path = "/first.html", .content_type = "text/html", .body = "<!doctype html><title>first</title>" },
     .{ .path = "/framed.html", .content_type = "text/html", .body = "<!doctype html><title>framed</title><iframe></iframe>" },
     .{ .path = "/reloads.html", .content_type = "text/html", .body = page("0", "location.href = '/held.html'") },
     .{ .path = "/goes.html", .content_type = "text/html", .body = page("0;url=/next.html", "location.href = '/held.html'") },
@@ -39,15 +40,12 @@ test "a refresh that comes due does not take the place of the page that is on it
         const place = try Place.start(&routes, frame);
         defer place.stop();
         errdefer std.debug.print("{s} ({s})\n", .{ path, place.window });
-        if (frame) {
-            const script = try std.fmt.allocPrint(testing.allocator, "(document.querySelector('iframe').src = '{s}')", .{path});
-            defer testing.allocator.free(script);
-            try place.run(script);
-        } else {
-            const url = try std.fmt.allocPrint(testing.allocator, places.origin ++ "{s}", .{path});
-            defer testing.allocator.free(url);
-            try place.browser.navigate(url, .window);
-        }
+        // Asked for by a script: a load of the host's own waits until nothing is
+        // on its way any more.
+        if (!frame) try place.show("/first.html");
+        const script = try std.fmt.allocPrint(testing.allocator, "({s} = '{s}')", .{ if (frame) "document.querySelector('iframe').src" else "location.href", path });
+        defer testing.allocator.free(script);
+        try place.run(script);
         try place.until("w.late === true");
         try place.turns(3);
         place.server.release("/held.html");
