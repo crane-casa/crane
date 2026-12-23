@@ -19,13 +19,14 @@ pub fn get_value(instance: *runtime.Instance) anyerror!runtime.JSValue {
 }
 // 4.9 value getter: keep identity until the cursor loads another record. The
 // traced edge permits a value that refers back to the cursor to be collected.
+// The getter that reads first makes the value, in its realm, as all three
+// browsers do (IDBRequest.readResult; Gecko: IDBTypedCursor::GetValue).
 fn readValue(instance: *runtime.Instance) !runtime.JSValue {
-    const realm = dom.indexeddb.cursorValueRealm(instance);
-    if (!instance.ctx.hasEngine() or !realm.hasEngine()) return error.InvalidStateError;
+    if (!instance.ctx.hasEngine()) return error.InvalidStateError;
     if (engine.tracedValue(instance, .{ .name = "idb.cursor.value" })) |value| return value.take();
     const cursor = dom.indexeddb.cursorState(instance) orelse return error.InvalidStateError;
     const bytes = cursor.value orelse return .jsUndefined;
-    const value = try engine.structuredDeserialize(realm, bytes);
+    const value = try engine.structuredDeserialize(engine.currentRealm() orelse instance.ctx, bytes);
     errdefer value.release();
     try engine.traceValueChecked(instance, value.value, .{ .name = "idb.cursor.value" });
     return value.take();

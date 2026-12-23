@@ -367,7 +367,7 @@ pub const CachedAreas = struct {
     /// atomic load.
     fn othersHear(self: *const CachedAreas) bool {
         const shared = self.shared orelse return false;
-        return shared.hearersCount() > @intFromBool(self.own != null);
+        return shared.othersHear(self.own);
     }
 
     /// Before a write to `area`: the record's mode for it - ordered when
@@ -1049,6 +1049,32 @@ test "CachedAreas: an unreferenced area whose record is pending is flushed befor
     defer areas.release(other);
     try testing.expectEqual(@as(usize, 1), areas.count());
     try expectShared(&shared, key_a, "k", "limit");
+}
+
+test "CachedAreas: what a Browser applies once it hears no more is told to the one that hears still (GitHub #431)" {
+    var shared = sharedStorage();
+    defer shared.deinit();
+    var own: Heard = .{};
+    var areas = boundAreas(&shared, &own);
+    defer areas.deinit();
+    const area = (try areas.acquire(&shared, key_a)).?;
+    defer areas.release(area);
+    var other: Heard = .{};
+    other.listen(&shared);
+    defer other.end(&shared);
+
+    // Written while both hear, applied when the writer does not.
+    try areas.set(area, areas.modeFor(area), "k", "1", test_quota, "u");
+    own.end(&shared);
+    areas.checkpoint(area);
+    try testing.expectEqualStrings("k:->1;", other.log.items);
+    // Written then.
+    const mode = areas.modeFor(area);
+    try testing.expectEqual(Mode.ordered, mode);
+    try areas.set(area, mode, "k", "2", test_quota, "u");
+    try areas.remove(area, areas.modeFor(area), "k", "u");
+    areas.checkpoint(area);
+    try testing.expectEqualStrings("k:->1;k:1>2;k:2>-;", other.log.items);
 }
 
 test "CachedAreas: a Browser's areas apply what is still pending when they end (Browser teardown)" {

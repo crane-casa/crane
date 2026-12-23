@@ -5,6 +5,7 @@ const std = @import("std");
 const runtime = @import("runtime");
 const interfaces = @import("interfaces");
 const storage = @import("storage");
+const Retrieved = storage.indexeddb.Retrieved;
 const engine = @import("engine");
 const file = @import("file");
 const Hook = @import("hook.zig").Hook;
@@ -56,7 +57,9 @@ fn releaseSink(sink: *anyopaque) void {
 pub const RequestSteps = struct {
     set_pending: *const fn (*runtime.Instance) void,
     set_source: *const fn (*runtime.Instance, ?*runtime.Instance) void,
-    complete_serialized: *const fn (*runtime.Instance, []const u8) anyerror!void,
+    /// Set the done flag and what was retrieved, which the request then owns,
+    /// in its realm's allocator.
+    complete_retrieved: *const fn (*runtime.Instance, Retrieved) anyerror!void,
     get_the_parent: *const fn (*runtime.Instance) ?*runtime.Instance,
     /// Set the done flag, result and error. The platform-object result is borrowed.
     complete: *const fn (*runtime.Instance, runtime.JSValue, ?*runtime.Instance) anyerror!void,
@@ -84,8 +87,6 @@ pub const CursorSteps = struct {
     attach: *const fn (*runtime.Instance, *storage.indexeddb.IDBCursor, *runtime.Instance, *runtime.Instance) anyerror!void,
     /// Native cursor state for the descendant's value getter, borrowed for call.
     state: *const fn (*runtime.Instance) ?*storage.indexeddb.IDBCursor,
-    /// Target realm of the iteration that produced the visible value.
-    value_realm: *const fn (*runtime.Instance) runtime.Context,
     execute: ?*const fn (*runtime.Instance, *runtime.Instance, *Operation) anyerror!void = null,
 };
 
@@ -124,7 +125,7 @@ pub const OperationKind = enum { put, add, get, get_key, count, delete, clear, a
 pub const Operation = struct {
     allocator: std.mem.Allocator,
     kind: OperationKind,
-    /// The targetRealm of ED 6.2/6.3/6.7: its request's realm, which
+    /// The realm a write clones its value in: its request's, which
     /// IDBTransaction.enqueueRequest sets - not the current realm ED
     /// 4.5/4.6/4.9 name (a stated golden-rule-2 deviation, there); index
     /// population's, which has no request, is its source's.
@@ -215,19 +216,15 @@ pub fn executeRequest(source: *runtime.Instance, request: *runtime.Instance, ope
 }
 
 /// Deliver a synchronous native operation's result before its borrowed data
-/// can change. The request owner copies bytes or traces the produced value.
+/// can change: a copy of a key or a value.
 pub fn completeNativeRequest(request: *runtime.Instance, native: *storage.indexeddb.IDBRequest) !void {
     if (native.err) |err| return err;
     const result: storage.indexeddb.request.RequestResult = native.result orelse .{ .undefined = {} };
     switch (result) {
         .undefined => try completeRequest(request, .jsUndefined, null),
         .count => |count| try completeRequest(request, .{ .number = @floatFromInt(count) }, null),
-        .value => |bytes| try completeSerializedRequest(request, bytes),
-        .key => |key| {
-            const value = try @import("indexeddb_keys.zig").toValue(request.ctx, key);
-            defer value.release();
-            try completeRequest(request, value.value, null);
-        },
+        .value => |bytes| try completeRetrieved(request, .{ .value = try request.ctx.allocator.dupe(u8, bytes) }),
+        .key => |key| try completeRetrieved(request, .{ .key = try key.clone(request.ctx.allocator) }),
         else => return error.InvalidStateError,
     }
 }
@@ -419,10 +416,9 @@ fn extractIndexKey(realm: runtime.Context, index: *storage.indexeddb.IDBIndex, v
 }
 
 /// ED 6.2/6.3 retrieval: native cursors already implement sorted direction
-/// and duplicate selection, while the realm owns all returned values.
+/// and duplicate selection.
 pub fn retrieve(source: *runtime.Instance, request: *runtime.Instance, native_source: storage.indexeddb.cursor.CursorSource, operation: *Operation) !void {
     const allocator = operation.allocator;
-    const realm = operation.target_realm orelse request.ctx;
     const cursor = try allocator.create(storage.indexeddb.IDBCursor);
     cursor.* = (switch (native_source) {
         .object_store => |store| storage.indexeddb.IDBCursor.init(allocator, store, operation.range, operation.direction),
@@ -440,9 +436,7 @@ pub fn retrieve(source: *runtime.Instance, request: *runtime.Instance, native_so
         if (!cursor.got_value) return completeRequest(request, .jsNull, null);
         cursor.key_only = operation.kind == .open_key_cursor;
         // ED 4.5/4.6 openCursor step 6: the platform cursor belongs to its
-        // source. Step 7's targetRealm (the request's realm, see
-        // IDBTransaction.enqueueRequest) deserializes the iteration's value,
-        // initialized separately by attachCursor (integrator Q33/Q36).
+        // source (integrator Q33/Q36).
         const cursor_realm = source.ctx;
         const wrapper = if (cursor.key_only) try interfaces.IDBCursor.init(cursor_realm.allocator, cursor_realm) else try interfaces.IDBCursorWithValue.init(cursor_realm.allocator, cursor_realm);
         errdefer if (!engine.hasWrapper(wrapper)) runtime.Instance.deinit(wrapper);
@@ -450,33 +444,49 @@ pub fn retrieve(source: *runtime.Instance, request: *runtime.Instance, native_so
         transferred = true;
         return completeRequest(request, .{ .instance = wrapper }, null);
     }
-    var values: std.ArrayList(runtime.JSValue) = .empty;
-    defer {
-        for (values.items) |value| (engine.Owned{ .value = value }).release();
-        values.deinit(allocator);
+    const owner = request.ctx.allocator;
+    var items: std.ArrayList(Retrieved) = .empty;
+    errdefer {
+        for (items.items) |*item| item.deinit(owner);
+        items.deinit(owner);
     }
     const limit: usize = if (operation.limit) |count| if (count == 0) std.math.maxInt(usize) else count else std.math.maxInt(usize);
-    while (cursor.got_value and values.items.len < limit) {
-        const value = switch (operation.kind) {
-            .all_keys => try @import("indexeddb_keys.zig").toValue(realm, cursor.primary_key.?),
-            .all_values => try engine.structuredDeserialize(realm, cursor.value.?),
-            .all_records => blk: {
-                const record = try interfaces.IDBRecord.init(realm.allocator, realm);
-                errdefer if (!engine.hasWrapper(record)) runtime.Instance.deinit(record);
-                try attachRecordSnapshot(record, cursor.key.?, cursor.primary_key.?, cursor.value.?);
-                break :blk try engine.retainValue(realm, .{ .instance = record });
-            },
+    while (cursor.got_value and items.items.len < limit) {
+        try items.ensureUnusedCapacity(owner, 1);
+        items.appendAssumeCapacity(switch (operation.kind) {
+            .all_keys => .{ .key = try cursor.primary_key.?.clone(owner) },
+            .all_values => .{ .value = try owner.dupe(u8, cursor.value.?) },
+            .all_records => .{ .record = try .init(owner, cursor.key.?, cursor.primary_key.?, cursor.value.?) },
             else => return error.InvalidStateError,
-        };
-        values.append(allocator, value.value) catch |err| {
-            value.release();
-            return err;
-        };
+        });
         try cursor.@"continue"(null);
     }
-    const result = try engine.createSequenceOfValues(realm, values.items);
-    defer result.release();
-    try completeRequest(request, result.value, null);
+    try completeRetrieved(request, .{ .list = try items.toOwnedSlice(owner) });
+}
+
+/// `retrieved` as script has it, made in `realm`: that of the getter that reads it
+/// first. OWNED.
+pub fn retrievedValue(realm: runtime.Context, retrieved: *const Retrieved) anyerror!engine.Owned {
+    switch (retrieved.*) {
+        .key => |key| return @import("indexeddb_keys.zig").toValue(realm, key),
+        .value => |bytes| return engine.structuredDeserialize(realm, bytes),
+        .record => |record| {
+            const instance = try interfaces.IDBRecord.init(realm.allocator, realm);
+            errdefer if (!engine.hasWrapper(instance)) runtime.Instance.deinit(instance);
+            try attachRecordSnapshot(instance, record.key, record.primary_key, record.value);
+            return engine.retainValue(realm, .{ .instance = instance });
+        },
+        .list => |items| {
+            var values: std.ArrayList(runtime.JSValue) = .empty;
+            defer {
+                for (values.items) |value| (engine.Owned{ .value = value }).release();
+                values.deinit(realm.allocator);
+            }
+            try values.ensureTotalCapacity(realm.allocator, items.len);
+            for (items) |*item| values.appendAssumeCapacity((try retrievedValue(realm, item)).value);
+            return engine.createSequenceOfValues(realm, values.items);
+        },
+    }
 }
 
 // process-wide: hook table written once at process start by IDBFactory.installHooks (B0); comptime in B9
@@ -516,10 +526,6 @@ pub fn attachCursor(instance: *runtime.Instance, cursor: *storage.indexeddb.IDBC
 }
 pub fn cursorState(instance: *runtime.Instance) ?*storage.indexeddb.IDBCursor {
     return (cursors.get() orelse return null).state(instance);
-}
-/// Borrow the visible value's realm; check hasEngine() before using it.
-pub fn cursorValueRealm(instance: *runtime.Instance) runtime.Context {
-    return (cursors.get() orelse return instance.ctx).value_realm(instance);
 }
 
 pub fn installRequests(steps: RequestSteps) void {
@@ -774,8 +780,12 @@ pub fn setRequestPending(instance: *runtime.Instance) void {
 pub fn setRequestSource(instance: *runtime.Instance, source: ?*runtime.Instance) void {
     (requests.get() orelse return).set_source(instance, source);
 }
-pub fn completeSerializedRequest(instance: *runtime.Instance, bytes: []const u8) !void {
-    try (requests.get() orelse return error.NotSupported).complete_serialized(instance, bytes);
+/// `retrieved` is TAKEN, whatever comes of it: made in the request's realm's
+/// allocator.
+pub fn completeRetrieved(request: *runtime.Instance, retrieved: Retrieved) !void {
+    var taken = retrieved;
+    errdefer taken.deinit(request.ctx.allocator);
+    try (requests.get() orelse return error.NotSupported).complete_retrieved(request, taken);
 }
 
 pub fn installFactories(steps: FactorySteps) void {
