@@ -113,8 +113,8 @@ pub const Level = union(enum) {
     /// DocumentFragment's: nothing. A template's contents are not freed so while their template has them: their flags say
     /// that they are hosted.
     fragment,
-    /// ShadowRoot's: its slots' index goes, and nothing else while it holds nothing else (`ShadowFields`). Its flags say that
-    /// it is hosted, so it is freed so with its host alone (`Slice.freeShadowRoot`).
+    /// ShadowRoot's: its tree scope's maps and its slots' index go, and nothing else while it holds nothing else
+    /// (`ShadowFields`). Its flags say that it is hosted, so it is freed so with its host alone (`Slice.freeShadowRoot`).
     shadow_root: ShadowFields,
 
     pub const Composed = Plain;
@@ -186,7 +186,8 @@ pub const ElementFields = struct {
 /// Where a shadow root keeps what its own teardown ends: in bytes from its level's state, as its impl declares them, and from its
 /// NodeBase in a `Plain`.
 pub const ShadowFields = struct {
-    /// Its tree scope's maps (tree_ordered_map.Maps), which end before its tree goes: they name elements by their addresses.
+    /// Its tree scope's maps (tree_ordered_map.Maps), which end before its tree goes, since they name elements by their
+    /// addresses, and with it where it has none.
     maps: usize,
     /// The first slots of its tree (slot_helpers.RootSlots): memory, which goes with it.
     slots: usize,
@@ -862,7 +863,12 @@ inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.B
             if (audits) text.reset();
         },
         .fragment => {},
-        .shadow_root => |fields| fields.at(node, @import("slot_helpers.zig").RootSlots, "slots").deinit(),
+        .shadow_root => |fields| {
+            // A tree that had lost its last child before keeps its maps for the next one, with their memory.
+            const maps = fields.at(node, tree_ordered_map.Maps, "maps");
+            if (!maps.ended) maps.deinit();
+            fields.at(node, @import("slot_helpers.zig").RootSlots, "slots").deinit();
+        },
         .element => |fields| {
             const style: *?*ElementStyle = @ptrFromInt(@intFromPtr(node) + fields.style);
             if (style.*) |state| {

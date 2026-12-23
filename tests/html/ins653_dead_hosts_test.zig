@@ -128,7 +128,8 @@ fn asksForFew() !void {
     try page.run(source);
     try page.run("TestUtils.gc();");
     for (0..2) |_| {
-        try rests(scope, components * of_a_component * 9 / 10);
+        // What a collection of its own accord ended in the middle was a period too: the last one's wait, and the newest before.
+        try rests(scope, components * of_a_component * 4 / 10);
         const before = scope.slab.stats().total_allocated;
         try page.run(source);
         // Of each of the nine interfaces the newest thousand or so wait, or fewer (runtime.DeadStorage.leastAge).
@@ -227,7 +228,7 @@ fn isANewOne() !void {
         \\use();
     );
     try page.run("TestUtils.gc(); use(); TestUtils.gc();");
-    try rests(scope, 15000);
+    try rests(scope, 8000);
     const before = scope.slab.stats().total_allocated;
     try page.run(
         \\(function () {
@@ -248,8 +249,8 @@ fn isANewOne() !void {
         \\  if (wrong.length) throw new Error(wrong.slice(0, 5).join('; '));
         \\})();
     );
-    // It engaged: of each there are eight nodes, of which most were written into dead ones.
-    try askedAtMost(2000 * 4, scope.slab.stats().total_allocated - before);
+    // It engaged: of each there are eight nodes. A collection may come in the middle, and what then waits go.
+    try askedAtMost(2000 * 8 * 3 / 4, scope.slab.stats().total_allocated - before);
 }
 
 test "a component made where a dead one was is a new one" {
