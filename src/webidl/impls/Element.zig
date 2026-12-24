@@ -952,10 +952,6 @@ pub fn direct_setAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText,
     if (!qualifiedName.isPlainAttributeName()) return error.AskGeneric;
     const attributes = dom.element_data.ofElement(element);
     const text = qualifiedName.bytes();
-    // Step 3, "get trusted type compliant attribute value", returns the value as it is for a name Trusted Types has no
-    // data for, on every page; each name it has data for is one `tellsNobody` says no to
-    // (tests/dom/ins653_direct_writers_test.zig holds the two together).
-    //
     // Steps 4 and 5: "the first attribute in this's attribute list whose qualified name is qualifiedName".
     const index = attributes.indexOfQualifiedName(text);
     const name = if (index) |at|
@@ -966,6 +962,8 @@ pub fn direct_setAttribute(element: *dom.NodeBase, qualifiedName: *dom.CallText,
     const record = dom.attribute_names.record(dom.attribute_names.tableOf(attributes.scope), name);
     // One in a namespace has other steps, and may have this name before the one in none.
     if (record.namespace_uri != null) return error.AskGeneric;
+    // Step 3, "get trusted type compliant attribute value": returns the value as it is for a name that Trusted Types has no data for, on every page.
+    if (dom.trusted_types.asksFor(attributes, name)) return error.AskGeneric;
     writeDirectly(.any, element, attributes, index, name, record, value) catch |err| {
         if (index == null) dom.attribute_names.release(attributes.scope, name);
         return err;
