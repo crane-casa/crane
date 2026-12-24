@@ -242,7 +242,10 @@ pub const More = packed struct(u8) {
     /// Its contents do not begin at its content box's top: `Tree.content_shifts`
     /// says how far below it.
     contents_shifted: bool = false,
-    _: u4 = 0,
+    /// What its last layout asked its children for: each that was not laid out
+    /// since has that in `asked` (block.passUnchanged).
+    asked_inside: AskedBaseline = .first,
+    _: u2 = 0,
 };
 
 /// Which of the baselines of what is in a box is its own (CSS Align 3 9.1).

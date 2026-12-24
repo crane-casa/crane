@@ -573,15 +573,68 @@ fn cacheHit(ctx: *const Context, index: Index, available: Available, mode: Width
     return true;
 }
 
-/// `cacheHit` for an in-flow block child offered its parent's room in a
-/// context with no floats (the caller checked): the same answer, with no
+/// `cacheHit` for the in-flow block children of a box that offers them `width`
+/// and `height` in a context with no floats: the same answer, with no
 /// formatting-context test - a box that met no floats and placed none reads
 /// none.
-inline fn quickHit(ctx: *const Context, box: *const Box, available: Available) bool {
-    const flags = box.flags;
-    if (!flags.laid_out or flags.needs_layout or flags.mode_shrink or flags.placed_floats or flags.beside_floats) return false;
-    if (ctx.quirks == .quirks or box.more.asked != available.baseline) return false;
-    return box.cache.width == available.width and sameOptional(box.cache.height, available.height);
+const Unchanged = struct {
+    /// As bits: what was kept is what `optional` made of it.
+    width: u64,
+    height: u64,
+
+    const flags_of_one: u16 = @bitCast(box_tree.Flags{ .laid_out = true });
+    const flags_asked: u16 = @bitCast(box_tree.Flags{ .laid_out = true, .needs_layout = true, .mode_shrink = true, .placed_floats = true, .beside_floats = true });
+    const collapses: u16 = @bitCast(box_tree.Flags{ .collapses_through = true });
+
+    /// Null where a child has to be asked for more: a quirk's height, another
+    /// baseline than the first one's.
+    fn of(ctx: *const Context, parent: *const Box, available: *const Available) ?Unchanged {
+        if (ctx.quirks == .quirks or available.baseline != .first or parent.more.asked_inside != .first) return null;
+        return .{ .width = @bitCast(available.width), .height = @bitCast(optional(available.height)) };
+    }
+
+    inline fn holds(self: Unchanged, box: *const Box) bool {
+        return self.holdsWithout(box, 0);
+    }
+
+    inline fn holdsWithout(self: Unchanged, box: *const Box, comptime others: u16) bool {
+        const flags: u16 = @bitCast(box.flags);
+        const same = flags & (flags_asked | others) == flags_of_one and @as(u64, @bitCast(box.cache.width)) == self.width and @as(u64, @bitCast(box.cache.height)) == self.height;
+        if (builtin.mode == .debug and same) std.debug.assert(box.more.asked == .first);
+        return same;
+    }
+};
+
+/// The children from `first` on that did not change, up to the first that did,
+/// or that is out of the flow or collapses through: each has its place alone,
+/// below the content so far and the margins pending, as the general steps of
+/// `settle` would put it (a parent laid out again around one changed child - a
+/// thousand siblings' worth a read in layout.thrash-1000). The next one.
+fn passUnchanged(tree: *Tree, first: Index, unchanged: Unchanged, stack: *Stack) Index {
+    var cursor = stack.cursor;
+    var pending = stack.pending;
+    var baseline = stack.baseline;
+    var at = first;
+    while (at != box_tree.none) {
+        const c = tree.get(at);
+        if (c.out_of_flow != .no or !unchanged.holdsWithout(c, Unchanged.collapses)) break;
+        const y = cursor + pending.join(c.cache.top).sum();
+        c.x = c.margin[left];
+        c.y = y;
+        if (baseline == null) if (c.baselineOrNull()) |b| {
+            baseline = y + b;
+        };
+        cursor = y + c.height;
+        pending = c.cache.bottom;
+        at = c.next_sibling;
+    }
+    if (at == first) return at;
+    stack.cursor = cursor;
+    stack.pending = pending;
+    stack.baseline = baseline;
+    stack.collapses_through = false;
+    stack.last_collapsed = false;
+    return at;
 }
 
 fn sameOptional(stored: f64, offered: ?f64) bool {
@@ -827,6 +880,7 @@ pub fn layoutBlockLevel(ctx: *Context, index: Index, available: Available, mode:
     box.flags.overflow_valid = false;
     box.flags.mode_shrink = mode == .shrink;
     box.more.asked = available.baseline;
+    box.more.asked_inside = child_available.baseline;
     box.flags.collapses_through = result.collapses_through;
     box.cache = .{ .width = available.width, .height = optional(available.height), .quirk_height = optional(available.quirk_height), .top = result.top, .bottom = result.bottom };
     return result;
@@ -995,35 +1049,22 @@ fn layoutBlockChildren(ctx: *Context, index: Index, available: *Available, top_s
     // margin-trim block-end puts them when it discards their margins.
     var trailing_through: std.ArrayList(Index) = .empty;
     defer trailing_through.deinit(ctx.allocator);
+    const unchanged = Unchanged.of(ctx, tree.get(index), available);
     var it = tree.children(index);
-    while (it.next()) |child| {
+    while (true) {
+        const no_floats = if (available.floats) |floats| floats.count == 0 else true;
+        if (unchanged) |offered| if (no_floats and !stack.at_top and !stack.trimming_start) {
+            const next = passUnchanged(tree, it.at, offered, &stack);
+            if (next != it.at) trailing_through.clearRetainingCapacity();
+            it.at = next;
+        };
+        const child = it.next() orelse break;
         const c = tree.get(child);
         if (c.out_of_flow != .no) {
             try layoutOutOfFlow(ctx, child, index, available.*, stack.next(), stack.at_top);
             continue;
         }
-        // A child that did not change, offered what it was offered, with no
-        // float in its context: what it answered (cacheHit's test, the
-        // common case of a parent laid out again around one changed child -
-        // a thousand siblings' worth per read in layout.thrash-1000).
-        const no_floats = if (available.floats) |floats| floats.count == 0 else true;
-        const hit = no_floats and quickHit(ctx, c, available.*);
-        // Its place alone when nothing collapses or trims around it: below
-        // the content so far and the margins pending, as the general steps
-        // of `settle` would put it.
-        if (hit and !stack.at_top and !stack.trimming_start and !c.flags.collapses_through and c.style.clear == .none) {
-            const own_top = c.cache.top;
-            c.x = c.margin[left];
-            c.y = stack.cursor + stack.pending.join(own_top).sum();
-            trailing_through.clearRetainingCapacity();
-            stack.takeBaseline(c, available.baseline);
-            stack.collapses_through = false;
-            stack.cursor = c.y + c.height;
-            stack.pending = c.cache.bottom;
-            continue;
-        }
-        // A copy: `stack` stays out of memory in this loop, whose other steps
-        // are few.
+        const hit = no_floats and unchanged != null and unchanged.?.holds(c);
         const before = stack;
         if (hit) {
             stack = settle(tree, child, c.result(), 0, null, available.*, parent_top, before);
