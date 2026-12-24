@@ -21,12 +21,18 @@
 //!   it creates, shares and destroys styles only on its Browser's
 //!   window-agent thread (docs/instances.md: one thread per Browser's
 //!   window agent; workers have no style engine), and a style shares
-//!   groups only with its flat-tree parent's style, which is the same
-//!   engine's. The one other maker, font_request's style for a font
-//!   string (Font Loading, on any agent's thread), has no parent and lives
-//!   for its call. custom_properties.CustomProperties.refs rests on the same
-//!   rule. The static initial values are shared by every thread and are
-//!   never written or released: only a held group is.
+//!   groups only with styles of the same engine: its flat-tree parent's, and
+//!   those that its matched-properties cache keeps. The one other maker,
+//!   font_request's style for a font string (Font Loading, on any agent's
+//!   thread), has no parent and lives for its call.
+//!   custom_properties.CustomProperties.refs rests on the same rule. The
+//!   static initial values are shared by every thread and are never written
+//!   or released: only a held group is.
+//! - A style itself is shared in the same way: the elements that come out with
+//!   one style, and the cache that they had it from
+//!   (src/dom/style/matched_properties_cache.zig), hold one object (`refs`).
+//!   Who holds one alone may write into it; everyone else asks `writable` for a
+//!   copy of its own first (`takeSameCustom` writes what nobody reads).
 //!
 //! A logical longhand has no storage: get() answers the physical longhand
 //! it maps to for this element's writing mode and direction - what the
@@ -51,6 +57,7 @@ const properties = @import("properties.zig");
 const values = @import("style_values.zig");
 const color_mod = @import("values/color.zig");
 const color_scheme = @import("color_scheme.zig");
+const owned_room = @import("owned_room.zig");
 const custom_properties = @import("custom_properties.zig");
 const custom_reads_mod = @import("custom_reads.zig");
 const registered_properties = @import("registered_properties.zig");
@@ -159,8 +166,8 @@ pub const Group = struct {
     /// A group holding a copy of `from`, each counted value retained; one
     /// reference, the caller's.
     fn copy(allocator: Allocator, from: []const Value) Allocator.Error!*Group {
-        const memory = try allocator.alignedAlloc(u8, alignment, bytes(from.len));
-        const self: *Group = @ptrCast(memory.ptr);
+        const memory = allocator.rawAlloc(bytes(from.len), alignment, @returnAddress()) orelse return error.OutOfMemory;
+        const self: *Group = @ptrCast(@alignCast(memory));
         self.* = .{ .refs = 1, .len = @intCast(from.len), .allocator = allocator };
         const slots = self.values();
         @memcpy(slots[0..from.len], from);
@@ -182,8 +189,8 @@ pub const Group = struct {
         if (self.refs != 0) return;
         const slots = self.values();
         for (slots[0..self.len]) |v| releaseValue(v);
-        const memory: [*]align(alignment.toByteUnits()) u8 = @ptrCast(@alignCast(self));
-        self.allocator.free(memory[0..bytes(self.len)]);
+        const memory: [*]u8 = @ptrCast(self);
+        owned_room.giveBack(self.allocator, memory[0..bytes(self.len)], alignment);
     }
 };
 
@@ -432,17 +439,19 @@ pub const ComputedStyle = struct {
     /// of the set in the document's style engine (custom_reads.zig): what the
     /// cascade does not say is every one.
     custom_reads: custom_reads_mod.Id = .all,
-    /// Its holders: whoever made it (an element's style cache, a resolution's
-    /// own) and each caller reading it now (dom.style.HeldStyle) - so a style
-    /// a caller reads outlives the cache entry a later read replaces it in
-    /// (lane cs1: Blink kept ComputedStyle refcounted, scoped_refptr<const
-    /// ComputedStyle>, until it moved it to Oilpan, whose stack scanning keeps a
-    /// style a frame reads alive). One byte, in the word the fields above share
-    /// (tests/css/css1_highlight_inheritance_test.zig): holds live inside a
-    /// native call and never cross into script (runtime.native_holds), and
-    /// `retain` refuses past 255, where the holder takes a `clone`. Not
-    /// atomic: a style never crosses threads (the module comment).
-    refs: u8 = 1,
+    /// Its holders: every element that it is the style of, whoever makes it (a
+    /// resolution), each caller reading it now (dom.style.HeldStyle) - so a
+    /// style a caller reads outlives the cache entry a later read replaces it
+    /// in - and the entries of the matched-properties cache (`kept`). Blink's
+    /// elements and its cache hold one ComputedStyle so: immutable once built,
+    /// counted (scoped_refptr<const ComputedStyle>) until it moved to Oilpan.
+    /// So only who holds it alone writes into one (`writable`). Not atomic: a
+    /// style never crosses threads (the module comment).
+    refs: u32 = 1,
+    /// Those of the holders that are entries of the matched-properties cache.
+    /// The custom property records of a style that no other holder has are a
+    /// cache's (`noteRecords`).
+    kept: u32 = 0,
     /// CSS Variables 1 §2: the element's custom properties, computed; shared
     /// by reference with the parent's when this cascade changed none (one
     /// reference held). Null: none has a value.
@@ -462,7 +471,7 @@ pub const ComputedStyle = struct {
     /// A style whose every value is its longhand's initial value, computed
     /// (the root's parent; an element no rule styles).
     pub fn initial(allocator: Allocator) Allocator.Error!*ComputedStyle {
-        const self = try allocator.create(ComputedStyle);
+        const self = try owned_room.create(ComputedStyle, allocator);
         self.* = .{ .allocator = allocator };
         return self;
     }
@@ -473,7 +482,7 @@ pub const ComputedStyle = struct {
     /// before the cascade writes any. The root's (null parent) inherited
     /// groups are the initial values too, its "inherited value".
     pub fn inheriting(allocator: Allocator, parent: ?*const ComputedStyle) Allocator.Error!*ComputedStyle {
-        const self = try allocator.create(ComputedStyle);
+        const self = try owned_room.create(ComputedStyle, allocator);
         self.* = .{ .allocator = allocator };
         const p = parent orelse return self;
         inline for (0..groups.count) |g| if (comptime groups.inherited[g]) {
@@ -490,7 +499,7 @@ pub const ComputedStyle = struct {
     /// shared: CSS Pseudo 4 §3.5 highlight inheritance (a null `parent`: the
     /// initial values).
     pub fn inheritingAll(allocator: Allocator, parent: ?*const ComputedStyle) Allocator.Error!*ComputedStyle {
-        const self = try allocator.create(ComputedStyle);
+        const self = try owned_room.create(ComputedStyle, allocator);
         self.* = .{ .allocator = allocator };
         const p = parent orelse return self;
         inline for (0..groups.count) |g| {
@@ -512,19 +521,70 @@ pub const ComputedStyle = struct {
         self.release();
     }
 
-    /// One more holder, unless the count is full (255): false, and the
-    /// holder takes a `clone` instead, a holder of its own.
-    pub fn retain(self: *ComputedStyle) bool {
-        if (self.refs == std.math.maxInt(u8)) return false;
+    /// One more holder.
+    pub fn retain(self: *ComputedStyle) void {
+        if (self.refs == self.kept) self.noteRecords(.release);
         self.refs += 1;
-        return true;
     }
 
     /// A holder is done; the last one frees the style.
     pub fn release(self: *ComputedStyle) void {
-        invariant.assert(self.refs > 0, @src());
+        invariant.assert(self.refs > self.kept, @src());
         self.refs -= 1;
-        if (self.refs == 0) self.free();
+        if (self.refs == 0) return self.free();
+        if (self.refs == self.kept) self.noteRecords(.hold);
+    }
+
+    /// An entry of the matched-properties cache is one more holder.
+    pub fn keep(self: *ComputedStyle) void {
+        invariant.assert(self.refs > self.kept, @src());
+        self.refs += 1;
+        self.kept += 1;
+    }
+
+    /// `keep`'s end.
+    pub fn letGo(self: *ComputedStyle) void {
+        invariant.assert(self.kept > 0, @src());
+        self.refs -= 1;
+        self.kept -= 1;
+        if (self.refs != 0) return;
+        self.noteRecords(.release);
+        self.free();
+    }
+
+    /// The style at `place`, a holder's own, for that holder to write into: a
+    /// copy of its own in its place when there is another holder.
+    pub fn writable(place: **ComputedStyle) Allocator.Error!*ComputedStyle {
+        const style = place.*;
+        if (style.refs == 1) return style;
+        place.* = try style.clone(style.allocator);
+        style.release();
+        return place.*;
+    }
+
+    /// This style's inherited custom properties are in `record` from here on, which
+    /// has the same ones: the element that it comes out for had them there, and the
+    /// styles below that one still do. It is written into a style that the
+    /// matched-properties cache keeps too, where nobody can tell but who compares the
+    /// addresses. Another element's, or a caller's, stays as it is: one style for all
+    /// of them is worth more.
+    pub fn takeSameCustom(self: *ComputedStyle, record: ?*custom_properties.CustomProperties) void {
+        if (self.refs != self.kept + 1) return;
+        const was = self.custom;
+        if (record) |r| r.retain();
+        self.custom = record;
+        if (was) |r| r.release();
+    }
+
+    /// GH #426: the records that no holder but caches has are a cache's
+    /// references (CustomProperties.cache_holds), so the custom-property store
+    /// can tell a record no element holds any more from one that only caches
+    /// keep alive.
+    fn noteRecords(self: *const ComputedStyle, comptime what: enum { hold, release }) void {
+        for ([_]?*custom_properties.CustomProperties{ self.custom, self.custom_own }) |record| switch (what) {
+            .hold => custom_properties.CustomProperties.noteCacheHold(record),
+            .release => custom_properties.CustomProperties.noteCacheRelease(record),
+        };
     }
 
     fn free(self: *ComputedStyle) void {
@@ -533,21 +593,18 @@ pub const ComputedStyle = struct {
         if (self.custom) |c| c.release();
         if (self.custom_own) |c| c.release();
         if (self.registered) |r| r.release();
-        self.allocator.destroy(self);
+        owned_room.destroy(ComputedStyle, self.allocator, self);
     }
 
-    /// A holder of this style's groups, the caller's: one more reference on
+    /// A copy of this style, the caller's, to write into: one more reference on
     /// every group this style holds and on its custom property records and
-    /// registrations, so the groups outlive this style. Blink's
-    /// MatchedPropertiesCache::Add keeps `CloneStyle()` and WebKit's
-    /// MatchedDeclarationsCache::add `ComputedStyle::clonePtr(style)` for the
-    /// same use: "the ComputedStyle in the cache is really just a holder for
-    /// the substructures and never used as-is".
+    /// registrations.
     pub fn clone(self: *const ComputedStyle, allocator: Allocator) Allocator.Error!*ComputedStyle {
-        const copy = try allocator.create(ComputedStyle);
+        const copy = try owned_room.create(ComputedStyle, allocator);
         copy.* = self.*;
         copy.allocator = allocator;
         copy.refs = 1;
+        copy.kept = 0;
         var it = self.held.iterator(.{});
         while (it.next()) |g| Group.of(self.slots[g]).refs += 1;
         if (self.custom) |c| c.retain();
