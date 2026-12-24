@@ -8,11 +8,14 @@
 //! the newest, never as an object of another interface or another realm.
 //!
 //! WHICH INTERFACES. The ones `interfaces` names; `VTable.keeps_storage` is the place there. One whose objects may have
-//! something to end does not compile (`placeOf`). None of a list, a walker, an iterator, a range or an XPathResult is there, though each
-//! could be (GitHub #973): the storage saved a walker 250 of its 2,650 instructions and cost it six misses of the second-level cache
-//! more, 8.8 for 2.9, and cycles rose from 628 to 730, an iterator's from 717 to 1,140. A collection's dead are ended in a third of the
-//! time their births took, so most of what comes next is written where nothing was touched for tens of thousands of objects; the
-//! heap hands out what was freed just now, block after block of a span. An interface joins when its own row gains in both.
+//! something to end does not compile (`placeOf`). An interface is there when an object of it that is made and dropped takes fewer
+//! instructions AND fewer cycles for it, counted in one program that can give the heap everything too (in a timer's callback, where most
+//! of a page's script runs; Linux, a shared host): an event 2,580 and 889 where the heap's way took 2,900 and 979, a tree walker 2,113
+//! and 602 for 2,401 and 607, a node iterator 2,264 and 557 for 2,569 and 678, a range 2,264 and 591 for 2,570 and 675, the list of a
+//! small search 2,733 and 804 for 3,035 and 906, an XPathResult 4,862 and 1,425 for 5,177 and 1,624, a collection of a new element
+//! 4,359 and 1,528 for 4,703 and 1,634 (GitHub #939, #945, #973). Both have to be counted: before the storage went one run after
+//! another (dead_storage.zig "ONE AFTER ANOTHER") a walker had 250 instructions fewer than with the heap and took 730 cycles for 628,
+//! an iterator 1,140 for 717.
 //!
 //! WHEN. An agent's safe point that ends what a collection found dead leaves with a realm as many of an interface as the realm
 //! made since the last such safe point (`Agent.storageFor`, `Agent.close`); what of them the realm has not taken by the next
@@ -32,13 +35,19 @@ const VTable = @import("instance.zig").VTable;
 
 /// The interfaces whose dead objects leave their storage with their realm.
 pub const interfaces = [_][]const u8{
-    "Event", "CustomEvent", "MutationObserver", "ResizeObserver", "URL", "AbortController", "AbortSignal", "Headers", "Response", "MouseEvent", "PointerEvent", "MutationRecord",
+    "Event",           "CustomEvent",  "MutationObserver", "ResizeObserver", "URL",
+    "AbortController", "AbortSignal",  "Headers",          "Response",       "NodeList",
+    "HTMLCollection",  "TreeWalker",   "NodeIterator",     "Range",          "XPathResult",
+    "MouseEvent",      "PointerEvent", "MutationRecord",
 } ++ small;
 
 /// What a page makes to ask something once, and the events that it makes itself: each one's row takes 4 to 12 percent fewer
 /// instructions than with the heap in the storage's place, and up to 14 percent fewer cycles.
 const small = [_][]const u8{
-    "EventTarget", "TextDecoder", "FormData", "FileReader", "DataTransfer", "StaticRange", "DOMMatrix", "DOMMatrixReadOnly", "Path2D", "PerformanceObserver", "ByteLengthQueuingStrategy", "CountQueuingStrategy", "UIEvent", "FocusEvent", "WheelEvent", "KeyboardEvent", "InputEvent", "CompositionEvent", "ProgressEvent",
+    "EventTarget",   "TextDecoder",       "FormData",   "FileReader",          "DataTransfer",              "StaticRange",
+    "DOMMatrix",     "DOMMatrixReadOnly", "Path2D",     "PerformanceObserver", "ByteLengthQueuingStrategy", "CountQueuingStrategy",
+    "UIEvent",       "FocusEvent",        "WheelEvent", "KeyboardEvent",       "InputEvent",                "CompositionEvent",
+    "ProgressEvent",
 };
 
 /// `VTable.keeps_storage` of the interface `name`, whose generated State is `State`: its place in `interfaces`, from 1 on; 0
@@ -51,6 +60,25 @@ pub fn placeOf(comptime name: []const u8, comptime State: type) u8 {
             return place;
         }
         return 0;
+    }
+}
+
+/// The interfaces whose objects are their wrapper's alone (`VTable.lone`; GitHub #973). Script has one through its wrapper or not at
+/// all, whatever native code knows of it: a document knows its iterators and ranges, for the steps of a removal, and hands none to
+/// script. Not here are those that something keeps weakly and would hand out again, or asks whether their wrapper is gone, which their
+/// slot has to say from the collection on: a live collection (its document, dom.live_collections), an observer (the nodes it watches), a
+/// signal (those that depend on it), a FormData (the control whose value it is), a record or an entry (the delivery that hands it over,
+/// dom.callback_sequences). A Debug build fails where one of these is asked. A list that a search found is its wrapper's alone too, where
+/// other lists are not: the list says it itself (the engine adapter's `StateBlock.outside`).
+///
+/// What it saves is two lines of memory and 50 instructions for each that a page drops (an XPathResult 4,290 to 4,235, a URL 3,237 to
+/// 3,188, the list of a small search 2,316 to 2,264, linux): the collection writes in the engine's record of the wrapper alone.
+pub const lone = [_][]const u8{ "Event", "CustomEvent", "MouseEvent", "PointerEvent", "URL", "TreeWalker", "NodeIterator", "Range", "XPathResult" };
+
+pub fn isLone(comptime name: []const u8) bool {
+    comptime {
+        for (lone) |one| if (std.mem.eql(u8, one, name)) return true;
+        return false;
     }
 }
 
@@ -111,6 +139,9 @@ pub const DeadObjects = struct {
         collection: u32 = 0,
         /// The collection that `collectionOver` was last told of.
         over: u32 = 0,
+        /// What the engine keeps for the realms' next objects beside their storage, which goes with it (`letGo`). BORROWED: it stands
+        /// as long as this does, or is taken away.
+        beside: ?struct { of: *anyopaque, letGo: *const fn (of: *anyopaque) void } = null,
 
         /// Where a dead object of `realm`, of the interface whose vtable is `vtable`, leaves its storage at the safe point that
         /// ends what `collection` found dead, `waiting` objects at most; null for the heap. It takes some until `close`.
@@ -176,6 +207,7 @@ pub const DeadObjects = struct {
         pub fn letGo(self: *Agent) void {
             invariant.assert(self.opened == null, @src());
             self.busy.letGo();
+            if (self.beside) |more| more.letGo(more.of);
         }
 
         /// How many dead objects' storage waits, for tests and reports.

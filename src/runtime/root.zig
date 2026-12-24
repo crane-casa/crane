@@ -193,6 +193,8 @@ pub const plainTeardownLevels = @import("plain_teardown_of.zig").declaringLevels
 pub const endKnowsFields = @import("plain_end_of.zig").knowsFields;
 /// The `endsPlainly` of a level that never holds anything.
 pub const HoldsNothing = @import("plain_end_of.zig").HoldsNothing;
+/// Debug builds: that a plain end leaves the destruction chain nothing to give back.
+pub const auditPlainEnd = @import("plain_end_of.zig").auditPlainEnd;
 pub const FlattenedState = @import("field_merger.zig").FlattenedState;
 
 // GC integration

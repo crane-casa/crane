@@ -2515,6 +2515,7 @@ pub const Element = struct {
     pub const kept_objects = .{
         .{ "get_classList", "DOMTokenList", "class_list_object", "class_list", 2 },
         .{ "get_attributes", "NamedNodeMap", "attributes_object", "named_node_map", 3 },
-        .{ "get_part", "DOMTokenList", "part_object", "part", 6 },
+        .{ "get_part", "DOMTokenList", "part_object", "part", 8 },
+        .{ "get_children", "HTMLCollection", "children_object", "children", 7 },
     };
 };

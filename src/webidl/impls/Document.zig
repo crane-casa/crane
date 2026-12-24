@@ -4041,35 +4041,25 @@ pub fn call_createRange(instance: *runtime.Instance) anyerror!*runtime.Instance 
 
 pub fn direct_createRange(document: *const NodeBase) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
-    const range = interfaces.Range.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    range_boundaries.startLive(range, @constCast(document), 0) catch {
-        runtime.gc.releaseOwned(range);
-        return error.AskGeneric;
-    };
-    return range;
+    return interfaces.Range.initWith(runtime.allocatorOf(instance), instance.ctx, .{ .within = @constCast(document) }) catch error.AskGeneric;
 }
 
 // `createTreeWalker(root, whatToShow)` and `createNodeIterator(root, whatToShow)`, of a call that gives no filter.
 
 pub fn direct_createTreeWalker(document: *const NodeBase, root: *NodeBase, what_to_show: traversal.WhatToShow, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
-    const walker = interfaces.TreeWalker.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    traversal.setUpTreeWalker(walker, root, what_to_show.value(), null) catch {
-        runtime.gc.releaseOwned(walker);
-        return error.AskGeneric;
-    };
-    return walker;
+    return interfaces.TreeWalker.initWith(runtime.allocatorOf(instance), instance.ctx, .{
+        .walk = traversal.Walk{ .root = root, .what_to_show = what_to_show.value() },
+    }) catch error.AskGeneric;
 }
 
 pub fn direct_createNodeIterator(document: *const NodeBase, root: *NodeBase, what_to_show: traversal.WhatToShow, _: @import("dom").Omitted) error{AskGeneric}!*runtime.Instance {
     const instance = document.instance();
     const root_document = (root.getNodeDocument() orelse return error.AskGeneric).instance();
-    const iterator = interfaces.NodeIterator.init(runtime.allocatorOf(instance), instance.ctx) catch return error.AskGeneric;
-    traversal.setUpNodeIterator(iterator, root, what_to_show.value(), null, root_document) catch {
-        runtime.gc.releaseOwned(iterator);
-        return error.AskGeneric;
-    };
-    return iterator;
+    return interfaces.NodeIterator.initWith(runtime.allocatorOf(instance), instance.ctx, .{
+        .walk = traversal.Walk{ .root = root, .what_to_show = what_to_show.value() },
+        .document = root_document,
+    }) catch error.AskGeneric;
 }
 
 /// `call_createEvent`, a direct member (codegen direct_members.zig). An Event itself is begun where its State is: its

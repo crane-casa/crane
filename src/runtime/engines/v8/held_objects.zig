@@ -19,9 +19,12 @@
 //! ## What script sees
 //!
 //! Nothing new. The object's prototype is its interface's prototype object
-//! itself (its template's prototype provider), so every member, `instanceof`
-//! and the constructor are the ones of any other object of the interface;
-//! only the layout differs, and the interceptors are its own.
+//! itself (v8_wrapper.cpp v8_FunctionTemplate_PrepareHeir), so every member,
+//! `instanceof` and the constructor are the ones of any other object of the
+//! interface; only the layout differs, and the interceptors are its own. Its
+//! template is an heir of the interface's, which is what V8 asks of a receiver
+//! before it calls a member with a v8::Signature, or calls its function
+//! straight from optimized code (interface.zig `signs_receivers`).
 //!
 //! ## How a member finds what it reads
 //!
@@ -193,7 +196,15 @@ pub const Receiver = struct { of: *runtime.Instance, kind: u8 };
 /// every other receiver, and for one whose node's wrapper was severed (its agent
 /// has ended).
 pub inline fn receiver(info: *const ffi.FunctionCallbackInfo) ?Receiver {
-    const held = layout.receiverHeld(layout.isolateOf(info), info) orelse return null;
+    return receiverOf(layout.receiverHeld(layout.isolateOf(info), info) orelse return null);
+}
+
+/// `receiver` for a member whose v8::Signature V8 checked `this` for.
+pub inline fn signedReceiver(info: *const ffi.FunctionCallbackInfo) ?Receiver {
+    return receiverOf(layout.signedReceiverHeld(layout.isolateOf(info), info) orelse return null);
+}
+
+inline fn receiverOf(held: layout.Held) ?Receiver {
     return .{ .of = (nodeOf(held.slot) orelse return null).instance(), .kind = held.kind };
 }
 
@@ -295,8 +306,7 @@ noinline fn prepare(comptime Interface: type, comptime number: u8, isolate: *ffi
         template_registry.register(name, @import("interface.zig").V8Interface(Interface).createHeldTemplate(isolate, own.template, number), isolate);
         break :made template_registry.getRegisteredForIsolate(name, isolate) orelse return null;
     };
-    // The prepared object is the context's; the copy goes.
-    ffi.v8_Object_Dispose(ffi.v8_FunctionTemplate_NewWrapper(held.template, context, held.index) orelse return null);
+    if (!ffi.v8_FunctionTemplate_PrepareHeir(held.template, own.template, context, held.index)) return null;
     const prepared = ffi.v8_Context_PreparedObject(context, held.index) orelse return null;
     cache.held.isolate = isolate;
     cache.held.objects[placeOf(number)] = prepared;
@@ -341,13 +351,26 @@ pub const KeptAttribute = struct {
     field: rare_data.Field,
     /// Where the getter keeps the object it makes itself, with an instance: in
     /// this word, or - null - in the State of the interface, which says where.
-    own: ?rare_data.Kept,
+    own: ?Own,
     /// The number of the object's kind.
     number: u8,
 
+    /// The word: of an object that is told by its generation (rare_data.Kept), or
+    /// of a list that holds its node and clears the word as it ends.
+    pub const Own = union(enum) { kept: rare_data.Kept, list: rare_data.Field };
+
+    pub fn ownNamed(comptime name: []const u8) ?Own {
+        if (name.len == 0) return null;
+        if (@hasField(rare_data.Kept, name)) return .{ .kept = @field(rare_data.Kept, name) };
+        return .{ .list = @field(rare_data.Field, name) };
+    }
+
     /// The object that the getter has made itself, if it has.
     inline fn ownObject(comptime self: KeptAttribute, node: *const NodeBase, instance: *const runtime.Instance) ?*runtime.Instance {
-        if (comptime self.own) |own| return rare_data.keptGet(node.rare, own);
+        if (comptime self.own) |own| return switch (comptime own) {
+            .kept => |kept| rare_data.keptGet(node.rare, kept),
+            .list => |field| dom.same_object_cache.keptByNode(node, field),
+        };
         return @field(self.Owner, "kept_" ++ self.getter["get_".len..])(instance.stateAs(self.Owner.State).?);
     }
 };

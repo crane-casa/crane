@@ -23,8 +23,8 @@
 //!                its event listeners, or its registered observers, where it has nothing rare
 //!                beside them (dom.node_rare_data.hasListAlone), which are its content, as its
 //!                attributes are; nor the hold of an object that the engine alone kept for it -
-//!                its style, class list, attributes or data set - and the collector took
-//!                (dom.node_rare_data.isSpent): it ends with the node.
+//!                its style, class list, attributes, data set or a list of its children - and
+//!                the collector took (dom.node_rare_data.isSpent): it ends with the node.
 //!     `counts` - its references and its subtree's: a live range's boundary, an undelivered
 //!                mutation record, any native holder.
 //!     `flags`  - its eight flag bytes: a custom element state other than "uncustomized", a
@@ -114,8 +114,8 @@ pub const Level = union(enum) {
     /// Nothing while a word of its state is 0, which stands this many bytes from the state's start: a level whose state is
     /// made with the node, and which owns nothing before something writes that word (a slot's lists).
     nothing_until_marked: usize,
-    /// Node's: what `Slice` and the node's words cover.
-    node,
+    /// Node's: what `Slice` and the node's words cover, and what an object that the engine kept for the node left it.
+    node: NodeFields,
     /// CharacterData's: the text in the leaf word goes.
     text,
     /// Element's: its name record, its attribute list and its style state go.
@@ -144,6 +144,7 @@ pub const Level = union(enum) {
     pub fn compose(comptime levels: []const Level, comptime shape: runtime.PlainTeardownShape) ?Plain {
         comptime {
             var node_level: ?usize = null;
+            var node_fields: NodeFields = undefined;
             var content: ?Plain.Content = null;
             // The live bits a node of the type has from its construction to its teardown.
             var live: u8 = 0;
@@ -166,7 +167,10 @@ pub const Level = union(enum) {
                     },
                     .contents => |fields| contents = fields.from((shape.states[i] orelse return null) - node_base.offset_in_state, i - (node_level orelse return null)),
                     .nothing_until_marked => |word| asked = asked ++ [_]usize{(shape.states[i] orelse return null) + word},
-                    .node => node_level = i,
+                    .node => |fields| {
+                        node_level = i;
+                        node_fields = fields;
+                    },
                     .text => content = .text,
                     .element => |fields| content = .{ .element = fields },
                     .fragment => content = .fragment,
@@ -187,6 +191,7 @@ pub const Level = union(enum) {
             if (shape.size > max_state_bytes) @compileError(std.fmt.comptimePrint("a plain node type's State is {d} bytes: raise dom.plain_teardown.max_state_bytes", .{shape.size}));
             return .{
                 .content = what,
+                .release_kept = node_fields.release_kept,
                 .storage_bytes = SlabAllocator.nodeBytes(shape.size, shape.alignment),
                 .object = if (asked.len == 0) 0 else asked[0] - node_base.offset_in_state,
                 .second = if (own_words < 2) 0 else asked[1] - node_base.offset_in_state,
@@ -205,6 +210,13 @@ pub const Level = union(enum) {
     }
 };
 
+/// What Node's level says of every node.
+pub const NodeFields = struct {
+    /// dom.node_rare_data.releaseKeptObjects, which only a module that links an
+    /// engine may name.
+    release_kept: *const fn (holder: *rare_data.Holder) void,
+};
+
 /// Where an element keeps what its teardown releases, in bytes from its NodeBase: Element's own
 /// offsets, which its impl computes from its own types.
 pub const ElementFields = struct {
@@ -212,9 +224,6 @@ pub const ElementFields = struct {
     data: usize,
     /// Its `?*ElementStyle`.
     style: usize,
-    /// dom.node_rare_data.releaseKeptObjects, which only a module that links an
-    /// engine may name.
-    release_kept: *const fn (holder: *rare_data.Holder) void,
 };
 
 /// Where a shadow root keeps what its own teardown ends: in bytes from its level's state, as its impl declares them, and from its
@@ -252,6 +261,8 @@ pub const ShadowFields = struct {
 /// A node type's plain teardown (VTable.plain_teardown).
 pub const Plain = struct {
     content: Content,
+    /// `NodeFields.release_kept`.
+    release_kept: *const fn (holder: *rare_data.Holder) void,
     /// What the node's storage counts for in its Browser's DOM memory
     /// (instance_bridge.storageBytes).
     storage_bytes: usize,
@@ -1073,7 +1084,10 @@ fn releaseList(node: *NodeBase) void {
 /// counts of it still: a text's block. The words that name what went go with the node's storage, so they are written for the
 /// audit alone.
 inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.BrowserScope) usize {
-    if (rare_data.hasListAlone(node.rare)) releaseList(node);
+    // The word of a node that is freed so has a list, its listeners' or its observers', or the hold of an object that the collector took.
+    if (!node.rare.isEmpty()) {
+        if (rare_data.hasListAlone(node.rare)) releaseList(node) else plain.release_kept(&node.rare);
+    }
     var held: usize = 0;
     switch (plain.content) {
         .text => {
@@ -1096,7 +1110,6 @@ inline fn releaseContent(node: *NodeBase, plain: *const Plain, scope: *runtime.B
             }
             const data: *ElementData = @ptrFromInt(@intFromPtr(node) + fields.data);
             if (audits) data.deinit(scope) else data.release(scope);
-            if (!node.rare.isEmpty()) fields.release_kept(&node.rare);
         },
     }
     if (audits) audit(node);
