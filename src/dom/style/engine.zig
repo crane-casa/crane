@@ -659,6 +659,9 @@ pub const StyleEngine = struct {
         /// generation, so the layout input revision reads this count
         /// (`dynamicStateChanges`; dom.layout_source).
         state_changes: u64 = 0,
+        /// How often a state came to designate another element of the document
+        /// (`designationMoved`): the layout hears of those one by one.
+        designation_moves: u64 = 0,
         /// The element whose own style the layout heard of last, with nothing
         /// asked since (`layoutAsks`): its next write says nothing new. Compared,
         /// never read: it may be gone.
@@ -720,6 +723,21 @@ pub const StyleEngine = struct {
             const kept = &inputs.key.singletons[place];
             if (kept.* == designationKey(was)) kept.* = designationKey(is);
         };
+    }
+
+    /// Some state designates another element of the document, or none, now: a read
+    /// that was proven before is not after (`ReadProof`). What is designated does not
+    /// say so by itself, for it may be again what it was then, and a style that asked
+    /// for it was made again in between.
+    pub fn designationMoved(self: *StyleEngine) void {
+        if (self.rare) |rare| rare.invalidation.designation_moves +%= 1;
+    }
+
+    /// The changes of states that no other input of a read has moved for. Both
+    /// counts only grow, and so does this.
+    fn stateMoves(self: *const StyleEngine) u64 {
+        const rare = self.rare orelse return 0;
+        return rare.invalidation.state_changes +% rare.invalidation.designation_moves;
     }
 
     /// Whether a style of this document has been read: before, none is
@@ -1483,7 +1501,7 @@ pub const StyleEngine = struct {
         // The tree, then the styles' own versions.
         const tree = state.refcounts.version.tree;
         if (tree != stamp.dom_version or tree -% rare.invalidation.handled != stamp.key.tree_version or
-            rare.invalidation.state_changes != stamp.state_changes or rare.rules_epoch != stamp.rules_epoch or
+            self.stateMoves() != stamp.state_changes or rare.rules_epoch != stamp.rules_epoch or
             rare.slot_version != stamp.key.slot_version) return false;
         // The generation, and the serials' epoch it carries
         // (effect_stack.beginStyleReadOn), which a read may be due to roll.
@@ -3232,7 +3250,7 @@ fn readStampOf(p: *const Prepared) ?ProofStamp {
         .key = p.key,
         .focused = p.focused_element,
         .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,
-        .state_changes = p.engine.dynamicStateChanges(),
+        .state_changes = p.engine.stateMoves(),
         .rules_epoch = if (p.engine.rare) |rare| rare.rules_epoch else 0,
         .style_serial = registry.style_serial,
         .values_revision = registry.values_revision,
@@ -3560,7 +3578,7 @@ pub const TreeStyleReader = struct {
             .key = p.key,
             .focused = p.focused_element,
             .focus_matches = if (p.focused_element) |focused| @import("../focus_matching.zig").matchesFocus(focused) else false,
-            .state_changes = p.engine.dynamicStateChanges(),
+            .state_changes = p.engine.stateMoves(),
             .rules_epoch = if (p.engine.rare) |rare| rare.rules_epoch else 0,
             .style_serial = registry.style_serial,
             .values_revision = registry.values_revision,

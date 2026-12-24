@@ -246,7 +246,7 @@ test "a write to an element's state moves the stamp: focus, target, form control
         .{ .id = "r1", .before = red, .write = "$('r1').focus()", .after = blue, .moves = "singletons focused focus_matches state_changes" },
         .{ .id = "r1", .before = blue, .write = "$('r1').blur()", .after = red, .moves = "singletons focused focus_matches state_changes" },
         .{ .id = "r2", .before = red, .write = "$('i2').focus()", .after = blue, .moves = "singletons focused focus_matches state_changes" },
-        .{ .id = "r17", .before = red, .write = "$('r17').focus({ focusVisible: true })", .after = blue, .moves = "generation singletons focused state_changes" },
+        .{ .id = "r17", .before = red, .write = "$('r17').focus({ focusVisible: true })", .after = blue, .moves = "singletons focused state_changes" },
         // The fragment's element cannot have the focus, so nothing has it from then on (GitHub #1019).
         .{ .id = "r3", .before = red, .write = "location.hash = '#r3'", .after = blue, .moves = "singletons focused focus_matches state_changes" },
         .{ .id = "r4", .before = red, .write = "$('c4').checked = true", .after = blue, .moves = "state_changes" },
@@ -274,8 +274,8 @@ test "a write to an element's state moves the stamp: focus, target, form control
     html.user_input.pointerMove(&pointer, try p.element("r15"), .{});
     const active = try p.prove("r15", "color", red);
     html.user_input.pointerDown(&pointer, 0, .{});
-    // The press is the last input, which :focus-visible reads.
-    try p.expectMoved(active, "r15", "color", blue, "generation singletons state_changes");
+    // The press is the last input, which :focus-visible reads of an element that has the focus: none has.
+    try p.expectMoved(active, "r15", "color", blue, "singletons state_changes");
     const released = try p.prove("r15", "color", blue);
     html.user_input.pointerUp(&pointer, 0, .{});
     try p.expectMoved(released, "r15", "color", red, "singletons state_changes");

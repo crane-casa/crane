@@ -54,6 +54,12 @@ pub fn isHeard(document: *Instance) bool {
     return (invalidation.engineOfNode(base) orelse return false).comparesDesignations();
 }
 
+/// A state designates another element of `document` now, whoever hears of it: what was proven of
+/// a style before is not after (StyleEngine.designationMoved).
+pub fn counted(document: *Instance) void {
+    if (invalidation.engineOfNode(documentNode(document) orelse return)) |engine| engine.designationMoved();
+}
+
 fn documentNode(document: *Instance) ?*NodeBase {
     const node = instance_bridge.getNodeBase(document) orelse return null;
     return if (node.node_type == NodeBase.DOCUMENT_NODE) node else null;
@@ -206,6 +212,7 @@ fn isInLabel(element: *Instance) bool {
 /// designated in it (html.focus `designatedFocusedArea`).
 pub fn focused(document: *Instance, was: ?*Instance, is: ?*Instance) void {
     if (was == is) return;
+    counted(document);
     if (laidOut(document)) |base| {
         move(document, base, .focus, was, is, &hostOf);
         move(document, base, .focus_visible, was, is, &hostOf);
@@ -225,6 +232,7 @@ fn crossed(its: Inner, was: ?*Instance, is: ?*Instance) void {
 /// html.focus: the focused area of `document` was in a subtree that has left `parent`. What is above
 /// that place is :focus-within no more, nor are the hosts of the shadow trees that it is in :focus.
 pub fn focusedLeft(document: *Instance, parent: *NodeBase) void {
+    counted(document);
     const base = laidOut(document) orelse return;
     const outer = elementOf(parent) orelse return;
     move(document, base, .focus_within, outer, null, &aboveFocused);
@@ -259,12 +267,14 @@ fn inner(container: *Instance) ?Inner {
 /// `document` (html.focus: the last input was a key or a press, focus()'s focusVisible, a
 /// document's designMode).
 pub fn focusVisibleMoved(document: *Instance, element: *Instance) void {
+    counted(document);
     move(document, laidOut(document) orelse return, .focus_visible, element, null, &hostOf);
 }
 
 /// dom.target_element: the target element of `document` was `was`, and is `is`.
 pub fn targeted(document: *Instance, was: ?*Instance, is: ?*Instance) void {
     if (was == is) return;
+    counted(document);
     move(document, laidOut(document) orelse return, .target, was, is, &nothingAbove);
 }
 
@@ -274,6 +284,7 @@ pub fn targeted(document: *Instance, was: ?*Instance, is: ?*Instance) void {
 /// state or not. The pointer's and the focus' states end at it now, or no more: those of what
 /// is above it change where one of them is in it.
 pub fn topLayerMoved(document: *Instance, element: *Instance) void {
+    counted(document);
     const base = laidOut(document) orelse return;
     const node = instance_bridge.getNodeBase(element) orelse return;
     if (!node.is_connected or node.getNodeDocument() != base) return;
