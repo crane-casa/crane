@@ -1013,8 +1013,10 @@ fn parseCssomOwnedIn(stack_buffer: *[4096]u8, allocator: Allocator, source: []u8
     sorting.stable(AnBRewrite, rewrites.items, {}, struct {
         fn less(_: void, a: AnBRewrite, b: AnBRewrite) bool {
             // An insertion (start == end) goes before a replacement that
-            // starts where it is.
-            return a.start < b.start or (a.start == b.start and a.end < b.end);
+            // starts where it is, and the implicit `& ` before another.
+            if (a.start != b.start) return a.start < b.start;
+            if (a.end != b.end) return a.end < b.end;
+            return a.prefix and !b.prefix;
         }
     }.less);
     var out: std.ArrayList(u8) = .empty;
@@ -1025,7 +1027,8 @@ fn parseCssomOwnedIn(stack_buffer: *[4096]u8, allocator: Allocator, source: []u8
         // compoundArgument validates once, then parses its one-selector
         // list. Its duplicate successful spans are identical.
         if (rewrite.start < cursor) continue;
-        if (previous) |p| if (p.start == rewrite.start and p.end == rewrite.end) continue;
+        // (Two that insert at one place are the `& ` of a nested rule's selector and the second colon of its `:before`.)
+        if (previous) |p| if (p.start == rewrite.start and p.end == rewrite.end and p.prefix == rewrite.prefix) continue;
         previous = rewrite;
         try out.appendSlice(allocator, source[cursor..rewrite.start]);
         var buffer: [64]u8 = undefined;
