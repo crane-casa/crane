@@ -1068,6 +1068,13 @@ pub const Table = struct {
         return self.hasToken(try self.foldedOf(id), folded_token);
     }
 
+    /// `hasFoldedToken` where `folded`, a document in quirks mode, else
+    /// `hasToken`. Most classes are written in lower case, whose fold is
+    /// themselves.
+    pub inline fn hasClass(self: *Table, id: ValueId, token: ValueId, folded: bool) error{OutOfMemory}!bool {
+        return self.hasToken(if (folded and !id.isLowercase()) try self.foldedOf(id) else id, token);
+    }
+
     /// The record of `id`'s value ASCII-lowercased: itself when it has no
     /// upper-case letter, else made on the first quirks-mode read and
     /// counted by `id`'s ClassNames (Blink's ContainsNoAsciiUpper check,

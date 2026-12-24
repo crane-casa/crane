@@ -85,6 +85,8 @@ pub fn setDocumentType(instance: *runtime.Instance, doc_type: DocType) !void {
 /// insertion mode sets it from the DOCTYPE, or to quirks without one.
 pub fn setMode(instance: *runtime.Instance, mode: Mode) !void {
     const internal = getInternal(instance) orelse return error.InvalidStateError;
+    // What its queries found of its classes was found by the other mode's rule (query_index.Index.folded).
+    if ((internal.mode == .quirks) != (mode == .quirks)) @import("tree_ordered_map.zig").releaseQueryIndex(instance);
     internal.mode = mode;
 }
 

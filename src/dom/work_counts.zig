@@ -28,7 +28,8 @@ pub const Counts = struct {
     xpath_nodes: u64 = 0,
     /// XPath expressions compiled from their text (xpath/parser.zig).
     xpath_compiles: u64 = 0,
-    /// Lists that were looked for in the tree: a collection's elements (HTMLCollection), a control's labels (NodeList).
+    /// Lists that were looked for in the tree, for the first time or again: a collection's elements (HTMLCollection), a control's labels
+    /// and the elements by a name (NodeList).
     lists_filled: u64 = 0,
     /// Hrefs of links that a getter parsed (hyperlink_url.zig).
     link_urls_parsed: u64 = 0,
@@ -37,9 +38,13 @@ pub const Counts = struct {
     /// Dead trees that were read once, in the order of their nodes, before those were freed (refcount_teardown.zig releaseDead): a node with
     /// nothing in it is none.
     dead_trees_read: u64 = 0,
+    /// Elements that the walks for live lists came to (HTMLCollection.zig `Taken.came`).
+    list_elements: u64 = 0,
     /// Children that a `childNodes` or a `children` list came to on its way to what it was asked for, or that a place among the siblings
     /// was counted by (child_index.zig, NodeBase.index).
     children_walked: u64 = 0,
+    /// Elements whose attributes were looked through for the language that an element has (selector_matching.zig).
+    languages_read: u64 = 0,
 };
 
 const test_build = if (builtin.is_test) struct {

@@ -133,11 +133,13 @@ fn notAsked() !void {
     // walking its ten elements does.
     try page.run("for (let i = 0; i < 300; i++) if (document.querySelector('ul').querySelectorAll('.hot').length !== 1) throw new Error('.hot'); 0");
     try expectStats(page, .{});
-    // It reads a short list there is, for the elements inside it, and walks
-    // its own subtree when the list is long.
+    // With more than a few elements in it it reads a short list there is, for
+    // those inside it, and walks its own subtree when the list is long.
     try page.run("for (let i = 0; i < 2; i++) { document.querySelectorAll('li:first-child'); document.querySelectorAll('i:first-child'); } 0");
     try expectStats(page, .{ .lists = 2, .nodes = 50 + 120 });
     try expectAnswer(page, "document.querySelector('ul').querySelectorAll('li:not(.hot)').length", "4");
+    try expectStats(page, .{ .lists = 2, .nodes = 50 + 120 });
+    try expectAnswer(page, "document.body.querySelectorAll('li:not(.hot)').length", "40");
     try expectStats(page, .{ .lists = 2, .nodes = 50 + 120, .tag_reads = 1 });
     try expectAnswer(page, "document.querySelector('.all').querySelectorAll('i:not(.hot)').length", "120");
     try expectStats(page, .{ .lists = 2, .nodes = 50 + 120, .tag_reads = 1 });

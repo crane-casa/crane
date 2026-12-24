@@ -419,6 +419,24 @@ pub const Destination = struct {
         return !name.is_static and !name.defined and !node_rare_data.has(source.rare, .is_value);
     }
 
+    /// `kindOf` of `source` where nobody is told of its copy, and it is all there is to make of `source` beside its children: no step
+    /// of a clone is for it (`mayHaveSteps`), its kind has none for an insertion, and no shadow tree is its ("clone a node" step 6).
+    /// Null for any other, and for a node that is being released, which is no node to copy.
+    pub inline fn plainKindOf(self: *Destination, source: *const NodeBase) ?*const InterfaceKind {
+        if (source.is_shadow_host or source.registeredInstance() == null) return null;
+        const kind = self.kindOf(source, false) orelse return null;
+        return if (@as(u8, @bitCast(kind.traits)) != 0 or self.mayHaveSteps(kind, source)) null else kind;
+    }
+
+    /// Whether the copy of `source`, made from it, may have steps of "clone a node" step 2 or 3 to run: attributes whose change can
+    /// act on it, or cloning steps. Its kind declares none of those (`Interfaces`); what every element shares is the step of a nonce,
+    /// which its rare data has a field for (node_steps.runCloning): what else script made it keep there - its classList, its
+    /// childNodes, its listeners - is no copy's.
+    pub inline fn mayHaveSteps(self: *Destination, kind: *const InterfaceKind, source: *const NodeBase) bool {
+        if (node_rare_data.has(source.rare, .nonce) or self.plain_cloning_steps) return true;
+        return source.node_type == NodeBase.ELEMENT_NODE and (kind.traits.attribute_changed or self.attributesAct(source));
+    }
+
     /// Where the copy of the element `source` keeps its registry, steps 2.1 to 2.3: its own registry, or the fallback for
     /// one that has none; and for a global one the document's. Null for a scoped one.
     inline fn placeOf(self: *const Destination, source: *const NodeBase, in_shadow_tree: bool) ?RegistryPlace {

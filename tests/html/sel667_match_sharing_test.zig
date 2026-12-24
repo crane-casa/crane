@@ -67,7 +67,7 @@ test "a walk's repeated elements take the answers an earlier element's match rec
 }
 
 test "the match-sharing counters are compiled out of every build but Debug" {
-    inline for (.{ "shared_matches", "made_paths" }) |name| {
+    inline for (.{ "shared_matches", "made_paths", "path_retests" }) |name| {
         try std.testing.expect(@FieldType(Rare, name) == (if (builtin.mode == .debug) usize else void));
     }
 }
@@ -77,8 +77,9 @@ fn distinctStops() !void {
     const page = try helpers.Page.open();
     defer page.close();
     try page.run(
-        \\let html = '';
-        \\for (let i = 0; i < 1500; i++) html += '<p class=a' + i + '><b class=b' + i + '>x</b></p>';
+        \\let html = '', sheet = '';
+        \\for (let i = 0; i < 1500; i++) { html += '<p class=a' + i + '><b class=b' + i + '>x</b></p>'; sheet += '.a' + i + ', .b' + i + ' { top: 1px }'; }
+        \\document.head.innerHTML = '<style>' + sheet + '</style>';
         \\document.body.innerHTML = html;
         \\document.body.innerText;
     );
@@ -221,6 +222,16 @@ const ForcedVisited = struct {
 };
 
 const odd = "(i) => i % 2 === 1";
+const many_values = ".t[data-k=\"1\"] { color: rgb(200, 0, 0) } " ++ twenty(".n[data-k=\"2\"] { top: 1px } ");
+const many_classes = ".t[class*=\"q7\"] { color: rgb(200, 0, 0) } " ++ twenty(".n[class*=\"q\"] { top: 1px } ");
+
+fn twenty(comptime rule: []const u8) []const u8 {
+    comptime {
+        var all: []const u8 = "";
+        for (0..20) |_| all = all ++ rule;
+        return all;
+    }
+}
 const divided = "() => '<div><p class=t>x</p></div>'";
 
 fn treeGuards() !void {
@@ -246,10 +257,21 @@ fn nameGuards() !void {
     try guard(.{ .sheet = ".t[TITLE=\"1\"] { color: rgb(200, 0, 0) }", .row = "(i) => '<p class=t title=' + (i % 2) + '>x</p>'", .want = odd });
     try guard(.{ .sheet = "#r107 { color: rgb(200, 0, 0) }", .row = "(i) => '<p class=t id=r' + i + '>x</p>'", .want = "(i) => i === 107" });
     try guard(.{ .sheet = "#r107 .t { color: rgb(200, 0, 0) }", .row = "(i) => '<div id=r' + i + '><p class=t>x</p></div>'", .want = "(i) => i === 107" });
-    // In quirks mode every ID value is its own path: the b elements share.
+    // In quirks mode an ID is compared in any case of its letters.
     try guard(.{ .sheet = "#R107 { color: rgb(200, 0, 0) }", .row = "(i) => '<b>b</b><p class=t id=r' + i + '>x</p>'", .want = "(i) => i === 107", .quirks = true });
     try guard(.{ .sheet = ".z:is(.none, :not([data-k=\"1\"])) .t.t { color: rgb(200, 0, 0) }", .row = "(i) => '<div class=z data-k=' + (i % 2) + '><p class=t>x</p></div>'", .want = "(i) => i % 2 === 0" });
     try guard(.{ .sheet = ".m .t { color: rgb(200, 0, 0) }", .row = "(i) => '<div class=' + (i % 2 ? 'm' : 'n') + '><p class=t>x</p></div>'", .want = odd });
+    // A value that a few rules ask for is no path's own: each element is asked
+    // again. One that many ask for is; twenty here.
+    try guard(.{ .sheet = ".t:not([data-k=\"1\"]) { color: rgb(200, 0, 0) }", .row = "(i) => '<p class=t data-k=' + (i % 2) + '>x</p>'", .want = "(i) => i % 2 === 0" });
+    try guard(.{ .sheet = "[data-k] > .t { color: rgb(200, 0, 0) }", .row = "(i) => '<div' + (i % 2 ? ' data-k=' + i : '') + '><p class=t>x</p></div>'", .want = odd });
+    try guard(.{ .sheet = many_values, .row = "(i) => '<p class=t data-k=' + (i % 2) + '>x</p>'", .want = odd });
+    // The class attribute's value as text, asked for by one rule and by twenty.
+    try guard(.{ .sheet = ".t[class*=\"q7\"] { color: rgb(200, 0, 0) }", .row = "(i) => '<b>b</b><p class=\"t q' + i + '\">x</p>'", .want = "(i) => String(i)[0] === '7'" });
+    try guard(.{ .sheet = many_classes, .row = "(i) => '<b>b</b><p class=\"t q' + i % 9 + '\">x</p>'", .want = "(i) => i % 9 === 7" });
+    // An ID's, and an ID that a rule names in quirks mode in another case.
+    try guard(.{ .sheet = ".t[id$=\"7\"] { color: rgb(200, 0, 0) }", .row = "(i) => '<p class=t id=r' + i + '>x</p>'", .want = "(i) => i % 10 === 7" });
+    try guard(.{ .sheet = "#R7 .t, .M .t { color: rgb(200, 0, 0) }", .row = "(i) => '<div id=r' + i + ' class=\"z' + i + (i % 2 ? ' m' : ' n') + '\"><p class=t>x</p></div>'", .want = odd, .quirks = true });
     // A sheet that names the attribute comes after a walk that shared it.
     try guard(.{
         .sheet = "",

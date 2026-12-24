@@ -62,7 +62,12 @@ pub inline fn elementAfter(node: *NodeBase, root: *NodeBase) ?*NodeBase {
 
 /// Call `context.visit(node)` for each element below `root`, in tree order, until it answers false.
 pub inline fn forEach(root: *NodeBase, context: anytype) void {
-    var at = elementAfter(root, root);
+    forEachAfter(root, root, context);
+}
+
+/// `forEach` from the one after `from` on, an element below `root`, or `root` itself for all of them.
+pub inline fn forEachAfter(from: *NodeBase, root: *NodeBase, context: anytype) void {
+    var at = elementAfter(from, root);
     while (at) |node| : (at = elementAfter(node, root)) {
         if (!context.visit(node)) return;
     }
