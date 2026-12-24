@@ -48,6 +48,9 @@ const root = @import("root");
 pub const symbols = @import("crash_symbols.zig");
 pub const SelfInfo = symbols.SelfInfo;
 
+/// What a check of the engine's own said, had it said anything (GitHub #51).
+const engine_checks = @import("engine_checks.zig");
+
 /// Where a crash is reported (the user, 2026-12-17): Crane takes bug reports
 /// in GitHub Discussions, and the Crane team opens each issue from a
 /// discussion; pull requests are off. The banner names the discussions, a
@@ -1843,6 +1846,21 @@ fn extractSignalInfo(sig: std.posix.SIG, info: *const std.posix.siginfo_t) struc
     return .{ addr, name };
 }
 
+/// The check of the engine's own that ended the process at `pc`, where the list
+/// of them lies beside the program, as a release's symbols package puts it.
+/// Such a check says nothing itself: it is a trap. Without the list, or at any
+/// other trap, nothing. Under the deadline, as the trace before it: both read
+/// the program's symbols.
+fn writeFailedCheck(writer: *std.Io.Writer, pc: usize) std.Io.Writer.Error!void {
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    const a = arena.allocator();
+    const io = std.Options.debug_io;
+    const program = std.process.executablePathAlloc(io, a) catch return;
+    const list = std.fs.path.join(a, &.{ std.fs.path.dirname(program) orelse return, engine_checks.checks_name }) catch return;
+    const here = (engine_checks.ownCheck(a, io, pc, list) catch return) orelse return;
+    try writer.print("\nA check of the JavaScript engine's failed: {s}: {s}\n  in {s}\n", .{ here.check.place, here.check.statement, here.function });
+}
+
 fn handleCrashSignal(addr: ?usize, name: []const u8, opt_ctx: ?std.debug.CpuContextPtr) noreturn {
     @branchHint(.cold);
     const prev = crash_stage.swap(1, .seq_cst);
@@ -1873,6 +1891,7 @@ fn handleCrashSignal(addr: ?usize, name: []const u8, opt_ctx: ?std.debug.CpuCont
                 .context = opt_ctx,
                 .allow_unsafe_unwind = true,
             }, stderr) catch break :trace;
+            if (opt_ctx) |ctx| writeFailedCheck(stderr.writer, ctx.getPc()) catch break :trace;
             writeModuleFrames(stderr.writer, loadedImages(), effective_info.name, capture.get()) catch break :trace;
             writeFooter(stderr.writer) catch break :trace;
         }

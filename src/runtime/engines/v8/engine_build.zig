@@ -697,6 +697,14 @@ pub fn cxxLibrary(b: *std.Build, resolved: *const Resolved) ?engine_build.CxxLib
     return .{ .flags = resolved.libcxx_flags, .include_dirs = include_dirs, .link_objects = link_objects, .system_libraries = resolved.system_libs };
 }
 
+/// The list of the places where a CHECK of V8's ends the process: beside the
+/// archives, whose build makes it (scripts/build-v8-15.7.sh, "THE CHECKS").
+/// V8's shared libraries are compiled otherwise and say what failed.
+pub fn failedChecks(b: *std.Build, resolved: *const Resolved) ?[]const u8 {
+    if (resolved.archives.link_inputs == .dynamic) return null;
+    return b.fmt("{s}/checks.tsv", .{std.fs.path.dirname(resolved.archives.include).?});
+}
+
 /// The adapter's V8-facing generator of Crane's heap snapshot, relative to
 /// the build root.
 const snapshot_generator_source = "src/runtime/engines/v8/snapshot_generator.zig";
