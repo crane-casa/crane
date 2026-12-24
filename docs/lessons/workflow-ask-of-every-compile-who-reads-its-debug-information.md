@@ -11,7 +11,10 @@
 |---|---|---|
 | arm64 Linux (LLVM) | 861 s, 17 GB | 105 s, 8.6 GB |
 | arm64 macOS (LLVM) | 579 s, 14 GB | 82 s, 6.5 GB |
+| x86-64 macOS (LLVM) | 395 s, 14 GB | 76 s, 6.2 GB |
 | x86-64 Linux (Zig's own backend) | 94 s, 4.3 GB | 101 s, 2.5 GB |
+
+The tests' programs were the same case. `-Dstrip-tests` had been there for two days, for the disk's sake, and used on x86-64 Linux alone, where it saves no time: on a Mac `tests-html` went from 849 s and 18.6 GB to 109 s and 9.0 GB, on arm64 Linux from 1386 s and 23 GB to 141 s and 12 GB. The rule that kept the lanes' tests off those hosts had been made from the first pair of numbers.
 
 The snapshot is the same byte for byte in both forms on each. The two smaller forms that were tried beside it are no way out: a ReleaseSmall generator does not compile, and a ReleaseSafe one writes another snapshot, because its linker folds equal functions.
 

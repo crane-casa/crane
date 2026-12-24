@@ -35,23 +35,25 @@
 //! It has no debug information (lane nightly1, 2026-12-24). Every build that
 //! makes a program or runs the tests compiles this one first, runs it once
 //! and never again, and where LLVM compiles it - every Debug build but
-//! x86-64's, which has Zig's own backend - most of the work was to describe
-//! the program to a debugger that nobody starts. Its compile, in seconds of
-//! processor time and peak memory:
+//! x86-64 Linux's, which has Zig's own backend - most of the work was to
+//! describe the program to a debugger that nobody starts. Its compile, in
+//! seconds of processor time (x86-64 macOS: by the clock) and peak memory:
 //!
 //!                     with debug information      without
 //!   arm64 Linux       861 s, 17 GB                105 s, 8.6 GB
 //!   arm64 macOS       579 s, 14 GB                 82 s, 6.5 GB
+//!   x86-64 macOS      395 s, 14 GB                 76 s, 6.2 GB
 //!   x86-64 Linux       94 s, 4.3 GB               101 s, 2.5 GB
 //!
-//! The blob is the same byte for byte in both forms on each of the three:
+//! The blob is the same byte for byte in both forms on each of the four:
 //! V8 names a callback by its place in the table, and debug information
-//! moves none. What is lost is the line numbers of a generator that fails;
-//! its log names the step that failed all the same
-//! (../snapshot_generator_log.zig), and -Dsnapshot-generator-strip=false
-//! brings the numbers back. A -Dsanitize-thread build keeps them, because a
-//! race report names lines (its tests keep theirs too, whatever
-//! -Dstrip-tests says).
+//! moves none. (arm64 Linux's is also the same whether arm64 builds it or
+//! x86-64, which runs the generator under qemu.) What is lost is the line
+//! numbers of a generator that fails; its log names the step that failed all
+//! the same (../snapshot_generator_log.zig), and
+//! -Dsnapshot-generator-strip=false brings the numbers back. A
+//! -Dsanitize-thread build keeps them, because a race report names lines (its
+//! tests keep theirs too, whatever -Dstrip-tests says).
 //!
 //! std-only, so the test step pins it (v8-build-snapshot_generator_mode:
 //! the adapter's `facts.build_tests`).
