@@ -720,12 +720,49 @@ fn firstDocument(chain: Chain) ?*Instance {
     return null;
 }
 
+/// A page, for as long as its document is there.
+const Kept = struct {
+    instance: *Instance,
+    generation: u64,
+
+    fn of(document: ?*Instance) ?Kept {
+        const page = document orelse return null;
+        return .{ .instance = page, .generation = runtime.SlabAllocator.generationOf(page) };
+    }
+
+    fn window(self: Kept) ?*Instance {
+        return if (runtime.SlabAllocator.generationOf(self.instance) == self.generation) globalOf(self.instance) else null;
+    }
+};
+
+/// Tell the window of `page` that the focus has come to it. False where its
+/// listener gave the focus to an element of `document`, the page's: that stands.
+fn windowHasFocus(page: ?Kept, document: ?*Instance) bool {
+    const its = page orelse return true;
+    const before = if (document) |d| dom.focused_area.get(d) else null;
+    fireFocusEvent(its.window() orelse return true, "focus", null);
+    return its.window() != null and std.meta.eql(before, if (document) |d| dom.focused_area.get(d) else null);
+}
+
 /// HTML "focus update steps". `fire_events`: the top-level traversable has
 /// system focus - without it the steps designate, and fire nothing (no blur,
 /// no focus, no change, no client focus time): the browsers'
 /// (`designatedFocusedArea`).
+///
+/// Who hears of a focus that goes from one page to another is Chrome 160's and
+/// Firefox 162's, not the letter's, which fires at the elements of the frames
+/// between them and at no window that both chains have (GitHub #1078;
+/// docs/deviations.md): `blur` at the element that had the focus, then at the
+/// window of its page, `focus` at the window of the page that gets it, then at
+/// the element. A page that asks at its window whether a click went into a
+/// frame hears of it, and a frame's element hears of nothing. For frame.focus()
+/// Chrome fires at the element besides; here it is as every other way in.
+/// Neither page is told the other's element.
 fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: ?*Instance, trigger: Trigger, fire_events: bool) void {
     if (fire_events) reportFocusedDocuments(old_chain_in, new_chain_in);
+    const left: ?Kept = .of(firstDocument(old_chain_in));
+    const entered: ?Kept = .of(firstDocument(new_chain_in));
+    const crosses = (if (left) |page| page.instance else null) != (if (entered) |page| page.instance else null);
     var old_chain = old_chain_in;
     var new_chain = new_chain_in;
     // Step 1: "If the last entry in old chain and the last entry in new chain
@@ -763,16 +800,17 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
                 if (d == target_document) expected_target_focus = null;
             }
         }
-        // Step 2.2: the blur event target.
-        const blur_target: ?*Instance = if (isElement(entry)) entry else if (isDocument(entry)) globalOf(entry) else null;
-        // Step 2.3: the related blur target.
-        const related: ?*Instance = if (i == old_chain.len - 1 and isElement(entry) and new_last != null and isElement(new_last.?)) new_last else null;
-        // Step 2.4.
-        if (fire_events) if (blur_target) |target| fireFocusEvent(target, "blur", related);
+        // Steps 2.2-2.4: the first entry's, for the others are the frames around
+        // it. The related blur target: "the last entry in new chain", an element
+        // of the same page.
+        if (fire_events and i == 0 and isElement(entry)) {
+            fireFocusEvent(entry, "blur", if (!crosses and new_last != null and isElement(new_last.?)) new_last else null);
+        }
         if (document) |d| {
             if (runtime.SlabAllocator.generationOf(d) == document_generation and designatedAreaOf(d) != null) return;
         }
     }
+    if (fire_events and crosses) if (left) |page| if (page.window()) |window| fireFocusEvent(window, "blur", null);
     if (target_document) |document| {
         if (runtime.SlabAllocator.generationOf(document) != target_document_generation) return;
         const current = if (designatedAreaOf(document) != null) dom.focused_area.get(document) else null;
@@ -785,6 +823,9 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
         i -= 1;
         if (!new_chain.isLive(i)) continue;
         const entry = new_chain.items[i];
+        if (fire_events and crosses and i == 0 and isElement(entry)) {
+            if (!windowHasFocus(entered, target_document) or !new_chain.isLive(i)) return;
+        }
         // Step 4.1: designate a focusable area as its document's focused area.
         if (isElement(entry)) {
             if (nodeDocument(entry)) |document| {
@@ -803,13 +844,15 @@ fn focusUpdateSteps(old_chain_in: Chain, new_chain_in: Chain, new_focus_target: 
                 dom.focused_area.set(entry, null);
             }
         }
-        // Step 4.2: the focus event target.
-        const focus_target: ?*Instance = if (isElement(entry)) entry else if (isDocument(entry)) globalOf(entry) else null;
-        // Step 4.3: the related focus target.
-        const related: ?*Instance = if (i == new_chain.len - 1 and isElement(entry) and old_last != null and isElement(old_last.?)) old_last else null;
-        // Step 4.4.
-        if (fire_events) if (focus_target) |target| fireFocusEvent(target, "focus", related);
+        // Steps 4.2-4.4, as 2.2-2.4.
+        if (fire_events and i == 0) {
+            if (isElement(entry)) {
+                fireFocusEvent(entry, "focus", if (!crosses and old_last != null and isElement(old_last.?)) old_last else null);
+            } else if (crosses) _ = windowHasFocus(entered, target_document);
+        }
     }
+    // It went to a page around the one that had it, and to no element there.
+    if (fire_events and crosses and new_chain.len == 0) _ = windowHasFocus(entered, target_document);
     // The viewport of a document whose chain entry step 1 popped (the
     // unfocusing steps focus the top document's viewport, which is always
     // in both chains): designate it all the same, or the element that lost
