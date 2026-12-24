@@ -57,6 +57,8 @@ pub const Implementation = struct {
     /// Unset the starting point: `start_range` answers null until the next
     /// `select_start`.
     clear_start: ?*const fn (document: *runtime.Instance) void = null,
+    /// Not Document's: what the layout of a document hears of (`install`).
+    moved: ?*const fn (document: *runtime.Instance, was: ?*runtime.Instance, is: ?*runtime.Instance) void = null,
 };
 
 /// Process-wide, written once at start-up (process_start.zig).
@@ -64,7 +66,10 @@ var implementation: Hook(?Implementation) = .init(null);
 
 /// Called by Document's installHooks, once, at process start (process_start.zig).
 pub fn install(impl: Implementation) void {
-    implementation.install(impl);
+    var whole = impl;
+    // A pointer, since the tests below are linked without the style engine.
+    whole.moved = &@import("style/designations.zig").focused;
+    implementation.install(whole);
 }
 
 /// `document`'s focused area, or null for its viewport. With no Document
@@ -84,7 +89,7 @@ pub fn set(document: *runtime.Instance, element: ?*runtime.Instance) void {
     const was = if (impl.get(document)) |designated| if (designated.isLive()) designated.element else null else null;
     impl.set(document, if (element) |e| .{ .element = e, .generation = runtime.SlabAllocator.generationOf(e) } else null);
     // The boxes that `:focus`, `:focus-within` and `:focus-visible` choose may be others now.
-    @import("style/designations.zig").focused(document, was, element);
+    if (impl.moved) |tell| tell(document, was, element);
     // The Accessibility agents' focus events (one inline check while no
     // DevTools agent is enabled).
     const inspector_probes = @import("inspector_probes.zig");
@@ -147,8 +152,6 @@ test "without an installed implementation a document's focused area is its viewp
 }
 
 test "get and set forward to the installed implementation" {
-    const override = implementation.overrideForTest(implementation.get());
-    defer override.restore();
     const Fake = struct {
         var stored: ?Designation = null;
         fn get(_: *runtime.Instance) ?Designation {
@@ -158,7 +161,8 @@ test "get and set forward to the installed implementation" {
             stored = designation;
         }
     };
-    install(.{ .get = &Fake.get, .set = &Fake.set });
+    const override = implementation.overrideForTest(.{ .get = &Fake.get, .set = &Fake.set });
+    defer override.restore();
     var document: runtime.Instance = undefined;
     set(&document, null);
     try std.testing.expect(get(&document) == null);

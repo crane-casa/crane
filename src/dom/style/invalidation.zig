@@ -2264,6 +2264,8 @@ pub const Moving = struct {
     engine: *engine_mod.StyleEngine,
     /// Null when every style of the document is told to be stale at the end.
     reached: ?struct { features: *Features, place: *Designated },
+    /// Some style may have been marked stale.
+    marked: bool = false,
 
     /// Null when nobody has to hear: no layout of the document is kept, or no
     /// selector reads the state.
@@ -2291,6 +2293,7 @@ pub const Moving = struct {
             const readers: Probe = .of(&.{&reached.place.readers});
             if (!readers.carriedBy(node)) return;
         }
+        self.marked = true;
         if (inUseShadowTreeOf(node, self.document)) {
             if (!invalidateUseTree(node)) self.reached = null;
             return;
@@ -2299,9 +2302,12 @@ pub const Moving = struct {
         if (!designationReaches(reached.features, reached.place, node)) self.reached = null;
     }
 
+    /// The marks are counted, as those of any state are: a read that was proven before
+    /// them is not after (engine.ReadProof). What is designated does not say so by itself,
+    /// for it may be again what it was then.
     pub fn end(self: *Moving) void {
-        if (self.reached != null) return;
-        self.engine.notifyDynamicStateChanged(self.document.registeredInstance() orelse return);
+        const document = self.document.registeredInstance() orelse return;
+        if (self.reached == null) self.engine.notifyDynamicStateChanged(document) else if (self.marked) self.engine.stateChangeHandled(document);
     }
 };
 
