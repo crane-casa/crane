@@ -1414,6 +1414,12 @@ fn mousedownDefaults(pointer: ?*Pointer, target: *Instance, button: u3, modifier
     // focus trigger set to click"; pressing anything else moves the focus to
     // the viewport, as in every browser.
     const focus_target = mouseTargetNow(pointer, target) orelse return;
+    // HTML 6.6.5: "the user agent could set" the sequential focus navigation
+    // starting point "to the position of the user's click". Tab goes on from
+    // there, and a key scrolls what is around it, in each browser (Blink's
+    // EventHandler::HandleMousePressEvent); an element that gets the focus from
+    // the press is the point then.
+    if (nodeDocument(focus_target)) |document| dom.focused_area.moveStartPoint(document, focus_target);
     // A slider goes where it is pressed, before it has the focus; a tap lets go
     // of it at once.
     if (button == 0) if (range_control.pressed(focus_target, device.point)) |held| {
@@ -1685,11 +1691,12 @@ pub fn wheel(pointer: *const Pointer, target: *Instance, delta: WheelDelta, modi
     const task = beginInputTask(target);
     defer dom.script_timing.endInputTask(task);
     if (inFullyActiveDocument(target) == null) return true;
-    // The page that was under the pointer: a listener may move the target.
+    // The page that was under the pointer: a listener may take the target out.
     const document = nodeDocument(target) orelse return true;
     const weak = Weak.of(document);
+    const at = Weak.of(target);
     if (!wheelSteps(pointer, target, delta, modifiers)) return false;
-    if (weak.get()) |live| if (isFullyActive(live)) user_scroll.wheel(live, delta.x, delta.y, delta.mode);
+    if (weak.get()) |live| if (isFullyActive(live)) user_scroll.wheel(live, if (at.get()) |live_target| (if (isConnected(live_target) and nodeDocument(live_target) == live) live_target else null) else null, delta.x, delta.y, delta.mode);
     return true;
 }
 
@@ -2948,7 +2955,17 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
     if (form_associated.isInput(target) and !isKeyboardActivatable(target)) return;
     if (@import("execcommand/root.zig").isEditableTarget(target)) return;
     const document = nodeDocument(target) orelse return;
-    user_scroll.byKey(document, key.key, modifiers.ctrl, modifiers.alt, modifiers.shift, modifiers.meta);
+    user_scroll.byKey(document, scrollStart(document, target), key.key, modifiers.ctrl, modifiers.alt, modifiers.shift, modifiers.meta);
+}
+
+/// Where a key's scroll begins (Blink's ScrollManager::LogicalScroll): the
+/// element that has the focus, or, with the focus on the page itself, what was
+/// pressed last, which the sequential focus navigation starting point is.
+fn scrollStart(document: *Instance, target: *Instance) ?*Instance {
+    if (dom.focused_area.get(document) != null) return target;
+    const range = dom.focused_area.startRange(document) orelse return null;
+    const points = dom.range_boundaries.of(range) orelse return null;
+    return if (isConnected(points.start_container)) points.start_container else null;
 }
 
 fn isCheckable(element: *Instance) bool {
