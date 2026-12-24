@@ -83,17 +83,19 @@ pub const TraceProblem = enum {
             .no_trace => "the crash has no trace",
             .repeats => "the trace says one frame again and again: the walk stands still in a function that the program's unwind table describes wrongly",
             .not_from_crane => "the trace does not begin in Crane's function that panicked",
-            .not_through_the_engine => "the trace ends before the engine's entry into the script",
-            .not_to_main => "the trace goes into the engine and never reaches main below it",
+            .not_through_the_engine => "the trace goes into the engine and does not come out below it, where Crane ran the script (src/html/script_execution.zig)",
+            .not_to_main => "the trace comes out of the engine and never reaches main",
         };
     }
 };
 
 /// What is wrong with the trace in `output`, or null for a whole one: it says
 /// no frame over and over, and goes from the function that panicked
-/// (tools/crane.zig `crashInConsole`) through V8's entry from C++ into a
-/// script, one of its builtins, down to `main`, in this order. The names come
-/// from the debug information that the build leaves beside the program.
+/// (tools/crane.zig `crashInConsole`) to where Crane ran the script and down
+/// to `main`, in this order. All of the engine lies between the first two.
+/// Its own functions are not looked for: they have no debug information, and
+/// a stripped program on Linux gives them no name (GitHub #1103). Crane's
+/// have theirs from what the build leaves beside the program.
 pub fn traceProblem(output: []const u8) ?TraceProblem {
     const crashed = std.mem.indexOf(u8, output, "Crane crashed unexpectedly!") orelse return .no_crash;
     const heading = "Stack trace:\n";
@@ -104,7 +106,7 @@ pub fn traceProblem(output: []const u8) ?TraceProblem {
     var at: usize = 0;
     for ([_]struct { []const u8, TraceProblem }{
         .{ " in crashInConsole (", .not_from_crane },
-        .{ "Builtins_JSEntry", .not_through_the_engine },
+        .{ "/src/html/script_execution.zig:", .not_through_the_engine },
         .{ " in main (", .not_to_main },
     }) |step| at = std.mem.indexOfPos(u8, trace, at, step[0]) orelse return step[1];
     return null;

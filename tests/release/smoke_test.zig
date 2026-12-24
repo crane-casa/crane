@@ -68,50 +68,57 @@ test "a nightly's banner is its own name's version line: crane-nightly <date> (<
     try testing.expectEqualStrings("", smoke.bannerOf("crane-nightly: the browser could not start: x (y)\n"));
 }
 
-// The crash below a page's script (GitHub #1102). The traces are real ones of
-// release cranes, each shortened to a line for what it goes through: of the
-// failed check that lane rel805 made inside V8 on each target, its first
-// lines replaced by those that the flag's own panic has.
-const linux_x86_64 =
+// The crash below a page's script (GitHub #1102). The traces are those of
+// real programs of the release tool's targets, each shortened to some lines
+// of what it goes through (2026-12-24, 8286292e6).
+/// Under qemu-aarch64, stripped, its `.debug` file beside it: V8's functions
+/// have no debug information, and so no name here.
+const linux_arm64 =
     \\========================================================================
     \\Crane crashed unexpectedly!
     \\========================================================================
-    \\Version:    crane-nightly 2026-12-24 (74c6c1780)
+    \\Version:    crane-nightly 2026-12-24 (8286292e61ceaba4b2f056a41d92050fff8e760a)
+    \\Build:      ReleaseSafe (linux-aarch64, Zig 0.17.1-dev+77c319a0f0)
+    \\Command:    crane-nightly --smoke-crash=script
     \\Cause:      panic: crane --smoke-crash=script test panic
     \\------------------------------------------------------------------------
     \\Stack trace:
-    \\/w/tools/crane.zig:812:5: 0x4b47f10 in crashInConsole (crane-nightly)
+    \\/w/tools/crane.zig:821:5: 0x6d5b4a7 in crashInConsole (crane-nightly)
     \\    @panic("crane --smoke-crash=script test panic");
     \\    ^
-    \\/w/src/dom/developer_console.zig:161:16: 0x47c1a02 in report (crane-nightly)
-    \\/w/src/webidl/impls/console.zig:139:23: 0x4a92b7f in call_log (crane-nightly)
-    \\???:?:?: 0x4a7a13b in Builtins_CallApiCallbackGeneric (???)
-    \\Unwind error at address `???:0x4a7a13b` (unwind info unavailable), remaining frames may be incorrect
-    \\???:?:?: 0x4a74bd7 in Builtins_InterpreterEntryTrampoline (???)
-    \\???:?:?: 0x4a747ab in Builtins_JSEntryTrampoline (???)
-    \\???:?:?: 0x4a74447 in Builtins_JSEntry (???)
-    \\???:?:?: 0x2b813d3 in _ZN2v88internal12_GLOBAL__N_16InvokeEPNS0_7IsolateERKNS1_12InvokeParamsE.llvm.4092508501346481849 (???)
-    \\src/runtime/engines/v8/v8_wrapper.cpp:1696:52: 0x4c0a113 in v8_Script_Run_Safe (src/runtime/engines/v8/v8_wrapper.cpp)
-    \\/w/src/runtime/engines/v8/protocol_scripts.zig:317:48: 0x4b0614b in evaluate (crane-nightly)
-    \\/w/src/browser/Browser.zig:1389:46: 0x4b35c4b in spinEventLoopUntil (crane-nightly)
-    \\/w/tools/crane.zig:845:35: 0x4b480b7 in main (crane-nightly)
-    \\/z/lib/zig/std/start.zig:827:30: 0x4b4bf07 in callMain (crane-nightly)
-    \\../csu/libc-start.c:360:3: 0xfc8c9f538597 in __libc_start_main_impl (../sysdeps/x86/libc-start.c)
+    \\/w/src/dom/developer_console.zig:161:16: 0x4f37cb3 in report (crane-nightly)
+    \\/w/src/webidl/impls/console.zig:139:23: 0x60268e3 in call_log (crane-nightly)
+    \\???:?:?: 0x4cc627b in ??? (???)
+    \\???:?:?: 0x4cc4bd7 in ??? (???)
+    \\???:?:?: 0x4cc47ab in ??? (???)
+    \\???:?:?: 0x4cc4447 in ??? (???)
+    \\???:?:?: 0x2dc13d3 in ??? (???)
+    \\src/runtime/engines/v8/v8_wrapper.cpp:1697:52: 0x39a3d53 in v8_Script_Run_Safe (src/runtime/engines/v8/v8_wrapper.cpp)
+    \\/w/src/runtime/engines/v8/protocol_scripts.zig:317:48: 0x5229ab3 in evaluate (crane-nightly)
+    \\/w/src/html/script_execution.zig:1462:27: 0x52294b7 in runClassicScript (crane-nightly)
+    \\/w/src/html/script_execution.zig:1393:29: 0x522508f in executeScriptElement (crane-nightly)
+    \\/w/src/browser/Browser.zig:1398:46: 0x4d7c7df in spinEventLoopUntil (crane-nightly)
+    \\/w/tools/crane.zig:956:34: 0x4d98caf in main (crane-nightly)
+    \\/z/lib/zig/std/start.zig:827:30: 0x4d9cb1b in callMain (crane-nightly)
+    \\???:?:?: 0x790989252f1b in ??? (/lib/libc.so.6)
     \\
 ;
 const macos_arm64 =
     \\Crane crashed unexpectedly!
     \\Stack trace:
-    \\/w/tools/crane.zig:812:5: 0x100edd211 in crashInConsole (crane)
-    \\/w/src/webidl/impls/console.zig:139:23: 0x101b0a4c3 in call_log (crane)
-    \\???:?:?: 0x104f1342b in _Builtins_CallApiCallbackGeneric (/w/bin/crane)
-    \\???:?:?: 0x104f0e14f in _Builtins_InterpreterEntryTrampoline (/w/bin/crane)
-    \\???:?:?: 0x104f0dd43 in _Builtins_JSEntryTrampoline (/w/bin/crane)
-    \\???:?:?: 0x104f0da3b in _Builtins_JSEntry (/w/bin/crane)
-    \\???:?:?: 0x103da4263 in __ZN2v88internal12_GLOBAL__N_16InvokeEPNS0_7IsolateERKNS1_12InvokeParamsE.llvm.17249799029512489714 (/w/bin/crane)
-    \\src/runtime/engines/v8/v8_wrapper.cpp:1678:52: 0x104f22993 in v8_Script_Run_Safe (src/runtime/engines/v8/v8_wrapper.cpp)
-    \\/w/tools/crane.zig:845:35: 0x100edd597 in main (crane)
-    \\/z/lib/zig/std/start.zig:827:30: 0x100ee1373 in callMain (crane)
+    \\/w/tools/crane.zig:821:5: 0x10613c893 in crashInConsole (crane-nightly)
+    \\/w/src/webidl/impls/console.zig:139:23: 0x105d1e69b in call_log (crane-nightly)
+    \\???:?:?: 0x108c076eb in _Builtins_CallApiCallbackGeneric (/w/zig-out/bin/crane-nightly)
+    \\???:?:?: 0x108c0614f in _Builtins_InterpreterEntryTrampoline (/w/zig-out/bin/crane-nightly)
+    \\???:?:?: 0x108c05d43 in _Builtins_JSEntryTrampoline (/w/zig-out/bin/crane-nightly)
+    \\???:?:?: 0x108c05a3b in _Builtins_JSEntry (/w/zig-out/bin/crane-nightly)
+    \\???:?:?: 0x107a9dbe3 in __ZN2v88internal12_GLOBAL__N_16InvokeEPNS0_7IsolateERKNS1_12InvokeParamsE.llvm.1791973206908092154 (/w/zig-out/bin/crane-nightly)
+    \\src/runtime/engines/v8/v8_wrapper.cpp:1697:52: 0x108c1a993 in v8_Script_Run_Safe (src/runtime/engines/v8/v8_wrapper.cpp)
+    \\/w/src/runtime/engines/v8/protocol_scripts.zig:317:48: 0x104f1f7ff in evaluate (crane-nightly)
+    \\/w/src/html/script_execution.zig:1462:27: 0x104f1f213 in runClassicScript (crane-nightly)
+    \\/w/src/browser/Browser.zig:1398:46: 0x104a7ad2b in spinEventLoopUntil (crane-nightly)
+    \\/w/tools/crane.zig:956:34: 0x104a8d0b7 in main (crane-nightly)
+    \\/z/lib/zig/std/start.zig:827:30: 0x104a90e33 in callMain (crane-nightly)
     \\???:?:?: 0x187040f8f in start (/usr/lib/dyld)
     \\
 ;
@@ -141,17 +148,18 @@ test "a trace from below a page's script is whole when it goes through the engin
     @setEvalBranchQuota(200_000);
     const Problem = smoke.TraceProblem;
     for ([_]struct { []const u8, ?Problem }{
-        .{ linux_x86_64, null },
+        .{ linux_arm64, null },
         .{ macos_arm64, null },
         .{ no_unwind_entries, .repeats },
         // The walk stopped in the engine's own code, or in Crane's below it.
-        .{ macos_arm64[0..std.mem.indexOf(u8, macos_arm64, "???:?:?: 0x104f1342b").?], .not_through_the_engine },
-        .{ comptime cutOut(linux_x86_64, "/w/tools/crane.zig:845", "/z/lib"), .not_to_main },
+        .{ macos_arm64[0..std.mem.indexOf(u8, macos_arm64, "???:?:?: 0x108c076eb").?], .not_through_the_engine },
+        .{ linux_arm64[0..std.mem.indexOf(u8, linux_arm64, "???:?:?: 0x2dc13d3").?], .not_through_the_engine },
+        .{ comptime cutOut(linux_arm64, "/w/tools/crane.zig:956", "/z/lib"), .not_to_main },
         // `main` above the engine is another trace's: the order counts.
-        .{ "Crane crashed unexpectedly!\nStack trace:\nx in crashInConsole (crane)\nx in main (crane)\nx in Builtins_JSEntry (???)\n", .not_to_main },
+        .{ "Crane crashed unexpectedly!\nStack trace:\nx in crashInConsole (crane)\nx in main (crane)\n/w/src/html/script_execution.zig:1:1: 0x1 in run (crane)\n", .not_to_main },
         // A panic of another kind, before any script ran.
-        .{ comptime cutOut(macos_arm64, "/w/tools/crane.zig:812", "/w/src/webidl"), .not_from_crane },
-        .{ comptime cutOut(macos_arm64, "Stack trace:", "/w/tools/crane.zig:812"), .no_trace },
+        .{ comptime cutOut(macos_arm64, "/w/tools/crane.zig:821", "/w/src/webidl"), .not_from_crane },
+        .{ comptime cutOut(macos_arm64, "Stack trace:", "/w/tools/crane.zig:821"), .no_trace },
         .{ "crane: --smoke-crash=script: the page's script never reached the console\n", .no_crash },
         .{ "", .no_crash },
     }) |c| {
@@ -175,7 +183,7 @@ test "the crash smoke starts the program with a home of its own, and reads how i
     try environ.put("HOME", "/home/of/the/host");
     try environ.put("XDG_STATE_HOME", "/home/of/the/host/state");
     try environ.put("WANTED_HOME", home);
-    try tmp.dir.writeFile(testing.io, .{ .sub_path = "trace", .data = linux_x86_64 });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "trace", .data = linux_arm64 });
     // A script stands in for the program; its crash log would go below its home.
     const head = try std.fmt.allocPrint(a,
         \\#!/bin/sh
