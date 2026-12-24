@@ -201,15 +201,26 @@ pub fn releasesDone(isolate: *ffi.Isolate) void {
 /// collected). What the realms keep of dead objects for their next ones waits no longer when the collection brought none
 /// (runtime.DeadObjects), and what the documents keep of dead nodes when nobody used it for several collections
 /// (runtime.DeadStorage). Once a collection.
-pub fn collectionOver(isolate: *ffi.Isolate) void {
+pub fn collectionOver(isolate: *ffi.Isolate, registry: *@import("node_wrappers.zig").Registry) void {
     const storage = isolate_templates.getTemplateStorage(isolate) orelse return;
     const collection = ffi.v8_Isolate_CollectionSerial(isolate);
     if (collection == storage.external_collection) return;
     storage.external_collection = collection;
     if (storage.deferred_teardown) |queue| {
         queue.dead_objects.collectionOver(collection);
-        if (queue.dead_nodes) |storages| storages.collectionOver();
+        if (queue.dead_nodes) |left| {
+            // Every dead wrapper let go of its node where it was found, each node held by an event that was sent to it, say: no
+            // reference was left for this safe point, which would have made room for what the nodes leave. They end with the
+            // events, from the next slice on.
+            const to_come = registry.stillToEnd();
+            if (to_come != 0 and !left.opened) {
+                left.openFor(to_come, to_come);
+                left.closeForNow();
+            }
+            left.collectionOver();
+        }
     }
+    registry.dropped_in_place = 0;
     const memory = storage.external_memory orelse return;
     memory.collected();
 }
