@@ -1,168 +1,442 @@
-//! tools/release/phases.zig: the nightly's schedule (lane infra1, queue
-//! 261). On 2026-12-06 the dry run held chat.local's window queue 157 min
-//! (7:18-9:55 AM ET) for 80 min of Mac builds, and on 12-07 the published
-//! nightly held it 142 min (2:00-4:22 AM ET) for 75: the Mac targets waited
-//! for the whole Linux phase, and the macOS host was held from the unit's
-//! first step. Now the Mac phase runs beside the Linux phase, and the macOS
-//! host's queue is held from the Mac phase's start to its last build there.
+//! tools/release/phases.zig: which builds of the nightly are under way at the
+//! same time, and when each host's window queue is held and given back.
+//!
+//! The nightly of 2026-12-24 held the Linux host from 2:00 to 5:34 AM ET for
+//! four builds of 35 to 75 minutes, one after another, though none needs
+//! another. And until 2026-12-07 the Mac waited for the Linux host's builds
+//! before its own began (queue 261).
+//!
+//! No clock here: a build ends when the test says so, and what is under way
+//! then is compared with what should be.
 
 const std = @import("std");
 const testing = std.testing;
 const Io = std.Io;
 const phases = @import("release_phases");
 const nightly_hold = @import("release_nightly_hold");
+const give_up = @import("give_up");
 
+/// One thing that the schedule did, in the order in which it did it.
 const Event = union(enum) {
-    hold: phases.Host,
-    release: phases.Host,
-    package_check,
-    build_start: usize,
-    build_end: usize,
+    hold,
+    release,
+    start: usize,
+    end: usize,
+    finish_start: usize,
+    finish_end: usize,
 };
 
-/// A Runner that records what the schedule does. The package check waits
-/// (at most `guard_ms`) for the first Mac build to start, and the first
-/// Linux build for the Mac phase to finish: both happen when the two phases
-/// run side by side, and never when the Mac targets wait for the Linux ones.
-const Fake = struct {
-    io: Io,
-    builders: []const phases.Builder,
-    fail: ?usize = null,
-    guard_ms: i64 = 10_000,
+/// A host whose builds end when the test lets them. `runHost` runs on a thread
+/// of its own; the test looks at what is under way, and says what ends next.
+const Stage = struct {
+    builds: []const phases.Build,
+    /// The host's memory when nothing of the run is on it.
+    free_mb: u64 = 1 << 20,
+    /// What each build holds of its memory while it is under way.
+    holds_mb: []const u64 = &.{},
+    /// Targets whose finish fails.
+    finish_fails: ?usize = null,
+    /// Finishes stay under way until the test has seen what it looks for.
+    finishes_wait: bool = false,
+
     mutex: Io.Mutex = .init,
     events: std.ArrayList(Event) = .empty,
-    mac_released: std.atomic.Value(bool) = .init(false),
-    mac_started: std.atomic.Value(bool) = .init(false),
-    first_linux_saw_mac_done: ?bool = null,
+    under_way: [16]bool = @splat(false),
+    over: [16]bool = @splat(false),
+    /// Told to wait, since a build last ended.
+    told: [16]bool = @splat(false),
+    may_end: [16]?bool = @splat(null),
+    /// A test that is over lets everything go on to its end.
+    let_go: bool = false,
+    most_finishing: usize = 0,
+    finishing: usize = 0,
+    /// What each look at the memory left for a build that then had to wait.
+    rooms: std.ArrayList(u64) = .empty,
+    failed: usize = 0,
+    thread: ?std.Thread = null,
 
-    fn record(f: *Fake, e: Event) void {
-        f.mutex.lockUncancelable(f.io);
-        defer f.mutex.unlock(f.io);
-        f.events.append(testing.allocator, e) catch @panic("OOM");
+    fn begin(s: *Stage) !void {
+        s.thread = try std.Thread.spawn(.{}, schedule, .{s});
     }
 
-    fn runner(f: *Fake) phases.Runner {
-        return .{ .ctx = f, .hold = hold, .release = release, .packageCheck = packageCheck, .build = build };
+    fn schedule(s: *Stage) void {
+        s.failed = phases.runHost(testing.io, s.runner(), s.builds);
     }
-    fn hold(ctx: *anyopaque, host: phases.Host) void {
-        const f: *Fake = @ptrCast(@alignCast(ctx));
-        f.record(.{ .hold = host });
+
+    /// Everything goes on to its end, whatever the test found.
+    fn deinit(s: *Stage) void {
+        _ = s.finished();
+        s.events.deinit(testing.allocator);
+        s.rooms.deinit(testing.allocator);
     }
-    fn release(ctx: *anyopaque, host: phases.Host) void {
-        const f: *Fake = @ptrCast(@alignCast(ctx));
-        f.record(.{ .release = host });
-        if (host == .mac) f.mac_released.store(true, .release);
+
+    fn letGo(s: *Stage) void {
+        s.lock();
+        defer s.unlock();
+        s.let_go = true;
     }
-    fn packageCheck(ctx: *anyopaque) bool {
-        const f: *Fake = @ptrCast(@alignCast(ctx));
-        f.waitFor(&f.mac_started);
-        f.record(.package_check);
-        return true;
+
+    /// Lets what is left of the run end, and answers how many failed.
+    fn finished(s: *Stage) usize {
+        s.letGo();
+        if (s.thread) |t| t.join();
+        s.thread = null;
+        return s.failed;
     }
-    fn waitFor(f: *Fake, flag: *const std.atomic.Value(bool)) void {
-        var waited: i64 = 0;
-        // counted wait: a schedule whose phases wait for each other goes on after it, and its order of events says so.
-        while (!flag.load(.acquire) and waited < f.guard_ms) : (waited += 10) {
-            f.io.sleep(.fromMilliseconds(10), .awake) catch {};
+
+    fn lock(s: *Stage) void {
+        s.mutex.lockUncancelable(testing.io);
+    }
+    fn unlock(s: *Stage) void {
+        s.mutex.unlock(testing.io);
+    }
+    fn record(s: *Stage, e: Event) void {
+        s.events.append(testing.allocator, e) catch @panic("OOM");
+    }
+
+    fn runner(s: *Stage) phases.Runner {
+        return .{ .ctx = s, .hold = hold, .release = release, .memory = memory, .waits = waits, .build = build, .finish = finish };
+    }
+    fn of(ctx: *anyopaque) *Stage {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn hold(ctx: *anyopaque) void {
+        const s = of(ctx);
+        s.lock();
+        defer s.unlock();
+        s.record(.hold);
+    }
+    fn release(ctx: *anyopaque) void {
+        const s = of(ctx);
+        s.lock();
+        defer s.unlock();
+        s.record(.release);
+    }
+    fn memory(ctx: *anyopaque, held: []u64) u64 {
+        const s = of(ctx);
+        s.lock();
+        defer s.unlock();
+        var free = s.free_mb;
+        for (held, 0..) |*h, i| {
+            h.* = if (s.under_way[i] and i < s.holds_mb.len) s.holds_mb[i] else 0;
+            free -= h.*;
         }
+        return free;
+    }
+    fn waits(ctx: *anyopaque, index: usize, room_mb: u64) void {
+        const s = of(ctx);
+        s.lock();
+        defer s.unlock();
+        s.told[index] = true;
+        s.rooms.append(testing.allocator, room_mb) catch @panic("OOM");
     }
     fn build(ctx: *anyopaque, index: usize) bool {
-        const f: *Fake = @ptrCast(@alignCast(ctx));
-        f.record(.{ .build_start = index });
-        defer f.record(.{ .build_end = index });
-        if (f.builders[index] == .macos) f.mac_started.store(true, .release);
-        if (f.builders[index] == .linux and f.first_linux_saw_mac_done == null) {
-            f.waitFor(&f.mac_released);
-            f.first_linux_saw_mac_done = f.mac_released.load(.acquire);
+        const s = of(ctx);
+        {
+            s.lock();
+            defer s.unlock();
+            s.under_way[index] = true;
+            s.told[index] = false;
+            s.record(.{ .start = index });
         }
-        return if (f.fail) |x| x != index else true;
+        while (true) : (testing.io.sleep(.fromMilliseconds(1), .awake) catch {}) {
+            s.lock();
+            defer s.unlock();
+            const passed = s.may_end[index] orelse if (s.let_go) true else continue;
+            s.under_way[index] = false;
+            s.over[index] = true;
+            // Whoever waits is to be asked about again.
+            s.told = @splat(false);
+            s.record(.{ .end = index });
+            return passed;
+        }
+    }
+    fn finish(ctx: *anyopaque, target: usize) bool {
+        const s = of(ctx);
+        {
+            s.lock();
+            defer s.unlock();
+            s.record(.{ .finish_start = target });
+            s.finishing += 1;
+            s.most_finishing = @max(s.most_finishing, s.finishing);
+        }
+        while (true) : (testing.io.sleep(.fromMilliseconds(1), .awake) catch {}) {
+            s.lock();
+            defer s.unlock();
+            if (s.finishes_wait and !s.let_go) continue;
+            s.finishing -= 1;
+            s.record(.{ .finish_end = target });
+            return s.finish_fails != target;
+        }
     }
 
-    fn deinit(f: *Fake) void {
-        f.events.deinit(testing.allocator);
+    /// Build `index` ends now.
+    fn end(s: *Stage, index: usize, passed: bool) void {
+        s.lock();
+        defer s.unlock();
+        s.may_end[index] = passed;
     }
 
-    fn indexOf(f: *const Fake, e: Event) ?usize {
-        for (f.events.items, 0..) |x, i| if (std.meta.eql(x, e)) return i;
+    /// Waits until the schedule has decided about every build that is not over
+    /// - under way, or told to wait - and compares those under way.
+    fn expectUnderWay(s: *Stage, expected: []const usize) !void {
+        const waiting: give_up.Deadline = .start(give_up.floor_ms);
+        while (waiting.on("the schedule to start every build that it can")) : (testing.io.sleep(.fromMilliseconds(1), .awake) catch {}) {
+            s.lock();
+            defer s.unlock();
+            const undecided = for (0..s.builds.len) |i| {
+                if (s.may_end[i] != null and !s.over[i]) break true;
+                if (!s.over[i] and !s.under_way[i] and !s.told[i]) break true;
+            } else false;
+            if (undecided) continue;
+            var found: [16]usize = undefined;
+            var n: usize = 0;
+            for (s.under_way[0..s.builds.len], 0..) |u, i| if (u) {
+                found[n] = i;
+                n += 1;
+            };
+            return testing.expectEqualSlices(usize, expected, found[0..n]);
+        }
+        return error.NotUnderWayTogether;
+    }
+
+    /// Waits for `e`.
+    fn expectEvent(s: *Stage, e: Event) !void {
+        const waiting: give_up.Deadline = .start(give_up.floor_ms);
+        while (waiting.on(@tagName(e))) : (testing.io.sleep(.fromMilliseconds(1), .awake) catch {}) {
+            if (s.indexOf(e) != null) return;
+        }
+        return error.NeverHappened;
+    }
+
+    fn indexOf(s: *Stage, e: Event) ?usize {
+        s.lock();
+        defer s.unlock();
+        for (s.events.items, 0..) |x, i| if (std.meta.eql(x, e)) return i;
         return null;
     }
 };
 
-/// The nightly's four targets, as tools/release/targets.zig lists them.
-const four = [_]phases.Builder{ .linux, .linux, .macos, .macos };
+/// The Linux host's: the package check, then the program and the library of
+/// linux-arm64 and of linux-x86_64.
+const linux = [_]phases.Build{
+    .{ .part = .package_check, .memory_mb = 14_000 },
+    .{ .part = .program, .target = 1, .memory_mb = 30_000 },
+    .{ .part = .library, .target = 1, .memory_mb = 30_000 },
+    .{ .part = .program, .target = 0, .memory_mb = 21_000 },
+    .{ .part = .library, .target = 0, .memory_mb = 21_000 },
+};
 
-test "the Mac phase runs while the Linux phase does, not after it" {
-    var f: Fake = .{ .io = testing.io, .builders = &four };
-    defer f.deinit();
-    const failed = phases.run(f.runner(), &four);
-    try testing.expectEqual(@as(usize, 0), failed);
-    // The first Linux build was still running when the Mac phase ended.
-    try testing.expectEqual(@as(?bool, true), f.first_linux_saw_mac_done);
-    try testing.expect(f.indexOf(.{ .release = .mac }).? < f.indexOf(.{ .build_end = 0 }).?);
+test "both targets of a host, the program and the library of each, and the package check are under way at the same time" {
+    var s: Stage = .{ .builds = &linux };
+    defer s.deinit();
+    try s.begin();
+    try s.expectUnderWay(&.{ 0, 1, 2, 3, 4 });
+    try testing.expectEqual(@as(usize, 0), s.finished());
 }
 
-test "each host is held from its phase's start to its last build there" {
-    var f: Fake = .{ .io = testing.io, .builders = &four };
-    defer f.deinit();
-    _ = phases.run(f.runner(), &four);
-    // This host: held first, given back after its last Linux build.
-    try testing.expect(std.meta.eql(f.events.items[0], Event{ .hold = .here }));
-    try testing.expect(f.indexOf(.{ .release = .here }).? > f.indexOf(.{ .build_end = 1 }).?);
-    // The macOS host: its hold comes right before its first build (nothing
-    // of the Mac phase between), and goes back right after its last.
-    const hold_mac = f.indexOf(.{ .hold = .mac }).?;
-    const first_mac = f.indexOf(.{ .build_start = 2 }).?;
-    const last_mac = f.indexOf(.{ .build_end = 3 }).?;
-    const release_mac = f.indexOf(.{ .release = .mac }).?;
-    try testing.expect(hold_mac < first_mac and last_mac < release_mac);
-    // Between the hold and the first Mac build, no Linux-phase step: the
-    // package check (which waits for the first Mac build to start) and the
-    // Linux builds (which wait for the Mac phase to end) are not ahead of it.
-    for (f.events.items[hold_mac..first_mac]) |e| switch (e) {
-        .package_check => return error.MacHoldBeforeThePackageCheck,
-        .build_end => |i| if (four[i] == .linux) return error.MacHoldWhileLinuxBuilt,
-        else => {},
+test "a host's window queue is held before anything starts, and given back when the last build is over: no packing, no smoke holds it" {
+    var s: Stage = .{ .builds = &linux, .finishes_wait = true };
+    defer s.deinit();
+    try s.begin();
+    try s.expectUnderWay(&.{ 0, 1, 2, 3, 4 });
+    try testing.expectEqual(@as(?usize, 0), s.indexOf(.hold));
+    for ([_]usize{ 0, 3, 4, 1 }) |i| s.end(i, true);
+    // linux-x86_64 is being finished, and linux-arm64's library is a build yet.
+    try s.expectUnderWay(&.{2});
+    try s.expectEvent(.{ .finish_start = 0 });
+    try testing.expectEqual(@as(?usize, null), s.indexOf(.release));
+    s.end(2, true);
+    try s.expectEvent(.release);
+    // Neither target is finished yet.
+    try testing.expectEqual(@as(?usize, null), s.indexOf(.{ .finish_end = 0 }));
+    try testing.expectEqual(@as(?usize, null), s.indexOf(.{ .finish_end = 1 }));
+    try testing.expectEqual(@as(usize, 0), s.finished());
+    try testing.expect(s.indexOf(.{ .finish_end = 0 }) != null and s.indexOf(.{ .finish_end = 1 }) != null);
+}
+
+test "a target is finished once both its builds have passed, one target at a time" {
+    var s: Stage = .{ .builds = &linux };
+    defer s.deinit();
+    try s.begin();
+    try s.expectUnderWay(&.{ 0, 1, 2, 3, 4 });
+    s.end(3, true);
+    try s.expectUnderWay(&.{ 0, 1, 2, 4 });
+    try testing.expectEqual(@as(?usize, null), s.indexOf(.{ .finish_start = 0 }));
+    s.end(4, true);
+    // It does not wait for the other target's builds.
+    try s.expectEvent(.{ .finish_end = 0 });
+    try s.expectUnderWay(&.{ 0, 1, 2 });
+    for ([_]usize{ 0, 1, 2 }) |i| s.end(i, true);
+    try testing.expectEqual(@as(usize, 0), s.finished());
+    try testing.expectEqual(@as(usize, 1), s.most_finishing);
+}
+
+test "a failed build: the others go on, its target is not finished, and it counts once" {
+    var s: Stage = .{ .builds = &linux };
+    defer s.deinit();
+    try s.begin();
+    try s.expectUnderWay(&.{ 0, 1, 2, 3, 4 });
+    s.end(1, false);
+    try s.expectUnderWay(&.{ 0, 2, 3, 4 });
+    try testing.expectEqual(@as(?usize, null), s.indexOf(.release));
+    for ([_]usize{ 0, 3, 4 }) |i| s.end(i, true);
+    try s.expectUnderWay(&.{2});
+    s.end(2, false);
+    try s.expectEvent(.release);
+    try testing.expectEqual(@as(usize, 1), s.finished());
+    try testing.expectEqual(@as(?usize, null), s.indexOf(.{ .finish_start = 1 }));
+    try testing.expect(s.indexOf(.{ .finish_end = 0 }) != null);
+}
+
+test "a failed package check, and a target that fails when it is finished, count beside each other" {
+    var s: Stage = .{ .builds = &linux, .finish_fails = 0 };
+    defer s.deinit();
+    s.may_end[0] = false;
+    try s.begin();
+    try testing.expectEqual(@as(usize, 2), s.finished());
+    try testing.expect(s.indexOf(.{ .finish_end = 0 }) != null and s.indexOf(.{ .finish_end = 1 }) != null);
+    try testing.expect(s.indexOf(.release) != null);
+}
+
+test "a build waits for another one's end when the memory that it needs is not free, and what the others have yet to take is not free" {
+    // As the Linux host was at 2:09 AM ET on 2026-12-24: 89 GB free. linux-arm64's
+    // two hold little for their first 24 minutes, while its snapshot generator is
+    // compiled, and 30 GB each at their peak.
+    var s: Stage = .{ .builds = &linux, .free_mb = 89_000, .holds_mb = &.{ 9_000, 17_000, 100, 12_000, 12_000 } };
+    defer s.deinit();
+    try s.begin();
+    try s.expectUnderWay(&.{ 0, 1, 2 });
+    // 89 less 14, 30 and 30.
+    try testing.expectEqualSlices(u64, &.{ 15_000, 15_000 }, s.rooms.items);
+    s.end(0, true);
+    // The check's 14 are free again: room for one of linux-x86_64's.
+    try s.expectUnderWay(&.{ 1, 2, 3 });
+    s.end(3, true);
+    try s.expectUnderWay(&.{ 1, 2, 4 });
+    for ([_]usize{ 1, 2, 4 }) |i| s.end(i, true);
+    try testing.expectEqual(@as(usize, 0), s.finished());
+}
+
+test "a smaller build goes ahead of one that does not fit" {
+    // Two release programs on a 64 GB Mac.
+    const mac = [_]phases.Build{
+        .{ .part = .program, .target = 0, .memory_mb = 26_000 },
+        .{ .part = .library, .target = 0, .memory_mb = 26_000 },
+        .{ .part = .program, .target = 1, .memory_mb = 18_000 },
+        .{ .part = .library, .target = 1, .memory_mb = 18_000 },
     };
-    // The unit's first step holds this host only: the macOS host is held by
-    // the Mac phase.
+    var s: Stage = .{ .builds = &mac, .free_mb = 50_000, .holds_mb = &.{ 24_000, 24_000, 16_000, 16_000 } };
+    defer s.deinit();
+    try s.begin();
+    try s.expectUnderWay(&.{ 0, 2 });
+    s.end(2, true);
+    try s.expectUnderWay(&.{ 0, 3 });
+    s.end(0, true);
+    try s.expectUnderWay(&.{ 1, 3 });
+    try testing.expectEqual(@as(usize, 0), s.finished());
+}
+
+test "a host without the memory for any of them makes one after another, in their order" {
+    var s: Stage = .{ .builds = &linux, .free_mb = 5_000 };
+    defer s.deinit();
+    try s.begin();
+    for (0..linux.len) |i| {
+        try s.expectUnderWay(&.{i});
+        s.end(i, true);
+    }
+    try testing.expectEqual(@as(usize, 0), s.finished());
+}
+
+test "the order in which a host's builds start: the package check, then those that take the most, a target's program before its library" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const list = try phases.buildsOf(arena.allocator(), 14_000, &.{ 21_000, 30_000 });
+    try testing.expectEqualDeep(@as([]const phases.Build, &linux), list);
+    // The Mac has no package check.
+    const mac = try phases.buildsOf(arena.allocator(), null, &.{ 26_000, 18_000 });
+    try testing.expectEqual(@as(usize, 4), mac.len);
+    try testing.expectEqual(phases.Part.program, mac[0].part);
+    try testing.expectEqual(@as(?usize, 0), mac[0].target);
+    try testing.expectEqual(phases.Part.library, mac[3].part);
+    try testing.expectEqual(@as(?usize, 1), mac[3].target);
+    // No target of the run is built here: the package check alone.
+    try testing.expectEqual(@as(usize, 1), (try phases.buildsOf(arena.allocator(), 14_000, &.{})).len);
+}
+
+/// The macOS host's part as the Linux host sees it: its queue held, the part
+/// itself, which runs over there on a `Stage` of its own, its queue given back.
+const Mac = struct {
+    stage: *Stage,
+    held: ?bool = null,
+    /// What the part over there had done when this host gave its queue back.
+    at_release: ?usize = null,
+
+    fn other(m: *Mac) phases.Other {
+        return .{ .ctx = m, .hold = hold, .part = part, .release = release };
+    }
+    fn of(ctx: *anyopaque) *Mac {
+        return @ptrCast(@alignCast(ctx));
+    }
+    fn hold(ctx: *anyopaque) void {
+        const m = of(ctx);
+        m.held = m.stage.indexOf(.hold) == null;
+    }
+    fn part(ctx: *anyopaque) usize {
+        const m = of(ctx);
+        return phases.runHost(testing.io, m.stage.runner(), m.stage.builds);
+    }
+    fn release(ctx: *anyopaque) void {
+        const m = of(ctx);
+        m.at_release = m.stage.indexOf(.release);
+    }
+};
+
+/// Both hosts' parts, on a thread of their own.
+const Run = struct {
+    here: *Stage,
+    mac: *Mac,
+    failed: usize = 0,
+
+    fn both(r: *Run) void {
+        r.failed = phases.run(testing.io, r.here.runner(), r.here.builds, r.mac.other());
+    }
+};
+
+const two = [_]phases.Build{
+    .{ .part = .program, .target = 0, .memory_mb = 1 },
+    .{ .part = .library, .target = 0, .memory_mb = 1 },
+};
+
+test "the two hosts work beside each other, and each is given back after its own last build, whatever fails on the other" {
+    var there: Stage = .{ .builds = &two };
+    defer there.deinit();
+    var here: Stage = .{ .builds = &linux };
+    defer here.deinit();
+    var mac: Mac = .{ .stage = &there };
+    var run: Run = .{ .here = &here, .mac = &mac };
+    here.thread = try std.Thread.spawn(.{}, Run.both, .{&run});
+    // Before this host's thread is waited for: it waits for the Mac's part.
+    defer there.letGo();
+    // The Mac's part begins at once: it does not wait for a build of this host.
+    try there.expectUnderWay(&.{ 0, 1 });
+    try here.expectUnderWay(&.{ 0, 1, 2, 3, 4 });
+    try testing.expectEqual(@as(?bool, true), mac.held);
+    // It fails, and this host's builds go on.
+    there.end(0, false);
+    there.end(1, true);
+    try there.expectEvent(.release);
+    try testing.expectEqual(@as(?usize, null), here.indexOf(.release));
+    try here.expectUnderWay(&.{ 0, 1, 2, 3, 4 });
+    for (0..linux.len) |i| here.end(i, true);
+    try here.expectEvent(.release);
+    there.letGo();
+    _ = here.finished();
+    try testing.expectEqual(@as(usize, 1), run.failed);
+    // This host asks for the Mac's queue once more, after the part over there.
+    try testing.expect(mac.at_release != null);
+    // The unit's first step holds this host alone: the Mac is held by its part.
     try testing.expect(!nightly_hold.hold_mac_at_start);
-}
-
-test "a failed Mac build gives its host back and the Linux phase finishes" {
-    var f: Fake = .{ .io = testing.io, .builders = &four, .fail = 2 };
-    defer f.deinit();
-    const failed = phases.run(f.runner(), &four);
-    try testing.expectEqual(@as(usize, 1), failed);
-    try testing.expect(f.indexOf(.{ .release = .mac }) != null);
-    try testing.expect(f.indexOf(.{ .build_end = 3 }) != null);
-    try testing.expect(f.indexOf(.{ .release = .here }) != null);
-    try testing.expect(f.indexOf(.{ .build_end = 1 }) != null);
-}
-
-test "a failed Linux build gives its host back and the Mac phase finishes" {
-    var f: Fake = .{ .io = testing.io, .builders = &four, .fail = 0 };
-    defer f.deinit();
-    const failed = phases.run(f.runner(), &four);
-    try testing.expectEqual(@as(usize, 1), failed);
-    try testing.expect(f.indexOf(.{ .release = .here }) != null);
-    try testing.expect(f.indexOf(.{ .release = .mac }) != null);
-    try testing.expect(f.indexOf(.{ .build_end = 3 }) != null);
-}
-
-test "no Mac targets: the macOS host is never held; no Linux targets: this host goes back after the package check" {
-    const linux_only = [_]phases.Builder{ .linux, .linux };
-    var f: Fake = .{ .io = testing.io, .builders = &linux_only, .guard_ms = 0 };
-    defer f.deinit();
-    _ = phases.run(f.runner(), &linux_only);
-    try testing.expect(f.indexOf(.{ .hold = .mac }) == null);
-    try testing.expect(f.indexOf(.{ .release = .mac }) == null);
-
-    const mac_only = [_]phases.Builder{ .macos, .macos };
-    var g: Fake = .{ .io = testing.io, .builders = &mac_only };
-    defer g.deinit();
-    _ = phases.run(g.runner(), &mac_only);
-    try testing.expect(g.indexOf(.{ .release = .here }).? > g.indexOf(.package_check).?);
-    try testing.expect(g.indexOf(.{ .release = .mac }).? > g.indexOf(.{ .build_end = 1 }).?);
 }
 
 test "--commit builds that commit, in a dry run only, named by its full SHA" {

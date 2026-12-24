@@ -1,88 +1,107 @@
-//! The nightly's schedule (lane infra1, queue 261): which build runs when,
-//! and when each host's window queue is held and given back
-//! (tools/release/nightly_hold.zig). `nightly` (tools/release/main.zig)
-//! runs it through a `Runner` - the real one builds and holds; the tests'
-//! records - so the order is pinned by tests/release/nightly_phases_test.zig.
-//!
-//! Until queue 261 the schedule was serial: both hosts' queues held from the
-//! unit's first step, the package check, then every target in order - so
-//! the macOS host was held through the whole Linux phase (12-06's dry run:
-//! 157 min for 80 min of Mac builds). Now the two phases run side by side
-//! and each host is held only around its own phase (`run`). std only.
+//! The nightly's schedule: which builds are under way at the same time, and
+//! when each host's window queue is held and given back
+//! (tools/release/nightly_hold.zig). `nightly` (tools/release/main.zig) runs
+//! it through a `Runner` - the real one builds and holds; the tests' records -
+//! so the order is pinned by tests/release/nightly_phases_test.zig. std only.
 
 const std = @import("std");
+const Io = std.Io;
+const Allocator = std.mem.Allocator;
 
-/// The window queue a hold is on: this host's (the Linux builds and the
-/// package check) or the macOS build host's.
-pub const Host = enum { here, mac };
+pub const memory = @import("host_memory.zig");
+pub const output = @import("build_output.zig");
 
-/// Where a target is built.
-pub const Builder = enum { linux, macos };
+/// What one build makes: the package check, or a target's program or library.
+pub const Part = enum { package_check, program, library };
 
-/// What the schedule does, implemented by the nightly (and by the tests).
-/// Every function may be called from the Mac phase's thread while another
-/// runs on the calling thread: the implementation keeps them apart.
-pub const Runner = struct {
-    ctx: *anyopaque,
-    /// Hold `host`'s window queue (an ALERT, never an error, when it cannot).
-    hold: *const fn (ctx: *anyopaque, host: Host) void,
-    /// Give `host`'s window queue back.
-    release: *const fn (ctx: *anyopaque, host: Host) void,
-    /// The package check (this host): whether it passed.
-    packageCheck: *const fn (ctx: *anyopaque) bool,
-    /// Build target `index` of the run's list: whether it passed.
-    build: *const fn (ctx: *anyopaque, index: usize) bool,
+/// One `zig build` of a run.
+pub const Build = struct {
+    part: Part,
+    /// The target's place in the host's list; null for the package check.
+    target: ?usize = null,
+    /// What it takes of the host's memory at its peak, in MB.
+    memory_mb: u64,
 };
 
-/// Run the schedule over `builders` (the run's targets, in order, by where
-/// each is built). Answers how many of the package check and the builds
-/// failed.
-///
-/// This host's queue is held first (the unit's first step held it already;
-/// this renews it, and covers a run by hand). The Mac phase starts at once
-/// on a thread of its own: it holds the macOS host's queue, builds the Mac
-/// targets in order (one root build at a time on that host), and gives the
-/// queue back after its last build - also when a build fails. Meanwhile the
-/// package check and the Linux targets run here, and this host's queue goes
-/// back after the last Linux build (or after the package check, with none).
-/// A failure in one phase never stops the other. When no thread can be
-/// started, the Mac phase runs after the Linux one, as before queue 261.
-pub fn run(runner: Runner, builders: []const Builder) usize {
-    var linux_left: usize = 0;
-    var mac_count: usize = 0;
-    for (builders) |b| switch (b) {
-        .linux => linux_left += 1,
-        .macos => mac_count += 1,
-    };
-    runner.hold(runner.ctx, .here);
-    var mac_failed: usize = 0;
-    var mac_thread: ?std.Thread = null;
-    if (mac_count > 0) mac_thread = std.Thread.spawn(.{}, macPhase, .{ runner, builders, &mac_failed }) catch null;
+/// No host has more builds than this.
+const most_builds = 16;
 
-    var failed: usize = 0;
-    if (!runner.packageCheck(runner.ctx)) failed += 1;
-    if (linux_left == 0) runner.release(runner.ctx, .here);
-    for (builders, 0..) |b, i| {
-        if (b != .linux) continue;
-        if (!runner.build(runner.ctx, i)) failed += 1;
-        linux_left -= 1;
-        if (linux_left == 0) runner.release(runner.ctx, .here);
-    }
-    if (mac_count > 0) {
-        if (mac_thread) |t| t.join() else macPhase(runner, builders, &mac_failed);
-    }
-    return failed + mac_failed;
+/// The builds of one host, in the order in which they start.
+pub fn buildsOf(arena: Allocator, package_check_mb: ?u64, target_mb: []const u64) Allocator.Error![]const Build {
+    var list: std.ArrayList(Build) = .empty;
+    if (package_check_mb) |mb| try list.append(arena, .{ .part = .package_check, .memory_mb = mb });
+    for (target_mb, 0..) |mb, i| for ([_]Part{ .program, .library }) |part| {
+        try list.append(arena, .{ .part = part, .target = i, .memory_mb = mb });
+    };
+    return list.items;
 }
 
-/// The Mac phase: the macOS host's queue held from its first build to its
-/// last, each Mac target built in order.
-fn macPhase(runner: Runner, builders: []const Builder, failed: *usize) void {
-    runner.hold(runner.ctx, .mac);
-    defer runner.release(runner.ctx, .mac);
-    for (builders, 0..) |b, i| {
-        if (b != .macos) continue;
-        if (!runner.build(runner.ctx, i)) failed.* += 1;
+/// What the schedule does on a host, implemented by the nightly (and by the
+/// tests).
+pub const Runner = struct {
+    ctx: *anyopaque,
+    /// Hold this host's window queue (an ALERT, never an error, when it cannot).
+    hold: *const fn (ctx: *anyopaque) void,
+    /// Give this host's window queue back.
+    release: *const fn (ctx: *anyopaque) void,
+    /// The host's memory now, in MB: what is free, and in `held` what each
+    /// build of the list holds itself.
+    memory: *const fn (ctx: *anyopaque, held: []u64) u64,
+    /// Said of a build that has to wait for another one's end, with the
+    /// memory that is left for it.
+    waits: *const fn (ctx: *anyopaque, index: usize, room_mb: u64) void,
+    /// Make build `index` of the list: whether it passed.
+    build: *const fn (ctx: *anyopaque, index: usize) bool,
+    /// What is left of a target when its program and its library are made: its
+    /// checks, its smoke, its assets. Whether it passed.
+    finish: *const fn (ctx: *anyopaque, target: usize) bool,
+};
+
+/// One host's part of a run, on that host. Answers how many failed: the
+/// package check, and each target.
+pub fn runHost(io: Io, runner: Runner, builds: []const Build) usize {
+    _ = io;
+    var failed: usize = 0;
+    var passed: [most_builds]bool = @splat(false);
+    runner.hold(runner.ctx);
+    for (builds, 0..) |b, i| {
+        passed[i] = runner.build(runner.ctx, i);
+        const target = b.target orelse {
+            if (!passed[i]) failed += 1;
+            continue;
+        };
+        if (b.part != .library) continue;
+        if (!(passed[i - 1] and passed[i] and runner.finish(runner.ctx, target))) failed += 1;
     }
+    runner.release(runner.ctx);
+    return failed;
+}
+
+/// The other host's part of a run, seen from this one.
+pub const Other = struct {
+    ctx: *anyopaque,
+    /// Hold its window queue, before anything of the run waits there.
+    hold: *const fn (ctx: *anyopaque) void,
+    /// The part itself, over there: how many of its targets failed.
+    part: *const fn (ctx: *anyopaque) usize,
+    /// Give its queue back, when the part over there has not.
+    release: *const fn (ctx: *anyopaque) void,
+};
+
+/// A run on both hosts: the other one's part beside this one's. A failure on
+/// one never stops the other. Answers how many failed.
+pub fn run(io: Io, runner: Runner, builds: []const Build, other: ?Other) usize {
+    var there: usize = 0;
+    const thread = if (other) |o| std.Thread.spawn(.{}, partOf, .{ o, &there }) catch null else null;
+    const here = runHost(io, runner, builds);
+    if (other) |o| if (thread) |t| t.join() else partOf(o, &there);
+    return here + there;
+}
+
+fn partOf(other: Other, failed: *usize) void {
+    other.hold(other.ctx);
+    defer other.release(other.ctx);
+    failed.* = other.part(other.ctx);
 }
 
 /// What `nightly` fetches and builds: main, or with `--commit=<sha>` that
