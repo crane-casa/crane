@@ -1264,8 +1264,9 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const inset_bottom = style_mod.resolve(style.inset[bottom], cb.height);
     const across = inset_left != null and inset_right != null;
     const down = inset_top != null and inset_bottom != null;
-    // The static position: where it was met in its parent's flow.
-    const static = tree.positioned.getPtr(index).?;
+    // The static position: where it was met in its parent's flow. (A copy: its
+    // own layout records the positioned boxes in it, which may move the list.)
+    const static = tree.positioned.get(index).?;
     const origin_x, const origin_y = tree.contentOrigin(static.origin_box);
     // Moved with the relatively positioned inline boxes it was met in.
     var moved_with: platform.Point = .{};
@@ -1287,7 +1288,7 @@ fn placePositioned(ctx: *Context, index: Index) Allocator.Error!void {
     const room = if (!from_static) leaves_width else @max(0, if (static.from_right) static_x - cb.x else cb.width - (static_x - cb.x));
     if (from_static and room != static.room) {
         // The layout cache does not know of it.
-        static.room = room;
+        tree.positioned.getPtr(index).?.room = room;
         box.flags.needs_layout = true;
     }
     ctx.placing = .{
