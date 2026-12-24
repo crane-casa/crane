@@ -77,6 +77,8 @@ A static build has `--profile=published` and `--thinlto`, and so have the prebui
 
 A profile's counts fit only a function with the same branches, so V8 is compiled as Chrome's release was (`is_official_build`). In that shape a failed `CHECK` is a trap and no message; no check is left out. `checks.tsv` beside the archives says what stands at each of those places ([building.md, "A crash of a release"](building.md#a-crash-of-a-release)).
 
+**What a program can ask of the archives.** The link that optimizes V8 drops what nobody can ask for, so it is told what can be: every name that V8's and cppgc's public headers declare; every external name of the libraries in the archive beside V8 (ICU, simdutf, Abseil, Highway and the others); and the private names of V8's that `v8_wrapper.cpp` uses, which the script reads from the adapter of its own checkout. So a new use of a public name, or of such a library, links as it is. A new private name of V8's does not (`undefined symbol: _ZN2v88internal...`): build the archives again from the checkout that uses it, under the next `V8_BUILD`. No list is kept by hand.
+
 What it gives, in instructions over V8 without any of it: the performance suite's rows whose launches agree, and rows that are JavaScript alone.
 
 | | macOS arm64, suite | JavaScript alone |
