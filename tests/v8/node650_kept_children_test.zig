@@ -289,7 +289,7 @@ test "node650 kept: what tells the object from another is there after every coll
         errdefer std.debug.print("{s}\n", .{kind.attribute});
         // On elements that the page reaches only from their tree, and on one that it has.
         try page.runFor(kind,
-            \\doc.body.innerHTML = '<%></%><%></%><%></%><%></%><%></%><%></%>';
+            \\doc.body.replaceChildren(...Array.from({ length: 6 }, () => doc.createElement('%')));
             \\{
             \\  const p = doc.body.childNodes;
             \\  p[0].@[MARK] = 'expando';

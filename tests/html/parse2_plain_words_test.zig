@@ -283,8 +283,10 @@ fn styleObject() !void {
     // has its place left, and nothing in it (dom.node_rare_data.isSpent).
     try testing.expectEqual(.{ 60, 60 }, try madeAndDropped(page, "(() => { for (let i = 0; i < 60; i++) document.createElement('i').style; })();"));
     try testing.expectEqual(.{ 60, 60 }, try madeAndDropped(page, "(() => { for (let i = 0; i < 60; i++) document.createElement('i').style.color = 'red'; })();"));
-    // With anything else in the block, by the chain.
-    const freed, const plain = try madeAndDropped(page, "(() => { for (let i = 0; i < 60; i++) { const e = document.createElement('i'); e.style; e.classList; } })();");
+    // Two such objects made a block, with nothing in it once both are gone (dom.node_rare_data.holdsListsAlone).
+    try testing.expectEqual(.{ 60, 60 }, try madeAndDropped(page, "(() => { for (let i = 0; i < 60; i++) { const e = document.createElement('i'); e.style; e.classList; } })();"));
+    // With an object that has an instance in the block, by the chain.
+    const freed, const plain = try madeAndDropped(page, "(() => { for (let i = 0; i < 60; i++) { const e = document.createElement('i'); e.style; e.attributeStyleMap; } })();");
     try testing.expect(freed == 60 and plain == 0);
 }
 
