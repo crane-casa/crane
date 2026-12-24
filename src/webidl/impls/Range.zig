@@ -388,9 +388,9 @@ pub fn get_commonAncestorContainer(instance: *runtime.Instance) anyerror!*runtim
 // Range Mutation Methods
 // =============================================================================
 
-/// The tree node of a boundary point's node, which the range holds, or of an argument.
+/// The tree node of a boundary point's node, which the range holds, of an argument, or of a node of their trees.
 inline fn baseOf(node: *runtime.Instance) *NodeBase {
-    return dom.instance_bridge.getNodeBase(node) orelse invariant.fail(@src(), "a boundary point's node is a live node");
+    return dom.node_base.ofLiveNode(node) orelse invariant.fail(@src(), "a boundary point's node is a live node");
 }
 
 /// A node's length (DOM 4.2): 0 for a DocumentType or Attr node, the number
@@ -420,28 +420,35 @@ fn reaches(node: *const NodeBase, offset: u32) bool {
 /// Is `node` a CharacterData node: Text, CDATASection, ProcessingInstruction
 /// or Comment?
 fn isCharacterData(node: *runtime.Instance) bool {
-    const node_type = interfaces.Node.get_nodeType(node) catch return false;
-    return node_type == interfaces.Node.get_TEXT_NODE() or
-        node_type == interfaces.Node.get_CDATA_SECTION_NODE() or
-        node_type == interfaces.Node.get_PROCESSING_INSTRUCTION_NODE() or
-        node_type == interfaces.Node.get_COMMENT_NODE();
+    return switch (baseOf(node).node_type) {
+        NodeBase.TEXT_NODE, NodeBase.CDATA_SECTION_NODE, NodeBase.PROCESSING_INSTRUCTION_NODE, NodeBase.COMMENT_NODE => true,
+        else => false,
+    };
 }
 
-/// The tree the boundary point algorithms walk (`dom.boundary_points`): a
-/// node's parent and its index, read through the Node interface. "The index
-/// of an object is its number of preceding siblings."
+/// The tree that the contents algorithms walk, by its own links: a range in a page of many levels asks for a parent at each of them,
+/// for each level.
 const DomTree = struct {
     pub const Node = *runtime.Instance;
-    pub fn parent(node: Node) ?Node {
-        return interfaces.Node.get_parentNode(node) catch null;
+    pub inline fn parent(node: Node) ?Node {
+        return instanceOf(baseOf(node).parent_node);
     }
+    pub inline fn firstChild(node: Node) ?Node {
+        return instanceOf(baseOf(node).firstChild());
+    }
+    pub inline fn nextSibling(node: Node) ?Node {
+        return instanceOf(baseOf(node).next_sibling);
+    }
+    /// "The index of an object is its number of preceding siblings."
     pub fn index(node: Node) u32 {
-        var i: u32 = 0;
-        var sibling = interfaces.Node.get_previousSibling(node) catch null;
-        while (sibling) |s| : (sibling = interfaces.Node.get_previousSibling(s) catch null) i += 1;
-        return i;
+        const child = baseOf(node);
+        return dom.child_index.indexOf(child.parent_node orelse return 0, child);
     }
 };
+
+inline fn instanceOf(node: ?*NodeBase) ?*runtime.Instance {
+    return (node orelse return null).registeredInstance();
+}
 
 /// Helper: Get the index of a child node within its parent
 fn getChildIndex(parent: *runtime.Instance, child: *runtime.Instance) ?u32 {
@@ -983,7 +990,7 @@ fn cloneWithSubstring(node: *runtime.Instance, offset: u32, count: u32) !*runtim
 /// not among them - only possible were the range's start after its end.
 fn appendChildrenBetween(allocator: std.mem.Allocator, list: *std.ArrayListUnmanaged(*runtime.Instance), first: ?*runtime.Instance, stop: ?*runtime.Instance) !void {
     var child = first;
-    while (child) |c| : (child = interfaces.Node.get_nextSibling(c) catch null) {
+    while (child) |c| : (child = DomTree.nextSibling(c)) {
         if (c == stop) return;
         try list.append(allocator, c);
     }
@@ -1026,14 +1033,14 @@ const Split = struct {
         // offset. That is one run of children.
         var contained: std.ArrayListUnmanaged(*runtime.Instance) = .empty;
         errdefer contained.deinit(allocator);
-        const from = if (first) |f| interfaces.Node.get_nextSibling(f) catch null else childAt(common, bounds.start_offset);
+        const from = if (first) |f| DomTree.nextSibling(f) else childAt(common, bounds.start_offset);
         const stop = last orelse childAt(common, bounds.end_offset);
         try appendChildrenBetween(allocator, &contained, from, stop);
 
         // Step 11: "If any member of containedChildren is a doctype, then
         // throw a "HierarchyRequestError" DOMException."
         for (contained.items) |c| {
-            if ((interfaces.Node.get_nodeType(c) catch 0) == interfaces.Node.get_DOCUMENT_TYPE_NODE()) {
+            if (baseOf(c).node_type == NodeBase.DOCUMENT_TYPE_NODE) {
                 return error.HierarchyRequestError;
             }
         }
@@ -1090,12 +1097,12 @@ fn containedRoots(allocator: std.mem.Allocator, bounds: Bounds, meeting: Meeting
         try appendChildrenBetween(allocator, &list, childAt(bounds.start_node, bounds.start_offset), null);
         var at = bounds.start_node;
         while (at != top) : (at = DomTree.parent(at) orelse return error.InvalidStateError) {
-            try appendChildrenBetween(allocator, &list, interfaces.Node.get_nextSibling(at) catch null, null);
+            try appendChildrenBetween(allocator, &list, DomTree.nextSibling(at), null);
         }
     }
 
     // The common ancestor's children.
-    const from = if (meeting.start_child) |f| interfaces.Node.get_nextSibling(f) catch null else childAt(meeting.ancestor, bounds.start_offset);
+    const from = if (meeting.start_child) |f| DomTree.nextSibling(f) else childAt(meeting.ancestor, bounds.start_offset);
     const stop = meeting.end_child orelse childAt(meeting.ancestor, bounds.end_offset);
     try appendChildrenBetween(allocator, &list, from, stop);
 
@@ -1113,9 +1120,9 @@ fn containedRoots(allocator: std.mem.Allocator, bounds: Bounds, meeting: Meeting
         while (level > 1) {
             level -= 1;
             const parent = path.items[level];
-            try appendChildrenBetween(allocator, &list, interfaces.Node.get_firstChild(parent) catch null, path.items[level - 1]);
+            try appendChildrenBetween(allocator, &list, DomTree.firstChild(parent), path.items[level - 1]);
         }
-        try appendChildrenBetween(allocator, &list, interfaces.Node.get_firstChild(bounds.end_node) catch null, childAt(bounds.end_node, bounds.end_offset));
+        try appendChildrenBetween(allocator, &list, DomTree.firstChild(bounds.end_node), childAt(bounds.end_node, bounds.end_offset));
     }
     return list;
 }
@@ -1188,7 +1195,7 @@ pub fn call_deleteContents(instance: *runtime.Instance) anyerror!void {
 fn nextSkippingChildren(node: *runtime.Instance, root: *runtime.Instance) ?*runtime.Instance {
     var current = node;
     while (current != root) {
-        if (interfaces.Node.get_nextSibling(current) catch null) |next| return next;
+        if (DomTree.nextSibling(current)) |next| return next;
         current = DomTree.parent(current) orelse return null;
     }
     return null;
@@ -1520,7 +1527,7 @@ pub fn call_insertNode(instance: *runtime.Instance, node: *runtime.Instance) any
 
     // Step 8: "If node is referenceNode, set referenceNode to its next
     // sibling."
-    if (reference == node) reference = interfaces.Node.get_nextSibling(node) catch null;
+    if (reference == node) reference = DomTree.nextSibling(node);
 
     // Step 9: "If node's parent is non-null, then remove node."
     if (DomTree.parent(node)) |old_parent| try removeFrom(old_parent, node);
@@ -1543,13 +1550,7 @@ pub fn call_insertNode(instance: *runtime.Instance, node: *runtime.Instance) any
 
 /// `node`'s child at `index`, or null.
 fn childAt(node: *runtime.Instance, index: u32) ?*runtime.Instance {
-    var i: u32 = 0;
-    var child = interfaces.Node.get_firstChild(node) catch null;
-    while (child) |c| : (child = interfaces.Node.get_nextSibling(c) catch null) {
-        if (i == index) return c;
-        i += 1;
-    }
-    return null;
+    return instanceOf(dom.child_index.item(baseOf(node), index));
 }
 
 /// DOM 5.5 "The surroundContents(newParent) method steps".
@@ -1589,7 +1590,7 @@ pub fn call_surroundContents(instance: *runtime.Instance, newParent: *runtime.In
 
     // Step 4: "If newParent has children, then replace all with null within
     // newParent." One tree mutation record for all of them.
-    if (interfaces.Node.get_firstChild(newParent) catch null) |_| {
+    if (DomTree.firstChild(newParent) != null) {
         const new_parent_base = dom.instance_bridge.getNodeBase(@ptrCast(newParent)) orelse return error.InvalidStateError;
         try dom.mutation.replaceAll(@as(?*dom.NodeBase, null), new_parent_base);
     }
@@ -1986,7 +1987,7 @@ pub fn toString(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]co
         var node: ?*runtime.Instance = root;
         while (node) |n| {
             if (isText(n)) try Pieces.appendData(allocator, &result, n);
-            node = (interfaces.Node.get_firstChild(n) catch null) orelse nextSkippingChildren(n, root);
+            node = DomTree.firstChild(n) orelse nextSkippingChildren(n, root);
         }
     }
 
@@ -2002,8 +2003,8 @@ pub fn toString(instance: *runtime.Instance, allocator: std.mem.Allocator) ![]co
 
 /// Is `node` a Text node - an exclusive Text node or a CDATASection?
 fn isText(node: *runtime.Instance) bool {
-    const node_type = interfaces.Node.get_nodeType(node) catch return false;
-    return node_type == interfaces.Node.get_TEXT_NODE() or node_type == interfaces.Node.get_CDATA_SECTION_NODE();
+    const node_type = baseOf(node).node_type;
+    return node_type == NodeBase.TEXT_NODE or node_type == NodeBase.CDATA_SECTION_NODE;
 }
 
 // =============================================================================
