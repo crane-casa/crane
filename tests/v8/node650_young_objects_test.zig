@@ -11,12 +11,14 @@
 //! - what a realm that is gone had goes with the full collection that finds it dead, though V8 had begun to mark for it before the objects of
 //!   that realm had anything beside them;
 //! - whatever stands beside it, it is what it is: its identity, its members, what script puts on it, what native code asks its record for;
+//! - a member finds the object that it is called on again and again by its address, and one of many that are asked by turns gets its anchor;
 //! - what a script writes in a number is never taken for one of the names the adapter gives such objects;
 //! - an object whose realm or whose agent ends while it is young is let go of as any other: nothing leaks, and a member called on it
 //!   later ends as on a foreign object, whoever has its place by then;
 //! - a walk of thousands of steps, chosen by a seed, that makes, keeps, drops, changes and reads objects of many kinds through young
-//!   and full collections, in several agents at once. A Debug build holds a weak handle of V8's beside each young object and compares
-//!   V8's answer with the adapter's own at every young collection; this is what brings them enough to compare.
+//!   and full collections, in several agents at once: in a page that is navigated, in its frames, which come and go, in an isolated
+//!   world, and with objects that one realm has of another. A Debug build holds a weak handle of V8's beside each young object and
+//!   compares V8's answer with the adapter's own at every young collection; this is what brings them enough to compare.
 
 const std = @import("std");
 const poisoning = @import("root").poisoning;
@@ -194,16 +196,34 @@ test "node650: an object that native code makes and script drops never had an an
     }
 }
 
-test "node650: a kept object that is asked again and again gets its anchor" {
+test "node650: an object that is asked again and again is found by its address until it gets its anchor, and so does each of many that are asked by turns" {
     if (!haveYoung()) return error.SkipZigTest;
     var page = try Page.make();
     defer page.end();
-    try ok(page.realm, "for (let i = 0; i < 3; i++) new Headers(); globalThis.h = new Headers({ a: '1' }); let n = 0; for (let i = 0; i < 20; i++) n += h.has('a'); n === 20 ? 'ok' : 'no'");
+    try ok(page.realm, "for (let i = 0; i < 3; i++) new Headers(); globalThis.h = new Headers({ a: '1' }); globalThis.t = new Headers({ a: '2' }); let n = 0; for (let i = 0; i < 20; i++) n += h.has('a'); n === 20 ? 'ok' : 'no'");
+    // One, as a loop over a new list asks it, and two by turns.
+    for ([_][]const u8{
+        "n = 0; for (let i = 0; i < 2000; i++) n += h.has('a') + (h.get('a') === '1'); n === 4000 ? 'ok' : 'no'",
+        "n = 0; for (let i = 0; i < 2000; i++) n += (h.get('a') === '1') + (t.get('a') === '2'); n === 4000 ? 'ok' : 'no'",
+    }) |loop| {
+        const reads = try counter("young_name_reads");
+        const anchors = try anchorsGiven();
+        try ok(page.realm, loop);
+        const by_name = try counter("young_name_reads") - reads;
+        errdefer std.debug.print("{d} of 4000 calls looked their object up by its name\n", .{by_name});
+        try testing.expect(by_name <= 8);
+        // (The one of the two that the first loop left without.)
+        try testing.expectEqual(anchors + 1, try anchorsGiven());
+    }
+    // Eight by turns: each has its anchor in the end.
     const before = try anchorsGiven();
-    try ok(page.realm, "n = 0; for (let i = 0; i < 2000; i++) n += h.has('a') + (h.get('a') === '1'); n === 4000 ? 'ok' : 'no'");
-    try testing.expectEqual(before + 1, try anchorsGiven());
+    try ok(page.realm, "globalThis.many = Array.from({ length: 8 }, (_, i) => new Headers({ a: String(i) })); n = 0; for (let i = 0; i < 8000; i++) n += many[i % 8].get('a') === String(i % 8); n === 8000 ? 'ok' : 'no'");
+    const given = try anchorsGiven() - before;
+    errdefer std.debug.print("{d} anchors for eight objects\n", .{given});
+    try testing.expect(given >= 8 and given <= 10);
+    // What has moved in a collection, and what was made in its place, are asked anew.
     try young(&page);
-    try ok(page.realm, "h.append('b', '2'); [...h].length === 2 ? 'ok' : 'no'");
+    try ok(page.realm, "h.append('b', '2'); t = null; const next = Array.from({ length: 64 }, (_, i) => new Headers({ a: 'n' + i })); [...h].length === 2 && h.get('a') === '1' && next.every((o, i) => o.get('a') === 'n' + i) ? 'ok' : 'no'");
 }
 
 test "node650: a full collection asks each object for what it holds, whatever stood beside it before, and takes the dead" {

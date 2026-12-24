@@ -74,6 +74,7 @@ const adapter_options = @import("adapter_options");
 const ffi = @import("ffi.zig");
 const layout = @import("v8_layout.zig");
 const isolate_templates = @import("isolate_templates.zig");
+const protocol_agents = @import("protocol_agents.zig");
 const protocol_worlds = @import("protocol_worlds.zig");
 const wrapper_cache = @import("wrapper_cache.zig");
 const WrapperCache = wrapper_cache.WrapperCache;
@@ -319,6 +320,7 @@ const most_asked = 256;
 /// members find that in half the instructions. Nothing on V8's heap is allocated for it, so a fast call may do it too.
 pub inline fn recordAsked(isolate: *ffi.Isolate, object: layout.Tagged) ?*const Cell {
     const record = recordOf(isolate, object) orelse return null;
+    protocol_agents.countReadPath(isolate, "young_name_reads");
     const chunk = Chunk.of(record);
     chunk.asked += 1;
     if (chunk.asked >= most_asked) {
