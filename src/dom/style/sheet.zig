@@ -165,6 +165,9 @@ pub const SheetRecord = struct {
     /// second document (a template's shadow root keeps its sheets there).
     active_in: ?*const anyopaque = null,
     active_uses: u32 = 0,
+    /// What changed since a build of the active sheets read `compiled`, as long as
+    /// it is known rule by rule (`Edits`).
+    edits: ?*Edits = null,
     /// The CSSStyleSheet object made for this sheet.
     object: ObjectLink = .{},
     /// The number DevTools names this sheet by (its CSS.StyleSheetId,
@@ -177,6 +180,75 @@ pub const SheetRecord = struct {
     /// Blink's sheet owned by the document): a raw back link, the
     /// document's engine holds the sheet. Null for every other sheet.
     inspector_document: ?*runtime.Instance = null,
+
+    /// The rules that came, went or were written to since the contents of one
+    /// version were compiled: what the next build restyles for, and not for the
+    /// whole sheet (engine.zig `sheetDiff`; GitHub #1136). Libraries that write CSS
+    /// from script insert each rule of a page into one sheet. Any other change
+    /// drops the list: another selector, whose old one is gone, a sheet's text, a
+    /// rule out of another one.
+    ///
+    /// Blink's RuleSetDiff is the same list, from the old RuleSet to the new one,
+    /// and "unrepresentable" where a rule is no StyleRule (core/css/
+    /// rule_set_diff.h); Gecko invalidates by each rule as it changes
+    /// (StylesheetInvalidationSet::rule_changed, servo/components/style/
+    /// invalidation/stylesheets.rs); WebKit resets the scope of a sheet with other
+    /// contents (Style::Scope::didChangeStyleSheetContents). Read for the design.
+    pub const Edits = struct {
+        /// The version that was compiled, and the one that the last edit left.
+        from: u64,
+        to: u64,
+        /// Rules of the sheet's own list, or that were. Each held: one that went
+        /// is asked for what it named.
+        rules: std.ArrayList(*Rule) = .empty,
+
+        /// For more than so many every style is made again.
+        const most = 512;
+    };
+
+    fn dropEdits(self: *SheetRecord) void {
+        const edits = self.edits orelse return;
+        for (edits.rules.items) |rule| rule.unref();
+        edits.rules.deinit(self.allocator);
+        self.allocator.destroy(edits);
+        self.edits = null;
+    }
+
+    /// `rule` came to the sheet, or has other declarations, or `rule`, of the
+    /// sheet's own list, went: the version has not moved for it yet.
+    fn noteEdit(self: *SheetRecord, rule: *Rule) void {
+        const version = self.contents_version;
+        if (self.edits) |edits| if (edits.to != version or self.compiled_version == version) self.dropEdits();
+        // Nobody read the sheet as it was before: there is nothing to compare with.
+        if (self.edits == null and (self.compiled == null or self.compiled_version != version)) return;
+        var own = rule;
+        while (own.parent_rule) |around| own = around;
+        switch (own.kind()) {
+            .style, .media, .supports, .container => {},
+            else => return self.dropEdits(),
+        }
+        const edits = self.edits orelse made: {
+            const made = self.allocator.create(Edits) catch return;
+            made.* = .{ .from = version, .to = version };
+            self.edits = made;
+            break :made made;
+        };
+        edits.to = version +% 1;
+        // Script writes to one rule over and over. (One that is there twice does no
+        // harm.)
+        const noted = edits.rules.items;
+        for (noted[noted.len -| 8..]) |known| if (known == own) return;
+        if (edits.rules.items.len == Edits.most) return self.dropEdits();
+        edits.rules.append(self.allocator, own) catch return self.dropEdits();
+        own.ref();
+    }
+
+    /// The rules that make the difference between the contents of `version` and
+    /// those there are, or null where it is more than that.
+    pub fn editsSince(self: *const SheetRecord, version: u64) ?[]const *Rule {
+        const edits = self.edits orelse return null;
+        return if (edits.from == version and edits.to == self.contents_version) edits.rules.items else null;
+    }
 
     pub const Options = struct {
         owner_node: ?*runtime.Instance = null,
@@ -251,6 +323,7 @@ pub const SheetRecord = struct {
     pub fn unref(self: *SheetRecord) void {
         self.refs -= 1;
         if (self.refs > 0) return;
+        self.dropEdits();
         self.dropCompiled();
         for (self.import_slots.items) |slot| if (slot) |r| r.unref();
         self.import_slots.deinit(self.allocator);
@@ -303,6 +376,7 @@ pub const SheetRecord = struct {
     pub fn changed(self: *SheetRecord) void {
         self.loads_nothing = false;
         self.animates_nothing = false;
+        self.dropEdits();
         self.tellOfChange();
     }
 
@@ -311,14 +385,37 @@ pub const SheetRecord = struct {
     /// twice at every one of these: the last rule of 500 took 168,000
     /// instructions to come and go, and Chrome's 7,000 (GitHub #1011).
     pub fn ruleChanged(self: *SheetRecord, rule: *Rule) void {
-        if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
-        if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
+        self.noteEdit(rule);
+        self.askAlone(rule);
         self.tellOfChange();
     }
 
-    /// `changed` where a rule went, and nothing came: deleteRule().
-    pub fn ruleWent(self: *SheetRecord) void {
+    /// `rule` has another selector.
+    pub fn selectorChanged(self: *SheetRecord, rule: *Rule) void {
+        self.dropEdits();
+        self.askAlone(rule);
         self.tellOfChange();
+    }
+
+    fn askAlone(self: *SheetRecord, rule: *Rule) void {
+        if (self.loads_nothing and @import("resource_loading.zig").ruleMayHaveResources(rule)) self.loads_nothing = false;
+        if (self.animates_nothing and @import("engine.zig").ruleDeclaresAnimations(rule)) self.animates_nothing = false;
+    }
+
+    /// `changed` where a rule went, and nothing came: deleteRule(). `rule` is that
+    /// one, of the sheet's own list; null for one out of another rule.
+    pub fn ruleWent(self: *SheetRecord, rule: ?*Rule) void {
+        // One that script holds may be given another selector now, and the sheet
+        // would not hear of it.
+        if (if (rule) |own| !mayBeWritten(own) else false) self.noteEdit(rule.?) else self.dropEdits();
+        self.tellOfChange();
+    }
+
+    /// Whether script has the object of `rule`, or of one in it.
+    fn mayBeWritten(rule: *Rule) bool {
+        if (rule.object.get() != null) return true;
+        if (rule.children()) |children| for (children.items) |child| if (mayBeWritten(child)) return true;
+        return false;
     }
 
     fn tellOfChange(self: *SheetRecord) void {
@@ -501,6 +598,7 @@ pub const SheetRecord = struct {
         for (new_rules.items) |r| r.parent_sheet = self;
         self.rules = new_rules;
         self.noteAsks(asks);
+        self.dropEdits();
         self.tellOfChange();
     }
 

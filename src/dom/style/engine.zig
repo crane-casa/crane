@@ -535,6 +535,38 @@ const TreeChange = struct {
     new: []const ActiveSheet = &.{},
 };
 
+/// The rules of sheets that were edited one by one, each sheet's compiled as if
+/// they were one (`SheetRecord.Edits`).
+const EditedRules = struct {
+    list: std.ArrayList(One) = .empty,
+
+    const One = struct { record: *const SheetRecord, contents: *Contents };
+
+    fn deinit(self: *EditedRules, allocator: Allocator) void {
+        for (self.list.items) |*one| one.contents.destroy();
+        self.list.deinit(allocator);
+    }
+
+    /// Those of `record` since the contents of `version`; null where more than
+    /// style rules changed, or a rule that reaches further than what it names:
+    /// one that is found by a name, or gives the layers their order.
+    fn of(self: *EditedRules, allocator: Allocator, record: *const SheetRecord, version: u64) ?*Contents {
+        // Most often each tree that has the sheet asks.
+        for (self.list.items) |*one| if (one.record == record) return one.contents;
+        const rules = record.editsSince(version) orelse return null;
+        const contents = Contents.compile(allocator, rules, .{ .quirks = record.mode.quirks }) catch return null;
+        if (contents.facts().named or contents.layers.items.len != 0 or contents.imports.items.len != 0) {
+            contents.destroy();
+            return null;
+        }
+        self.list.append(allocator, .{ .record = record, .contents = contents }) catch {
+            contents.destroy();
+            return null;
+        };
+        return contents;
+    }
+};
+
 /// What became of the sheets of a document's trees since its active ones were
 /// built: what the next build makes again (GitHub #1123). Each tree's sheets are
 /// its own. Every one was made again for each sheet that came to any: one more
@@ -1097,12 +1129,13 @@ pub const StyleEngine = struct {
     /// a change of one reaches nothing. Where they may be most of all, all go, and
     /// are made again when they are next asked for.
     fn extendFeatures(self: *StyleEngine, rare: *Rare, active: *const Active, trees: []const TreeChange) void {
+        for (trees) |*tree| for (tree.new) |*s| if (s.use != .again) self.extendFeaturesWith(rare, active, s.contents);
+    }
+
+    fn extendFeaturesWith(self: *StyleEngine, rare: *Rare, active: *const Active, contents: *const Contents) void {
         const features = rare.invalidation.features orelse return;
-        for (trees) |*tree| for (tree.new) |*s| {
-            if (s.use == .again) continue;
-            if (features.extended > 64 + active.sheets.items.len + active.scopes.count()) return rare.invalidation.dropFeatures(self.allocator);
-            features.extend(s.contents) catch return rare.invalidation.dropFeatures(self.allocator);
-        };
+        if (features.extended > 64 + active.sheets.items.len + active.scopes.count()) return rare.invalidation.dropFeatures(self.allocator);
+        features.extend(contents) catch return rare.invalidation.dropFeatures(self.allocator);
     }
 
     pub fn init(allocator: Allocator) StyleEngine {
@@ -2070,11 +2103,14 @@ pub const StyleEngine = struct {
         // new, while both are there.
         const own = [1]TreeChange{.{ .root = null, .old = active.sheets.items, .new = if (changed.document_tree) sheets.items else active.sheets.items }};
         const own_moved = !sameSheets(own[0].old, own[0].new);
-        const scoped = if (own_moved or trees.items.len != 0) self.restyleChanged(document, active, own[0].new, trees.items) else stands: {
+        var edited: EditedRules = .{};
+        defer edited.deinit(allocator);
+        const scoped = if (own_moved or trees.items.len != 0) self.restyleChanged(document, active, own[0].new, trees.items, &edited) else stands: {
             self.stylesStand();
             break :stands true;
         };
-        var rules_go = own_moved;
+        // (A block that was written to is another at its address.)
+        var rules_go = own_moved or edited.list.items.len != 0;
         for ([_][]const TreeChange{ trees.items, own[0..@intFromBool(own_moved)] }) |changes| {
             for (changes) |*tree| {
                 // What found a rule by a name, or none, may find another now.
@@ -2083,6 +2119,7 @@ pub const StyleEngine = struct {
             }
             if (scoped) self.extendFeatures(rare, active, changes) else rare.invalidation.dropFeatures(allocator);
         }
+        for (edited.list.items) |*one| self.extendFeaturesWith(rare, active, one.contents);
         for (made.items) |*tree| {
             active.answersAfter(.of(active.scopes.getPtr(tree.key)), .of(if (tree.scope) |*scope| scope else null));
             // The old one is freed at the end, when all is in its place.
@@ -2180,6 +2217,8 @@ pub const StyleEngine = struct {
         if (!old.media.eql(new.media) or old.quirks != new.quirks) return false;
         var trees: std.ArrayList(TreeChange) = .empty;
         defer trees.deinit(self.allocator);
+        var edited: EditedRules = .{};
+        defer edited.deinit(self.allocator);
         for (old.scopes.keys(), old.scopes.values()) |key, *scope| {
             const now = new.scopes.getPtr(key);
             noteTreeChange(self.allocator, &trees, if (now) |other| other.ref.node else null, scope, now) catch return false;
@@ -2188,7 +2227,7 @@ pub const StyleEngine = struct {
             if (old.scopes.contains(key)) continue;
             noteTreeChange(self.allocator, &trees, key, null, scope) catch return false;
         }
-        return self.restyleChanged(document, old, new.sheets.items, trees.items);
+        return self.restyleChanged(document, old, new.sheets.items, trees.items, &edited);
     }
 
     /// Under one media environment `trees`, the shadow trees whose sheets are
@@ -2201,25 +2240,28 @@ pub const StyleEngine = struct {
     /// a document's by their features (core/css/style_engine.cc; read for
     /// the design). (No matched-properties entry or CSS animation outlives a freed
     /// rule block: `rulesEpoch`.)
+    /// So for the rules of a sheet that came, went or were written to one by one
+    /// (`SheetRecord.Edits`), which are compiled for it, as a sheet of their own,
+    /// into `edited`: their places among the others move no style but those that
+    /// they match.
     /// False - the generation moves, every cached style is keyed again - for
-    /// a sheet edited in
-    /// place, a change of the document's layer order, an added or removed
+    /// a sheet that is another in more than that, a change of the document's layer order, an added or removed
     /// sheet with a global rule (@property, @keyframes and the rest:
     /// `localRules`; @font-face in a shadow tree only when the document's face
     /// set changes, [ruling load119-27]) or with rules a subject cannot name, or a
     /// mark that cannot be made ([ruling load119-26]).
-    fn restyleChanged(self: *StyleEngine, document: *runtime.Instance, old: *const Active, sheets: []const ActiveSheet, trees: []const TreeChange) bool {
+    fn restyleChanged(self: *StyleEngine, document: *runtime.Instance, old: *const Active, sheets: []const ActiveSheet, trees: []const TreeChange, edited: *EditedRules) bool {
         const rare = self.ensureRare() catch return false;
         var changed: std.ArrayList(*const Contents) = .empty;
         defer changed.deinit(self.allocator);
         if (!sameSheets(old.sheets.items, sheets)) {
-            if (!self.sheetDiff(old.sheets.items, sheets, &changed, null)) return false;
+            if (!self.sheetDiff(old.sheets.items, sheets, &changed, null, edited)) return false;
         }
         var scope_changes: std.ArrayList(*const Contents) = .empty;
         defer scope_changes.deinit(self.allocator);
         var faces: FaceDelta = .{};
         defer faces.deinit(self.allocator);
-        for (trees) |*tree| if (!self.sheetDiff(tree.old, tree.new, &scope_changes, &faces)) return false;
+        for (trees) |*tree| if (!self.sheetDiff(tree.old, tree.new, &scope_changes, &faces, edited)) return false;
         // A face the document gains or loses: every style (Blink's
         // StyleEngine::FontsNeedUpdate marks every element for recalc when
         // its fonts change, core/css/style_engine.cc).
@@ -2256,7 +2298,7 @@ pub const StyleEngine = struct {
     /// (`document_tree`), whose layer order changed, or an added or removed
     /// sheet with a global rule. A removed sheet's contents are read only
     /// while its record still has them (a sheet edited since was rebuilt).
-    fn sheetDiff(self: *StyleEngine, old: []const ActiveSheet, new: []const ActiveSheet, changed: *std.ArrayList(*const Contents), faces: ?*FaceDelta) bool {
+    fn sheetDiff(self: *StyleEngine, old: []const ActiveSheet, new: []const ActiveSheet, changed: *std.ArrayList(*const Contents), faces: ?*FaceDelta, edited: *EditedRules) bool {
         const document_tree = faces == null;
         // In the document tree no sheet is listed twice (adoptedStyleSheets
         // may list one more than once): otherwise the cascade order of rules
@@ -2305,7 +2347,10 @@ pub const StyleEngine = struct {
                 changed.append(self.allocator, before.contents) catch return false;
                 continue;
             };
-            if (after.contents != before.contents or after.contents_version != before.contents_version) return false;
+            if (after.contents != before.contents or after.contents_version != before.contents_version) {
+                const contents = edited.of(self.allocator, after.record, before.contents_version) orelse return false;
+                changed.append(self.allocator, contents) catch return false;
+            }
             if (document_tree and (!std.mem.eql(u16, after.layer_order, before.layer_order) or after.import_layer != before.import_layer)) return false;
         }
         for (new) |*after| {

@@ -275,11 +275,12 @@ pub fn removeRule(object: *runtime.Instance, of: RulesOf, index: u32) !void {
     var plan = rules_mod.ResolutionPlan{ .allocator = old.allocator };
     defer plan.deinit();
     // (One that no rule is around had none to refer to, and has what it had.)
-    if (old.parent_rule != null) try plan.prepare(old, null, null);
+    const own = old.parent_rule == null;
+    if (!own) try plan.prepare(old, null, null);
     _ = list.orderedRemove(index);
     objects.ruleRemoved(old);
     plan.apply();
-    if (sheetOf(of)) |r| r.ruleWent();
+    if (sheetOf(of)) |r| r.ruleWent(if (own) old else null);
     old.unref();
 }
 
