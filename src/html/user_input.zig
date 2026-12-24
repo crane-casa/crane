@@ -2948,17 +2948,15 @@ fn defaultKeyDownAction(keyboard: *Keyboard, target: *Instance, key: Key, modifi
         }
     }
     // Home and End in an editing host: the caret moves (Shift: the
-    // selection extends) to the start or end of its line - Blink's key
-    // bindings MoveToBeginningOfLine / MoveToEndOfLine and their
-    // AndModifySelection forms, Selection.modify(..., "lineboundary").
-    // That answers a line that ends at a forced break, a block edge or the
-    // host's edge before any soft wrap could; where a soft wrap could come
-    // first, the line's end is a read on the renderer and the caret stays
-    // (execcommand/visible_position.zig logicalLineBoundary, TODO(renderer)).
-    if ((isKey(key, "Home") or isKey(key, "End")) and !modifiers.ctrl and !modifiers.alt and !modifiers.meta) {
-        const execcommand = @import("execcommand/root.zig");
-        if (execcommand.isEditableTarget(target)) {
-            moveSelectionByKey(target, isKey(key, "End"), modifiers.shift, "lineboundary");
+    // selection extends) to the start or end of its line, and with ArrowUp
+    // and ArrowDown to the line over it or under it (GitHub #1151) - Blink's
+    // key bindings MoveToBeginningOfLine / MoveToEndOfLine, MoveUp / MoveDown
+    // and their AndModifySelection forms, Selection.modify(...,
+    // "lineboundary") and "line" (page_lines.zig).
+    if (!modifiers.ctrl and !modifiers.alt and !modifiers.meta) {
+        const is_end = isKey(key, "Home") or isKey(key, "End");
+        if ((is_end or isKey(key, "ArrowUp") or isKey(key, "ArrowDown")) and @import("execcommand/root.zig").isEditableTarget(target)) {
+            moveSelectionByKey(target, isKey(key, "End") or isKey(key, "ArrowDown"), modifiers.shift, if (is_end) "lineboundary" else "line");
             return;
         }
     }

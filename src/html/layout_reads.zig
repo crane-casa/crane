@@ -322,15 +322,16 @@ pub fn setScrollPosition(element: *runtime.Instance, point: platform.Point) void
     }
 }
 
-/// Where in the text that `field` shows the place `at` is, and which line it is on
-/// (protocol 6.9 textPlace): of a text area and of a field of one line. Null where it
-/// has no box, and with no renderer.
-pub fn textPlace(field: *runtime.Instance, at: platform.TextAt) ?platform.TextPlace {
+/// Where in the text that `node` shows the place `at` is, and which line it is on
+/// (protocol 6.9 textPlace): of a text area and a field, of a Text node, of what is in
+/// an element, and from there on to another line. Null where it has no box, and with no
+/// renderer.
+pub fn textPlace(node: *runtime.Instance, at: platform.TextAt) ?platform.TextPlace {
     if (platform.capabilities.layout == .unsupported) {
         return null;
     } else {
-        const browser, const document = laidOut(field) orelse return null;
-        return platform.textPlace(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(field), at);
+        const browser, const document = laidOut(node) orelse return null;
+        return platform.textPlace(browser, dom.layout_source.nodeId(document), dom.layout_source.nodeId(node), at);
     }
 }
 

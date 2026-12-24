@@ -335,6 +335,8 @@ pub const field_press = @import("field_press.zig");
 pub const page_press = @import("page_press.zig");
 /// The places between the letters of a page.
 pub const page_text = @import("page_text.zig");
+/// The lines of a page, for a caret that goes over them.
+pub const page_lines = @import("page_lines.zig");
 /// The rectangles of a Range.
 pub const range_rects = @import("range_rects.zig");
 /// Where the caret of a field is, for its user and for the page.

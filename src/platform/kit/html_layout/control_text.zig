@@ -159,11 +159,11 @@ pub const Asked = struct {
         const style = styleOf(self.boxOf());
         const Found = struct { line: usize, offset: u32 };
         const found: Found = switch (at.kind) {
-            .offset, .upstream => found: {
+            .offset => found: {
                 const offset: u32 = @intCast(@min(at.offset, end));
                 const next = std.sort.partitionPoint(Line, lines, offset, beginsBy);
                 const own = if (next == 0) 0 else next - 1;
-                if (at.kind == .upstream and own > 0 and lines[own].first == offset and lines[own - 1].last == offset) break :found .{ .line = own - 1, .offset = offset };
+                if (at.upstream and own > 0 and lines[own].first == offset and lines[own - 1].last == offset) break :found .{ .line = own - 1, .offset = offset };
                 break :found .{ .line = own, .offset = offset };
             },
             // Above the first line the text begins, and below the last one it ends, as
@@ -176,7 +176,8 @@ pub const Asked = struct {
                 const own = std.sort.partitionPoint(Line, lines, y, isAbove);
                 break :found .{ .line = own, .offset = @intCast(lettersOf(&lines[own], &style, text).nearestTo(at.point.x - origin.x)) };
             },
-            _ => return null,
+            // Who asks of a control goes from line to line by the rectangle and the bytes of each.
+            else => return null,
         };
         const on = &lines[found.line];
         const font = Font.of(&style);

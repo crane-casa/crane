@@ -1788,22 +1788,37 @@ pub const Clip = extern struct {
 /// Which place in a text is asked for (`textPlace`; GitHub #1067).
 pub const TextAt = extern struct {
     kind: Kind,
-    /// `.offset`, `.upstream`: in bytes of what `LayoutSource.text` answers for the
-    /// node, at the edge of a character. Past the end it is the end.
+    /// But for `.point`: in bytes of what `LayoutSource.text` answers for the node, at the
+    /// edge of a character; past the end it is the end. Of a node that has no text, an
+    /// image or a line break: 0 before it, 1 behind it.
     offset: usize = 0,
-    /// `.point`: in viewport coordinates.
+    /// `offset` is where a line ends that the text wraps, and not where the next one
+    /// begins.
+    upstream: bool = false,
+    /// `.point`: in viewport coordinates. `.below` and `.above` ask for the place that is
+    /// nearest to its `x`.
     point: Point = .{},
+    /// `.below`, `.above`, `.line_start`, `.line_end`: in what this node holds; `.none`: in
+    /// the document.
+    within: LayoutNode = .none,
 
     pub const Kind = enum(u8) {
-        /// Before the character at `offset`: where the text wraps there, that is the start
-        /// of the next line.
+        /// Where `offset` is.
         offset = 0,
-        /// After the character that ends at `offset`: the end of the line that wraps there.
-        upstream = 1,
         /// The edge of a character that is nearest to `point`, on the line that it is
         /// level with; the start of the text above its first line, the end below its last.
         /// Of an element: in whatever is in its box.
-        point = 2,
+        point = 1,
+        /// On the line that is under the one that `offset` is on (GitHub #1151): in the same
+        /// block, in the next one, and in a table or beside other boxes in its own column.
+        /// Null where there is none.
+        below = 2,
+        /// On the line that is over it.
+        above = 3,
+        /// Where the line begins that `offset` is on.
+        line_start = 4,
+        /// Where it ends: where it wraps, behind the space there.
+        line_end = 5,
         _,
     };
 };
@@ -2555,8 +2570,10 @@ pub inline fn clipAround(browser: *BrowserPlatform, document: LayoutNode, node: 
 /// (GitHub #1067): the caret of a text area and of a field, a press in one, a key that
 /// goes a line on. Of a Text node the same, for the rectangles of a Range. Of an element
 /// with a `.point`: in the text that is nearest to it of all that is in the element's box,
-/// for a press on the page and caretPositionFromPoint() (GitHub #1143, #514). Null: no
-/// layout box, or nothing in it that a caret could be in or beside.
+/// for a press on the page and caretPositionFromPoint() (GitHub #1143, #514). And from any
+/// place on to the next line of the page, or to the ends of its own, for the arrows and for
+/// Selection.modify() (GitHub #1151). Null: no layout box, or nothing in it that a caret
+/// could be in or beside.
 pub inline fn textPlace(browser: *BrowserPlatform, document: LayoutNode, node: LayoutNode, at: TextAt) ?TextPlace {
     comptime gate(.layout, "textPlace");
     return impl.textPlace(browser, document, node, at);

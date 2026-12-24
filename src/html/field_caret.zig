@@ -115,7 +115,7 @@ const Shown = struct {
     fn at(self: *const Shown, offset: u32, upstream: bool) ?Place {
         const text = self.text.asSlice();
         const byte = infra.wtf8.positionOfCodeUnit(text, offset).byte;
-        return self.ask(.{ .kind = if (upstream) .upstream else .offset, .offset = if (self.is_password) codePoints(text[0..byte]) * dot.len else byte });
+        return self.ask(.{ .kind = .offset, .offset = if (self.is_password) codePoints(text[0..byte]) * dot.len else byte, .upstream = upstream });
     }
 
     fn near(self: *const Shown, x: f64, y: f64) ?Place {

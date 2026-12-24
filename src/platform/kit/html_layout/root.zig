@@ -635,7 +635,7 @@ pub const Layout = struct {
     }
 
     /// Protocol 6.9 textPlace: of a text area and a field, whose text is their own, of a Text
-    /// node, and of what is in an element's box.
+    /// node, of what is in an element's box, and from any place on to the next line.
     pub fn textPlace(self: *Layout, document: LayoutNode, node: LayoutNode, at: platform.TextAt) ?platform.TextPlace {
         const doc, const index = self.boxOf(document, node) orelse return null;
         const src = self.source orelse return null;
@@ -643,8 +643,17 @@ pub const Layout = struct {
         if (!control_text.isControl(doc.tree.get(index))) {
             defer _ = doc.scratch.reset(.{ .retain_with_limit = 64 * 1024 });
             const page: page_text.Asked = .{ .tree = &doc.tree, .frame = frame, .reader = .{ .source = src, .scratch = doc.scratch.allocator() } };
-            if (at.kind == .point) return page.nearest(index, at.point) catch null;
-            return if (doc.tree.get(index).node_kind == .text) page.placeIn(index, at) catch null else null;
+            switch (at.kind) {
+                .point => return page.nearest(index, at.point) catch null,
+                .offset => return if (doc.tree.get(index).node_kind == .text) page.placeIn(index, at) catch null else page.placeBesideAt(index, at.offset),
+                else => {},
+            }
+            const within = if (at.within.id == 0) doc.tree.root else doc.tree.of(at.within) orelse return null;
+            return switch (at.kind) {
+                .below, .above => page.beyond(index, at, within) catch null,
+                .line_start, .line_end => page.endOfLine(index, at, within) catch null,
+                else => null,
+            };
         }
         if (doc.positions.count() != 0) self.clampText(document, doc, index);
         const asked: control_text.Asked = .{ .doc = doc, .allocator = self.allocator, .src = src, .index = index };

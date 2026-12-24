@@ -156,7 +156,7 @@ test "a caret stands at the edge of a letter, at either side of where a line wra
     style.padding = @splat(LayoutLength.fixed(5));
     const id = try control(&f, "textarea", style, text);
     try f.start();
-    const Row = struct { usize, platform.TextAt.Kind, f64, f64, [2]usize, bool };
+    const Row = struct { usize, enum { offset, upstream }, f64, f64, [2]usize, bool };
     for ([_]Row{
         // Offset, x and y of its line, the line's first and last byte, whether that wraps.
         .{ 0, .offset, 5, 5, .{ 0, 8 }, true },
@@ -172,7 +172,7 @@ test "a caret stands at the edge of a letter, at either side of where a line wra
         .{ 99, .offset, 45, 65, .{ 20, 24 }, false },
     }) |row| {
         errdefer std.debug.print("{t} {d}\n", .{ row[1], row[0] });
-        const place = try ask(&f, id, .{ .kind = row[1], .offset = row[0] });
+        const place = try ask(&f, id, .{ .kind = .offset, .offset = row[0], .upstream = row[1] == .upstream });
         try testing.expectEqual(@min(row[0], text.len), place.offset);
         try testing.expectEqual([2]f64{ row[2], row[3] }, [2]f64{ place.caret.x, place.line.y });
         try testing.expectEqual(row[4], [2]usize{ place.first, place.last });

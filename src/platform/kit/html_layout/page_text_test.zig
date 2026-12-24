@@ -168,7 +168,7 @@ test "the spaces that hang where a line wraps are on it, and a broken word is on
     try testing.expectEqual(100, (try of(&f, text, 12)).caret.x);
     try testing.expectEqual(Found{ text, 13 }, try at(&f, box, 300, 10));
     try testing.expectEqual(Found{ text, 13 }, try at(&f, box, 0, 30));
-    const broken = f.layout.textPlace(TestTree.document, .{ .id = text }, .{ .kind = .upstream, .offset = 26 }).?;
+    const broken = f.layout.textPlace(TestTree.document, .{ .id = text }, .{ .kind = .offset, .offset = 26, .upstream = true }).?;
     try testing.expectEqual([3]f64{ 100, 45, 1 }, [3]f64{ broken.caret.x, broken.caret.y, @floatFromInt(@intFromBool(broken.upstream)) });
     try testing.expectEqual([2]f64{ 0, 65 }, [2]f64{ (try of(&f, text, 26)).caret.x, (try of(&f, text, 26)).caret.y });
     // The point says which end of the line it is.
@@ -471,7 +471,7 @@ fn round(random: std.Random) !void {
                 break;
             };
             // The line is full of its letters, to its right end.
-            const end = f.layout.textPlace(TestTree.document, .{ .id = text.id }, .{ .kind = .upstream, .offset = place.last }).?;
+            const end = f.layout.textPlace(TestTree.document, .{ .id = text.id }, .{ .kind = .offset, .offset = place.last, .upstream = true }).?;
             try testing.expectApproxEqAbs(place.line.x + place.line.width, end.caret.x, 0.02);
             if (is_space) continue;
             // A letter is on a line.
@@ -480,11 +480,112 @@ fn round(random: std.Random) !void {
             const found = f.layout.textPlace(TestTree.document, .{ .id = box }, .{ .kind = .point, .point = .{ .x = place.caret.x + 0.5, .y = place.caret.y + 1 } }) orelse return error.NoPlace;
             try testing.expectEqual(text.id, found.node.id);
             try testing.expectEqual(offset, found.offset);
+            // On the next line is what a point finds there, and from that line back what one finds here.
+            const column = place.caret.x + 0.5;
+            for ([_]platform.TextAt.Kind{ .below, .above }, [_]platform.TextAt.Kind{ .above, .below }) |way, back| {
+                errdefer std.debug.print("{t}\n", .{way});
+                const next = f.layout.textPlace(TestTree.document, .{ .id = text.id }, .{ .kind = way, .offset = offset, .point = .{ .x = column } }) orelse {
+                    // There is none: what a point beyond finds is on this one.
+                    const outside = try at(&f, box, column, if (way == .below) place.line.y + place.line.height + 20 else -1e6);
+                    try testing.expectApproxEqAbs(place.caret.y, (try of(&f, outside[0], outside[1])).caret.y, 10);
+                    continue;
+                };
+                try testing.expect(if (way == .below) next.caret.y > place.caret.y else next.caret.y < place.caret.y);
+                try testing.expectEqual(Found{ next.node.id, next.offset }, try at(&f, box, column, next.caret.y + next.caret.height / 2));
+                const again = f.layout.textPlace(TestTree.document, next.node, .{ .kind = back, .offset = next.offset, .upstream = next.upstream, .point = .{ .x = column } }).?;
+                try testing.expectEqual(Found{ text.id, offset }, Found{ again.node.id, again.offset });
+            }
+            // Its line begins and ends on it.
+            const first = f.layout.textPlace(TestTree.document, .{ .id = text.id }, .{ .kind = .line_start, .offset = offset }).?;
+            const last = f.layout.textPlace(TestTree.document, .{ .id = text.id }, .{ .kind = .line_end, .offset = offset }).?;
+            for ([_]platform.TextPlace{ first, last }) |edge| try testing.expectApproxEqAbs(place.caret.y, edge.caret.y, 10);
+            try testing.expect(first.caret.x <= place.caret.x + 0.01 and last.caret.x >= place.caret.x);
+            const far = try at(&f, box, -1e6, place.caret.y + place.caret.height / 2);
+            try testing.expectEqual(Found{ first.node.id, first.offset }, far);
         }
     }
 }
 
-test "fuzz: each letter of a text is on one of its lines, whose width its letters make up, and a point at a letter finds it" {
+fn beyond(f: *Fixture, from: Found, way: platform.TextAt.Kind, x: f64, within: u64) ?Found {
+    const place = f.layout.textPlace(TestTree.document, .{ .id = from[0] }, .{ .kind = way, .offset = from[1], .point = .{ .x = x }, .within = .{ .id = within } }) orelse return null;
+    return .{ place.node.id, place.offset };
+}
+
+test "the next line is the one under a place, in its own column, over what is out of the flow and what shows nothing" {
+    var f = try open();
+    defer f.deinit();
+    const outer = try f.tree.element(3, "div", blockOf(300));
+    const above = try f.tree.text(try f.tree.element(outer, "p", blockOf(300)), "over both of them");
+    // Two boxes beside each other, as the cells of a table and the items of a flex container are (GitHub #512):
+    // the second one is moved up from under the first.
+    const row = try f.tree.element(outer, "div", blockOf(300));
+    const left = try f.tree.text(try f.tree.element(row, "div", blockOf(100)), "left one left two");
+    var beside = blockOf(100);
+    beside.position = .relative;
+    beside.inset[0] = LayoutLength.fixed(-40);
+    beside.inset[3] = LayoutLength.fixed(100);
+    const right = try f.tree.text(try f.tree.element(row, "div", beside), "right one right two right 3");
+    var float = blockOf(50);
+    float.float = .right;
+    _ = try f.tree.text(try f.tree.element(outer, "div", float), "fl");
+    var positioned = blockOf(50);
+    positioned.position = .absolute;
+    const out = try f.tree.text(try f.tree.element(outer, "div", positioned), "out");
+    _ = try f.tree.element(outer, "p", blockOf(300));
+    var padded_style = blockOf(100);
+    padded_style.padding = @splat(LayoutLength.fixed(30));
+    const padded = try f.tree.element(outer, "div", padded_style);
+    const inside = try f.tree.text(padded, "in a box of its");
+    const last = try f.tree.element(outer, "p", blockOf(120));
+    const before = try f.tree.text(last, "text ");
+    const host = try f.tree.element(last, "span", spanOf(blockOf(120)));
+    const held = try f.tree.text(host, "that one may edit");
+    const behind = try f.tree.text(last, " and more of it");
+    try f.start();
+    const Row = struct { Found, f64, ?Found, ?Found };
+    for ([_]Row{
+        // From where, in which column, the place under it and the one over it.
+        .{ .{ above, 4 }, 40, .{ left, 4 }, null },
+        .{ .{ above, 14 }, 140, .{ right, 4 }, null },
+        .{ .{ left, 4 }, 40, .{ left, 13 }, .{ above, 4 } },
+        .{ .{ left, 13 }, 40, .{ inside, 1 }, .{ left, 4 } },
+        .{ .{ right, 4 }, 140, .{ right, 14 }, .{ above, 14 } },
+        .{ .{ right, 14 }, 140, .{ right, 24 }, .{ right, 4 } },
+        .{ .{ right, 24 }, 140, .{ inside, 8 }, .{ right, 14 } },
+        .{ .{ inside, 1 }, 40, .{ inside, 10 }, .{ left, 13 } },
+        .{ .{ inside, 10 }, 40, .{ before, 4 }, .{ inside, 1 } },
+        .{ .{ before, 4 }, 40, .{ held, 9 }, .{ inside, 10 } },
+        .{ .{ held, 9 }, 40, .{ behind, 5 }, .{ before, 4 } },
+    }) |r| {
+        errdefer std.debug.print("{d} of {d}\n", .{ r[0][1], r[0][0] });
+        for ([_]u64{ 0, outer }) |within| {
+            try testing.expectEqual(r[2], beyond(&f, r[0], .below, r[1], within));
+            try testing.expectEqual(r[3], beyond(&f, r[0], .above, r[1], within));
+        }
+    }
+    // No farther than what is asked in, a part of the lines too.
+    try testing.expectEqual(null, beyond(&f, .{ inside, 10 }, .below, 40, padded));
+    try testing.expectEqual(null, beyond(&f, .{ inside, 1 }, .above, 40, padded));
+    try testing.expectEqual(Found{ held, 9 }, beyond(&f, .{ held, 2 }, .below, 40, host).?);
+    try testing.expectEqual(Found{ held, 0 }, beyond(&f, .{ held, 9 }, .above, 40, host).?);
+    try testing.expectEqual(null, beyond(&f, .{ held, 9 }, .below, 40, host));
+    try testing.expectEqual(null, beyond(&f, .{ held, 2 }, .above, 40, host));
+    // The ends of a line, and of the part of one. Where it wraps the end is behind the space.
+    try testing.expectEqual(Found{ before, 0 }, beyond(&f, .{ held, 2 }, .line_start, 0, outer).?);
+    try testing.expectEqual(Found{ held, 0 }, beyond(&f, .{ held, 2 }, .line_start, 0, host).?);
+    try testing.expectEqual(Found{ held, 5 }, beyond(&f, .{ held, 2 }, .line_end, 0, host).?);
+    try testing.expectEqual(Found{ held, 5 }, beyond(&f, .{ held, 9 }, .line_start, 0, outer).?);
+    try testing.expectEqual(Found{ held, 17 }, beyond(&f, .{ held, 9 }, .line_end, 0, outer).?);
+    const wrapped = f.layout.textPlace(TestTree.document, .{ .id = held }, .{ .kind = .line_end, .offset = 2 }).?;
+    try testing.expect(wrapped.upstream);
+    // From there the line that it ends is the one that it is on.
+    const under = f.layout.textPlace(TestTree.document, .{ .id = held }, .{ .kind = .below, .offset = 5, .upstream = true, .point = .{ .x = 40 } }).?;
+    try testing.expectEqual(Found{ held, 9 }, Found{ under.node.id, under.offset });
+    // What is out of the flow goes on to what is under it there.
+    try testing.expect(beyond(&f, .{ out, 1 }, .below, 10, outer) != null or beyond(&f, .{ out, 1 }, .above, 10, outer) != null);
+}
+
+test "fuzz: each letter of a text is on one of its lines, whose width its letters make up, a point at a letter finds it, and so do the lines beside its own" {
     var prng = std.Random.DefaultPrng.init(testing.random_seed);
     for (0..300) |i| {
         errdefer std.debug.print("round {d}\n", .{i});

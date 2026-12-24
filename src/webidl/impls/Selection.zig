@@ -111,7 +111,10 @@ pub const InternalState = struct {
     /// still the same - Blink's selection keeps a Position, not only its
     /// DOM boundary point (SelectionInDOMTree). Compared, never followed:
     /// the snapshot's nodes are only told apart from the live ones.
-    modify_focus: ?struct { selection: Snapshot, form: @import("html").execcommand.visible_position.FocusForm } = null,
+    modify_focus: ?ModifiedFocus = null,
+    /// ... and what the last move by lines began from, for a user's: it is made, taken back for `selectstart`,
+    /// and made again (user_input.zig `moveSelectionByKey`).
+    modify_start: ?ModifiedFocus = null,
 
     /// The inline formatting contexts modify() has laid out, kept for its
     /// next call while nothing they read has changed
@@ -590,10 +593,11 @@ pub fn call_selectAllChildren(instance: *runtime.Instance, node: *runtime.Instan
 /// "character" and "word" move over visible positions (Blink's
 /// SelectionModifier, src/html/execcommand/visible_position.zig),
 /// "documentboundary" to the first or last of them in the editing host the
-/// focus is in, or in the document outside one, and "lineboundary" to a line's
-/// end where no soft wrap can come first (a forced break, a block or host
-/// edge); the line and sentence granularities - and lineboundary elsewhere -
-/// are renderer reads (TODO(renderer)) and move nothing.
+/// focus is in, or in the document outside one. "line" and "lineboundary" are
+/// the layout's lines (src/html/page_lines.zig, GitHub #1151); with none
+/// "lineboundary" is a line's end where no soft wrap can come first (a forced
+/// break, a block or host edge), and "line" nothing. The sentence and paragraph
+/// granularities, which Firefox does not have, move nothing.
 pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMString), direction: webidl.Opt(runtime.DOMString), granularity: webidl.Opt(runtime.DOMString)) anyerror!void {
     // Selection API modify steps 1-3: only ASCII case-insensitive matches
     // are accepted; omitted arguments have no valid keyword default.
@@ -621,6 +625,8 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
     // forced break, a block edge or its host's edge before any soft wrap
     // could (visible_position.zig logicalLineBoundary); elsewhere it stays.
     const is_lineboundary = std.ascii.eqlIgnoreCase(granularity_slice, "lineboundary");
+    const is_line = std.ascii.eqlIgnoreCase(granularity_slice, "line");
+    if ((is_line or is_lineboundary) and try modifyByLine(instance, is_extend, if (is_line) (if (is_forward) .down else .up) else (if (is_forward) .line_end else .line_start))) return;
     const is_documentboundary = std.ascii.eqlIgnoreCase(granularity_slice, "documentboundary");
     if (is_character or is_word or is_lineboundary or is_documentboundary) {
         // Blink's SelectionModifier (selection_modifier.cc) over visible
@@ -654,9 +660,33 @@ pub fn call_modify(instance: *runtime.Instance, alter: webidl.Opt(runtime.DOMStr
         internal.modify_focus = .{ .selection = snapshot(internal), .form = modified.form };
         return;
     }
-    // Layout-dependent granularities (sentence, line, paragraph,
-    // lineboundary, ...): TODO(renderer): line and sentence boundaries are
-    // reads on the renderer; with none the selection does not move.
+    // "line" with no layout, and "sentence", "sentenceboundary", "paragraph" and
+    // "paragraphboundary" (Chrome and Safari have those; Firefox 162 has not):
+    // the selection does not move.
+}
+
+/// The selection goes to the next line, or to an end of its own, as the page is laid
+/// out: from its focus, what is selected too, as in Chrome 160 and Firefox 162 on Linux
+/// (wpt-results/lanes/str652/richtext-evidence/arrows4.txt). False: no layout shows a
+/// line there.
+fn modifyByLine(instance: *runtime.Instance, is_extend: bool, way: @import("html").page_lines.Way) !bool {
+    const internal = getInternal(instance) orelse return false;
+    var from: @import("html").page_lines.Caret = .{ .position = .{ .node = (try get_focusNode(instance)) orelse return false, .offset = try get_focusOffset(instance) } };
+    for ([_]?ModifiedFocus{ internal.modify_focus, internal.modify_start }) |maybe| {
+        const kept = maybe orelse continue;
+        if (!std.meta.eql(kept.selection, snapshot(internal))) continue;
+        from.upstream = kept.upstream;
+        from.column = kept.column;
+        break;
+    }
+    const to = @import("html").page_lines.moved(from, way) orelse return false;
+    internal.modify_start = .{ .selection = snapshot(internal), .upstream = from.upstream, .column = from.column };
+    if (is_extend)
+        try call_extend(instance, to.position.node, .passed(to.position.offset))
+    else
+        try call_collapse(instance, to.position.node, .passed(to.position.offset));
+    internal.modify_focus = .{ .selection = snapshot(internal), .upstream = to.upstream, .column = to.column };
+    return true;
 }
 
 /// Result of a position calculation
@@ -999,6 +1029,16 @@ fn parentNode(node: *runtime.Instance) ?*runtime.Instance {
 const Snapshot = struct {
     points: ?dom.range_boundaries.Boundaries,
     direction: Direction,
+};
+
+/// What the boundary point of a selection's focus does not say of it.
+const ModifiedFocus = struct {
+    selection: Snapshot,
+    form: @import("html").execcommand.visible_position.FocusForm = .point,
+    /// After a move by lines: whether it is at the end of a line that wraps there, and the column that the
+    /// caret keeps as it goes on (html/page_lines.zig `Caret`).
+    upstream: bool = false,
+    column: ?f64 = null,
 };
 
 fn snapshot(internal: *const InternalState) Snapshot {

@@ -54,10 +54,18 @@ pub const Asked = struct {
     pub fn placeIn(self: Asked, index: Index, at: platform.TextAt) Allocator.Error!?TextPlace {
         const lines = try self.linesOf(index);
         if (lines.len == 0) return null;
-        var own = std.sort.partitionPoint(Line, lines, at.offset, beginsBy) -| 1;
-        // Where a word is broken, the end of a line is the start of the next one too.
-        if (at.kind == .upstream and own > 0 and lines[own].first == at.offset and lines[own - 1].last == at.offset) own -= 1;
+        const own = self.lineOf(index, lines, at);
         return self.placeOn(index, lines, own, std.math.clamp(at.offset, lines[own].first, lines[own].last));
+    }
+
+    /// Which of `lines`, those of the text of box `index`, `at` is on.
+    fn lineOf(self: Asked, index: Index, lines: []const Line, at: platform.TextAt) usize {
+        const own = std.sort.partitionPoint(Line, lines, at.offset, beginsBy) -| 1;
+        // Where a line wraps, its end is the start of the next one too, or behind the space there.
+        if (!at.upstream or own == 0 or lines[own].first != at.offset) return own;
+        const between = box_tree.textOf(self.tree, self.reader, index)[lines[own - 1].last..at.offset];
+        for (between) |byte| if (isLineBreak(byte) and keepsLineBreaks(self.tree.get(index).style)) return own;
+        return own - 1;
     }
 
     /// Where the letters from `first` to `last` of the text of box `index` are: a rectangle for each
@@ -180,6 +188,12 @@ pub const Asked = struct {
             if (on_line.ptr == all.items.ptr and point.y < first_line) return self.edgeOf(&on_line[0], .start);
             if (&on_line[on_line.len - 1] == &all.items[all.items.len - 1] and point.y >= top) return self.edgeOf(lastOn(on_line), .end);
         }
+        return self.nearestOn(on_line, point, null);
+    }
+
+    /// The place that is nearest to `point.x` on the line that `on_line` are on. In something there that
+    /// has lines of its own it is on its first line, or its last, or on the one that `point` is level with.
+    fn nearestOn(self: Asked, on_line: []const Leaf, point: Point, met: ?Side) Allocator.Error!?TextPlace {
         var leaf = &on_line[0];
         for (on_line[1..]) |*other| {
             if (distance(point.x, other.left, other.right) < distance(point.x, leaf.left, leaf.right)) leaf = other;
@@ -190,7 +204,8 @@ pub const Asked = struct {
             return self.placeOn(leaf.box, leaf.lines, leaf.own, lettersOf(&leaf.lines[leaf.own], box.style, text).nearestTo(point.x));
         }
         if (box.kind == .line_break) return self.edgeOf(leaf, .start);
-        return (if (box.isChildless()) null else try self.nearest(leaf.box, point)) orelse self.beside(leaf.box, point.x);
+        const found = if (box.isChildless()) null else if (met) |side| try self.onEdgeLine(leaf.box, point.x, side) else try self.nearest(leaf.box, point);
+        return found orelse self.beside(leaf.box, point.x);
     }
 
     /// How many of `leaves` are on the line of the first one. What is on a line stands to the
@@ -203,6 +218,211 @@ pub const Asked = struct {
             if (leaf.on_baseline and before.on_baseline and leaf.bottom > leaf.top + slack and leaf.top > before.bottom - slack) return i;
         }
         return leaves.len;
+    }
+
+    /// What is on one line of a block, and all that is on its lines.
+    const OnLine = struct {
+        block: Index,
+        all: []const Leaf,
+        from: usize,
+        to: usize,
+
+        fn leaves(self: *const OnLine) []const Leaf {
+            return self.all[self.from..self.to];
+        }
+
+        /// What is on the line behind it, or before it. Null: there is none.
+        fn beside(self: *const OnLine, side: Side) ?[]const Leaf {
+            if (side == .start) return if (self.to == self.all.len) null else self.all[self.to..][0..lineLength(self.all[self.to..])];
+            var found: ?[]const Leaf = null;
+            var at: usize = 0;
+            while (at < self.from) : (at += found.?.len) found = self.all[at..][0..lineLength(self.all[at..])];
+            return found;
+        }
+    };
+
+    /// The line that box `index` is on, a text with its line `own`. Null: it is on none, for it shows
+    /// nothing, is out of the flow, or is a block among others.
+    fn onLine(self: Asked, index: Index, own: usize) Allocator.Error!?OnLine {
+        const block = self.blockAround(index);
+        if (block == box_tree.none or !self.hasLines(block)) return null;
+        var all: std.ArrayList(Leaf) = .empty;
+        try self.collect(block, true, &all);
+        var from: usize = 0;
+        while (from < all.items.len) {
+            const to = from + lineLength(all.items[from..]);
+            for (all.items[from..to]) |leaf| if (leaf.box == index and leaf.own == own) return .{ .block = block, .all = all.items, .from = from, .to = to };
+            from = to;
+        }
+        return null;
+    }
+
+    /// The box whose lines, or whose level, box `index` is in.
+    fn blockAround(self: Asked, index: Index) Index {
+        var block = self.tree.get(index).parent;
+        while (block != box_tree.none and self.tree.get(block).kind == .inline_box) block = self.tree.get(block).parent;
+        return block;
+    }
+
+    /// Those of `leaves`, which are on one line, that are in box `within`.
+    fn partIn(self: Asked, within: Index, leaves: []const Leaf) []const Leaf {
+        var part = leaves;
+        while (part.len > 0 and !self.isIn(part[0].box, within)) part = part[1..];
+        while (part.len > 0 and !self.isIn(part[part.len - 1].box, within)) part = part[0 .. part.len - 1];
+        return part;
+    }
+
+    fn isIn(self: Asked, index: Index, within: Index) bool {
+        var at = index;
+        while (at != box_tree.none) : (at = self.tree.get(at).parent) if (at == within) return true;
+        return false;
+    }
+
+    /// The line of box `index`, a text or what stands beside one, that `at` is on.
+    fn ownLine(self: Asked, index: Index, at: platform.TextAt) Allocator.Error!usize {
+        if (self.tree.get(index).kind != .text) return 0;
+        const lines = try self.linesOf(index);
+        return if (lines.len == 0) 0 else self.lineOf(index, lines, at);
+    }
+
+    /// The place that is nearest to `at.point.x` on the next line under the one that `at` of box `index`
+    /// is on, or on the next one over it, in what box `within` holds. Null: there is none.
+    ///
+    /// That is the next line of the same block, else the first one of what is under the block: in the
+    /// order of the page, but for boxes that stand beside each other, of which the one is taken that the
+    /// column goes through (as in Firefox: Gecko's nsIFrame::PeekOffset by lines. Blink's
+    /// NextLinePosition and WebKit's nextLinePosition go to the next block of the document, from the last
+    /// line of a cell to the first one of the cell beside it). What is out of the flow has no part in it,
+    /// unless the caret comes from there.
+    pub fn beyond(self: Asked, index: Index, at: platform.TextAt, within: Index) Allocator.Error!?TextPlace {
+        // Which line of a box is met first.
+        const met: Side = if (at.kind == .below) .start else .end;
+        var box = index;
+        var own = try self.ownLine(index, at);
+        while (box != within) {
+            const block = self.blockAround(box);
+            if (block == box_tree.none) return null;
+            // `within` is a part of the block's lines, and there is nothing of it beyond them.
+            const is_part = block != within and self.isIn(within, block);
+            if (try self.onLine(box, own)) |line| {
+                if (line.beside(met)) |leaves| {
+                    const part = if (is_part) self.partIn(within, leaves) else leaves;
+                    return if (part.len == 0) null else self.nearestOn(part, at.point, met);
+                }
+            } else if (!is_part and self.tree.get(box).isBlockLevel()) {
+                if (try self.beyondRect(block, self.rectOf(box), at.point.x, met)) |place| return place;
+            }
+            if (is_part) return null;
+            box = block;
+            own = 0;
+        }
+        return null;
+    }
+
+    /// Where the line begins that `at` of box `index` is on, or where it ends, in what box `within` holds.
+    pub fn endOfLine(self: Asked, index: Index, at: platform.TextAt, within: Index) Allocator.Error!?TextPlace {
+        const line = try self.onLine(index, try self.ownLine(index, at)) orelse return null;
+        const part = self.partIn(within, line.leaves());
+        if (part.len == 0) return null;
+        if (at.kind == .line_start) return self.edgeOf(&part[0], .start);
+        const last = lastOn(part);
+        var place = try self.edgeOf(last, .end) orelse return null;
+        // Where the line wraps, the end is behind the spaces there: what is typed comes after them.
+        const wraps = line.to < line.all.len and !line.all[line.to - 1].ends_line and &part[part.len - 1] == &line.all[line.to - 1];
+        if (last.lines.len == 0 or !wraps) return place;
+        const text = box_tree.textOf(self.tree, self.reader, last.box);
+        while (place.offset < text.len and isSpace(text[place.offset]) and !(isLineBreak(text[place.offset]) and keepsLineBreaks(self.tree.get(last.box).style))) place.offset += 1;
+        place.upstream = last.own + 1 < last.lines.len and last.lines[last.own + 1].first == place.offset;
+        return place;
+    }
+
+    /// The place nearest to `x` on the first line under `rect`, or on the last one over it, of what box
+    /// `index` holds.
+    fn beyondRect(self: Asked, index: Index, rect: Rect, x: f64, met: Side) Allocator.Error!?TextPlace {
+        if (!self.hasLines(index)) return self.onEdgeLine(self.childAtEdge(index, rect, x, met) orelse return null, x, met);
+        // Beside something that floats there are lines.
+        var all: std.ArrayList(Leaf) = .empty;
+        try self.collect(index, true, &all);
+        var rest: []const Leaf = all.items;
+        var found: ?[]const Leaf = null;
+        while (rest.len > 0) {
+            const next = rest[0..lineLength(rest)];
+            rest = rest[next.len..];
+            if (met == .start and next[0].top >= rect.y + rect.height - slack) {
+                found = next;
+                break;
+            }
+            if (met == .end and next[0].bottom <= rect.y + slack) found = next;
+        }
+        return self.nearestOn(found orelse return null, .{ .x = x }, met);
+    }
+
+    /// The place nearest to `x` on the first line of what box `index` shows, or on the last.
+    fn onEdgeLine(self: Asked, index: Index, x: f64, met: Side) Allocator.Error!?TextPlace {
+        if (self.tree.get(index).isChildless()) return self.beside(index, x);
+        if (!self.hasLines(index)) return self.onEdgeLine(self.childAtEdge(index, null, x, met) orelse return null, x, met);
+        var all: std.ArrayList(Leaf) = .empty;
+        try self.collect(index, true, &all);
+        if (all.items.len == 0) return null;
+        var line: OnLine = .{ .block = index, .all = all.items, .from = all.items.len, .to = 0 };
+        return self.nearestOn(line.beside(met).?, .{ .x = x }, met);
+    }
+
+    /// Of the boxes in box `index` that show something the first one from above, or from below, beyond
+    /// `rect`; and of those that stand beside it the one that is nearest to `x`.
+    fn childAtEdge(self: Asked, index: Index, rect: ?Rect, x: f64, met: Side) ?Index {
+        var edge: ?Rect = null;
+        var first = self.tree.children(index);
+        while (first.next()) |child| {
+            const own = self.levelRect(child, rect, met) orelse continue;
+            if (edge) |so_far| if (if (met == .start) own.y >= so_far.y else own.y + own.height <= so_far.y + so_far.height) continue;
+            if (self.hasPlace(child)) edge = own;
+        }
+        const row = edge orelse return null;
+        var found: ?Index = null;
+        var far = std.math.inf(f64);
+        var it = self.tree.children(index);
+        while (it.next()) |child| {
+            const own = self.levelRect(child, rect, met) orelse continue;
+            const is_beside = own.y == row.y or (own.y < row.y + row.height and row.y < own.y + own.height);
+            const by = distance(x, own.x, own.x + own.width);
+            if (!is_beside or by >= far or !self.hasPlace(child)) continue;
+            found = child;
+            far = by;
+        }
+        return found;
+    }
+
+    /// The rectangle of box `index`, when it is in the flow, and beyond `rect`.
+    fn levelRect(self: Asked, index: Index, rect: ?Rect, met: Side) ?Rect {
+        if (self.tree.get(index).out_of_flow != .no) return null;
+        const own = self.rectOf(index);
+        const from = rect orelse return own;
+        const is_beyond = if (met == .start) own.y >= from.y + from.height - slack else own.y + own.height <= from.y + slack;
+        return if (is_beyond) own else null;
+    }
+
+    /// Whether what is in box `index` stands on lines, and is no boxes under or beside each other.
+    fn hasLines(self: Asked, index: Index) bool {
+        var it = self.tree.children(index);
+        while (it.next()) |child| if (self.tree.get(child).out_of_flow == .no) return self.tree.get(child).isInlineLevel();
+        return false;
+    }
+
+    /// Before box `index`, which holds no text, or behind it.
+    pub fn placeBesideAt(self: Asked, index: Index, offset: usize) ?TextPlace {
+        const box = self.tree.get(index);
+        if (!isShown(box)) return null;
+        if (box.kind == .line_break) {
+            if (box.fragment_count == 0) return null;
+            const origin = self.originOf(index);
+            const rect = self.tree.fragmentsOf(box)[0];
+            return self.placeBeside(index, .start, .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .height = rect.height });
+        }
+        if (!box.isChildless()) return null;
+        const rect = self.rectOf(index);
+        const side: Side = if (offset == 0) .start else .end;
+        return self.placeBeside(index, side, .{ .x = if (side == .start) rect.x else rect.x + rect.width, .y = rect.y, .height = rect.height });
     }
 
     /// The last of `on_line` that a caret is behind. A line break that has something before
@@ -268,8 +488,8 @@ pub const Asked = struct {
         const box = self.tree.get(leaf.box);
         if (box.kind == .line_break) return self.placeBeside(leaf.box, .start, .{ .x = leaf.left, .y = leaf.top, .height = leaf.bottom - leaf.top });
         // At the same end of what it holds.
-        const beyond: Point = if (side == .start) .{ .x = leaf.left, .y = leaf.top - 1 } else .{ .x = leaf.right, .y = leaf.bottom + 1 };
-        return (if (box.isChildless()) null else try self.nearest(leaf.box, beyond)) orelse self.beside(leaf.box, beyond.x);
+        const outside: Point = if (side == .start) .{ .x = leaf.left, .y = leaf.top - 1 } else .{ .x = leaf.right, .y = leaf.bottom + 1 };
+        return (if (box.isChildless()) null else try self.nearest(leaf.box, outside)) orelse self.beside(leaf.box, outside.x);
     }
 
     /// Before box `index`, which holds no text, or behind it: the nearer one to `x`. A client's click is at
