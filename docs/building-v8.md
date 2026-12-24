@@ -87,7 +87,7 @@ What it gives, in instructions over V8 without any of it: the performance suite'
 | ... and V8's symbols hidden, as Chrome's are | 0.986 | 0.965 |
 | ... and link-time optimization: what ships | **0.978** | **0.949** |
 
-On x86-64 Linux what ships stands at 0.978 and 0.959. Code that a page runs for the first time gains most, 0.82 on both.
+On x86-64 Linux what ships stands at 0.976 and 0.959, no row of 240 above 1.003. Code that a page runs for the first time gains most, 0.83 on both. What Crane holds in memory is the same.
 
 
 ### Building Crane Against Static V8
