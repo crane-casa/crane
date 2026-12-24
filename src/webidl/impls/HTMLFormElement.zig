@@ -502,8 +502,7 @@ pub fn call_getter(instance: *runtime.Instance, index: u32) anyerror!*runtime.In
 pub fn call_getter__1(instance: *runtime.Instance, name: runtime.DOMString) anyerror!typedefs.RadioNodeListOrElement {
     const key = name.asSlice();
     if (key.len == 0) return error.NotFoundError;
-    if (namesNothing(instance)) return error.NotFoundError;
-    const internal = try ownState(instance);
+    const internal = (try stateWithNames(instance)) orelse return error.NotFoundError;
     const named = try namedElements(instance, internal);
     if (named.map.get(key)) |candidates| {
         if (candidates.control) |first| {
@@ -761,17 +760,18 @@ pub fn isSupportedPropertyName(instance: *runtime.Instance, name: runtime.DOMStr
     const key = name.asSlice();
     // Step 6: no empty name.
     if (key.len == 0) return false;
-    if (namesNothing(instance)) return false;
-    const internal = try ownState(instance);
+    const internal = (try stateWithNames(instance)) orelse return false;
     const named = try namedElements(instance, internal);
     if (named.map.contains(key)) return true;
     return internal.past_names.get(key) != null;
 }
 
-/// Whether the form can name nothing, found without a walk: it holds nothing, and has no state, where the names of the past are. A page
-/// asks a form that it has just made for its members, and each read of one asks for a control of that name first.
-fn namesNothing(form: *runtime.Instance) bool {
-    return holdsNothing(dom.node_base.ofState(form.state)) and madeState(form) == null;
+/// The state that `form` keeps its names in, made now where it has none; or null for one that has no state, where the names of the past are,
+/// and holds nothing: it names nothing. A page asks a form that it has just made for its members, and each read of one asks for a control of
+/// that name first.
+inline fn stateWithNames(form: *runtime.Instance) !?*InternalState {
+    if (form.getState(State).own._internal) |internal| return internal;
+    return if (holdsNothing(dom.node_base.ofState(form.state))) null else try ownState(form);
 }
 
 /// Whether the form has no control and no image for certain: no child, none that the parser gave it from beside it, and no document whose
