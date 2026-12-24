@@ -39,6 +39,8 @@ const frame_timing = @import("frame_timing.zig");
 const same_object = @import("same_object.zig");
 const agent_hosts = @import("agent_hosts.zig");
 const performance_timeline = @import("performance_timeline.zig");
+const long_tasks = @import("long_tasks.zig");
+const update_the_rendering = @import("update_the_rendering.zig");
 
 const Instance = runtime.Instance;
 const FrameTimingInfo = frame_timing.FrameTimingInfo;
@@ -68,6 +70,8 @@ pub const AgentScripts = struct {
     /// The realm whose entry point made each root's pending script.
     realms: [max_roots]runtime.Context = undefined,
     len: u8 = 0,
+    /// The task that the agent's event loop is at, as Long Tasks asks for it.
+    task: long_tasks.Current = .{},
 
     pub const max_roots = 8;
 
@@ -165,6 +169,7 @@ pub fn createScriptEntryPoint(settings: runtime.Context, invoker_type: InvokerTy
     const scripts = agentScriptsOf(settings) orelse return null;
     if (scripts.hasRealm(settings)) return null;
     const window = windowOf(settings) orelse return null;
+    scripts.task.note(window);
     // 2. Let document be settings's document.
     const document = (interfaces.Window.get_document(window) catch null) orelse return null;
     // 3. Let didStartRecording be the result of start recording task time if
@@ -251,6 +256,8 @@ pub fn startRecordingTaskTimeIfNeeded(settings: runtime.Context) ?PseudoTask {
 /// document.
 pub const InputTask = struct {
     document: same_object.Link,
+    /// Long Tasks' part: null inside another task.
+    timed: ?*long_tasks.Current,
 };
 
 /// HTML 8.1.7.3 step 2.4 for an input event: "record task start time" given
@@ -273,7 +280,7 @@ pub fn beginInputTask(document: *Instance) ?InputTask {
         if (found.info().task_open) return null;
     }
     if (frame_timing.recordTaskStartTimeFound(document, frame_timing.nowNs(document)) == null) return null;
-    return .{ .document = same_object.Link.to(document) };
+    return .{ .document = same_object.Link.to(document), .timed = long_tasks.inputBegins(document) };
 }
 
 /// HTML 8.1.7.3 step 4.4 for the input task `beginInputTask` began: "record
@@ -281,8 +288,11 @@ pub fn beginInputTask(document: *Instance) ?InputTask {
 /// Nothing for null, or a document the event destroyed.
 pub fn endInputTask(task: ?InputTask) void {
     const t = task orelse return;
+    defer long_tasks.over(t.timed);
     if (!t.document.isLive()) return;
-    frame_timing.recordPseudoTaskEndTime(t.document.instance, frame_timing.nowNs(t.document.instance));
+    const document = t.document.instance;
+    const now = frame_timing.nowNs(document);
+    if (t.timed == null) frame_timing.recordPseudoTaskEndTime(document, now) else frame_timing.recordTaskEndTime(document, now, update_the_rendering.renderingExpected(document));
     // The input task's span is closed: no open task stays behind it to
     // count a later one's time twice.
     if (std.debug.runtime_safety) {
@@ -592,7 +602,10 @@ fn finishThePendingScript(found: frame_timing.Relevant, now: i64) void {
     }
     // 10. If frameTimingInfo is script initiated, record task end time given
     //     endTime and root.
-    if (info.script_initiated) frame_timing.recordPseudoTaskEndTime(found.root, now);
+    if (info.script_initiated) return frame_timing.recordPseudoTaskEndTime(found.root, now);
+    // The task of a timer, or whatever else ran it while a frame is open and records no time of its own: the script is all that it did
+    // (Long Tasks 4.1).
+    if (!info.task_open) long_tasks.partEnded(found.root, pending.info.start_ns, now);
 }
 
 /// §3.2.2 "record pause duration" given `duration_ms` (HTML "pause" step 5),

@@ -731,6 +731,9 @@ INCLUDE = [
     # rejecting). The tentative files - TaskSignal.any() and scheduler/tentative/, yield()'s among them - stay out by the blanket
     # rule.
     ('scheduler/',                 'Prioritized Task Scheduling'),
+    # And the tasks that took too long (Long Tasks; Chrome alone, since 58): a page that yields asks for these to see what it has
+    # to split, and what that did.
+    ('longtask-timing/',           'Long Tasks'),
     # Lane bindfix2 batch 2 ([ruling bindfix2-3], the integrator's approval,
     # 2026-11-29): Event Timing's counts and interactions, which all three
     # ship (wpt.fyi stable 2026-11-28 at WPT 67903cd58b: event-counts-zero,
@@ -997,6 +1000,9 @@ INCLUDE = [
 # Substring or prefix -> why it is out. Only the two tentative rules below
 # allow an exact-path INCLUDE exception; every other exclusion wins.
 EXCLUDE = [
+    # Lane evt657 (GitHub #58; [ruling evt657-67], 2026-12-24): two files of longtask-timing/ that no browser passes at this pin.
+    ('longtask-timing/idlharness.window.js', 'fetches /interfaces/longtasks.idl, which upstream took out of interfaces/ before the pin of 2026-11-14'),
+    ('longtask-timing/longtask-in-childiframe-crossorigin.html', "asks for an empty container of a frame of another origin, where Long Tasks 4.1 step 6.4.6 gives the frame's own (Chrome 159 times out on it)"),
     # DOMRectList.html: getClientRects() of a <div> must answer one DOMRect, a layout box (needs-renderer;
     # the other css/geometry/ files compute on numbers) - lane smalls4, queue 117.
     ('css/geometry/DOMRectList.html', 'asserts getClientRects() answers one laid-out box: geometry, needs a renderer'),

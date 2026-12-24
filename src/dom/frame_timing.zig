@@ -44,6 +44,7 @@ const global_settings = @import("global_settings.zig");
 const performance_timeline = @import("performance_timeline.zig");
 const update_the_rendering = @import("update_the_rendering.zig");
 const agent_hosts = @import("agent_hosts.zig");
+const long_tasks = @import("long_tasks.zig");
 
 const Instance = runtime.Instance;
 
@@ -505,7 +506,7 @@ fn sharesRoot(ancestor: *Instance, document: *Instance) bool {
     return ancestor.ctx.agent == document.ctx.agent and documentsSameOrigin(ancestor, document);
 }
 
-fn documentsSameOrigin(a: *Instance, b: *Instance) bool {
+pub fn documentsSameOrigin(a: *Instance, b: *Instance) bool {
     if (a == b) return true;
     const a_rec = (document_origin.shareable(a) catch null) orelse return false;
     const b_rec = (document_origin.shareable(b) catch null) orelse return false;
@@ -581,6 +582,11 @@ pub fn recordTaskStartTimeFound(document: *Instance, unsafe_task_start_ns: i64) 
 /// ends with the task (step 7). Read-only when no frame timing info is
 /// active.
 pub fn recordTaskEndTime(document: *Instance, unsafe_task_end_ns: i64, rendering_expected: bool) void {
+    recordEndTime(document, unsafe_task_end_ns, rendering_expected, .task);
+}
+
+/// The same, for a task or for what is timed as one by itself (`recordPseudoTaskEndTime`).
+inline fn recordEndTime(document: *Instance, unsafe_task_end_ns: i64, rendering_expected: bool, comptime what: enum { task, part }) void {
     const state = runtime.BrowserScope.ofInstance(document).existingTable(.frame_timing, State) orelse return;
     if (state.active.items.len == 0) return;
     // 1-2. Let timingInfo be document's relevant frame timing info (its
@@ -588,6 +594,11 @@ pub fn recordTaskEndTime(document: *Instance, unsafe_task_end_ns: i64, rendering
     const root = nearestSameOriginRoot(document);
     const idx = state.findActiveIndex(root) orelse return;
     const info = &state.active.items[idx].info;
+    // (Long Tasks 4.1, whose step 1 these steps are.)
+    switch (what) {
+        .task => long_tasks.taskEnded(document, info.current_task_start_time_ns, unsafe_task_end_ns),
+        .part => long_tasks.partEnded(document, info.current_task_start_time_ns, unsafe_task_end_ns),
+    }
     // 3-6. The task's duration between the relative high resolution times of
     // its start and end given document's relevant global: kept as the two
     // moments, measured when read (FrameTimingInfo.taskDurationMs).
@@ -690,6 +701,8 @@ pub fn recordRenderingTime(document: *Instance, frame: update_the_rendering.Fram
     // 5-6. Compute frameDuration between relative high resolution time of
     //      timingInfo.start_time and current high resolution time.
     const now_ns = state.nowNs();
+    // The rendering's task ends with these steps, as far as a page can tell (Long Tasks 4.1).
+    long_tasks.taskEnded(document, info.current_task_start_time_ns, now_ns);
     const start_ms = relativeMs(root.ctx, info.start_time_ns);
     const now_ms = relativeMs(root.ctx, now_ns);
     const frame_duration_ms = now_ms - start_ms;
@@ -848,7 +861,7 @@ fn queueLongAnimationFrameEntry(state: *State, document: *Instance, info: *Frame
 /// Whether `document`'s agent is killed for good (html AgentHost.killed, set
 /// by its host's kill and by the memory limit). Read only when a long frame
 /// is about to be queued, never per task.
-fn agentKilled(document: *Instance) bool {
+pub fn agentKilled(document: *Instance) bool {
     const host = agent_hosts.of(document.ctx) orelse return false;
     return host.killed.load(.acquire);
 }
@@ -981,14 +994,14 @@ pub const WindowAttribution = enum {
 
 /// The Window whose document contains `window`'s navigable container, or
 /// null for a top-level window's.
-fn parentWindowOf(window: *Instance) ?*Instance {
+pub fn parentWindowOf(window: *Instance) ?*Instance {
     const container = navigable_container.of(window) orelse return null;
     const parent_document = (interfaces.Node.get_ownerDocument(container) catch null) orelse return null;
     return interfaces.Document.get_defaultView(parent_document) catch null;
 }
 
 /// Whether `ancestor`'s navigable is among `window`'s ancestor navigables.
-fn isAncestorWindow(ancestor: *Instance, window: *Instance) bool {
+pub fn isAncestorWindow(ancestor: *Instance, window: *Instance) bool {
     var current = parentWindowOf(window);
     var depth: usize = 0;
     while (current) |w| : (depth += 1) {
@@ -999,7 +1012,7 @@ fn isAncestorWindow(ancestor: *Instance, window: *Instance) bool {
     return false;
 }
 
-fn topWindowOf(window: *Instance) *Instance {
+pub fn topWindowOf(window: *Instance) *Instance {
     var current = window;
     var depth: usize = 0;
     while (parentWindowOf(current)) |parent| : (depth += 1) {
@@ -1072,7 +1085,7 @@ pub fn nextScriptSerial(state: *State) u32 {
 /// task time if needed"): the user agent's belief about the rendering is its
 /// event loop's (update_the_rendering.renderingExpected).
 pub fn recordPseudoTaskEndTime(document: *Instance, unsafe_task_end_ns: i64) void {
-    recordTaskEndTime(document, unsafe_task_end_ns, update_the_rendering.renderingExpected(document));
+    recordEndTime(document, unsafe_task_end_ns, update_the_rendering.renderingExpected(document), .part);
 }
 
 /// The relative high resolution coarse time of `moment_ns`, a moment of the unsafe
