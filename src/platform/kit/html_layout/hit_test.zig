@@ -89,7 +89,7 @@ fn visit(tree: *const Tree, out: Origins, index: Index, flow: platform.Point) vo
     const box = tree.get(index);
     const child_origin: platform.Point = if (box.isFrame()) blk: {
         const border = box.border();
-        break :blk .{ .x = origin.x + box.x + border[left] + box.padding[left], .y = origin.y + box.y + border[top] + box.padding[top] };
+        break :blk .{ .x = origin.x + box.x + border[left] + box.padding[left], .y = origin.y + box.y + border[top] + box.padding[top] + tree.contentShift(index) };
     } else origin;
     var it = tree.children(index);
     while (it.next()) |child| visit(tree, out, child, child_origin);

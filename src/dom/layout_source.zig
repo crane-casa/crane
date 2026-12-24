@@ -700,12 +700,12 @@ fn text(context: ?*anyopaque, id: LayoutNode) callconv(.c) platform.Str {
 /// attribute". Empty for any other node.
 fn buttonLabel(node: *Instance) []const u8 {
     if (node.stateAs(interfaces.HTMLInputElement.State) == null) return "";
-    const kind = a11y.attribute(node, "type") orelse return "";
-    const derived = if (std.ascii.eqlIgnoreCase(kind, "submit"))
+    const button_type = a11y.attribute(node, "type") orelse return "";
+    const derived = if (std.ascii.eqlIgnoreCase(button_type, "submit"))
         control_labels.submit
-    else if (std.ascii.eqlIgnoreCase(kind, "reset"))
+    else if (std.ascii.eqlIgnoreCase(button_type, "reset"))
         control_labels.reset
-    else if (std.ascii.eqlIgnoreCase(kind, "button")) "" else return "";
+    else if (std.ascii.eqlIgnoreCase(button_type, "button")) "" else return "";
     return a11y.attribute(node, "value") orelse derived;
 }
 
