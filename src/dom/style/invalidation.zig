@@ -1258,12 +1258,15 @@ pub const Features = struct {
         // A name in an ancestor position: its descendant set gets this
         // rule's subject.
         if (ctx == .plain and relation == .ancestor) {
-            const set = try self.descendant_sets.getOrPut(self.allocator, entry.key_ptr.*);
-            if (!set.found_existing) {
-                set.value_ptr.* = .{};
+            // Looked up first: `getOrPut` makes room before it looks, and what the
+            // names' numbers point to (`Numbers.Place.set`) would move.
+            const set = self.descendant_sets.getPtr(entry.key_ptr.*) orelse new: {
                 self.names_grew = true;
-            }
-            try self.addSubject(set.value_ptr);
+                const made = try self.descendant_sets.getOrPut(self.allocator, entry.key_ptr.*);
+                made.value_ptr.* = .{};
+                break :new made.value_ptr;
+            };
+            try self.addSubject(set);
         }
     }
 
