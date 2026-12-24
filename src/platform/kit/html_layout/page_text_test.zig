@@ -264,7 +264,8 @@ test "a line break that a text begins with ends the line of what stands before i
     const before = try f.tree.text(box, "ab");
     const behind = try f.tree.text(try f.tree.element(box, "b", spanOf(style)), "\ncd\n");
     const image = try f.tree.element(box, "img", spanOf(style));
-    f.tree.setNatural(image, .{ .has_width = true, .width = 40, .has_height = true, .height = 20 });
+    // (No higher than the letters, so that its line is not.)
+    f.tree.setNatural(image, .{ .has_width = true, .width = 40, .has_height = true, .height = 8 });
     const last = try f.tree.text(box, "\n\nef");
     try f.start();
     const first_line = (try of(&f, before, 0)).caret.y;
