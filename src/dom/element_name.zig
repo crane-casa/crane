@@ -518,6 +518,7 @@ pub const Table = struct {
     /// How many of the records are names with a prefix in the HTML namespace (`mayNameHtml`).
     prefixed_html: u32 = 0,
     /// The local names of the Browser's custom element definitions so far (`ElementName.defined`), for the names that come after them. OWNED.
+    // tombstones: none - nothing is removed: a definition is for good.
     defined: std.StringHashMapUnmanaged(void) = .empty,
 
     const Map = std.HashMapUnmanaged(*const ElementName, void, RecordContext, 80);

@@ -251,7 +251,7 @@ fn aWorkersString() !void {
     ;
     const scope = runtime.BrowserScope.ofInstance((try page.node("document")).instance());
     var held: usize = 0;
-    // The first round makes what stays.
+    // counted wait: two rounds are the test - the first makes what stays, and the second has to leave no more.
     for (0..2) |round| {
         try page.run(make);
         const waiting: give_up.Deadline = .default();
