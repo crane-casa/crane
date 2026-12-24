@@ -103,8 +103,8 @@ fn printLayout(comptime T: type) void {
 const Pin = struct { name: []const u8, State: type, block: usize, generated: usize };
 
 /// Whole block, and the generated part (less every level's InternalState):
-/// the [SameObject] caches still in a State - a DocumentFragment's children.
-/// A div's and a Text's is nothing since lane nm3: Node's childNodes left
+/// the [SameObject] caches still in a State - an anchor's relList. A div's
+/// and a Text's is nothing since lane nm3: Node's childNodes left
 /// in lane nm2, and the root's live word (4, padded to 8) went with
 /// EventTarget's level - a node's live bits are a byte of its NodeBase.
 const pins = [_]Pin{
@@ -115,6 +115,8 @@ const pins = [_]Pin{
     .{ .name = "Text", .State = interfaces.Text.State, .block = 96, .generated = 0 },
     .{ .name = "Comment", .State = interfaces.Comment.State, .block = 96, .generated = 0 },
     .{ .name = "CDATASection", .State = interfaces.CDATASection.State, .block = 96, .generated = 0 },
+    // Its template and the generation it has, 16; its children were 16 more until lane parse2 (GitHub #139).
+    .{ .name = "DocumentFragment", .State = interfaces.DocumentFragment.State, .block = 104, .generated = 0 },
 };
 
 /// The parts every node's block is made of.

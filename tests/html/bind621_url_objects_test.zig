@@ -330,9 +330,12 @@ test "what waits of dead events and URLs is one collection's, both kinds taken t
     try h.onFreshThread(oneCollectionsDeadWait);
 }
 
-test "of the objects that end together, a URL alone says ahead of its end which block beside its State that writes" {
-    try testing.expect(interfaces.URL.vtable.ends_plainly != null and interfaces.URL.vtable.ends_ahead != null);
-    inline for (.{ "Event", "CustomEvent", "MutationObserver", "ResizeObserver" }) |name| {
+test "of the objects that end together, those with a block beside their State say ahead of their end which that writes" {
+    inline for (.{ "URL", "MutationObserver" }) |name| {
+        const vtable = @field(interfaces, name).vtable;
+        try testing.expect(vtable.ends_plainly != null and vtable.ends_ahead != null);
+    }
+    inline for (.{ "Event", "CustomEvent", "ResizeObserver" }) |name| {
         const vtable = @field(interfaces, name).vtable;
         try testing.expect(vtable.ends_plainly != null and vtable.ends_ahead == null);
     }
