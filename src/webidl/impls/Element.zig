@@ -1405,7 +1405,7 @@ fn isScrollContainer(instance: *runtime.Instance) bool {
         defer held.release();
         if (held.style.keyword(.overflow_x) == .visible and held.style.keyword(.overflow_y) == .visible) return false;
     }
-    const box = clientBox(instance) orelse return false;
+    const box = @import("html").layout_reads.layoutBox(instance) orelse return false;
     return box.flags.scroll_container;
 }
 
